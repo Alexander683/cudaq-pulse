@@ -82,6 +82,7 @@ impl Field<'_> {
     fn raw(self) -> (Scalar, sys::cqp_wire_value) {
         fn view<T>(values: &[T]) -> sys::cqp_wire_value {
             sys::cqp_wire_value {
+                size: std::mem::size_of::<sys::cqp_wire_value>(),
                 data: values.as_ptr().cast(),
                 count: values.len(),
             }
@@ -110,6 +111,7 @@ impl Value {
     fn as_output(&mut self) -> sys::cqp_wire_output {
         fn view<T>(values: &mut [T]) -> sys::cqp_wire_output {
             sys::cqp_wire_output {
+                size: std::mem::size_of::<sys::cqp_wire_output>(),
                 data: values.as_mut_ptr().cast(),
                 count: values.len(),
             }
@@ -166,8 +168,9 @@ impl Schema {
             names
                 .iter()
                 .map(|name| sys::cqp_wire_descriptor {
+                    size: std::mem::size_of::<sys::cqp_wire_descriptor>(),
                     data: name.as_ptr().cast(),
-                    size: name.len(),
+                    length: name.len(),
                 })
                 .collect::<Vec<_>>()
         };

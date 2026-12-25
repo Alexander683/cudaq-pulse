@@ -71,7 +71,11 @@ pub struct ControllerLimitReport {
 fn detector_values(entries: &[(i64, i64)]) -> Vec<sys::cqp_qudit_limit> {
     entries
         .iter()
-        .map(|&(qudit, value)| sys::cqp_qudit_limit { qudit, value })
+        .map(|&(qudit, value)| sys::cqp_qudit_limit {
+            size: std::mem::size_of::<sys::cqp_qudit_limit>(),
+            qudit,
+            value,
+        })
         .collect()
 }
 

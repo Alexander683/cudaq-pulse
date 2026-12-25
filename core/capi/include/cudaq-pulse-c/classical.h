@@ -28,11 +28,13 @@ extern "C" {
 #define CQP_WIRE_RESULTS 1
 
 typedef struct {
-  const char *data;
   size_t size;
+  const char *data;
+  size_t length;
 } cqp_wire_descriptor;
 
 typedef struct {
+  size_t size;
   uint8_t type_id;
   uint8_t reserved[3];
   uint32_t size_bytes;
@@ -49,11 +51,13 @@ typedef struct {
 } cqp_classical_schema;
 
 typedef struct {
+  size_t size;
   const void *data;
   size_t count;
 } cqp_wire_value;
 
 typedef struct {
+  size_t size;
   void *data;
   size_t count;
 } cqp_wire_output;

@@ -8,6 +8,7 @@
 #include "cudaq-pulse-c/types.h"
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace cudaq_pulse::capi {
@@ -15,6 +16,31 @@ namespace cudaq_pulse::capi {
 struct AbiError : std::invalid_argument {
   using std::invalid_argument::invalid_argument;
 };
+
+// Fixed-stride rows retain this extent throughout an ABI major version.
+template <typename T>
+void checkFixedLayout(const T &record, const char *name) {
+  if (record.size != sizeof(T))
+    throw AbiError(std::string(name) + " has the wrong record size");
+}
+
+template <typename T>
+void checkSpanLayout(const T &span, const char *name) {
+  if (span.size != 0 || span.data || span.count)
+    checkFixedLayout(span, name);
+}
+
+template <typename T>
+size_t spanCount(const T &span, const char *name) {
+  checkSpanLayout(span, name);
+  return span.count;
+}
+
+template <typename T>
+void checkTextLayout(const T &text, const char *name) {
+  if (text.size != 0 || text.data || text.length)
+    checkFixedLayout(text, name);
+}
 
 void resetError() noexcept;
 const cqp_error *lastError() noexcept;

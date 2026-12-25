@@ -1219,10 +1219,12 @@ pub(super) fn check_definitions(
     crate::check_abi().map_err(SystemError::Native)?;
     for (name, module) in definitions {
         let slice = |text: &str| sys::cqp_load_text {
+            size: std::mem::size_of::<sys::cqp_load_text>(),
             data: text.as_ptr().cast(),
-            size: text.len(),
+            length: text.len(),
         };
         let input = sys::cqp_load_definition {
+            size: std::mem::size_of::<sys::cqp_load_definition>(),
             name: slice(name),
             module: slice(module),
         };

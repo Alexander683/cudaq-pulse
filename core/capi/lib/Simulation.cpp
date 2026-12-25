@@ -28,7 +28,8 @@ std::span<const T> input(const T *data, size_t count, const char *name) {
 
 DenseMatrix matrix(cqp_span_complex_f64 span, const char *name) {
   DenseMatrix result;
-  const auto data = input(span.data, span.size, name);
+  const auto data =
+      input(span.data, cudaq_pulse::capi::spanCount(span, name), name);
   result.reserve(data.size());
   for (const auto &[real, imaginary] : data)
     result.emplace_back(real, imaginary);
@@ -53,7 +54,8 @@ cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
           "CPU simulation supports registers with one to four levels");
     if (!result || result_count < dim * dim)
       throw std::invalid_argument("CPU simulation result span is too small");
-    if (inputs->initial_density.size != dim * dim)
+    if (cudaq_pulse::capi::spanCount(inputs->initial_density,
+                                     "initial density") != dim * dim)
       throw std::invalid_argument("CPU simulation requires one density matrix");
 
     DenseMatrix state = matrix(inputs->initial_density, "initial density");
@@ -67,8 +69,11 @@ cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
         matrix(inputs->drive_operators, "drive operator"));
     for (const auto &interval :
          input(inputs->intervals, inputs->interval_count, "interval")) {
-      auto coefficients = input(interval.coefficients.data,
-                                interval.coefficients.size, "coefficient");
+      cudaq_pulse::capi::checkFixedLayout(interval, "simulation interval");
+      auto coefficients = input(
+          interval.coefficients.data,
+          cudaq_pulse::capi::spanCount(interval.coefficients, "coefficient"),
+          "coefficient");
       DenseMatrix map;
       switch (interval.kind) {
       case CQP_CPU_CONSTANT:
@@ -87,7 +92,9 @@ cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
       }
       state = propagator.apply(map, state);
     }
-    for (size_t i = 0; i < state.size(); ++i)
-      result[i] = {state[i].real(), state[i].imag()};
+    for (size_t i = 0; i < state.size(); ++i) {
+      result[i][0] = state[i].real();
+      result[i][1] = state[i].imag();
+    }
   });
 }

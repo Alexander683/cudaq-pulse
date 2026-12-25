@@ -11,6 +11,57 @@
 #include <stdio.h>
 #include <string.h>
 
+#define CHECK_RECORD_SIZE(record)                                              \
+  _Static_assert(offsetof(record, size) == 0, #record)
+CHECK_RECORD_SIZE(cqp_build_inputs);
+CHECK_RECORD_SIZE(cqp_classical_schema);
+CHECK_RECORD_SIZE(cqp_collapse_entry);
+CHECK_RECORD_SIZE(cqp_collapse_operator);
+CHECK_RECORD_SIZE(cqp_control_controller_input);
+CHECK_RECORD_SIZE(cqp_control_line_input);
+CHECK_RECORD_SIZE(cqp_control_link_input);
+CHECK_RECORD_SIZE(cqp_control_peer_input);
+CHECK_RECORD_SIZE(cqp_control_program_limit_input);
+CHECK_RECORD_SIZE(cqp_control_system_input);
+CHECK_RECORD_SIZE(cqp_control_text);
+CHECK_RECORD_SIZE(cqp_controller_limits);
+CHECK_RECORD_SIZE(cqp_cpu_interval);
+CHECK_RECORD_SIZE(cqp_cpu_program_options);
+CHECK_RECORD_SIZE(cqp_cpu_simulation);
+CHECK_RECORD_SIZE(cqp_cpu_window);
+CHECK_RECORD_SIZE(cqp_exchange_coupling);
+CHECK_RECORD_SIZE(cqp_export_options);
+CHECK_RECORD_SIZE(cqp_flux_tuning);
+CHECK_RECORD_SIZE(cqp_flux_tuning_point);
+CHECK_RECORD_SIZE(cqp_gpu_runtime_options);
+CHECK_RECORD_SIZE(cqp_load_definition);
+CHECK_RECORD_SIZE(cqp_load_dispatch_key);
+CHECK_RECORD_SIZE(cqp_load_latency);
+CHECK_RECORD_SIZE(cqp_load_link_id);
+CHECK_RECORD_SIZE(cqp_load_options);
+CHECK_RECORD_SIZE(cqp_load_qudit_lines);
+CHECK_RECORD_SIZE(cqp_load_text);
+CHECK_RECORD_SIZE(cqp_load_value);
+CHECK_RECORD_SIZE(cqp_qudit_limit);
+CHECK_RECORD_SIZE(cqp_read_options);
+CHECK_RECORD_SIZE(cqp_qudit_placement);
+CHECK_RECORD_SIZE(cqp_schedule_options);
+CHECK_RECORD_SIZE(cqp_span_complex_f64);
+CHECK_RECORD_SIZE(cqp_span_f64);
+CHECK_RECORD_SIZE(cqp_span_i64);
+CHECK_RECORD_SIZE(cqp_static_zz);
+CHECK_RECORD_SIZE(cqp_waveform_input_node);
+CHECK_RECORD_SIZE(cqp_waveform_parameter);
+CHECK_RECORD_SIZE(cqp_wire_descriptor);
+CHECK_RECORD_SIZE(cqp_wire_output);
+CHECK_RECORD_SIZE(cqp_wire_packet);
+CHECK_RECORD_SIZE(cqp_wire_type);
+CHECK_RECORD_SIZE(cqp_wire_value);
+#undef CHECK_RECORD_SIZE
+
+_Static_assert(sizeof(cqp_complex_f64) == 2 * sizeof(double),
+               "complex scalar stride");
+
 static void *check_thread(void *context) {
   const cqp_error *const *main_error = (const cqp_error *const *)context;
   const cqp_error *thread_error = cqp_last_error();

@@ -19,11 +19,13 @@ extern "C" {
 #define CQP_CONTROL_PER_CONTROLLER_LINK 1U
 
 typedef struct {
-  const char *data;
   size_t size;
+  const char *data;
+  size_t length;
 } cqp_control_text;
 
 typedef struct {
+  size_t size;
   uint8_t kind;
   int64_t qudit;
   int64_t owner;
@@ -32,11 +34,13 @@ typedef struct {
 } cqp_control_line_input;
 
 typedef struct {
+  size_t size;
   int64_t controller;
   int64_t latency_cycles;
 } cqp_control_peer_input;
 
 typedef struct {
+  size_t size;
   int64_t grid_cycles;
   int64_t clock_ratio_numerator;
   int64_t clock_ratio_denominator;
@@ -49,12 +53,14 @@ typedef struct {
 } cqp_control_controller_input;
 
 typedef struct {
+  size_t size;
   int64_t controller;
   double duration_ns;
   cqp_control_text name;
 } cqp_control_program_limit_input;
 
 typedef struct {
+  size_t size;
   int64_t id;
   double fixed_ns;
   double bytes_per_ns;
@@ -83,7 +89,7 @@ typedef struct {
   size_t used_link_count;
   const cqp_control_link_input *links;
   size_t link_count;
-  /* Optional ABI 0.10 field. For an unclocked system, one nonnegative
+  /* For an unclocked system, one optional nonnegative
    * alignment tolerance in each controller's own cycles, in index order.
    * An empty span disables the unclocked alignment check. */
   cqp_span_i64 unclocked_alignment_tolerances;

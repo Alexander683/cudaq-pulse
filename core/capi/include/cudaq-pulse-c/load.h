@@ -14,16 +14,19 @@ extern "C" {
 #define CQP_LOAD_COPY_CALLED_FUNCTIONS 1U
 
 typedef struct {
-  const char *data;
   size_t size;
+  const char *data;
+  size_t length;
 } cqp_load_text;
 
 typedef struct {
+  size_t size;
   cqp_load_text name;
   cqp_load_text module;
 } cqp_load_definition;
 
 typedef struct {
+  size_t size;
   uint8_t drive;
   uint8_t readout;
 } cqp_load_qudit_lines;
@@ -43,6 +46,7 @@ typedef struct {
 #define CQP_LOAD_WAVEFORM 2U
 
 typedef struct {
+  size_t size;
   cqp_load_text name;
   uint32_t kind;
   double floating;
@@ -51,6 +55,7 @@ typedef struct {
 } cqp_load_value;
 
 typedef struct {
+  size_t size;
   cqp_load_text name;
   double minimum_ns;
   double nominal_ns;
@@ -58,11 +63,13 @@ typedef struct {
 } cqp_load_latency;
 
 typedef struct {
+  size_t size;
   cqp_load_text name;
   int64_t key;
 } cqp_load_dispatch_key;
 
 typedef struct {
+  size_t size;
   int64_t written_id;
   int64_t device_id;
 } cqp_load_link_id;

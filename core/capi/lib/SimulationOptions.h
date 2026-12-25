@@ -14,6 +14,8 @@ namespace cudaq_pulse::capi {
 
 inline constexpr size_t simulationOptionsRequiredSize =
     offsetof(cqp_cpu_program_options, thermal_populations);
+inline constexpr size_t simulationOptionsThermalSize =
+    simulationOptionsRequiredSize + sizeof(cqp_span_f64);
 
 inline bool hasFluxTunings(const cqp_cpu_program_options &options) {
   constexpr auto fluxSize =

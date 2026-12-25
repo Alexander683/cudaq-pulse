@@ -1353,6 +1353,34 @@ release version. Minor ABI updates add to the stable surface. Keep the
 checked-in `core/capi/abi/cqp-<major>.symbols` lock and the generated Rust
 bindings synchronized with the header when that surface changes.
 
+#### ABI 1.0 record layout
+
+Initialize the leading `size` in each request record to `sizeof(record)`.
+For text records, `length` counts bytes, and for spans, `count` counts
+elements. Optional spans and text can be omitted with an all-zero record.
+`cqp_complex_f64` is a scalar represented by two doubles in real, imaginary
+order. An owned `cqp_buffer` is returned by the library and its `size`
+counts payload bytes.
+
+An extensible request takes a pointer to a record and accepts the size of
+its original required prefix. A minor release can append optional fields
+and reads them only when the supplied size reaches their ends. The stride
+of a record passed by value, embedded by value, or used as an array element
+is fixed for the ABI major. The library checks the size of each supplied
+fixed-stride row. This includes collapse entries, static ZZ and exchange
+rows, and flux tuning points in `cqp_cpu_program_options`. A caller can
+omit optional simulation fields by supplying a prefix ending before them.
+To extend an array schema, add a new row type and an entry point for it. Keep the existing type, function and enum values available
+throughout the ABI major.
+
+Rebuild C and Rust consumers for a new ABI major. A C consumer can query
+`cqp_abi_version()` before acquiring a context. Rust checks this on context
+creation and initializes sizes from its generated bindings. Preview
+bindings require their exact major and minor. Stable bindings accept their
+major with a minor at least as recent as the one they were built against.
+Configure the executable's runtime library search path for its installed
+prefix when deploying a consumer of either language.
+
 ### GPU verification
 
 No release is published without GPU verification of the tagged commit; the

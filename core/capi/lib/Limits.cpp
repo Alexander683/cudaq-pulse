@@ -54,16 +54,18 @@ ControllerLimitSpec nativeLimits(const cqp_controller_limits &input) {
   limits.scaling = (input.flags & CQP_LIMIT_NO_SCALING) == 0;
   limits.hold = (input.flags & CQP_LIMIT_SYNTHESIZES_HOLD) != 0;
   limits.answerTimeouts = (input.flags & CQP_LIMIT_NO_ANSWER_TIMEOUTS) == 0;
-  for (const auto &[qudit, detector] :
+  for (const auto &row :
        entries(input.detectors, input.detector_count, "detectors")) {
-    if (qudit < 0 || detector < 0 ||
-        !limits.detectors.emplace(qudit, detector).second)
+    capi::checkFixedLayout(row, "controller detector");
+    if (row.qudit < 0 || row.value < 0 ||
+        !limits.detectors.emplace(row.qudit, row.value).second)
       throw std::invalid_argument("invalid or duplicate detector assignment");
   }
-  for (const auto &[qudit, delay] : entries(
-           input.detector_late, input.detector_late_count, "detector_late")) {
-    if (qudit < 0 || delay < 0 ||
-        !limits.detectorLate.emplace(qudit, delay).second)
+  for (const auto &row : entries(input.detector_late, input.detector_late_count,
+                                 "detector_late")) {
+    capi::checkFixedLayout(row, "controller detector delay");
+    if (row.qudit < 0 || row.value < 0 ||
+        !limits.detectorLate.emplace(row.qudit, row.value).second)
       throw std::invalid_argument("invalid or duplicate detector delay");
   }
   for (const char *shape :

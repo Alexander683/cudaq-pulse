@@ -159,12 +159,14 @@ impl Module {
     /// Bind numeric arguments and fold a copy before scheduling its durations.
     pub fn specialize(&self, floats: &[f64], integers: &[i64]) -> Result<Self, Error> {
         let real = sys::cqp_span_f64 {
+            size: std::mem::size_of::<sys::cqp_span_f64>(),
             data: floats.as_ptr(),
-            size: floats.len(),
+            count: floats.len(),
         };
         let integer = sys::cqp_span_i64 {
+            size: std::mem::size_of::<sys::cqp_span_i64>(),
             data: integers.as_ptr(),
-            size: integers.len(),
+            count: integers.len(),
         };
         let mut out = ptr::null_mut();
         // SAFETY: The module and both slices stay live through the call.
@@ -187,26 +189,31 @@ impl Module {
         readout_frequencies_hz: &[f64],
     ) -> Result<Self, Error> {
         let real = sys::cqp_span_f64 {
+            size: std::mem::size_of::<sys::cqp_span_f64>(),
             data: floats.as_ptr(),
-            size: floats.len(),
+            count: floats.len(),
         };
         let integer = sys::cqp_span_i64 {
+            size: std::mem::size_of::<sys::cqp_span_i64>(),
             data: integers.as_ptr(),
-            size: integers.len(),
+            count: integers.len(),
         };
         let placement = sys::cqp_qudit_placement {
             size: mem::size_of::<sys::cqp_qudit_placement>(),
             carriers: sys::cqp_span_i64 {
+                size: std::mem::size_of::<sys::cqp_span_i64>(),
                 data: carriers.as_ptr(),
-                size: carriers.len(),
+                count: carriers.len(),
             },
             drive_frequencies_hz: sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: drive_frequencies_hz.as_ptr(),
-                size: drive_frequencies_hz.len(),
+                count: drive_frequencies_hz.len(),
             },
             readout_frequencies_hz: sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: readout_frequencies_hz.as_ptr(),
-                size: readout_frequencies_hz.len(),
+                count: readout_frequencies_hz.len(),
             },
         };
         let mut out = ptr::null_mut();

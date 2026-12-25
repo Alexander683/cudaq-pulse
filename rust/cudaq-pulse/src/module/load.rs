@@ -76,20 +76,23 @@ impl<'a> LoadOptions<'a> {
 
 fn text(value: &str) -> sys::cqp_load_text {
     sys::cqp_load_text {
+        size: std::mem::size_of::<sys::cqp_load_text>(),
         data: value.as_ptr().cast(),
-        size: value.len(),
+        length: value.len(),
     }
 }
 
 fn load_value(name: &str, value: LoadValue<'_>) -> sys::cqp_load_value {
     let mut row = sys::cqp_load_value {
+        size: std::mem::size_of::<sys::cqp_load_value>(),
         name: text(name),
         kind: sys::CQP_LOAD_FLOAT,
         floating: 0.0,
         integer: 0,
         samples: sys::cqp_span_f64 {
+            size: std::mem::size_of::<sys::cqp_span_f64>(),
             data: ptr::null(),
-            size: 0,
+            count: 0,
         },
     };
     match value {
@@ -101,8 +104,9 @@ fn load_value(name: &str, value: LoadValue<'_>) -> sys::cqp_load_value {
         LoadValue::WaveformSamples(samples) => {
             row.kind = sys::CQP_LOAD_WAVEFORM;
             row.samples = sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: samples.as_ptr(),
-                size: samples.len(),
+                count: samples.len(),
             };
         }
     }
@@ -116,6 +120,7 @@ impl ReadOptions<'_> {
             .into_iter()
             .flatten()
             .map(|(name, module)| sys::cqp_load_definition {
+                size: std::mem::size_of::<sys::cqp_load_definition>(),
                 name: text(name),
                 module: text(module),
             })
@@ -124,6 +129,7 @@ impl ReadOptions<'_> {
             .lines
             .iter()
             .map(|&(drive, readout)| sys::cqp_load_qudit_lines {
+                size: std::mem::size_of::<sys::cqp_load_qudit_lines>(),
                 drive: drive.into(),
                 readout: readout.into(),
             })
@@ -176,6 +182,7 @@ impl Module {
             .iter()
             .map(
                 |&(name, [minimum_ns, nominal_ns, maximum_ns])| sys::cqp_load_latency {
+                    size: std::mem::size_of::<sys::cqp_load_latency>(),
                     name: text(name),
                     minimum_ns,
                     nominal_ns,
@@ -187,6 +194,7 @@ impl Module {
             .dispatch_keys
             .iter()
             .map(|&(name, key)| sys::cqp_load_dispatch_key {
+                size: std::mem::size_of::<sys::cqp_load_dispatch_key>(),
                 name: text(name),
                 key,
             })
@@ -195,6 +203,7 @@ impl Module {
             .link_ids
             .iter()
             .map(|&(written_id, device_id)| sys::cqp_load_link_id {
+                size: std::mem::size_of::<sys::cqp_load_link_id>(),
                 written_id,
                 device_id,
             })
@@ -251,7 +260,7 @@ impl Module {
             .map(|row| {
                 // SAFETY: Each name is an initialized byte string in the same buffer.
                 let name = unsafe {
-                    storage.column(row.name.data.cast::<u8>(), row.name.size, OPERATION)?
+                    storage.column(row.name.data.cast::<u8>(), row.name.length, OPERATION)?
                 };
                 let name = str::from_utf8(name).map_err(|_| Error::InvalidNativeOutput {
                     operation: OPERATION,

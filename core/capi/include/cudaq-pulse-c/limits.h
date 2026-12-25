@@ -17,6 +17,7 @@ extern "C" {
 #define CQP_LIMIT_RESOLVE 16U
 
 typedef struct {
+  size_t size;
   int64_t qudit;
   int64_t value;
 } cqp_qudit_limit;

@@ -35,16 +35,13 @@ impl Complex64 {
 
 impl From<Complex64> for sys::cqp_complex_f64 {
     fn from(value: Complex64) -> Self {
-        Self {
-            real: value.real,
-            imaginary: value.imaginary,
-        }
+        [value.real, value.imaginary]
     }
 }
 
 impl From<sys::cqp_complex_f64> for Complex64 {
     fn from(value: sys::cqp_complex_f64) -> Self {
-        Self::new(value.real, value.imaginary)
+        Self::new(value[0], value[1])
     }
 }
 
@@ -80,12 +77,14 @@ impl From<CpuInterval<'_>> for sys::cqp_cpu_interval {
             } => (sys::CQP_CPU_SAMPLED, step_ns, steps, amplitudes),
         };
         Self {
+            size: mem::size_of::<Self>(),
             kind,
             time_ns,
             step_count,
             coefficients: sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: values.as_ptr(),
-                size: values.len(),
+                count: values.len(),
             },
         }
     }
@@ -207,8 +206,9 @@ impl DensityResult {
 
 fn matrix(values: &[sys::cqp_complex_f64]) -> sys::cqp_span_complex_f64 {
     sys::cqp_span_complex_f64 {
+        size: std::mem::size_of::<sys::cqp_span_complex_f64>(),
         data: values.as_ptr(),
-        size: values.len(),
+        count: values.len(),
     }
 }
 
@@ -272,16 +272,22 @@ pub(crate) fn with_program_options<T>(
     call: impl FnOnce(&sys::cqp_cpu_program_options) -> T,
 ) -> T {
     let integers = |values: &[i64]| sys::cqp_span_i64 {
+        size: std::mem::size_of::<sys::cqp_span_i64>(),
         data: values.as_ptr(),
-        size: values.len(),
+        count: values.len(),
     };
     let floats = |values: &[f64]| sys::cqp_span_f64 {
+        size: std::mem::size_of::<sys::cqp_span_f64>(),
         data: values.as_ptr(),
-        size: values.len(),
+        count: values.len(),
     };
     let window = options
         .window_ns
-        .map(|[start_ns, end_ns]| sys::cqp_cpu_window { start_ns, end_ns });
+        .map(|[start_ns, end_ns]| sys::cqp_cpu_window {
+            size: std::mem::size_of::<sys::cqp_cpu_window>(),
+            start_ns,
+            end_ns,
+        });
     let path: Vec<_> = options.path.iter().map(|entry| integers(entry)).collect();
     let initial_density: Vec<_> = options
         .initial_density
@@ -353,6 +359,7 @@ pub(crate) fn with_program_options<T>(
                 .points
                 .iter()
                 .map(|point| sys::cqp_flux_tuning_point {
+                    size: mem::size_of::<sys::cqp_flux_tuning_point>(),
                     amplitude: point.amplitude,
                     frequency_hz: point.frequency_hz,
                     anharmonicity_hz: point.anharmonicity_hz,
@@ -487,8 +494,9 @@ pub(crate) unsafe fn next_measurement(
     let path: Vec<_> = path
         .iter()
         .map(|step| sys::cqp_span_i64 {
+            size: std::mem::size_of::<sys::cqp_span_i64>(),
             data: step.as_ptr(),
-            size: step.len(),
+            count: step.len(),
         })
         .collect();
     // SAFETY: This C record has only scalars and nullable raw pointers.
@@ -505,13 +513,13 @@ pub(crate) unsafe fn next_measurement(
     }
     // SAFETY: The ABI specifies arrays of i64 stored in the result buffer.
     let iteration =
-        unsafe { in_storage(&storage, stop.iteration.data, stop.iteration.size)? }.to_vec();
+        unsafe { in_storage(&storage, stop.iteration.data, stop.iteration.count)? }.to_vec();
     // SAFETY: The kernel iteration is an i64 view into the same owned storage.
     let kernel_iteration = unsafe {
         in_storage(
             &storage,
             stop.kernel_iteration.data,
-            stop.kernel_iteration.size,
+            stop.kernel_iteration.count,
         )?
     }
     .to_vec();
@@ -552,7 +560,7 @@ pub(crate) unsafe fn expectation_stops(
                 )?
             };
             // SAFETY: The qudit IDs are an i64 view into the owned table.
-            let qudits = unsafe { in_storage(&storage, stop.qudits.data, stop.qudits.size)? };
+            let qudits = unsafe { in_storage(&storage, stop.qudits.data, stop.qudits.count)? };
             Ok(ExpectationStop {
                 number: stop.number,
                 name: str::from_utf8(name)

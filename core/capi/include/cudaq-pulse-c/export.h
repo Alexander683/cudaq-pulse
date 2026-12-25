@@ -36,11 +36,13 @@ CQP_API cqp_status cqp_export_controller_v2(cqp_module module,
                                             cqp_buffer *line_places);
 
 typedef struct {
+  size_t size;
   const char *name;
   double value;
 } cqp_waveform_parameter;
 
 typedef struct {
+  size_t size;
   const char *shape;
   const char *name;
   const cqp_waveform_parameter *parameters;

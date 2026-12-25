@@ -13,6 +13,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **The standalone C library starts its stable C ABI at 1.0.** C and
+  Rust consumers can use the installed library and headers on Linux x86-64,
+  Linux arm64, and macOS arm64. Rebuild consumers that used the preview ABI
+  with the new headers or Rust bindings. The C ABI version is independent
+  of the Python package version.
 - **`doctor --system` accepts registered quantum system names.** Run
   `python -m cudaq_pulse.doctor --system transmon_lattice:4` to check a
   four-qudit lattice without writing a system file. The `--json` report

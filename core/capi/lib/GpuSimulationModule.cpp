@@ -18,6 +18,7 @@
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -35,7 +36,8 @@ struct Shape {
   int64_t bytes;
 };
 
-static_assert(sizeof(cqp_complex_f64) == 2 * sizeof(double));
+using ComplexPair = std::array<double, 2>;
+static_assert(sizeof(cqp_complex_f64) == sizeof(ComplexPair));
 
 Shape densityShape(mlir::ModuleOp module) {
   mlir::DenseI64ArrayAttr modes;
@@ -71,21 +73,21 @@ void runGpu(cqp_gpu_runtime_s &runtime, mlir::ModuleOp module,
   runPipeline(operators, module, "GPU operator lowering failed");
   const auto shape = densityShape(module);
 
-  std::vector<cqp_complex_f64> initial;
-  if (options.initial_density.size) {
+  std::vector<ComplexPair> initial;
+  if (capi::spanCount(options.initial_density, "initial density")) {
     if (!options.initial_density.data ||
-        options.initial_density.size != shape.cells)
+        options.initial_density.count != shape.cells)
       throw InvalidValue(
           "GPU simulation initial density does not match its modes");
     initial.resize(shape.cells);
     // cuDensityMat stores the ket index first.
     for (size_t row = 0; row < shape.dimension; ++row)
       for (size_t column = 0; column < shape.dimension; ++column) {
-        auto value =
+        const auto &value =
             options.initial_density.data[row * shape.dimension + column];
-        if (!std::isfinite(value.real) || !std::isfinite(value.imaginary))
+        if (!std::isfinite(value[0]) || !std::isfinite(value[1]))
           throw InvalidValue("GPU simulation initial density must be finite");
-        initial[column * shape.dimension + row] = value;
+        initial[column * shape.dimension + row] = {value[0], value[1]};
       }
   }
 
@@ -103,7 +105,7 @@ void runGpu(cqp_gpu_runtime_s &runtime, mlir::ModuleOp module,
   JITModule jit = createJITModule(module, runtime.paths);
   auto run = reinterpret_cast<void (*)()>(jit.lookup("main"));
   // Pass a readable pointer for the zero-byte reset as well.
-  const cqp_complex_f64 zero{};
+  const ComplexPair zero{};
   const auto *data = initial.empty() ? &zero : initial.data();
   if (runtime.setInitial(data, initial.empty() ? 0 : shape.bytes, 1) !=
       CUDM_SUCCESS)
@@ -114,14 +116,14 @@ void runGpu(cqp_gpu_runtime_s &runtime, mlir::ModuleOp module,
   if (runtime.resultSize() != shape.bytes)
     throw WalkError("cuDensityMat returned an unexpected density size");
 
-  std::vector<cqp_complex_f64> columnMajor(shape.cells);
+  std::vector<ComplexPair> columnMajor(shape.cells);
   if (runtime.copyResult(columnMajor.data(), shape.bytes) != CUDM_SUCCESS)
     throw WalkError(runtime.errorMessage());
   auto bytes = std::make_unique<char[]>(shape.bytes);
   for (size_t row = 0; row < shape.dimension; ++row)
     for (size_t column = 0; column < shape.dimension; ++column) {
       const auto value = columnMajor[column * shape.dimension + row];
-      if (!std::isfinite(value.real) || !std::isfinite(value.imaginary))
+      if (!std::isfinite(value[0]) || !std::isfinite(value[1]))
         throw WalkError("cuDensityMat returned a non-finite density");
       const size_t offset = (row * shape.dimension + column) * sizeof(value);
       std::memcpy(bytes.get() + offset, &value, sizeof(value));

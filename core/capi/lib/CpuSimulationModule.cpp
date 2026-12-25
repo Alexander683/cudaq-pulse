@@ -37,15 +37,15 @@ std::span<const T> input(const T *data, size_t size) {
 
 mlir::DenseI64ArrayAttr integers(mlir::MLIRContext *context,
                                  cqp_span_i64 value) {
-  const auto data = input(value.data, value.size);
+  const auto data = input(value.data, capi::spanCount(value, "integers"));
   return mlir::DenseI64ArrayAttr::get(context, {data.data(), data.size()});
 }
 
 mlir::DenseF64ArrayAttr floats(mlir::MLIRContext *context, cqp_span_f64 value,
                                mlir::DenseF64ArrayAttr fallback) {
-  if (!value.size)
+  if (!capi::spanCount(value, "floats"))
     return fallback;
-  const auto data = input(value.data, value.size);
+  const auto data = input(value.data, value.count);
   return mlir::DenseF64ArrayAttr::get(context, {data.data(), data.size()});
 }
 
@@ -91,7 +91,8 @@ mlir::ArrayAttr staticZzTerms(mlir::MLIRContext *context,
     if (a < 0 || b < 0 || a == b)
       throw InvalidValue(
           "a static ZZ term requires two distinct physical carriers");
-    const auto levels = input(term.levels.data, term.levels.size);
+    const auto levels = input(term.levels.data,
+                              capi::spanCount(term.levels, "static ZZ levels"));
     if (!levels.empty() &&
         (levels.size() != 2 || levels[0] < 0 || levels[1] < 0))
       throw InvalidValue(
@@ -147,7 +148,8 @@ TuningPoint calibrated(TuningPoints points, double amplitude) {
                               ? (amplitude - lo.amplitude) / width
                               : (0.5 * amplitude - 0.5 * lo.amplitude) /
                                     (0.5 * hi->amplitude - 0.5 * lo.amplitude);
-  return {amplitude, std::lerp(lo.frequency_hz, hi->frequency_hz, fraction),
+  return {sizeof(TuningPoint), amplitude,
+          std::lerp(lo.frequency_hz, hi->frequency_hz, fraction),
           std::lerp(lo.anharmonicity_hz, hi->anharmonicity_hz, fraction)};
 }
 
@@ -162,11 +164,11 @@ Tunings fluxTunings(const cqp_cpu_program_options &options) {
     if (table.carrier < 0)
       throw InvalidValue("a flux tuning needs a valid physical carrier");
     auto points = input(table.points, table.point_count);
-    if (points.empty() || points.front().amplitude > 0.0 ||
-        points.back().amplitude < 0.0)
+    if (points.empty())
       throw InvalidValue("a flux tuning must cover zero amplitude");
     double previous = -std::numeric_limits<double>::infinity();
     for (const auto &point : points) {
+      capi::checkFixedLayout(point, "flux tuning point");
       if (!std::isfinite(point.amplitude) || point.amplitude <= previous ||
           !std::isfinite(point.frequency_hz) ||
           !std::isfinite(point.anharmonicity_hz))
@@ -174,6 +176,8 @@ Tunings fluxTunings(const cqp_cpu_program_options &options) {
             "flux tuning samples must be finite with increasing amplitudes");
       previous = point.amplitude;
     }
+    if (points.front().amplitude > 0.0 || points.back().amplitude < 0.0)
+      throw InvalidValue("a flux tuning must cover zero amplitude");
     if (!tunings.try_emplace(table.carrier, points).second)
       throw InvalidValue("a carrier may have only one flux tuning");
   }
@@ -245,7 +249,7 @@ void resolveFluxTunings(simulation::OperatorProgram &program,
 void cudaq_pulse::capi::applySimulationOptions(
     mlir::ModuleOp program, const cqp_cpu_program_options &opts) {
   auto *context = program.getContext();
-  if (opts.modes.size)
+  if (capi::spanCount(opts.modes, "simulation modes"))
     program->setAttr("pulse.modes", integers(context, opts.modes));
   // A window may end at the first measurement, before it has an outcome.
   if (opts.path_count || opts.window) {
@@ -255,7 +259,9 @@ void cudaq_pulse::capi::applySimulationOptions(
     program->setAttr("pulse.path", mlir::ArrayAttr::get(context, entries));
   }
   if (opts.window) {
-    const auto [start, end] = *opts.window;
+    capi::checkFixedLayout(*opts.window, "simulation window");
+    const auto start = opts.window->start_ns;
+    const auto end = opts.window->end_ns;
     if (!std::isfinite(start) || !std::isfinite(end) || end < start)
       throw InvalidValue("simulation has an invalid window");
     auto f64 = mlir::Float64Type::get(context);
@@ -270,11 +276,10 @@ void cudaq_pulse::capi::applySimulationOptions(
         mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
                                static_cast<int64_t>(opts.step_count)));
   }
-  constexpr auto thermalSize =
-      offsetof(cqp_cpu_program_options, collapse_operators);
-  if (opts.size >= thermalSize && opts.thermal_populations.size) {
+  if (opts.size >= simulationOptionsThermalSize &&
+      capi::spanCount(opts.thermal_populations, "thermal populations")) {
     auto populations =
-        input(opts.thermal_populations.data, opts.thermal_populations.size);
+        input(opts.thermal_populations.data, opts.thermal_populations.count);
     for (double population : populations)
       if (!(population >= 0.0 && population <= 1.0))
         throw InvalidValue("simulation thermal populations must be in [0, 1]");
@@ -308,9 +313,16 @@ void cudaq_pulse::capi::applySimulationOptions(
     for (double frequency : frameFrequencies.asArrayRef())
       if (!std::isfinite(frequency))
         throw InvalidValue("simulation frame frequencies must be finite");
-  if (opts.level_counts.size || opts.anharmonicity_hz.size || opts.t1_ns.size ||
-      opts.t2_ns.size || opts.drive_scale_rad_per_ns.size || hasStaticZz ||
-      frameFrequencies) {
+  const bool hasLevels =
+      capi::spanCount(opts.level_counts, "level counts") != 0;
+  const bool hasAnharmonicity =
+      capi::spanCount(opts.anharmonicity_hz, "anharmonicity") != 0;
+  const bool hasT1 = capi::spanCount(opts.t1_ns, "T1") != 0;
+  const bool hasT2 = capi::spanCount(opts.t2_ns, "T2") != 0;
+  const bool hasDriveScale =
+      capi::spanCount(opts.drive_scale_rad_per_ns, "drive scale") != 0;
+  if (hasLevels || hasAnharmonicity || hasT1 || hasT2 || hasDriveScale ||
+      hasStaticZz || frameFrequencies) {
     auto system = program->getAttrOfType<pulse::QuantumSystemAttr>(
         pulse::kQuantumSystemAttr);
     if (!system)
@@ -320,8 +332,8 @@ void cudaq_pulse::capi::applySimulationOptions(
         pulse::QuantumSystemAttr::get(
             context,
             frameFrequencies ? frameFrequencies : system.getQuditFrequencyHz(),
-            opts.level_counts.size ? integers(context, opts.level_counts)
-                                   : system.getLevelCounts(),
+            hasLevels ? integers(context, opts.level_counts)
+                      : system.getLevelCounts(),
             floats(context, opts.anharmonicity_hz, system.getAnharmonicityHz()),
             floats(context, opts.t1_ns, system.getT1Ns()),
             floats(context, opts.t2_ns, system.getT2Ns()),
@@ -343,12 +355,14 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
     if (options->size < capi::simulationOptionsRequiredSize ||
         options->version != CQP_CPU_SIMULATION_VERSION)
       throw capi::AbiError("unsupported CPU program simulation input layout");
-    if (options->initial_density.size >
+    const auto initialCount =
+        capi::spanCount(options->initial_density, "initial density");
+    if (initialCount >
         CQP_CPU_PROGRAM_MAX_DIMENSION * CQP_CPU_PROGRAM_MAX_DIMENSION)
       throw InvalidValue("CPU simulation initial density is too large");
     simulation::DenseMatrix initial;
     for (const auto &[real, imaginary] :
-         input(options->initial_density.data, options->initial_density.size))
+         input(options->initial_density.data, initialCount))
       initial.emplace_back(real, imaginary);
 
     const auto tunings = fluxTunings(*options);
@@ -371,8 +385,10 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
     if (result_count < n * n)
       throw InvalidValue("CPU simulation result span is too small");
     const auto state = simulation::evolveCpu(program, initial);
-    for (size_t i = 0; i < state.size(); ++i)
-      result[i] = {state[i].real(), state[i].imag()};
+    for (size_t i = 0; i < state.size(); ++i) {
+      result[i][0] = state[i].real();
+      result[i][1] = state[i].imag();
+    }
     *dimension = n;
   });
 }

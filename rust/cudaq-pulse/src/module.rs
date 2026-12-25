@@ -344,20 +344,24 @@ impl Module {
             quantum_system: system.as_ptr(),
             schedule: schedule.as_ptr(),
             qudits: sys::cqp_span_i64 {
+                size: std::mem::size_of::<sys::cqp_span_i64>(),
                 data: options.qudits.as_ptr(),
-                size: options.qudits.len(),
+                count: options.qudits.len(),
             },
             drive_frequencies_hz: sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: drive.as_ptr(),
-                size: drive.len(),
+                count: drive.len(),
             },
             readout_frequencies_hz: sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: readout.as_ptr(),
-                size: readout.len(),
+                count: readout.len(),
             },
             readout_depletion_ns: sys::cqp_span_f64 {
+                size: std::mem::size_of::<sys::cqp_span_f64>(),
                 data: options.readout_depletion_ns.as_ptr(),
-                size: options.readout_depletion_ns.len(),
+                count: options.readout_depletion_ns.len(),
             },
             sample: u8::from(options.sample_rate_ghz.is_some()),
             sample_rate_ghz: options.sample_rate_ghz.unwrap_or_default(),

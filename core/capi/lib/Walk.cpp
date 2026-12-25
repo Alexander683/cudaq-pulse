@@ -236,11 +236,12 @@ SimulationPathEntries simulationPathEntries(const cqp_span_i64 *path,
   SimulationPathEntries entries;
   entries.reserve(count);
   for (size_t i = 0; i < count; ++i) {
-    auto entry = path[i];
-    if (!entry.data || entry.size < 2 || entry.size > limit / sizeof(int64_t))
+    const auto &entry = path[i];
+    capi::checkFixedLayout(entry, "simulation path entry");
+    if (!entry.data || entry.count < 2 || entry.count > limit / sizeof(int64_t))
       throw std::invalid_argument(
           "path entries are [readout index, iteration..., outcome]");
-    entries.emplace_back(entry.data, entry.data + entry.size);
+    entries.emplace_back(entry.data, entry.data + entry.count);
   }
   return entries;
 }
@@ -258,8 +259,12 @@ void collectExpectationStops(
     offsets.emplace_back(names.size(), append(qudits, on));
     names.insert(names.end(), name.begin(), name.end());
     names.push_back('\0');
-    stops.push_back(
-        {number, nullptr, name.size(), {nullptr, on.size()}, start, before});
+    stops.push_back({number,
+                     nullptr,
+                     name.size(),
+                     {sizeof(cqp_span_i64), nullptr, on.size()},
+                     start,
+                     before});
   }
 
   TableStorage storage;
@@ -588,9 +593,10 @@ cqp_status cqp_module_next_measurement(cqp_module module,
       view.found = 1;
       view.index = index;
       view.qudit = qudit;
-      view.iteration.size = iteration.size();
+      view.iteration = {sizeof(cqp_span_i64), nullptr, iteration.size()};
       view.kernel_number = kernelKey.first;
-      view.kernel_iteration.size = kernelKey.second.size();
+      view.kernel_iteration = {sizeof(cqp_span_i64), nullptr,
+                               kernelKey.second.size()};
       view.start_ns = start;
       view.end_ns = end;
       TableStorage storage;

@@ -24,13 +24,15 @@ typedef struct {
 } cqp_buffer;
 
 typedef struct {
-  const int64_t *data;
   size_t size;
+  const int64_t *data;
+  size_t count;
 } cqp_span_i64;
 
 typedef struct {
-  const double *data;
   size_t size;
+  const double *data;
+  size_t count;
 } cqp_span_f64;
 
 typedef enum {

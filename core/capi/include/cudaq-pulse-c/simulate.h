@@ -14,14 +14,13 @@ extern "C" {
 #define CQP_CPU_MAX_DIMENSION 4U
 #define CQP_CPU_PROGRAM_MAX_DIMENSION 64U
 
-typedef struct {
-  double real;
-  double imaginary;
-} cqp_complex_f64;
+/* One complex scalar, with real and imaginary components in that order. */
+typedef double cqp_complex_f64[2];
 
 typedef struct {
-  const cqp_complex_f64 *data;
   size_t size;
+  const cqp_complex_f64 *data;
+  size_t count;
 } cqp_span_complex_f64;
 
 typedef enum {
@@ -30,6 +29,7 @@ typedef enum {
 } cqp_cpu_interval_kind;
 
 typedef struct {
+  size_t size;
   cqp_cpu_interval_kind kind;
   /* Total duration for a constant interval, step size for sampled RK4. */
   double time_ns;
@@ -63,6 +63,7 @@ CQP_API cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
                                     size_t result_count);
 
 typedef struct {
+  size_t size;
   double start_ns;
   double end_ns;
 } cqp_cpu_window;
@@ -100,6 +101,7 @@ typedef struct {
 } cqp_exchange_coupling;
 
 typedef struct {
+  size_t size;
   double amplitude;
   double frequency_hz;
   double anharmonicity_hz;
