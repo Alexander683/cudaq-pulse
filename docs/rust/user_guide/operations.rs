@@ -174,6 +174,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // [/docs:area_sweep]
 
+    // [docs:area_length_sweep]
+    docs_snippets::region("area_length_sweep"); // docs:hide
+    #[kernel]
+    fn rabi_length() {
+        let qudit = qudit(0)?;
+        let mut drive = drive_line(&qudit)?;
+        let area = Param::<f64>::new(0, "area");
+        drive_gaussian_area_with_ceiling(&mut drive, 0.05, &area)?;
+    }
+
+    let compiled = compile(&rabi_length(&target)?, &CompileOptions::default())?;
+    let mut lengths = Vec::new();
+    for step in 1..=4 {
+        let area = PI * f64::from(step) / 4.0;
+        lengths.push(
+            compiled
+                .lower(&[Argument::Float(area)])?
+                .duration_cycles()?,
+        );
+    }
+    assert_eq!(lengths, [53, 106, 158, 211]);
+    // [/docs:area_length_sweep]
+
     docs_snippets::region("compose"); // docs:hide
     let _ = compile(&combined(&chip, NS.checked_scale(40.0)?)?, &options)?.lower(&[])?;
     docs_snippets::region("derivative"); // docs:hide

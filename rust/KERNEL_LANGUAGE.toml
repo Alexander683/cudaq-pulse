@@ -194,7 +194,7 @@ status = "pending"
 [constructs.waveform_area]
 python = "area= waveforms (gaussian(40*ns, area=pi, tone=d.tone))"
 source = "kernel/_area.py, operations.rst:577-730"
-rust = "drive_gaussian_area records a fixed-duration Gaussian on a physical carrier's dedicated default (0, 1) drive. Duration solving, other shapes, and tone retargeting are pending."
+rust = "drive_gaussian_area and drive_gaussian_area_with_ceiling support fixed durations and peak-bounded length sweeps on a dedicated default physical (0, 1) drive. Automatic bounds, other shapes, and tone retargeting are pending."
 status = "pending"
 
 [constructs.classical_calls]

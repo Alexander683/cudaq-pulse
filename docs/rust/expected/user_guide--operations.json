@@ -1,5 +1,9 @@
 {
   "regions": {
+    "area_length_sweep": {
+      "gpu": false,
+      "print_comments": []
+    },
     "area_sweep": {
       "gpu": false,
       "print_comments": []

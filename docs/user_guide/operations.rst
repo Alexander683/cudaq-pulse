@@ -750,7 +750,11 @@ compile for that value gives:
    ]
    print(lengths, compiled.cache_info().compiled)
 
-.. rust-code:: pending
+.. rust-code:: user_guide/operations.rs
+   :region: area_length_sweep
+
+Rust's ``drive_gaussian_area_with_ceiling`` solves the length on the
+dedicated default drive with the specified peak amplitude ceiling.
 
 A shape with a *sigma* given has no such formula: with a runtime area it
 needs the duration (or leave *sigma* out). A drive whose response is not

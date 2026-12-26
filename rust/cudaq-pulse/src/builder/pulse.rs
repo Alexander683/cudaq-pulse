@@ -50,20 +50,7 @@ impl KernelBuilder<'_> {
         duration: impl Into<Duration>,
         area: impl Into<Expr>,
     ) -> BuildResult<()> {
-        let state = self.line_state(line.0)?;
-        let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) =
-            (state.kind, state.custom_drive)
-        else {
-            return Err(BuildError::Calibration(
-                "a Gaussian area pulse needs a dedicated default drive line",
-            ));
-        };
-        let rate = self
-            .target
-            .and_then(|target| target.default_drive_scale(carrier))
-            .ok_or(BuildError::Calibration(
-                "a Gaussian area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
-            ))?;
+        let rate = self.gaussian_area_rate(line)?;
         let duration = duration.into();
         self.warn_duration("drive_gaussian_area", "duration", &duration);
         let Duration::Cycles(cycles) = self.duration(duration, 1)? else {
@@ -92,6 +79,82 @@ impl KernelBuilder<'_> {
             &[],
         )?;
         self.drive(line, envelope)
+    }
+
+    /// Drive the shortest Gaussian with the given rotation and peak ceiling.
+    ///
+    /// The ceiling is a positive finite amplitude known during recording. The area can be a
+    /// numeric kernel parameter. The duration rounds up to whole cycles, with a minimum of one
+    /// cycle. Sigma is one quarter of the duration. Use a dedicated default physical drive.
+    #[track_caller]
+    pub fn drive_gaussian_area_with_ceiling(
+        &mut self,
+        line: &mut DriveLine,
+        peak_ceiling: f64,
+        area: impl Into<Expr>,
+    ) -> BuildResult<()> {
+        if !peak_ceiling.is_finite() || peak_ceiling <= 0.0 {
+            return Err(BuildError::InvalidWaveform(
+                "a Gaussian area pulse needs a positive finite amplitude ceiling",
+            ));
+        }
+        let rate = self.gaussian_area_rate(line)?;
+        let per_cycle = gaussian_area_ns(1.0 / self.clock_ghz, 0.25 / self.clock_ghz);
+        let cycles_per_radian = (rate.abs() * peak_ceiling * per_cycle).recip();
+        let amplitude_per_radian_cycle = (rate * per_cycle).recip();
+        if !cycles_per_radian.is_finite() || !amplitude_per_radian_cycle.is_finite() {
+            return Err(BuildError::InvalidWaveform(
+                "the Gaussian area pulse's amplitude scale must be finite",
+            ));
+        }
+
+        let area = area.into();
+        let (duration, amplitude, sigma) = if let Some(area) = area.literal_float()? {
+            let cycles = (area.abs() * cycles_per_radian).ceil().max(1.0);
+            const MAX_SOLVED_LENGTH: f64 = (1 << 22) as f64;
+            if cycles > MAX_SOLVED_LENGTH {
+                return Err(BuildError::InvalidDuration(
+                    "no Gaussian pulse of up to 4194304 cycles makes this rotation under the ceiling",
+                ));
+            }
+            let sigma = cycles * 0.25;
+            let response = rate * gaussian_area_ns(cycles / self.clock_ghz, sigma / self.clock_ghz);
+            let amplitude = (area / response).clamp(-peak_ceiling, peak_ceiling);
+            (
+                Duration::Cycles(cycles as i64),
+                amplitude.into(),
+                sigma.into(),
+            )
+        } else {
+            let need = area.clone().max(-area.clone());
+            let cycles = (need * cycles_per_radian).ceil().max(1.0);
+            let amplitude = area * amplitude_per_radian_cycle / cycles.clone();
+            let amplitude = -(-amplitude.max(-peak_ceiling)).max(-peak_ceiling);
+            (cycles.clone().into(), amplitude, cycles * 0.25)
+        };
+        let envelope = self.waveform(
+            packed::write_wf_gaussian,
+            duration,
+            &[amplitude, sigma],
+            &[],
+        )?;
+        self.drive(line, envelope)
+    }
+
+    fn gaussian_area_rate(&self, line: &DriveLine) -> BuildResult<f64> {
+        let state = self.line_state(line.0)?;
+        let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) =
+            (state.kind, state.custom_drive)
+        else {
+            return Err(BuildError::Calibration(
+                "a Gaussian area pulse needs a dedicated default drive line",
+            ));
+        };
+        self.target
+            .and_then(|target| target.default_drive_scale(carrier))
+            .ok_or(BuildError::Calibration(
+                "a Gaussian area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
+            ))
     }
 
     #[track_caller]
