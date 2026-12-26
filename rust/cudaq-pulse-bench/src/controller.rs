@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, LoopMode, Schedule, Scheduled, Target, compile,
+    BuildResult, CompileOptions, LoopMode, Schedule, Scheduled, Target, compile,
     export::ExportOptions, kernel,
 };
 use std::hint::black_box;
@@ -59,9 +59,7 @@ impl PreparedControllerExport {
                 program(&target, 16)
             }
             ControllerExportCase::Detuned => train(&target),
-            ControllerExportCase::Emulator => Kernel::new("kernel", &target, |builder| {
-                super::compilation::classical_rounds(builder, 64)
-            }),
+            ControllerExportCase::Emulator => super::compilation::kernel(&target, 64),
         }
         .expect("build the export benchmark");
         let carriers: &[i64] = if matches!(case, ControllerExportCase::Emulator) {

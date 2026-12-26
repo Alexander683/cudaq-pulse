@@ -87,7 +87,7 @@ impl PreparedCompilation {
             CompilationCase::DriftingNest => nest(&self.target),
             CompilationCase::SurfaceD5 => Kernel::new("round_", &self.target, surface_d5),
             CompilationCase::CallsSmall => Kernel::new("decoded_reset", &self.target, calls_small),
-            CompilationCase::CallsLarge => Kernel::new("kernel", &self.target, calls_large),
+            CompilationCase::CallsLarge => kernel(&self.target, 256),
             CompilationCase::ArmFirstFetches => {
                 Kernel::new("resets", &self.target, arm_first_fetches)
             }
@@ -200,11 +200,8 @@ fn kept() -> BuildResult<()> {
     })
 }
 
-fn calls_large(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    classical_rounds(builder, 256)
-}
-
-pub(super) fn classical_rounds(builder: &mut KernelBuilder<'_>, count: usize) -> BuildResult<()> {
+#[cudaq_pulse::kernel]
+pub(super) fn kernel(count: usize) -> BuildResult<()> {
     let functions = [0, 1, 2, 3].map(|link| {
         let mut function = ClassicalFunction::new(format!("f{link}"), 20.0);
         function.link = link;
@@ -212,19 +209,19 @@ pub(super) fn classical_rounds(builder: &mut KernelBuilder<'_>, count: usize) ->
         function.results = vec![ClassicalType::F64];
         function
     });
-    let qudit = builder.qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
+    let qudit = qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
     for round in 0..count {
-        let mut call = builder.submit_classical(
+        let mut call = submit_classical(
             &functions[round % functions.len()],
             &[ClassicalArgument::Numbers(&[0.1.into()])],
         )?;
-        let reply = builder.wait_classical(&mut call, None)?;
+        let reply = wait_classical(&mut call, None)?;
         let ClassicalAnswer::Number(amplitude) = &reply.answers[0] else {
             unreachable!("each request returns one number");
         };
-        let square = builder.square(8, amplitude.clone())?;
-        builder.drive(&mut drive, square)?;
+        let waveform = square(8, amplitude.clone())?;
+        drive(&mut drive_line, waveform)?;
     }
     Ok(())
 }
