@@ -5,7 +5,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use cudaq_pulse::{
     Argument, BuildError, BuildResult, CompileOptions, CompiledKernel, DriveCalibration, Expr,
-    Gate, GateCalibration, Kernel, NS, NumericType, Param, Target, US, compile,
+    Gate, GateCalibration, NS, NumericType, Param, Target, US, compile, kernel,
     simulation::{
         Complex64, CpuProgramOptions, SimOptions, SweepResult, qubit_gate_metrics, simulate,
         simulate_sweep,
@@ -13,103 +13,97 @@ use cudaq_pulse::{
 };
 
 // [docs:t1_kernel]
-fn t1(target: &Target) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn t1(clock_ghz: f64) -> BuildResult<()> {
     let wait_ns = Param::<f64>::new(0, "wait_ns");
-    let wait_cycles = (Expr::from(&wait_ns) * target.clock_ghz() + 0.5).cast(NumericType::I64);
-    Kernel::new("t1", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let flip = drive.calibration(kernel, Gate::X, [0, 1])?;
-        let measurement = readout.calibration(kernel, [0, 1])?;
+    let wait_cycles = (Expr::from(&wait_ns) * clock_ghz + 0.5).cast(NumericType::I64);
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+    let measurement = readout_calibration(&acquisition, [0, 1])?;
 
-        kernel.drive_calibrated(&mut drive, flip)?;
-        kernel.wait(&mut drive, wait_cycles)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.readout_calibrated(&mut readout, measurement)?;
-        Ok(())
-    })
+    drive_calibrated(&mut control, flip)?;
+    wait(&mut control, wait_cycles)?;
+    sync(&mut control, &mut acquisition)?;
+    readout_calibrated(&mut acquisition, measurement)?;
+    Ok(())
 }
 // [/docs:t1_kernel]
 
 // [docs:ramsey_kernel]
-fn ramsey(target: &Target) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn ramsey(clock_ghz: f64) -> BuildResult<()> {
     let tau_ns = Param::<f64>::new(0, "tau_ns");
-    let wait_cycles = (Expr::from(&tau_ns) * target.clock_ghz() + 0.5).cast(NumericType::I64);
-    Kernel::new("ramsey", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let half_flip = drive.calibration(kernel, Gate::X90, [0, 1])?;
-        let measurement = readout.calibration(kernel, [0, 1])?;
+    let wait_cycles = (Expr::from(&tau_ns) * clock_ghz + 0.5).cast(NumericType::I64);
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let half_flip = drive_calibration(&control, Gate::X90, [0, 1])?;
+    let measurement = readout_calibration(&acquisition, [0, 1])?;
 
-        kernel.shift_frequency(drive.tone(), 1e6)?;
-        kernel.drive_calibrated(&mut drive, half_flip)?;
-        kernel.wait(&mut drive, wait_cycles)?;
-        kernel.drive_calibrated(&mut drive, half_flip)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.readout_calibrated(&mut readout, measurement)?;
-        Ok(())
-    })
+    shift_frequency(control.tone(), 1e6)?;
+    drive_calibrated(&mut control, half_flip)?;
+    wait(&mut control, wait_cycles)?;
+    drive_calibrated(&mut control, half_flip)?;
+    sync(&mut control, &mut acquisition)?;
+    readout_calibrated(&mut acquisition, measurement)?;
+    Ok(())
 }
 // [/docs:ramsey_kernel]
 
 // [docs:echo_kernel]
-fn echo(target: &Target) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn echo(clock_ghz: f64) -> BuildResult<()> {
     let tau_ns = Param::<f64>::new(0, "tau_ns");
-    let half_cycles =
-        (Expr::from(&tau_ns) * (target.clock_ghz() / 2.0) + 0.5).cast(NumericType::I64);
-    Kernel::new("echo", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let half_flip = drive.calibration(kernel, Gate::X90, [0, 1])?;
-        let flip = drive.calibration(kernel, Gate::X, [0, 1])?;
-        let measurement = readout.calibration(kernel, [0, 1])?;
+    let half_cycles = (Expr::from(&tau_ns) * (clock_ghz / 2.0) + 0.5).cast(NumericType::I64);
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let half_flip = drive_calibration(&control, Gate::X90, [0, 1])?;
+    let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+    let measurement = readout_calibration(&acquisition, [0, 1])?;
 
-        kernel.shift_frequency(drive.tone(), 1e6)?;
-        kernel.drive_calibrated(&mut drive, half_flip)?;
-        kernel.wait(&mut drive, half_cycles.clone())?;
-        kernel.drive_calibrated(&mut drive, flip)?;
-        kernel.wait(&mut drive, half_cycles)?;
-        kernel.drive_calibrated(&mut drive, half_flip)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.readout_calibrated(&mut readout, measurement)?;
-        Ok(())
-    })
+    shift_frequency(control.tone(), 1e6)?;
+    drive_calibrated(&mut control, half_flip)?;
+    wait(&mut control, half_cycles.clone())?;
+    drive_calibrated(&mut control, flip)?;
+    wait(&mut control, half_cycles)?;
+    drive_calibrated(&mut control, half_flip)?;
+    sync(&mut control, &mut acquisition)?;
+    readout_calibrated(&mut acquisition, measurement)?;
+    Ok(())
 }
 // [/docs:echo_kernel]
 
 // [docs:detuned_kernel]
-fn detuned(target: &Target, refocus: bool, last_sign: f64) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn detuned(clock_ghz: f64, refocus: bool, last_sign: f64) -> BuildResult<()> {
     let tau_ns = Param::<f64>::new(0, "tau_ns");
     let detuning_hz = Param::<f64>::new(1, "detuning_hz");
-    let half_cycles =
-        (Expr::from(&tau_ns) * (target.clock_ghz() / 2.0) + 0.5).cast(NumericType::I64);
-    Kernel::new("detuned", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let half_flip = drive.calibration(kernel, Gate::X90, [0, 1])?;
-        let flip = drive.calibration(kernel, Gate::X, [0, 1])?;
-        let measurement = readout.calibration(kernel, [0, 1])?;
-        let DriveCalibration::Drag(mut last_flip) = half_flip else {
-            return Err(BuildError::Calibration("X90 needs a DRAG calibration"));
-        };
-        last_flip.amplitude *= last_sign;
+    let half_cycles = (Expr::from(&tau_ns) * (clock_ghz / 2.0) + 0.5).cast(NumericType::I64);
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let half_flip = drive_calibration(&control, Gate::X90, [0, 1])?;
+    let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+    let measurement = readout_calibration(&acquisition, [0, 1])?;
+    let DriveCalibration::Drag(mut last_flip) = half_flip else {
+        return Err(BuildError::Calibration("X90 needs a DRAG calibration"));
+    };
+    last_flip.amplitude *= last_sign;
 
-        kernel.shift_frequency(drive.tone(), &detuning_hz)?;
-        kernel.drive_calibrated(&mut drive, half_flip)?;
-        kernel.wait(&mut drive, half_cycles.clone())?;
-        if refocus {
-            kernel.drive_calibrated(&mut drive, flip)?;
-        }
-        kernel.wait(&mut drive, half_cycles)?;
-        kernel.drive_calibrated(&mut drive, DriveCalibration::Drag(last_flip))?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.readout_calibrated(&mut readout, measurement)?;
-        Ok(())
-    })
+    shift_frequency(control.tone(), &detuning_hz)?;
+    drive_calibrated(&mut control, half_flip)?;
+    wait(&mut control, half_cycles.clone())?;
+    if refocus {
+        drive_calibrated(&mut control, flip)?;
+    }
+    wait(&mut control, half_cycles)?;
+    drive_calibrated(&mut control, DriveCalibration::Drag(last_flip))?;
+    sync(&mut control, &mut acquisition)?;
+    readout_calibrated(&mut acquisition, measurement)?;
+    Ok(())
 }
 // [/docs:detuned_kernel]
 
@@ -117,6 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:model]
     docs_snippets::region("model"); // docs:hide
     let target = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
+    let clock_ghz = target.clock_ghz();
     let (t1_ns, t2_star_ns, t2_echo_ns) = (29_100.0, 35_000.0, 46_200.0);
     let thermal_population = 0.021;
     let options = SimOptions {
@@ -140,17 +135,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:calibration]
     docs_snippets::region("calibration"); // docs:hide
-    let Some(GateCalibration::Drag(flip)) = target.gate_calibration(0, Gate::X, [0, 1]) else {
+    let Some(GateCalibration::Drag(calibrated_flip)) = target.gate_calibration(0, Gate::X, [0, 1])
+    else {
         return Err("qudit 0 needs a calibrated X pulse".into());
     };
     println!(
         "{:.1} ns DRAG, amplitude {:.4}",
-        flip.duration_ns, flip.amplitude
+        calibrated_flip.duration_ns, calibrated_flip.amplitude
     );
     // [/docs:calibration]
 
     docs_snippets::region("t1_kernel"); // docs:hide
-    let t1 = t1(&target)?;
 
     // [docs:t1_sweep]
     docs_snippets::region("t1_sweep"); // docs:hide
@@ -163,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         simulate_sweep(kernel, &[waits_ns.len()], arguments, options)
     }
 
-    let t1 = compile(&t1, &CompileOptions::default())?;
+    let t1 = compile(&t1(&target, clock_ghz)?, &CompileOptions::default())?;
     let waits = [
         0.0, 10_000.0, 20_000.0, 30_000.0, 40_000.0, 50_000.0, 60_000.0,
     ];
@@ -219,11 +214,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [/docs:t1_two_levels]
 
     docs_snippets::region("ramsey_kernel"); // docs:hide
-    let ramsey = ramsey(&target)?;
 
     // [docs:ramsey_sweep]
     docs_snippets::region("ramsey_sweep"); // docs:hide
-    let ramsey = compile(&ramsey, &CompileOptions::default())?;
+    let ramsey = compile(&ramsey(&target, clock_ghz)?, &CompileOptions::default())?;
     let taus: Vec<_> = (0..=40).map(|index| 100.0 * f64::from(index)).collect();
     let fringes = sweep(&ramsey, &taus, &options)?
         .level_population(0, 1)
@@ -237,11 +231,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [/docs:ramsey_sweep]
 
     docs_snippets::region("echo_kernel"); // docs:hide
-    let echo = echo(&target)?;
 
     // [docs:echo_sweep]
     docs_snippets::region("echo_sweep"); // docs:hide
-    let echo = compile(&echo, &CompileOptions::default())?;
+    let echo = compile(&echo(&target, clock_ghz)?, &CompileOptions::default())?;
     let waits_ns: Vec<_> = taus.iter().copied().step_by(5).collect();
     let echoed = sweep(&echo, &waits_ns, &options)?
         .level_population(0, 1)
@@ -257,8 +250,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:detuning_sweep]
     docs_snippets::region("detuning_sweep"); // docs:hide
     let compile_options = CompileOptions::default();
-    let plain = compile(&detuned(&target, false, 1.0)?, &compile_options)?;
-    let refocused = compile(&detuned(&target, true, 1.0)?, &compile_options)?;
+    let plain = compile(&detuned(&target, clock_ghz, false, 1.0)?, &compile_options)?;
+    let refocused = compile(&detuned(&target, clock_ghz, true, 1.0)?, &compile_options)?;
     let detunings = [0.0, 100e3, 250e3, 400e3, 1e6];
     let arguments = || {
         detunings
@@ -280,8 +273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:t2_fit]
     docs_snippets::region("t2_fit"); // docs:hide
-    let minus = compile(&detuned(&target, true, -1.0)?, &compile_options)?;
-    let plus = compile(&detuned(&target, true, 1.0)?, &compile_options)?;
+    let minus = compile(&detuned(&target, clock_ghz, true, -1.0)?, &compile_options)?;
+    let plus = compile(&detuned(&target, clock_ghz, true, 1.0)?, &compile_options)?;
     let echo_t2_us = |options: &SimOptions<'_>| -> Result<f64, cudaq_pulse::CompileError> {
         let populations = |kernel| {
             let arguments = waits
@@ -322,13 +315,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:gate_error]
     docs_snippets::region("gate_error"); // docs:hide
-    let x_gate = Kernel::new("x_gate", &target, |kernel| {
-        let qubit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qubit)?;
-        let flip = drive.calibration(kernel, Gate::X, [0, 1])?;
-        kernel.drive_calibrated(&mut drive, flip)
-    })?;
-    let x_gate = compile(&x_gate, &compile_options)?.lower(&[])?;
+    #[kernel]
+    fn x_gate() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+        drive_calibrated(&mut control, flip)
+    }
+
+    let x_gate = compile(&x_gate(&target)?, &compile_options)?.lower(&[])?;
     let gate_options = SimOptions {
         program: CpuProgramOptions {
             anharmonicity_hz: &[-183_995_398.735_497_47],
@@ -358,14 +353,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:gate_sweep]
     docs_snippets::region("gate_sweep"); // docs:hide
-    let flip = Kernel::new("flip", &target, |kernel| {
-        let qubit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qubit)?;
+    #[kernel]
+    fn flip() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
-        let pulse = kernel.gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
-        kernel.drive(&mut drive, pulse)
-    })?;
-    let flip = compile(&flip, &compile_options)?;
+        let pulse = gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
+        drive(&mut control, pulse)
+    }
+
+    let flip = compile(&flip(&target)?, &compile_options)?;
     let amplitudes = [0.15, 0.155, 0.16, 0.165, 0.17, 0.175, 0.18];
     let mut errors = Vec::with_capacity(amplitudes.len());
     for amplitude in amplitudes {
@@ -385,12 +382,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:gate_drift]
     docs_snippets::region("gate_drift"); // docs:hide
-    let idle = Kernel::new("idle", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        kernel.wait(&mut drive, US.checked_scale(1.0)?)
-    })?;
-    let idle = compile(&idle, &compile_options)?.lower(&[])?;
+    #[kernel]
+    fn idle() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        wait(&mut control, US.checked_scale(1.0)?)
+    }
+
+    let idle = compile(&idle(&target)?, &compile_options)?.lower(&[])?;
     let tone_hz = target.qudit_frequencies_hz()[0];
     // Dressed values after moving the physical qudit 100 kHz above calibration.
     let moved_hz = 3_885_068_863.657_022;
