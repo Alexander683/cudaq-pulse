@@ -4,7 +4,7 @@
 // [docs:imports]
 use cudaq_pulse::{
     Argument, CompileOptions, CompiledKernel, Definition, DefinitionLines, Error, EventKind,
-    Kernel, NumericType, Param, Schedule, Scheduled, Target, compile,
+    NumericType, Param, Schedule, Scheduled, Target, compile, kernel,
     simulation::CpuProgramOptions,
 };
 
@@ -52,16 +52,17 @@ fn compile_shot(
         measurements: 0,
         readouts: 0,
     };
-    let shot = Kernel::new("shot", chip, |kernel| {
-        let aux = kernel.qudit(AUX)?;
-        let data = kernel.qudit(DATA)?;
+    #[kernel]
+    fn shot(cz: &Definition<'_>, plateau: i64, ramp: i64) {
+        let aux = qudit(AUX)?;
+        let data = qudit(DATA)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
         let transition = Param::<f64>::new(1, "transition");
         let park = Param::<f64>::new(2, "park");
         let phase_aux = Param::<f64>::new(3, "X2__D4.cz.phase_aux");
         let phase_data = Param::<f64>::new(4, "X2__D4.cz.phase_data");
-        kernel.call(
-            &cz,
+        call(
+            cz,
             &[aux, data],
             &[
                 amplitude.expr(),
@@ -75,8 +76,8 @@ fn compile_shot(
                 8.into(),
             ],
         )?;
-        Ok(())
-    })?;
+    }
+    let shot = shot(chip, &cz, plateau, ramp)?;
     let options = CompileOptions {
         schedule: Schedule::Asap,
         ..CompileOptions::default()

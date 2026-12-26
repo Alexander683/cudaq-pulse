@@ -16,8 +16,8 @@ pub mod toy_isa;
 pub mod van_der_waals_blockade;
 
 use cudaq_pulse::{
-    BuildInputs, EventKind, IrLevel, KernelBuilder, Module, PackedParameter, ScheduleOptions,
-    Target,
+    BuildInputs, EventKind, EventTable, IrLevel, KernelBuilder, Module, PackedParameter,
+    ScheduleOptions, Target,
 };
 
 // Supply the C library path to this package's executable examples.
@@ -65,8 +65,12 @@ pub fn schedule(
 
 /// Return qudit, start and duration in program cycles for each drive.
 pub fn drives(module: &Module) -> ExampleResult<Vec<(i64, i64, i64)>> {
-    let events = module.events(10_000)?;
-    Ok(events
+    Ok(drive_windows(&module.events(10_000)?))
+}
+
+/// Return qudit, start and duration in program cycles from scheduled events.
+pub fn drive_windows(events: &EventTable) -> Vec<(i64, i64, i64)> {
+    events
         .root_events()
         .iter()
         .filter_map(|event| match (&event.kind, event.start_cycles) {
@@ -81,7 +85,7 @@ pub fn drives(module: &Module) -> ExampleResult<Vec<(i64, i64, i64)>> {
             ) if kind == "drive" => Some((*qudit, start, *duration)),
             _ => None,
         })
-        .collect())
+        .collect()
 }
 
 pub fn report_drives(
