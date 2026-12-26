@@ -11,6 +11,8 @@ use std::{
     hint::black_box,
 };
 
+use super::retunes;
+
 #[derive(Clone, Copy, Debug)]
 pub enum CompilationCase {
     FirstCompile,
@@ -28,6 +30,11 @@ pub enum CompilationCase {
     ArmFirstFetches,
     ConstantToneChains,
     KeptRequests,
+    KeptRetunes,
+    KeptRetuneChain,
+    KeptPhasesThenRetune,
+    KeptRetuneLoops,
+    KeptPhaseLoops,
 }
 
 impl CompilationCase {
@@ -42,7 +49,12 @@ impl CompilationCase {
             | Self::DriftingNest
             | Self::CallsSmall
             | Self::ArmFirstFetches
-            | Self::ConstantToneChains => 5,
+            | Self::ConstantToneChains
+            | Self::KeptRetunes
+            | Self::KeptRetuneChain
+            | Self::KeptPhasesThenRetune
+            | Self::KeptRetuneLoops
+            | Self::KeptPhaseLoops => 5,
         }
     }
 
@@ -89,6 +101,11 @@ impl PreparedCompilation {
             CompilationCase::ArmFirstFetches => resets(&self.target),
             CompilationCase::ConstantToneChains => chains(&self.target),
             CompilationCase::KeptRequests => kept(&self.target),
+            CompilationCase::KeptRetunes => retunes::retunes(&self.target),
+            CompilationCase::KeptRetuneChain => retunes::retune_chain(&self.target),
+            CompilationCase::KeptPhasesThenRetune => retunes::phases_then_retune(&self.target),
+            CompilationCase::KeptRetuneLoops => retunes::retune_loops(&self.target),
+            CompilationCase::KeptPhaseLoops => retunes::phase_loops(&self.target),
         }
         .expect("record the compilation benchmark")
     }
@@ -97,7 +114,11 @@ impl PreparedCompilation {
         let schedule = match self.case {
             CompilationCase::DriftingNest
             | CompilationCase::CallsLarge
-            | CompilationCase::ConstantToneChains => Schedule::Asap,
+            | CompilationCase::ConstantToneChains
+            | CompilationCase::KeptRetunes
+            | CompilationCase::KeptRetuneChain
+            | CompilationCase::KeptRetuneLoops
+            | CompilationCase::KeptPhaseLoops => Schedule::Asap,
             _ => Schedule::Alap,
         };
         compile(
@@ -495,6 +516,20 @@ mod tests {
                 CompilationCase::ConstantToneChains,
             ),
             ("compile_kept_requests", CompilationCase::KeptRequests),
+            ("compile_kept_retunes", CompilationCase::KeptRetunes),
+            (
+                "compile_kept_retune_chain",
+                CompilationCase::KeptRetuneChain,
+            ),
+            (
+                "compile_kept_phases_then_retune",
+                CompilationCase::KeptPhasesThenRetune,
+            ),
+            (
+                "compile_kept_retune_loops",
+                CompilationCase::KeptRetuneLoops,
+            ),
+            ("compile_kept_phase_loops", CompilationCase::KeptPhaseLoops),
         ] {
             let target = case.target();
             let prepared = PreparedCompilation { case, target };
