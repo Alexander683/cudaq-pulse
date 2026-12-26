@@ -85,6 +85,27 @@ impl PreparedCompilation {
         prepared
     }
 
+    /// Load the target and warm the recorder independently of compilation.
+    #[cfg(feature = "native-budgets")]
+    pub fn prepare_recording(case: CompilationCase) -> Self {
+        let prepared = Self {
+            case,
+            target: case.target(),
+        };
+        for _ in 0..super::WARMUP {
+            black_box(prepared.build());
+        }
+        prepared
+    }
+
+    /// Record the case's batch without invoking the native compiler.
+    #[cfg(feature = "native-budgets")]
+    pub fn record_batch(&self) {
+        for _ in 0..self.case.repetitions() {
+            black_box(self.build());
+        }
+    }
+
     fn build(&self) -> Kernel<'_> {
         match self.case {
             CompilationCase::FirstCompile | CompilationCase::Bell => bell(&self.target),
