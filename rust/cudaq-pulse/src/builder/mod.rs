@@ -888,7 +888,7 @@ impl<'a> KernelBuilder<'a> {
 #[doc = include_str!("../python_links/builder/Kernel.md")]
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
-    pub(crate) name: String,
+    pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
@@ -933,7 +933,7 @@ impl<'a> Kernel<'a> {
             .any(|&(start, _)| builder.words[start] & packed::OPCODE_MASK == packed::OP_SELECT);
         Ok(Self {
             target,
-            name: name.into(),
+            name: std::ffi::CString::new(name.into()),
             words: builder.words,
             parameters: builder
                 .parameters

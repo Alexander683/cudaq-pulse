@@ -229,6 +229,15 @@ impl Context {
     /// Decode a packed program. The returned module retains its native context.
     pub fn build(&self, words: &[i64], inputs: &BuildInputs<'_>) -> Result<Module, Error> {
         let name = inputs.name.map(|name| c_string(name, "name")).transpose()?;
+        self.build_named(words, inputs, name.as_deref())
+    }
+
+    fn build_named(
+        &self,
+        words: &[i64],
+        inputs: &BuildInputs<'_>,
+        name: Option<&CStr>,
+    ) -> Result<Module, Error> {
         let mut param_names = Vec::with_capacity(inputs.parameters.len());
         let mut param_types = Vec::with_capacity(inputs.parameters.len());
         for parameter in inputs.parameters {
@@ -255,7 +264,7 @@ impl Context {
             param_names: param_name_ptrs.as_ptr(),
             param_types: param_type_ptrs.as_ptr(),
             param_count: inputs.parameters.len(),
-            name: name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
+            name: name.map_or(ptr::null(), CStr::as_ptr),
             slot_count: inputs.slot_count,
             flags: if inputs.allow_definition_calls {
                 sys::CQP_BUILD_DEFINITION_CALLS
@@ -599,6 +608,19 @@ impl Module {
         Context::acquire()?.build(words, inputs)
     }
 
+    pub(crate) fn from_recorded(
+        words: &[i64],
+        inputs: &BuildInputs<'_>,
+        name: Result<&CStr, &std::ffi::NulError>,
+    ) -> Result<Self, Error> {
+        let context = Context::acquire()?;
+        let name = name.map_err(|error| Error::InteriorNul {
+            argument: "name",
+            position: error.nul_position(),
+        })?;
+        context.build_named(words, inputs, Some(name))
+    }
+
     fn from_raw(raw: sys::cqp_module, operation: &'static str) -> Result<Self, Error> {
         let raw = ptr::NonNull::new(raw).ok_or(Error::InvalidNativeOutput {
             operation,
@@ -700,6 +722,15 @@ impl Module {
             .map(|pass| c_string(pass, "pass name"))
             .collect::<Result<Vec<_>, _>>()?;
         let pointers = string_pointers(&passes);
+        self.run_pass_pointers(&pointers)
+    }
+
+    pub(crate) fn run_prepared_passes(&self, passes: &[&CStr]) -> Result<(), Error> {
+        let pointers: Vec<_> = passes.iter().map(|name| name.as_ptr()).collect();
+        self.run_pass_pointers(&pointers)
+    }
+
+    fn run_pass_pointers(&self, pointers: &[*const c_char]) -> Result<(), Error> {
         // SAFETY: The module and every string in the pointer array are live
         // until the call returns, and `len` bounds the whole pointer array.
         let status = unsafe {

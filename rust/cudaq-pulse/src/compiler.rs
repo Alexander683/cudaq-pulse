@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ffi::CStr,
     fmt,
     panic::Location,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -62,15 +63,22 @@ pub enum Pass {
 
 impl Pass {
     pub const fn as_str(self) -> &'static str {
+        match std::str::from_utf8(self.as_c_str().to_bytes()) {
+            Ok(name) => name,
+            Err(_) => unreachable!(),
+        }
+    }
+
+    const fn as_c_str(self) -> &'static CStr {
         match self {
-            Self::Verify => "pulse-verify",
-            Self::FoldConstants => "pulse-fold-constants",
-            Self::RemoveUnused => "pulse-remove-unused",
-            Self::MergeWaits => "pulse-merge-waits",
-            Self::SimplifyControlFlow => "pulse-simplify-control-flow",
-            Self::FoldPhases => "pulse-fold-phases",
-            Self::FusePulses => "pulse-fuse-pulses",
-            Self::HoistLoopInvariants => "pulse-hoist-loop-invariants",
+            Self::Verify => c"pulse-verify",
+            Self::FoldConstants => c"pulse-fold-constants",
+            Self::RemoveUnused => c"pulse-remove-unused",
+            Self::MergeWaits => c"pulse-merge-waits",
+            Self::SimplifyControlFlow => c"pulse-simplify-control-flow",
+            Self::FoldPhases => c"pulse-fold-phases",
+            Self::FusePulses => c"pulse-fuse-pulses",
+            Self::HoistLoopInvariants => c"pulse-hoist-loop-invariants",
         }
     }
 }
@@ -516,7 +524,7 @@ pub struct CompiledKernel {
     link_names: Arc<BTreeMap<i64, String>>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
-    passes: Vec<&'static str>,
+    passes: Vec<&'static CStr>,
     bind_placed_values: bool,
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
@@ -541,13 +549,13 @@ fn check_schedule(
 
 fn optimize_and_schedule(
     module: &Module,
-    passes: &[&str],
+    passes: &[&CStr],
     schedule: &ScheduleOptions<'_>,
     checks: bool,
     controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
     if !passes.is_empty() {
-        module.run_passes(passes)?;
+        module.run_prepared_passes(passes)?;
     }
     module.schedule(schedule)?;
     if checks {
@@ -597,19 +605,19 @@ pub fn compile(
         })
         .collect::<Vec<_>>();
     let inputs = BuildInputs {
-        name: Some(&kernel.name),
         parameters: &parameters,
         slot_count: kernel.slot_count,
         allow_definition_calls: kernel.has_definition_calls,
         ..BuildInputs::for_target(kernel.target, kernel.qudit_count)
     };
-    let module = Module::from_packed(kernel.packed_words(), &inputs).map_err(|error| {
-        let location = match &error {
-            Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
-            _ => None,
-        };
-        CompileError::Native { error, location }
-    })?;
+    let module = Module::from_recorded(kernel.packed_words(), &inputs, kernel.name.as_deref())
+        .map_err(|error| {
+            let location = match &error {
+                Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
+                _ => None,
+            };
+            CompileError::Native { error, location }
+        })?;
     module.apply_target(
         kernel.target,
         kernel.max_duration_cycles,
@@ -656,7 +664,7 @@ pub fn compile(
     };
     let passes = selected_passes
         .iter()
-        .map(|pass| pass.as_str())
+        .map(|pass| pass.as_c_str())
         .collect::<Vec<_>>();
     let runtime_qudits = (kernel.slot_count > 0).then(|| RuntimeQudits {
         count: kernel.slot_count as usize,
@@ -786,7 +794,7 @@ impl CompiledKernel {
         let module = placed.bind_values(values)?;
         optimize_and_schedule(
             &module,
-            &[Pass::FoldConstants.as_str(), Pass::Verify.as_str()],
+            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
             &self.schedule,
             self.check_program_limits,
             self.controller_limits.as_ref(),
