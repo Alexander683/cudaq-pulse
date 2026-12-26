@@ -88,6 +88,9 @@ external crate using the builder alone or the default `macros` feature. The
 summary reports the 30-second clean, 2-second edit, and 12-second additional
 macro build budgets. The artifact includes Cargo's timing reports for all
 four builds.
+An instrumented build counts C API crossings and Rust allocation requests
+for five warmed compiles of syndrome and distance-five surface-code kernels.
+The `count-ffi` feature is enabled for this instrumented executable only.
 Compare extracted CI artifacts from the repository root. Use the full head
 commit shown by GitHub Actions for each run.
 
