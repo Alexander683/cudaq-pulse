@@ -118,7 +118,8 @@ impl PreparedCompilation {
         .expect("lower the benchmark kernel")
     }
 
-    fn run_one(&self) -> Scheduled {
+    /// Record and compile one program on this prepared target.
+    pub fn run_one(&self) -> Scheduled {
         self.lower(&self.build())
     }
 

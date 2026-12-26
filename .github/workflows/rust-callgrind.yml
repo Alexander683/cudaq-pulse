@@ -178,6 +178,17 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Count crossings and allocations in warmed Rust compiles
+        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        working-directory: rust
+        env:
+          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          cargo run --release --locked -p cudaq-pulse-bench --features count-ffi \
+            --bin compile-counts -- "$result/compile-counts.json" \
+            | tee -a "$result/compile-counts.md" "$GITHUB_STEP_SUMMARY"
       - name: Upload measurement logs and Callgrind reports
         if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
