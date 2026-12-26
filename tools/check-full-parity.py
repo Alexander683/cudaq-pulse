@@ -61,10 +61,22 @@ def performance_evidence(root: Path, artifact: Path | None, commit: str | None) 
         counts = json.loads(counts_path.read_bytes())
         crossings = "pass" if counts["crossings_within_budget"] else "over budget"
         allocations = "pass" if counts["constant_allocations"] else "vary between workloads"
-        facts.append(
-            f"C API crossings {crossings}. Allocation counts {allocations}. "
-            "Copied bytes require measurement."
-        )
+        facts.append(f"C API crossings {crossings}. End-to-end allocations {allocations}.")
+        recorded = counts.get("recorded_inputs")
+        if recorded is None:
+            facts.append("Copied bytes require measurement.")
+        else:
+            status = "pass" if recorded["constant_allocations"] else "vary between workloads"
+            facts.append(f"Allocations for recorded inputs {status}.")
+            samples = [recorded[case] for case in ("compile_syndrome", "compile_surface_d5")]
+            if all(
+                len(sample["borrowed_packed_input"]) == 5
+                and all(borrowed is True for borrowed in sample["borrowed_packed_input"])
+                for sample in samples
+            ):
+                facts.append("Both workloads pass their original packed buffers to C.")
+            copies = [amount for sample in samples for amount in sample["c_string_bytes"]]
+            facts.append(f"C string marshalling copies {min(copies)}–{max(copies)} bytes per compile.")
     if (artifact / "budgets.log").is_file():
         observer = runpy.run_path(str(root / "benchmarks/rust/native_budgets.py"))
         budgets = observer["measure_budgets"](artifact, commit)
