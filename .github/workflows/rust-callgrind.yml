@@ -186,6 +186,8 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
         run: |
           result="$RUNNER_TEMP/rust-callgrind"
+          cargo test --locked --release -p cudaq-pulse --lib \
+            target::tests::calibration_lookup_preserves_resolved_rows_and_rejects_duplicates
           export IAI_CALLGRIND_HOME="$result/callgrind"
           setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
             --features native-budgets --bench budgets -- --save-summary=json |& tee "$result/budgets.log"
