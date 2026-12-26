@@ -106,13 +106,17 @@ shot that leaves the loop in its first round plays them: their starts, and
 the frequency and phase of each tone. When a shot leaves the loop in round
 ``k``, each of those events starts ``k * round_cycles`` later. A shot that
 runs the loop's whole budget without leaving it starts each pulse later by
-its own ``ran_out_cycles``, a mapping from the ``index`` of the loop's
-first ``Leave`` to cycles (a loop it does not name does not move it), never
-earlier: what follows the loop starts no earlier than its first leave point
-and the controller's exit cycles. A pulse starts once every line and tone
-it plays on is there on that way, so where the lines of two controllers
-with different exit cycles meet after the loop, what follows the meeting
-starts where the later of them is there. The ``Leave`` record's own
+its own ``ran_out_cycles``, never earlier: what follows the loop starts no
+earlier than its first leave point and the controller's exit cycles.
+``ran_out_cycles`` maps each set of loops that run their budgets out, the
+sorted tuple of the ``index`` of each one's first ``Leave``, to cycles; a
+set it does not name does not move the pulse. A pulse starts once every
+line and tone it plays on is there on that way, so where the lines of two
+controllers with different exit cycles meet after the loop, what follows
+the meeting starts where the later of them is there. Each set has its own
+cycles: a line no loop holds that meets the loops' lines after them holds
+them back once, so where two loops run out, a pulse moves by no more than
+their cycles added up, and often by less. The ``Leave`` record's own
 ``ran_out_cycles`` is the most any event after the loop moves.
 
 Such a loop holds every line of the controllers that play its lines,

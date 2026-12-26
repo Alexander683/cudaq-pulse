@@ -4827,13 +4827,13 @@ struct ControllerEventWalk : ControllerExpressions {
   int64_t afterLeaving = 0;
   /// Whether the schedule numbers the loops left at run time
   /// (pulse::kLeftNumberAttr): then each op after them has its own cycles
-  /// (pulse::kRanOutCyclesAttr), added up over the loops.
+  /// (pulse::kRanOutCyclesAttr), where every one of them runs out.
   bool numbered = false;
 
   /// How much later than placed the checks place `op`, after loops left at
   /// run time (afterLeaving).
   int64_t leftBy(mlir::Operation *op) const {
-    return numbered ? pulse::ranOutTotal(op) : afterLeaving;
+    return numbered ? pulse::ranOutAll(op) : afterLeaving;
   }
 
   /// Whether the process has made a pulse.leave_if, so that the module may

@@ -1026,25 +1026,3 @@ def arm_changed_a_container(emitter: Any, header: int, containers: Any) -> Compi
         "a measurement-conditioned branch may only change list entries that hold lines or tones",
         code="runtime_value",
     )
-
-
-def unpack_count(val: Any, arg: int) -> CompilationError:
-    return CompilationError(
-        f"cannot unpack {len(val)} values into {arg} names; "
-        f"the {type(val).__name__} has {len(val)}",
-        code="python_error",
-    )
-
-
-def assign_failed(obj: Any, index: Any, e: Exception) -> CompilationError:
-    return CompilationError(
-        f"assignment failed: {type(obj).__name__}[{index!r}] = ...: {e}",
-        code="python_error",
-    )
-
-
-def del_failed(obj: Any, index: Any, e: Exception) -> CompilationError:
-    return CompilationError(
-        f"del failed: {type(obj).__name__}[{index!r}]: {e}",
-        code="python_error",
-    )

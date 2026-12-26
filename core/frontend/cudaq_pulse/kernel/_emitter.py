@@ -2050,9 +2050,11 @@ class PulseIREmitter:
                     if not isinstance(val, (tuple, list)):
                         val = _unpack_iterable(val, arg)
                     elif len(val) != arg:
-                        from ._emit_errors import unpack_count
-
-                        raise unpack_count(val, arg)
+                        raise CompilationError(
+                            f"cannot unpack {len(val)} values into {arg} names; "
+                            f"the {type(val).__name__} has {len(val)}",
+                            code="python_error",
+                        )
                     stack.extend(reversed(val))
 
                 elif op is _build_tuple or op is _build_list:
@@ -2171,9 +2173,10 @@ class PulseIREmitter:
                     try:
                         obj[index] = value
                     except (TypeError, IndexError, KeyError, ValueError) as e:
-                        from ._emit_errors import assign_failed
-
-                        raise assign_failed(obj, index, e) from e
+                        raise CompilationError(
+                            f"assignment failed: {type(obj).__name__}[{index!r}] = ...: {e}",
+                            code="python_error",
+                        ) from e
                     if index.__class__ is slice and obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -2244,9 +2247,10 @@ class PulseIREmitter:
                     try:
                         del obj[index]
                     except (TypeError, IndexError, KeyError) as e:
-                        from ._emit_errors import del_failed
-
-                        raise del_failed(obj, index, e) from e
+                        raise CompilationError(
+                            f"del failed: {type(obj).__name__}[{index!r}]: {e}",
+                            code="python_error",
+                        ) from e
                     if obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -3520,21 +3524,9 @@ class PulseIREmitter:
         key = prog.code, for_idx
         calls = _ROUNDS.get(key)
         if calls is None:
-            # The function's own instructions, not a view's with an if's end
-            # in them. A round with a way out (a break, a return) is tried
-            # as one loop first, which is kept if it is left on a value known
-            # only when the program runs; the attempt at one left on a Python
-            # value stops, and the loop is written out.
-            calls = 0
-            for op, arg in getattr(prog, "base", prog).instrs[for_idx + 1 : exit_idx]:
-                if op is CALL or op is bc.CALL_KW or op is bc.CALL_EX:
-                    calls += 1
-                elif op is bc.RETURN or op is JUMP and arg >= exit_idx:
-                    calls = -1
-                    break
-            if len(_ROUNDS) >= 4096:
-                _ROUNDS.clear()
-            _ROUNDS[key] = calls
+            from ._round_calls import round_calls
+
+            calls = round_calls(prog, for_idx, exit_idx)
         return (calls >= 0 or not count) and count * max(calls, 1) <= threshold
 
     # Remember what *obj* held before a rolled body or branch arm changed it.

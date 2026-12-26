@@ -107,6 +107,86 @@ def test_a_controller_that_cannot_leave_a_loop_refuses_it_by_name():
     )
 
 
+@pulse.kernel
+def reset_nine_times(qudit, tries: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    flip = d.get_calibration(pulse.gates.X)
+    ro = r.get_calibration(pulse.gates.READOUT)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    drive(d, flip)
+
+
+def test_more_loops_left_at_run_time_than_the_schedule_counts_are_refused():
+    # The times of what follows such loops are counted for each set of them
+    # that runs out, at most 2**8 sets.
+    program = pulse.compile(reset_nine_times, quantum_system=QS)
+    with pytest.raises(pulse.CompilationError, match="more than 8 loops in this kernel can"):
+        program.lower(Q0, 2)
+
+
 def test_loop_exit_cycles_delay_what_follows_the_loop():
     def lowered(controller):
         system = _on(controller)
@@ -647,9 +727,10 @@ def between_two_loops_written(a, b, n: int, k1: int, k2: int):
 
 
 def _moved(event, groups, ks, n):
-    return sum(
-        event.ran_out_cycles.get(group[0].index, 0) if k == n else k * group[0].round_cycles
-        for group, k in zip(groups, ks, strict=False)
+    pairs = list(zip(groups, ks, strict=False))
+    ran = tuple(sorted(group[0].index for group, k in pairs if k == n))
+    return event.ran_out_cycles.get(ran, 0) + sum(
+        k * group[0].round_cycles for group, k in pairs if k != n
     )
 
 

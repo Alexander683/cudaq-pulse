@@ -79,11 +79,19 @@ inline constexpr llvm::StringLiteral kLeftNumberAttr = "pulse.left_number";
 /// when the loop runs its rounds out, by result (-1: an untimed one), as
 /// pulse.leave_ready gives it for the loop left in its first round.
 inline constexpr llvm::StringLiteral kRunOutReadyAttr = "pulse.run_out_ready";
-/// On a scheduled op after a loop left at run time: for each such loop
-/// before it, by its number (kLeftNumberAttr), how many cycles later than
-/// placed the op starts where that loop runs its rounds out, the others
-/// left in their first rounds. Absent where that is 0 for every such loop.
+/// On a scheduled op after a loop left at run time: for each set of such
+/// loops before it that run their rounds out, the others left in a round,
+/// how many cycles later than placed the op starts. Indexed by the set, a
+/// bit per loop by its number (kLeftNumberAttr): bit k for loop k, 2**n
+/// entries for the n such loops before the op, entry 0 (none runs out) 0.
+/// Each set has its own, as what follows meets the lines of other loops
+/// and controllers on each: the cycles of two loops do not add up. Absent
+/// where that is 0 for every set.
 inline constexpr llvm::StringLiteral kRanOutCyclesAttr = "pulse.ran_out_cycles";
+
+/// The most loops left at run time whose rounds can run out that a
+/// function's schedule counts the sets of (kRanOutCyclesAttr).
+inline constexpr int64_t kMostRunOutLoops = 8;
 
 /// kRanOutCyclesAttr of `op`: empty where it has none.
 inline llvm::ArrayRef<int64_t> ranOutCycles(mlir::Operation *op) {
@@ -92,13 +100,19 @@ inline llvm::ArrayRef<int64_t> ranOutCycles(mlir::Operation *op) {
   return {};
 }
 
+/// How many cycles later than placed `op` starts where the loops left at
+/// run time in `set` (a bit per loop number) run their rounds out, the
+/// others left in a round. A loop after `op` does not move it.
+inline int64_t ranOutFor(mlir::Operation *op, uint64_t set) {
+  llvm::ArrayRef<int64_t> by = ranOutCycles(op);
+  return by.empty() ? 0 : by[set & (by.size() - 1)];
+}
+
 /// How many cycles later than placed `op` starts where every loop left at
-/// run time before it runs its rounds out: what each moves it by, added up.
-inline int64_t ranOutTotal(mlir::Operation *op) {
-  int64_t total = 0;
-  for (int64_t by : ranOutCycles(op))
-    total += by;
-  return total;
+/// run time before it runs its rounds out.
+inline int64_t ranOutAll(mlir::Operation *op) {
+  llvm::ArrayRef<int64_t> by = ranOutCycles(op);
+  return by.empty() ? 0 : by.back();
 }
 
 /// On an scf.for that pulse-run-out-loops made of a loop that is left at

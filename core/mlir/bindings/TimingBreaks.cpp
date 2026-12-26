@@ -37,6 +37,7 @@
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Analysis/LeftShifts.h"
 // clang-format on
 
 #include <algorithm>
@@ -106,24 +107,42 @@ struct Read {
       lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
     places.resize(lineIndex.size());
     ends.assign(lineIndex.size(), -1);
-    runOutEnds.resize(lineIndex.size());
   }
 
-  /// `end` on `line` where loop `number` runs its rounds out.
-  void ranOutTo(int64_t line, int64_t number, int64_t end) {
-    llvm::SmallVector<int64_t, 2> &own = runOutEnds[line];
-    if (static_cast<int64_t>(own.size()) <= number)
-      own.resize(number + 1, -1);
-    own[number] = std::max(own[number], end);
-  }
-
-  /// Where `op`, which ends at `end` on `line`, ends where each loop left
-  /// at run time before it runs its rounds out.
-  [[gnu::cold, gnu::noinline]] void ranOutEnd(mlir::Operation *op, int64_t line,
-                                              int64_t end) {
-    for (auto [number, by] : llvm::enumerate(pulse::ranOutCycles(op)))
-      if (by > 0)
-        ranOutTo(line, static_cast<int64_t>(number), plus(end, by));
+  /// Each line's latest end on the longest path through the loops left at
+  /// run time, as the schedule's limits count it (pulse::LeftShifts): each
+  /// op in its last round, later by what those loops move it. -1: none.
+  [[gnu::cold, gnu::noinline]] void noteLongest(mlir::ModuleOp module) {
+    longest.assign(lineIndex.size(), -1);
+    auto outer = last;
+    module.walk([&](mlir::func::FuncOp function) {
+      pulse::LeftShifts shifts;
+      function.walk([&](mlir::Operation *op) {
+        shifts.note(op, trace);
+        bool timed = pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp,
+                                    pulse::ProbeOp, pulse::WaitOp>(*op) ||
+                     (!couplings.empty() && isBaseband(*op));
+        if (!timed)
+          return;
+        int64_t line = lineOf(op);
+        if (line < 0)
+          return;
+        last.clear();
+        for (mlir::scf::ForOp loop : pulse::enclosingLoops(op, function)) {
+          int64_t trips = pulse::constantTripCount(loop).value_or(0);
+          if (trips == 0)
+            return;
+          last.push_back(trips - 1);
+        }
+        std::optional<int64_t> start = startOf(*op);
+        if (!start)
+          return;
+        int64_t end = plus(*start, durationOf(*op));
+        longest[line] =
+            std::max(longest[line], pulse::addShift(end, shifts.of(op, trace)));
+      });
+    });
+    last = std::move(outer);
   }
 
   llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
@@ -134,11 +153,9 @@ struct Read {
   /// and the latest end of one as scheduled (-1 without one).
   std::vector<std::vector<int64_t>> places;
   std::vector<int64_t> ends;
-  /// Each line's latest end where a loop left at run time runs its rounds
-  /// out, by the loop's number (pulse::kLeftNumberAttr; -1: no later than
-  /// `ends`), each op on it later by its own cycles for that loop
-  /// (pulse::kRanOutCyclesAttr).
-  std::vector<llvm::SmallVector<int64_t, 2>> runOutEnds;
+  /// noteLongest: each line's latest end on the longest path through the
+  /// loops left at run time.
+  std::vector<int64_t> longest;
   std::vector<Point> points;
   /// Per classical function called, in the order of the first calls: how
   /// often it is called and the most cycles from a submission's start to
@@ -181,12 +198,6 @@ struct Read {
     std::optional<int64_t> start = pulse::leaveStart(leave, first);
     auto ready =
         leave->getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.leave_ready");
-    // Run out: where the loop gives each value then, and the loops before
-    // it moving it as they move the leave point.
-    auto runOut =
-        leave->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kRunOutReadyAttr);
-    auto number =
-        leave->getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr);
     for (auto [k, value] : llvm::enumerate(leave->getOperands().drop_front())) {
       std::optional<int64_t> at = start;
       if (ready && k < ready.asArrayRef().size() && ready.asArrayRef()[k] >= 0)
@@ -203,10 +214,6 @@ struct Read {
       if (!at)
         continue;
       ends[index] = std::max(ends[index], *at);
-      ranOutEnd(leave, index, *at);
-      if (number && runOut && k < runOut.asArrayRef().size() &&
-          runOut.asArrayRef()[k] >= 0)
-        ranOutTo(index, number.getInt(), runOut.asArrayRef()[k]);
     }
     return carried;
   }
@@ -290,8 +297,6 @@ struct Read {
           if (auto start = left ? std::nullopt : startOf(op)) {
             int64_t end = plus(*start, durationOf(op));
             ends[line] = std::max(ends[line], end);
-            if (pulse::leaveIfVerified()) [[unlikely]]
-              ranOutEnd(&op, line, end);
           }
         }
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op))
@@ -466,10 +471,25 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
     if (point.start >= 0 && (row.start < 0 || point.start < row.start))
       row.start = point.start;
   }
+  // The loops left at run time move each line to its latest end on their
+  // longest path (Read::noteLongest), as the schedule's limits count it:
+  // the first of them in the list moves each line by all of it, the others
+  // by nothing more, a line no loop holds (one a sync after them meets)
+  // too.
+  bool given = false;
+  auto beyond = [&](size_t line) -> int64_t {
+    if (read.longest.empty() || read.longest[line] < 0 || read.ends[line] < 0)
+      return 0;
+    return std::max<int64_t>(0, read.longest[line] - read.ends[line]);
+  };
   for (const auto &[key, row] : rows) {
     const auto &[kind, site, where, function, lowest, highest, timeline,
                  instance] = key;
     std::vector<int64_t> held, free, moved, by;
+    bool numbered =
+        kind == "loop_exit" && !row.carried.empty() && row.number >= 0;
+    if (numbered && read.longest.empty()) [[unlikely]]
+      read.noteLongest(module);
     for (size_t line = 0; line < lines.size(); ++line) {
       const std::vector<int64_t> &own = read.places[line];
       bool later = !own.empty() && own.back() > row.place;
@@ -485,17 +505,8 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
         if (llvm::is_contained(row.carried, static_cast<int64_t>(line))) {
           held.push_back(static_cast<int64_t>(line));
           moved.push_back(static_cast<int64_t>(line));
-          // Each line its own: the more of the rounds and where its ops
-          // end when the loop runs out.
-          if (row.number >= 0) {
-            const auto &own = read.runOutEnds[line];
-            int64_t end = static_cast<size_t>(row.number) < own.size()
-                              ? own[row.number]
-                              : -1;
-            by.push_back(std::max(
-                row.rounds,
-                end >= 0 ? std::max<int64_t>(0, end - read.ends[line]) : 0));
-          }
+          if (numbered)
+            by.push_back(given ? 0 : beyond(line));
         } else if (later) {
           free.push_back(static_cast<int64_t>(line));
         }
@@ -509,6 +520,15 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
       } else if (later) {
         free.push_back(static_cast<int64_t>(line));
       }
+    }
+    if (numbered && !given) {
+      for (size_t line = 0; line < lines.size(); ++line)
+        if (!llvm::is_contained(moved, static_cast<int64_t>(line)))
+          if (int64_t more = beyond(line); more > 0) {
+            moved.push_back(static_cast<int64_t>(line));
+            by.push_back(more);
+          }
+      given = true;
     }
     breaks.emplace_back(kind, site, where, function, lowest, highest, row.trips,
                         row.start, std::move(held), std::move(free),

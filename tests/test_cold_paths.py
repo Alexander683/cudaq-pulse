@@ -737,23 +737,21 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # of the one sentence it raised: the call takes two arguments more, the
 # tracer and the arm's start (2 nodes each).
 #
-# _emitter, 30,858 -> 30,860 nodes: a loop short enough to be written out is
-# tried as one loop first when its round has a way out (a break), so that one
-# left on a value known only when the program runs is kept one loop: the scan
-# of the round that counts its calls also notes a jump past the loop or a
-# return (38), and is made once per loop of a kernel's code, kept by the code
-# and the loop's place (88, with its type written out), so that a compile
-# after the first does not scan again (it ran 100 bytecodes of
-# compile_dd_cpmg8's 9,234 per compile). Less 124: the refusals of custom()'s
+# _emitter: a loop short enough to be written out is tried as one loop first
+# when its round has a way out (a break), so that one left on a value known
+# only when the program runs is kept one loop: the scan of the round that
+# counts its calls also notes a jump past the loop or a return, and is made
+# once per loop of a kernel's code, kept by the code and the loop's place, so
+# that a compile after the first does not scan again (it ran 100 bytecodes of
+# compile_dd_cpmg8's 9,234 per compile). The scan is in kernel/_round_calls.py,
+# loaded the first time a trace reaches a loop; here, the cache and the call
+# of it on a miss. And less 124: the refusals of custom()'s
 # arguments and of an envelope value, unequal durations, kernel calls nested
 # too deep, a ** argument, a value known only at run time used while tracing
 # or outside its if, a choice of too many values, a loop too long, range()'s
 # arity, a starred pulse value, keyword arguments with no signature, an
 # unassigned closure variable and an if on a value of another type are
-# worded in kernel/_emit_errors.py, loaded when one is raised. Less 48 more,
-# to stay under main's ceiling with main's own additions: the refusals of an
-# unpacking into the wrong number of names, a failed item assignment and a
-# failed del are worded there too.
+# worded in kernel/_emit_errors.py, loaded when one is raised.
 _FIRST_COMPILE = {
     # The test of a value that results chose and the check of what an if
     # can choose are not counted here: they are in _conditions, each behind

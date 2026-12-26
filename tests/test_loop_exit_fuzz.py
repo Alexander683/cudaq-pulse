@@ -239,6 +239,27 @@ def shape(seed: int, natives: dict[str, float]) -> Shape:
         out.split = True
         out.loop_lines = "d0, r1"
         out.exits = (0, 40)
+    # Drawn last: two loops on q0's lines in sequence, q1's drive line busy
+    # before them, and after them a sync of q0's drive line with it. Where
+    # both loops run out, that sync holds q0's line back once: the slack q1's
+    # drives leave is taken up once, not once for each loop.
+    if (
+        system in ("one", "plain")
+        and loops == 2
+        and not out.apart
+        and not out.late
+        and r.random() < 0.3
+    ):
+        own = ("d0", "t12", "r0")
+        out.busy = r.choice((10, 14, 18, 24))
+        out.loop_lines = "d0, r0"
+        out.rounds = [r.choice((1, 2, 3)) for _ in range(2)]
+        out.before = [changes(own, 1) for _ in range(2)]
+        out.after = [changes(own, 2) + pulses(("d0", "t12"), 2) for _ in range(2)]
+        for body in out.after:
+            r.shuffle(body)
+        out.between = [op for op in out.between if "d1" not in op]
+        out.final = ["sync(d0, d1)", _PULSES["d0"], *out.final]
     return out
 
 
@@ -678,15 +699,17 @@ def _check_view(
             if unequal and event.duration_cycles == _SHORT:
                 continue
             start = event.start_cycles
+            ran = []
             for j in shown[:before]:
                 if not groups[j]:
                     continue
                 n, leave = s.rounds[j], groups[j][0]
                 if path[j] == n:
-                    # Run out: each pulse by its own cycles.
-                    start += event.ran_out_cycles.get(leave.index, 0)
+                    ran.append(leave.index)
                 else:
                     start += path[j] * leave.round_cycles
+            # Run out: each pulse by its own cycles for the loops that do.
+            start += event.ran_out_cycles.get(tuple(sorted(ran)), 0)
             frequency, phase = reader(detail, groups, event, before, dict(enumerate(path)))
             got.append((start, event.line, frequency, phase))
         got.sort()

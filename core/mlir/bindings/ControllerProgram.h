@@ -177,10 +177,10 @@ struct ControllerRecord {
   /// left at run time (ControllerWalk::leftLoops), whose latest before it
   /// its tones follow. A pulse's: the number of the loop its tone follows.
   int64_t leftLoop = -1;
-  /// A pulse's after loops left at run time: for each that moves it where
-  /// it runs its rounds out, the loop's number (as leftLoop counts it) and
-  /// how many cycles later the pulse starts then (pulse::kRanOutCyclesAttr),
-  /// in pairs.
+  /// A pulse's after loops left at run time: for each set of them that
+  /// moves it where they run their rounds out, how many loops it holds,
+  /// their numbers (as leftLoop counts them) and how many cycles later the
+  /// pulse starts then (pulse::kRanOutCyclesAttr), one after the other.
   std::vector<int64_t> ranOutBy;
   /// With ranOutBy: how much higher than the frequency its phase is counted
   /// from its tone plays (Frame), so that a start moved by other cycles
@@ -1791,16 +1791,40 @@ struct ControllerWalk : ControllerExpressions {
       r.leftLoop = leftLoops - 1;
     }
     if (leftLoops) [[unlikely]]
-      for (auto [number, by] : llvm::enumerate(pulse::ranOutCycles(op)))
-        if (by > 0 && number < leftNumbers.size() && leftNumbers[number] >= 0) {
-          r.ranOutBy.push_back(leftNumbers[number]);
-          r.ranOutBy.push_back(by);
-          r.detuned = detuned;
-        }
+      noteRanOut(r, op, detuned);
 #endif
     if (track && kind[0] != 'w')
       trackPlayed(op);
   }
+
+#if PULSE_BINDINGS_LEAVES
+  /// `r`, the record of `op`, with each set of the loops walked so far that
+  /// moves it where they run their rounds out (ControllerRecord::ranOutBy),
+  /// and its tone's offset from its tone's own frequency (`detuned`).
+  [[gnu::cold, gnu::noinline]] void
+  noteRanOut(ControllerRecord &r, mlir::Operation *op, double detuned) {
+    llvm::ArrayRef<int64_t> by = pulse::ranOutCycles(op);
+    for (size_t set = 1; set < by.size(); ++set) {
+      if (by[set] <= 0)
+        continue;
+      llvm::SmallVector<int64_t, 4> numbers;
+      bool walked = true;
+      for (size_t number = 0; (set >> number) != 0; ++number)
+        if ((set >> number) & 1) {
+          walked =
+              walked && number < leftNumbers.size() && leftNumbers[number] >= 0;
+          if (walked)
+            numbers.push_back(leftNumbers[number]);
+        }
+      if (!walked)
+        continue;
+      r.ranOutBy.push_back(static_cast<int64_t>(numbers.size()));
+      r.ranOutBy.insert(r.ranOutBy.end(), numbers.begin(), numbers.end());
+      r.ranOutBy.push_back(by[set]);
+      r.detuned = detuned;
+    }
+  }
+#endif
 
   /// `phase` moved on by `radians`. A program shifts by the same value
   /// again and again: the grid keeps the latest one in turns, and that
@@ -2298,16 +2322,17 @@ struct ControllerWalk : ControllerExpressions {
   /// keep them where the schedule placed them. Asked where afterLeaving is
   /// not 0, once.
   [[gnu::cold, gnu::noinline]] void placeAfterLeaves() {
-    // A schedule that numbers the loops gives each op its own cycles.
+    // A schedule that numbers the loops gives each op its own cycles, where
+    // all of them run out; a record of no op (none is made so) the most
+    // any op after the loops before it moves by.
     bool own = !leftNumbers.empty();
     for (size_t k = 0; k < leftFrom.size(); ++k) {
-      auto [from, by] = leftFrom[k];
+      auto [from, most] = leftFrom[k];
       size_t to =
           k + 1 < leftFrom.size() ? leftFrom[k + 1].first : result.size();
       for (size_t i = from; i < std::min(to, result.size()); ++i) {
         ControllerRecord &r = result[i];
-        if (own)
-          by = r.op ? pulse::ranOutTotal(r.op) : 0;
+        int64_t by = own && r.op ? pulse::ranOutAll(r.op) : most;
         if (r.start)
           *r.start += by;
         if (r.end)
