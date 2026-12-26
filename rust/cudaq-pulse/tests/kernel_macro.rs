@@ -919,59 +919,58 @@ fn arithmetic_on_rust_times_matches_python_cycles() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn shaped_waveforms(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let a = k.gaussian_square(20, 0.2, 2.0, 12)?;
-    let b = k.tanh_ramp(20, 0.1, 3.0)?;
-    let product = k.wf_mul(a, b)?;
-    let derivative = k.derivative(product)?;
-    let difference = k.wf_sub(derivative, a)?;
-    let pulse = k.wf_scale_complex(difference, 0.5, 0.125)?;
-    k.drive(&mut drive, pulse)
+fn shaped_waveforms() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let a = gaussian_square(20, 0.2, 2.0, 12)?;
+    let b = tanh_ramp(20, 0.1, 3.0)?;
+    let product = wf_mul(a, b)?;
+    let derivative = derivative(product)?;
+    let difference = wf_sub(derivative, a)?;
+    let pulse = wf_scale_complex(difference, 0.5, 0.125)?;
+    drive(&mut drive, pulse)
 }
 
 #[pulse::kernel]
-fn waveform_samples_and_tones(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    k.set_frequency(drive.tone(), 5.01e9)?;
-    let gaussian = k.gaussian(24, 0.25, 4.0)?;
-    let drag = k.drag(24, 0.125, 4.0, 0.5)?;
-    let inverted = k.wf_neg(drag)?;
-    let combined = k.wf_add(gaussian, inverted)?;
-    k.drive(&mut drive, combined)?;
-    let cosine = k.cosine(24, 0.2)?;
+fn waveform_samples_and_tones() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    set_frequency(drive.tone(), 5.01e9)?;
+    let gaussian = gaussian(24, 0.25, 4.0)?;
+    let drag = drag(24, 0.125, 4.0, 0.5)?;
+    let inverted = wf_neg(drag)?;
+    let combined = wf_add(gaussian, inverted)?;
+    drive(&mut drive, combined)?;
+    let cosine = cosine(24, 0.2)?;
     let gain = pulse::Param::<f64>::new(0, "gain");
-    let scaled = k.wf_scale(cosine, -gain.expr())?;
-    k.drive(&mut drive, scaled)?;
-    let sampled = k.custom_samples(&[0.125, 0.25, 0.5, 0.25])?;
-    k.drive(&mut drive, sampled)
+    let scaled = wf_scale(cosine, -gain.expr())?;
+    drive(&mut drive, scaled)?;
+    let sampled = custom_samples(&[0.125, 0.25, 0.5, 0.25])?;
+    drive(&mut drive, sampled)
 }
 
 #[pulse::kernel]
-fn expectation_paths(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = k.qudit(0)?;
-    let q1 = k.qudit(1)?;
-    let mut drive = k.drive_line(&q0)?;
-    let mut readout = k.readout_line(&q0)?;
-    let pulse = k.square(12, 0.2)?;
-    k.drive(&mut drive, pulse)?;
-    k.expectation(&[q0], "photon_number")?;
-    k.expectation(&[q0, q1], "photon_number")?;
-    k.wait(&mut readout, 2)
+fn expectation_paths() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut drive = drive_line(&q0)?;
+    let mut readout = readout_line(&q0)?;
+    let pulse = square(12, 0.2)?;
+    drive(&mut drive, pulse)?;
+    expectation(&[q0], "photon_number")?;
+    expectation(&[q0, q1], "photon_number")?;
+    wait(&mut readout, 2)
 }
 
 #[pulse::kernel]
-fn probe_block(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut line = k.readout_line(&qudit)?;
-    k.block(pulse::BlockPolicy::Asap, "scheduled_probe", None, |k| {
-        let envelope = k.square(80, 0.05)?;
-        let probe = k.probe(&mut line, envelope)?;
-        let weights = k.square(48, 1.0)?;
-        k.acquire(probe, weights, 12, &[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])?;
-        Ok(())
+fn probe_block() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut line = readout_line(&qudit)?;
+    block(pulse::BlockPolicy::Asap, "scheduled_probe", None, {
+        let envelope = square(80, 0.05)?;
+        let probe = probe(&mut line, envelope)?;
+        let weights = square(48, 1.0)?;
+        acquire(probe, weights, 12, &[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])?;
     })
 }
 
@@ -1017,56 +1016,60 @@ fn bare_timing_blocks_record_nested_conditions_and_match_explicit_words() -> Bui
 }
 
 #[pulse::kernel]
-fn classical_feedback(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
+fn classical_feedback() -> BuildResult<()> {
     use pulse::{ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, Comparison};
 
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let probe = k.square(40, 0.05)?;
-    let measurement = k.readout(&mut readout, probe)?;
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let mut readout = readout_line(&qudit)?;
+    let probe = square(40, 0.05)?;
+    let measurement = readout(&mut readout, probe)?;
     let mut score = ClassicalFunction::new("score__1", 100.0);
     score.minimum_ns = 60.0;
     score.nominal_ns = 80.0;
     score.args = vec![ClassicalType::Bits(1), ClassicalType::F64];
     score.results = vec![ClassicalType::F64];
-    let mut call = k.submit_classical(
+    let mut call = submit_classical(
         &score,
         &[
             ClassicalArgument::Measurements(&[measurement]),
             ClassicalArgument::Numbers(&[0.5.into()]),
         ],
     )?;
-    let reply = k.wait_classical(&mut call, None)?;
+    let reply = wait_classical(&mut call, None)?;
     let [ClassicalAnswer::Number(answer)] = reply.answers.as_slice() else {
         panic!("score returns one number");
     };
-    if k.compare_classical(
+    if compare_classical(
         Comparison::Greater,
         answer.clone(),
         0.25,
         pulse::NumericType::F64,
     )? {
-        let correction = k.square(20, 0.2)?;
-        k.drive(&mut drive, correction)?;
+        let correction = square(20, 0.2)?;
+        drive(&mut drive, correction)?;
     }
     Ok(())
 }
 
 #[test]
 fn waveform_expectation_acquisition_and_classical_examples_match_python() -> BuildResult<()> {
-    for (case, observed) in [
-        ("waveform_shapes", words(shaped_waveforms)?),
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    for (case, recorded) in [
+        ("waveform_shapes", shaped_waveforms(&target)?),
         (
             "waveform_samples_and_tones",
-            words(waveform_samples_and_tones)?,
+            waveform_samples_and_tones(&target)?,
         ),
-        ("expectation_paths", words(expectation_paths)?),
-        ("probe_block", words(probe_block)?),
-        ("classical_answer", words(classical_feedback)?),
+        ("expectation_paths", expectation_paths(&target)?),
+        ("probe_block", probe_block(&target)?),
+        ("classical_answer", classical_feedback(&target)?),
     ] {
-        assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        assert_eq!(recorded.packed_words(), python_words(case), "{case}");
+        packed_opcodes::report(case, recorded.packed_words());
     }
     Ok(())
 }
