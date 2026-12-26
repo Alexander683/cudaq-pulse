@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Gate, IdleReplacement, Kernel, LoopMode, Param, compile,
+    Argument, BuildResult, CompileOptions, Gate, IdleReplacement, LoopMode, Param, compile,
     export::ExportOptions, kernel, system::QuantumSystem,
 };
 use serde_json::json;
@@ -34,17 +34,18 @@ pub fn first_idle_replacement() -> Vec<u8> {
     .expect("build the idle benchmark system");
     let target = system.target().expect("load the idle benchmark target");
     let cycles = Param::<i64>::new(0, "cycles");
-    let held = Kernel::new("held", &target, |builder| {
-        let a = builder.runtime_qudit(0)?;
-        let b = builder.runtime_qudit(1)?;
-        let mut da = builder.drive_line(&a)?;
-        let mut db = builder.drive_line(&b)?;
-        let mut readout = builder.readout_line(&a)?;
-        builder.sync(&mut [(&mut da).into(), (&mut db).into(), (&mut readout).into()])?;
-        builder.wait(&mut readout, cycles.expr())?;
-        builder.sync(&mut [(&mut da).into(), (&mut db).into(), (&mut readout).into()])
-    })
-    .expect("record the held program");
+    #[kernel]
+    fn held(cycles: Param<i64>) -> BuildResult<()> {
+        let a = runtime_qudit(0)?;
+        let b = runtime_qudit(1)?;
+        let mut da = drive_line(&a)?;
+        let mut db = drive_line(&b)?;
+        let mut readout = readout_line(&a)?;
+        sync(&mut da, &mut db, &mut readout)?;
+        wait(&mut readout, cycles.expr())?;
+        sync(&mut da, &mut db, &mut readout)
+    }
+    let held = held(&target, cycles).expect("record the held program");
     let scheduled = compile(&held, &CompileOptions::default())
         .expect("compile the held program")
         .lower_placed(&[Argument::Integer(4000)], &[0, 1])
