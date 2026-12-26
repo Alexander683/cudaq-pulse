@@ -6,7 +6,7 @@
 use std::f64::consts::{PI, TAU};
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, NS, compile,
+    BuildResult, CompileOptions, NS, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, simulate},
     system::{Coupling, QuantumSystem},
 };
@@ -21,6 +21,17 @@ const ANCILLA_LEVELS: usize = 5;
 const MODE_LEVELS: usize = 12;
 const DIMENSION: usize = ANCILLA_LEVELS * MODE_LEVELS;
 const WAIT_NS: f64 = 500.0;
+
+#[kernel]
+fn idle() -> BuildResult<()> {
+    let ancilla = qudit(0)?;
+    let mode = qudit(1)?;
+    for qudit in [ancilla, mode] {
+        let mut drive = drive_line(&qudit)?;
+        wait(&mut drive, NS.checked_scale(WAIT_NS)?)?;
+    }
+    Ok(())
+}
 
 fn exact_shift() -> f64 {
     // Exchange preserves total excitation. The single-excitation eigenvalues
@@ -73,15 +84,7 @@ fn main() -> ExampleResult {
         "model": {"kind": "oscillator", "levels": {"0": ANCILLA_LEVELS, "1": MODE_LEVELS}},
     }))?;
     let target = system.target()?;
-    let kernel = Kernel::new("idle", &target, |builder| {
-        let ancilla = builder.qudit(0)?;
-        let mode = builder.qudit(1)?;
-        for qudit in [ancilla, mode] {
-            let mut drive = builder.drive_line(&qudit)?;
-            builder.wait(&mut drive, NS.checked_scale(WAIT_NS)?)?;
-        }
-        Ok(())
-    })?;
+    let kernel = idle(&target)?;
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     assert_eq!(program.duration()?.as_nanoseconds(), WAIT_NS);
 

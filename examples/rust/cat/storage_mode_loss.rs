@@ -6,7 +6,7 @@
 mod storage_mode;
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, Param, SimOptions, compile, simulate_sweep,
+    Argument, BuildResult, CompileOptions, Param, SimOptions, compile, kernel, simulate_sweep,
     simulation::{Complex64, CpuProgramOptions},
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -14,6 +14,14 @@ use storage_mode::{CPU_TOLERANCE, LEVELS, observables, target};
 
 const BETA: f64 = 2.0;
 const T1_US: f64 = 1.0;
+
+#[kernel]
+fn idle_mode() -> BuildResult<()> {
+    let wait_cycles = Param::<i64>::new(0, "wait_cycles");
+    let mode = qudit(0)?;
+    let mut drive = drive_line(&mode)?;
+    wait(&mut drive, wait_cycles.expr())
+}
 
 fn coherent(beta: f64) -> [Complex64; LEVELS] {
     let mut amplitudes = [Complex64::default(); LEVELS];
@@ -34,12 +42,7 @@ fn coherent(beta: f64) -> [Complex64; LEVELS] {
 
 fn main() -> ExampleResult {
     let target = target("lossy-storage-mode", T1_US)?;
-    let wait_cycles = Param::<i64>::new(0, "wait_cycles");
-    let kernel = Kernel::new("idle_mode", &target, |builder| {
-        let mode = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&mode)?;
-        builder.wait(&mut drive, wait_cycles.expr())
-    })?;
+    let kernel = idle_mode(&target)?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
 
     let waits_ns = [250, 500, 1000];

@@ -6,7 +6,7 @@
 mod storage_mode;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, NS, SimOptions, Target, compile, simulate,
+    BuildResult, CompileOptions, NS, SimOptions, compile, kernel, simulate,
     simulation::CpuProgramOptions,
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -16,25 +16,29 @@ const RATE: f64 = 0.1;
 const LENGTH_NS: f64 = 40.0;
 const SHOTS: usize = 2000;
 
-fn displacement(target: &Target, count: bool) -> BuildResult<Kernel<'_>> {
-    let name = if count {
-        "displace_and_count"
-    } else {
-        "displace"
-    };
-    Kernel::new(name, target, |builder| {
-        let mode = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&mode)?;
-        let pulse = builder.square(NS.checked_scale(LENGTH_NS)?, RATE)?;
-        builder.drive(&mut drive, pulse)?;
-        if count {
-            let mut readout = builder.readout_line(&mode)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let pulse = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-            builder.readout(&mut readout, pulse)?;
-        }
-        Ok(())
-    })
+#[kernel(helper)]
+fn displacement(count: bool) -> BuildResult<()> {
+    let mode = qudit(0)?;
+    let mut drive_line = drive_line(&mode)?;
+    let pulse = square(NS.checked_scale(LENGTH_NS)?, RATE)?;
+    drive(&mut drive_line, pulse)?;
+    if count {
+        let mut readout_line = readout_line(&mode)?;
+        sync(&mut drive_line, &mut readout_line)?;
+        let pulse = square(NS.checked_scale(200.0)?, 0.05)?;
+        readout(&mut readout_line, pulse)?;
+    }
+    Ok(())
+}
+
+#[kernel]
+fn displace() -> BuildResult<()> {
+    inline(displacement(false))
+}
+
+#[kernel]
+fn displace_and_count() -> BuildResult<()> {
+    inline(displacement(true))
 }
 
 fn main() -> ExampleResult {
@@ -51,7 +55,7 @@ fn main() -> ExampleResult {
         dt_ns: Some(0.1),
         ..SimOptions::default()
     };
-    let displace = compile(&displacement(&target, false)?, &options)?.lower(&[])?;
+    let displace = compile(&displace(&target)?, &options)?.lower(&[])?;
     let result = simulate(&displace, &physics)?;
     assert_eq!(result.density.dimension(), LEVELS);
 
@@ -79,7 +83,7 @@ fn main() -> ExampleResult {
     println!("purity {purity:.9}");
 
     // An ideal readout of this mode has one outcome per photon number.
-    let count = compile(&displacement(&target, true)?, &options)?.lower(&[])?;
+    let count = compile(&displace_and_count(&target)?, &options)?.lower(&[])?;
     let counted = simulate(
         &count,
         &SimOptions {
