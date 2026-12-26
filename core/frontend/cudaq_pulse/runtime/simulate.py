@@ -2947,10 +2947,11 @@ def _warn_coarse_step(
 class _Batch:
     """Initial density matrices stacked (batch x dim x dim), which
     a process map (``runtime._map``) passes as ``initial_state`` so that one run of the
-    stepper evolves them all: only a program without measurements, calls
-    or expectations on the CPU backend is run so (``_simulate_compiled``);
-    any other refuses it with ``_UnbatchedError``, and its states run one by
-    one."""
+    stepper evolves them all: only a program without calls or expectations,
+    with the ideal readout, on the CPU backend is run so
+    (``_simulate_compiled``); any other refuses it with ``_UnbatchedError``,
+    and its states run one by one. A measurement is applied to the stack as
+    the sum of its projections (``_through_measurements``)."""
 
     __slots__ = ("states",)
 
@@ -2983,17 +2984,23 @@ class _UnbatchedError(Exception):
 def _batch_refused(lowered: Any, backend: str) -> bool:
     """Whether a process map (``runtime._map``) runs the states of *lowered* one at a time
     without trying a batch: on the GPU, and for a program that calls
-    functions, measures or takes expectations (what ``_simulate_compiled``
-    refuses a ``_Batch`` for), found from its module without a simulation.
-    A module that cannot say is tried; the simulation refuses it."""
-    if backend != "cpu" or bool(getattr(lowered, "classical", None)):
+    functions, selects values by outcomes or takes expectations (what
+    ``_simulate_compiled`` refuses a ``_Batch`` for), found from its module
+    without a simulation. A module that cannot say is tried; the simulation
+    refuses it."""
+    if (
+        backend != "cpu"
+        or bool(getattr(lowered, "classical", None))
+        or bool(getattr(lowered, "runtime_selects", False))
+    ):
         return True
     try:
-        return lowered._module.next_measurement([]) is not None
+        lowered._module.next_measurement([])
     except _ExpectationsHeldError:
         return True
     except Exception:
         return False
+    return False
 
 
 class _IQSource:
@@ -3428,7 +3435,7 @@ def _simulate_compiled(
             iq=iq,
             tree=tree,
         )
-    if batch and (tree or backend != "cpu"):
+    if batch and (tree or backend != "cpu" or compiled.runtime_selects):
         # A process map's states run one at a time: refused before any module
         # is made for them.
         raise _UnbatchedError
@@ -3466,15 +3473,12 @@ def _simulate_compiled(
         module = module.resolve_selects()
         lock = threading.RLock()
     if batch:
-        # A program that takes expectations, or measures before it ends,
-        # runs a process map's states one at a time: refused as soon as its
-        # module is chosen.
+        # A program that takes expectations runs a process map's states one at
+        # a time: refused as soon as its module is chosen.
         try:
-            found = module.next_measurement([])
+            module.next_measurement([])
         except _ExpectationsHeldError:
             raise _UnbatchedError from None
-        if found is not None and (t_end is None or found[4] <= t_end):
-            raise _UnbatchedError
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -3676,15 +3680,20 @@ def _batched(
 ) -> SimulationResult:
     """The states of *batch* evolved together over the program by the CPU
     backend: its ``density_matrix`` stacks theirs, in order. A program that
-    measures before it ends, calls functions or takes expectations, and the
-    GPU backend, refused the batch before (``_simulate_compiled``)."""
+    calls functions or takes expectations, and the GPU backend, refused the
+    batch before (``_simulate_compiled``); a program whose arms cannot be
+    summed where its measurements end refuses it here."""
     dim = math.prod(dims)
     if batch.states.shape[1:] != (dim, dim):
         raise _UnbatchedError
     engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
     states = batch.states
-    if t_end > t_start:
-        states = engine.evolve(states, [], t_start, t_end)
+    first = module.next_measurement([])
+    if first is None or first[4] > t_end:
+        if t_end > t_start:
+            states = engine.evolve(states, [], t_start, t_end)
+    else:
+        states = _through_measurements(module, engine, dims, qudits, states, t_start, t_end)
     return SimulationResult(
         density_matrix=np.asarray(states),
         dims=dims,
@@ -3693,6 +3702,130 @@ def _batched(
         branches=[],
         times_ns=(t_start, t_end),
     )
+
+
+# Two times within this many ns are one: the end of an arm and the time of a
+# join come from the same cycles, so they differ by rounding only.
+_JOIN_TOLERANCE_NS = 1e-9
+
+_Entry = tuple[int, ...]
+_PathKey = tuple[_Entry, ...]
+
+
+def _through_measurements(
+    module: Any,
+    engine: _Backend,
+    dims: tuple[int, ...],
+    qudits: tuple[int, ...],
+    states: npt.NDArray[np.complex128],
+    t_start: float,
+    t_end: float,
+) -> npt.NDArray[np.complex128]:
+    """The stack *states* evolved over the program, which measures before it
+    ends, and summed over every path of outcomes (the result's average).
+
+    A measurement ends a stretch: the stack of each path is evolved to the
+    end of the path's next measurement (``next_measurement``), as one run of
+    ``engine.evolve`` for all its states, and then replaced by one stack per
+    outcome, its projection (unnormalized: the weights stay in the states).
+    Paths that no later part of the program tells apart are one stack: the
+    outcome of a measurement that nothing reads (``outcome_reads``) is
+    summed over as soon as it is made, which is the measurement as a channel;
+    the outcome of one that a branch reads is summed over once the arms of
+    its branches have ended, and nothing reads it after. A tone change on a
+    branch moves the tone every later drive plays with, so a program that
+    holds one keeps the paths of every outcome that is read apart to the end,
+    and a program whose reads the walk cannot name keeps every path apart.
+    The paths are then summed where the program ends, as ``simulate`` sums
+    its branches; the stretches are the same ones it evolves, so a stack
+    holds what each of its states would give alone. Paths kept apart double
+    with each measurement read: once the stacks waiting to run or to be
+    split pass ``_MAP_PATHS_BYTES``, the batch is refused with
+    ``_UnbatchedError``, and the map runs its states one at a time.
+    """
+    from ._map import _MAP_PATHS_BYTES
+
+    mode = {q: i for i, q in enumerate(qudits)}
+    joinable = not module.tones_on_branches()
+    # Stacks to run to their path's next measurement, by (path, time); stacks
+    # at the end of that measurement, by (path, time, measurement).
+    ready: dict[tuple[_PathKey, float], Any] = {}
+    arrived: dict[tuple[_PathKey, float, tuple[Any, ...]], Any] = {}
+    done: list[Any] = []
+
+    def listed(path: _PathKey) -> list[list[int]]:
+        return [list(entry) for entry in path]
+
+    def retire(path: _PathKey, t: float) -> _PathKey:
+        """*path*, with outcome 0 put for each measurement that nothing reads
+        from *t* on, which every path of the other outcomes of it shares."""
+        if not any(entry[-1] != 0 for entry in path):
+            return path
+        ended, unrun, unnamed = module.outcome_reads(listed(path))
+        if unnamed:
+            return path
+        ends = {(index, tuple(iteration)): ns for index, iteration, ns in ended}
+        held = {(index, tuple(iteration)) for index, iteration in unrun}
+        kept: list[_Entry] = []
+        for entry in path:
+            key = (entry[0], entry[1:-1])
+            if entry[-1] != 0 and key not in held:
+                end = ends.get(key)
+                if end is None or (joinable and end <= t + _JOIN_TOLERANCE_NS):
+                    entry = (*entry[:-1], 0)
+            kept.append(entry)
+        return tuple(kept)
+
+    def put(table: dict[Any, Any], key: Any, stack: Any) -> None:
+        table[key] = table[key] + stack if key in table else stack
+
+    def stage(path: _PathKey, t: float, stack: Any) -> None:
+        put(ready, (retire(path, t), t), stack)
+
+    def advance(path: _PathKey, t: float, stack: Any) -> None:
+        entries = listed(path)
+        found = module.next_measurement(entries)
+        if found is None or found[4] > t_end:
+            if t_end > t:
+                stack = engine.evolve(stack, entries, t, t_end)
+            done.append(stack)
+            return
+        end = found[4]
+        if end > t:
+            stack = engine.evolve(stack, entries, t, end)
+        t = max(end, t)
+        joined = retire(path, t)
+        if joined != path and module.next_measurement(listed(joined)) != found:
+            joined = path
+        measurement = (found[0], tuple(found[1]), found[2], found[3], found[4])
+        put(arrived, (joined, t, measurement), stack)
+
+    def split(path: _PathKey, t: float, measurement: tuple[Any, ...], stack: Any) -> None:
+        index, iteration, qudit = measurement[:3]
+        if qudit not in mode:
+            raise _UnbatchedError
+        slot = mode[qudit]
+        for k in range(dims[slot]):
+            stage((*path, (index, *iteration, k)), t, engine.project(stack, dims, slot, k))
+
+    stage((), t_start, states)
+    while ready or arrived:
+        next_ready = min((key[1] for key in ready), default=math.inf)
+        next_arrival = min((key[1] for key in arrived), default=math.inf)
+        # Every stack that reaches a time is there before the stacks of that
+        # time are split.
+        if next_ready <= next_arrival:
+            ready_key = next(key for key in ready if key[1] == next_ready)
+            advance(*ready_key, ready.pop(ready_key))
+        else:
+            arrived_key = next(key for key in arrived if key[1] == next_arrival)
+            split(*arrived_key, arrived.pop(arrived_key))
+        if (len(ready) + len(arrived)) * states.nbytes > _MAP_PATHS_BYTES:
+            raise _UnbatchedError
+    total = done[0]
+    for stack in done[1:]:
+        total = total + stack
+    return total  # type: ignore[no-any-return]
 
 
 def _simulate_members(
@@ -4784,6 +4917,10 @@ _ADAPTIVE_FROM = 4
 # The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
 # formed at once.
 _RK4_BLOCK = 256
+# The fewest RK4 steps under one Hamiltonian without jumps taken in its
+# eigenbasis (_Stepper._rk4_eigen): its eigendecomposition and four products
+# cost about as much as 5 to 7 steps (64 to 512 levels, one core).
+_EIGEN_FROM = 8
 
 # The drive coefficients of the members of a sweep that step together take
 # at most about this many bytes, and as many again while they are stacked.
@@ -4968,6 +5105,12 @@ class _Stepper:
                 return rho
         self.done += n
         if not self._exact_pays(n, hamiltonian):
+            if (
+                not self.jumps
+                and n >= _EIGEN_FROM
+                and np.array_equal(hamiltonian, hamiltonian.conj().T)
+            ):
+                return self._rk4_eigen(rho, hamiltonian, n)
             hs = np.broadcast_to(hamiltonian, (n * 3, self.dim, self.dim))
             return self._rk4(rho, (hs,))
         key = (self.key, "exact", values.tobytes(), n)
@@ -5099,6 +5242,24 @@ class _Stepper:
         hs: npt.NDArray[np.complex128] = np.tensordot(coefficients, self.operators, axes=1)
         hs += self.static
         return hs
+
+    def _rk4_eigen(self, rho: Any, hamiltonian: npt.NDArray[np.complex128], n: int) -> Any:
+        """*n* RK4 steps under one Hamiltonian H and no jumps, the steps
+        ``_rk4`` takes, in the eigenbasis of H. There the Lindbladian
+        multiplies r_ij by z_ij / h = -i (E_i - E_j), and so a step by
+        P(z_ij), P(z) = 1 + z + z^2/2 + z^3/6 + z^4/24, the polynomial of
+        RK4 on a constant linear equation: n steps multiply r_ij by
+        P(z_ij)^n. The same map as stepping, with its truncation error, at
+        the cost of one eigendecomposition and four products."""
+        energies, vectors = np.linalg.eigh(hamiltonian)
+        adjoint = vectors.conj().T
+        z = -1j * self.h * (energies[:, None] - energies[None, :])
+        with np.errstate(over="ignore", invalid="ignore"):
+            factor = (1.0 + z * (1.0 + z / 2.0 * (1.0 + z / 3.0 * (1.0 + z / 4.0)))) ** n
+            out = vectors @ ((adjoint @ rho @ vectors) * factor) @ adjoint
+        if not _bounded(out, rho):
+            raise _DivergedError(self.h)
+        return out
 
     def _rk4(self, rho: Any, parts: Iterable[npt.NDArray[np.complex128]]) -> Any:
         """RK4 steps on *rho*, each under three Hamiltonians (its start,
