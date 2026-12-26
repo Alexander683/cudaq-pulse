@@ -5,6 +5,7 @@
 
 mod cat;
 mod crosstalk;
+mod display;
 pub mod drift;
 mod measurement;
 mod neutral_atom;
