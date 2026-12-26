@@ -4,8 +4,10 @@
 use cudaq_pulse::{
     Argument, BuildResult, CompileError, CompileOptions, CompiledKernel, CouplingPlacement,
     CouplingPump, Detail, Error, ErrorKind, Gate, NS, Param, Scheduled, Target, compile,
-    export::ExportOptions, kernel,
+    export::{ControllerProgram, EventKind, ExportOptions, sample_waveform},
+    kernel,
 };
+use cudaq_pulse_examples::backend_examples::coupling::coupling_pulses;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -204,5 +206,77 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("this program holds a coupling line, which is not exported");
     // [/docs:export_refusal]
+
+    // [docs:transmon_backend]
+    docs_snippets::region("transmon_backend"); // docs:hide
+    let pulses = coupling_pulses(&safe_flux)?;
+    let sampled: Vec<_> = pulses
+        .iter()
+        .map(|pulse| (pulse.line, pulse.start, pulse.samples.re.len()))
+        .collect();
+    println!("{sampled:?}");
+    let rest = safe_flux
+        .without_coupling_lines()?
+        .ok_or("expected a flux line")?;
+    let bytes = rest.export_v2(&ExportOptions::new("transmon_surface17", &transmons))?;
+    let program = ControllerProgram::from_bytes(&bytes)?;
+    let events = event_starts(&program)?;
+    println!("{events:?}");
+    // [/docs:transmon_backend]
+    assert_eq!(sampled, [(0, 80, 160)]);
+    assert_eq!(events, [(EventKind::Drive, 0), (EventKind::Drive, 240)]);
+
+    // [docs:cat_backend]
+    docs_snippets::region("cat_backend"); // docs:hide
+    let detail = safe_pump.detail()?;
+    let line = detail
+        .lines
+        .iter()
+        .position(|line| line.role == "coupling")
+        .ok_or("expected a pump line")?;
+    let pump = detail
+        .pulses
+        .iter()
+        .find(|pulse| pulse.line == Some(line))
+        .ok_or("expected a pump pulse")?;
+    let waveform = pump
+        .waveform
+        .and_then(|index| detail.waveform(index))
+        .ok_or("expected the pump envelope")?;
+    let duration = pump.duration_cycles.ok_or("expected the pump duration")?;
+    let samples = sample_waveform(waveform, duration, 1, 1)?;
+    let start = pump.start_cycles.ok_or("expected the pump start")?;
+    let frequency = pump.frequency_hz.ok_or("expected the pump frequency")?;
+    let phase = pump.phase_rad.ok_or("expected the pump phase")?;
+    println!("{:?}", [(line, start, samples.re.len())]);
+    println!(
+        "I/Q at cycle 100: ({}, {})",
+        samples.re[100], samples.im[100]
+    );
+    println!("tone: {frequency:.1} Hz, {phase:.1} rad");
+    let rest = safe_pump
+        .without_coupling_lines()?
+        .ok_or("expected a pump line")?;
+    let bytes = rest.export_v2(&ExportOptions::new("cat_chain:2", &cats))?;
+    let program = ControllerProgram::from_bytes(&bytes)?;
+    let events = event_starts(&program)?;
+    println!("{events:?}");
+    // [/docs:cat_backend]
+    assert_eq!((line, start, samples.re.len()), (0, 0, 200));
+    assert_eq!((samples.re[100], samples.im[100]), (0.05, 0.0));
+    assert_eq!((frequency, phase), (1.0e9, 0.0));
+    assert!(pump.iteration.is_empty());
+    assert_eq!(events, [(EventKind::Drive, 0)]);
     Ok(())
+}
+
+fn event_starts(program: &ControllerProgram) -> Result<Vec<(EventKind, i64)>, &'static str> {
+    program
+        .events
+        .iter()
+        .map(|event| {
+            let start = event.start_cycles.ok_or("expected a scheduled event")?;
+            Ok((event.kind, start))
+        })
+        .collect()
 }
