@@ -2330,6 +2330,12 @@ static mlir::LogicalResult checkLeaves(mlir::func::FuncOp function,
   return mlir::failure(found.wasInterrupted());
 }
 
+/// Whether `op` fetches a line: a drive, readout or coupling line.
+static bool isLineFetch(mlir::Operation *op) {
+  return mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+         op->getName().getStringRef() == "pulse.get_coupling_line";
+}
+
 /// A loop left at run time (not run out) holds every line of the
 /// controllers that play its lines (and every line of no known
 /// controller): a line it does not use is carried through it, so that its
@@ -2342,9 +2348,9 @@ static mlir::LogicalResult checkLeaves(mlir::func::FuncOp function,
 /// under alap, what comes before it on such a line ends by its start, and
 /// by its first leave point on a line nothing before it uses. Another
 /// controller is not told the loop's outcome: its lines keep their times.
-static void holdLinesInLeftLoops(mlir::func::FuncOp function) {
+static mlir::LogicalResult holdLinesInLeftLoops(mlir::func::FuncOp function) {
   if (function.getBody().getBlocks().size() != 1)
-    return;
+    return mlir::success();
   mlir::Block &block = function.getBody().front();
   auto module = function->getParentOfType<mlir::ModuleOp>();
   const pulse::Controllers controllers =
@@ -2380,30 +2386,59 @@ static void holdLinesInLeftLoops(mlir::func::FuncOp function) {
       }
       return false;
     };
-    // A line of these controllers first fetched after the loop is held as
-    // well: its fetch (which takes no time) moves up to the loop.
-    for (mlir::Operation &after : llvm::make_early_inc_range(llvm::make_range(
-             std::next(mlir::Block::iterator(here)), block.end()))) {
-      if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(after) &&
-          after.getName().getStringRef() != "pulse.get_coupling_line")
+    // A line of these controllers first fetched after the loop, at any
+    // depth, is held as well: its fetch (which takes no time) moves up to
+    // the loop, out of the arms of ifs it is in, with its qudit where a
+    // pure op of no operands makes that after the loop too. A second fetch
+    // of a line moved up so (in the other arm of an if) takes the first
+    // one's values. A fetch that cannot move up (in another loop, or of a
+    // value made after the loop otherwise) is refused.
+    llvm::SmallVector<mlir::Operation *, 4> fetches, moved;
+    for (mlir::Operation &after :
+         llvm::make_range(std::next(mlir::Block::iterator(here)), block.end()))
+      after.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+        if (isLineFetch(op))
+          fetches.push_back(op);
+      });
+    mlir::Operation *top = function.getOperation();
+    for (mlir::Operation *fetch : fetches) {
+      if (fetch->getNumResults() == 0 || !told(fetch->getResult(0)))
         continue;
-      // Its qudit, made after the loop too by an op of no operands, moves
-      // with it.
+      bool inIfs = true;
+      for (mlir::Operation *up = fetch->getParentOp(); up != top;
+           up = up->getParentOp())
+        inIfs = inIfs && mlir::isa<mlir::scf::IfOp>(up);
       llvm::SmallVector<mlir::Operation *, 2> made;
-      bool ready = llvm::all_of(after.getOperands(), [&](mlir::Value v) {
+      auto movable = [&](mlir::Value v) {
         mlir::Operation *def = v.getDefiningOp();
-        if (!def || def->getBlock() != &block || def->isBeforeInBlock(here))
+        if (!def)
+          return mlir::cast<mlir::BlockArgument>(v).getOwner() == &block;
+        if (def->getBlock() == &block && def->isBeforeInBlock(here))
           return true;
-        if (def->getNumOperands() != 0 || def->getNumRegions() != 0)
+        if (def->getNumOperands() != 0 || def->getNumRegions() != 0 ||
+            !mlir::isPure(def))
           return false;
         made.push_back(def);
         return true;
+      };
+      if (!inIfs || !llvm::all_of(fetch->getOperands(), movable))
+        return fetch->emitError(
+            "this line is fetched after a loop that is left at run time, on "
+            "a controller that loop runs on, where its fetch cannot move up "
+            "to the loop; fetch the line before the loop");
+      auto same = llvm::find_if(moved, [&](mlir::Operation *first) {
+        return first->getName() == fetch->getName() &&
+               llvm::equal(first->getOperands(), fetch->getOperands());
       });
-      if (!ready || after.getNumResults() == 0 || !told(after.getResult(0)))
+      if (same != moved.end()) {
+        fetch->replaceAllUsesWith((*same)->getResults());
+        fetch->erase();
         continue;
+      }
       for (mlir::Operation *def : made)
         def->moveBefore(here);
-      after.moveBefore(here);
+      fetch->moveBefore(here);
+      moved.push_back(fetch);
     }
     llvm::SmallVector<mlir::Value, 4> extra;
     auto consider = [&](mlir::Value value) {
@@ -2428,9 +2463,7 @@ static void holdLinesInLeftLoops(mlir::func::FuncOp function) {
     mlir::Operation *before = nullptr;
     bool touched = llvm::any_of(extra, [](mlir::Value line) {
       mlir::Operation *def = line.getDefiningOp();
-      return def &&
-             !mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(def) &&
-             def->getName().getStringRef() != "pulse.get_coupling_line";
+      return def && !isLineFetch(def);
     });
     if (touched) {
       llvm::SmallVector<mlir::Value, 8> lines;
@@ -2494,6 +2527,7 @@ static void holdLinesInLeftLoops(mlir::func::FuncOp function) {
          llvm::zip(fresh, grown->getResults().drop_front(carried)))
       line.replaceAllUsesExcept(out, before ? before : grown);
   }
+  return mlir::success();
 }
 
 /// Whether alap places `function`, which holds a loop left at run time:
@@ -10910,24 +10944,25 @@ private:
     const pulse::Controllers owners =
         module ? pulse::Controllers(module) : pulse::Controllers();
     pulse::AllocationTracer trace;
-    // A value that is not a line (a tone, a measurement) is there once
-    // every controller of the loop's lines has left it.
+    // A tone of a line is there when its line's controller has left the
+    // loop; another value (a measurement, a tone of no line) once every
+    // controller of the loop's lines has.
+    auto exitOf = [&](mlir::Value value) {
+      return loopExitCycles(loop, owners.enabled() ? owners.of(value, trace)
+                                                   : kAnyOwner);
+    };
     int64_t own = 0;
     for (mlir::Value result : loop.getResults())
       if (isLineType(result.getType()))
-        own = std::max(own, loopExitCycles(loop, owners.enabled()
-                                                     ? owners.of(result, trace)
-                                                     : kAnyOwner));
+        own = std::max(own, exitOf(result));
     for (mlir::Value result : loop.getResults()) {
       if (!isTimedType(result.getType())) {
         placed.push_back(-1);
         continue;
       }
-      int64_t exit =
-          !isLineType(result.getType())
-              ? own
-              : loopExitCycles(loop, owners.enabled() ? owners.of(result, trace)
-                                                      : kAnyOwner);
+      bool ownsOne = isLineType(result.getType()) ||
+                     (owners.enabled() && owners.of(result, trace) >= 0);
+      int64_t exit = ownsOne ? exitOf(result) : own;
       int64_t there = at + exit;
       most = std::max(most, ready(result) - there);
       // Backward, under alap, the loop's last round ends where it ends
@@ -19515,8 +19550,8 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
     bool kept = false;
     if (mlir::failed(checkLeaves(function, resources, withCalls, kept)))
       return mlir::failure();
-    if (kept)
-      holdLinesInLeftLoops(function);
+    if (kept && mlir::failed(holdLinesInLeftLoops(function)))
+      return mlir::failure();
     if (kept && isAlap && !alapAroundLeaves(function))
       isAlap = false;
   }
