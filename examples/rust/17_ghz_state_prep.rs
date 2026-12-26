@@ -3,8 +3,8 @@
 
 //! Schedule a three-qudit GHZ sequence and a counted loop of echoed gates.
 
-use cudaq_pulse::{BuildResult, DriveLine, KernelBuilder, NS, Target, Waveform};
-use cudaq_pulse_examples::{ExampleResult, report_drives, transmon_target};
+use cudaq_pulse::{BuildResult, DriveLine, LoopMode, NS, Target, Waveform, kernel};
+use cudaq_pulse_examples::{ExampleResult, report_kernel_drives, transmon_target};
 
 struct EchoedGate {
     sx: Waveform,
@@ -13,68 +13,59 @@ struct EchoedGate {
     inverse_cr: Waveform,
 }
 
-impl EchoedGate {
-    fn new(kernel: &mut KernelBuilder<'_>) -> ExampleResult<Self> {
-        let x_duration = NS.checked_scale(20.0)?;
-        let sigma = NS.checked_scale(5.0)?;
-        let beta = NS.checked_scale(0.25)?;
-        let cr_duration = NS.checked_scale(100.0)?;
-        let cr_width = NS.checked_scale(80.0)?;
-        Ok(Self {
-            sx: kernel.drag(x_duration.clone(), 0.25, sigma.clone(), beta.clone())?,
-            x: kernel.drag(x_duration, 0.50, sigma.clone(), beta)?,
-            cr: kernel.gaussian_square(
-                cr_duration.clone(),
-                0.05,
-                sigma.clone(),
-                cr_width.clone(),
-            )?,
-            inverse_cr: kernel.gaussian_square(cr_duration, -0.05, sigma, cr_width)?,
-        })
-    }
-
-    fn hadamard(&self, kernel: &mut KernelBuilder<'_>, line: &mut DriveLine) -> BuildResult<()> {
-        // Preserve the phase angles of the Python example.
-        kernel.shift_phase(line.tone(), 314_159.0 / 100_000.0)?;
-        kernel.drive(line, self.sx)?;
-        kernel.shift_phase(line.tone(), 15_708.0 / 10_000.0)
-    }
-
-    fn cnot(
-        &self,
-        kernel: &mut KernelBuilder<'_>,
-        control: &mut DriveLine,
-        target: &mut DriveLine,
-    ) -> BuildResult<()> {
-        let tone = target.tone();
-        kernel.drive(target, self.sx)?;
-        kernel.drive_with_tone(control, self.cr, tone)?;
-        kernel.drive(control, self.x)?;
-        kernel.drive_with_tone(control, self.inverse_cr, tone)?;
-        kernel.drive(target, self.sx)
-    }
+#[kernel(helper)]
+fn echoed_gate() -> BuildResult<EchoedGate> {
+    let x_duration = NS.checked_scale(20.0)?;
+    let sigma = NS.checked_scale(5.0)?;
+    let beta = NS.checked_scale(0.25)?;
+    let cr_duration = NS.checked_scale(100.0)?;
+    let cr_width = NS.checked_scale(80.0)?;
+    Ok(EchoedGate {
+        sx: drag(x_duration.clone(), 0.25, sigma.clone(), beta.clone())?,
+        x: drag(x_duration, 0.50, sigma.clone(), beta)?,
+        cr: gaussian_square(cr_duration.clone(), 0.05, sigma.clone(), cr_width.clone())?,
+        inverse_cr: gaussian_square(cr_duration, -0.05, sigma, cr_width)?,
+    })
 }
 
-fn ghz_3(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit_0 = kernel.qudit(0)?;
-    let qudit_1 = kernel.qudit(1)?;
-    let qudit_2 = kernel.qudit(2)?;
-    let mut line_0 = kernel.drive_line(&qudit_0)?;
-    let mut line_1 = kernel.drive_line(&qudit_1)?;
-    let mut line_2 = kernel.drive_line(&qudit_2)?;
-    let gate = EchoedGate::new(&mut kernel)?;
+#[kernel(helper)]
+fn hadamard(gate: &EchoedGate, line: &mut DriveLine) -> BuildResult<()> {
+    // Preserve the phase angles of the Python example.
+    shift_phase(line.tone(), 314_159.0 / 100_000.0)?;
+    drive(line, gate.sx)?;
+    shift_phase(line.tone(), 15_708.0 / 10_000.0)
+}
 
-    gate.hadamard(&mut kernel, &mut line_0)?;
-    kernel.sync(&mut [(&mut line_0).into(), (&mut line_1).into()])?;
-    gate.cnot(&mut kernel, &mut line_0, &mut line_1)?;
-    kernel.sync(&mut [
-        (&mut line_0).into(),
-        (&mut line_1).into(),
-        (&mut line_2).into(),
-    ])?;
-    gate.cnot(&mut kernel, &mut line_1, &mut line_2)?;
-    report_drives(
+#[kernel(helper)]
+fn cnot(gate: &EchoedGate, control: &mut DriveLine, target: &mut DriveLine) -> BuildResult<()> {
+    let tone = target.tone();
+    drive(target, gate.sx)?;
+    drive_with_tone(control, gate.cr, tone)?;
+    drive(control, gate.x)?;
+    drive_with_tone(control, gate.inverse_cr, tone)?;
+    drive(target, gate.sx)
+}
+
+#[kernel]
+fn ghz_3() -> BuildResult<()> {
+    let qudit_0 = qudit(0)?;
+    let qudit_1 = qudit(1)?;
+    let qudit_2 = qudit(2)?;
+    let mut line_0 = drive_line(&qudit_0)?;
+    let mut line_1 = drive_line(&qudit_1)?;
+    let mut line_2 = drive_line(&qudit_2)?;
+    let gate = inline(echoed_gate())?;
+
+    inline(hadamard(&gate, &mut line_0))?;
+    sync(&mut line_0, &mut line_1)?;
+    inline(cnot(&gate, &mut line_0, &mut line_1))?;
+    sync(&mut line_0, &mut line_1, &mut line_2)?;
+    inline(cnot(&gate, &mut line_1, &mut line_2))
+}
+
+fn check_ghz_3(target: &Target) -> ExampleResult {
+    let kernel = ghz_3(target)?;
+    report_kernel_drives(
         target,
         &kernel,
         "ghz_3",
@@ -95,21 +86,24 @@ fn ghz_3(target: &Target) -> ExampleResult {
     )
 }
 
-fn ghz_n(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit_0 = kernel.qudit(0)?;
-    let qudit_1 = kernel.qudit(1)?;
-    let mut line_0 = kernel.drive_line(&qudit_0)?;
-    let mut line_1 = kernel.drive_line(&qudit_1)?;
-    let gate = EchoedGate::new(&mut kernel)?;
+#[kernel]
+fn ghz_n() -> BuildResult<()> {
+    let qudit_0 = qudit(0)?;
+    let qudit_1 = qudit(1)?;
+    let mut line_0 = drive_line(&qudit_0)?;
+    let mut line_1 = drive_line(&qudit_1)?;
+    let gate = inline(echoed_gate())?;
 
-    gate.hadamard(&mut kernel, &mut line_0)?;
+    inline(hadamard(&gate, &mut line_0))?;
     // The Python example illustrates the loop with the same pair each round.
-    kernel.repeat(0, 4, 1, |kernel| {
-        kernel.sync(&mut [(&mut line_0).into(), (&mut line_1).into()])?;
-        gate.cnot(kernel, &mut line_0, &mut line_1)
-    })?;
+    repeat(0..4, LoopMode::Recorded, {
+        sync(&mut line_0, &mut line_1)?;
+        inline(cnot(&gate, &mut line_0, &mut line_1))?;
+    })
+}
 
+fn check_ghz_n(target: &Target) -> ExampleResult {
+    let kernel = ghz_n(target)?;
     let mut expected = vec![(0, 0, 40)];
     for round in 0..4 {
         let start = 40 + round * 520;
@@ -121,12 +115,12 @@ fn ghz_n(target: &Target) -> ExampleResult {
             (1, start + 480, 40),
         ]);
     }
-    report_drives(target, &kernel, "ghz_n", &[], &expected)
+    report_kernel_drives(target, &kernel, "ghz_n", &[], &expected)
 }
 
 fn main() -> ExampleResult {
     let target = transmon_target()?;
-    ghz_3(&target)?;
-    ghz_n(&target)?;
+    check_ghz_3(&target)?;
+    check_ghz_n(&target)?;
     Ok(())
 }
