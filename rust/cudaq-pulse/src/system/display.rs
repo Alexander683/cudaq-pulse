@@ -6,8 +6,8 @@ use std::fmt::{self, Display};
 use serde_json::Value;
 
 use super::{
-    Calibration, Coupling, DispersiveReadout, Drive, Frequency, Problem, QuantumSystem, ReadoutChi,
-    ReadoutCrosstalk, ResidualZZ,
+    Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, Problem, QuantumSystem,
+    ReadoutChi, ReadoutCrosstalk, ResidualZZ,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
 
@@ -44,6 +44,17 @@ impl Display for Drive {
             write!(f, "amplitude_scale_rad_per_ns={}", PythonFloat(scale))?;
         }
         f.write_str(")")
+    }
+}
+
+impl Display for Amplifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Amplifier(gain_db={}, noise_temperature_k={})",
+            PythonFloat(self.gain_db),
+            PythonFloat(self.noise_temperature_k),
+        )
     }
 }
 

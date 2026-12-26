@@ -125,6 +125,26 @@ pub struct Drive {
     pub amplitude_scale_rad_per_ns: Option<f64>,
 }
 
+/// One stage of a readout receiver's amplifier chain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[doc = include_str!("python_links/system/Amplifier.md")]
+pub struct Amplifier {
+    /// The stage's power gain in decibels.
+    pub gain_db: f64,
+    /// The input-referred noise temperature in kelvin.
+    pub noise_temperature_k: f64,
+}
+
+impl Amplifier {
+    /// Describe amplifier gain and added noise.
+    pub const fn new(gain_db: f64, noise_temperature_k: f64) -> Self {
+        Self {
+            gain_db,
+            noise_temperature_k,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/DispersiveReadout.md")]
 pub struct DispersiveReadout {
@@ -136,6 +156,22 @@ impl DispersiveReadout {
     /// Read the validated component fields in their system-file form.
     pub fn fields(&self) -> &Map<String, Value> {
         &self.fields
+    }
+
+    /// Amplifier stages, in the order the received signal passes through them.
+    #[doc = include_str!("python_links/system/DispersiveReadout/amplifiers.md")]
+    pub fn amplifiers(&self) -> impl Iterator<Item = Amplifier> + '_ {
+        self.fields
+            .get("amplifiers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|stage| {
+                Some(Amplifier::new(
+                    stage["gain_db"].as_f64()?,
+                    stage["noise_temperature_k"].as_f64()?,
+                ))
+            })
     }
 }
 

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import Amplifier
 
 
 def fixture(name, frequency, drive, readout):
@@ -25,7 +26,24 @@ def fixture(name, frequency, drive, readout):
         ],
     }
     qudit = pulse.QuantumSystem.from_dict(data).physical_qudits[0]
-    return {"case": name, "system": data, "drive": str(qudit.drive), "readout": str(qudit.readout)}
+    amplifiers = []
+    for amplifier in qudit.readout.amplifiers:
+        gain_db = float(amplifier.gain_db)
+        noise_temperature_k = float(amplifier.noise_temperature_k)
+        amplifiers.append(
+            {
+                "gain_db": gain_db,
+                "noise_temperature_k": noise_temperature_k,
+                "text": str(Amplifier(gain_db=gain_db, noise_temperature_k=noise_temperature_k)),
+            }
+        )
+    return {
+        "case": name,
+        "system": data,
+        "drive": str(qudit.drive),
+        "readout": str(qudit.readout),
+        "amplifiers": amplifiers,
+    }
 
 
 def run():
