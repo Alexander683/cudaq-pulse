@@ -7,8 +7,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::ExampleResult;
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Kernel, KernelBuilder, NS, Param, SimOptions, Target,
-    compile, simulate, simulate_sweep,
+    Argument, BuildResult, CompileOptions, NS, Param, SimOptions, Target, compile, kernel,
+    simulate, simulate_sweep,
     simulation::{Complex64, CpuProgramOptions},
     system::QuantumSystem,
 };
@@ -59,30 +59,30 @@ fn storage_state(keep: impl Fn(usize) -> bool) -> [Complex64; 2 * MODE_LEVELS] {
 
 pub const PARITY_STATES: [&str; 3] = ["even cat", "odd cat", "coherent"];
 
-pub fn parity_sequence(builder: &mut KernelBuilder<'_>, mode: i64, aux: i64) -> BuildResult<()> {
+#[kernel(helper)]
+pub fn parity_sequence(mode: i64, aux: i64) -> BuildResult<()> {
     let quarter_ns = 20.0;
-    let storage = builder.qudit(mode)?;
-    let ancilla = builder.qudit(aux)?;
-    let mut storage_drive = builder.drive_line(&storage)?;
-    let mut ancilla_drive = builder.drive_line(&ancilla)?;
-    let mut readout = builder.readout_line(&ancilla)?;
-    let quarter = builder.square(NS.checked_scale(quarter_ns)?, FRAC_PI_2 / quarter_ns)?;
-    builder.drive(&mut ancilla_drive, quarter)?;
-    builder.wait(&mut ancilla_drive, NS.checked_scale(480.0)?)?;
-    builder.drive(&mut ancilla_drive, quarter)?;
-    builder.sync(&mut [
-        (&mut ancilla_drive).into(),
-        (&mut readout).into(),
-        (&mut storage_drive).into(),
-    ])?;
-    let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-    builder.readout(&mut readout, probe)?;
+    let storage = qudit(mode)?;
+    let ancilla = qudit(aux)?;
+    let mut storage_drive = drive_line(&storage)?;
+    let mut ancilla_drive = drive_line(&ancilla)?;
+    let mut readout_line = readout_line(&ancilla)?;
+    let quarter = square(NS.checked_scale(quarter_ns)?, FRAC_PI_2 / quarter_ns)?;
+    drive(&mut ancilla_drive, quarter)?;
+    wait(&mut ancilla_drive, NS.checked_scale(480.0)?)?;
+    drive(&mut ancilla_drive, quarter)?;
+    sync(&mut ancilla_drive, &mut readout_line, &mut storage_drive)?;
+    let probe = square(NS.checked_scale(200.0)?, 0.05)?;
+    readout(&mut readout_line, probe)?;
     Ok(())
 }
 
 pub fn read_parity(system: &QuantumSystem, target: &Target) -> ExampleResult<[f64; 3]> {
-    let parity = Kernel::new("parity", target, |builder| parity_sequence(builder, 0, 1))?;
-    let scheduled = compile(&parity, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn parity() -> BuildResult<()> {
+        inline(parity_sequence(0, 1))
+    }
+    let scheduled = compile(&parity(target)?, &CompileOptions::default())?.lower(&[])?;
     let program = CpuProgramOptions {
         modes: &[0, 1],
         level_counts: &[MODE_LEVELS as i64, 2],
@@ -122,16 +122,17 @@ pub fn read_parity(system: &QuantumSystem, target: &Target) -> ExampleResult<[f6
 }
 
 pub fn turn_storage_tone(target: &Target) -> ExampleResult<[(f64, f64); 2]> {
-    let turn = Param::<f64>::new(0, "turn");
-    let kernel = Kernel::new("there_and_back", target, |builder| {
-        let storage = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&storage)?;
-        let push = builder.square(NS.checked_scale(20.0)?, 2.0 * BETA / 20.0)?;
-        builder.drive(&mut drive, push)?;
-        builder.shift_phase(drive.tone(), turn.expr())?;
-        builder.drive(&mut drive, push)
-    })?;
-    let compiled = compile(&kernel, &CompileOptions::default())?;
+    #[kernel]
+    fn there_and_back() -> BuildResult<()> {
+        let turn = Param::<f64>::new(0, "turn");
+        let storage = qudit(0)?;
+        let mut line = drive_line(&storage)?;
+        let push = square(NS.checked_scale(20.0)?, 2.0 * BETA / 20.0)?;
+        drive(&mut line, push)?;
+        shift_phase(line.tone(), turn.expr())?;
+        drive(&mut line, push)
+    }
+    let compiled = compile(&there_and_back(target)?, &CompileOptions::default())?;
     let turns = [0.0, PI];
     let pushed = simulate_sweep(
         &compiled,

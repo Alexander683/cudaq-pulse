@@ -4,9 +4,10 @@
 use std::f64::consts::{PI, TAU};
 
 use cudaq_pulse::{
-    Argument, CompileError, CompileOptions, Error, EventKind, Kernel, NS, Param, Scheduled, Target,
+    Argument, BuildResult, CompileError, CompileOptions, Error, EventKind, LoopMode, NS, Param,
+    Scheduled, Target,
     builder::{CouplingPlacement, CouplingPump},
-    compile,
+    compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, TwoPhotonCoupling, simulate},
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -74,17 +75,18 @@ fn main() -> ExampleResult {
 
     // [docs:flip_and_check]
     docs_snippets::region("flip_and_check"); // docs:hide
-    let flip_and_check = Kernel::new("flip_and_check", &cat, |builder| {
-        let buffer = builder.qudit(1)?;
-        let mut buffer_drive = builder.drive_line(&buffer)?;
-        let hold = builder.square(NS.checked_scale(720.0)?, 0.1)?;
-        builder.drive(&mut buffer_drive, hold)?;
-        let storage = builder.qudit(0)?;
-        let drive = builder.drive_line(&storage)?;
-        builder.shift_phase(drive.tone(), PI)?;
-        storage_parity::parity_sequence(builder, 0, 2)
-    })?;
-    let program = compile(&flip_and_check, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn flip_and_check() -> BuildResult<()> {
+        let buffer = qudit(1)?;
+        let mut buffer_drive = drive_line(&buffer)?;
+        let hold = square(NS.checked_scale(720.0)?, 0.1)?;
+        drive(&mut buffer_drive, hold)?;
+        let storage = qudit(0)?;
+        let storage_drive = drive_line(&storage)?;
+        shift_phase(storage_drive.tone(), PI)?;
+        inline(storage_parity::parity_sequence(0, 2))
+    }
+    let program = compile(&flip_and_check(&cat)?, &CompileOptions::default())?.lower(&[])?;
     for (index, line) in program.detail()?.lines.iter().enumerate() {
         let qudit = line.qudit.ok_or("missing drive or readout qudit")?;
         println!("{index} {} {qudit}", line.role);
@@ -94,14 +96,15 @@ fn main() -> ExampleResult {
 
     // [docs:amplitude_limit]
     docs_snippets::region("amplitude_limit"); // docs:hide
-    let too_strong = Kernel::new("too_strong", &cat, |builder| {
-        let buffer = builder.qudit(1)?;
-        let mut line = builder.drive_line(&buffer)?;
-        let pulse = builder.square(NS.checked_scale(200.0)?, 0.8)?;
-        builder.drive(&mut line, pulse)
-    })?;
-    let result =
-        compile(&too_strong, &CompileOptions::default()).and_then(|kernel| kernel.lower(&[]));
+    #[kernel]
+    fn too_strong() -> BuildResult<()> {
+        let buffer = qudit(1)?;
+        let mut line = drive_line(&buffer)?;
+        let pulse = square(NS.checked_scale(200.0)?, 0.8)?;
+        drive(&mut line, pulse)
+    }
+    let result = compile(&too_strong(&cat)?, &CompileOptions::default())
+        .and_then(|kernel| kernel.lower(&[]));
     match result {
         Err(CompileError::Native {
             error: Error::ControllerLimit { violations },
@@ -128,32 +131,36 @@ fn main() -> ExampleResult {
     let [storage_hz, buffer_hz, ..] = pumped.qudit_frequencies_hz() else {
         return Err("missing pump carriers".into());
     };
-    let hold_flip_hold = Kernel::new("hold_flip_hold", &pumped, |builder| {
-        let storage = builder.qudit(0)?;
-        let buffer = builder.qudit(1)?;
-        let mut ds = builder.drive_line(&storage)?;
-        let mut db = builder.drive_line(&buffer)?;
-        let mut pump = builder.coupling_line_with_placement(&[storage, buffer], placement)?;
-        let tone = builder.coupling_tone(
+    let frequency_hz = 2.0 * storage_hz - buffer_hz;
+    #[kernel]
+    fn hold_flip_hold(placement: CouplingPlacement, frequency_hz: f64) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let mut ds = drive_line(&storage)?;
+        let mut db = drive_line(&buffer)?;
+        let mut pump = coupling_line_with_placement(&[storage, buffer], placement)?;
+        let tone = coupling_tone(
             &pump,
             CouplingPump {
-                frequency_hz: 2.0 * storage_hz - buffer_hz,
+                frequency_hz,
                 followers: [(0, 2), (1, -1)],
             },
         )?;
         let pump_amplitude = Param::<f64>::new(0, "pump");
         let duration = NS.checked_scale(200.0)?;
-        let pulse = builder.square(duration.clone(), pump_amplitude.expr())?;
-        let hold = builder.square(duration, 0.1)?;
-        for _ in 0..2 {
-            builder.sync(&mut [(&mut ds).into(), (&mut db).into(), (&mut pump).into()])?;
-            builder.drive_coupling_with_tone(&mut pump, pulse, tone)?;
-            builder.drive(&mut db, hold)?;
-            builder.shift_phase(ds.tone(), PI)?;
-        }
-        Ok(())
-    })?;
-    let held = compile(&hold_flip_hold, &CompileOptions::default())?;
+        let pulse = square(duration.clone(), pump_amplitude.expr())?;
+        let hold = square(duration, 0.1)?;
+        repeat(0..2, LoopMode::Expanded, {
+            sync(&mut ds, &mut db, &mut pump)?;
+            drive_coupling_with_tone(&mut pump, pulse, tone)?;
+            drive(&mut db, hold)?;
+            shift_phase(ds.tone(), PI)?;
+        })
+    }
+    let held = compile(
+        &hold_flip_hold(&pumped, placement, frequency_hz)?,
+        &CompileOptions::default(),
+    )?;
     let program = held.lower(&[Argument::Float(0.4)])?;
     print_schedule(&program)?;
     // [/docs:pump]
@@ -181,21 +188,31 @@ fn main() -> ExampleResult {
     let duration_ns = 200.0;
     let amplitude = 0.4;
     let pump_hz_per_amplitude = 2.0e6;
-    let pump_only = Kernel::new("pump_only", &pumped, |builder| {
-        let storage = builder.qudit(0)?;
-        let buffer = builder.qudit(1)?;
-        let mut pump = builder.coupling_line_with_placement(&[storage, buffer], placement)?;
-        let tone = builder.coupling_tone(
+    #[kernel]
+    fn pump_only(
+        placement: CouplingPlacement,
+        frequency_hz: f64,
+        duration_ns: f64,
+        amplitude: f64,
+    ) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let mut pump = coupling_line_with_placement(&[storage, buffer], placement)?;
+        let tone = coupling_tone(
             &pump,
             CouplingPump {
-                frequency_hz: 2.0 * storage_hz - buffer_hz,
+                frequency_hz,
                 followers: [(0, 2), (1, -1)],
             },
         )?;
-        let pulse = builder.square(NS.checked_scale(duration_ns)?, amplitude)?;
-        builder.drive_coupling_with_tone(&mut pump, pulse, tone)
-    })?;
-    let program = compile(&pump_only, &CompileOptions::default())?.lower(&[])?;
+        let pulse = square(NS.checked_scale(duration_ns)?, amplitude)?;
+        drive_coupling_with_tone(&mut pump, pulse, tone)
+    }
+    let program = compile(
+        &pump_only(&pumped, placement, frequency_hz, duration_ns, amplitude)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
     let dimension = 6 * 3;
     let mut pair = vec![Complex64::default(); dimension * dimension];
     pair[2 * (dimension + 1)].real = 1.0; // two storage photons, zero buffer photons

@@ -4,9 +4,9 @@
 use std::f64::consts::TAU;
 
 use cudaq_pulse::{
-    Argument, CompileError, CompileOptions, Error, Kernel, NS, Param, SiteLineRole, Target,
+    Argument, BuildResult, CompileError, CompileOptions, Error, NS, Param, SiteLineRole, Target,
     builder::{CouplingPlacement, CouplingPump},
-    compile,
+    compile, kernel,
     system::QuantumSystem,
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -158,19 +158,20 @@ fn main() -> ExampleResult {
     let [storage_hz, buffer_hz] = wired.qudit_frequencies_hz() else {
         return Err("expected the storage and buffer frequencies".into());
     };
-    let hold = Kernel::new("hold", &wired, |builder| {
-        let storage = builder.qudit(0)?;
-        let buffer = builder.qudit(1)?;
-        let mut storage_line = builder.drive_line(&storage)?;
-        let mut buffer_line = builder.drive_line(&buffer)?;
-        let mut pump_line = builder.coupling_line_with_placement(
+    #[kernel]
+    fn hold(storage_hz: f64, buffer_hz: f64) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let mut storage_line = drive_line(&storage)?;
+        let mut buffer_line = drive_line(&buffer)?;
+        let mut pump_line = coupling_line_with_placement(
             &[storage, buffer],
             CouplingPlacement {
                 controller: Some(0),
                 ..Default::default()
             },
         )?;
-        let pump_tone = builder.coupling_tone(
+        let pump_tone = coupling_tone(
             &pump_line,
             CouplingPump {
                 frequency_hz: 2.0 * storage_hz - buffer_hz,
@@ -180,17 +181,16 @@ fn main() -> ExampleResult {
         let pump = Param::<f64>::new(0, "pump");
         let buffer_drive = Param::<f64>::new(1, "buffer_drive");
         let duration = NS.checked_scale(400.0)?;
-        let pump_waveform = builder.square(duration.clone(), pump.expr())?;
-        let buffer_waveform = builder.square(duration, buffer_drive.expr())?;
-        builder.sync(&mut [
-            (&mut storage_line).into(),
-            (&mut buffer_line).into(),
-            (&mut pump_line).into(),
-        ])?;
-        builder.drive_coupling_with_tone(&mut pump_line, pump_waveform, pump_tone)?;
-        builder.drive(&mut buffer_line, buffer_waveform)
-    })?;
-    let held = compile(&hold, &CompileOptions::default())?;
+        let pump_waveform = square(duration.clone(), pump.expr())?;
+        let buffer_waveform = square(duration, buffer_drive.expr())?;
+        sync(&mut storage_line, &mut buffer_line, &mut pump_line)?;
+        drive_coupling_with_tone(&mut pump_line, pump_waveform, pump_tone)?;
+        drive(&mut buffer_line, buffer_waveform)
+    }
+    let held = compile(
+        &hold(&wired, *storage_hz, *buffer_hz)?,
+        &CompileOptions::default(),
+    )?;
     let buffer_amplitude = Argument::Float(-0.4);
     let program = held.lower(&[Argument::Float(0.5), buffer_amplitude])?;
     let coupling_qudits: Vec<_> = program
