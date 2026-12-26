@@ -4,9 +4,9 @@
 use std::{env, fs};
 
 use cudaq_pulse::{
-    Argument, BuildError, BuildResult, CompileOptions, Gate, GateCalibration, Kernel, NS, Param,
-    Scheduled, Target, compile,
+    Argument, BuildError, CompileOptions, Gate, GateCalibration, NS, Param, Scheduled, compile,
     export::{ControllerProgram, EventKind, ExportOptions},
+    kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
     system::QuantumSystem,
 };
@@ -102,18 +102,15 @@ fn main() -> Result {
 
     // [docs:excite]
     docs_snippets::region("excite"); // docs:hide
-    fn excite(target: &Target, carrier: i64) -> BuildResult<Kernel<'_>> {
-        Kernel::new("excite", target, |builder| {
-            let qudit = builder.qudit(carrier)?;
-            let mut drive = builder.drive_line(&qudit)?;
-            let mut readout = builder.readout_line(&qudit)?;
-            let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-            builder.drive_calibrated(&mut drive, flip)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let probe = builder.square(NS.checked_scale(300.0)?, 0.05)?;
-            builder.readout(&mut readout, probe)?;
-            Ok(())
-        })
+    #[kernel]
+    fn excite(carrier: i64) {
+        let qudit = qudit(carrier)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+        drive_calibrated(&mut control, flip)?;
+        sync(&mut control, &mut acquisition)?;
+        readout(&mut acquisition, square(NS.checked_scale(300.0)?, 0.05)?)?;
     }
     let options = CompileOptions::default();
     let mut compilations = 0;
@@ -128,22 +125,22 @@ fn main() -> Result {
 
     // [docs:excite_any]
     docs_snippets::region("excite_any"); // docs:hide
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let excite_any = Kernel::new("excite_any", &target, |builder| {
-        let qudit = builder.runtime_qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = builder.gaussian(
+    #[kernel]
+    fn excite_any() {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let qudit = runtime_qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let flip = gaussian(
             NS.checked_scale(40.0)?,
             amplitude.expr(),
             NS.checked_scale(10.0)?,
         )?;
-        builder.drive(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = builder.square(NS.checked_scale(300.0)?, 0.05)?;
-        builder.readout(&mut readout, probe)?;
-        Ok(())
-    })?;
+        drive(&mut control, flip)?;
+        sync(&mut control, &mut acquisition)?;
+        readout(&mut acquisition, square(NS.checked_scale(300.0)?, 0.05)?)?;
+    }
+    let excite_any = excite_any(&target)?;
     let compiled = compile(&excite_any, &options)?;
     for &carrier in pair.layout() {
         let Some(GateCalibration::Drag(flip)) = target.gate_calibration(carrier, Gate::X, [0, 1])

@@ -4,27 +4,22 @@
 //! Sweep a resonant square pulse with a single compiled Rust kernel.
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, NS, Param, SimOptions, Target, compile, simulate_sweep,
+    Argument, CompileOptions, NS, Param, SimOptions, Target, compile, kernel, simulate_sweep,
     simulation::CpuProgramOptions,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 
-fn rabi(target: &Target, with_readout: bool) -> ExampleResult<Kernel<'_>> {
+#[kernel]
+fn rabi(with_readout: bool) {
     let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("rabi", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let wave = builder.square(NS.checked_scale(50.0)?, &amplitude)?;
-        builder.drive(&mut drive, wave)?;
-        if with_readout {
-            let mut readout = builder.readout_line(&qudit)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let wave = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-            builder.readout(&mut readout, wave)?;
-        }
-        Ok(())
-    })?;
-    Ok(kernel)
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    drive(&mut control, square(NS.checked_scale(50.0)?, &amplitude)?)?;
+    if with_readout {
+        let mut acquisition = readout_line(&qudit)?;
+        sync(&mut control, &mut acquisition)?;
+        readout(&mut acquisition, square(NS.checked_scale(500.0)?, 0.05)?)?;
+    }
 }
 
 fn main() -> ExampleResult {
