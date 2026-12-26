@@ -178,6 +178,19 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Measure Rust-native instruction budgets
+        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        working-directory: rust
+        env:
+          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          export IAI_CALLGRIND_HOME="$result/callgrind"
+          setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
+            --features native-budgets --bench budgets -- --save-summary=json |& tee "$result/budgets.log"
+          uv run --no-sync python ../benchmarks/rust/native_budgets.py "$result" --commit "$GITHUB_SHA" \
+            | tee -a "$result/native-budgets.md" "$GITHUB_STEP_SUMMARY"
       - name: Upload measurement logs and Callgrind reports
         if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

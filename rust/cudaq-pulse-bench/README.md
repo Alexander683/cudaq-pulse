@@ -73,6 +73,9 @@ the workflow, set `baseline_run_id` to compare with a specific successful run
 or leave it empty to collect measurements. The gate fails when evidence is
 missing or invalid or when an instruction count rises by more than 0.4%.
 The job summary and uploaded artifact include the comparison.
+The Rust-native budget report measures recording Bell, syndrome and
+distance-five surface-code kernels, and looking up calibrated X pulses on
+Surface-17. It also reports the cached bind's cost per call from the twins.
 Compare extracted CI artifacts from the repository root. Use the full head
 commit shown by GitHub Actions for each run.
 
