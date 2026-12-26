@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Capture kept-retune benchmark fixtures
+on:
+  push:
+    branches: ["rust-frontend-perf-retune-fixture-reference"]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container:
+      image: ghcr.io/nvidia/cudaq-pulse/perf-gate@sha256:ced99b381105a44c1f08fc82f8e7cba598e9e484c2f2f65668328443dcd81dfa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.23"
+          python-version: "3.12.15"
+      - run: uv sync --locked --no-default-groups --group build --group test
+      - uses: ./.github/actions/mlir-toolchain
+      - uses: ./.github/actions/ccache
+        with:
+          step: setup
+          key: perf-gate
+          also: base-perf-gate
+      - run: uv run --no-sync python tools/perf-gate.py --build build/dev
+      - name: Capture each Python workload output
+        env:
+          PYTHONPATH: build/dev/python
+        run: |
+          uv run --no-sync python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          from pytest import MonkeyPatch
+          from cudaq_pulse.kernel.packed_ir_builder import PackedIRBuilder
+          from benchmarks.perf_gate import cases
+          from tests.export_v2.plugin import canonical
+
+          names = {
+              "compile_kept_retunes",
+              "compile_kept_retune_chain",
+              "compile_kept_phases_then_retune",
+              "compile_kept_retune_loops",
+              "compile_kept_phase_loops",
+          }
+          original = PackedIRBuilder.get_buffer
+          rows = {}
+          for case in cases.CASES:
+              if case.name not in names:
+                  continue
+              packed_sizes = []
+              def capture(builder):
+                  words = original(builder)
+                  packed_sizes.append(len(words) * words.itemsize)
+                  return words
+              with MonkeyPatch.context() as patch:
+                  patch.setattr(PackedIRBuilder, "get_buffer", capture)
+                  scheduled = case.setup()(0)
+              assert len(packed_sizes) == 1, (case.name, packed_sizes)
+              row = {
+                  "repetitions": case.reps,
+                  "sizes": {**case.sizes(scheduled), "packed_bytes": packed_sizes[0]},
+              }
+              try:
+                  payload = canonical(scheduled.export_to_controller(version=2))
+              except Exception as error:
+                  row["export_error"] = f"{type(error).__name__}: {error}"
+              else:
+                  row["export_sha256"] = hashlib.sha256(payload).hexdigest()
+              rows[case.name] = row
+          assert rows.keys() == names
+          payload = json.dumps({"commit": os.environ["GITHUB_SHA"], "cases": rows}, indent=2)
+          Path("kept-retune-fixtures.json").write_text(payload + "\n")
+          print(payload)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kept-retune-benchmark-fixtures
+          path: kept-retune-fixtures.json
+          if-no-files-found: error
