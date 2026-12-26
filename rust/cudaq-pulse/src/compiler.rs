@@ -228,7 +228,13 @@ enum ArgumentKey {
     Carrier(i64),
 }
 
-type CachedCall = (Vec<ArgumentKey>, Arc<Module>);
+#[derive(Clone, Debug)]
+struct ConcreteSchedule {
+    module: Arc<Module>,
+    callback_source: Option<Arc<Module>>,
+}
+
+type CachedCall = (Vec<ArgumentKey>, ConcreteSchedule);
 const CACHE_CAPACITY: usize = 8;
 
 /// Statistics for the concrete schedules cached by a compiled Rust kernel.
@@ -260,6 +266,7 @@ struct SpecializationCache {
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
 pub struct Scheduled {
     module: Arc<Module>,
+    callback_source: Option<Arc<Module>>,
     metrics: CompileMetrics,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
@@ -276,6 +283,19 @@ pub struct Scheduled {
 impl Scheduled {
     pub(crate) fn simulation_module(&self) -> &Module {
         &self.module
+    }
+
+    pub(crate) fn prepare_classical_loops(&self) -> Result<Option<Self>, Error> {
+        let Some(source) = &self.callback_source else {
+            return Ok(None);
+        };
+        let module = source.bind_values(&[])?;
+        module.run_passes(&["pulse-unroll-classical-loops"])?;
+        module.schedule(&self.schedule)?;
+        let mut prepared = self.clone();
+        prepared.module = Arc::new(module);
+        prepared.callback_source = None;
+        Ok(Some(prepared))
     }
 
     pub(crate) fn link_names(&self) -> &BTreeMap<i64, String> {
@@ -502,6 +522,11 @@ impl Scheduled {
         module.set_attributes(attributes)?;
         let mut copy = self.clone();
         copy.module = Arc::new(module);
+        if let Some(source) = &self.callback_source {
+            let source = source.bind_values(&[])?;
+            source.set_attributes(attributes)?;
+            copy.callback_source = Some(Arc::new(source));
+        }
         copy.system_readout_crosstalk = None;
         Ok(copy)
     }
@@ -569,6 +594,8 @@ struct RuntimeQudits {
 #[doc = include_str!("python_links/compiler/CompiledKernel.md")]
 pub struct CompiledKernel {
     source: Arc<Module>,
+    callback_source: Option<Arc<Module>>,
+    has_rolled_classical_calls: bool,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
     detectors: Option<Arc<BTreeMap<i64, i64>>>,
@@ -607,15 +634,21 @@ fn optimize_and_schedule(
     schedule: &ScheduleOptions<'_>,
     checks: bool,
     controller_limits: Option<&TargetControllerLimits>,
-) -> Result<(), Error> {
+    retain_callback_source: bool,
+) -> Result<Option<Arc<Module>>, Error> {
     if !passes.is_empty() {
         module.run_passes(passes)?;
     }
+    // Scheduling may inline blocks and reshape loops. Keep a concrete copy
+    // for the separate schedule in which each callback has its own submit.
+    let callback_source = retain_callback_source
+        .then(|| module.bind_values(&[]).map(Arc::new))
+        .transpose()?;
     module.schedule(schedule)?;
     if checks {
         check_schedule(module, schedule.readout_latency, controller_limits)?;
     }
-    Ok(())
+    Ok(callback_source)
 }
 
 fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
@@ -730,21 +763,26 @@ pub fn compile(
         .check_program_limits
         .then(|| TargetControllerLimits::for_target(kernel.target))
         .flatten();
-    if !specialize {
+    let callback_source = if specialize {
+        None
+    } else {
         optimize_and_schedule(
             &module,
             &passes,
             &schedule,
             options.check_program_limits,
             controller_limits.as_ref(),
-        )?;
-    }
+            kernel.has_rolled_classical_calls,
+        )?
+    };
     let metrics = CompileMetrics {
         op_count: kernel.op_count,
         parameter_count: parameters.len(),
     };
     Ok(CompiledKernel {
         source: Arc::new(module),
+        callback_source,
+        has_rolled_classical_calls: kernel.has_rolled_classical_calls,
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
@@ -835,7 +873,7 @@ impl CompiledKernel {
         carriers: &[i64],
         values: &[f64],
         cache: &mut SpecializationCache,
-    ) -> Result<Module, Error> {
+    ) -> Result<ConcreteSchedule, Error> {
         if cache
             .placed_source
             .as_ref()
@@ -850,14 +888,18 @@ impl CompiledKernel {
         }
         let (_, placed) = cache.placed_source.as_ref().expect("placed binding source");
         let module = placed.bind_values(values)?;
-        optimize_and_schedule(
+        let callback_source = optimize_and_schedule(
             &module,
             &[Pass::FoldConstants.as_str(), Pass::Verify.as_str()],
             &self.schedule,
             self.check_program_limits,
             self.controller_limits.as_ref(),
+            self.has_rolled_classical_calls,
         )?;
-        Ok(module)
+        Ok(ConcreteSchedule {
+            module: Arc::new(module),
+            callback_source,
+        })
     }
 
     /// Print the generic Pulse IR before binding numeric arguments.
@@ -902,6 +944,7 @@ impl CompiledKernel {
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
+                callback_source: self.callback_source.clone(),
                 metrics: self.metrics,
                 schedule: self.schedule,
                 clock_ghz: self.clock_ghz,
@@ -941,7 +984,7 @@ impl CompiledKernel {
         key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
         let mut cache = self.specialization_cache();
         let cached_index = cache.calls.iter().position(|(cached, _)| cached == &key);
-        let module = if let Some(index) = cached_index {
+        let concrete = if let Some(index) = cached_index {
             cache.hits = cache.hits.saturating_add(1);
             cache.calls.remove(index).expect("cached index in range").1
         } else {
@@ -964,25 +1007,30 @@ impl CompiledKernel {
                     )?,
                     None => self.source.specialize(&floats, &integers)?,
                 };
-                optimize_and_schedule(
+                let callback_source = optimize_and_schedule(
                     &module,
                     &self.passes,
                     &self.schedule,
                     self.check_program_limits,
                     self.controller_limits.as_ref(),
+                    self.has_rolled_classical_calls,
                 )?;
-                module
+                ConcreteSchedule {
+                    module: Arc::new(module),
+                    callback_source,
+                }
             };
             cache.misses = cache.misses.saturating_add(1);
             if cache.calls.len() == CACHE_CAPACITY {
                 cache.calls.pop_back();
                 cache.evictions = cache.evictions.saturating_add(1);
             }
-            Arc::new(specialized)
+            specialized
         };
-        cache.calls.push_front((key, Arc::clone(&module)));
+        cache.calls.push_front((key, concrete.clone()));
         Ok(Scheduled {
-            module,
+            module: concrete.module,
+            callback_source: concrete.callback_source,
             metrics: self.metrics,
             schedule: self.schedule,
             clock_ghz: self.clock_ghz,

@@ -178,6 +178,7 @@ fn load_entry(
     Ok((
         Scheduled {
             module: Arc::new(module),
+            callback_source: None,
             metrics,
             schedule,
             clock_ghz: target.clock_ghz(),

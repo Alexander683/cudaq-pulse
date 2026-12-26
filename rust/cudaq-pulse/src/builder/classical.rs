@@ -343,6 +343,7 @@ impl KernelBuilder<'_> {
         payload.extend(operands);
         self.op(packed::write_classical_submit, &payload, 0)?;
         let loop_scope = self.loops.last().map(|entry| entry.scope);
+        self.has_rolled_classical_calls |= loop_scope.is_some();
         Ok(ClassicalCall {
             value: self.value(id),
             index,

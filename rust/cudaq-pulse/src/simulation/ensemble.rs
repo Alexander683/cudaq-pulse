@@ -1143,6 +1143,10 @@ impl Sampler {
 }
 
 /// Evolve a scheduled program, following measurements and evaluating its expectations.
+///
+/// Rust-recorded loops with host callbacks use a separate schedule with a
+/// submit site for each iteration. Imported schedules and schedules edited
+/// with idle fills require a distinct submit site per callback execution.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
@@ -1198,6 +1202,12 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         return Err(invalid("thermal populations must be in [0, 1]"));
     }
     let dims = dimensions(&options.program)?;
+    let prepared = if handlers.is_empty() {
+        None
+    } else {
+        program.prepare_classical_loops()?
+    };
+    let program = prepared.as_ref().unwrap_or(program);
     let modeled = program.simulation_with_system_crosstalk(options.program.modes)?;
     let program = modeled.as_ref().unwrap_or(program);
     let dimension = dims

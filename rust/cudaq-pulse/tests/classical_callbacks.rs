@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{cell::Cell, f64::consts::PI};
+use std::{cell::Cell, collections::BTreeMap, f64::consts::PI};
 
 use cudaq_pulse::{
-    ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
-    Kernel, Schedule, Scheduled, Target, compile,
+    Argument, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions,
+    Error, ExitWhen, Expr, Kernel, LoopExit, LoopMode, Param, Schedule, Scheduled, Target, compile,
     export::{ControllerProgram, ExportOptions},
-    simulation::{ClassicalHandler, CpuProgramOptions, SimOptions, simulate},
+    simulation::{ClassicalHandler, CpuProgramOptions, ReadoutAssignment, SimOptions, simulate},
     wire::Value,
 };
 
@@ -155,4 +155,90 @@ fn bounded_callbacks_run_once_per_path_at_submit_and_record_typed_answers() {
         ),
         Err(Error::InvalidSimulationInput(_)),
     ));
+}
+
+#[cudaq_pulse::kernel]
+fn run_until_zero(echo: &ClassicalFunction, cycles: Expr) {
+    let carrier = qudit(0)?;
+    let mut acquisition = readout_line(&carrier)?;
+    let probe = square(cycles, 0.05)?;
+    repeat(0..3, LoopMode::Recorded, {
+        let result = readout(&mut acquisition, probe)?;
+        let mut pending = submit_classical(echo, &[ClassicalArgument::Measurements(&[result])])?;
+        let reply = wait_classical(&mut pending, None)?;
+        let [ClassicalAnswer::Bit(continue_rounds)] = reply.answers.as_slice() else {
+            panic!("the echo callback returns one bit");
+        };
+        leave_if(*continue_rounds, ExitWhen::False, LoopExit::RunOut)?;
+    })?;
+}
+
+#[test]
+fn bounded_replies_in_recorded_loops_keep_padding_and_per_round_calls() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/parity/emulation_runs.json")).unwrap();
+    let target_doc = &fixture["decoder"]["target"];
+    let target = Target::from_json(target_doc.to_string()).unwrap();
+    let mut echo = ClassicalFunction::new("echo_loop_bit__1", 200.0);
+    let controller = target_doc["control_system"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["name"] == "controller")
+        .unwrap();
+    echo.link = u32::try_from(controller["id"].as_u64().unwrap()).unwrap();
+    echo.args = vec![ClassicalType::Bits(1)];
+    echo.results = vec![ClassicalType::Bits(1)];
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            ..Default::default()
+        },
+        readout_assignments: &[ReadoutAssignment {
+            qudit: 0,
+            probabilities: &[&[0.5, 0.5], &[0.5, 0.5]],
+        }],
+        handlers: &[ClassicalHandler {
+            function: &echo.name,
+            handle: &|request| Ok(request.to_vec()),
+        }],
+        ..Default::default()
+    };
+    for (cycles, arguments) in [
+        (Expr::from(40), &[][..]),
+        (
+            Param::<i64>::new(0, "cycles").expr(),
+            &[Argument::Integer(40)][..],
+        ),
+    ] {
+        let kernel = run_until_zero(&target, &echo, cycles).unwrap();
+        let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+        let program = compiled.lower(arguments).unwrap();
+        let original = program.serialize().unwrap();
+        let result = simulate(&program, &options).unwrap();
+        assert_eq!(program.serialize().unwrap(), original);
+        assert_eq!(
+            compiled.lower(arguments).unwrap().serialize().unwrap(),
+            original
+        );
+        let mut weights = BTreeMap::new();
+        for branch in result.branches {
+            let executed = branch.levels.iter().filter(|&&level| level >= 0);
+            assert_eq!(branch.calls.len(), executed.clone().count());
+            for (level, record) in executed.zip(&branch.calls) {
+                assert_eq!(record.answer, [Value::U8(vec![*level as u8])]);
+            }
+            *weights.entry(branch.levels).or_insert(0.0) += branch.probability;
+        }
+        assert_eq!(weights.len(), 4);
+        for (levels, probability) in [
+            (vec![0, -1, -1], 0.5),
+            (vec![1, 0, -1], 0.25),
+            (vec![1, 1, 0], 0.125),
+            (vec![1, 1, 1], 0.125),
+        ] {
+            assert!((weights[&levels] - probability).abs() < 1e-10);
+        }
+    }
 }

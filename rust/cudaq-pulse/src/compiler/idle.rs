@@ -351,6 +351,7 @@ impl Scheduled {
         let module = self.module.insert_idle_fills(&inputs)?;
         let mut schedule = self.clone();
         schedule.module = Arc::new(module);
+        schedule.callback_source = None;
         schedule.loaded = None;
         check_schedule(
             &schedule.module,
