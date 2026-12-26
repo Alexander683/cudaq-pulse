@@ -40,6 +40,10 @@
     ]
   },
   "inline": {
+    "acquisition-return": [
+      4600000000.0,
+      4700000000.0
+    ],
     "area-and-controls": [
       5000000000.0
     ],

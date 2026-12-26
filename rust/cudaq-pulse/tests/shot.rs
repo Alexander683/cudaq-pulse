@@ -204,3 +204,160 @@ fn acquisition_timing_keeps_the_rounds_of_a_large_loop() {
         .unwrap();
     assert_eq!(empty.acquisition_end_cycles().unwrap(), None);
 }
+
+#[test]
+fn detector_return_timing_matches_python_with_fine_output_delay() {
+    use cudaq_pulse::{CompileOptions, Schedule, compile};
+    use std::collections::BTreeMap;
+
+    #[cudaq_pulse::kernel]
+    fn acquire_late() -> cudaq_pulse::BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = readout_line(&qudit)?;
+        let signal = probe(&mut line, square(16, 0.1)?)?;
+        acquire(
+            signal,
+            square(8, 1.0)?,
+            20,
+            &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]],
+        )?;
+        Ok(())
+    }
+
+    let source = include_str!("../../../tests/parity/systems/acquisition-return.json");
+    let system = QuantumSystem::from_dict(&serde_json::from_str(source).unwrap()).unwrap();
+    assert_eq!(
+        system.readout_return_delays_ns(0, 0),
+        Some(BTreeMap::from([(0, 15.0), (1, 0.0)]))
+    );
+    assert_eq!(system.readout_return_delays_ns(0, 1), None);
+    let target = system.target().unwrap();
+    let canonical = include_str!("../../../tests/parity/systems/acquisition-return.target.json");
+    assert_eq!(target.canonical_json(), canonical);
+    let loaded = cudaq_pulse::Target::from_json(canonical).unwrap();
+    for (target, window_start, stopped) in [(&target, 60, 74), (&loaded, 28, 36)] {
+        let kernel = acquire_late(target).unwrap();
+        let scheduled = compile(
+            &kernel,
+            &CompileOptions {
+                schedule: Schedule::Asap,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let detail = scheduled.detail().unwrap();
+        let [window] = detail.acquisitions.as_slice() else {
+            panic!("expected one acquisition window");
+        };
+        assert_eq!(detail.pulses[window.probe].start_cycles, Some(8));
+        assert_eq!(window.offset_cycles, Some(20));
+        assert_eq!(window.window_start_cycles, Some(window_start));
+        assert_eq!(
+            scheduled.acquisition_windows().unwrap()[0].end_cycles,
+            window_start + 8
+        );
+        assert_eq!(scheduled.acquisition_end_cycles().unwrap(), Some(stopped));
+    }
+}
+
+#[test]
+fn shared_detector_leases_follow_each_qudits_return_delay_as_in_python() {
+    use cudaq_pulse::{CompileOptions, ControllerLimits, Schedule, compile};
+
+    #[cudaq_pulse::kernel]
+    fn shared_detector() -> cudaq_pulse::BuildResult<()> {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut line_first = readout_line(&first)?;
+        let mut line_second = readout_line(&second)?;
+        let waveform = square(100, 0.05)?;
+        let weights = square(30, 1.0)?;
+        let levels = [[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]];
+        let first = probe(&mut line_first, waveform)?;
+        acquire(first, weights, 10, &levels)?;
+        let second = probe(&mut line_second, waveform)?;
+        acquire(second, weights, 72, &levels)?;
+        Ok(())
+    }
+
+    let source = include_str!("../../../tests/parity/systems/acquisition-return.json");
+    let mut source: Value = serde_json::from_str(source).unwrap();
+    let controllers = &mut source["control_system"]["controllers"];
+    controllers[0]["cycles_per_timestep"] = json!(1);
+    controllers[0]["detectors"] = json!({"0": 0, "1": 0});
+    controllers[0]["detector_recovery_cycles"] = json!(16);
+    let first_line = &mut controllers[0]["readout_lines"][0];
+    first_line.as_object_mut().unwrap().remove("delay_ns");
+    let compile_options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+
+    let blocked_target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+    let kernel = shared_detector(&blocked_target).unwrap();
+    let blocked = compile(&kernel, &compile_options)
+        .and_then(|compiled| compiled.lower(&[]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        blocked.contains("detector 0: the acquisition window of qudit 1 at 72 starts before the detector is free at 86 (the acquisition window of qudit 0 at 40)"),
+        "{blocked}"
+    );
+
+    let unchecked = compile(
+        &kernel,
+        &CompileOptions {
+            check_program_limits: false,
+            ..compile_options
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let report = unchecked
+        .check_limits(&ControllerLimits {
+            detectors: &[(0, 0), (1, 0)],
+            detector_recovery_cycles: 16,
+            ..ControllerLimits::default()
+        })
+        .unwrap();
+    assert_eq!(report.violations.len(), 1);
+    assert!(blocked.contains(&report.violations[0]));
+
+    source["control_system"]["controllers"][0]["readout_lines"][0]["return_delay_ns"]["1"] =
+        json!(10.0);
+    let free_target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+    let free = compile(&shared_detector(&free_target).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let starts = free
+        .detail()
+        .unwrap()
+        .acquisitions
+        .into_iter()
+        .map(|window| window.window_start_cycles)
+        .collect::<Vec<_>>();
+    assert_eq!(starts, [Some(40), Some(92)]);
+}
+
+#[test]
+fn invalid_return_delays_report_the_same_paths_as_python() {
+    let source = include_str!("../../../tests/parity/systems/acquisition-return.json");
+    let mut source: Value = serde_json::from_str(source).unwrap();
+    let line_path = "control_system.controllers[0].readout_lines[0]";
+    for (value, field) in [
+        (json!({"bad": 12.0}), ".return_delay_ns"),
+        (json!({"2": 12.0}), ""),
+        (json!({"0": -1.0}), ""),
+        (json!(true), ""),
+    ] {
+        source["control_system"]["controllers"][0]["readout_lines"][0]["return_delay_ns"] = value;
+        let Err(error) = QuantumSystem::from_dict(&source) else {
+            panic!("invalid return delay was accepted");
+        };
+        assert_eq!(error.problems()[0].path, format!("{line_path}{field}"));
+    }
+}

@@ -10,6 +10,7 @@ use std::{
 
 use cudaq_pulse_sys::packed_schema as packed;
 
+use crate::controller::acquisition::AcquisitionTiming;
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
@@ -263,7 +264,7 @@ pub struct Scheduled {
     link_names: Arc<BTreeMap<i64, String>>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
-    acquisition_stop_dead_cycles: u64,
+    acquisition_timing: AcquisitionTiming,
     loaded: Option<Arc<load::LoadedRequest>>,
 }
 
@@ -341,9 +342,17 @@ impl Scheduled {
         self.module.without_coupling_lines()
     }
 
-    /// Read each scheduled acquisition once, keeping its loops compact.
+    /// Read each acquisition at the detector input, keeping its loops compact.
     pub fn acquisition_windows(&self) -> Result<Vec<crate::AcquisitionWindow>, Error> {
-        self.module.acquisition_windows()
+        let mut windows = self.module.acquisition_windows()?;
+        for window in &mut windows {
+            window.end_cycles = self.acquisition_timing.shift_window_cycle(
+                window.end_cycles,
+                window.qudit,
+                self.clock_ghz,
+            )?;
+        }
+        Ok(windows)
     }
 
     /// The last acquisition's completion in program cycles, including the
@@ -359,7 +368,7 @@ impl Scheduled {
         }
         latest
             .map(|end| {
-                end.checked_add_unsigned(self.acquisition_stop_dead_cycles)
+                end.checked_add_unsigned(self.acquisition_timing.stop_dead_cycles)
                     .map(|stopped| stopped.max(0))
                     .ok_or(Error::InvalidShotTiming(
                         "acquisition stop cycle count overflows",
@@ -372,10 +381,18 @@ impl Scheduled {
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
         let mut detail = self.module.detail()?;
-        if let Some(detectors) = &self.detectors {
-            for acquisition in &mut detail.acquisitions {
-                let probe = &detail.pulses[acquisition.probe];
+        for acquisition in &mut detail.acquisitions {
+            let probe = &detail.pulses[acquisition.probe];
+            if let Some(detectors) = &self.detectors {
                 acquisition.detector = probe.qudit.and_then(|qudit| detectors.get(&qudit).copied());
+            }
+            if let Some(start) = acquisition.window_start_cycles {
+                acquisition.window_start_cycles =
+                    Some(self.acquisition_timing.shift_window_cycle(
+                        start,
+                        probe.qudit,
+                        self.clock_ghz,
+                    )?);
             }
         }
         Ok(detail)
@@ -506,7 +523,22 @@ impl Scheduled {
         &self,
         limits: &crate::ControllerLimits<'_>,
     ) -> Result<crate::ControllerLimitReport, Error> {
-        self.module.check_controller(limits)
+        if !limits
+            .detectors
+            .iter()
+            .any(|&(qudit, _)| self.acquisition_timing.has_return(qudit))
+        {
+            return self.module.check_controller(limits);
+        }
+        let delays = self.acquisition_timing.detector_delays(
+            limits.detectors,
+            limits.detector_delays,
+            self.clock_ghz,
+        )?;
+        self.module.check_controller(&crate::ControllerLimits {
+            detector_delays: &delays,
+            ..*limits
+        })
     }
 
     pub const fn metrics(&self) -> CompileMetrics {
@@ -544,7 +576,7 @@ pub struct CompiledKernel {
     link_names: Arc<BTreeMap<i64, String>>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
-    acquisition_stop_dead_cycles: u64,
+    acquisition_timing: AcquisitionTiming,
     passes: Vec<&'static str>,
     bind_placed_values: bool,
     parameters: Vec<ParameterInfo>,
@@ -718,7 +750,7 @@ pub fn compile(
         link_names: link_names(kernel.target),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
-        acquisition_stop_dead_cycles: kernel.target.acquisition_stop_dead_cycles,
+        acquisition_timing: kernel.target.acquisition_timing.clone(),
         passes,
         bind_placed_values: simple_binding
             && kernel.slot_count > 0
@@ -873,7 +905,7 @@ impl CompiledKernel {
                 link_names: Arc::clone(&self.link_names),
                 cpu_only_model: self.cpu_only_model,
                 system_readout_crosstalk: self.system_readout_crosstalk.clone(),
-                acquisition_stop_dead_cycles: self.acquisition_stop_dead_cycles,
+                acquisition_timing: self.acquisition_timing.clone(),
                 loaded: None,
             });
         }
@@ -952,7 +984,7 @@ impl CompiledKernel {
             link_names: Arc::clone(&self.link_names),
             cpu_only_model: self.cpu_only_model,
             system_readout_crosstalk: self.system_readout_crosstalk.clone(),
-            acquisition_stop_dead_cycles: self.acquisition_stop_dead_cycles,
+            acquisition_timing: self.acquisition_timing.clone(),
             loaded: None,
         })
     }

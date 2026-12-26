@@ -8,6 +8,10 @@ use super::{
     ReadoutCrosstalk, RegisteredMeasurement, ResidualZZ, SYSTEM_FORMAT, SiteGeometry,
     SourceCalibration, SystemError, SystemModel, derive_spectrum, frequency_value,
 };
+use crate::{
+    controller::acquisition::{return_delay_file_value, return_delays_ns},
+    target::line_carriers,
+};
 use cudaq_pulse_sys as sys;
 use serde_json::{Map, Value, json};
 use std::{
@@ -1324,35 +1328,55 @@ impl Reader {
         input: &Value,
         path: &str,
         qudits: &BTreeMap<i64, PhysicalQudit>,
-    ) {
+        readout: bool,
+    ) -> Vec<Value> {
         let mut seen = BTreeSet::new();
-        for (i, item) in self.list(input, path).iter().enumerate() {
-            let location = format!("{path}[{i}]");
-            let carriers: Vec<i64> = match item {
-                Value::Number(_) => item.as_i64().into_iter().collect(),
-                Value::Object(line) => {
-                    if line
-                        .get("delay_ns")
-                        .and_then(finite)
-                        .is_some_and(|n| n != 0.0)
-                    {
-                        self.unsupported(&format!("{location}.delay_ns"), "line delays");
+        let mut lines = self.list(input, path).to_vec();
+        for (index, item) in lines.iter_mut().enumerate() {
+            let location = format!("{path}[{index}]");
+            let carriers = line_carriers(item).collect::<Vec<_>>();
+            if carriers.is_empty() {
+                self.invalid(&location, "invalid line record");
+                continue;
+            }
+            if let Some(line) = item.as_object_mut() {
+                if let Some(delay) = line.get_mut("delay_ns") {
+                    match finite(delay) {
+                        Some(ns) if ns > 0.0 => *delay = json!(ns),
+                        Some(0.0) => {}
+                        _ => self.invalid(&location, "delay_ns must be a finite time, 0 or more"),
                     }
-                    let ids = line.get("qudits").and_then(Value::as_array);
-                    if let Some(ids) = ids {
-                        ids.iter().filter_map(Value::as_i64).collect()
+                }
+                if let Some(value) = line.get("return_delay_ns") {
+                    if !readout {
+                        self.invalid(&format!("{location}.return_delay_ns"), "is not a known key");
                     } else {
-                        line.get("qudit")
-                            .and_then(Value::as_i64)
-                            .into_iter()
-                            .collect()
+                        match return_delays_ns(Some(value), &carriers) {
+                            Ok(delays) => {
+                                match return_delay_file_value(&delays) {
+                                    Some(value) => {
+                                        line.insert("return_delay_ns".into(), value);
+                                    }
+                                    None => {
+                                        line.remove("return_delay_ns");
+                                    }
+                                }
+                                if line.get("delay_ns").and_then(finite) == Some(0.0) {
+                                    line.remove("delay_ns");
+                                }
+                                if line.len() == 1 {
+                                    if let Some(id) = line.get("qudit").and_then(Value::as_i64) {
+                                        *item = json!(id);
+                                    }
+                                }
+                            }
+                            Err((field, message)) => {
+                                self.invalid(&format!("{location}{field}"), message)
+                            }
+                        }
                     }
                 }
-                _ => {
-                    self.invalid(&location, "invalid line record");
-                    continue;
-                }
-            };
+            }
             for id in carriers {
                 if !qudits.contains_key(&id) && !self.rejected_qudits.contains(&id) {
                     self.invalid(&location, "line reaches a qudit outside the system");
@@ -1362,6 +1386,7 @@ impl Reader {
                 }
             }
         }
+        lines
     }
 
     fn control(
@@ -1461,7 +1486,13 @@ impl Reader {
                 }
                 for field in ["drive_lines", "readout_lines"] {
                     if let Some(value) = controller.get(field) {
-                        self.check_line_records(value, &format!("{base}.{field}"), qudits);
+                        let lines = self.check_line_records(
+                            value,
+                            &format!("{base}.{field}"),
+                            qudits,
+                            field == "readout_lines",
+                        );
+                        normalized["controllers"][0][field] = Value::Array(lines);
                     }
                 }
                 if controller

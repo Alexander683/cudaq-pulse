@@ -554,6 +554,19 @@ impl QuantumSystem {
             .map_or(Some(0), crate::controller::acquisition_stop_dead_cycles)
     }
 
+    /// The return delay in nanoseconds for each qudit reached by a readout line.
+    #[doc = include_str!("python_links/system/QuantumSystem/readout_return_delays_ns.md")]
+    pub fn readout_return_delays_ns(
+        &self,
+        controller: usize,
+        line: usize,
+    ) -> Option<BTreeMap<i64, f64>> {
+        let controller = self.control_system()?.get("controllers")?.get(controller)?;
+        let line = controller.get("readout_lines")?.get(line)?;
+        let qudits = crate::target::line_carriers(line).collect::<Vec<_>>();
+        crate::controller::acquisition::return_delays_ns(line.get("return_delay_ns"), &qudits).ok()
+    }
+
     /// Read the shot settings declared by a controller in this system.
     #[doc = include_str!("python_links/system/QuantumSystem/controller_shot.md")]
     pub fn controller_shot(&self, index: usize) -> Option<crate::controller::Shot> {
@@ -659,18 +672,42 @@ impl QuantumSystem {
         let mut target = crate::Target::from_json(bytes).map_err(SystemError::Target)?;
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
-        target.acquisition_stop_dead_cycles = self
+        let mut stop_dead_cycles = 0;
+        let mut round_trip_ns = BTreeMap::new();
+        let controllers = self
             .control_system()
-            .and_then(|system| system["controllers"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|controller| {
-                crate::controller::acquisition_stop_dead_cycles(
-                    &controller["acquisition_stop_dead_cycles"],
-                )
-            })
-            .max()
-            .unwrap_or_default();
+            .and_then(|system| system["controllers"].as_array());
+        for (index, controller) in controllers.into_iter().flatten().enumerate() {
+            stop_dead_cycles = stop_dead_cycles.max(
+                self.controller_acquisition_stop_dead_cycles(index)
+                    .unwrap_or_default(),
+            );
+            for (position, line) in controller["readout_lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if line.get("return_delay_ns").is_none() {
+                    continue;
+                }
+                for (qudit, returned) in self
+                    .readout_return_delays_ns(index, position)
+                    .into_iter()
+                    .flatten()
+                {
+                    if returned > 0.0 {
+                        let fine = target.native_control().readout_fine_delay_ns(qudit);
+                        round_trip_ns
+                            .entry(qudit)
+                            .and_modify(|ns: &mut f64| *ns = ns.max(returned + fine))
+                            .or_insert(returned + fine);
+                    }
+                }
+            }
+        }
+        target.acquisition_timing =
+            crate::controller::acquisition::AcquisitionTiming::new(stop_dead_cycles, round_trip_ns);
         Ok(target)
     }
 

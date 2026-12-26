@@ -208,7 +208,7 @@ struct WireTarget {
 pub struct Target {
     data: Arc<TargetData>,
     bare_unit_reference_hz: Option<f64>,
-    pub(crate) acquisition_stop_dead_cycles: u64,
+    pub(crate) acquisition_timing: crate::controller::acquisition::AcquisitionTiming,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
 }
 
@@ -499,7 +499,7 @@ impl Target {
 
         Ok(Self {
             bare_unit_reference_hz: None,
-            acquisition_stop_dead_cycles: 0,
+            acquisition_timing: Default::default(),
             system_readout_crosstalk: None,
             data: Arc::new(TargetData {
                 document,
@@ -672,7 +672,7 @@ impl Target {
     }
 }
 
-fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
+pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
     line.as_i64()
         .or_else(|| line["qudit"].as_i64())
         .into_iter()

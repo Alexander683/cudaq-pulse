@@ -1017,7 +1017,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.controller.ReadoutLine.qudit" = { status = "pending" }
 "cudaq_pulse.controller.ReadoutLine.qudits" = { status = "pending" }
 "cudaq_pulse.controller.ReadoutLine.reaches_moving" = { status = "pending" }
-"cudaq_pulse.controller.ReadoutLine.return_delay_ns" = { status = "pending" }
+"cudaq_pulse.controller.ReadoutLine.return_delay_ns" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::readout_return_delays_ns", test = "rust/cudaq-pulse/tests/shot.rs::detector_return_timing_matches_python_with_fine_output_delay", rust_kind = "value", milestone = "M11" }
 "cudaq_pulse.controller.ReadoutLine.transition" = { status = "pending" }
 "cudaq_pulse.controller.Shot.as_dict" = { status = "done", rust = "cudaq_pulse::controller::Shot::as_dict", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "value", milestone = "M11" }
 "cudaq_pulse.controller.Shot.cut_at" = { status = "pending" }

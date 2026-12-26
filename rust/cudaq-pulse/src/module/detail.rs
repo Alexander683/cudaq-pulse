@@ -71,7 +71,8 @@ pub struct Acquisition {
     /// The measurement number in kernel order.
     pub index: i64,
     pub offset_cycles: Option<i64>,
-    /// Scheduled probe start plus the acquisition offset, in program cycles.
+    /// When the input opens the window, in program cycles. Scheduled details
+    /// include the detector return delay where the quantum system specifies one.
     pub window_start_cycles: Option<i64>,
     pub window_cycles: Option<i64>,
     /// Detector assigned to the acquired carrier by a single-controller target.

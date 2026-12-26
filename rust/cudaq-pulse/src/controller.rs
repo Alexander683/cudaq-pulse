@@ -3,6 +3,7 @@
 
 //! Controller configuration and resource reports.
 
+pub(crate) mod acquisition;
 pub(crate) mod file;
 
 use std::fmt;

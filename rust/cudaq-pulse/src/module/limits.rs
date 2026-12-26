@@ -8,7 +8,10 @@ use cudaq_pulse_sys as sys;
 use super::{Buffer, Module, c_string, check_status, string_pointers};
 use crate::{
     Error, Target,
-    controller::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events},
+    controller::{
+        MinimumPulseLimit, acquisition::AcquisitionTiming, check_pulse_lengths,
+        minimum_pulse_events,
+    },
 };
 
 mod coupling;
@@ -95,6 +98,8 @@ struct TargetControllerChecks {
     clock_ratio: [i64; 2],
     slew: Option<ControllerSlew>,
     frequency_offset: Option<ControllerFrequencyOffset>,
+    detectors: Vec<(i64, i64)>,
+    detector_recovery_cycles: i64,
 }
 
 #[derive(Debug)]
@@ -103,6 +108,8 @@ pub(crate) struct TargetControllerLimits {
     owners: BTreeMap<(bool, i64), usize>,
     drive_frequencies_hz: Vec<f64>,
     coupling_voltage: Option<CouplingVoltage>,
+    acquisition_timing: AcquisitionTiming,
+    clock_ghz: f64,
 }
 
 fn ratio(row: &serde_json::Value) -> Option<[i64; 2]> {
@@ -161,12 +168,38 @@ impl TargetControllerLimits {
                 let name = row["name"]
                     .as_str()
                     .map_or_else(|| format!("controllers[{index}]"), str::to_owned);
+                let clock_ratio = ratio(&row["clock_ratio"]).unwrap_or([1, 1]);
+                // The native detector check measures time in program cycles.
+                let detectors = if clock_ratio == [1, 1] {
+                    let assigned = limits["detectors"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(qudit, detector)| {
+                            Some((qudit.parse().ok()?, detector.as_i64()?))
+                        })
+                        .collect::<Vec<_>>();
+                    if assigned
+                        .iter()
+                        .any(|&(qudit, _)| target.acquisition_timing.has_return(qudit))
+                    {
+                        assigned
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
                 TargetControllerChecks {
                     name,
+                    detectors,
+                    detector_recovery_cycles: limits["detector_recovery_cycles"]
+                        .as_i64()
+                        .unwrap_or(0),
                     waveform_and_tones,
                     pulse_memory,
                     min_pulse_cycles,
-                    clock_ratio: ratio(&row["clock_ratio"]).unwrap_or([1, 1]),
+                    clock_ratio,
                     slew: has_slew
                         .then(|| {
                             ControllerSlew::for_controller(
@@ -194,6 +227,7 @@ impl TargetControllerLimits {
                     && row.min_pulse_cycles.is_none()
                     && row.slew.is_none()
                     && row.frequency_offset.is_none()
+                    && row.detectors.is_empty()
             })
         {
             return None;
@@ -218,6 +252,8 @@ impl TargetControllerLimits {
             controllers,
             owners,
             coupling_voltage,
+            acquisition_timing: target.acquisition_timing.clone(),
+            clock_ghz: target.clock_ghz(),
             drive_frequencies_hz: if has_frequency_offset {
                 target.qudit_frequencies_hz().to_vec()
             } else {
@@ -230,6 +266,20 @@ impl TargetControllerLimits {
         let mut violations = Vec::new();
         let single = self.controllers.len() == 1;
         for (index, controller) in self.controllers.iter().enumerate() {
+            if !controller.detectors.is_empty() {
+                let delays = self.acquisition_timing.detector_delays(
+                    &controller.detectors,
+                    &[],
+                    self.clock_ghz,
+                )?;
+                let limits = ControllerLimits {
+                    detectors: &controller.detectors,
+                    detector_recovery_cycles: controller.detector_recovery_cycles,
+                    detector_delays: &delays,
+                    ..ControllerLimits::default()
+                };
+                violations.extend(module.check_controller(&limits)?.violations);
+            }
             if controller.pulse_memory.is_none() && controller.waveform_and_tones.is_none() {
                 continue;
             }

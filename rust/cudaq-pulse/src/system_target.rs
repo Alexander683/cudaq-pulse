@@ -231,19 +231,113 @@ fn links(control: &Value, order: &[String], controllers: &[Value]) -> Vec<Value>
         .collect()
 }
 
-fn line_ids(lines: &Value) -> Vec<i64> {
-    let mut carriers = BTreeSet::new();
-    if let Some(lines) = lines.as_array() {
-        for line in lines {
-            if let Some(id) = line.as_i64().or_else(|| line["qudit"].as_i64()) {
-                carriers.insert(id);
-            }
-            if let Some(ids) = line["qudits"].as_array() {
-                carriers.extend(ids.iter().filter_map(Value::as_i64));
+fn line_ids(lines: &Value) -> BTreeSet<i64> {
+    lines
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(crate::target::line_carriers)
+        .collect()
+}
+
+fn target_limits(controller: &Value) -> Value {
+    let mut limits = controller_limits(controller);
+    if let Some(lines) = limits["readout_lines"].as_array_mut() {
+        for item in lines {
+            if let Some(line) = item.as_object_mut() {
+                if line.remove("return_delay_ns").is_some() && line.len() == 1 {
+                    if let Some(qudit) = line.get("qudit").and_then(Value::as_i64) {
+                        *item = json!(qudit);
+                    }
+                }
             }
         }
     }
-    carriers.into_iter().collect()
+    limits
+}
+
+fn line_delay_parts(
+    ns: f64,
+    timestep_ns: f64,
+    own_ghz: f64,
+    fine_max: f64,
+    fine_step: f64,
+    tolerance: f64,
+) -> Result<(f64, f64), &'static str> {
+    const EPSILON: f64 = 1e-9;
+    let steps = ns / timestep_ns;
+    if fine_max == 0.0 {
+        let whole = steps.round_ties_even();
+        let rest = ns - whole * timestep_ns;
+        if rest.abs() < EPSILON || rest.abs() * own_ghz <= tolerance + EPSILON {
+            return Ok((whole, 0.0));
+        }
+        return Err("delay_ns is not on the controller's timestep and no fine delay is available");
+    }
+    let whole = (steps + EPSILON).floor();
+    let rest = ns - whole * timestep_ns;
+    if rest.abs() < EPSILON {
+        return Ok((whole, 0.0));
+    }
+    if fine_step > 0.0 {
+        let top = (fine_max / fine_step + EPSILON).floor() * fine_step;
+        let added = ((rest / fine_step + 0.5 + EPSILON).floor() * fine_step).min(top);
+        if (rest - added).abs() <= fine_step / 2.0 + EPSILON * rest.abs().max(fine_max).max(1.0) {
+            return Ok((whole, added));
+        }
+        return Err("delay_ns is more than half a step beyond the controller's fine delay range");
+    }
+    if rest > fine_max + EPSILON {
+        return Err("delay_ns exceeds the controller's max_fine_delay_ns");
+    }
+    Ok((whole, rest))
+}
+
+fn native_line_delays(
+    controller: &Value,
+    grid: u64,
+    program_ghz: f64,
+    own_ghz: f64,
+) -> Result<Vec<Value>, SystemError> {
+    let step_ns = grid as f64 / program_ghz;
+    let fine_max = controller["max_fine_delay_ns"].as_f64().unwrap_or_default();
+    let fine_step = controller["fine_delay_step_ns"]
+        .as_f64()
+        .unwrap_or_default();
+    let tolerance = controller["alignment_tolerance_cycles"]
+        .as_f64()
+        .unwrap_or_default();
+    let mut rows = BTreeMap::new();
+    for (readout, field) in [(false, "drive_lines"), (true, "readout_lines")] {
+        for (index, line) in controller[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(ns) = line["delay_ns"].as_f64().filter(|&ns| ns > 0.0) else {
+                continue;
+            };
+            let path = || format!("control_system.controllers[0].{field}[{index}].delay_ns");
+            let (whole, fine) =
+                line_delay_parts(ns, step_ns, own_ghz, fine_max, fine_step, tolerance)
+                    .map_err(|message| fail(&path(), message))?;
+            let cycles = whole * grid as f64;
+            if !cycles.is_finite() || cycles > (1_u64 << 60) as f64 {
+                return Err(fail(&path(), "delay_ns is more than 2**60 program cycles"));
+            }
+            let fine = if readout { fine.max(0.0) } else { 0.0 };
+            if cycles > 0.0 || fine > 0.0 {
+                for carrier in crate::target::line_carriers(line) {
+                    rows.insert(
+                        (readout, carrier),
+                        json!([readout, carrier, 0, cycles as i64, fine]),
+                    );
+                }
+            }
+        }
+    }
+    Ok(rows.into_values().collect())
 }
 
 pub(super) fn system_control(control: &Value) -> Value {
@@ -377,6 +471,7 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
     let mut rows = Vec::new();
     let mut owners = Vec::new();
     let mut native_controllers = Vec::new();
+    let mut native_lines = Vec::new();
     let mut program_limits = Vec::new();
     let mut latency = 0u64;
     let mut grid = 1;
@@ -425,6 +520,7 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
                 "invalid common timestep",
             )
         })?;
+        native_lines = native_line_delays(controller, grid, system.clock_ghz, own)?;
         let feedback = controller["feedback_latency_cycles"].as_u64().unwrap_or(0);
         let ready = (u128::from(feedback) * u128::from(ratio[1])).div_ceil(u128::from(ratio[0]));
         latency = u64::try_from(ready).map_err(|_| {
@@ -462,7 +558,7 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
                 + controller["min_idle_cycles"].as_u64().unwrap_or(0),
             "max_program_duration_cycles": duration_cycles,
             "persistent_tone_state": persistent,
-            "limits": controller_limits(controller),
+            "limits": target_limits(controller),
         }));
         for (role, field) in [("drive", "drive_lines"), ("readout", "readout_lines")] {
             for carrier in line_ids(&controller[field]) {
@@ -499,9 +595,13 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
         "line_owners": owners,
         "links": links,
     });
-    if !(native_controllers.is_empty() && program_limits.is_empty() && native_links.is_empty()) {
+    if !(native_lines.is_empty()
+        && native_controllers.is_empty()
+        && program_limits.is_empty()
+        && native_links.is_empty())
+    {
         value["native"] = json!({
-            "lines": [],
+            "lines": native_lines,
             "controllers": native_controllers,
             "program_limits": program_limits,
             "links": native_links,

@@ -32,6 +32,15 @@ pub(crate) struct ControlAttributes {
 }
 
 impl ControlAttributes {
+    pub(crate) fn readout_fine_delay_ns(&self, qudit: i64) -> f64 {
+        self.lines
+            .iter()
+            .find_map(|&(readout, carrier, _, _, fine)| {
+                (readout && carrier == qudit).then_some(fine)
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn has_line_delays(&self) -> bool {
         self.lines
             .iter()
