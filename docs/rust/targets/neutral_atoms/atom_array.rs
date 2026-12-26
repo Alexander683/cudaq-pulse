@@ -4,7 +4,8 @@
 use std::f64::consts::{PI, SQRT_2, TAU};
 
 use cudaq_pulse::{
-    CompileOptions, EventKind, Kernel, NS, SimOptions, Target, US, compile, simulate,
+    BuildResult, CompileOptions, DriveLine, EventKind, NS, Qudit, SimOptions, Target, US, compile,
+    kernel, simulate,
     simulation::{CpuProgramOptions, ReadoutAssignment},
     system::{QuantumSystem, ResidualZZ},
 };
@@ -94,23 +95,32 @@ fn main() -> ExampleResult {
         .find(|atom| atom.label == "A2")
         .ok_or("missing A2")?
         .index;
-    let pulse = |name, image| {
-        Kernel::new(name, &row, |builder| {
-            let atom = builder.qudit(a2)?;
-            let mut drive = builder.drive_line(&atom)?;
-            let flip = builder.square(NS.checked_scale(250.0)?, 1.0)?;
-            builder.drive(&mut drive, flip)?;
-            if image {
-                let mut readout = builder.readout_line(&atom)?;
-                builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-                let pulse = builder.square(US.checked_scale(10.0)?, 0.1)?;
-                builder.readout(&mut readout, pulse)?;
-            }
-            Ok(())
-        })
-    };
-    let flip = compile(&pulse("flip", false)?, &CompileOptions::default())?.lower(&[])?;
-    let image = compile(&pulse("flip_and_image", true)?, &CompileOptions::default())?.lower(&[])?;
+    #[kernel(helper)]
+    fn excite_atom(carrier: i64) -> BuildResult<(Qudit, DriveLine)> {
+        let atom = qudit(carrier)?;
+        let mut drive = drive_line(&atom)?;
+        let flip = square(NS.checked_scale(250.0)?, 1.0)?;
+        drive(&mut drive, flip)?;
+        Ok((atom, drive))
+    }
+
+    #[kernel]
+    fn flip(carrier: i64) -> BuildResult<()> {
+        inline(excite_atom(carrier))?;
+        Ok(())
+    }
+
+    #[kernel]
+    fn flip_and_image(carrier: i64) -> BuildResult<()> {
+        let (atom, mut drive) = inline(excite_atom(carrier))?;
+        let mut readout_line = readout_line(&atom)?;
+        sync(&mut drive, &mut readout_line)?;
+        let pulse = square(US.checked_scale(10.0)?, 0.1)?;
+        readout(&mut readout_line, pulse)?;
+        Ok(())
+    }
+    let flip = compile(&flip(&row, a2)?, &CompileOptions::default())?.lower(&[])?;
+    let image = compile(&flip_and_image(&row, a2)?, &CompileOptions::default())?.lower(&[])?;
     for event in image.events(100)?.root_events() {
         if let (
             EventKind::Timed {
@@ -193,13 +203,18 @@ fn main() -> ExampleResult {
         levels: Some([1, 1]),
     }];
     let collective_pi_ns = (PI / (SQRT_2 * scale)).round();
-    let global = Kernel::new("global_laser", &pair, |builder| {
-        let atoms = [builder.qudit(0)?, builder.qudit(1)?];
-        let mut laser = builder.broadcast_drive_line(&atoms)?;
-        let pulse = builder.square(NS.checked_scale(collective_pi_ns)?, 1.0)?;
-        builder.drive(&mut laser, pulse)
-    })?;
-    let scheduled = compile(&global, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn global_laser(collective_pi_ns: f64) -> BuildResult<()> {
+        let atoms = [qudit(0)?, qudit(1)?];
+        let mut laser = broadcast_drive_line(&atoms)?;
+        let pulse = square(NS.checked_scale(collective_pi_ns)?, 1.0)?;
+        drive(&mut laser, pulse)
+    }
+    let scheduled = compile(
+        &global_laser(&pair, collective_pi_ns)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
     let result = simulate(
         &scheduled,
         &SimOptions {
