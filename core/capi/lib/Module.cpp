@@ -486,7 +486,7 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
 
 // A finite f64 value that feeds only the real amplitude of a square cannot
 // change the Pulse verifier's lengths, types, control flow, or realness checks.
-// The first concrete binding still runs both verifiers, and unused-line
+// The first rebind still runs both verifiers, and unused-line
 // warnings keep their ordinary path.
 bool canShareAmplitudeVerification(mlir::ModuleOp module) {
   if (pulse::saysCouplingLines(module) ||
@@ -560,8 +560,8 @@ void scheduleDefinitions(cqp_module_s &handle,
     (*candidate)->setAttr("pulse.program_limits", limits);
     checkProgramLimits(*candidate, options.readout_latency);
   }
-  if (handle.readBytes && canShareAmplitudeVerification(*candidate))
-    handle.amplitudeVerification = std::make_shared<std::atomic<bool>>(false);
+  if (handle.readBytes)
+    handle.amplitudeBinding = AmplitudeBinding::Scheduled;
   handle.decoded.module = std::move(candidate);
   handle.decoded.kernelCalls = false;
   handle.pendingDefinitions.reset();
@@ -700,9 +700,10 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
       return;
     const bool verifyOnly =
         pipeline.size() == 1 && pipeline.front() == "pulse-verify";
-    auto amplitudeVerification = verifyOnly && handle.isAmplitudeBinding
-                                     ? handle.amplitudeVerification
-                                     : nullptr;
+    auto amplitudeVerification =
+        verifyOnly && handle.amplitudeBinding == AmplitudeBinding::Bound
+            ? handle.amplitudeVerification
+            : nullptr;
     if (amplitudeVerification &&
         amplitudeVerification->load(std::memory_order_relaxed))
       return;
@@ -1327,14 +1328,27 @@ cqp_status cqp_module_bind(cqp_module module, const double *values,
     auto &handle = require(module, "module");
     auto span = inputSpan(values, count, "values");
     std::lock_guard guard(handle.mutex);
-    result =
+    auto bound = std::unique_ptr<cqp_module_s>(
         derivedModule(handle, bindModuleValues(*handle.decoded.module,
-                                               {span.data(), span.size()}));
-    if (handle.amplitudeVerification && !handle.isAmplitudeBinding &&
-        llvm::all_of(span, [](double value) { return std::isfinite(value); })) {
-      result->amplitudeVerification = handle.amplitudeVerification;
-      result->isAmplitudeBinding = true;
+                                               {span.data(), span.size()})));
+    // Check eligibility only when the scheduled source is bound again.
+    if (handle.amplitudeBinding == AmplitudeBinding::Scheduled) {
+      handle.amplitudeBinding = AmplitudeBinding::FirstBound;
+    } else if (handle.amplitudeBinding == AmplitudeBinding::FirstBound) {
+      if (canShareAmplitudeVerification(*handle.decoded.module)) {
+        handle.amplitudeVerification =
+            std::make_shared<std::atomic<bool>>(false);
+        handle.amplitudeBinding = AmplitudeBinding::Source;
+      } else {
+        handle.amplitudeBinding = AmplitudeBinding::Ineligible;
+      }
     }
+    if (handle.amplitudeBinding == AmplitudeBinding::Source &&
+        llvm::all_of(span, [](double value) { return std::isfinite(value); })) {
+      bound->amplitudeVerification = handle.amplitudeVerification;
+      bound->amplitudeBinding = AmplitudeBinding::Bound;
+    }
+    result = bound.release();
   });
 }
 

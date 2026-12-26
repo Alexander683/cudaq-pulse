@@ -24,6 +24,14 @@ struct cqp_pending_definitions {
 
 struct cqp_cached_cpu_program;
 
+enum class AmplitudeBinding {
+  Ineligible,
+  Scheduled,
+  FirstBound,
+  Source,
+  Bound,
+};
+
 struct cqp_module_s {
   cqp_module_s(std::shared_ptr<mlir::MLIRContext> context,
                cudaq_pulse::DecodedModule decoded)
@@ -33,7 +41,7 @@ struct cqp_module_s {
   void clearCachedModuleState() {
     cachedCpuProgram.reset();
     amplitudeVerification.reset();
-    isAmplitudeBinding = false;
+    amplitudeBinding = AmplitudeBinding::Ineligible;
   }
 
   std::mutex mutex;
@@ -46,9 +54,9 @@ struct cqp_module_s {
   // Protected by mutex. An in-place IR mutation must clear this entry.
   std::shared_ptr<const cqp_cached_cpu_program> cachedCpuProgram;
   // A scheduled source and its amplitude bindings share verification of the
-  // first binding. Each result still has its own module and controller checks.
+  // first rebind. Each result has its own module and controller checks.
   std::shared_ptr<std::atomic<bool>> amplitudeVerification;
-  bool isAmplitudeBinding = false;
+  AmplitudeBinding amplitudeBinding = AmplitudeBinding::Ineligible;
 };
 
 #endif // CUDAQ_PULSE_C_HANDLE_H
