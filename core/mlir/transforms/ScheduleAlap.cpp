@@ -17726,6 +17726,8 @@ struct RunOutReady {
   static constexpr int64_t kTight = std::numeric_limits<int64_t>::min();
   int64_t ready = kTight;
   llvm::SmallVector<int64_t, 2> by;
+  /// Whether the op it is made for takes any value such a loop moves.
+  bool took = false;
 };
 
 /// What `op` takes from `late`, the values after the loops left at run time
@@ -17761,6 +17763,7 @@ runOutOf(mlir::Operation *op,
       out.by[k] = std::max(out.by[k], value->ready + by - from);
     }
   out.ready = tight && !start ? RunOutReady::kTight : from;
+  out.took = !taken.empty();
   return out;
 }
 
@@ -17774,9 +17777,9 @@ runOutOf(mlir::Operation *op,
 /// and lines that meet after a loop meet where the later of them is there
 /// on that way, each line's controller its own exit cycles. An op with
 /// regions moves as a whole, with the ops in it. Under alap, an op is
-/// placed as late as what follows it allows, so it moves as that does:
-/// what follows the last such loop as its latest end, what is between two
-/// as the later loop (each counted from where values are ready).
+/// placed as late as what takes its values allows, so it moves as the
+/// least of them does; what takes nothing more, as the latest end of what
+/// follows the last such loop (each counted from where values are ready).
 [[gnu::cold, gnu::noinline]] static void
 noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
   if (function.getBody().empty())
@@ -17854,6 +17857,10 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
                                              : std::optional<int64_t>(at.ready);
     if (alap && start && isTimedOp(&op))
       ends(from.value_or(*start) + duration.value_or(0), at.by);
+    // An op that takes nothing such a loop moves (a waveform, a tone fetched
+    // before the loops) gives values no loop moves either.
+    if (!at.took && !op.getNumRegions())
+      continue;
     for (mlir::Value result : op.getResults()) {
       RunOutReady value;
       value.by = at.by;
@@ -17865,21 +17872,39 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
       late[result] = std::move(value);
     }
   }
-  // Under alap, what follows the last such loop is placed as late as its
-  // own latest end allows (backwardAfterLeaves): where a loop runs out,
-  // each of those ops moves as that end does. What is between two such
-  // loops is placed as late as the later one allows: it moves as that
-  // loop does.
+  // Under alap, an op is placed as late as what takes its values allows
+  // (backwardAfterLeaves): where a loop runs out, it moves as the least of
+  // them does. Each such loop keeps where it was placed forward, so it
+  // moves as counted forward; what takes nothing more moves as the latest
+  // end of what follows the last such loop does.
   if (alap && tailEnd >= 0) {
-    llvm::SmallVector<int64_t, 2> next(tailRanOut.size(), 0);
+    llvm::SmallVector<int64_t, 2> tail(tailRanOut.size(), 0);
     for (auto [k, end] : llvm::enumerate(tailRanOut))
-      next[k] = std::max<int64_t>(0, end - tailEnd);
+      tail[k] = std::max<int64_t>(0, end - tailEnd);
+    llvm::DenseMap<mlir::Operation *, size_t> entryOf;
+    for (auto [k, entry] : llvm::enumerate(after))
+      entryOf[entry.op] = k;
     for (After &entry : llvm::reverse(after)) {
-      if (entry.loop) {
-        next = entry.by;
+      if (entry.loop)
         continue;
-      }
-      entry.by = next;
+      std::optional<llvm::SmallVector<int64_t, 2>> least;
+      for (mlir::Value result : entry.op->getResults())
+        for (mlir::Operation *user : result.getUsers()) {
+          mlir::Operation *top = block.findAncestorOpInBlock(*user);
+          auto found = top ? entryOf.find(top) : entryOf.end();
+          if (top == entry.op || found == entryOf.end())
+            continue;
+          const llvm::SmallVector<int64_t, 2> &by = after[found->second].by;
+          if (!least) {
+            least = by;
+            continue;
+          }
+          for (size_t k = 0; k < least->size(); ++k)
+            (*least)[k] = std::min((*least)[k], k < by.size() ? by[k] : 0);
+        }
+      llvm::SmallVector<int64_t, 2> by = least ? *least : tail;
+      by.resize(entry.by.size(), 0);
+      entry.by = std::move(by);
     }
   }
   for (After &entry : after)
