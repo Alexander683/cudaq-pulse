@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 import sys
@@ -176,3 +177,21 @@ def test_full_parity_requires_docs_waiver_approval(tmp_path: Path):
     missing_approval = run(tmp_path, "--strict")
     assert missing_approval.returncode == 1
     assert "needs an approved language waiver ID" in missing_approval.stderr
+
+
+def test_rust_qec_server_configuration_matches_the_python_example():
+    examples = TOOL.parents[1] / "examples"
+    python = ast.parse((examples / "27_realtime_decoding.py").read_text(encoding="utf-8"))
+    [configuration] = [
+        ast.literal_eval(call.args[0])
+        for call in ast.walk(python)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "configure_decoders_from_str"
+    ]
+    rust = (examples / "rust/27_realtime_decoding.rs").read_text(encoding="utf-8")
+    region = rust.split("// [docs:qec_decoder_config]\n", 1)[1].split(
+        "// [/docs:qec_decoder_config]", 1
+    )[0]
+    yaml = region.split('r#"', 1)[1].rsplit('"#;', 1)[0]
+    assert yaml == configuration
