@@ -19,6 +19,7 @@ use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
 
 const FORMAT: &str = "cudaq-pulse.target/1";
+const GATE_COUNT: usize = Gate::Z as usize + 1;
 
 /// Failure to read or validate a compile target.
 #[derive(Debug)]
@@ -233,6 +234,7 @@ struct TargetData {
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
     calibration_definitions: BTreeMap<String, String>,
+    first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
 
@@ -487,6 +489,15 @@ impl Target {
                 "readout depletion times must cover the frequency table and be finite and nonnegative",
             ));
         }
+        let first_transition_carriers = wire
+            .gate_calibrations
+            .iter()
+            .filter(|row| row.transition == [0, 1])
+            .map(|row| row.qudit as usize)
+            .filter(|&carrier| carrier < carrier_count)
+            .max()
+            .map_or(0, |last| last + 1);
+        let mut first_transition_gates = vec![[None; GATE_COUNT]; first_transition_carriers];
         let mut gate_calibrations = BTreeMap::new();
         for row in wire.gate_calibrations {
             let [lower, upper] = row.transition;
@@ -494,10 +505,21 @@ impl Target {
                 || lower < 0
                 || upper <= lower
                 || !row.pulse.valid_for(row.gate)
-                || gate_calibrations
-                    .insert((row.qudit, row.gate, row.transition), row.pulse)
-                    .is_some()
             {
+                return Err(invalid(format!(
+                    "invalid or duplicate {:?} calibration for carrier {}",
+                    row.gate, row.qudit
+                )));
+            }
+            let previous = if row.transition == [0, 1]
+                && let Some(gates) = first_transition_gates.get_mut(row.qudit as usize)
+                && let Some(gate) = gates.get_mut(row.gate as usize)
+            {
+                gate.replace(row.pulse)
+            } else {
+                gate_calibrations.insert((row.qudit, row.gate, row.transition), row.pulse)
+            };
+            if previous.is_some() {
                 return Err(invalid(format!(
                     "invalid or duplicate {:?} calibration for carrier {}",
                     row.gate, row.qudit
@@ -541,6 +563,7 @@ impl Target {
                 schedule,
                 native_control: native,
                 calibration_definitions: wire.calibration_definitions,
+                first_transition_gates,
                 gate_calibrations,
             }),
         })
@@ -678,12 +701,19 @@ impl Target {
     }
 
     /// Get the resolved gate pulse for a physical carrier and transition.
+    #[inline]
     pub fn gate_calibration(
         &self,
         qudit: i64,
         gate: Gate,
         transition: [i64; 2],
     ) -> Option<GateCalibration> {
+        if transition == [0, 1]
+            && let Some(gates) = self.data.first_transition_gates.get(qudit as usize)
+            && let Some(Some(pulse)) = gates.get(gate as usize)
+        {
+            return Some(*pulse);
+        }
         if let Some(pulse) = self.data.gate_calibrations.get(&(qudit, gate, transition)) {
             return Some(*pulse);
         }
@@ -698,6 +728,29 @@ impl Target {
             _ => return None,
         };
         Some(GateCalibration::VirtualZ { phase_rad })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_lookup_preserves_resolved_rows_and_rejects_duplicates() {
+        let source = include_str!("../../../tests/parity/targets/transmon_surface17.json");
+        let target = Target::from_json(source).unwrap();
+        let mut document: Value = serde_json::from_str(source).unwrap();
+        let rows = document["gate_calibrations"].as_array_mut().unwrap();
+        for value in rows.iter() {
+            let row = GateCalibrationRow::deserialize(value).unwrap();
+            assert_eq!(
+                target.gate_calibration(row.qudit, row.gate, row.transition),
+                Some(row.pulse)
+            );
+        }
+        assert_eq!(target.gate_calibration(-1, Gate::X, [0, 1]), None);
+        rows.push(rows[0].clone());
+        assert!(Target::from_json(serde_json::to_vec(&document).unwrap()).is_err());
     }
 }
 

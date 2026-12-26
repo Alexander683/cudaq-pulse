@@ -128,6 +128,8 @@ jobs:
             uname -r
             lscpu
           } > "$result/environment.txt"
+          cargo test --locked --release -p cudaq-pulse --lib \
+            target::tests::calibration_lookup_preserves_resolved_rows_and_rejects_duplicates
           cargo test --locked --release -p cudaq-pulse-bench --lib |& tee "$result/shapes.log"
           export IAI_CALLGRIND_HOME="$result/callgrind"
           setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
