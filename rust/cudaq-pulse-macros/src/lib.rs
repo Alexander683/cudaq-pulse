@@ -439,6 +439,11 @@ impl VisitMut for Lower<'_> {
             {
                 self.repeat_block(expression, true);
             }
+            Expr::ForLoop(loop_) if self.implicit => {
+                self.visit_expr_mut(&mut loop_.expr);
+                joined::join_local_bindings(&mut loop_.body.stmts);
+                self.visit_arm(&mut loop_.body);
+            }
 
             Expr::If(branch)
                 if branch.else_branch.is_some()

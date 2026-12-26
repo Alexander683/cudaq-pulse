@@ -162,14 +162,16 @@ fn feedback_measurement_matches_builder() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn bare_feedback(carrier: i64) {
+fn bare_feedback(carrier: i64, probe_cycles: &[i64]) {
     let __pulse_builder = "ordinary Rust local";
     let qudit = qudit(carrier)?;
     let mut drive_line = get_drive_line(&qudit)?;
     let mut readout_line = get_readout_line(&qudit)?;
     assert_eq!(__pulse_builder, "ordinary Rust local");
-    if readout(&mut readout_line, square(40, 0.05)?)? {
-        drive(&mut drive_line, square(20, 0.5)?)?;
+    for &cycles in probe_cycles {
+        if readout(&mut readout_line, square(cycles, 0.05)?)? {
+            drive(&mut drive_line, square(20, 0.5)?)?;
+        }
     }
 }
 
@@ -206,7 +208,10 @@ fn bare_kernel_records_branches_and_nested_operations() -> BuildResult<()> {
     .unwrap();
     let mut legacy = KernelBuilder::for_target(&target);
     measure_and_react(&mut legacy)?;
-    assert_eq!(bare_feedback(&target, 0)?.packed_words(), legacy.words()?);
+    assert_eq!(
+        bare_feedback(&target, 0, &[40])?.packed_words(),
+        legacy.words()?
+    );
 
     let mut order = Vec::new();
     let observed = bare_repetition(&target, &mut order, 8)?;
