@@ -24,6 +24,11 @@ using namespace cudaq_pulse;
 static_assert(CQP_CPU_PROGRAM_MAX_DIMENSION ==
               simulation::maxScheduledCpuDimension);
 
+struct cqp_cached_cpu_program {
+  mlir::DictionaryAttr attributes;
+  simulation::OperatorProgram program;
+};
+
 namespace {
 
 template <class T>
@@ -482,7 +487,11 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
 
     const auto tunings = fluxTunings(*options);
     const auto pairs = twoPhotonCouplings(*options);
-    const auto program = [&] {
+    // Measurement branches have varying paths. Flux data also affects the
+    // program after the attributes have been lowered.
+    const bool cacheable =
+        !options->path_count && tunings.empty() && pairs.empty();
+    const auto prepared = [&] {
       std::lock_guard guard(module->mutex);
       auto lowered =
           mlir::OwningOpRef<mlir::ModuleOp>(module->decoded.module->clone());
@@ -500,13 +509,22 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
       if (!tunings.empty() || !pairs.empty())
         (*lowered)->setAttr("pulse.simulate_coupling_lines",
                             mlir::BoolAttr::get(lowered->getContext(), true));
+      const auto attributes = (*lowered)->getAttrDictionary();
+      auto &cached = module->cachedCpuProgram;
+      if (cacheable && cached && cached->attributes == attributes)
+        return cached;
       auto program = simulation::programAt(
           simulation::lowerOperatorProgram(*lowered, true), {});
       if (!tunings.empty() || !pairs.empty())
         resolveCouplingDrives(program, tunings, pairs,
                               pulse::clockGHz(*lowered), !options->step_count);
-      return program;
+      auto result = std::make_shared<const cqp_cached_cpu_program>(
+          attributes, std::move(program));
+      if (cacheable)
+        cached = result;
+      return result;
     }();
+    const auto &program = prepared->program;
     const size_t n = simulation::cpuDimension(program);
     if (result_count < n * n)
       throw InvalidValue("CPU simulation result span is too small");

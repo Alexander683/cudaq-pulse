@@ -21,6 +21,8 @@ struct cqp_pending_definitions {
   std::vector<std::pair<bool, bool>> lines;
 };
 
+struct cqp_cached_cpu_program;
+
 struct cqp_module_s {
   cqp_module_s(std::shared_ptr<mlir::MLIRContext> context,
                cudaq_pulse::DecodedModule decoded)
@@ -33,6 +35,8 @@ struct cqp_module_s {
   std::shared_ptr<const cqp_pending_definitions> pendingDefinitions;
   llvm::SmallVector<const pulse::RewriteStage *> rewrites;
   std::shared_ptr<const mlir::FrozenRewritePatternSet> rewritePatterns;
+  // Protected by mutex. An in-place IR mutation must clear this entry.
+  std::shared_ptr<const cqp_cached_cpu_program> cachedCpuProgram;
 };
 
 #endif // CUDAQ_PULSE_C_HANDLE_H

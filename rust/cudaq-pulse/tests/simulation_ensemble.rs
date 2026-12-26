@@ -290,15 +290,18 @@ fn relaxation_preserves_the_thermal_state() {
     close(result.level_population(0, 1).unwrap(), 0.2);
     let mut excited = [Complex64::default(); 4];
     excited[3].real = 1.0;
-    let program = CpuProgramOptions {
-        initial_density: &excited,
-        ..equilibrium
-    };
-    let result = simulate(&scheduled, &SimOptions { program, ..options }).unwrap();
-    close(
-        result.level_population(0, 1).unwrap(),
-        0.2 + 0.8 * (-100.0_f64 / 80.0).exp(),
-    );
+    for t1_ns in [80.0, 40.0, 80.0] {
+        let program = CpuProgramOptions {
+            initial_density: &excited,
+            t1_ns: &[t1_ns],
+            ..equilibrium
+        };
+        let result = simulate(&scheduled, &SimOptions { program, ..options }).unwrap();
+        close(
+            result.level_population(0, 1).unwrap(),
+            0.2 + 0.8 * (-100.0_f64 / t1_ns).exp(),
+        );
+    }
 }
 
 #[test]

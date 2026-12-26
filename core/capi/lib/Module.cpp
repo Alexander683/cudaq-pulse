@@ -622,6 +622,7 @@ cqp_status cqp_module_set_attributes(cqp_module module, const char *attr_dict) {
     auto &handle = require(module, "module");
     require(attr_dict, "attr_dict");
     std::lock_guard guard(handle.mutex);
+    handle.cachedCpuProgram.reset();
     mergeModuleAttributes(
         *handle.decoded.module,
         ContextStore::parsed(handle.context.get(), attr_dict));
@@ -666,6 +667,7 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
           mlir::OpPassManager::Nesting::Implicit);
     configurePassPipeline(*cached, pipeline, build, handle.rewrites,
                           handle.rewritePatterns);
+    handle.cachedCpuProgram.reset();
     runPipelineVerifyingOnce(*cached, *handle.decoded.module,
                              "MLIR pass pipeline failed",
                              !handle.decoded.kernelCalls);
@@ -717,6 +719,7 @@ cqp_status cqp_module_lower_selects(cqp_module module, const char *const *kinds,
     std::lock_guard guard(handle.mutex);
     mlir::PassManager manager(handle.context.get());
     addLowerSelectsPass(manager, runtime);
+    handle.cachedCpuProgram.reset();
     result = runLowerSelectsPass(manager, *handle.decoded.module,
                                  handle.decoded.runTime);
   });
@@ -735,6 +738,7 @@ static cqp_status scheduleModule(cqp_module module,
           "cqp_schedule_options is smaller than this ABI requires");
     require(opts.policy, "policy");
     std::lock_guard guard(handle.mutex);
+    handle.cachedCpuProgram.reset();
     auto ir = *handle.decoded.module;
     auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
     if (handle.decoded.kernelCalls ||
@@ -808,8 +812,10 @@ cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
     std::lock_guard guard(handle.mutex);
     auto candidate =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
-    if (loader::applyLineDelays(*candidate, readout_latency))
+    if (loader::applyLineDelays(*candidate, readout_latency)) {
+      handle.cachedCpuProgram.reset();
       handle.decoded.module = std::move(candidate);
+    }
   });
 }
 

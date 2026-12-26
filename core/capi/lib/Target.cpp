@@ -112,6 +112,7 @@ cqp_control_system_attributes(cqp_module module,
           "module and control-system input must be provided");
     auto facts = options(*input);
     std::lock_guard guard(module->mutex);
+    module->cachedCpuProgram.reset();
     applyControlSystemAttributes(*module->decoded.module, facts);
   });
 }
@@ -132,6 +133,7 @@ cqp_status cqp_control_system_attributes_with_capabilities(
                                  "outcome forwarding refusals"))
       refusals.emplace_back(row.controller, text(row.name));
     std::lock_guard guard(module->mutex);
+    module->cachedCpuProgram.reset();
     applyControlSystemAttributes(*module->decoded.module, facts);
   });
 }
