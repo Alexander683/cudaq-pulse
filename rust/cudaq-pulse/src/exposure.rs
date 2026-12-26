@@ -9,7 +9,10 @@ use std::{
     ops::Range,
 };
 
-use crate::{Error, Site, SiteKind, SiteLineRole, SiteTree};
+use crate::{
+    Error, Site, SiteKind, SiteLineRole, SiteTree,
+    formatting::{PythonFloat, PythonOption},
+};
 
 /// Coherence times in microseconds. Zero means the rate is unspecified.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -157,6 +160,7 @@ pub(crate) fn flat_idle_intervals(
 
 /// One carrier's time outside loops or in one round of an outermost loop.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("python_links/exposure/QuditExposure.md")]
 pub struct QuditExposure {
     pub qudit: i64,
     /// Index of an outermost loop that contains a scheduled operation.
@@ -170,6 +174,28 @@ pub struct QuditExposure {
     pub decay: f64,
     pub dephasing: f64,
     pub coupling_cycles: i64,
+}
+
+impl fmt::Display for QuditExposure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "QuditExposure(qudit={}, loop={}, rounds={}, cycles={}, drive_cycles={}, \
+             readout_cycles={}, idle_cycles={}, exact={}, decay={}, dephasing={}, \
+             coupling_cycles={})",
+            self.qudit,
+            PythonOption(self.loop_index),
+            self.rounds,
+            self.cycles,
+            self.drive_cycles,
+            self.readout_cycles,
+            self.idle_cycles,
+            if self.exact { "True" } else { "False" },
+            PythonFloat(self.decay),
+            PythonFloat(self.dephasing),
+            self.coupling_cycles,
+        )
+    }
 }
 
 /// Per-carrier exposure in carrier and program order.

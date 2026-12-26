@@ -118,3 +118,15 @@ impl<T: fmt::Display> fmt::Display for PythonTuple<'_, T> {
         f.write_str(")")
     }
 }
+
+/// An optional value using Python's spelling for the missing case.
+pub(crate) struct PythonOption<T>(pub Option<T>);
+
+impl<T: fmt::Display> fmt::Display for PythonOption<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(value) => value.fmt(f),
+            None => f.write_str("None"),
+        }
+    }
+}

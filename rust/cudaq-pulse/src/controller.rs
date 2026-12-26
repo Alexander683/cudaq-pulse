@@ -14,6 +14,7 @@ use serde_json::Value;
 
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
 mod pulse_length;
+mod shot_display;
 pub(crate) use pulse_length::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events};
 pub use pulse_length::{MinimumPulseReport, MinimumPulseViolation, minimum_pulse_report};
 
