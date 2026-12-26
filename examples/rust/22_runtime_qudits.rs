@@ -4,28 +4,32 @@
 //! Bind four different physical qudits to the same compiled kernel.
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, LineRole, Param, compile,
+    Argument, BuildResult, CompileOptions, LineRole, Param, compile,
     export::{ControllerProgram, EventKind, ExportOptions, Format},
+    kernel,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 
+#[kernel]
+fn excite_to_two() -> BuildResult<()> {
+    let f12 = Param::<f64>::new(0, "f12_hz");
+    let qudit = runtime_qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let first = gaussian(40, 0.25, 10)?;
+    drive(&mut drive, first)?;
+    set_frequency(drive.tone(), f12.expr())?;
+    let second = gaussian(40, 0.18, 10)?;
+    drive(&mut drive, second)?;
+    let mut readout = readout_line(&qudit)?;
+    sync(&mut drive, &mut readout)?;
+    let probe = square(400, 0.05)?;
+    readout(&mut readout, probe)?;
+    Ok(())
+}
+
 fn main() -> ExampleResult {
     let chip = transmon_target()?;
-    let f12 = Param::<f64>::new(0, "f12_hz");
-    let kernel = Kernel::new("excite_to_two", &chip, |kernel| {
-        let qudit = kernel.runtime_qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let first = kernel.gaussian(40, 0.25, 10)?;
-        kernel.drive(&mut drive, first)?;
-        kernel.set_frequency(drive.tone(), f12.expr())?;
-        let second = kernel.gaussian(40, 0.18, 10)?;
-        kernel.drive(&mut drive, second)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = kernel.square(400, 0.05)?;
-        kernel.readout(&mut readout, probe)?;
-        Ok(())
-    })?;
+    let kernel = excite_to_two(&chip)?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     for carrier in 0..4 {
         let tones = chip
