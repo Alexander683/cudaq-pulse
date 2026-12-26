@@ -440,6 +440,16 @@ def report_bit(bits: pulse.Bits) -> bool:
 
 
 @pulse.kernel
+def measurement_parity(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    first = readout(r, square(40, 0.05))
+    second = readout(r, square(40, 0.06))
+    if first != second:
+        drive(d, square(20, 0.5))
+
+
+@pulse.kernel
 def negated_classical_bit(qudit):
     control = get_drive_line(qudit)
     acquisition = get_readout_line(qudit)
@@ -700,6 +710,7 @@ def timed_period(q0, q1):
         "aliased_condition": oracle(aliased_condition, [target.qudits[0]], target),
         "settled_arms": oracle(settled_arms, [target.qudits[0]], target),
         "boolean_conditions": oracle(boolean_conditions, [target.qudits[0]], target),
+        "measurement_parity": oracle(measurement_parity, [target.qudits[0]], target),
         "boolean_outcome_limit": oracle(boolean_outcome_limit, [target.qudits[0]], target),
         "classical_boolean_conditions": oracle(
             classical_boolean_conditions, [target.qudits[0]], target

@@ -734,6 +734,30 @@ fn bare_measurement_boolean_conditions_match_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
+fn measurement_parity() {
+    let q = qudit(0)?;
+    let mut control = drive_line(&q)?;
+    let mut acquisition = readout_line(&q)?;
+    let first = readout(&mut acquisition, square(40, 0.05)?)?;
+    let second = readout(&mut acquisition, square(40, 0.06)?)?;
+    if Cond::from(is_set(first)?) ^ is_set(second)? {
+        drive(&mut control, square(20, 0.5)?)?;
+    }
+}
+
+#[test]
+fn bare_measurement_parity_matches_python() -> Result<(), Box<dyn std::error::Error>> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    let recorded = measurement_parity(&target)?;
+    assert_eq!(recorded.packed_words(), python_words("measurement_parity"));
+    packed_opcodes::report("measurement_parity", recorded.packed_words());
+    pulse::compile(&recorded, &pulse::CompileOptions::default())?.lower(&[])?;
+    Ok(())
+}
+
+#[pulse::kernel]
 fn negated_classical_bit() {
     let qudit = qudit(0)?;
     let mut control = drive_line(&qudit)?;

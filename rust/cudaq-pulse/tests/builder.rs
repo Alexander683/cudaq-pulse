@@ -720,6 +720,28 @@ fn measurement_boolean_conditions_match_python_words() -> BuildResult<()> {
 }
 
 #[test]
+fn measurement_parity_matches_python_words() -> BuildResult<()> {
+    let mut builder = KernelBuilder::new(2.0)?;
+    let q = builder.qudit(0)?;
+    let mut control = builder.drive_line(&q)?;
+    let mut acquisition = builder.readout_line(&q)?;
+    let first = builder.square(40, 0.05)?;
+    let first = builder.readout(&mut acquisition, first)?;
+    let second = builder.square(40, 0.06)?;
+    let second = builder.readout(&mut acquisition, second)?;
+    let parity = Cond::from(builder.is_set(first)?) ^ builder.is_set(second)?;
+    builder.if_cond(&parity, |builder, differs| {
+        if differs {
+            let correction = builder.square(20, 0.5)?;
+            builder.drive(&mut control, correction)?;
+        }
+        Ok(())
+    })?;
+    check_additional("measurement_parity", builder);
+    Ok(())
+}
+
+#[test]
 fn classical_boolean_conditions_match_python_words() -> BuildResult<()> {
     let mut k = KernelBuilder::new(2.0)?;
     let q = k.qudit(0)?;
