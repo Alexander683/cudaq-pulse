@@ -6,86 +6,106 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
 
 use cudaq_pulse::{
-    IrLevel, KernelBuilder, NS, Target,
+    IrLevel, LoopMode, NS, Target, kernel,
     simulation::{Complex64, CpuProgramOptions},
 };
-use cudaq_pulse_examples::{ExampleResult, drives, report_drives, schedule, transmon_target};
+use cudaq_pulse_examples::{
+    ExampleResult, drives, report_kernel_drives, schedule_kernel, transmon_target,
+};
+
+#[kernel]
+fn phase_rotation_demo() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let pulse = gaussian(NS.checked_scale(20.0)?, 0.25, NS.checked_scale(5.0)?)?;
+    drive(&mut line, pulse)?;
+    for _ in 0..3 {
+        shift_phase(line.tone(), FRAC_PI_2)?;
+        drive(&mut line, pulse)?;
+    }
+}
 
 fn phase_rotation(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let pulse = kernel.gaussian(NS.checked_scale(20.0)?, 0.25, NS.checked_scale(5.0)?)?;
-    kernel.drive(&mut line, pulse)?;
-    for _ in 0..3 {
-        kernel.shift_phase(line.tone(), FRAC_PI_2)?;
-        kernel.drive(&mut line, pulse)?;
-    }
-    report_drives(
+    report_kernel_drives(
         target,
-        &kernel,
+        &phase_rotation_demo(target)?,
         "phase_rotation_demo",
         &[],
         &[(0, 0, 40), (0, 40, 40), (0, 80, 40), (0, 120, 40)],
     )
 }
 
-fn absolute_phase(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let pulse = kernel.gaussian(NS.checked_scale(20.0)?, 0.3, NS.checked_scale(5.0)?)?;
+#[kernel]
+fn set_phase_vs_shift_phase() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let pulse = gaussian(NS.checked_scale(20.0)?, 0.3, NS.checked_scale(5.0)?)?;
     for _ in 0..2 {
-        kernel.shift_phase(line.tone(), FRAC_PI_4)?;
-        kernel.drive(&mut line, pulse)?;
+        shift_phase(line.tone(), FRAC_PI_4)?;
+        drive(&mut line, pulse)?;
     }
-    kernel.set_phase(line.tone(), 0.0)?;
-    kernel.drive(&mut line, pulse)?;
-    report_drives(
+    set_phase(line.tone(), 0.0)?;
+    drive(&mut line, pulse)?;
+}
+
+fn absolute_phase(target: &Target) -> ExampleResult {
+    report_kernel_drives(
         target,
-        &kernel,
+        &set_phase_vs_shift_phase(target)?,
         "set_phase_vs_shift_phase",
         &[],
         &[(0, 0, 40), (0, 40, 40), (0, 80, 40)],
     )
 }
 
-fn chirp(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let count = 10;
+#[kernel]
+fn chirped_drive(count: i32) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
     let total_hz = 50e6;
     let step_duration = NS.checked_scale(10.0)?;
-    kernel.repeat(0, i64::from(count), 1, |kernel| {
-        let step = kernel.square(step_duration.clone(), 0.1)?;
-        kernel.drive(&mut line, step)?;
-        kernel.shift_frequency(line.tone(), total_hz / f64::from(count))
+    repeat(0..i64::from(count), LoopMode::Recorded, {
+        let step = square(step_duration.clone(), 0.1)?;
+        drive(&mut line, step)?;
+        shift_frequency(line.tone(), total_hz / f64::from(count))?;
     })?;
+}
+
+fn chirp(target: &Target) -> ExampleResult {
+    let count = 10;
     let expected: Vec<_> = (0..i64::from(count))
         .map(|index| (0, index * 20, 20))
         .collect();
-    report_drives(target, &kernel, "chirped_drive", &[], &expected)
+    report_kernel_drives(
+        target,
+        &chirped_drive(target, count)?,
+        "chirped_drive",
+        &[],
+        &expected,
+    )
+}
+
+#[kernel]
+fn sideband_modulation(f01_hz: f64, f12_hz: f64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let duration = NS.checked_scale(20.0)?;
+    let sigma = NS.checked_scale(5.0)?;
+    let pulse_01 = gaussian(duration.clone(), 0.265, sigma.clone())?;
+    set_frequency(line.tone(), f01_hz)?;
+    drive(&mut line, pulse_01)?;
+    wait(&mut line, NS.checked_scale(50.0)?)?;
+    // The 1–2 transition couples to the drive by a factor of sqrt(2).
+    let pulse_12 = gaussian(duration, 0.265 / SQRT_2, sigma)?;
+    set_frequency(line.tone(), f12_hz)?;
+    drive(&mut line, pulse_12)?;
 }
 
 fn sideband(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
     // D1's 0–1 and 1–2 frequencies in the Python example's simulation frame.
     let [f01_hz, f12_hz] = [3.885e9, 3.701e9];
-    let duration = NS.checked_scale(20.0)?;
-    let sigma = NS.checked_scale(5.0)?;
-    let pulse_01 = kernel.gaussian(duration.clone(), 0.265, sigma.clone())?;
-    kernel.set_frequency(line.tone(), f01_hz)?;
-    kernel.drive(&mut line, pulse_01)?;
-    kernel.wait(&mut line, NS.checked_scale(50.0)?)?;
-    // The 1–2 transition couples to the drive by a factor of sqrt(2).
-    let pulse_12 = kernel.gaussian(duration, 0.265 / SQRT_2, sigma)?;
-    kernel.set_frequency(line.tone(), f12_hz)?;
-    kernel.drive(&mut line, pulse_12)?;
-
-    let scheduled = schedule(target, &kernel, "sideband_modulation", &[])?;
+    let kernel = sideband_modulation(target, f01_hz, f12_hz)?;
+    let scheduled = schedule_kernel(target, &kernel, "sideband_modulation", &[])?;
     assert_eq!(drives(&scheduled)?, [(0, 0, 40), (0, 140, 40)]);
     println!("=== Sideband Modulation ===");
     print!("{}", scheduled.print(IrLevel::Pulse)?);

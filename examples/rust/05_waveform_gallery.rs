@@ -5,40 +5,44 @@
 
 use std::f64::consts::PI;
 
-use cudaq_pulse::{KernelBuilder, NS, Param, Target};
-use cudaq_pulse_examples::{ExampleResult, report_drives, transmon_target};
+use cudaq_pulse::{NS, Param, Target, kernel};
+use cudaq_pulse_examples::{ExampleResult, report_kernel_drives, transmon_target};
 
-fn showcase(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
+#[kernel]
+fn waveform_showcase() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
     let duration = NS.checked_scale(20.0)?;
     let sigma = NS.checked_scale(5.0)?;
 
-    let gaussian = kernel.gaussian(duration.clone(), 0.3, sigma.clone())?;
-    let square = kernel.square(NS.checked_scale(50.0)?, 0.5)?;
-    let drag = kernel.drag(
+    let gaussian = gaussian(duration.clone(), 0.3, sigma.clone())?;
+    let square = square(NS.checked_scale(50.0)?, 0.5)?;
+    let drag = drag(
         duration.clone(),
         0.25,
         sigma.clone(),
         NS.checked_scale(0.25)?,
     )?;
-    let cosine = kernel.cosine(NS.checked_scale(30.0)?, 0.4)?;
-    let ramp = kernel.tanh_ramp(NS.checked_scale(40.0)?, 0.35, NS.checked_scale(2.5)?)?;
-    let flat_top = kernel.gaussian_square(
+    let cosine = cosine(NS.checked_scale(30.0)?, 0.4)?;
+    let ramp = tanh_ramp(NS.checked_scale(40.0)?, 0.35, NS.checked_scale(2.5)?)?;
+    let flat_top = gaussian_square(
         NS.checked_scale(100.0)?,
         0.1,
         sigma,
         NS.checked_scale(80.0)?,
     )?;
-    let sine = kernel.custom(duration, |cycle| 0.3 * (PI * cycle / 40.0).sin())?;
-    let sampled = kernel.custom_samples(&[0.1, 0.3, 0.5, 0.3, 0.1])?;
+    let sine = custom(duration, |cycle| 0.3 * (PI * cycle / 40.0).sin())?;
+    let sampled = custom_samples(&[0.1, 0.3, 0.5, 0.3, 0.1])?;
     for waveform in [
         gaussian, square, drag, cosine, ramp, flat_top, sine, sampled,
     ] {
-        kernel.drive(&mut line, waveform)?;
+        drive(&mut line, waveform)?;
     }
-    report_drives(
+}
+
+fn showcase(target: &Target) -> ExampleResult {
+    let kernel = waveform_showcase(target)?;
+    report_kernel_drives(
         target,
         &kernel,
         "waveform_showcase",
@@ -56,22 +60,26 @@ fn showcase(target: &Target) -> ExampleResult {
     )
 }
 
-fn algebra(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
+#[kernel]
+fn waveform_algebra() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
     let duration = NS.checked_scale(20.0)?;
-    let gaussian = kernel.gaussian(duration.clone(), 0.3, NS.checked_scale(5.0)?)?;
-    let square = kernel.square(duration, 0.1)?;
-    let sum = kernel.wf_add(gaussian, square)?;
-    let difference = kernel.wf_sub(gaussian, square)?;
-    let product = kernel.wf_mul(gaussian, square)?;
-    let boosted = kernel.wf_scale(gaussian, 2.0)?;
-    let flipped = kernel.wf_neg(gaussian)?;
+    let gaussian = gaussian(duration.clone(), 0.3, NS.checked_scale(5.0)?)?;
+    let square = square(duration, 0.1)?;
+    let sum = wf_add(gaussian, square)?;
+    let difference = wf_sub(gaussian, square)?;
+    let product = wf_mul(gaussian, square)?;
+    let boosted = wf_scale(gaussian, 2.0)?;
+    let flipped = wf_neg(gaussian)?;
     for waveform in [sum, difference, product, boosted, flipped] {
-        kernel.drive(&mut line, waveform)?;
+        drive(&mut line, waveform)?;
     }
-    report_drives(
+}
+
+fn algebra(target: &Target) -> ExampleResult {
+    let kernel = waveform_algebra(target)?;
+    report_kernel_drives(
         target,
         &kernel,
         "waveform_algebra",
@@ -86,10 +94,10 @@ fn algebra(target: &Target) -> ExampleResult {
     )
 }
 
-fn derivative(target: &Target) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
+#[kernel]
+fn derivative_pulse() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
     let amplitude = 0.3;
     let beta = Param::<f64>::new(0, "beta");
 
@@ -100,12 +108,16 @@ fn derivative(target: &Target) -> ExampleResult {
             -amplitude * offset / 100.0 * (-offset.powi(2) / 200.0).exp()
         })
         .collect::<Vec<_>>();
-    let base = kernel.gaussian(NS.checked_scale(20.0)?, amplitude, NS.checked_scale(5.0)?)?;
-    let sampled = kernel.custom_samples(&samples)?;
-    let correction = kernel.wf_scale(sampled, &beta)?;
-    let combined = kernel.wf_add(base, correction)?;
-    kernel.drive(&mut line, combined)?;
-    report_drives(target, &kernel, "derivative_pulse", &[0.5], &[(0, 0, 40)])
+    let base = gaussian(NS.checked_scale(20.0)?, amplitude, NS.checked_scale(5.0)?)?;
+    let sampled = custom_samples(&samples)?;
+    let correction = wf_scale(sampled, &beta)?;
+    let combined = wf_add(base, correction)?;
+    drive(&mut line, combined)?;
+}
+
+fn derivative(target: &Target) -> ExampleResult {
+    let kernel = derivative_pulse(target)?;
+    report_kernel_drives(target, &kernel, "derivative_pulse", &[0.5], &[(0, 0, 40)])
 }
 
 fn main() -> ExampleResult {
