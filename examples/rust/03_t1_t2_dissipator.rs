@@ -4,8 +4,8 @@
 //! Measure relaxation, Ramsey coherence, and echo with dissipative CPU simulation.
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Expr, Kernel, NS, NumericType, Param, SimOptions, SweepResult,
-    Target, compile, simulate_sweep, simulation::CpuProgramOptions,
+    Argument, CompileOptions, Expr, NS, NumericType, Param, SimOptions, SweepResult, Target,
+    compile, kernel, simulate_sweep, simulation::CpuProgramOptions,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 
@@ -20,50 +20,65 @@ enum Experiment {
     Echo,
 }
 
-fn sweep(target: &Target, which: Experiment, times_ns: &[f64]) -> ExampleResult<SweepResult> {
-    let name = match which {
-        Experiment::Relaxation => "t1",
-        Experiment::Ramsey => "ramsey",
-        Experiment::Echo => "echo",
-    };
+#[kernel(helper)]
+fn record_sweep(which: Experiment, delay_clock: f64) {
     let delay_ns = Param::<f64>::new(0, "delay_ns");
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let duration = NS.checked_scale(20.0)?;
+    let sigma = NS.checked_scale(5.0)?;
+    let beta = NS.checked_scale(0.25)?;
+    let pi = drag(duration.clone(), 0.26, sigma.clone(), beta.clone())?;
+    let half_pi = drag(duration, 0.13, sigma, beta)?;
+    let wait_cycles = (Expr::from(&delay_ns) * delay_clock + 0.5).cast(NumericType::I64);
+    match which {
+        Experiment::Relaxation => {
+            drive(&mut control, pi)?;
+            wait(&mut control, wait_cycles)?;
+        }
+        Experiment::Ramsey => {
+            drive(&mut control, half_pi)?;
+            wait(&mut control, wait_cycles)?;
+            drive(&mut control, half_pi)?;
+        }
+        Experiment::Echo => {
+            drive(&mut control, half_pi)?;
+            wait(&mut control, wait_cycles.clone())?;
+            drive(&mut control, pi)?;
+            wait(&mut control, wait_cycles)?;
+            drive(&mut control, half_pi)?;
+        }
+    }
+    sync(&mut control, &mut acquisition)?;
+    readout(&mut acquisition, square(NS.checked_scale(500.0)?, 0.05)?)?;
+}
+
+#[kernel]
+fn t1(delay_clock: f64) {
+    inline(record_sweep(Experiment::Relaxation, delay_clock))?;
+}
+
+#[kernel]
+fn ramsey(delay_clock: f64) {
+    inline(record_sweep(Experiment::Ramsey, delay_clock))?;
+}
+
+#[kernel]
+fn echo(delay_clock: f64) {
+    inline(record_sweep(Experiment::Echo, delay_clock))?;
+}
+
+fn sweep(target: &Target, which: Experiment, times_ns: &[f64]) -> ExampleResult<SweepResult> {
     let delay_clock = match which {
         Experiment::Echo => target.clock_ghz() / 2.0,
         _ => target.clock_ghz(),
     };
-    let kernel = Kernel::new(name, target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let duration = NS.checked_scale(20.0)?;
-        let sigma = NS.checked_scale(5.0)?;
-        let beta = NS.checked_scale(0.25)?;
-        let pi = builder.drag(duration.clone(), 0.26, sigma.clone(), beta.clone())?;
-        let half_pi = builder.drag(duration, 0.13, sigma, beta)?;
-        let wait_cycles = (Expr::from(&delay_ns) * delay_clock + 0.5).cast(NumericType::I64);
-        match which {
-            Experiment::Relaxation => {
-                builder.drive(&mut drive, pi)?;
-                builder.wait(&mut drive, wait_cycles)?;
-            }
-            Experiment::Ramsey => {
-                builder.drive(&mut drive, half_pi)?;
-                builder.wait(&mut drive, wait_cycles)?;
-                builder.drive(&mut drive, half_pi)?;
-            }
-            Experiment::Echo => {
-                builder.drive(&mut drive, half_pi)?;
-                builder.wait(&mut drive, wait_cycles.clone())?;
-                builder.drive(&mut drive, pi)?;
-                builder.wait(&mut drive, wait_cycles)?;
-                builder.drive(&mut drive, half_pi)?;
-            }
-        }
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let readout_wave = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        builder.readout(&mut readout, readout_wave)?;
-        Ok(())
-    })?;
+    let kernel = match which {
+        Experiment::Relaxation => t1(target, delay_clock),
+        Experiment::Ramsey => ramsey(target, delay_clock),
+        Experiment::Echo => echo(target, delay_clock),
+    }?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     let options = SimOptions {
         program: CpuProgramOptions {

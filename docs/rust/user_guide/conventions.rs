@@ -4,16 +4,30 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cudaq_pulse::{
-    BuildInputs, CompileOptions, Error, EventKind, Kernel, KernelBuilder, Module, NS, Schedule,
-    ScheduleOptions, Target, compile,
+    BuildInputs, CompileOptions, Error, EventKind, Kernel, Module, NS, Schedule, ScheduleOptions,
+    Target, compile,
     export::{ControllerProgram, EventKind as ExportEvent, ExportOptions},
+    kernel,
     simulation::CpuProgramOptions,
+    system::QuantumSystem,
 };
+use serde_json::json;
 
 // [docs:setup]
-fn schedule(kernel: &KernelBuilder<'_>) -> Result<Module, Box<dyn std::error::Error>> {
-    let inputs = BuildInputs::new(kernel.clock_ghz(), kernel.qudit_count(), &[5.0e9]);
-    let module = Module::from_packed(kernel.words()?, &inputs)?;
+fn conventions_target() -> Result<Target, Box<dyn std::error::Error>> {
+    let system = QuantumSystem::from_dict(&json!({
+        "format": "cudaq-pulse.system/1",
+        "name": "conventions",
+        "clock_ghz": 2.0,
+        "qudits": [{"index": 0, "frequency_hz": 5e9, "t1_us": 50.0,
+                    "t2_star_us": 30.0, "anharmonicity_hz": -2e8}],
+    }))?;
+    Ok(system.target()?)
+}
+
+fn schedule(kernel: &Kernel<'_>) -> Result<Module, Box<dyn std::error::Error>> {
+    let inputs = BuildInputs::new(2.0, 1, &[5.0e9]);
+    let module = Module::from_packed(kernel.packed_words(), &inputs)?;
     module.schedule(&ScheduleOptions::default())?;
     Ok(module)
 }
@@ -57,19 +71,20 @@ fn drive_windows(module: &Module) -> Result<Vec<(i64, i64)>, Error> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("setup");
+    let target = conventions_target()?;
     // [docs:units]
     docs_snippets::region("units"); // docs:hide
-    let mut kernel = KernelBuilder::new(2.0)?;
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-
-    let cycles = kernel.square(20, 0.1)?;
-    kernel.drive(&mut line, cycles)?;
-    let nanoseconds = kernel.square(NS.checked_scale(20.0)?, 0.1)?;
-    kernel.drive(&mut line, nanoseconds)?;
-
-    let module = schedule(&kernel)?;
-    println!("{:.1}", kernel.clock_ghz());
+    #[kernel]
+    fn units() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let cycles = square(20, 0.1)?;
+        drive(&mut line, cycles)?;
+        let nanoseconds = square(NS.checked_scale(20.0)?, 0.1)?;
+        drive(&mut line, nanoseconds)?;
+    }
+    let module = schedule(&units(&target)?)?;
+    println!("{:.1}", target.clock_ghz());
     for (_, duration) in drive_windows(&module)? {
         println!("{duration}");
     }
@@ -77,14 +92,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:unit_warnings]
     docs_snippets::region("unit_warnings"); // docs:hide
-    let target = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
-    let bare = Kernel::new("bare", &target, |builder| {
-        builder.enable_unit_warnings();
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let waveform = builder.square(20, 0.1)?;
-        builder.drive(&mut line, waveform)
-    })?;
+    #[kernel]
+    fn bare() {
+        enable_unit_warnings();
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        drive(&mut line, square(20, 0.1)?)?;
+    }
+    let transmon = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
+    let bare = bare(&transmon)?;
     let compiled = compile(&bare, &CompileOptions::default())?;
     let [warning] = compiled.unit_warnings() else {
         return Err("expected one unit warning".into());
@@ -94,16 +110,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:frequencies]
     docs_snippets::region("frequencies"); // docs:hide
-    let mut kernel = KernelBuilder::new(2.0)?;
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let tone = line.tone();
-    let wave = kernel.square(8, 0.1)?;
-    kernel.set_frequency(tone, 5.1e9)?;
-    kernel.drive(&mut line, wave)?;
-    kernel.shift_frequency(tone, 2e6)?;
-    kernel.drive(&mut line, wave)?;
-    let detail = schedule(&kernel)?.detail()?;
+    #[kernel]
+    fn frequencies() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let tone = line.tone();
+        let wave = square(8, 0.1)?;
+        set_frequency(tone, 5.1e9)?;
+        drive(&mut line, wave)?;
+        shift_frequency(tone, 2e6)?;
+        drive(&mut line, wave)?;
+    }
+    let detail = schedule(&frequencies(&target)?)?.detail()?;
     let frequencies: Vec<_> = detail
         .pulses
         .iter()
@@ -115,13 +133,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:amplitudes]
     docs_snippets::region("amplitudes"); // docs:hide
+    #[kernel]
+    fn rotation(amplitude: f64) {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let wave = square(NS.checked_scale(20.0)?, amplitude)?;
+        drive(&mut line, wave)?;
+    }
     for (amplitude, expected) in [(PI / 20.0, [0.0, 0.0, -1.0]), (PI / 40.0, [0.0, -1.0, 0.0])] {
-        let mut kernel = KernelBuilder::new(2.0)?;
-        let qudit = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&qudit)?;
-        let wave = kernel.square(NS.checked_scale(20.0)?, amplitude)?;
-        kernel.drive(&mut line, wave)?;
-        let vector = bloch(&schedule(&kernel)?)?;
+        let vector = bloch(&schedule(&rotation(&target, amplitude)?)?)?;
         assert_eq!(vector, expected);
         println!("{vector:?}");
     }
@@ -137,15 +157,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:cycle_offsets]
     docs_snippets::region("cycle_offsets"); // docs:hide
-    let mut kernel = KernelBuilder::new(2.0)?;
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let waveform = kernel.square(NS.checked_scale(10.0)?, 0.1)?;
-    kernel.drive(&mut line, waveform)?;
-    kernel.wait(&mut line, NS.checked_scale(5.0)?)?;
-    kernel.drive(&mut line, waveform)?;
-
-    let module = schedule(&kernel)?;
+    #[kernel]
+    fn cycle_offsets() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let waveform = square(NS.checked_scale(10.0)?, 0.1)?;
+        drive(&mut line, waveform)?;
+        wait(&mut line, NS.checked_scale(5.0)?)?;
+        drive(&mut line, waveform)?;
+    }
+    let module = schedule(&cycle_offsets(&target)?)?;
     for (start, duration) in drive_windows(&module)? {
         println!("{start} {duration} {}", start + duration);
     }
@@ -153,16 +174,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:drive_axis]
     docs_snippets::region("drive_axis"); // docs:hide
+    #[kernel]
+    fn axis_rotation(re: f64, im: f64) {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let wave = square_complex(NS.checked_scale(2.0)?, re, im)?;
+        drive(&mut line, wave)?;
+    }
     for (re, im, expected) in [
         (FRAC_PI_4, 0.0, [0.0, -1.0, 0.0]),
         (0.0, FRAC_PI_4, [1.0, 0.0, 0.0]),
     ] {
-        let mut kernel = KernelBuilder::new(2.0)?;
-        let qudit = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&qudit)?;
-        let wave = kernel.square_complex(NS.checked_scale(2.0)?, re, im)?;
-        kernel.drive(&mut line, wave)?;
-        let vector = bloch(&schedule(&kernel)?)?;
+        let vector = bloch(&schedule(&axis_rotation(&target, re, im)?)?)?;
         assert_eq!(vector, expected);
         println!("{vector:?}");
     }
@@ -170,46 +193,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:frame_phase]
     docs_snippets::region("frame_phase"); // docs:hide
-    let mut kernel = KernelBuilder::new(2.0)?;
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let tone = line.tone();
-    kernel.shift_phase(tone, FRAC_PI_2)?;
-    let wave = kernel.square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
-    kernel.drive(&mut line, wave)?;
-    let vector = bloch(&schedule(&kernel)?)?;
+    #[kernel]
+    fn frame_phase() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        shift_phase(line.tone(), FRAC_PI_2)?;
+        let wave = square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
+        drive(&mut line, wave)?;
+    }
+    let vector = bloch(&schedule(&frame_phase(&target)?)?)?;
     assert_eq!(vector, [-1.0, 0.0, 0.0]);
     println!("{vector:?}");
     // [/docs:frame_phase]
 
     // [docs:qudit_frame]
     docs_snippets::region("qudit_frame"); // docs:hide
-    let mut kernel = KernelBuilder::new(2.0)?;
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let tone = line.tone();
-    let wave = kernel.square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
-    kernel.drive(&mut line, wave)?;
-    kernel.shift_phase(tone, FRAC_PI_2)?;
-    let vector = bloch(&schedule(&kernel)?)?;
+    #[kernel]
+    fn qudit_frame() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let wave = square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
+        drive(&mut line, wave)?;
+        shift_phase(line.tone(), FRAC_PI_2)?;
+    }
+    let vector = bloch(&schedule(&qudit_frame(&target)?)?)?;
     assert_eq!(vector, [0.0, -1.0, 0.0]);
     println!("{vector:?}");
     // [/docs:qudit_frame]
 
     // [docs:virtual_detuning]
     docs_snippets::region("virtual_detuning"); // docs:hide
-    for (virtual_hz, expected) in [(1e6, -1.0), (-1e6, 1.0)] {
-        let mut kernel = KernelBuilder::new(2.0)?;
-        let qudit = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&qudit)?;
+    #[kernel]
+    fn virtual_detuning(virtual_hz: f64) {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
         let tone = line.tone();
-        let wave = kernel.square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
-        kernel.set_frequency(tone, 5.0e9 - 1e6)?;
-        kernel.drive(&mut line, wave)?;
-        kernel.wait(&mut line, NS.checked_scale(248.0)?)?;
-        kernel.shift_phase(tone, TAU * virtual_hz * 250e-9)?;
-        kernel.drive(&mut line, wave)?;
-        let z = bloch(&schedule(&kernel)?)?[2];
+        let wave = square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
+        set_frequency(tone, 5.0e9 - 1e6)?;
+        drive(&mut line, wave)?;
+        wait(&mut line, NS.checked_scale(248.0)?)?;
+        shift_phase(tone, TAU * virtual_hz * 250e-9)?;
+        drive(&mut line, wave)?;
+    }
+    for (virtual_hz, expected) in [(1e6, -1.0), (-1e6, 1.0)] {
+        let z = bloch(&schedule(&virtual_detuning(&target, virtual_hz)?)?)?[2];
         assert_eq!(z, expected);
         println!("{z:.1}");
     }
@@ -217,18 +244,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:frequency_excursion]
     docs_snippets::region("frequency_excursion"); // docs:hide
-    for (delta, expected) in [(1e6, [0.0, -1.0, 0.0]), (0.0, [0.0, 0.0, -1.0])] {
-        let mut kernel = KernelBuilder::new(2.0)?;
-        let qudit = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&qudit)?;
+    #[kernel]
+    fn frequency_excursion(delta: f64) {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
         let tone = line.tone();
-        let wave = kernel.square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
-        kernel.drive(&mut line, wave)?;
-        kernel.shift_frequency(tone, delta)?;
-        kernel.wait(&mut line, NS.checked_scale(250.0)?)?;
-        kernel.shift_frequency(tone, -delta)?;
-        kernel.drive(&mut line, wave)?;
-        let scheduled = schedule(&kernel)?;
+        let wave = square(NS.checked_scale(2.0)?, FRAC_PI_4)?;
+        drive(&mut line, wave)?;
+        shift_frequency(tone, delta)?;
+        wait(&mut line, NS.checked_scale(250.0)?)?;
+        shift_frequency(tone, -delta)?;
+        drive(&mut line, wave)?;
+    }
+    for (delta, expected) in [(1e6, [0.0, -1.0, 0.0]), (0.0, [0.0, 0.0, -1.0])] {
+        let scheduled = schedule(&frequency_excursion(&target, delta)?)?;
         if delta != 0.0 {
             let phase = scheduled.detail()?.pulses[1].phase_rad.unwrap();
             assert!((phase - FRAC_PI_2).abs() < 1e-9);
@@ -242,13 +271,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:export_phase]
     docs_snippets::region("export_phase"); // docs:hide
-    let mut kernel = KernelBuilder::new(2.0)?;
-    let qudit = kernel.qudit(0)?;
-    let mut line = kernel.drive_line(&qudit)?;
-    let tone = line.tone();
-    kernel.shift_phase(tone, 0.7)?;
-    let wave = kernel.square(8, 0.3)?;
-    kernel.drive(&mut line, wave)?;
+    #[kernel]
+    fn export_phase() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        shift_phase(line.tone(), 0.7)?;
+        drive(&mut line, square(8, 0.3)?)?;
+    }
     let options = ExportOptions {
         quantum_system: "conventions",
         drive_frequencies_hz: &[5.0e9],
@@ -259,7 +288,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sample_rate_ghz: Some(2.0),
         schedule: Schedule::Asap,
     };
-    let program = ControllerProgram::from_bytes(&schedule(&kernel)?.export_v2(&options)?)?;
+    let program =
+        ControllerProgram::from_bytes(&schedule(&export_phase(&target)?)?.export_v2(&options)?)?;
     let drive = program
         .events
         .iter()
