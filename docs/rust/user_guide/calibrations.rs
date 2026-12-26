@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Definition, DefinitionLines, Error, EventKind, Kernel,
-    NumericType, Param, Schedule, Scheduled, Target, compile, system::QuantumSystem,
+    Argument, CompileOptions, Definition, DefinitionLines, Error, EventKind, NumericType, Param,
+    Schedule, Scheduled, compile, kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
@@ -105,12 +105,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         schedule: Schedule::Asap,
         ..CompileOptions::default()
     };
+    #[kernel]
+    fn width_shot(x_wide: &Definition<'_>, width: i64) {
+        let qudit = qudit(0)?;
+        call(x_wide, &[qudit], &[0.2.into(), width.into()])?;
+    }
     for width in [40_i64, 24] {
-        let shot = Kernel::new("width_shot", &wide_target, |kernel| {
-            let qudit = kernel.qudit(0)?;
-            kernel.call(&x_wide, &[qudit], &[0.2.into(), width.into()])?;
-            Ok(())
-        })?;
+        let shot = width_shot(&wide_target, &x_wide, width)?;
         let program = compile(&shot, &options)?.lower(&[])?;
         print_schedule(&program, false)?;
     }
@@ -134,7 +135,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:flip_and_read]
     docs_snippets::region("flip_and_read"); // docs:hide
-    fn flip_and_read(target: &Target) -> BuildResult<Kernel<'_>> {
+    #[kernel]
+    fn flip_and_read() {
         let mz = Definition {
             name: "mz",
             value_types: &[NumericType::F64],
@@ -146,14 +148,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             measurements: 1,
             readouts: 1,
         };
-        Kernel::new("flip_and_read", target, |kernel| {
-            let qudit = kernel.qudit(0)?;
-            let x_amplitude = Param::<f64>::new(0, "D1.x.amplitude");
-            let mz_amplitude = Param::<f64>::new(1, "D1.mz.amplitude");
-            kernel.call(&X, &[qudit], &[x_amplitude.expr()])?;
-            kernel.call(&mz, &[qudit], &[mz_amplitude.expr()])?;
-            Ok(())
-        })
+        let qudit = qudit(0)?;
+        let x_amplitude = Param::<f64>::new(0, "D1.x.amplitude");
+        let mz_amplitude = Param::<f64>::new(1, "D1.mz.amplitude");
+        call(&X, &[qudit], &[x_amplitude.expr()])?;
+        call(&mz, &[qudit], &[mz_amplitude.expr()])?;
     }
 
     let target = device.target()?;
@@ -199,13 +198,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     pair.replace_mlir_definitions(definitions)?;
     let target = pair.target()?;
     let x_q1 = Definition { name: "x_q1", ..X };
-    let both = Kernel::new("flip_both", &target, |kernel| {
-        let q0 = kernel.qudit(0)?;
-        let q1 = kernel.qudit(1)?;
-        kernel.call(&X, &[q0], &[0.25.into()])?;
-        kernel.call(&x_q1, &[q1], &[0.25.into()])?;
-        Ok(())
-    })?;
+    #[kernel]
+    fn flip_both(x_q1: &Definition<'_>) {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        call(&X, &[q0], &[0.25.into()])?;
+        call(x_q1, &[q1], &[0.25.into()])?;
+    }
+    let both = flip_both(&target, &x_q1)?;
     let program = compile(&both, &options)?.lower(&[])?;
     print_schedule(&program, true)?;
     // [/docs:separate_definitions]

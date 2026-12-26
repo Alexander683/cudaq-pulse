@@ -4,109 +4,98 @@
 use std::f64::consts::PI;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Gate, GateCalibration, Kernel, NS, Param, Target, Time,
-    compile, kernel, system::QuantumSystem,
+    Argument, BuildResult, CompileOptions, Gate, GateCalibration, NS, Param, Target, Time, compile,
+    kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
 // [docs:probe]
-fn measure(chip: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("measure", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let envelope = kernel.square(400, 0.05)?;
-        let probe = kernel.probe(&mut readout, envelope)?;
-        let weights = kernel.square_complex(320, 1.0, 0.0)?;
-        let threshold = Param::<f64>::new(0, "threshold");
-        let levels = [
-            [0.0.into(), 0.0.into(), threshold.expr()],
-            [1.0.into(), 0.0.into(), 0.0.into()],
-        ];
-        kernel.acquire_with_level_expressions(probe, weights, 64, &levels)?;
-        Ok(())
-    })
+#[kernel]
+fn measure() {
+    let qudit = qudit(0)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let envelope = square(400, 0.05)?;
+    let probe = probe(&mut acquisition, envelope)?;
+    let weights = square_complex(320, 1.0, 0.0)?;
+    let threshold = Param::<f64>::new(0, "threshold");
+    let levels = [
+        [0.0.into(), 0.0.into(), threshold.expr()],
+        [1.0.into(), 0.0.into(), 0.0.into()],
+    ];
+    acquire_with_level_expressions(probe, weights, 64, &levels)?;
 }
 // [/docs:probe]
 
 // [docs:detune]
-fn detune(chip: &Target, length: i64) -> BuildResult<Kernel<'_>> {
-    Kernel::new("detune", chip, |kernel| {
-        let a = kernel.qudit(0)?;
-        let d = kernel.qudit(1)?;
-        let mut tuning = kernel.coupling_line(&[a])?;
-        let mut pair = kernel.coupling_line(&[a, d])?;
-        let mut drive = kernel.drive_line(&a)?;
-        let amplitude = Param::<f64>::new(0, "amplitude");
-        let forward = kernel.square(length, amplitude.expr())?;
-        let back = kernel.square(length, -amplitude.expr())?;
-        kernel.drive_coupling(&mut tuning, forward)?;
-        kernel.drive_coupling(&mut tuning, back)?;
-        kernel.sync(&mut [
-            (&mut tuning).into(),
-            (&mut pair).into(),
-            (&mut drive).into(),
-        ])?;
-        kernel.wait(&mut pair, NS.checked_scale(20.0)?)
-    })
+#[kernel]
+fn detune(length: i64) {
+    let a = qudit(0)?;
+    let d = qudit(1)?;
+    let mut tuning = coupling_line(&[a])?;
+    let mut pair = coupling_line(&[a, d])?;
+    let mut control = drive_line(&a)?;
+    let amplitude = Param::<f64>::new(0, "amplitude");
+    let forward = square(length, amplitude.expr())?;
+    let back = square(length, -amplitude.expr())?;
+    drive_coupling(&mut tuning, forward)?;
+    drive_coupling(&mut tuning, back)?;
+    sync(&mut tuning, &mut pair, &mut control)?;
+    wait(&mut pair, NS.checked_scale(20.0)?)?;
 }
 // [/docs:detune]
 
 // [docs:t_state]
-fn t_state(chip: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("t_state", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let half_y = drive.calibration(kernel, Gate::Y90, [0, 1])?;
-        let phase = drive.calibration(kernel, Gate::T, [0, 1])?;
-        kernel.drive_calibrated(&mut drive, half_y)?;
-        kernel.drive_calibrated(&mut drive, phase)
-    })
+#[kernel]
+fn t_state() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let half_y = drive_calibration(&control, Gate::Y90, [0, 1])?;
+    let phase = drive_calibration(&control, Gate::T, [0, 1])?;
+    drive_calibrated(&mut control, half_y)?;
+    drive_calibrated(&mut control, phase)?;
 }
 // [/docs:t_state]
 
 // [docs:samples]
-fn raw<'a>(chip: &'a Target, samples_1ghz: &[f64]) -> BuildResult<Kernel<'a>> {
-    Kernel::new("raw", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        // A 1 GHz sample clock with a 2 GHz program clock.
-        let envelope = kernel.custom_samples_at_rate(samples_1ghz, Some([1, 2]))?;
-        kernel.drive(&mut drive, envelope)
-    })
+#[kernel]
+fn raw(samples_1ghz: &[f64]) {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    // A 1 GHz sample clock with a 2 GHz program clock.
+    let envelope = custom_samples_at_rate(samples_1ghz, Some([1, 2]))?;
+    drive(&mut control, envelope)?;
 }
 // [/docs:samples]
 
 // [docs:compose]
-fn combined(chip: &Target, duration: Time) -> BuildResult<Kernel<'_>> {
-    Kernel::new("combined", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let wide = kernel.gaussian(duration.clone(), 0.5, NS.checked_scale(8.0)?)?;
-        let narrow = kernel.gaussian(duration, 0.3, NS.checked_scale(5.0)?)?;
-        let combined = kernel.wf_add(wide, narrow)?;
-        let scaled = kernel.wf_scale(wide, 0.5)?;
-        let inverted = kernel.wf_neg(wide)?;
-        kernel.drive(&mut drive, combined)?;
-        kernel.drive(&mut drive, scaled)?;
-        kernel.drive(&mut drive, inverted)
-    })
+#[kernel]
+fn combined(duration: Time) {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let wide = gaussian(duration.clone(), 0.5, NS.checked_scale(8.0)?)?;
+    let narrow = gaussian(duration, 0.3, NS.checked_scale(5.0)?)?;
+    let combined = wf_add(wide, narrow)?;
+    let scaled = wf_scale(wide, 0.5)?;
+    let inverted = wf_neg(wide)?;
+    drive(&mut control, combined)?;
+    drive(&mut control, scaled)?;
+    drive(&mut control, inverted)?;
 }
 // [/docs:compose]
 
 // [docs:derivative]
-fn x90(chip: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("x90", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let amp = Param::<f64>::new(0, "amp");
-        let beta = Param::<f64>::new(1, "beta");
-        let envelope = kernel.cosine(40, 1.0)?;
-        let i = kernel.wf_scale(envelope, amp.expr())?;
-        let derivative = kernel.derivative(envelope)?;
-        let q = kernel.wf_scale_complex(derivative, 0.0, beta.expr())?;
-        let drag = kernel.wf_add(i, q)?;
-        kernel.drive(&mut drive, drag)
-    })
+#[kernel]
+fn x90() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let amp = Param::<f64>::new(0, "amp");
+    let beta = Param::<f64>::new(1, "beta");
+    let envelope = cosine(40, 1.0)?;
+    let i = wf_scale(envelope, amp.expr())?;
+    let derivative = derivative(envelope)?;
+    let q = wf_scale_complex(derivative, 0.0, beta.expr())?;
+    let drag = wf_add(i, q)?;
+    drive(&mut control, drag)?;
 }
 // [/docs:derivative]
 

@@ -38,7 +38,7 @@ fn main() -> ExampleResult {
     // [docs:flux_cz]
     docs_snippets::region("flux_cz"); // docs:hide
     use cudaq_pulse::{
-        CompileOptions, CouplingPlacement, Kernel, Schedule, Target, compile, export::ExportOptions,
+        CompileOptions, CouplingPlacement, Schedule, Target, compile, export::ExportOptions, kernel,
     };
     use cudaq_pulse_examples::backend_examples::coupling::coupling_pulses;
     use serde_json::{Value, json};
@@ -46,42 +46,38 @@ fn main() -> ExampleResult {
     let reference: Value =
         serde_json::from_str(include_str!("../targets/writing_backends_coupling.json"))?;
     let target = Target::from_json(reference["target"].to_string())?;
-    let flux_cz = Kernel::new("flux_cz", &target, |builder| {
-        let a = builder.qudit(0)?;
-        let b = builder.qudit(1)?;
-        let mut da = builder.drive_line(&a)?;
-        let mut db = builder.drive_line(&b)?;
-        let mut cab = builder.coupling_line_with_placement(
+    #[kernel]
+    fn flux_cz() {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut da = drive_line(&a)?;
+        let mut db = drive_line(&b)?;
+        let mut cab = coupling_line_with_placement(
             &[a, b],
             CouplingPlacement {
                 delay_cycles: 3,
                 ..CouplingPlacement::default()
             },
         )?;
-        let mut ca = builder.coupling_line(&[a])?;
-        let flip = builder.square(16, 0.1)?;
-        builder.drive(&mut da, flip)?;
-        builder.sync(&mut [
-            (&mut da).into(),
-            (&mut db).into(),
-            (&mut cab).into(),
-            (&mut ca).into(),
-        ])?;
-        let coupled = builder.square(24, 0.3)?;
-        builder.drive_coupling(&mut cab, coupled)?;
-        let tune = builder.square(24, -0.2)?;
-        builder.drive_coupling(&mut ca, tune)?;
-        builder.shift_phase(da.tone(), -0.1)?;
-        builder.shift_phase(db.tone(), -0.2)?;
-        builder.wait(&mut da, 24)?;
-        builder.wait(&mut db, 24)?;
-        builder.drive(&mut db, flip)
-    })?;
+        let mut ca = coupling_line(&[a])?;
+        let flip = square(16, 0.1)?;
+        drive(&mut da, flip)?;
+        sync(&mut da, &mut db, &mut cab, &mut ca)?;
+        let coupled = square(24, 0.3)?;
+        drive_coupling(&mut cab, coupled)?;
+        let tune = square(24, -0.2)?;
+        drive_coupling(&mut ca, tune)?;
+        shift_phase(da.tone(), -0.1)?;
+        shift_phase(db.tone(), -0.2)?;
+        wait(&mut da, 24)?;
+        wait(&mut db, 24)?;
+        drive(&mut db, flip)?;
+    }
     let options = CompileOptions {
         schedule: Schedule::Asap,
         ..CompileOptions::default()
     };
-    let programmed = compile(&flux_cz, &options)?.lower(&[])?;
+    let programmed = compile(&flux_cz(&target)?, &options)?.lower(&[])?;
     let pulses = coupling_pulses(&programmed)?;
     let samples = pulses
         .iter()

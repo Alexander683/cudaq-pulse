@@ -4,12 +4,13 @@
 use std::rc::Rc;
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Target, compile,
+    CompileOptions, Target, compile,
     electronics::{
         Component, Dac, DigitalLink, Discriminator, FineDelay, Input, Line, MeasurementPoint,
         Memory, Output, Parts, QuantumElement, Reference, Sequencer, Stage, System, Tones, Wire,
         replace,
     },
+    kernel,
 };
 use cudaq_pulse_examples::{
     ExampleResult,
@@ -150,23 +151,21 @@ fn main() -> ExampleResult {
         serde_json::from_str(include_str!("../targets/hardware_composition.json"))?;
     let target = Target::from_json(compiled_reference["target"].to_string())?;
     check_target(&system, &target)?;
-    let active_reset = Kernel::new("active_reset", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = builder.gaussian(120, 0.5, 10.0)?;
-        builder.drive(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let wave = builder.square(1200, 0.05)?;
-        let outcome = builder.readout(&mut readout, wave)?;
-        builder.if_(outcome, |builder, excited| {
-            if excited {
-                builder.drive(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })?;
-    let scheduled = compile(&active_reset, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn active_reset() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let flip = gaussian(120, 0.5, 10.0)?;
+        drive(&mut control, flip)?;
+        sync(&mut control, &mut acquisition)?;
+        let wave = square(1200, 0.05)?;
+        let outcome = readout(&mut acquisition, wave)?;
+        if outcome {
+            drive(&mut control, flip)?;
+        }
+    }
+    let scheduled = compile(&active_reset(&target)?, &CompileOptions::default())?.lower(&[])?;
     let events = scheduled_events(&scheduled)?;
     let [first, probe, conditional] = events.as_slice() else {
         return Err("active reset needs two drives and a readout".into());

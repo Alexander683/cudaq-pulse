@@ -3,36 +3,27 @@
 
 use cudaq_pulse::{
     Argument, BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction,
-    ClassicalType, CompileOptions, ControllerLimits, EventKind, Kernel, NS, Param, Schedule,
-    Target, Time, compile, export::ExportOptions, system::QuantumSystem,
+    ClassicalType, CompileOptions, ControllerLimits, EventKind, NS, Param, Schedule, Target, Time,
+    compile, export::ExportOptions, kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
 // [docs:reset]
-fn active_reset(
-    target: &Target,
-    flip_duration: Time,
-    flip_sigma: Time,
-    readout_duration: Time,
-) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn active_reset(flip_duration: Time, flip_sigma: Time, readout_duration: Time) {
     let flip_amplitude = Param::<f64>::new(0, "flip_amplitude");
-    Kernel::new("active_reset", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive_line = kernel.drive_line(&qudit)?;
-        let mut readout_line = kernel.readout_line(&qudit)?;
-        let flip = kernel.gaussian(flip_duration, &flip_amplitude, flip_sigma)?;
-        let probe = kernel.square(readout_duration, 0.05)?;
-        kernel.drive(&mut drive_line, flip)?;
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        let outcome = kernel.readout(&mut readout_line, probe)?;
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive(&mut drive_line, flip)?;
-            }
-            Ok(())
-        })
-    })
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let flip = gaussian(flip_duration, &flip_amplitude, flip_sigma)?;
+    let probe = square(readout_duration, 0.05)?;
+    drive(&mut control, flip)?;
+    sync(&mut control, &mut acquisition)?;
+    let outcome = readout(&mut acquisition, probe)?;
+    sync(&mut control, &mut acquisition)?;
+    if outcome {
+        drive(&mut control, flip)?;
+    }
 }
 // [/docs:reset]
 
@@ -160,32 +151,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("per_controller_link"); // docs:hide
     let target = Target::from_json(include_str!("../targets/per_controller_decoder.json"))?;
     // [/docs:per_controller_link]
-    let decoder = Kernel::new("two_decoders", &target, |builder| {
+    #[kernel]
+    fn two_decoders() -> BuildResult<()> {
         let mut function = ClassicalFunction::new("decode", 200.0);
         function.args = vec![ClassicalType::Bits(1)];
         function.results = vec![ClassicalType::F64];
         for carrier in [0, 1] {
-            let qudit = builder.qudit(carrier)?;
-            let mut readout = builder.readout_line(&qudit)?;
-            let mut drive = builder.drive_line(&qudit)?;
-            let probe = builder.square(40, 0.1)?;
-            let outcome = builder.readout(&mut readout, probe)?;
-            let mut call = builder
-                .submit_classical(&function, &[ClassicalArgument::Measurements(&[outcome])])?;
-            let reply = builder.wait_classical(&mut call, None)?;
+            let qudit = qudit(carrier)?;
+            let mut acquisition = readout_line(&qudit)?;
+            let mut control = drive_line(&qudit)?;
+            let probe = square(40, 0.1)?;
+            let outcome = readout(&mut acquisition, probe)?;
+            let mut call =
+                submit_classical(&function, &[ClassicalArgument::Measurements(&[outcome])])?;
+            let reply = wait_classical(&mut call, None)?;
             let [ClassicalAnswer::Number(amplitude)] = reply.answers.as_slice() else {
                 return Err(BuildError::InvalidInput("decoder returns one amplitude"));
             };
-            let pulse = builder.square(8, amplitude.clone())?;
-            builder.drive(&mut drive, pulse)?;
+            let pulse = square(8, amplitude.clone())?;
+            drive(&mut control, pulse)?;
         }
         Ok(())
-    })?;
+    }
     let compile_options = CompileOptions {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    let scheduled = compile(&decoder, &compile_options)?.lower(&[])?;
+    let scheduled = compile(&two_decoders(&target)?, &compile_options)?.lower(&[])?;
     let export = ExportOptions::new("per-controller-decoder", &target);
     let mut submit_cycles = [0; 2];
     for (controller, cycles) in submit_cycles.iter_mut().enumerate() {
