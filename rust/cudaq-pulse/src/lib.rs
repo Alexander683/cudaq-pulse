@@ -7,6 +7,18 @@
 #[cfg(feature = "macros")]
 extern crate self as cudaq_pulse;
 
+/// Record the `cudaq-pulse-doctor` probe when the macros feature is disabled.
+#[cfg(not(feature = "macros"))]
+#[doc(hidden)]
+pub fn __doctor_probe(target: &Target) -> BuildResult<Kernel<'_>> {
+    Kernel::new("doctor_probe", target, |recorder| {
+        let qudit = recorder.qudit(0)?;
+        let mut control = recorder.drive_line(&qudit)?;
+        let pulse = recorder.square(4, 0.1)?;
+        recorder.drive(&mut control, pulse)
+    })
+}
+
 /// Expansion support for the kernel attribute.
 #[cfg(feature = "macros")]
 #[doc(hidden)]

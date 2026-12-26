@@ -4,7 +4,7 @@
 use std::{env, ffi::OsString, process::ExitCode};
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Scheduled, abi_version, compile,
+    CompileOptions, Scheduled, abi_version, compile,
     gpu::{GpuRuntime, GpuRuntimeError},
     simulation::{CpuProgramOptions, DensityResult},
     system::{QuantumSystem, SystemError},
@@ -31,12 +31,18 @@ impl Mode {
 
 fn compile_probe() -> Result<Scheduled, Box<dyn std::error::Error>> {
     let target = QuantumSystem::from_spec("transmon_surface17")?.target()?;
-    let probe = Kernel::new("doctor_probe", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let pulse = builder.square(4, 0.1)?;
-        builder.drive(&mut drive, pulse)
-    })?;
+    #[cfg(feature = "macros")]
+    #[cudaq_pulse::kernel]
+    fn doctor_probe() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let pulse = square(4, 0.1)?;
+        drive(&mut control, pulse)?;
+    }
+    #[cfg(not(feature = "macros"))]
+    use cudaq_pulse::__doctor_probe as doctor_probe;
+
+    let probe = doctor_probe(&target)?;
     let program = compile(&probe, &CompileOptions::default())?.lower(&[])?;
     if program.duration_cycles()? != 4 {
         return Err("the probe must have a four-cycle schedule".into());
