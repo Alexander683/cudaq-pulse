@@ -321,34 +321,44 @@ rust_case = "replace_definition_kernels"
 note = "Hosted Callgrind run 51874390026 counted 155,684,488 instructions over ten replacements and verified the Python controller output for three Rust-authored calibrations, including the measurement and variable length."
 
 [twins.compile_kept_retunes]
-status = "pending"
+status = "measured"
+measured_on = "isolated"
 milestone = "M17"
 capability = "available"
-note = "The Rust workload retains both loops, each readout condition, and the phase and frequency updates. Hosted retune-period verification is pending."
+rust_case = "compile_kept_retunes"
+note = "Hosted Callgrind run 51988159496 verified the Python packed size, operation count and controller digest at 8ab465b9241e and counted 8,644,968 instructions over five compiles."
 
 [twins.compile_kept_retune_chain]
-status = "pending"
+status = "measured"
+measured_on = "isolated"
 milestone = "M17"
 capability = "available"
-note = "The Rust workload retains three rounds and records all 200 retunes within each round. Hosted retune-period verification is pending."
+rust_case = "compile_kept_retune_chain"
+note = "Hosted Callgrind run 51988159496 verified the Python packed size, operation count and controller digest at 8ab465b9241e and counted 51,988,477 instructions over five compiles."
 
 [twins.compile_kept_phases_then_retune]
-status = "pending"
+status = "measured"
+measured_on = "isolated"
 milestone = "M17"
 capability = "available"
-note = "The Rust workload retains the outer loop and uses ALAP for ten blocks of phase shifts, a retune and a drive. Hosted retune-period verification is pending."
+rust_case = "compile_kept_phases_then_retune"
+note = "Hosted Callgrind run 51988159496 verified the Python packed size, operation count and controller digest at 8ab465b9241e and counted 63,335,554 instructions over five compiles."
 
 [twins.compile_kept_retune_loops]
-status = "pending"
+status = "measured"
+measured_on = "isolated"
 milestone = "M17"
 capability = "available"
-note = "The Rust workload records forty consecutive kept loops with the two readouts and two drives in each round. Hosted retune-period verification is pending."
+rust_case = "compile_kept_retune_loops"
+note = "Hosted Callgrind run 51988159496 verified the Python packed size, operation count and controller digest at 8ab465b9241e and counted 74,702,900 instructions over five compiles."
 
 [twins.compile_kept_phase_loops]
-status = "pending"
+status = "measured"
+measured_on = "isolated"
 milestone = "M17"
 capability = "available"
-note = "The Rust workload records the kept outer loop and all two-round phase loops before the final retune and drives. Hosted retune-period verification is pending."
+rust_case = "compile_kept_phase_loops"
+note = "Hosted Callgrind run 51988159496 verified the Python packed size, operation count and controller digest at 8ab465b9241e and counted 121,159,102 instructions over five compiles."
 
 [twins.export_to_controller_v2]
 status = "measured"
