@@ -729,9 +729,8 @@ that is nested in another loop or in an ``if`` arm, one under a
 ``pulse.call``. Under ``"alap"``, the ops of the loop's rounds and the ops
 before the loop are placed as late as the loop's last round allows, and
 what follows the loop keeps its place after the leave point. When something
-after the loop holds a loop or an ``if`` of its own, or the kernel leaves
-more than one loop at run time, the kernel is scheduled as early as
-possible instead.
+after the loop holds an ``if`` or a loop that is not itself left at run
+time, the kernel is scheduled as early as possible instead.
 
 .. _schedule-summary:
 

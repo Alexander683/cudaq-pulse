@@ -145,10 +145,11 @@ condition's ``readouts`` name the first round's readout, as what follows the
 loop is listed for a shot that leaves it there.
 
 Under ``schedule="alap"`` a pulse that nothing follows ends with the program.
-Where a loop before it may be left, it is placed as late as the ways out of
-the loop all allow, so on some of them it can start earlier than in the
-program with its rounds written out, scheduled for that way alone. A ``sync``
-after it, or ``schedule="asap"``, gives it one place on every way out.
+A controller that plays none of the loop's lines plays the same whichever way
+another's loop is left, so there the program ends where the loop's last round
+does: such a pulse can start later than in the program written out for a way
+out that ends sooner. ``schedule="asap"``, or a ``sync`` after the pulse with
+what it should end with, places it by its own controller's operations.
 
 The tone a pulse after the loop plays at can differ between those ways
 out too: a round may turn or retune it, and what comes after the loop acts

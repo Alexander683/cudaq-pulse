@@ -25,6 +25,11 @@ for that way out (``Leave`` and ``Pulse``). The longest of them must be
 program just below it and not at it, and a program whose ways out the
 controllers accept must not be refused. Programs with a coupling line are
 checked for their latest end and limits.
+
+Accepted, and outside the seeds run here: under alap, a drive that nothing
+follows, on a controller that is not told of the other's loop, ends with the
+last round of that loop, whichever way it is left (seed 871), where the
+rounds written out end it with the shorter program.
 """
 
 from __future__ import annotations

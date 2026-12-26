@@ -3233,6 +3233,12 @@ public:
   /// Per leave point, where each value its loop gives is there on that way
   /// (-1: one of no time).
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 4>> leftGiven;
+  /// Where a leave point is in its loop's first round; none for another op.
+  std::optional<int64_t> firstLeave(mlir::Operation *op) const {
+    auto found = leaveFirst.find(op);
+    return found == leaveFirst.end() ? std::nullopt
+                                     : std::optional<int64_t>(found->second);
+  }
   /// Where each op of no time of its own that such a loop is before is,
   /// forward: a change of a tone in an arm of an if, once its condition is
   /// known too.
@@ -3935,10 +3941,14 @@ private:
       if (mlir::Value taken = leftValue(value)) [[unlikely]] {
         work.push_back(taken);
       } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
-        work.push_back(loop.getInitArgs()[index]);
-        work.push_back(loop.getBody()->getTerminator()->getOperand(index));
-        if (mlir::Value left = valueWhereLeft(loop, index)) [[unlikely]]
+        // Left at run time, a loop gives what it starts from only where no
+        // round runs (or through the round, which is followed).
+        mlir::Value left = valueWhereLeft(loop, index);
+        if (left) [[unlikely]]
           work.push_back(left);
+        if (!left || pulse::constantTripCount(loop).value_or(0) < 1)
+          work.push_back(loop.getInitArgs()[index]);
+        work.push_back(loop.getBody()->getTerminator()->getOperand(index));
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
         work.push_back(branch.thenYield().getOperand(index));
         if (!branch.getElseRegion().empty())
@@ -18566,6 +18576,8 @@ placeWays(mlir::Region &region, mlir::Operation *root,
   };
   std::vector<Placed> after;
   auto madeIn = [](const Scheduler<Gridded> &way, mlir::Operation *op) {
+    if (std::optional<int64_t> left = way.firstLeave(op))
+      return *left;
     auto found = way.madeAt.find(op);
     return found != way.madeAt.end() ? found->second
                                      : way.readyOf(op->getResult(0));
@@ -18578,18 +18590,19 @@ placeWays(mlir::Region &region, mlir::Operation *root,
     if (!leaves.empty())
       top.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
         bool block = mlir::isa<pulse::ScheduleBlockOp>(op);
-        // A leave point is later by what the loops before its own make it:
-        // the tone changes after its loop are placed from there.
-        if (block || isTimedOp(op) || pulse::isLeaveIf(op)) {
+        if (block || isTimedOp(op)) {
           if (std::optional<int64_t> start = pulse::startCycles(op)) {
             Placed each{op, leaves.size(), true, *start, durationOf(op)};
             each.periods.assign(pulse::periodCycles(op).begin(),
                                 pulse::periodCycles(op).end());
             after.push_back(std::move(each));
           }
-        } else if (op->getNumRegions() == 0 && op->getNumResults() != 0 &&
-                   isTimedType(op->getResult(0).getType()) &&
-                   (mlir::isa<pulse::SyncOp>(op) || isToneChange(op))) {
+        } else if (pulse::isLeaveIf(op) ||
+                   (op->getNumRegions() == 0 && op->getNumResults() != 0 &&
+                    isTimedType(op->getResult(0).getType()) &&
+                    (mlir::isa<pulse::SyncOp>(op) || isToneChange(op)))) {
+          // A leave point is later by what the loops before its own make it:
+          // the tone changes after its loop are placed from there.
           after.push_back({op, leaves.size(), false, madeIn(base, op)});
         }
         return block ? mlir::WalkResult::skip() : mlir::WalkResult::advance();
