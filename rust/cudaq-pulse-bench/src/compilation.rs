@@ -3,8 +3,8 @@
 
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalFunction,
-    ClassicalType, CompileOptions, DriveLine, Kernel, KernelBuilder, LoopMode, Measurement,
-    Schedule, Scheduled, Target, compile, kernel,
+    ClassicalType, CompileOptions, DriveLine, Kernel, LoopMode, Measurement, Schedule, Scheduled,
+    Target, compile, kernel,
 };
 use std::{
     f64::consts::{FRAC_PI_2, PI},
@@ -75,25 +75,19 @@ impl PreparedCompilation {
 
     fn build(&self) -> Kernel<'_> {
         match self.case {
-            CompilationCase::FirstCompile | CompilationCase::Bell => {
-                Kernel::new("bell", &self.target, bell)
-            }
-            CompilationCase::CnotCr => Kernel::new("cnot_cr", &self.target, cnot_cr),
-            CompilationCase::Qaoa4 => Kernel::new("qaoa4", &self.target, qaoa4),
-            CompilationCase::Syndrome => Kernel::new("syndrome", &self.target, syndrome),
-            CompilationCase::DdCpmg8 => Kernel::new("dd_cpmg8", &self.target, dd_cpmg8),
-            CompilationCase::VqeHea => Kernel::new("vqe_hea", &self.target, vqe_hea),
-            CompilationCase::ToneList => Kernel::new("listed", &self.target, tone_list),
+            CompilationCase::FirstCompile | CompilationCase::Bell => bell(&self.target),
+            CompilationCase::CnotCr => cnot_cr(&self.target),
+            CompilationCase::Qaoa4 => qaoa4(&self.target),
+            CompilationCase::Syndrome => syndrome(&self.target),
+            CompilationCase::DdCpmg8 => dd_cpmg8(&self.target),
+            CompilationCase::VqeHea => vqe_hea(&self.target),
+            CompilationCase::ToneList => listed(&self.target),
             CompilationCase::DriftingNest => nest(&self.target),
-            CompilationCase::SurfaceD5 => Kernel::new("round_", &self.target, surface_d5),
-            CompilationCase::CallsSmall => Kernel::new("decoded_reset", &self.target, calls_small),
+            CompilationCase::SurfaceD5 => round_(&self.target),
+            CompilationCase::CallsSmall => decoded_reset(&self.target),
             CompilationCase::CallsLarge => kernel(&self.target, 256),
-            CompilationCase::ArmFirstFetches => {
-                Kernel::new("resets", &self.target, arm_first_fetches)
-            }
-            CompilationCase::ConstantToneChains => {
-                Kernel::new("chains", &self.target, constant_tone_chains)
-            }
+            CompilationCase::ArmFirstFetches => resets(&self.target),
+            CompilationCase::ConstantToneChains => chains(&self.target),
             CompilationCase::KeptRequests => kept(&self.target),
         }
         .expect("record the compilation benchmark")
@@ -129,34 +123,29 @@ impl PreparedCompilation {
     }
 }
 
-fn calls_small(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = builder.qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
-    let mut readout = builder.readout_line(&qudit)?;
-    let probe = builder.square(1000, 0.05)?;
-    let observed = builder.readout(&mut readout, probe)?;
-    builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
+#[kernel]
+fn decoded_reset() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let probe = square(1000, 0.05)?;
+    let observed = readout(&mut acquisition, probe)?;
+    sync(&mut control, &mut acquisition)?;
     let mut decode = ClassicalFunction::new("decode", 200.0);
     decode.args = vec![ClassicalType::Bits(1)];
     decode.results = vec![ClassicalType::Bits(1)];
-    let bit = decode_bit(builder, &decode, observed)?;
-    builder.if_(bit, |builder, then_arm| {
-        if then_arm {
-            let reset = builder.square(40, PI / 20.0)?;
-            builder.drive(&mut drive, reset)?;
-        }
-        Ok(())
-    })
+    let bit = inline(decode_bit(&decode, observed))?;
+    if bit {
+        let reset = square(40, PI / 20.0)?;
+        drive(&mut control, reset)?;
+    }
+    Ok(())
 }
 
-fn decode_bit(
-    builder: &mut KernelBuilder<'_>,
-    function: &ClassicalFunction,
-    observed: Measurement,
-) -> BuildResult<ClassicalBit> {
-    let mut call =
-        builder.submit_classical(function, &[ClassicalArgument::Measurements(&[observed])])?;
-    let decoded = builder.wait_classical(&mut call, None)?;
+#[kernel(helper)]
+fn decode_bit(function: &ClassicalFunction, observed: Measurement) -> BuildResult<ClassicalBit> {
+    let mut call = submit_classical(function, &[ClassicalArgument::Measurements(&[observed])])?;
+    let decoded = wait_classical(&mut call, None)?;
     let ClassicalAnswer::Bit(bit) = decoded.answers[0] else {
         unreachable!("the decoder returns one bit");
     };
@@ -226,180 +215,184 @@ pub(super) fn kernel(count: usize) -> BuildResult<()> {
     Ok(())
 }
 
-fn arm_first_fetches(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
+#[kernel]
+fn resets() -> BuildResult<()> {
     for index in 0..64 {
-        let qudit = builder.qudit(index)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(64, 0.05)?;
-        let observed = builder.readout(&mut readout, probe)?;
-        builder.if_(observed, |builder, then_arm| {
-            if then_arm {
-                let mut drive = builder.drive_line(&qudit)?;
-                let reset = builder.square(16, 0.1)?;
-                builder.drive(&mut drive, reset)?;
-            }
-            Ok(())
-        })?;
+        let qudit = qudit(index)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let probe = square(64, 0.05)?;
+        let observed = readout(&mut acquisition, probe)?;
+        if observed {
+            let mut control = drive_line(&qudit)?;
+            let reset = square(16, 0.1)?;
+            drive(&mut control, reset)?;
+        }
     }
     Ok(())
 }
 
-fn constant_tone_chains(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = builder.qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
+#[kernel]
+fn chains() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
     for _ in 0..100 {
         for _ in 0..8 {
-            builder.shift_phase(drive.tone(), 0.1)?;
+            shift_phase(control.tone(), 0.1)?;
         }
-        let pulse = builder.square(16, 0.1)?;
-        builder.drive(&mut drive, pulse)?;
+        let pulse = square(16, 0.1)?;
+        drive(&mut control, pulse)?;
     }
     Ok(())
 }
 
-fn bell(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = builder.qudit(0)?;
-    let q1 = builder.qudit(1)?;
-    let mut d0 = builder.drive_line(&q0)?;
-    let mut d1 = builder.drive_line(&q1)?;
-    builder.shift_phase(d0.tone(), FRAC_PI_2)?;
-    let sx = builder.drag(40, 0.25, 10.0, 0.5)?;
-    builder.drive(&mut d0, sx)?;
-    builder.shift_phase(d0.tone(), FRAC_PI_2)?;
-    builder.sync(&mut [(&mut d0).into(), (&mut d1).into()])?;
-    builder.drive(&mut d1, sx)?;
-    let cr = builder.gaussian(200, 0.10, 50.0)?;
-    builder.drive_with_tone(&mut d0, cr, d1.tone())?;
-    let x = builder.square(40, 0.047)?;
-    builder.drive(&mut d0, x)?;
-    let cr_negative = builder.gaussian(200, -0.10, 50.0)?;
-    builder.drive_with_tone(&mut d0, cr_negative, d1.tone())?;
-    builder.drive(&mut d1, sx)
+#[kernel]
+fn bell() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut d0 = drive_line(&q0)?;
+    let mut d1 = drive_line(&q1)?;
+    shift_phase(d0.tone(), FRAC_PI_2)?;
+    let sx = drag(40, 0.25, 10.0, 0.5)?;
+    drive(&mut d0, sx)?;
+    shift_phase(d0.tone(), FRAC_PI_2)?;
+    sync(&mut d0, &mut d1)?;
+    drive(&mut d1, sx)?;
+    let cr = gaussian(200, 0.10, 50.0)?;
+    drive_with_tone(&mut d0, cr, d1.tone())?;
+    let x = square(40, 0.047)?;
+    drive(&mut d0, x)?;
+    let cr_negative = gaussian(200, -0.10, 50.0)?;
+    drive_with_tone(&mut d0, cr_negative, d1.tone())?;
+    drive(&mut d1, sx)
 }
 
-fn cnot_cr(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = builder.qudit(0)?;
-    let q1 = builder.qudit(1)?;
-    let mut control = builder.drive_line(&q0)?;
-    let mut target = builder.drive_line(&q1)?;
-    builder.sync(&mut [(&mut control).into(), (&mut target).into()])?;
-    let sx = builder.drag(40, 0.025, 10.0, 0.5)?;
-    let cr = builder.gaussian(200, 0.10, 50.0)?;
-    let cr_negative = builder.gaussian(200, -0.10, 50.0)?;
-    let x = builder.square(40, 0.047)?;
-    builder.drive(&mut target, sx)?;
-    builder.drive_with_tone(&mut control, cr, target.tone())?;
-    builder.drive(&mut control, x)?;
-    builder.drive_with_tone(&mut control, cr_negative, target.tone())?;
-    builder.drive(&mut target, sx)
+#[kernel]
+fn cnot_cr() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut control = drive_line(&q0)?;
+    let mut target = drive_line(&q1)?;
+    sync(&mut control, &mut target)?;
+    let sx = drag(40, 0.025, 10.0, 0.5)?;
+    let cr = gaussian(200, 0.10, 50.0)?;
+    let cr_negative = gaussian(200, -0.10, 50.0)?;
+    let x = square(40, 0.047)?;
+    drive(&mut target, sx)?;
+    drive_with_tone(&mut control, cr, target.tone())?;
+    drive(&mut control, x)?;
+    drive_with_tone(&mut control, cr_negative, target.tone())?;
+    drive(&mut target, sx)
 }
 
-fn echoed_cross_resonance(
-    builder: &mut KernelBuilder<'_>,
-    control: &mut DriveLine,
-    target: &mut DriveLine,
-) -> BuildResult<()> {
-    builder.sync(&mut [(&mut *control).into(), (&mut *target).into()])?;
-    let sx = builder.drag(40, 0.025, 10.0, 0.5)?;
-    builder.drive(target, sx)?;
-    let cr = builder.gaussian(200, 0.10, 50.0)?;
-    builder.drive_with_tone(control, cr, target.tone())?;
-    let x = builder.square(40, 0.047)?;
-    builder.drive(control, x)?;
-    let cr_negative = builder.gaussian(200, -0.10, 50.0)?;
-    builder.drive_with_tone(control, cr_negative, target.tone())?;
-    let sx = builder.drag(40, 0.025, 10.0, 0.5)?;
-    builder.drive(target, sx)
+#[kernel(helper)]
+fn echoed_cross_resonance(control: &mut DriveLine, target: &mut DriveLine) -> BuildResult<()> {
+    sync(&mut *control, &mut *target)?;
+    let sx = drag(40, 0.025, 10.0, 0.5)?;
+    drive(target, sx)?;
+    let cr = gaussian(200, 0.10, 50.0)?;
+    drive_with_tone(control, cr, target.tone())?;
+    let x = square(40, 0.047)?;
+    drive(control, x)?;
+    let cr_negative = gaussian(200, -0.10, 50.0)?;
+    drive_with_tone(control, cr_negative, target.tone())?;
+    let sx = drag(40, 0.025, 10.0, 0.5)?;
+    drive(target, sx)
 }
 
-fn qaoa4(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let [mut d0, mut d1, mut d2, mut d3] = four_drive_lines(builder)?;
-    echoed_cross_resonance(builder, &mut d0, &mut d1)?;
-    builder.shift_phase(d1.tone(), 0.6)?;
-    echoed_cross_resonance(builder, &mut d1, &mut d2)?;
-    builder.shift_phase(d2.tone(), 0.6)?;
-    echoed_cross_resonance(builder, &mut d2, &mut d3)?;
-    builder.shift_phase(d3.tone(), 0.6)?;
-    echoed_cross_resonance(builder, &mut d3, &mut d0)?;
-    builder.shift_phase(d0.tone(), 0.6)
+#[kernel]
+fn qaoa4() -> BuildResult<()> {
+    let [mut d0, mut d1, mut d2, mut d3] = inline(four_drive_lines())?;
+    inline(echoed_cross_resonance(&mut d0, &mut d1))?;
+    shift_phase(d1.tone(), 0.6)?;
+    inline(echoed_cross_resonance(&mut d1, &mut d2))?;
+    shift_phase(d2.tone(), 0.6)?;
+    inline(echoed_cross_resonance(&mut d2, &mut d3))?;
+    shift_phase(d3.tone(), 0.6)?;
+    inline(echoed_cross_resonance(&mut d3, &mut d0))?;
+    shift_phase(d0.tone(), 0.6)
 }
 
-fn four_drive_lines(builder: &mut KernelBuilder<'_>) -> BuildResult<[DriveLine; 4]> {
-    let q0 = builder.qudit(0)?;
-    let q1 = builder.qudit(1)?;
-    let q2 = builder.qudit(2)?;
-    let q3 = builder.qudit(3)?;
+#[kernel(helper)]
+fn four_drive_lines() -> BuildResult<[DriveLine; 4]> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let q2 = qudit(2)?;
+    let q3 = qudit(3)?;
     Ok([
-        builder.drive_line(&q0)?,
-        builder.drive_line(&q1)?,
-        builder.drive_line(&q2)?,
-        builder.drive_line(&q3)?,
+        drive_line(&q0)?,
+        drive_line(&q1)?,
+        drive_line(&q2)?,
+        drive_line(&q3)?,
     ])
 }
 
-fn syndrome(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = builder.qudit(0)?;
-    let q1 = builder.qudit(1)?;
-    let q2 = builder.qudit(2)?;
-    let q3 = builder.qudit(3)?;
-    let q4 = builder.qudit(4)?;
-    let mut ancilla = builder.drive_line(&q0)?;
+#[kernel]
+fn syndrome() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let q2 = qudit(2)?;
+    let q3 = qudit(3)?;
+    let q4 = qudit(4)?;
+    let mut ancilla = drive_line(&q0)?;
     let mut data = [
-        builder.drive_line(&q1)?,
-        builder.drive_line(&q2)?,
-        builder.drive_line(&q3)?,
-        builder.drive_line(&q4)?,
+        drive_line(&q1)?,
+        drive_line(&q2)?,
+        drive_line(&q3)?,
+        drive_line(&q4)?,
     ];
-    let sx = builder.drag(40, 0.25, 10.0, 0.5)?;
+    let sx = drag(40, 0.25, 10.0, 0.5)?;
     let tone = ancilla.tone();
-    builder.shift_phase(tone, FRAC_PI_2)?;
-    builder.drive(&mut ancilla, sx)?;
-    builder.shift_phase(tone, FRAC_PI_2)?;
+    shift_phase(tone, FRAC_PI_2)?;
+    drive(&mut ancilla, sx)?;
+    shift_phase(tone, FRAC_PI_2)?;
     for target in &mut data {
-        echoed_cross_resonance(builder, &mut ancilla, target)?;
+        inline(echoed_cross_resonance(&mut ancilla, target))?;
     }
     Ok(())
 }
 
-fn dd_cpmg8(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = builder.qudit(0)?;
-    let mut drive = builder.drive_line(&q0)?;
-    let envelope = builder.square(40, 0.047)?;
-    builder.wait(&mut drive, 100)?;
-    builder.repeat(0, 8, 1, |builder| {
-        builder.drive(&mut drive, envelope)?;
-        builder.wait(&mut drive, 200)
+#[kernel]
+fn dd_cpmg8() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let mut control = drive_line(&q0)?;
+    let envelope = square(40, 0.047)?;
+    wait(&mut control, 100)?;
+    repeat(0..8, LoopMode::Recorded, {
+        drive(&mut control, envelope)?;
+        wait(&mut control, 200)?;
     })
 }
 
-fn vqe_hea(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let mut lines = four_drive_lines(builder)?;
-    let sx = builder.drag(40, 0.25, 10.0, 0.5)?;
+#[kernel]
+fn vqe_hea() -> BuildResult<()> {
+    let mut lines = inline(four_drive_lines())?;
+    let sx = drag(40, 0.25, 10.0, 0.5)?;
     for (line, theta) in lines.iter_mut().zip([0.3, 0.5, 0.7, 0.9]) {
         let tone = line.tone();
-        builder.shift_phase(tone, -FRAC_PI_2)?;
-        builder.drive(line, sx)?;
-        builder.shift_phase(tone, theta)?;
-        builder.drive(line, sx)?;
-        builder.shift_phase(tone, FRAC_PI_2)?;
+        shift_phase(tone, -FRAC_PI_2)?;
+        drive(line, sx)?;
+        shift_phase(tone, theta)?;
+        drive(line, sx)?;
+        shift_phase(tone, FRAC_PI_2)?;
     }
     let [d0, d1, d2, d3] = &mut lines;
-    echoed_cross_resonance(builder, d0, d1)?;
-    echoed_cross_resonance(builder, d1, d2)?;
-    echoed_cross_resonance(builder, d2, d3)
+    inline(echoed_cross_resonance(d0, d1))?;
+    inline(echoed_cross_resonance(d1, d2))?;
+    inline(echoed_cross_resonance(d2, d3))
 }
 
-fn tone_list(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = builder.qudit(0)?;
-    let q1 = builder.qudit(1)?;
-    let mut d0 = builder.drive_line(&q0)?;
-    let mut d1 = builder.drive_line(&q1)?;
-    builder.set_frequency(d0.tone(), 5.0e9)?;
-    builder.set_frequency(d1.tone(), 5.1e9)?;
-    let envelope = builder.square(40, 0.047)?;
-    builder.repeat(0, 64, 1, |builder| {
-        builder.drive(&mut d0, envelope)?;
-        builder.drive(&mut d1, envelope)
+#[kernel]
+fn listed() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut d0 = drive_line(&q0)?;
+    let mut d1 = drive_line(&q1)?;
+    set_frequency(d0.tone(), 5.0e9)?;
+    set_frequency(d1.tone(), 5.1e9)?;
+    let envelope = square(40, 0.047)?;
+    repeat(0..64, LoopMode::Recorded, {
+        drive(&mut d0, envelope)?;
+        drive(&mut d1, envelope)?;
     })
 }
 
@@ -425,40 +418,42 @@ fn nest() -> BuildResult<()> {
     Ok(())
 }
 
-fn surface_d5(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
+#[kernel]
+fn round_() -> BuildResult<()> {
     const DISTANCE: usize = 5;
     const DATA_COUNT: usize = DISTANCE * DISTANCE;
     const SIDE: usize = DISTANCE - 1;
     const INTERIOR: usize = SIDE * SIDE;
     const ANCILLA_COUNT: usize = INTERIOR + 2 * SIDE;
 
-    let qudits = (0..(DATA_COUNT + ANCILLA_COUNT) as i64)
-        .map(|carrier| builder.qudit(carrier))
-        .collect::<BuildResult<Vec<_>>>()?;
-    let mut lines = qudits
-        .iter()
-        .map(|qudit| builder.drive_line(qudit))
-        .collect::<BuildResult<Vec<_>>>()?;
+    let mut qudits = Vec::with_capacity(DATA_COUNT + ANCILLA_COUNT);
+    for carrier in 0..(DATA_COUNT + ANCILLA_COUNT) as i64 {
+        qudits.push(qudit(carrier)?);
+    }
+    let mut lines = Vec::with_capacity(qudits.len());
+    for qudit in &qudits {
+        lines.push(drive_line(qudit)?);
+    }
     let (data, ancillas) = lines.split_at_mut(DATA_COUNT);
-    let h = builder.drag(40, 0.25, 10.0, 0.5)?;
-    let cr_positive = builder.gaussian(160, 0.12, 40.0)?;
-    let cr_negative = builder.gaussian(160, -0.12, 40.0)?;
+    let h = drag(40, 0.25, 10.0, 0.5)?;
+    let cr_positive = gaussian(160, 0.12, 40.0)?;
+    let cr_negative = gaussian(160, -0.12, 40.0)?;
     for (index, ancilla) in ancillas.iter_mut().enumerate() {
         let (row, column) = if index < INTERIOR {
             ((index / SIDE) as isize, index % SIDE)
         } else {
             (-1, index - INTERIOR)
         };
-        builder.drive(ancilla, h)?;
+        drive(ancilla, h)?;
         for row_offset in 0..2 {
             for column_offset in 0..2 {
                 let row = row + row_offset;
                 let column = column + column_offset;
                 if (0..DISTANCE as isize).contains(&row) && column < DISTANCE {
                     let target = &mut data[row as usize * DISTANCE + column];
-                    builder.sync(&mut [(&mut *ancilla).into(), (&mut *target).into()])?;
-                    builder.drive_with_tone(ancilla, cr_positive, target.tone())?;
-                    builder.drive_with_tone(ancilla, cr_negative, target.tone())?;
+                    sync(&mut *ancilla, &mut *target)?;
+                    drive_with_tone(ancilla, cr_positive, target.tone())?;
+                    drive_with_tone(ancilla, cr_negative, target.tone())?;
                 }
             }
         }
