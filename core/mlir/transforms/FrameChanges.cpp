@@ -1094,10 +1094,10 @@ public:
     std::optional<int64_t> placed = pulse::startCycles(change);
     if (!placed)
       return mlir::success();
-    std::optional<Free> tone = freeOnEachWay(change->getOperand(0));
-    std::optional<Free> reached =
-        line ? freeOnEachWay(line) : std::optional<Free>();
-    std::optional<Free> next;
+    std::optional<FreeOnWays> tone = freeOnEachWay(change->getOperand(0));
+    std::optional<FreeOnWays> reached =
+        line ? freeOnEachWay(line) : std::optional<FreeOnWays>();
+    std::optional<FreeOnWays> next;
     mlir::Operation *pulse = firstPulse(change->getResult(0), tone.has_value());
     if (pulse)
       if (std::optional<int64_t> start = pulse::startCycles(pulse))
@@ -1107,7 +1107,7 @@ public:
                   next ? next->loops : 0, pulse::LaterCycles(change).loops()});
     if (loops == 0)
       return mlir::success();
-    Free made{loops, {}};
+    FreeOnWays made{loops, {}};
     bool byLine = false;
     for (uint64_t out = 0; out < uint64_t(1) << loops; ++out) {
       if (!tone) {
@@ -1148,7 +1148,7 @@ private:
   /// Where a value is free on each way out of the `loops` loops left at run
   /// time before it: the latest of the terms of the loops that run out there
   /// (pulse::LaterTerm, its cycles counted from cycle 0).
-  struct Free {
+  struct FreeOnWays {
     size_t loops = 0;
     llvm::SmallVector<pulse::LaterTerm, 2> terms;
 
@@ -1165,7 +1165,7 @@ private:
     }
     /// Whether it is no earlier than `other` on every way out where the
     /// loops of `out` run out.
-    bool covers(const Free &other, uint64_t out) const {
+    bool covers(const FreeOnWays &other, uint64_t out) const {
       llvm::SmallVector<pulse::LaterTerm, 2> own, others;
       appendOn(out, own);
       other.appendOn(out, others);
@@ -1185,12 +1185,12 @@ private:
       return latest;
     }
   };
-  llvm::DenseMap<mlir::Value, std::optional<Free>> freeOnWays;
+  llvm::DenseMap<mlir::Value, std::optional<FreeOnWays>> freeOnWays;
 
   /// `at`, moved on each way out as `op` is (pulse::kLaterCyclesAttr).
-  static Free laterBy(int64_t at, mlir::Operation *op) {
+  static FreeOnWays laterBy(int64_t at, mlir::Operation *op) {
     const pulse::LaterCycles later(op);
-    Free free{later.loops(), {}};
+    FreeOnWays free{later.loops(), {}};
     for (uint64_t out = 0; out < uint64_t(1) << free.loops; ++out)
       free.terms.push_back({out, 0, at});
     for (size_t k = 0; k < later.size(); ++k) {
@@ -1203,8 +1203,8 @@ private:
   }
 
   /// The later of `a` and `b` on each way out.
-  static Free latestOf(const Free &a, const Free &b) {
-    Free both{std::max(a.loops, b.loops), {}};
+  static FreeOnWays latestOf(const FreeOnWays &a, const FreeOnWays &b) {
+    FreeOnWays both{std::max(a.loops, b.loops), {}};
     for (uint64_t out = 0; out < uint64_t(1) << both.loops; ++out) {
       a.appendOn(out, both.terms);
       b.appendOn(out, both.terms);
@@ -1217,11 +1217,11 @@ private:
   /// left at run time, is free on each of those ways:
   /// as freeAt finds it, and later by what the op that gives it moves by.
   /// None where freeAt finds none.
-  [[gnu::cold, gnu::noinline]] std::optional<Free>
+  [[gnu::cold, gnu::noinline]] std::optional<FreeOnWays>
   freeOnEachWay(mlir::Value value) {
     if (auto found = freeOnWays.find(value); found != freeOnWays.end())
       return found->second;
-    std::optional<Free> out;
+    std::optional<FreeOnWays> out;
     mlir::Operation *def = value.getDefiningOp();
     // In the first round of a loop, what the loop starts from.
     if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value))
@@ -1233,9 +1233,9 @@ private:
         return out;
       }
     if (auto sync = mlir::dyn_cast_or_null<pulse::SyncOp>(def)) {
-      out.emplace(Free{0, {{0, 0, 0}}});
+      out.emplace(FreeOnWays{0, {{0, 0, 0}}});
       for (mlir::Value line : sync.getLines()) {
-        std::optional<Free> free = freeOnEachWay(line);
+        std::optional<FreeOnWays> free = freeOnEachWay(line);
         if (!free) {
           out.reset();
           break;
@@ -1253,9 +1253,9 @@ private:
       // Later by what the arm that gives it last is, on each way.
       unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
       std::optional<Time> at = freeAt(value);
-      std::optional<Free> then =
+      std::optional<FreeOnWays> then =
           freeOnEachWay(branch.thenYield().getOperand(index));
-      std::optional<Free> other =
+      std::optional<FreeOnWays> other =
           freeOnEachWay(branch.elseYield().getOperand(index));
       if (at && then && other) {
         out = latestOf(*then, *other);
@@ -1272,7 +1272,7 @@ private:
           if (pulse::isLeaveIf(&op))
             leave = &op;
       out = def ? laterBy(at->base, leave ? leave : def)
-                : Free{0, {{0, 0, at->base}}};
+                : FreeOnWays{0, {{0, 0, at->base}}};
       auto number =
           leave
               ? leave->getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr)
@@ -1284,7 +1284,7 @@ private:
           number.getInt() < pulse::kMostRunOutLoops) {
         // Left in a later round, or run out: its own rounds later too.
         const uint64_t own = uint64_t(1) << number.getInt();
-        Free all{static_cast<size_t>(number.getInt()) + 1, {}};
+        FreeOnWays all{static_cast<size_t>(number.getInt()) + 1, {}};
         for (uint64_t set = 0; set < own; ++set) {
           size_t from = all.terms.size();
           out->appendOn(set, all.terms);
