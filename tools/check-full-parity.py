@@ -86,7 +86,9 @@ def performance_evidence(root: Path, artifact: Path | None, commit: str | None) 
             ):
                 facts.append("Both workloads pass their original packed buffers to C.")
             copies = [amount for sample in samples for amount in sample["c_string_bytes"]]
-            facts.append(f"C string marshalling copies {min(copies)}–{max(copies)} bytes per compile.")
+            facts.append(
+                f"C string marshalling copies {min(copies)}–{max(copies)} bytes per compile."
+            )
     if (artifact / "budgets.log").is_file():
         observer = runpy.run_path(str(root / "benchmarks/rust/native_budgets.py"))
         budgets = observer["measure_budgets"](artifact, commit)
