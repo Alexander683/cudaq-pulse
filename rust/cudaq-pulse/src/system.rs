@@ -702,12 +702,26 @@ impl QuantumSystem {
     }
 
     pub fn target(&self) -> Result<crate::Target, SystemError> {
-        let linear_drive_scales = self
+        let linear_drives = self
             .qudits
             .values()
             .filter_map(|qudit| {
                 let scale = target::linear_drive_scale(qudit).ok()??;
-                (scale.is_finite() && scale != 0.0).then_some((qudit.index, scale))
+                if !scale.is_finite() || scale == 0.0 {
+                    return None;
+                }
+                Some((
+                    qudit.index,
+                    crate::target::LinearDrive {
+                        scale,
+                        anharmonicity_rad_per_ns: qudit
+                            .anharmonicity_hz
+                            .filter(|&hz| hz != 0.0)
+                            .map(|hz| std::f64::consts::TAU * hz * 1e-9),
+                        ladder: qudit.frequency != Frequency::OwnCarrier
+                            || qudit.anharmonicity_hz.is_some(),
+                    },
+                ))
             })
             .collect();
         let spectrum = match &self.compile_data {
@@ -715,7 +729,7 @@ impl QuantumSystem {
             CompileData::Registered { target, .. } => {
                 let mut target = target.as_ref().clone();
                 target.set_shot_system(self);
-                target.set_linear_drive_scales(linear_drive_scales);
+                target.set_linear_drives(linear_drives);
                 return Ok(target);
             }
         };
@@ -725,7 +739,7 @@ impl QuantumSystem {
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
-        target.set_linear_drive_scales(linear_drive_scales);
+        target.set_linear_drives(linear_drives);
         let mut stop_dead_cycles = 0;
         let mut round_trip_ns = BTreeMap::new();
         let controllers = self

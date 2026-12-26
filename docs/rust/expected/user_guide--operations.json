@@ -29,6 +29,10 @@
       "gpu": false,
       "print_comments": []
     },
+    "rotation_area": {
+      "gpu": false,
+      "print_comments": []
+    },
     "samples": {
       "gpu": false,
       "print_comments": []

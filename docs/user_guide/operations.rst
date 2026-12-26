@@ -561,7 +561,11 @@ chosen in a measured ``if`` as any other:
    x = qs.qudits[0].get_calibration(pulse.gates.X)
    assert events[0]["waveform"]["params"]["amplitude"] == x.amplitude   # 0.1313: the X
 
-.. rust-code:: pending
+.. rust-code:: user_guide/operations.rs
+   :region: rotation_area
+
+Rust's ``gaussian_area_auto`` and ``drag_area_auto`` use the default
+shape parameters on a dedicated physical drive with a linear response.
 
 The rotation of a pulse is the Rabi rate integrated over it, ``integral
 Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives

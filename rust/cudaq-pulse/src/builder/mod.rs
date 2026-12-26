@@ -705,15 +705,19 @@ impl<'a> KernelBuilder<'a> {
         transition: [i64; 2],
     ) -> BuildResult<Tone> {
         self.check_scope(qudit.owner, qudit.scope)?;
-        let frequency = self
-            .target
-            .and_then(|target| target.line_tones(qudit.index, role))
+        let missing = || BuildError::InvalidInput("target does not publish the transition tone");
+        let target = self.target.ok_or_else(missing)?;
+        let frequency = target
+            .line_tones(qudit.index, role)
             .and_then(|tones| tones.frequencies_hz.get(&transition))
             .copied()
-            .ok_or(BuildError::InvalidInput(
-                "target does not publish the transition tone",
-            ))?;
-        self.new_tone(frequency, 0.0, Some(transition))
+            .ok_or_else(missing)?;
+        // The transition tag selects a carrier. A tone with a resolved frequency needs no tag.
+        self.new_tone(
+            frequency,
+            0.0,
+            target.has_own_carrier().then_some(transition),
+        )
     }
 
     #[track_caller]

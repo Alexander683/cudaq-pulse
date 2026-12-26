@@ -172,6 +172,13 @@ pub(crate) struct NamedDriveLine {
     pub(crate) transition: Option<[i64; 2]>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinearDrive {
+    pub(crate) scale: f64,
+    pub(crate) anharmonicity_rad_per_ns: Option<f64>,
+    pub(crate) ladder: bool,
+}
+
 #[derive(Deserialize)]
 struct WireControlSystem {
     #[serde(flatten)]
@@ -213,7 +220,7 @@ pub struct Target {
     pub(crate) shot_hardware: Option<Arc<crate::compiler::ShotHardware>>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     // The physical drive model is supplied by the system, outside the target document.
-    linear_drive_scales: Option<Arc<BTreeMap<i64, f64>>>,
+    linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -299,18 +306,40 @@ impl Target {
             .filter(move |line| line_carriers(line).any(|carrier| carrier == qudit))
     }
 
-    pub(crate) fn set_linear_drive_scales(&mut self, scales: BTreeMap<i64, f64>) {
-        self.linear_drive_scales = (!scales.is_empty()).then(|| Arc::new(scales));
+    pub(crate) fn set_linear_drives(&mut self, drives: BTreeMap<i64, LinearDrive>) {
+        self.linear_drives = (!drives.is_empty()).then(|| Arc::new(drives));
     }
 
-    pub(crate) fn default_drive_scale(&self, carrier: i64) -> Option<f64> {
-        let scale = *self.linear_drive_scales.as_ref()?.get(&carrier)?;
+    pub(crate) fn default_linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
+        let drive = *self.linear_drives.as_ref()?.get(&carrier)?;
         let tones = self.line_tones(carrier, LineRole::Drive)?;
         let broadcast = self
-            .drive_lines_on(carrier)
-            .next()
+            .drive_controller(carrier)
+            .and_then(|controller| controller["limits"]["drive_lines"].as_array())
+            .and_then(|lines| {
+                lines
+                    .iter()
+                    .find(|line| line_carriers(line).any(|qudit| qudit == carrier))
+            })
             .is_some_and(|line| line["broadcast"] == true);
-        (tones.default_transition == [0, 1] && !broadcast).then_some(scale)
+        (tones.default_transition == [0, 1] && !broadcast).then_some(drive)
+    }
+
+    fn drive_controller(&self, carrier: i64) -> Option<&Value> {
+        let control = self.export_control_system();
+        let controllers = control["controllers"].as_array()?;
+        if let [controller] = controllers.as_slice() {
+            return Some(controller);
+        }
+        let owner = control["line_owners"]
+            .as_array()?
+            .iter()
+            .find(|row| row["role"] == "drive" && row["qudit"].as_i64() == Some(carrier))?;
+        controllers.get(usize::try_from(owner["controller"].as_u64()?).ok()?)
+    }
+
+    pub(crate) fn drive_amplitude_limit(&self, carrier: i64) -> Option<f64> {
+        self.drive_controller(carrier)?["limits"]["max_amplitude"].as_f64()
     }
 
     fn resolve_named_drive_line(
@@ -524,7 +553,7 @@ impl Target {
             )
             .map(Arc::new),
             system_readout_crosstalk: None,
-            linear_drive_scales: None,
+            linear_drives: None,
             data: Arc::new(TargetData {
                 document,
                 carrier_count,

@@ -4,8 +4,8 @@
 use std::f64::consts::PI;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Gate, GateCalibration, NS, Param, Target, Time, compile,
-    kernel, system::QuantumSystem,
+    Argument, BuildResult, CompileOptions, Gate, GateCalibration, LineRole, NS, Param, Target,
+    Time, compile, export::ExportOptions, kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
@@ -118,6 +118,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let samples = [0.0, 0.25, 0.75, 1.0, 1.0, 0.75, 0.25, 0.0];
     let program = compile(&raw(&chip, &samples)?, &options)?.lower(&[])?;
     assert_eq!(program.timing()?.scheduled_line_end_cycles(), 16);
+
+    // [docs:rotation_area]
+    docs_snippets::region("rotation_area"); // docs:hide
+    #[kernel]
+    fn pi_pulses() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        drive_gaussian_area(&mut d, NS.checked_scale(40.0)?, PI)?;
+        drive_gaussian_area_with_ceiling(&mut d, 0.2, PI)?;
+        let pulse = gaussian_area_auto(&d, PI)?;
+        drive(&mut d, pulse)?;
+        let transition = [1, 2];
+        let upper = transition_tone(&q, LineRole::Drive, transition)?;
+        let pulse = drag_area_auto(&d, transition, PI)?;
+        drive_with_tone(&mut d, pulse, upper)?;
+    }
+
+    let qs = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = qs.target()?;
+    let program = compile(&pi_pulses(&target)?, &CompileOptions::default())?.lower(&[])?;
+    let export = ExportOptions::new(qs.name(), &target);
+    let report: serde_json::Value = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+    let events = report["events"].as_array().expect("controller events");
+    for event in events {
+        println!("{}", event["waveform"]["params"]);
+    }
+    let Some(GateCalibration::Drag(x)) = target.gate_calibration(0, Gate::X, [0, 1]) else {
+        panic!("the device needs its X calibration");
+    };
+    assert_eq!(
+        events[0]["waveform"]["params"]["amplitude"].as_f64(),
+        Some(x.amplitude),
+    );
+    // [/docs:rotation_area]
 
     // [docs:calibrated_area]
     docs_snippets::region("calibrated_area"); // docs:hide

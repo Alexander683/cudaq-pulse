@@ -3,9 +3,12 @@
 
 #![cfg(feature = "macros")]
 
+use std::{collections::BTreeMap, f64::consts::PI};
+
 use cudaq_pulse::{
-    Argument, BuildError, BuildResult, CompileOptions, NS, Param, Target, compile,
-    export::{Expression, Scalar, Waveform},
+    Argument, BuildError, BuildResult, CompileOptions, Gate, GateCalibration, LineRole, NS, Param,
+    Target, compile,
+    export::{ExportOptions, Expression, Scalar, Waveform},
     kernel,
     system::QuantumSystem,
 };
@@ -16,6 +19,8 @@ struct Fixture {
     areas: Vec<f64>,
     length_areas: Vec<f64>,
     cases: Vec<Case>,
+    operations: Tutorial,
+    automatic_limits: AutomaticLimits,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +35,44 @@ struct SolvedPulse {
     duration: i64,
     amplitude: f64,
     sigma: f64,
+}
+
+#[derive(Deserialize)]
+struct Tutorial {
+    events: Vec<TutorialEvent>,
+    calibrated_x_amplitude: f64,
+}
+
+#[derive(Deserialize)]
+struct TutorialExport {
+    events: Vec<TutorialEvent>,
+}
+
+#[derive(Deserialize)]
+struct TutorialEvent {
+    start_cycles: i64,
+    duration_cycles: i64,
+    frequency_hz: f64,
+    phase_rad: f64,
+    waveform: TutorialWaveform,
+}
+
+#[derive(Deserialize)]
+struct TutorialWaveform {
+    shape: String,
+    params: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct AutomaticLimits {
+    areas: Vec<f64>,
+    cases: Vec<AutomaticCase>,
+}
+
+#[derive(Deserialize)]
+struct AutomaticCase {
+    system: serde_json::Value,
+    solved: Vec<SolvedPulse>,
 }
 
 #[kernel]
@@ -55,12 +98,109 @@ fn rabi_known_area(area: f64, ceiling: f64) {
     drive_gaussian_area_with_ceiling(&mut line, ceiling, area)?;
 }
 
+#[kernel]
+fn pi_pulses() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    drive_gaussian_area(&mut line, NS.checked_scale(40.0)?, PI)?;
+    drive_gaussian_area_with_ceiling(&mut line, 0.2, PI)?;
+    let pulse = gaussian_area_auto(&line, PI)?;
+    drive(&mut line, pulse)?;
+    let transition = [1, 2];
+    let upper = transition_tone(&qudit, LineRole::Drive, transition)?;
+    let pulse = drag_area_auto(&line, transition, PI)?;
+    drive_with_tone(&mut line, pulse, upper)?;
+}
+
+#[kernel]
+fn rabi_auto() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = gaussian_area_auto(&line, &area)?;
+    drive(&mut line, pulse)?;
+}
+
 fn scalar(waveform: &Waveform, parameter: &str) -> f64 {
     match waveform.params.as_ref().unwrap()[parameter].as_ref() {
         Some(Expression::Scalar(Scalar::Float(value))) => *value,
         Some(Expression::Scalar(Scalar::Int(value))) => *value as f64,
         _ => panic!("{parameter} should be numeric after lowering"),
     }
+}
+
+#[test]
+fn operations_area_pulses_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let Some(GateCalibration::Drag(calibration)) = target.gate_calibration(0, Gate::X, [0, 1])
+    else {
+        panic!("the target should publish its X calibration");
+    };
+    assert_eq!(
+        calibration.amplitude,
+        fixture.operations.calibrated_x_amplitude
+    );
+    let program = compile(&pi_pulses(&target)?, &CompileOptions::default())?.lower(&[])?;
+    let export = ExportOptions::new(system.name(), &target);
+    let actual: TutorialExport = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+    assert_eq!(actual.events.len(), fixture.operations.events.len());
+    for (pulse, expected) in actual.events.iter().zip(fixture.operations.events) {
+        assert_eq!(pulse.start_cycles, expected.start_cycles);
+        assert_eq!(pulse.duration_cycles, expected.duration_cycles);
+        assert_eq!(pulse.phase_rad, expected.phase_rad);
+        let frequency = pulse.frequency_hz;
+        assert!(
+            (frequency - expected.frequency_hz).abs() <= 1e-12 * expected.frequency_hz,
+            "{frequency} Hz differs from Python's {} Hz",
+            expected.frequency_hz,
+        );
+        let waveform = &pulse.waveform;
+        assert_eq!(waveform.shape, expected.waveform.shape);
+        assert_eq!(waveform.params.len(), expected.waveform.params.len());
+        for (parameter, expected) in expected.waveform.params {
+            let actual = waveform.params[&parameter];
+            assert!(
+                (actual - expected).abs() <= 1e-13 * expected.abs().max(1.0),
+                "{} {parameter} {actual} differs from Python's {expected}",
+                waveform.shape,
+            );
+        }
+    }
+    assert_eq!(
+        actual.events[0].waveform.params["amplitude"],
+        calibration.amplitude
+    );
+    Ok(())
+}
+
+#[test]
+fn automatic_gaussian_obeys_python_bandwidth_and_controller_limits()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let limits = fixture.automatic_limits;
+    for case in limits.cases {
+        let target = QuantumSystem::from_dict(&case.system)?.target()?;
+        let compiled = compile(&rabi_auto(&target)?, &CompileOptions::default())?;
+        assert_eq!(limits.areas.len(), case.solved.len());
+        for (&area, expected) in limits.areas.iter().zip(case.solved) {
+            let program = compiled.lower(&[Argument::Float(area)])?;
+            let detail = program.detail()?;
+            let [pulse] = detail.pulses.as_slice() else {
+                panic!("one drive for each area");
+            };
+            assert_eq!(pulse.duration_cycles, Some(expected.duration));
+            let waveform = detail.waveform(pulse.waveform.unwrap()).unwrap();
+            assert_eq!(scalar(waveform, "sigma"), expected.sigma);
+            let amplitude = scalar(waveform, "amplitude");
+            assert!(amplitude.abs() <= 0.05);
+            assert!((amplitude - expected.amplitude).abs() <= 1e-13);
+        }
+    }
+    Ok(())
 }
 
 #[test]

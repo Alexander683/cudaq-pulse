@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Export Python's fixed- and solved-duration Gaussian area sweeps for Rust."""
+"""Export Python's waveform area sweeps and the four Operations examples for Rust."""
 
 import json
 import math
@@ -22,6 +22,65 @@ def rabi(q, area: float):
 def rabi_length(q, area: float):
     d = get_drive_line(q)
     drive(d, gaussian(amplitude=0.05, area=area, tone=d.tone))
+
+
+@pulse.kernel
+def pi_pulses(q):
+    d = get_drive_line(q)
+    drive(d, gaussian(40 * pulse.ns, area=math.pi, tone=d.tone))
+    drive(d, gaussian(amplitude=0.2, area=math.pi, tone=d.tone))
+    drive(d, gaussian(area=math.pi, tone=d.tone))
+    drive(d, drag(area=math.pi, tone=d.tones[(1, 2)]), tone=d.tones[(1, 2)])
+
+
+@pulse.kernel
+def rabi_auto(q, area: float):
+    d = get_drive_line(q)
+    drive(d, gaussian(area=area, tone=d.tone))
+
+
+def automatic_limits():
+    """Exercise the bandwidth floor and controller limit with the same compiled kernel."""
+    areas = [-math.pi, 0.0, math.pi / 4, math.pi]
+    cases = []
+    for alpha in (-2e8, None):
+        source = inline_system(1.03)
+        source["qudits"][0]["anharmonicity_hz"] = alpha
+        source["model"]["levels"] = {"0": 2}
+        source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "max_amplitude": 0.05}]}
+        system = pulse.QuantumSystem.from_dict(source)
+        compiled = pulse.compile(rabi_auto, quantum_system=system)
+        solved = []
+        for area in areas:
+            (event,) = compiled.lower(system.qudits[0], area).export_to_controller()["events"]
+            params = event["waveform"]["params"]
+            solved.append({**params, "duration": int(params["duration"])})
+        assert compiled.cache_info().compiled == 1
+        cases.append({"system": source, "solved": solved})
+    return {"areas": areas, "cases": cases}
+
+
+def operations():
+    """Capture timing, transition carriers and waveform parameters in the Operations guide."""
+    system = pulse.quantum_system("transmon_surface17")
+    target = system.qudits[0]
+    events = pi_pulses.lower(target).export_to_controller()["events"]
+    return {
+        "events": [
+            {
+                key: event[key]
+                for key in (
+                    "start_cycles",
+                    "duration_cycles",
+                    "frequency_hz",
+                    "phase_rad",
+                    "waveform",
+                )
+            }
+            for event in events
+        ],
+        "calibrated_x_amplitude": target.get_calibration(pulse.gates.X).amplitude,
+    }
 
 
 def fixture():
@@ -62,7 +121,13 @@ def fixture():
             )
         assert length_compiled.cache_info().compiled == 1
         cases.append({"system": source, "amplitudes": amplitudes, "solved": solved})
-    return {"areas": areas, "length_areas": length_areas, "cases": cases}
+    return {
+        "areas": areas,
+        "length_areas": length_areas,
+        "cases": cases,
+        "operations": operations(),
+        "automatic_limits": automatic_limits(),
+    }
 
 
 def inline_system(rate):

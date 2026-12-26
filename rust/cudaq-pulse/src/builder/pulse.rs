@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     LineRole, packed_schema as packed,
+    target::LinearDrive,
     units::{Time, gaussian_area_ns},
 };
 
@@ -99,39 +100,8 @@ impl KernelBuilder<'_> {
             ));
         }
         let rate = self.gaussian_area_rate(line)?;
-        let per_cycle = gaussian_area_ns(1.0 / self.clock_ghz, 0.25 / self.clock_ghz);
-        let cycles_per_radian = (rate.abs() * peak_ceiling * per_cycle).recip();
-        let amplitude_per_radian_cycle = (rate * per_cycle).recip();
-        if !cycles_per_radian.is_finite() || !amplitude_per_radian_cycle.is_finite() {
-            return Err(BuildError::InvalidWaveform(
-                "the Gaussian area pulse's amplitude scale must be finite",
-            ));
-        }
-
-        let area = area.into();
-        let (duration, amplitude, sigma) = if let Some(area) = area.literal_float()? {
-            let cycles = (area.abs() * cycles_per_radian).ceil().max(1.0);
-            const MAX_SOLVED_LENGTH: f64 = (1 << 22) as f64;
-            if cycles > MAX_SOLVED_LENGTH {
-                return Err(BuildError::InvalidDuration(
-                    "no Gaussian pulse of up to 4194304 cycles makes this rotation under the ceiling",
-                ));
-            }
-            let sigma = cycles * 0.25;
-            let response = rate * gaussian_area_ns(cycles / self.clock_ghz, sigma / self.clock_ghz);
-            let amplitude = (area / response).clamp(-peak_ceiling, peak_ceiling);
-            (
-                Duration::Cycles(cycles as i64),
-                amplitude.into(),
-                sigma.into(),
-            )
-        } else {
-            let need = area.clone().max(-area.clone());
-            let cycles = (need * cycles_per_radian).ceil().max(1.0);
-            let amplitude = area * amplitude_per_radian_cycle / cycles.clone();
-            let amplitude = -(-amplitude.max(-peak_ceiling)).max(-peak_ceiling);
-            (cycles.clone().into(), amplitude, cycles * 0.25)
-        };
+        let (duration, amplitude, sigma) =
+            self.solved_gaussian_area(rate, Some(peak_ceiling), 1.0, area.into())?;
         let envelope = self.waveform(
             packed::write_wf_gaussian,
             duration,
@@ -141,7 +111,161 @@ impl KernelBuilder<'_> {
         self.drive(line, envelope)
     }
 
+    /// Find a Gaussian for the default transition on a dedicated physical drive.
+    ///
+    /// The target's anharmonicity and controller amplitude limit set the shortest
+    /// allowable duration. Sigma is one quarter of the duration.
+    #[track_caller]
+    pub fn gaussian_area_auto(
+        &mut self,
+        line: &DriveLine,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (duration, amplitude, sigma) =
+            self.automatic_gaussian_area(carrier, drive, drive.scale, area.into())?;
+        self.waveform(
+            packed::write_wf_gaussian,
+            duration,
+            &[amplitude, sigma],
+            &[],
+        )
+    }
+
+    /// Find a DRAG envelope for a published transition on a dedicated physical drive.
+    ///
+    /// Apply the result using the tone for that transition. The Gaussian part sets the
+    /// bandwidth floor and the target's anharmonicity sets beta.
+    #[track_caller]
+    pub fn drag_area_auto(
+        &mut self,
+        line: &DriveLine,
+        transition: [i64; 2],
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carrier, drive) = self.linear_area_drive(line)?;
+        let tones = self
+            .target
+            .and_then(|target| target.line_tones(carrier, LineRole::Drive))
+            .ok_or(BuildError::Calibration(
+                "the target needs drive transition tones",
+            ))?;
+        if !tones.frequencies_hz.contains_key(&transition) {
+            return Err(BuildError::Calibration(
+                "the target does not publish the DRAG area pulse's transition",
+            ));
+        }
+        let [lower, upper] = transition;
+        let rate = if drive.ladder && upper == lower + 1 {
+            drive.scale * (upper as f64).sqrt()
+        } else {
+            drive.scale
+        };
+        let (duration, amplitude, sigma) =
+            self.automatic_gaussian_area(carrier, drive, rate, area.into())?;
+        let beta = drive
+            .anharmonicity_rad_per_ns
+            .map_or(0.0, |alpha| -self.clock_ghz / alpha);
+        let mut envelope = self.waveform(
+            packed::write_wf_drag,
+            duration,
+            &[amplitude, sigma, beta.into()],
+            &[],
+        )?;
+        envelope.has_imaginary = beta != 0.0;
+        Ok(envelope)
+    }
+
+    fn automatic_gaussian_area(
+        &self,
+        carrier: i64,
+        drive: LinearDrive,
+        rate: f64,
+        area: Expr,
+    ) -> BuildResult<(Duration, Expr, Expr)> {
+        // Python's Gaussian crossing for the 1% spectral leakage rule, in detuning times length.
+        const GAUSSIAN_CROSSING: f64 = 41.944_772_603_514_14;
+        let ceiling = self
+            .target
+            .and_then(|target| target.drive_amplitude_limit(carrier));
+        if drive.anharmonicity_rad_per_ns.is_none() && ceiling.is_none() {
+            return Err(BuildError::Calibration(
+                "automatic pulse area needs an anharmonicity or controller amplitude limit",
+            ));
+        }
+        let minimum = drive.anharmonicity_rad_per_ns.map_or(1.0, |alpha| {
+            (GAUSSIAN_CROSSING / alpha.abs() * self.clock_ghz - 1e-9)
+                .ceil()
+                .max(1.0)
+        });
+        self.solved_gaussian_area(rate, ceiling, minimum, area)
+    }
+
+    fn solved_gaussian_area(
+        &self,
+        rate: f64,
+        peak_ceiling: Option<f64>,
+        minimum: f64,
+        area: Expr,
+    ) -> BuildResult<(Duration, Expr, Expr)> {
+        let per_cycle = gaussian_area_ns(1.0 / self.clock_ghz, 0.25 / self.clock_ghz);
+        let cycles_per_radian = peak_ceiling.map(|peak| (rate.abs() * peak * per_cycle).recip());
+        let amplitude_per_radian_cycle = (rate * per_cycle).recip();
+        if peak_ceiling.is_some_and(|peak| peak <= 0.0)
+            || cycles_per_radian.is_some_and(|cycles| !cycles.is_finite())
+            || !amplitude_per_radian_cycle.is_finite()
+        {
+            return Err(BuildError::InvalidWaveform(
+                "the Gaussian area pulse's amplitude scale must be finite",
+            ));
+        }
+
+        const MAX_SOLVED_LENGTH: f64 = (1 << 22) as f64;
+        let too_long = BuildError::InvalidDuration(if peak_ceiling.is_some() {
+            "no Gaussian pulse of up to 4194304 cycles makes this rotation under the ceiling"
+        } else {
+            "no Gaussian area pulse fits the bandwidth limit within 4194304 cycles"
+        });
+        if minimum > MAX_SOLVED_LENGTH {
+            return Err(too_long);
+        }
+        let literal = area.literal_float()?;
+        if let (None, Some(peak), Some(cycles_per_radian)) =
+            (literal, peak_ceiling, cycles_per_radian)
+        {
+            let need = area.clone().max(-area.clone());
+            let cycles = (need * cycles_per_radian).ceil().max(minimum);
+            let amplitude = area * amplitude_per_radian_cycle / cycles.clone();
+            let amplitude = -(-amplitude.max(-peak)).max(-peak);
+            return Ok((cycles.clone().into(), amplitude, cycles * 0.25));
+        }
+        let cycles = literal
+            .zip(cycles_per_radian)
+            .map_or(minimum, |(area, cycles_per_radian)| {
+                (area.abs() * cycles_per_radian).ceil().max(minimum)
+            });
+        if cycles > MAX_SOLVED_LENGTH {
+            return Err(too_long);
+        }
+        let sigma = cycles * 0.25;
+        let response = rate * gaussian_area_ns(cycles / self.clock_ghz, sigma / self.clock_ghz);
+        let amplitude = match literal {
+            Some(area) => {
+                let amplitude = area / response;
+                peak_ceiling
+                    .map_or(amplitude, |peak| amplitude.clamp(-peak, peak))
+                    .into()
+            }
+            None => area * response.recip(),
+        };
+        Ok((Duration::Cycles(cycles as i64), amplitude, sigma.into()))
+    }
+
     fn gaussian_area_rate(&self, line: &DriveLine) -> BuildResult<f64> {
+        self.linear_area_drive(line).map(|(_, drive)| drive.scale)
+    }
+
+    fn linear_area_drive(&self, line: &DriveLine) -> BuildResult<(i64, LinearDrive)> {
         let state = self.line_state(line.0)?;
         let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) =
             (state.kind, state.custom_drive)
@@ -151,7 +275,8 @@ impl KernelBuilder<'_> {
             ));
         };
         self.target
-            .and_then(|target| target.default_drive_scale(carrier))
+            .and_then(|target| target.default_linear_drive(carrier))
+            .map(|drive| (carrier, drive))
             .ok_or(BuildError::Calibration(
                 "a Gaussian area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
             ))
