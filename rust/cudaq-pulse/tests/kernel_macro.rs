@@ -679,6 +679,97 @@ fn numeric_runtime_and_host_parameters_match_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
+fn bare_boolean_conditions() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let first = readout(&mut acquisition, square(40, 0.05)?)?;
+    let second = readout(&mut acquisition, square(40, 0.06)?)?;
+    if first {
+        if !second {
+            drive(&mut control, square(20, 0.1)?)?;
+        }
+    }
+    if !first {
+        drive(&mut control, square(20, 0.2)?)?;
+    } else if second {
+        drive(&mut control, square(20, 0.2)?)?;
+    }
+    let both = Cond::all([Cond::from(first), !Cond::from(second)]);
+    if &both {
+        if first {
+            if !second {
+                drive(&mut control, square(20, 0.3)?)?;
+            }
+        }
+        if !both.clone() {
+            panic!("the retained condition already holds in this arm");
+        }
+    }
+    let neither_first = !Cond::from(first);
+    let neither_second = !Cond::from(second);
+    for (condition, amplitude) in [
+        (both, 0.4),
+        (Cond::any([first, second]), 0.5),
+        (neither_first.clone() & neither_second.clone(), 0.6),
+        (neither_first.clone() | neither_second.clone(), 0.7),
+        (neither_first ^ neither_second, 0.8),
+    ] {
+        if condition {
+            drive(&mut control, square(20, amplitude)?)?;
+        }
+    }
+}
+
+#[test]
+fn bare_measurement_boolean_conditions_match_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let recorded = bare_boolean_conditions(&target)?;
+    assert_eq!(recorded.packed_words(), python_words("boolean_conditions"));
+    packed_opcodes::report("boolean_conditions", recorded.packed_words());
+    Ok(())
+}
+
+#[pulse::kernel]
+fn negated_classical_bit() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let outcome = readout(&mut acquisition, square(40, 0.05)?)?;
+    let mut report = pulse::ClassicalFunction::new("report_bit__1", 100.0);
+    report.args = vec![pulse::ClassicalType::Bits(1)];
+    report.results = vec![pulse::ClassicalType::Bits(1)];
+    let mut call = submit_classical(
+        &report,
+        &[pulse::ClassicalArgument::Measurements(&[outcome])],
+    )?;
+    let reply = wait_classical(&mut call, None)?;
+    let [pulse::ClassicalAnswer::Bit(answer)] = reply.answers.as_slice() else {
+        panic!("the decoder should return one bit");
+    };
+    if !*answer {
+        drive(&mut control, square(20, 0.4)?)?;
+    }
+}
+
+#[test]
+fn bare_negated_classical_bit_matches_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let recorded = negated_classical_bit(&target)?;
+    assert_eq!(
+        recorded.packed_words(),
+        python_words("negated_classical_bit")
+    );
+    Ok(())
+}
+
+#[pulse::kernel]
 fn arm_local_lines(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
     let q0 = k.qudit(0)?;
     let q1 = k.qudit(1)?;

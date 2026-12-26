@@ -440,6 +440,16 @@ def report_bit(bits: pulse.Bits) -> bool:
 
 
 @pulse.kernel
+def negated_classical_bit(qudit):
+    control = get_drive_line(qudit)
+    acquisition = get_readout_line(qudit)
+    outcome = readout(acquisition, square(40, 0.05))
+    answer = report_bit.submit([outcome]).result()
+    if not answer:
+        drive(control, square(20, 0.4))
+
+
+@pulse.kernel
 def classical_boolean_conditions(q):
     d = get_drive_line(q)
     r = get_readout_line(q)
@@ -694,6 +704,7 @@ def timed_period(q0, q1):
         "classical_boolean_conditions": oracle(
             classical_boolean_conditions, [target.qudits[0]], target
         ),
+        "negated_classical_bit": oracle(negated_classical_bit, [target.qudits[0]], target),
         "retune_and_wait": oracle(
             retune_and_wait,
             [target.qudits[0], larger(rounded_up(Parameter("gap", 0, "f64")), 1.0)],

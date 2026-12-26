@@ -157,6 +157,22 @@ impl From<bool> for Cond {
     }
 }
 
+impl Not for Measurement {
+    type Output = Cond;
+
+    fn not(self) -> Cond {
+        !Cond::from(self)
+    }
+}
+
+impl Not for ClassicalBit {
+    type Output = Cond;
+
+    fn not(self) -> Cond {
+        !Cond::from(self)
+    }
+}
+
 impl Not for Cond {
     type Output = Self;
 
