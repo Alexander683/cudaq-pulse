@@ -182,6 +182,10 @@ struct ControllerRecord {
   /// how many cycles later the pulse starts then (pulse::kRanOutCyclesAttr),
   /// in pairs.
   std::vector<int64_t> ranOutBy;
+  /// With ranOutBy: how much higher than the frequency its phase is counted
+  /// from its tone plays (Frame), so that a start moved by other cycles
+  /// than the loop's own moves its phase on too.
+  double detuned = std::numeric_limits<double>::quiet_NaN();
 #endif
 };
 
@@ -1711,15 +1715,19 @@ struct ControllerWalk : ControllerExpressions {
     // A tone nothing has changed plays at phase 0.
     bool untouched = false;
 #if PULSE_BINDINGS_LEAVES
-    // After a loop left at run time: how the tone follows where it left it.
+    // After a loop left at run time: how the tone follows where it left it,
+    // and how far its frequency is from the one its phase is counted from.
     std::optional<ControllerRecord::ToneFollows> after;
+    double detuned = std::numeric_limits<double>::quiet_NaN();
 #endif
     if (!mlir::isa<pulse::WaitOp>(op)) {
       bool drive = mlir::isa<pulse::DriveOp>(op);
       Frame &frame = frameOf(op->getOperand(2), drive);
 #if PULSE_BINDINGS_LEAVES
-      if (leftAt && start) [[unlikely]]
+      if (leftAt && start) [[unlikely]] {
         after = followed(toneRoots(op->getOperand(2)), frame, *start, false);
+        detuned = frame.frequencyHz - frame.frameFrequencyHz;
+      }
 #endif
       double offset = 0.0;
       if (drive) {
@@ -1787,6 +1795,7 @@ struct ControllerWalk : ControllerExpressions {
         if (by > 0 && number < leftNumbers.size() && leftNumbers[number] >= 0) {
           r.ranOutBy.push_back(leftNumbers[number]);
           r.ranOutBy.push_back(by);
+          r.detuned = detuned;
         }
 #endif
     if (track && kind[0] != 'w')
@@ -5590,8 +5599,11 @@ private:
       }
       // Where loops before it run their rounds out: how much later it
       // starts, by loop.
-      if (!r.ranOutBy.empty()) [[unlikely]]
+      if (!r.ranOutBy.empty()) [[unlikely]] {
         put(event, nb::str("ran_out").ptr(), ints(r.ranOutBy));
+        if (!std::isnan(r.detuned))
+          put(event, nb::str("detuned_hz").ptr(), number(r.detuned));
+      }
 #endif
     } else if (r.kind[0] == 'f') {
       put(event, key.op, text(r.update));

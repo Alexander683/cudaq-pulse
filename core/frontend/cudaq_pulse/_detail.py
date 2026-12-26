@@ -397,8 +397,10 @@ def _left_in_first_round(
             assert isinstance(leave, Leave)
             out[place] = replace(leave, round_cycles=rounds, ran_out_cycles=ran_out)
         ways.loop(number, first.index, [out[place].index for place in places], first.lines)
-    # Each loop's number, by the walk, to the index of its first Leave.
+    # Each loop's number, by the walk, to the index of its first Leave, and
+    # each first Leave to its loop's rounds.
     firsts = {number: out[places[0]].index for number, places in groups.items()}
+    rounds = {out[places[0]].index: len(places) for places in groups.values()}
     for at, event in enumerate(out):
         if isinstance(event, Pulse) and event.index in found:
             record = found[event.index]
@@ -412,8 +414,71 @@ def _left_in_first_round(
             }
             if moved:
                 event = replace(event, ran_out_cycles=moved)
+                event = _ran_on(event, record, ways, firsts, rounds, out)
             out[at] = event
     return out
+
+
+def _ran_on(
+    event: Pulse,
+    record: Mapping[str, Any],
+    ways: _Ways,
+    firsts: Mapping[int, int],
+    rounds: Mapping[int, int],
+    out: list[Pulse | Wait | ToneChange | Leave],
+) -> Pulse:
+    """*event*, whose start where the latest loop before it runs out moves
+    by other cycles than the loop's ``ran_out_cycles`` (the walk's run-out
+    tones are read that many cycles on): its phase there moved on by its
+    tone's frequency, less the one the phase is counted from, over the
+    difference. Only where the tone's frequency and phase still follow
+    where that loop left it."""
+    follows = record.get("follows")
+    detuned = record.get("detuned_hz")
+    if follows is None or detuned is None:
+        return event
+    tone, how, _, number = follows
+    first = firsts.get(number)
+    if first is None or how & (_FOLLOWS_FREQUENCY | _FOLLOWS_PHASE) != (
+        _FOLLOWS_FREQUENCY | _FOLLOWS_PHASE
+    ):
+        return event
+    leave = next(e for e in out if isinstance(e, Leave) and e.index == first)
+    cycles = event.ran_out_cycles.get(first, 0) - leave.ran_out_cycles
+    if not cycles:
+        return event
+    states = ways.states.get(number)
+    if states and tone in states[0] and tone in states[-1]:
+        start, end = states[0][tone][0], states[-1][tone][0]
+        if start is None or end is None:
+            return event
+        detuned += end - start
+    radians = 2.0 * math.pi * detuned * cycles * ways.cycle_s
+    if not radians:
+        return event
+    leaves = tuple(sorted({*event.tone_leaves, first}))
+    if math.prod(rounds[index] + 1 for index in leaves) > _MOST_WAYS:
+        ways._too_many()
+    old = event.tone_leaves
+    where = leaves.index(first)
+    table: dict[tuple[int, ...], tuple[float | None, float | None]] = {}
+    for way in itertools.product(*(range(rounds[index] + 1) for index in leaves)):
+        ks = tuple(way[leaves.index(index)] for index in old)
+        if not old:
+            frequency, phase = event.frequency_hz, event.phase_rad
+        elif event.tone_steps_rad:
+            frequency = event.frequency_hz
+            phase = None
+            if event.phase_rad is not None:
+                phase = event.phase_rad + sum(
+                    k * step for k, step in zip(ks, event.tone_steps_rad, strict=True)
+                )
+        else:
+            frequency, phase = event.tone_paths[ks]
+        if phase is not None:
+            phase = _turned(phase + radians if way[where] == rounds[first] else phase)
+        table[way] = (frequency, phase)
+    return replace(event, tone_leaves=leaves, tone_steps_rad=(), tone_paths=table)
 
 
 # A way out of the loops a tone depends on: the round each is left in.
