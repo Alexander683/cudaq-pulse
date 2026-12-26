@@ -3,7 +3,9 @@
 
 //! Call an exported flux CZ calibration and bind its pulse and frame parameters.
 
-use cudaq_pulse::{Argument, CompileOptions, CompiledKernel, Kernel, Schedule, Target, compile};
+use cudaq_pulse::{
+    Argument, BuildResult, CompileOptions, CompiledKernel, Schedule, Target, compile, kernel,
+};
 use cudaq_pulse_examples::ExampleResult;
 
 mod flux_cz;
@@ -14,14 +16,16 @@ fn build(
     coupling_lines: &[&[usize]],
     plateau: i64,
 ) -> ExampleResult<CompiledKernel> {
-    let kernel = Kernel::new("cz_then_x90", target, |builder| {
-        let auxiliary = builder.qudit(AUX as i64)?;
-        let data = builder.qudit(DATA as i64)?;
-        call_cz(builder, auxiliary, data, coupling_lines, plateau, 32)?;
-        let mut data_drive = builder.drive_line(&data)?;
-        let quarter_turn = builder.gaussian(40, 0.15, 10)?;
-        builder.drive(&mut data_drive, quarter_turn)
-    })?;
+    #[kernel]
+    fn cz_then_x90(coupling_lines: &[&[usize]], plateau: i64) -> BuildResult<()> {
+        let auxiliary = qudit(AUX as i64)?;
+        let data = qudit(DATA as i64)?;
+        inline(call_cz(auxiliary, data, coupling_lines, plateau, 32))?;
+        let mut data_drive = drive_line(&data)?;
+        let quarter_turn = gaussian(40, 0.15, 10)?;
+        drive(&mut data_drive, quarter_turn)
+    }
+    let kernel = cz_then_x90(target, coupling_lines, plateau)?;
     Ok(compile(
         &kernel,
         &CompileOptions {

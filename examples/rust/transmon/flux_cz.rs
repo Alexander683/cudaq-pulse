@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, Definition, DefinitionLines, EventKind, KernelBuilder, NumericType, Param, Qudit,
-    Scheduled,
+    BuildResult, Definition, DefinitionLines, EventKind, NumericType, Param, Qudit, Scheduled,
+    kernel,
 };
 use cudaq_pulse_examples::ExampleResult;
 
@@ -12,8 +12,8 @@ pub(super) const AUX: usize = 10;
 pub(super) const AUTHORED_LINES: &[&[usize]] = &[&[1], &[0]];
 pub(super) const SHIPPED_LINES: &[&[usize]] = &[&[0], &[1]];
 
+#[kernel(helper)]
 pub(super) fn call_cz(
-    builder: &mut KernelBuilder<'_>,
     auxiliary: Qudit,
     data: Qudit,
     coupling_lines: &[&[usize]],
@@ -52,7 +52,7 @@ pub(super) fn call_cz(
     let park = Param::<f64>::new(2, "park");
     let phase_aux = Param::<f64>::new(3, "X2__D4.cz.phase_aux");
     let phase_data = Param::<f64>::new(4, "X2__D4.cz.phase_data");
-    builder.call(
+    call(
         &definition,
         &[auxiliary, data],
         &[

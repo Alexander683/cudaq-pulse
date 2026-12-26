@@ -4,7 +4,7 @@
 //! Compile, rebind, and simulate the transmon_surface17 flux CZ calibration.
 
 use cudaq_pulse::{
-    Argument, CompileOptions, CompiledKernel, Kernel, Schedule, Target, compile,
+    Argument, BuildResult, CompileOptions, CompiledKernel, Schedule, Target, compile, kernel,
     simulation::CpuProgramOptions,
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -24,11 +24,13 @@ fn build(
     plateau: i64,
     ramp: i64,
 ) -> ExampleResult<CompiledKernel> {
-    let kernel = Kernel::new("flux_cz", target, |builder| {
-        let auxiliary = builder.qudit(AUX as i64)?;
-        let data = builder.qudit(DATA as i64)?;
-        call_cz(builder, auxiliary, data, coupling_lines, plateau, ramp)
-    })?;
+    #[kernel]
+    fn flux_cz(coupling_lines: &[&[usize]], plateau: i64, ramp: i64) -> BuildResult<()> {
+        let auxiliary = qudit(AUX as i64)?;
+        let data = qudit(DATA as i64)?;
+        inline(call_cz(auxiliary, data, coupling_lines, plateau, ramp))
+    }
+    let kernel = flux_cz(target, coupling_lines, plateau, ramp)?;
     Ok(compile(
         &kernel,
         &CompileOptions {
