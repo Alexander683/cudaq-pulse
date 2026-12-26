@@ -268,6 +268,10 @@ counted_functions! {
         count: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_apply_loaded_line_delays(
+        module: cqp_module,
+        readout_latency: i64,
+    ) -> cqp_status;
     pub fn cqp_module_insert_idle_fills(
         module: cqp_module,
         fills: *const cqp_idle_fill,
@@ -315,6 +319,10 @@ counted_functions! {
         module: cqp_module,
         inline_limit: i64,
         out: *mut cqp_event_table,
+    ) -> cqp_status;
+    pub fn cqp_module_acquisition_windows(
+        module: cqp_module,
+        out: *mut cqp_acquisition_window_table,
     ) -> cqp_status;
     pub fn cqp_module_site_tree(module: cqp_module, out: *mut cqp_site_table) -> cqp_status;
     pub fn cqp_module_site_tree_with_tones(
