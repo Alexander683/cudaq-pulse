@@ -178,6 +178,14 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Observe Rust user build times
+        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        env:
+          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          uv run --no-sync python benchmarks/rust/build_times.py "$result/build-times" \
+            | tee -a "$result/build-times.log" "$GITHUB_STEP_SUMMARY"
       - name: Upload measurement logs and Callgrind reports
         if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
