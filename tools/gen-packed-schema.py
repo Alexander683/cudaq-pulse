@@ -393,15 +393,17 @@ fn write(
     }
     let length = i64::try_from(size).map_err(|_| RecordError::PayloadLength)?;
     let mask = i64::from(param_mask);
-    let allowed = record
-        .slots
-        .iter()
-        .take(size)
-        .enumerate()
-        .filter(|(_, slot)| slot.masked)
-        .fold(0, |bits, (index, _)| bits | (1_i64 << index));
-    if mask & !allowed != 0 {
-        return Err(RecordError::ParameterMask);
+    if mask != 0 {
+        let allowed = record
+            .slots
+            .iter()
+            .take(size)
+            .enumerate()
+            .filter(|(_, slot)| slot.masked)
+            .fold(0, |bits, (index, _)| bits | (1_i64 << index));
+        if mask & !allowed != 0 {
+            return Err(RecordError::ParameterMask);
+        }
     }
 
     let packed_length = if size >= EXTENDED_PAYLOAD {
