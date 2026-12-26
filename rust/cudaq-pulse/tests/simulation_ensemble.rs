@@ -16,6 +16,63 @@ struct Fixture {
     cases: Vec<Case>,
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn a_bare_kernel_pads_unreached_loop_readouts() -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+
+    use cudaq_pulse::{ExitWhen, LoopExit, LoopMode, kernel};
+
+    #[kernel]
+    fn until_zero(exit: LoopExit) {
+        let carrier = qudit(0)?;
+        let mut acquisition = readout_line(&carrier)?;
+        let probe = square(40, 0.05)?;
+        repeat(0..3, LoopMode::Recorded, {
+            let result = readout(&mut acquisition, probe)?;
+            leave_if(result, ExitWhen::False, exit)?;
+        })?;
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    let options = CompileOptions::default();
+    let leave = compile(&until_zero(&target, LoopExit::Leave)?, &options).unwrap_err();
+    assert!(leave.to_string().contains("a loop that is left"), "{leave}");
+
+    let program = compile(&until_zero(&target, LoopExit::RunOut)?, &options)?.lower(&[])?;
+    let result = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0],
+                level_counts: &[2],
+                ..Default::default()
+            },
+            readout_assignments: &[ReadoutAssignment {
+                qudit: 0,
+                probabilities: &[&[0.5, 0.5], &[0.5, 0.5]],
+            }],
+            ..Default::default()
+        },
+    )?;
+    let mut probabilities = BTreeMap::new();
+    for branch in &result.branches {
+        *probabilities.entry(branch.levels.as_slice()).or_insert(0.0) += branch.probability;
+    }
+    assert_eq!(probabilities.len(), 4);
+    for (levels, probability) in [
+        ([0, -1, -1], 0.5),
+        ([1, 0, -1], 0.25),
+        ([1, 1, 0], 0.125),
+        ([1, 1, 1], 0.125),
+    ] {
+        close(probabilities[levels.as_slice()], probability);
+    }
+    Ok(())
+}
+
 #[test]
 fn qubit_gate_metrics_rotate_the_output_into_the_requested_reference() {
     let fixture: Fixture = serde_json::from_str(include_str!(concat!(

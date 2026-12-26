@@ -141,7 +141,7 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::literal_match_uses_first_arm_and
 [constructs.early_loop_exit]
 python = "Leaving a loop on a result or an answer (if flag: break); loop_exit= modes; records padded with -1"
 source = "kernels.rst:313-431"
-rust = "k.repeat_until(budget, |k| -> Cond); CompileOptions::loop_exit(LoopExit::RunOut); the macro maps break"
+rust = "Bare measured break and leave_if with LoopExit::Leave or LoopExit::RunOut cover measurement-driven exit and CPU records padded with -1. The classical-answer exit needs paired runtime coverage."
 status = "pending"
 
 [constructs.comprehensions]
