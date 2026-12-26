@@ -1,9 +1,38 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::{CompileOptions, Kernel, Param, Target, compile, system::QuantumSystem};
+use cudaq_pulse::{
+    BuildResult, CompileOptions, Param, Target, compile, kernel, system::QuantumSystem,
+};
 use serde_json::json;
 use std::{collections::BTreeMap, hint::black_box};
+
+#[kernel]
+fn square_x(amplitude: &Param<f64>) -> BuildResult<()> {
+    let qudit = runtime_qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let waveform = square(40, amplitude.expr())?;
+    drive(&mut line, waveform)?;
+    Ok(())
+}
+
+#[kernel]
+fn square_mz(amplitude: &Param<f64>) -> BuildResult<()> {
+    let qudit = runtime_qudit(0)?;
+    let mut line = readout_line(&qudit)?;
+    let waveform = square(64, amplitude.expr())?;
+    readout(&mut line, waveform)?;
+    Ok(())
+}
+
+#[kernel]
+fn square_wide(width: &Param<i64>, amplitude: &Param<f64>) -> BuildResult<()> {
+    let qudit = runtime_qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let waveform = square(width.expr(), amplitude.expr())?;
+    drive(&mut line, waveform)?;
+    Ok(())
+}
 
 /// Replace three calibrations on a registered system with Rust-authored kernels.
 pub struct PreparedDefinitionKernels {
@@ -28,30 +57,11 @@ impl PreparedDefinitionKernels {
     fn replace(&self) -> QuantumSystem {
         let amplitude = Param::<f64>::new(0, "amplitude");
         let width = Param::<i64>::new(1, "width");
-        let x = Kernel::new("square_x", &self.target, |builder| {
-            let qudit = builder.runtime_qudit(0)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let waveform = builder.square(40, amplitude.expr())?;
-            builder.drive(&mut line, waveform)?;
-            Ok(())
-        })
-        .expect("record the square x calibration");
-        let mz = Kernel::new("square_mz", &self.target, |builder| {
-            let qudit = builder.runtime_qudit(0)?;
-            let mut line = builder.readout_line(&qudit)?;
-            let waveform = builder.square(64, amplitude.expr())?;
-            builder.readout(&mut line, waveform)?;
-            Ok(())
-        })
-        .expect("record the square measurement calibration");
-        let x_wide = Kernel::new("square_wide", &self.target, |builder| {
-            let qudit = builder.runtime_qudit(0)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let waveform = builder.square(width.expr(), amplitude.expr())?;
-            builder.drive(&mut line, waveform)?;
-            Ok(())
-        })
-        .expect("record the variable-width x calibration");
+        let x = square_x(&self.target, &amplitude).expect("record the square x calibration");
+        let mz =
+            square_mz(&self.target, &amplitude).expect("record the square measurement calibration");
+        let x_wide = square_wide(&self.target, &width, &amplitude)
+            .expect("record the variable-width x calibration");
 
         let definitions = [
             ("x", x, &[][..], &[][..]),
