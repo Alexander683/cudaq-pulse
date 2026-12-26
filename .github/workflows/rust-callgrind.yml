@@ -7,8 +7,13 @@ on:
   push:
     branches: ["rust-frontend-perf-*", "staging/rust-frontend"]
   workflow_dispatch:
+    inputs:
+      baseline_run_id:
+        description: Successful Rust Callgrind run to use as the baseline
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -33,6 +38,48 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Verify baseline run provenance
+        if: github.event_name == 'push' || inputs.baseline_run_id != ''
+        id: baseline
+        env:
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$BASELINE_RUN_ID"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            run_id="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/rust-callgrind.yml/runs" \
+              -f branch=staging/rust-frontend -f event=push -f status=success -F per_page=1 \
+              --jq '.workflow_runs[0].id // empty')"
+            if [[ -z "$run_id" ]]; then
+              echo "Staging has no successful Rust Callgrind baseline run." >&2
+              exit 1
+            fi
+          fi
+          if [[ ! "$run_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "A baseline must be specified by its numeric workflow run ID." >&2
+            exit 1
+          fi
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '
+            select(.path | split("@")[0] == ".github/workflows/rust-callgrind.yml") |
+            select(.conclusion == "success" and .head_repository.full_name == .repository.full_name) |
+            .head_sha
+          ')"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The baseline must be a successful Rust Callgrind run from this repository." >&2
+            exit 1
+          fi
+          {
+            echo "commit=$commit"
+            echo "run_id=$run_id"
+          } >> "$GITHUB_OUTPUT"
+      - name: Download the verified baseline run's measurements
+        if: steps.baseline.outputs.run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-callgrind-linux-x86_64
+          path: ${{ runner.temp }}/rust-callgrind-baseline
+          run-id: ${{ steps.baseline.outputs.run_id }}
+          github-token: ${{ github.token }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.23"
@@ -109,6 +156,28 @@ jobs:
         run: |
           uv run --no-sync python benchmarks/rust/complete_frontend.py \
             --capture "$RUNNER_TEMP/rust-callgrind/python" |& tee "$RUNNER_TEMP/rust-callgrind/python.log"
+      - name: Run the strict Rust instruction gate
+        if: steps.baseline.outputs.run_id != ''
+        env:
+          BASELINE_COMMIT: ${{ steps.baseline.outputs.commit }}
+          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          status=0
+          uv run --no-sync python tools/perf-gate-rust.py \
+            --compare "$RUNNER_TEMP/rust-callgrind-baseline" "$result" \
+            --base-commit "$BASELINE_COMMIT" --head-commit "$GITHUB_SHA" \
+            --max-regression-percent 0.4 --strict > "$result/comparison.log" 2>&1 || status=$?
+          cat "$result/comparison.log"
+          {
+            echo '### Rust instruction gate'
+            echo "[Baseline workflow run $BASELINE_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$BASELINE_RUN_ID)"
+            echo
+            echo '```'
+            cat "$result/comparison.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Upload measurement logs and Callgrind reports
         if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
