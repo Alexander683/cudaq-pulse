@@ -4,8 +4,27 @@
 use std::hint::black_box;
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, Module, Param, Pass, ReadOptions, Scheduled, Target, compile,
+    Argument, BuildResult, CompileOptions, Module, Param, Pass, ReadOptions, Scheduled, Target,
+    compile, kernel,
 };
+
+#[kernel]
+fn rounds() -> BuildResult<()> {
+    let detuning = Param::<f64>::new(0, "detuning");
+    let phase = Param::<f64>::new(1, "phase");
+    for slot in 0..64 {
+        let qudit = runtime_qudit(slot)?;
+        let mut drive_line = drive_line(&qudit)?;
+        for round in 0..40 {
+            let pulse = square(16, 0.1)?;
+            drive(&mut drive_line, pulse)?;
+            shift_frequency(drive_line.tone(), detuning.expr() * 0.5 + round as f64)?;
+            shift_phase(drive_line.tone(), phase.expr())?;
+            wait(&mut drive_line, 8)?;
+        }
+    }
+    Ok(())
+}
 
 /// The Python gate's concretely placed 64 carriers and their bound tone changes.
 pub struct PreparedBackendTree(Scheduled);
@@ -15,23 +34,7 @@ impl PreparedBackendTree {
 
     pub fn prepare() -> Self {
         let target = Target::from_json(super::TARGET).expect("load the Python performance target");
-        let kernel = Kernel::new("rounds", &target, |builder| {
-            let detuning = Param::<f64>::new(0, "detuning");
-            let phase = Param::<f64>::new(1, "phase");
-            for slot in 0..64 {
-                let qudit = builder.runtime_qudit(slot)?;
-                let mut drive = builder.drive_line(&qudit)?;
-                for round in 0..40 {
-                    let pulse = builder.square(16, 0.1)?;
-                    builder.drive(&mut drive, pulse)?;
-                    builder.shift_frequency(drive.tone(), detuning.expr() * 0.5 + round as f64)?;
-                    builder.shift_phase(drive.tone(), phase.expr())?;
-                    builder.wait(&mut drive, 8)?;
-                }
-            }
-            Ok(())
-        })
-        .expect("build the benchmark tone changes");
+        let kernel = rounds(&target).expect("build the benchmark tone changes");
         let carriers: Vec<_> = (0..64).collect();
         // The Python gate runs phase folding before binding the phase argument.
         let options = CompileOptions {
