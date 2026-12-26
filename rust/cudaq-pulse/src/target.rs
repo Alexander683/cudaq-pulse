@@ -241,7 +241,7 @@ struct TargetData {
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
     calibration_definitions: BTreeMap<String, String>,
-    first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
+    first_transition_gates: Arc<[[Option<GateCalibration>; GATE_COUNT]]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
 
@@ -592,7 +592,7 @@ impl Target {
                 schedule,
                 native_control: native,
                 calibration_definitions: wire.calibration_definitions,
-                first_transition_gates,
+                first_transition_gates: first_transition_gates.into(),
                 gate_calibrations,
             }),
         })
