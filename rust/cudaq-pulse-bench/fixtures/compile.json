@@ -118,5 +118,45 @@
       "op_count": 29
     },
     "export_sha256": "0abea1be5b49d80d05650f481c7b28d2ed85632083f7dcc8c9e3bc12dce4bafe"
+  },
+  "compile_kept_retunes": {
+    "repetitions": 5,
+    "sizes": {
+      "op_count": 15,
+      "packed_bytes": 704
+    },
+    "export_sha256": "4d842ec6a06c5ff9d43ce89f997db666e4076d946e450ee4e52a31560f244891"
+  },
+  "compile_kept_retune_chain": {
+    "repetitions": 5,
+    "sizes": {
+      "op_count": 408,
+      "packed_bytes": 13208
+    },
+    "export_sha256": "3c17893fc0887b599285af92371c742231127b6ba520f38b3f71321bf674d978"
+  },
+  "compile_kept_phases_then_retune": {
+    "repetitions": 5,
+    "sizes": {
+      "op_count": 434,
+      "packed_bytes": 14320
+    },
+    "export_sha256": "eb31683e161e9bab4bb5723b2aab0bad043df8c850d38f13085862a6e0da89d7"
+  },
+  "compile_kept_retune_loops": {
+    "repetitions": 5,
+    "sizes": {
+      "op_count": 442,
+      "packed_bytes": 23104
+    },
+    "export_sha256": "d1d5252ed95bba409838fe7be783a66e0c35b4ea3088e5900eb0b208e30b9df4"
+  },
+  "compile_kept_phase_loops": {
+    "repetitions": 5,
+    "sizes": {
+      "op_count": 609,
+      "packed_bytes": 21200
+    },
+    "export_sha256": "b4e352962c7f6b4540f3442b55f97f24e9a61f1b7412b83cad26a287f8a1a796"
   }
 }
