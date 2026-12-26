@@ -91,6 +91,9 @@ four builds.
 An instrumented build counts C API crossings and Rust allocation requests
 for five warmed compiles of syndrome and distance-five surface-code kernels.
 The `count-ffi` feature is enabled for this instrumented executable only.
+The Rust-native budget report measures recording Bell, syndrome and
+distance-five surface-code kernels, and looking up calibrated X pulses on
+Surface-17. It also reports the cached bind's cost per call from the twins.
 Compare extracted CI artifacts from the repository root. Use the full head
 commit shown by GitHub Actions for each run.
 
