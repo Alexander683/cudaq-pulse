@@ -98,14 +98,14 @@ impl Operations<'_> {
         let parameters: Vec<_> = (0..arguments.len())
             .map(|index| format_ident!("__pulse_helper_arg_{index}", span = Span::mixed_site()))
             .collect();
+        let invoke = Ident::new("__pulse_invoke_helper", Span::mixed_site());
         let recorder = Ident::new("__pulse_helper_recorder", Span::mixed_site());
         let values = arguments.iter();
         parse_quote_spanned! {span=> #(#attrs)*
-            #[allow(clippy::redundant_closure_call)]
             {
-                (|#(#parameters,)* #recorder: &mut ::cudaq_pulse::KernelBuilder<'_>|
-                    #function(#recorder, #(#parameters),*))
-                    (#(#values,)* #builder)
+                let #invoke = |#(#parameters,)* #recorder: &mut ::cudaq_pulse::KernelBuilder<'_>|
+                    #function(#recorder, #(#parameters),*);
+                #invoke(#(#values,)* #builder)
             }
         }
     }

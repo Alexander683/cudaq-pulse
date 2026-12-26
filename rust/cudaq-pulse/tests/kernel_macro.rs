@@ -216,9 +216,11 @@ fn bare_helpers_record_on_the_callers_lines_and_return_measurements() -> BuildRe
             Ok(())
         })
     })?;
+    let observed = feedback_with_helpers(&target)?;
+    assert_eq!(observed.packed_words(), expected.packed_words());
     assert_eq!(
-        feedback_with_helpers(&target)?.packed_words(),
-        expected.packed_words()
+        observed.packed_words(),
+        python_words("feedback_with_helpers")
     );
     Ok(())
 }

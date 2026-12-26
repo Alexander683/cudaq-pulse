@@ -66,6 +66,23 @@ def register_placement(head: pulse.Qudit, register: pulse.Register):
         drive(get_drive_line(qudit), square(40 + 8 * offset, 0.125))
 
 
+def measure_carrier(qudit):
+    acquisition = get_readout_line(qudit)
+    return readout(acquisition, square(40, 0.05))
+
+
+def correct(control):
+    drive(control, square(20, 0.5))
+
+
+@pulse.kernel
+def feedback_with_helpers(qudit):
+    outcome = measure_carrier(qudit)
+    control = get_drive_line(qudit)
+    if outcome:
+        correct(control)
+
+
 @pulse.kernel
 def waveform_shapes(q0):
     d0 = get_drive_line(q0)
@@ -602,6 +619,7 @@ def timed_period(q0, q1):
             rabi, [target.qudits[0], Parameter("amplitude", 0, "f64")], target
         ),
         "expectation_paths": oracle(expectation_paths, list(target.qudits[:2]), target),
+        "feedback_with_helpers": oracle(feedback_with_helpers, [head], target),
         "register_physical": oracle(register_placement, [head, register], target),
         "register_runtime": oracle(register_placement, [slot_head, slot_register], target),
         "waveform_shapes": oracle(waveform_shapes, [target.qudits[0]], target),
