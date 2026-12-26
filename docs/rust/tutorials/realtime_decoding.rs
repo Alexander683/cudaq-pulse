@@ -9,14 +9,15 @@ use cudaq_pulse::{
     },
     compile,
     export::{ControllerProgram, ExportOptions},
-    simulation::{ClassicalHandler, Measurement as Readout},
+    simulation::{ClassicalHandler, ClassicalHandlerWithHistory, Measurement as Readout},
     wire::Value,
 };
 use cudaq_pulse_examples::{
     ExampleResult,
     repetition_decoding::{
-        MODES, RepetitionDecoder, Summary, decoder, exchange_couplings, repetition_chain, round,
-        server_round, simulate_round, summarize,
+        MODES, RepetitionDecoder, Summary, corrections_from_branch, decoder, exchange_couplings,
+        qec_round, repetition_chain, round, server_round, simulate_chain, simulate_round,
+        summarize,
     },
 };
 use serde::Deserialize;
@@ -187,6 +188,60 @@ fn main() -> ExampleResult {
     report(summary.decoder_used, summary.restored);
     // [/docs:fast]
     compare(&summary, &reference.in_time);
+
+    // [docs:cpu_decoder]
+    docs_snippets::region("cpu_decoder"); // docs:hide
+    let endpoint = DecoderEndpoint::new(0, 0)?;
+    let enqueue = |_: &[Value]| Ok(Vec::new());
+    let handlers = [ClassicalHandler {
+        function: "enqueue_syndromes__0_2",
+        handle: &enqueue,
+    }];
+    let history_handlers = [ClassicalHandlerWithHistory {
+        function: "get_corrections__0_3",
+        handle: &corrections_from_branch,
+    }];
+    // [/docs:cpu_decoder]
+
+    docs_snippets::region("enqueue_syndrome");
+    docs_snippets::region("wait_for_corrections");
+
+    // [docs:cpu_late]
+    docs_snippets::region("cpu_late"); // docs:hide
+    let run_rounds = |nominal_ns, maximum_ns| -> ExampleResult<(f64, f64)> {
+        let mut used = 0.0;
+        let mut restored = 0.0;
+        for error in errors {
+            let kernel = qec_round(&target, endpoint, error, 1_000.0, nominal_ns, maximum_ns)?;
+            let scheduled = compile(&kernel, &compile_options)?.lower(&[])?;
+            let result = simulate_chain(
+                &scheduled,
+                &couplings,
+                &frequencies,
+                &scales,
+                &handlers,
+                &history_handlers,
+            )?;
+            let summary = summarize(&result);
+            used += summary.decoder_used;
+            restored += summary.restored;
+        }
+        let cases = errors.len() as f64;
+        Ok((used / cases, restored / cases))
+    };
+    let (used, restored) = run_rounds(62_000.0, 75_000.0)?;
+    report(used, restored);
+    // [/docs:cpu_late]
+    assert!((used - 0.0002).abs() < 5e-5);
+    assert!((restored - 0.9432).abs() < 5e-5);
+
+    // [docs:cpu_fast]
+    docs_snippets::region("cpu_fast"); // docs:hide
+    let (used, restored) = run_rounds(500.0, 500.0)?;
+    report(used, restored);
+    // [/docs:cpu_fast]
+    assert!((used - 1.0).abs() < 1e-6);
+    assert!((restored - 0.9432).abs() < 5e-5);
 
     docs_snippets::region("server_requests");
     server_example(&target)

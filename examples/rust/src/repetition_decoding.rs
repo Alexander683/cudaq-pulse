@@ -214,11 +214,15 @@ fn recorded_round<'target>(
                 nominal_ns,
                 maximum_ns,
             } => {
+                // [docs:enqueue_syndrome]
                 qec_enqueue_syndromes(endpoint, &syndrome, 0)?;
+                // [/docs:enqueue_syndrome]
+                // [docs:wait_for_corrections]
                 let mut request =
                     qec_get_corrections_with_latency(endpoint, 3, false, nominal_ns, maximum_ns)?;
                 let reply = wait_classical(&mut request, Some(deadline_ns))?;
                 inline(apply_corrections(&mut drives, syndrome, reply))
+                // [/docs:wait_for_corrections]
             }
             RoundTail::ReadSyndrome { wait_ns } => {
                 if wait_ns > 0.0 {
