@@ -182,6 +182,7 @@ fn load_entry(
     Ok((
         Scheduled {
             module: Arc::new(module),
+            target: target.clone(),
             callback_source: None,
             metrics,
             schedule,

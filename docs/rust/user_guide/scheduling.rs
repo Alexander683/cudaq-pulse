@@ -277,6 +277,103 @@ fn main() -> AnyResult<()> {
     );
     // [/docs:period_view]
 
+    // [docs:schedule_usage]
+    docs_snippets::region("schedule_usage"); // docs:hide
+    #[kernel]
+    fn three() -> BuildResult<()> {
+        let mut a = drive_line(&qudit(0)?)?;
+        let mut b = drive_line(&qudit(1)?)?;
+        let mut c = drive_line(&qudit(2)?)?;
+        let x = drive_calibration(&a, Gate::X, [0, 1])?;
+        drive_calibrated(&mut a, x)?;
+        let x = drive_calibration(&b, Gate::X, [0, 1])?;
+        drive_calibrated(&mut b, x)?;
+        let x = drive_calibration(&c, Gate::X, [0, 1])?;
+        drive_calibrated(&mut c, x)?;
+        drive_calibrated(&mut c, x)?;
+        sync(&mut a, &mut b, &mut c)
+    }
+
+    let policies = [
+        (Schedule::Asap, &target),
+        (Schedule::Alap, &target),
+        (Schedule::Rcp, &two_lanes),
+        (Schedule::AlapRcp, &two_lanes),
+    ];
+    let mut rows = Vec::new();
+    for (policy, target) in policies {
+        let program = lower(&three(target)?, policy, &[])?;
+        rows.push(program.flat_usage()?);
+    }
+    let rcp = &rows[2];
+    println!(
+        "{} cycles at {} GHz, {} pulses",
+        rcp.duration_cycles, rcp.clock_ghz, rcp.pulses
+    );
+    println!(
+        "drive peak {} of {}, readout peak {}",
+        rcp.drive.peak,
+        rcp.drive.most.unwrap(),
+        rcp.readout.peak
+    );
+    println!("line qudit pulses busy_cycles idle_cycles tones waveform_samples");
+    for line in &rcp.lines {
+        println!(
+            "{} {} {} {} {} {} {}",
+            line.line,
+            line.qudit,
+            line.pulses,
+            line.busy_cycles,
+            line.idle_cycles,
+            line.tones,
+            line.waveform_samples
+        );
+    }
+    // [/docs:schedule_usage]
+
+    // [docs:schedule_usage_compare]
+    docs_snippets::region("schedule_usage_compare"); // docs:hide
+    for ((policy, _), row) in policies.iter().zip(&rows) {
+        println!(
+            "{} {} {} ({} violations)",
+            policy.as_str(),
+            row.duration_cycles,
+            row.drive.peak,
+            row.violation_count()
+        );
+    }
+    for (asap, rcp) in rows[0].lines.iter().zip(&rows[2].lines) {
+        println!(
+            "line {} idle cycles {} -> {}",
+            asap.line, asap.idle_cycles, rcp.idle_cycles
+        );
+    }
+    // [/docs:schedule_usage_compare]
+
+    // [docs:schedule_usage_refused]
+    docs_snippets::region("schedule_usage_refused"); // docs:hide
+    let mut small: serde_json::Value = serde_json::from_str(&feedback.canonical_json())?;
+    small["control_system"]["controllers"][0]["limits"]["max_pulses"] = 3.into();
+    let small = Target::from_json(small.to_string())?;
+    let kernel = three(&small)?;
+    let inspection = CompileOptions {
+        schedule: Schedule::Asap,
+        check_program_limits: false,
+        ..Default::default()
+    };
+    let report = compile(&kernel, &inspection)?.lower(&[])?.flat_usage()?;
+    println!("{} {}", report.duration_cycles, report.violation_count());
+    for diagnostic in &report.controller_violations {
+        println!("{diagnostic}");
+    }
+    if let (Some(bound), Some(cycle)) = (report.drive.most, report.drive.first_violation_cycle) {
+        println!(
+            "control system: {} drives at once, limit {bound}, first exceeded at cycle {cycle}",
+            report.drive.peak
+        );
+    }
+    // [/docs:schedule_usage_refused]
+
     // [docs:short_pulse_rounds]
     docs_snippets::region("short_pulse_rounds"); // docs:hide
     let short = QuantumSystem::from_dict(&serde_json::json!({

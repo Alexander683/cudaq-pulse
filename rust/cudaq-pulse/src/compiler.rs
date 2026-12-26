@@ -21,6 +21,7 @@ use crate::{
 
 mod idle;
 mod load;
+mod schedule_usage;
 mod shot;
 
 pub use idle::{
@@ -28,6 +29,7 @@ pub use idle::{
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
 };
 pub use load::load;
+pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
 
@@ -290,6 +292,7 @@ struct SpecializationCache {
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
 pub struct Scheduled {
     module: Arc<Module>,
+    target: Target,
     callback_source: Option<Arc<Module>>,
     metrics: CompileMetrics,
     schedule: ScheduleOptions<'static>,
@@ -618,6 +621,7 @@ struct RuntimeQudits {
 #[doc = include_str!("python_links/compiler/CompiledKernel.md")]
 pub struct CompiledKernel {
     source: Arc<Module>,
+    target: Target,
     callback_source: Option<Arc<Module>>,
     has_rolled_classical_calls: bool,
     schedule: ScheduleOptions<'static>,
@@ -805,6 +809,7 @@ pub fn compile(
     };
     Ok(CompiledKernel {
         source: Arc::new(module),
+        target: kernel.target.clone(),
         callback_source,
         has_rolled_classical_calls: kernel.has_rolled_classical_calls,
         schedule,
@@ -968,6 +973,7 @@ impl CompiledKernel {
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
+                target: self.target.clone(),
                 callback_source: self.callback_source.clone(),
                 metrics: self.metrics,
                 schedule: self.schedule,
@@ -1057,6 +1063,7 @@ impl CompiledKernel {
         cache.calls.push_front((key, concrete.clone()));
         Ok(Scheduled {
             module: concrete.module,
+            target: self.target.clone(),
             callback_source: concrete.callback_source,
             metrics: self.metrics,
             schedule: self.schedule,

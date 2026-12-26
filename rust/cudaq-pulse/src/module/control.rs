@@ -32,6 +32,15 @@ pub(crate) struct ControlAttributes {
 }
 
 impl ControlAttributes {
+    pub(crate) fn line_delay_cycles(&self, readout: bool, qudit: i64) -> i64 {
+        self.lines
+            .iter()
+            .find_map(|&(is_readout, carrier, _, cycles, _)| {
+                (is_readout == readout && carrier == qudit).then_some(cycles)
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn readout_fine_delay_ns(&self, qudit: i64) -> f64 {
         self.lines
             .iter()
