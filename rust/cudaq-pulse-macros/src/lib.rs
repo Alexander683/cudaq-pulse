@@ -51,10 +51,10 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
     if let Some(token) = function.sig.asyncness {
         return Err(Error::new(token.span, "pulse kernels cannot be async"));
     }
-    if let Some(receiver) = function.sig.receiver() {
+    if let Some(receiver) = function.sig.receiver().filter(|_| option != "helper") {
         return Err(Error::new_spanned(
             receiver,
-            "a pulse kernel cannot take a self receiver",
+            "only a pulse kernel helper can take a self receiver",
         ));
     }
     let takes_builder = matches!(function.sig.inputs.first(), Some(FnArg::Typed(first))

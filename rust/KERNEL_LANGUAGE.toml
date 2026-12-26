@@ -182,8 +182,9 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::branch_local_and_contained_lines
 [constructs.inline_helpers]
 python = "Helpers, methods, functools.partial and decorators are inlined; kernel calls kernel"
 source = "kernels.rst:1035-1044"
-rust = "#[kernel(helper)] records through inline(helper(args)) on the caller's lines. Equivalent Rust method and wrapper patterns still require coverage."
-status = "pending"
+rust = "#[kernel(helper)] records free functions and methods on the caller's lines through inline. A configured receiver can bind helper arguments and return measurements to the caller."
+status = "done"
+test = "rust/cudaq-pulse/tests/kernel_macro.rs::bare_helper_methods_match_python"
 
 [constructs.returned_values]
 python = "Values a kernel returns (results, records)"

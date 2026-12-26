@@ -65,6 +65,7 @@ pub mod __rt;
 /// Mark a reusable pulse helper with `#[kernel(helper)]` and invoke it as
 /// `inline(helper(arguments))?` inside a kernel. The helper records operations
 /// on the caller's lines and can return a measurement or other Rust value.
+/// Call a helper method with `inline(value.helper(arguments))?`.
 ///
 /// A function whose first argument is a mutable [KernelBuilder] keeps
 /// the explicit builder form. Use `#[kernel(implicit)]` when the first

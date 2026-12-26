@@ -56,7 +56,12 @@ pub(super) fn lower_calls(body: &mut Block, builder: &Ident) {
 
 pub(super) fn wrap_helper(function: &mut ItemFn, builder: &Ident) {
     let recorder: FnArg = parse_quote!(#builder: &mut ::cudaq_pulse::__rt::Recorder<'_>);
-    function.sig.inputs.insert(0, recorder);
+    if function.sig.receiver().is_some() {
+        // Let nested pulse operations finish before the method borrows the recorder.
+        function.sig.inputs.push(recorder);
+    } else {
+        function.sig.inputs.insert(0, recorder);
+    }
     if matches!(function.sig.output, ReturnType::Default) {
         let body = &function.block;
         function.block = parse_quote!({
@@ -74,21 +79,29 @@ struct Operations<'a> {
 
 impl Operations<'_> {
     fn lower_inline(&self, call: &ExprCall, before: usize) -> Expr {
-        let mut outer_arguments = call.args.iter();
-        let (Some(Expr::Call(helper)), None) = (outer_arguments.next(), outer_arguments.next())
-        else {
-            let error = syn::Error::new_spanned(
-                call,
-                "inline needs a call to a function annotated with #[kernel(helper)]",
-            )
-            .into_compile_error();
-            return parse_quote!({ #error });
-        };
         let builder = self.builder;
+        let span = call.func.span();
+        let mut outer_arguments = call.args.iter();
+        let helper = match (outer_arguments.next(), outer_arguments.next()) {
+            (Some(Expr::Call(helper)), None) => helper,
+            (Some(Expr::MethodCall(method)), None) => {
+                let mut method = method.clone();
+                method.attrs.splice(0..0, call.attrs.iter().cloned());
+                method.args.push(parse_quote_spanned!(span=> #builder));
+                return Expr::MethodCall(method);
+            }
+            _ => {
+                let error = syn::Error::new_spanned(
+                    call,
+                    "inline needs a call to a function or method annotated with #[kernel(helper)]",
+                )
+                .into_compile_error();
+                return parse_quote!({ #error });
+            }
+        };
         let function = &helper.func;
         let arguments = &helper.args;
         let attrs = call.attrs.iter().chain(&helper.attrs);
-        let span = call.func.span();
         if self.lowered == before {
             let values = arguments.iter();
             return parse_quote_spanned! {span=> #(#attrs)* #function(#builder, #(#values),*) };

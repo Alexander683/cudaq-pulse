@@ -225,6 +225,54 @@ fn bare_helpers_record_on_the_callers_lines_and_return_measurements() -> BuildRe
     Ok(())
 }
 
+struct Feedback {
+    correction_amplitude: f64,
+    probes: usize,
+}
+
+impl Feedback {
+    #[pulse::kernel(helper)]
+    fn measure(&mut self, carrier: pulse::Qudit) -> BuildResult<pulse::Measurement> {
+        self.probes += 1;
+        inline(measure_carrier(carrier))
+    }
+
+    #[pulse::kernel(helper)]
+    fn apply(&self, line: &mut pulse::DriveLine, cycles: i64) {
+        drive(line, square(cycles, self.correction_amplitude)?)?;
+    }
+}
+
+#[pulse::kernel]
+fn feedback_with_helper_methods(correction_amplitude: f64) {
+    let mut feedback = Feedback {
+        correction_amplitude,
+        probes: 0,
+    };
+    let outcome = inline(feedback.measure(qudit(0)?))?;
+    assert_eq!(feedback.probes, 1);
+    let carrier = qudit(0)?;
+    let mut control = drive_line(&carrier)?;
+    if outcome {
+        inline(feedback.apply(&mut control, 20))?;
+    }
+}
+
+#[test]
+fn bare_helper_methods_match_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let observed = feedback_with_helper_methods(&target, 0.5)?;
+    assert_eq!(
+        observed.packed_words(),
+        python_words("feedback_with_helpers")
+    );
+    packed_opcodes::report("feedback_with_helper_methods", observed.packed_words());
+    Ok(())
+}
+
 #[pulse::kernel(implicit)]
 fn bare_repetition(order: &mut Vec<&'static str>, rounds: i64) -> BuildResult<()> {
     let qudit = qudit(0)?;
