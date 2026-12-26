@@ -12,11 +12,12 @@ use std::{
 
 use cudaq_pulse::export::{Expression, ShapeKey, WaveformSamples, sample_waveform, shape_key};
 use cudaq_pulse::{
-    BuildResult, Kernel, Target,
+    Target,
     backends::{
         FlatCondition as Condition, FlatEvent as Event, FlatGain as Gain, FlatLine as Line,
         FlatProgram as Program, PeerLatency,
     },
+    kernel,
 };
 
 use serde::Deserialize;
@@ -737,32 +738,28 @@ pub fn target() -> ExampleResult<Target> {
 // [/docs:target]
 
 // [docs:ramsey]
-pub fn ramsey_then_reset(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("ramsey_then_reset", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let half = kernel.gaussian(40, 0.25, 10)?;
-        let flip = kernel.gaussian(40, 0.5, 10)?;
-        let probe = kernel.square(200, 0.05)?;
+#[kernel]
+pub fn ramsey_then_reset() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let half = gaussian(40, 0.25, 10)?;
+    let flip = gaussian(40, 0.5, 10)?;
+    let probe = square(200, 0.05)?;
 
-        kernel.drive(&mut drive, half)?;
-        kernel.shift_frequency(drive.tone(), 2.0e6)?;
-        kernel.wait(&mut drive, 100)?;
-        kernel.shift_phase(drive.tone(), FRAC_PI_2)?;
-        kernel.drive(&mut drive, half)?;
-        kernel.shift_frequency(drive.tone(), -2.0e6)?;
+    drive(&mut control, half)?;
+    shift_frequency(control.tone(), 2.0e6)?;
+    wait(&mut control, 100)?;
+    shift_phase(control.tone(), FRAC_PI_2)?;
+    drive(&mut control, half)?;
+    shift_frequency(control.tone(), -2.0e6)?;
 
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let outcome = kernel.readout(&mut readout, probe)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })
+    sync(&mut control, &mut acquisition)?;
+    let outcome = readout(&mut acquisition, probe)?;
+    sync(&mut control, &mut acquisition)?;
+    if outcome {
+        drive(&mut control, flip)?;
+    }
 }
 // [/docs:ramsey]
 
