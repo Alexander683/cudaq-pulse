@@ -50,6 +50,16 @@ def performance_evidence(root: Path, artifact: Path | None, commit: str | None) 
         facts.append(
             f"{passing}/4 cold compile, surface-d5, cached bind and simulation targets pass."
         )
+        compile_shapes = json.loads(
+            (root / "rust/cudaq-pulse-bench/fixtures/compile.json").read_bytes()
+        )
+        small = [
+            pairs[name]
+            for name, row in compile_shapes.items()
+            if name.startswith("compile_") and row["sizes"]["op_count"] < 100
+        ]
+        passing = sum(rust * 12 <= python * 5 for _, rust, python in small)
+        facts.append(f"{passing}/{len(small)} compiles under 100 operations meet 2.4×.")
     if (artifact / "native-floor.md").is_file():
         observer = runpy.run_path(str(root / "benchmarks/rust/native_floor.py"))
         floors = observer["measure_floors"](artifact, commit)
