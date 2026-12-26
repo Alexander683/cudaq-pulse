@@ -344,7 +344,7 @@ def report(program: ScheduledKernel) -> Timing:
     called = program.classical or ()
     names = {getattr(f, "name", None): getattr(f, "base_name", None) for f in called}
     breaks: list[TimingBreak] = []
-    moves: list[tuple[int, ...]] = []
+    moves: list[tuple[tuple[int, int | None], ...]] = []
     for kind, site, where, symbol, lowest, highest, trips, start, held, free, moved, by in found:
         file, line = sites.get(site, (None, 0))
         if not line:

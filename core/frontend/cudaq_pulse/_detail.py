@@ -400,7 +400,7 @@ def _left_in_first_round(
     # Each loop's number, by the walk, to the index of its first Leave, and
     # each first Leave to its loop's rounds.
     firsts = {number: out[places[0]].index for number, places in groups.items()}
-    rounds = {out[places[0]].index: len(places) for places in groups.values()}
+    counts = {out[places[0]].index: len(places) for places in groups.values()}
     for at, event in enumerate(out):
         if isinstance(event, Pulse) and event.index in found:
             record = found[event.index]
@@ -414,7 +414,7 @@ def _left_in_first_round(
             }
             if moved:
                 event = replace(event, ran_out_cycles=moved)
-                event = _ran_on(event, record, ways, firsts, rounds, out)
+                event = _ran_on(event, record, ways, firsts, counts, out)
             out[at] = event
     return out
 
