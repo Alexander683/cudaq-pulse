@@ -10268,7 +10268,11 @@ private:
     bool own = ownOrder(op);
     int64_t link = own ? linkReady[linkOf(op)] : ready(submit.getLink());
     int64_t start =
-        std::max({link, floorOf(t), operandsReady(op), armFloorOf(kAnyOwner)});
+        std::max({int64_t{0}, link, floorOf(t), armFloorOf(kAnyOwner)});
+    // The link's ready time is included in start.
+    for (mlir::Value argument : submit.getArgs())
+      if (!own || !mlir::isa<classical::LinkType>(argument.getType()))
+        start = std::max(start, ready(argument));
     if (blocksOnCalls)
       start = std::max(start, endOf(t));
     llvm::ArrayRef<int64_t> held;
