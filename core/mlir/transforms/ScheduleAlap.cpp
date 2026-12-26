@@ -17786,6 +17786,77 @@ static bool unreadInit(mlir::OpOperand &use) {
          loop.getTiedLoopRegionIterArg(&use).use_empty();
 }
 
+/// The end of the last execution of a timed op in `op` (or `op` itself) as
+/// placed, each loop in `function` run to its last round; -1 without one.
+static int64_t lastEndOf(mlir::Operation *op, mlir::func::FuncOp function) {
+  int64_t last = -1;
+  op->walk([&](mlir::Operation *inner) {
+    if (!isTimedOp(inner))
+      return;
+    std::optional<int64_t> start = pulse::startCycles(inner);
+    if (!start)
+      return;
+    int64_t end = *start;
+    auto loops = pulse::enclosingLoops(inner, function);
+    for (auto [loop, period] : llvm::zip(loops, pulse::periodCycles(inner))) {
+      int64_t trips = pulse::constantTripCount(loop).value_or(1);
+      int64_t rounds;
+      if (__builtin_mul_overflow(std::max<int64_t>(0, trips - 1),
+                                 std::max<int64_t>(0, period), &rounds))
+        rounds = INT64_MAX;
+      end = addSaturating(end, rounds);
+    }
+    last = std::max(
+        last, addSaturating(end, pulse::durationCycles(inner).value_or(0)));
+  });
+  return last;
+}
+
+/// Where `value`, a line or tone given before the loops left at run time, is
+/// free as placed: no way out of them moves it. kTight where nothing before
+/// them plays on it. Each value's is found once (`ends`).
+static int64_t endBefore(mlir::Value value, mlir::func::FuncOp function,
+                         llvm::DenseMap<mlir::Value, int64_t> &ends) {
+  llvm::SmallVector<mlir::Value, 4> work{value};
+  while (!work.empty()) {
+    mlir::Value next = work.back();
+    if (ends.contains(next)) {
+      work.pop_back();
+      continue;
+    }
+    int64_t end = RunOutReady::kTight;
+    bool known = true;
+    mlir::Operation *def = next.getDefiningOp();
+    if (def && def->getNumRegions()) {
+      if (int64_t last = lastEndOf(def, function); last >= 0)
+        end = last;
+    } else if (def && isTimedOp(def)) {
+      if (std::optional<int64_t> start = pulse::startCycles(def))
+        end = *start + pulse::durationCycles(def).value_or(0);
+    } else if (def) {
+      // A sync, or a change of a tone: once every line and tone it takes is
+      // free.
+      for (mlir::Value taken : def->getOperands()) {
+        if (!isLineType(taken.getType()) &&
+            !mlir::isa<pulse::ToneType>(taken.getType()))
+          continue;
+        auto found = ends.find(taken);
+        if (found == ends.end()) {
+          work.push_back(taken);
+          known = false;
+        } else {
+          end = std::max(end, found->second);
+        }
+      }
+    }
+    if (!known)
+      continue;
+    ends[next] = end;
+    work.pop_back();
+  }
+  return ends.lookup(value);
+}
+
 /// What `op` takes from `late`, the values after the loops left at run time
 /// before it, `loops` of them: how many cycles later than placed (at
 /// `start`, or where the latest of those values is ready) it starts for
@@ -17794,7 +17865,8 @@ static bool unreadInit(mlir::OpOperand &use) {
 static RunOutReady
 runOutOf(mlir::Operation *op,
          const llvm::DenseMap<mlir::Value, RunOutReady> &late, int64_t loops,
-         std::optional<int64_t> start) {
+         std::optional<int64_t> start, mlir::func::FuncOp function,
+         llvm::DenseMap<mlir::Value, int64_t> &before) {
   RunOutReady out;
   out.by.assign(size_t(1) << loops, 0);
   // Where each value is ready on each way, from the latest of them as
@@ -17811,6 +17883,11 @@ runOutOf(mlir::Operation *op,
         tight = true;
       else if (!start)
         from = std::max(from, found->second.ready);
+    } else if (!start && found == late.end() &&
+               (isLineType(operand.get().getType()) ||
+                mlir::isa<pulse::ToneType>(operand.get().getType()))) {
+      // From before the loops: it holds the op back on every way alike.
+      from = std::max(from, endBefore(operand.get(), function, before));
     }
   for (const RunOutReady *value : taken)
     for (size_t set = 0; set < out.by.size(); ++set) {
@@ -17842,32 +17919,6 @@ static std::optional<int64_t> firstStartOf(mlir::Operation *op) {
   return first;
 }
 
-/// The end of the last execution of a timed op in `op` (or `op` itself) as
-/// placed, each loop in `function` run to its last round; -1 without one.
-static int64_t lastEndOf(mlir::Operation *op, mlir::func::FuncOp function) {
-  int64_t last = -1;
-  op->walk([&](mlir::Operation *inner) {
-    if (!isTimedOp(inner))
-      return;
-    std::optional<int64_t> start = pulse::startCycles(inner);
-    if (!start)
-      return;
-    int64_t end = *start;
-    auto loops = pulse::enclosingLoops(inner, function);
-    for (auto [loop, period] : llvm::zip(loops, pulse::periodCycles(inner))) {
-      int64_t trips = pulse::constantTripCount(loop).value_or(1);
-      int64_t rounds;
-      if (__builtin_mul_overflow(std::max<int64_t>(0, trips - 1),
-                                 std::max<int64_t>(0, period), &rounds))
-        rounds = INT64_MAX;
-      end = addSaturating(end, rounds);
-    }
-    last = std::max(
-        last, addSaturating(end, pulse::durationCycles(inner).value_or(0)));
-  });
-  return last;
-}
-
 /// After the schedule of `function`, which keeps loops left at run time:
 /// each such loop numbered (pulse::kLeftNumberAttr), and each op after one
 /// given how many cycles later than placed it starts for each set of them
@@ -17893,6 +17944,7 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
   mlir::Block &block = function.getBody().front();
   mlir::Builder builder(function.getContext());
   llvm::DenseMap<mlir::Value, RunOutReady> late;
+  llvm::DenseMap<mlir::Value, int64_t> before;
   int64_t loops = 0;
   // Each op after the first such loop, with its cycles by set and its first
   // start as placed; under alap also where each timed op and each value a
@@ -17938,7 +17990,8 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
     });
     std::optional<int64_t> start =
         op.getNumRegions() ? std::nullopt : pulse::startCycles(&op);
-    RunOutReady at = runOutOf(&op, late, loops, alap ? std::nullopt : start);
+    RunOutReady at = runOutOf(&op, late, loops, alap ? std::nullopt : start,
+                              function, before);
     if (leave)
       lastLoop = after.size();
     after.push_back({&op, at.by, firstStartOf(&op), static_cast<bool>(leave)});

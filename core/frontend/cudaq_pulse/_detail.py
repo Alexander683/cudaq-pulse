@@ -483,7 +483,7 @@ def _ran_on(
     needed: set[int] = set()
     turning = [False] * len(places)
     tones: list[tuple[tuple[int, ...], _Values] | None] = []
-    for at, (detuned, how, _, loop, _) in enumerate(places):
+    for at, (detuned, how, kind, loop, _) in enumerate(places):
         latest = ways.before(loop) if how & (_FOLLOWS_FREQUENCY | _FOLLOWS_MIXED) else None
         found: tuple[tuple[int, ...], _Values] | None = ((), {(): (None, None)})
         varies = False
@@ -497,8 +497,11 @@ def _ran_on(
             else:
                 found = ((), {(): (found[1].frequency, None)})
         tones.append(found)
-        if not any(row[at] for row in more.values()) or not (
-            varies or detuned is None or abs(detuned) > _TURNS_HZ
+        # What a set_phase starts anew counts from it.
+        if (
+            kind == _SET_PHASE
+            or not any(row[at] for row in more.values())
+            or not (varies or detuned is None or abs(detuned) > _TURNS_HZ)
         ):
             continue
         turning[at] = True
@@ -557,9 +560,12 @@ def _ran_on(
     changed = False
     for way in itertools.product(*(range(rounds[index] + 1) for index in leaves)):
         ks = tuple(way[leaves.index(index)] for index in old)
-        frequency, phase = event.frequency_hz, event.phase_rad
+        frequency: float | None = event.frequency_hz
+        phase: float | None = event.phase_rad
         if event.tone_steps_rad:
-            phase += sum(k * step for k, step in zip(ks, event.tone_steps_rad, strict=True))
+            phase = event.phase_rad + sum(
+                k * step for k, step in zip(ks, event.tone_steps_rad, strict=True)
+            )
         elif old:
             frequency, phase = event.tone_paths[ks]
         if phase is not None:

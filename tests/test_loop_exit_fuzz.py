@@ -728,10 +728,12 @@ def _check_view(
             got.append((start, event.line, frequency, phase))
         got.sort()
         if s.slack and schedule == "alap":
-            # What comes before the loops keeps its place, as the program is
-            # placed: compared from the loops on.
+            # The loops and what comes before them keep their places, where
+            # the rounds written out move up to what follows them: compared
+            # from the loops on, by start alone (a phase counts the cycles
+            # since before them).
             rest = sum(1 for loop, *_, before in labels if loop is None and before == len(shown))
-            got, want = got[-rest:], want[-rest:]
+            got, want = ([(*e[:3], None) for e in each[-rest:]] for each in (got, want))
         if relative and got and want:
             got = [(a[0] - got[0][0], *a[1:]) for a in got]
             want = [(b[0] - want[0][0], *b[1:]) for b in want]
@@ -839,6 +841,33 @@ def test_two_loops_take_up_the_slack_after_them_once(natives):
             for ran, cycles in by.items():
                 apart += len(ran) == 2 and cycles != sum(by.get((one,), 0) for one in ran)
     assert apart
+
+
+@pytest.mark.parametrize("flipped", [0, 1])
+@pytest.mark.parametrize("exit", [0, 40])
+def test_a_branch_after_a_loop_that_ran_out_ends_as_written_out(exit, flipped):
+    """The outcome a branch after the loop tests is read until every arm of
+    it has ended, the arm that does not run too: as many cycles later as the
+    loop ran on for."""
+    system = _controllers("one", (exit, exit))
+    head = "def k(a, b):\n" + _SETUP + "    drive(d0, x0)\n    sync(d0, r0)\n"
+    kept = (
+        "    for _ in range(2):\n        m = readout(r0, ro0)\n        sync(d0, r0)\n"
+        "        if m:\n            break\n        drive(d0, x0)\n        sync(d0, r0)\n"
+    )
+    round_ = "    readout(r0, ro0)\n    sync(d0, r0)\n    drive(d0, x0)\n    sync(d0, r0)\n"
+    tail = (
+        "    f = readout(r0, ro0)\n    sync(d0, r0)\n"
+        "    if f:\n        drive(d0, x0)\n        drive(d0, x0)\n"
+        "    sync(d0, r0)\n    drive(d0, x0)\n"
+    )
+    loop = _lower(head + kept + tail, system)._module
+    written = _lower(head + round_ * 2 + tail, system, TRUTH)._module
+    # Entries of a path: the readout's number, its iteration, its outcome.
+    ran = loop.outcome_reads([[0, 0, 0], [0, 1, 0], [1, flipped]])
+    want = written.outcome_reads([[0, 0], [1, 0], [2, flipped]])
+    assert [end for *_, end in ran[0]] == [end for *_, end in want[0]]
+    assert len(ran[0]) == 1 and ran[1:] == want[1:]
 
 
 def _coupled_system() -> Any:
