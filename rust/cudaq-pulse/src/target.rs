@@ -208,6 +208,7 @@ struct WireTarget {
 pub struct Target {
     data: Arc<TargetData>,
     bare_unit_reference_hz: Option<f64>,
+    pub(crate) acquisition_stop_dead_cycles: u64,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
 }
 
@@ -498,6 +499,7 @@ impl Target {
 
         Ok(Self {
             bare_unit_reference_hz: None,
+            acquisition_stop_dead_cycles: 0,
             system_readout_crosstalk: None,
             data: Arc::new(TargetData {
                 document,

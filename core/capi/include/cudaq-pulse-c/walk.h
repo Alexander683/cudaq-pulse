@@ -66,6 +66,29 @@ typedef struct {
   cqp_span_i64 qudits_by_line;
 } cqp_event_table;
 
+typedef struct {
+  int64_t trips;
+  int64_t shift;
+  uint8_t has_shift;
+} cqp_acquisition_round;
+
+typedef struct {
+  /* The physical qudit, or -1 if unbound. */
+  int64_t qudit;
+  int64_t end;
+  cqp_walk_range rounds;
+} cqp_acquisition_window;
+
+typedef struct {
+  size_t size;
+  /* Free storage with cqp_buffer_free. All views point inside storage. */
+  cqp_buffer storage;
+  const cqp_acquisition_window *windows;
+  size_t window_count;
+  const cqp_acquisition_round *rounds;
+  size_t round_count;
+} cqp_acquisition_window_table;
+
 #define CQP_SITE_TIMED UINT8_C(0)
 #define CQP_SITE_SYNC UINT8_C(1)
 #define CQP_SITE_BARRIER UINT8_C(2)
@@ -365,6 +388,10 @@ CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
  * program cycles. String offsets point at NUL-terminated UTF-8 strings. */
 CQP_API cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                                      cqp_event_table *out);
+/* Read each scheduled window once. Its end is in the first round of its
+ * surrounding loops. The rounds are ordered from the outermost loop in. */
+CQP_API cqp_status cqp_module_acquisition_windows(
+    cqp_module module, cqp_acquisition_window_table *out);
 /* Read source sites with loops retained and both arms of branches distinct. */
 CQP_API cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out);
 /* Read scheduled sites and the known phase or frequency change of each tone. */

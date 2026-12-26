@@ -659,6 +659,18 @@ impl QuantumSystem {
         let mut target = crate::Target::from_json(bytes).map_err(SystemError::Target)?;
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
+        target.acquisition_stop_dead_cycles = self
+            .control_system()
+            .and_then(|system| system["controllers"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|controller| {
+                crate::controller::acquisition_stop_dead_cycles(
+                    &controller["acquisition_stop_dead_cycles"],
+                )
+            })
+            .max()
+            .unwrap_or_default();
         Ok(target)
     }
 

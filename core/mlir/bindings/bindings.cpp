@@ -3353,42 +3353,18 @@ public:
   nb::list acquisition_windows() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::list out;
-    LineTracer trace;
-    module_->walk([&](pulse::AcquireOp acquire) {
-      mlir::Operation *probe = acquire.getAnchor();
-      std::optional<int64_t> end = acquire.getWindowEndCycles();
-      if (!probe || !end)
-        return;
-      llvm::SmallVector<int64_t, 2> trips;
-      for (mlir::Operation *at = probe->getParentOp(); at;
-           at = at->getParentOp())
-        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(at))
-          trips.insert(
-              trips.begin(),
-              std::max<int64_t>(0, pulse::constantTripCount(loop).value_or(0)));
-      llvm::SmallVector<int64_t, 2> iteration(trips.size(), 0);
-      std::optional<int64_t> start =
-          line_timing::scheduledStart(probe, iteration);
-      if (!start)
-        return;
+    for (const auto &window : cudaq_pulse::readAcquisitionWindows(
+             *module_, PULSE_BINDINGS_COUPLED != 0)) {
+      std::vector<int64_t> trips;
+      trips.reserve(window.rounds.size());
       nb::list shifts;
-      for (int64_t &k : iteration) {
-        k = 1;
-        std::optional<int64_t> next =
-            line_timing::scheduledStart(probe, iteration);
-        k = 0;
-        shifts.append(next ? nb::cast(*next - *start) : nb::none());
+      for (const auto &[count, shift] : window.rounds) {
+        trips.push_back(count);
+        shifts.append(shift ? nb::cast(*shift) : nb::none());
       }
-      mlir::Operation *allocation = trace(probe->getOperand(0));
-      int64_t qudit = allocation ? pulse::quditOf(allocation) : -1;
-      std::optional<int64_t> at = checkedAdd(*start, *end);
-      if (!at)
-        throw std::overflow_error(
-            "an acquisition window ends past the cycles a program can count");
-      out.append(nb::make_tuple(
-          qudit, *at,
-          nb::cast(std::vector<int64_t>(trips.begin(), trips.end())), shifts));
-    });
+      out.append(
+          nb::make_tuple(window.qudit, window.end, nb::cast(trips), shifts));
+    }
     return out;
   }
 

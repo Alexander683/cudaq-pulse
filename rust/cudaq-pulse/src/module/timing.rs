@@ -129,6 +129,46 @@ pub struct Segment {
     pub previous: Option<usize>,
 }
 
+/// One retained loop enclosing an acquisition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AcquisitionRound {
+    /// The number of times the loop runs.
+    pub trips: i64,
+    /// The change in the window end between successive rounds, in cycles.
+    pub shift_cycles: Option<i64>,
+}
+
+/// An acquisition as placed in the first round of its surrounding loops.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcquisitionWindow {
+    /// The physical qudit, when bound to the probe's readout line.
+    pub qudit: Option<i64>,
+    /// End of the window in program cycles before loop shifts.
+    pub end_cycles: i64,
+    /// Retained loops surrounding the window, outermost first.
+    pub rounds: Vec<AcquisitionRound>,
+}
+
+impl AcquisitionWindow {
+    pub(crate) fn latest_end_cycles(&self) -> Result<i64, Error> {
+        self.rounds
+            .iter()
+            .filter_map(|round| {
+                let shift = round.shift_cycles.filter(|shift| *shift > 0)?;
+                Some((round.trips - 1, shift))
+            })
+            .try_fold(self.end_cycles, |end, (repeats, shift)| {
+                repeats
+                    .checked_mul(shift)
+                    .and_then(|delta| end.checked_add(delta))
+            })
+            .ok_or(Error::InvalidShotTiming(
+                "acquisition cycle count overflows",
+            ))
+    }
+}
+
+const ACQUISITIONS: &str = "read module acquisition windows";
 const TIMING: &str = "read module timing";
 const SEGMENTS: &str = "read module segments";
 
@@ -158,6 +198,51 @@ impl Module {
         // SAFETY: self owns the module and cycles is a writable output.
         check_status(unsafe { sys::cqp_module_duration_cycles(self.raw.as_ptr(), &mut cycles) })?;
         nonnegative(cycles).ok_or_else(|| invalid("read program duration", "negative cycle count"))
+    }
+
+    /// Read each scheduled acquisition once, including its surrounding loops.
+    pub fn acquisition_windows(&self) -> Result<Vec<AcquisitionWindow>, Error> {
+        // SAFETY: The C table has only integers and nullable raw pointers.
+        let mut raw: sys::cqp_acquisition_window_table = unsafe { mem::zeroed() };
+        raw.size = mem::size_of::<sys::cqp_acquisition_window_table>();
+        // SAFETY: self owns the live module and raw is a writable sized output.
+        let status = unsafe { sys::cqp_module_acquisition_windows(self.raw.as_ptr(), &mut raw) };
+        let storage = Buffer(raw.storage);
+        check_status(status)?;
+        // SAFETY: The columns refer to initialized values in the owned buffer.
+        let (windows, rounds) = unsafe {
+            (
+                storage.column(raw.windows, raw.window_count, ACQUISITIONS)?,
+                storage.column(raw.rounds, raw.round_count, ACQUISITIONS)?,
+            )
+        };
+        windows
+            .iter()
+            .map(|window| {
+                let begin = window.rounds.begin;
+                let rounds = begin
+                    .checked_add(window.rounds.count)
+                    .and_then(|end| rounds.get(begin..end))
+                    .ok_or_else(|| invalid(ACQUISITIONS, "loop range outside the table"))?;
+                let rounds = rounds
+                    .iter()
+                    .map(|round| {
+                        if round.trips < 0 || round.has_shift > 1 {
+                            return Err(invalid(ACQUISITIONS, "invalid loop record"));
+                        }
+                        Ok(AcquisitionRound {
+                            trips: round.trips,
+                            shift_cycles: (round.has_shift == 1).then_some(round.shift),
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?;
+                Ok(AcquisitionWindow {
+                    qudit: nonnegative(window.qudit),
+                    end_cycles: window.end,
+                    rounds,
+                })
+            })
+            .collect()
     }
 
     /// Copy the native timing table, including retained loops and timing breaks.

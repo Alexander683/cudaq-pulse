@@ -731,6 +731,33 @@ cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
   });
 }
 
+cqp_status cqp_module_acquisition_windows(cqp_module module,
+                                          cqp_acquisition_window_table *out) {
+  return capi::protect([&] {
+    cqp_acquisition_window_table view{};
+    view.size = prepare(module, out);
+    auto source = readModule(
+        module, [](mlir::ModuleOp ir) { return readAcquisitionWindows(ir); });
+    std::vector<cqp_acquisition_window> windows;
+    std::vector<cqp_acquisition_round> rounds;
+    windows.reserve(source.size());
+    for (const auto &window : source) {
+      windows.push_back(
+          {window.qudit, window.end, {rounds.size(), window.rounds.size()}});
+      for (const auto &[trips, shift] : window.rounds)
+        rounds.push_back({trips, shift.value_or(0),
+                          static_cast<uint8_t>(shift.has_value())});
+    }
+    TableStorage storage;
+    storage.add(view.windows, windows);
+    storage.add(view.rounds, rounds);
+    view.window_count = windows.size();
+    view.round_count = rounds.size();
+    storage.finish(view.storage);
+    *out = view;
+  });
+}
+
 cqp_status cqp_module_timing(cqp_module module, cqp_timing_table *out) {
   return capi::protect([&] {
     cqp_timing_table view{};

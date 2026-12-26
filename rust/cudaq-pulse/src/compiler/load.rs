@@ -181,6 +181,7 @@ fn load_entry(
             link_names: link_names(target),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
+            acquisition_stop_dead_cycles: target.acquisition_stop_dead_cycles,
             loaded: None,
         },
         ArgumentBindings {

@@ -15,6 +15,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
 #include <algorithm>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -418,6 +419,56 @@ bool coupled(mlir::ModuleOp module, std::optional<bool> cached) {
   return cached ? *cached : pulse::saysCouplingLines(module);
 }
 
+template <bool Coupled>
+std::vector<AcquisitionWindow> acquisitionWindows(mlir::ModuleOp module) {
+  using Trace = std::conditional_t<Coupled, pulse::coupled::AllocationTracer,
+                                   pulse::AllocationTracer>;
+  const auto scheduledStart = [](mlir::Operation *op,
+                                 llvm::ArrayRef<int64_t> iteration) {
+    if constexpr (Coupled)
+      return pulse::coupled::scheduledStart(op, iteration);
+    return pulse::scheduledStart(op, iteration);
+  };
+  Trace trace;
+  std::vector<AcquisitionWindow> out;
+  module.walk([&](pulse::AcquireOp acquire) {
+    mlir::Operation *probe = acquire.getAnchor();
+    std::optional<int64_t> end = acquire.getWindowEndCycles();
+    if (!probe || !end)
+      return;
+    llvm::SmallVector<int64_t, 2> trips;
+    for (mlir::Operation *at = probe->getParentOp(); at; at = at->getParentOp())
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(at))
+        trips.push_back(
+            std::max<int64_t>(0, pulse::constantTripCount(loop).value_or(0)));
+    std::reverse(trips.begin(), trips.end());
+    llvm::SmallVector<int64_t, 2> iteration(trips.size(), 0);
+    std::optional<int64_t> start = scheduledStart(probe, iteration);
+    if (!start)
+      return;
+    std::optional<int64_t> at = checkedAdd(*start, *end);
+    if (!at)
+      throw std::overflow_error(
+          "an acquisition window ends past the cycles a program can count");
+    mlir::Operation *allocation = trace(probe->getOperand(0));
+    int64_t qudit = allocation ? pulse::quditOf(allocation) : -1;
+    AcquisitionWindow window{qudit, *at, {}};
+    window.rounds.reserve(trips.size());
+    for (auto [round, count] : llvm::zip(iteration, trips)) {
+      round = 1;
+      auto next = scheduledStart(probe, iteration);
+      round = 0;
+      int64_t shift = 0;
+      if (next && __builtin_sub_overflow(*next, *start, &shift))
+        throw std::overflow_error("an acquisition loop shift overflows cycles");
+      window.rounds.push_back(
+          {count, next ? std::optional{shift} : std::nullopt});
+    }
+    out.push_back(std::move(window));
+  });
+  return out;
+}
+
 int64_t durationSum(std::optional<int64_t> sum) {
   if (!sum)
     throw InvalidValue("program duration exceeds the supported cycle range");
@@ -563,6 +614,14 @@ EventTable buildEventTable(mlir::ModuleOp module, EventLayout layout,
 EventTable readEventTable(mlir::ModuleOp module,
                           const EventWalkOptions &options) {
   return buildEventTable(module, eventLayout(module, options), options);
+}
+
+std::vector<AcquisitionWindow>
+readAcquisitionWindows(mlir::ModuleOp module,
+                       std::optional<bool> hasCouplingLines) {
+  if (coupled(module, hasCouplingLines)) [[unlikely]]
+    return acquisitionWindows<true>(module);
+  return acquisitionWindows<false>(module);
 }
 
 int64_t readDurationCycles(mlir::ModuleOp module) {

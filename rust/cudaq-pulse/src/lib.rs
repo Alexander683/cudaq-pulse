@@ -202,6 +202,10 @@ pub use module::{
     Acquisition, ClassicalCallTiming, ClassicalIqCall, Detail, DetailLine, IqInputSource, Pulse,
     PulseKind, ReadoutSignal,
 };
+pub use module::{
+    AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,
+    TimingLine,
+};
 pub use module::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use module::{
     BuildInputs, Context, Event, EventDefinition, EventKind, EventLayout, EventTable, IrLevel,
@@ -209,7 +213,6 @@ pub use module::{
     PackedParameter, ReadOptions, ScheduleOptions,
 };
 pub use module::{ControllerLimitReport, ControllerLimits};
-pub use module::{LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak, TimingLine};
 
 use std::{ffi::CStr, fmt};
 
@@ -285,6 +288,8 @@ pub enum Error {
         violations: Vec<String>,
         minimum_pulses: controller::MinimumPulseReport,
     },
+    /// A shot timing calculation exceeds the supported cycle range.
+    InvalidShotTiming(&'static str),
     /// The schedule cannot be represented in a controller report.
     UnsupportedControllerReport(&'static str),
     /// A string passed to the C API contains an interior NUL byte.
@@ -345,6 +350,7 @@ impl fmt::Display for Error {
                     minimum_pulses.violation_count
                 )
             }
+            Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
             Self::UnsupportedControllerReport(reason) => f.write_str(reason),
             Self::InteriorNul { argument, position } => {
                 write!(f, "{argument} contains a NUL byte at offset {position}")
@@ -395,6 +401,7 @@ impl Error {
                 ErrorKind::ControllerLimit
             }
             Self::ClassicalExecution(_) | Self::ClassicalNotReady => ErrorKind::Execution,
+            Self::InvalidShotTiming(_) => ErrorKind::Timing,
             Self::CpuOnlySimulationModel(_)
             | Self::UnsupportedReadoutCrosstalk { .. }
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,

@@ -71,6 +71,23 @@ struct EventWalkOptions {
 EventTable readEventTable(mlir::ModuleOp module,
                           const EventWalkOptions &options);
 
+struct AcquisitionRound {
+  int64_t trips;
+  std::optional<int64_t> shift;
+};
+
+struct AcquisitionWindow {
+  int64_t qudit;
+  int64_t end;
+  std::vector<AcquisitionRound> rounds;
+};
+
+/// Each scheduled acquisition, once, with its first-round window end and
+/// the surrounding loops' trips and time shifts, outermost first.
+std::vector<AcquisitionWindow>
+readAcquisitionWindows(mlir::ModuleOp module,
+                       std::optional<bool> hasCouplingLines = {});
+
 /// The latest scheduled end on any path, with retained loops and calls
 /// read without expanding them. Includes moves and waits on move lines.
 int64_t readDurationCycles(mlir::ModuleOp module);

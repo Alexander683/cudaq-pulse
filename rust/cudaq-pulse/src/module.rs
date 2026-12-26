@@ -27,7 +27,10 @@ pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadO
 pub use readout::{ClassicalCallTiming, ClassicalIqCall, IqInputSource, ReadoutSignal};
 pub use schedule::{Event, EventDefinition, EventKind, EventLayout, EventTable, ScheduleOptions};
 pub use sites::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
-pub use timing::{LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak, TimingLine};
+pub use timing::{
+    AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,
+    TimingLine,
+};
 
 /// Owned diagnostic from a failing native call.
 #[derive(Clone, Debug, Eq, PartialEq)]

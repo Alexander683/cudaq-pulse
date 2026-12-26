@@ -263,6 +263,7 @@ pub struct Scheduled {
     link_names: Arc<BTreeMap<i64, String>>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
+    acquisition_stop_dead_cycles: u64,
     loaded: Option<Arc<load::LoadedRequest>>,
 }
 
@@ -338,6 +339,33 @@ impl Scheduled {
     /// Copy the scheduled module with coupling operations omitted.
     pub fn without_coupling_lines(&self) -> Result<Option<Module>, Error> {
         self.module.without_coupling_lines()
+    }
+
+    /// Read each scheduled acquisition once, keeping its loops compact.
+    pub fn acquisition_windows(&self) -> Result<Vec<crate::AcquisitionWindow>, Error> {
+        self.module.acquisition_windows()
+    }
+
+    /// The last acquisition's completion in program cycles, including the
+    /// longest acquisition-stop tail declared by the controllers.
+    ///
+    /// Targets read from compile-target JSON specify a zero stop tail. Returns
+    /// `None` for a program without acquisition windows.
+    pub fn acquisition_end_cycles(&self) -> Result<Option<i64>, Error> {
+        let mut latest = None;
+        for window in self.acquisition_windows()? {
+            let end = window.latest_end_cycles()?;
+            latest = Some(latest.map_or(end, |previous: i64| previous.max(end)));
+        }
+        latest
+            .map(|end| {
+                end.checked_add_unsigned(self.acquisition_stop_dead_cycles)
+                    .map(|stopped| stopped.max(0))
+                    .ok_or(Error::InvalidShotTiming(
+                        "acquisition stop cycle count overflows",
+                    ))
+            })
+            .transpose()
     }
 
     /// Read the scheduled pulses, envelope trees and acquisition windows.
@@ -516,6 +544,7 @@ pub struct CompiledKernel {
     link_names: Arc<BTreeMap<i64, String>>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
+    acquisition_stop_dead_cycles: u64,
     passes: Vec<&'static str>,
     bind_placed_values: bool,
     parameters: Vec<ParameterInfo>,
@@ -689,6 +718,7 @@ pub fn compile(
         link_names: link_names(kernel.target),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
+        acquisition_stop_dead_cycles: kernel.target.acquisition_stop_dead_cycles,
         passes,
         bind_placed_values: simple_binding
             && kernel.slot_count > 0
@@ -843,6 +873,7 @@ impl CompiledKernel {
                 link_names: Arc::clone(&self.link_names),
                 cpu_only_model: self.cpu_only_model,
                 system_readout_crosstalk: self.system_readout_crosstalk.clone(),
+                acquisition_stop_dead_cycles: self.acquisition_stop_dead_cycles,
                 loaded: None,
             });
         }
@@ -921,6 +952,7 @@ impl CompiledKernel {
             link_names: Arc::clone(&self.link_names),
             cpu_only_model: self.cpu_only_model,
             system_readout_crosstalk: self.system_readout_crosstalk.clone(),
+            acquisition_stop_dead_cycles: self.acquisition_stop_dead_cycles,
             loaded: None,
         })
     }
