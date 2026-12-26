@@ -6,8 +6,9 @@
 use std::{collections::BTreeMap, ops::Range, thread};
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Expr, Kernel, NS, Param, Scheduled, Target, compile,
+    Argument, BuildResult, CompileOptions, Expr, LoopMode, NS, Param, Scheduled, Target, compile,
     export::{ControllerProgram, EventKind, ExportOptions},
+    kernel,
     simulation::{Complex64, CpuProgramOptions},
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
@@ -24,40 +25,37 @@ struct ReadyPoint {
     controller_bytes: Vec<u8>,
 }
 
-fn pulse_train<'a>(
-    target: &'a Target,
-    carriers: &[i64],
-    trained: u32,
-) -> ExampleResult<Kernel<'a>> {
+#[kernel]
+fn pi_trains(carriers: &[i64], trained: u32) -> BuildResult<()> {
     let scale = Param::<f64>::new(0, "scale");
-    let kernel = Kernel::new("pi_trains", target, |builder| {
-        for &carrier in carriers {
-            let qudit = builder.qudit(carrier)?;
-            let mut drive = builder.drive_line(&qudit)?;
-            let mut readout = builder.readout_line(&qudit)?;
-            let duration = NS.checked_scale(40.0)?;
-            let sigma = NS.checked_scale(10.0)?;
-            if trained & (1 << carrier) != 0 {
-                builder.repeat(0, 9, 1, |body| {
-                    let pulse =
-                        body.gaussian(duration, Expr::from(&scale) * PI_AMPLITUDE, sigma)?;
-                    body.drive(&mut drive, pulse)
-                })?;
-            } else {
-                let pulse = builder.gaussian(duration, PI_AMPLITUDE, sigma)?;
-                builder.drive(&mut drive, pulse)?;
-            }
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let pulse = builder.square(NS.checked_scale(300.0)?, 0.05)?;
-            builder.readout(&mut readout, pulse)?;
+    for &carrier in carriers {
+        let qudit = qudit(carrier)?;
+        let mut drive = drive_line(&qudit)?;
+        let mut readout = readout_line(&qudit)?;
+        let duration = NS.checked_scale(40.0)?;
+        let sigma = NS.checked_scale(10.0)?;
+        if trained & (1 << carrier) != 0 {
+            repeat(0..9, LoopMode::Recorded, {
+                let pulse = gaussian(
+                    duration.clone(),
+                    Expr::from(&scale) * PI_AMPLITUDE,
+                    sigma.clone(),
+                )?;
+                drive(&mut drive, pulse)?;
+            })?;
+        } else {
+            let pulse = gaussian(duration.clone(), PI_AMPLITUDE, sigma.clone())?;
+            drive(&mut drive, pulse)?;
         }
-        Ok(())
-    })?;
-    Ok(kernel)
+        sync(&mut drive, &mut readout)?;
+        let pulse = square(NS.checked_scale(300.0)?, 0.05)?;
+        readout(&mut readout, pulse)?;
+    }
+    Ok(())
 }
 
 fn prepare(target: &Target, trained: u32) -> ExampleResult<Vec<ReadyPoint>> {
-    let kernel = pulse_train(target, &QUDITS, trained)?;
+    let kernel = pi_trains(target, &QUDITS, trained)?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     let mut export = ExportOptions::new("transmon_surface17", target);
     export.sample_rate_ghz = Some(2.0);
@@ -110,7 +108,7 @@ fn verify_drift(target: &Target) -> ExampleResult {
     let thermal_populations = [0.021, 0.007, 0.015, 0.038];
     for ((carrier, expected), thermal) in QUDITS.into_iter().zip(expected).zip(thermal_populations)
     {
-        let kernel = pulse_train(target, &[carrier], 1 << carrier)?;
+        let kernel = pi_trains(target, &[carrier], 1 << carrier)?;
         let compiled = compile(&kernel, &CompileOptions::default())?;
         let scheduled = compiled.lower(&[Argument::Float(1.0)])?;
         let result = scheduled.propagate_cpu(&CpuProgramOptions {

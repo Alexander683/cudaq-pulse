@@ -6,40 +6,41 @@
 use std::{env, fs};
 
 use cudaq_pulse::{
-    ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
-    EventKind, Kernel, Schedule, Scheduled, Target, compile,
+    BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Error, EventKind, Schedule, Scheduled, Target, compile,
     export::{ControllerProgram, EventKind as ExportEventKind, ExportOptions, Format},
+    kernel,
     system::QuantumSystem,
 };
 use cudaq_pulse_examples::ExampleResult;
 use serde_json::json;
 
-fn measure_and_correct(chip: &Target) -> ExampleResult<Scheduled> {
+#[kernel]
+fn measure_and_correct(correction: &ClassicalFunction) -> BuildResult<()> {
+    let measured = qudit(0)?;
+    let partner = qudit(2)?;
+    let mut readout = readout_line(&measured)?;
+    let mut drive = drive_line(&partner)?;
+    let probe = square(200, 0.05)?;
+    let outcome = readout(&mut readout, probe)?;
+    let mut request = submit_classical(correction, &[ClassicalArgument::Measurements(&[outcome])])?;
+    let reply = wait_classical(&mut request, None)?;
+    let [ClassicalAnswer::Bit(flip)] = reply.answers.as_slice() else {
+        unreachable!("correction returns one bit");
+    };
+    sync(&mut readout, &mut drive)?;
+    if *flip {
+        let pulse = gaussian(40, 0.5, 10)?;
+        drive(&mut drive, pulse)?;
+    }
+    Ok(())
+}
+
+fn schedule_correction(chip: &Target) -> ExampleResult<Scheduled> {
     let mut correction = ClassicalFunction::new("correction__1", 400.0);
     correction.args = vec![ClassicalType::Bits(1)];
     correction.results = vec![ClassicalType::Bits(1)];
-    let kernel = Kernel::new("measure_and_correct", chip, |kernel| {
-        let measured = kernel.qudit(0)?;
-        let partner = kernel.qudit(2)?;
-        let mut readout = kernel.readout_line(&measured)?;
-        let mut drive = kernel.drive_line(&partner)?;
-        let probe = kernel.square(200, 0.05)?;
-        let outcome = kernel.readout(&mut readout, probe)?;
-        let mut request =
-            kernel.submit_classical(&correction, &[ClassicalArgument::Measurements(&[outcome])])?;
-        let reply = kernel.wait_classical(&mut request, None)?;
-        let [ClassicalAnswer::Bit(flip)] = reply.answers.as_slice() else {
-            unreachable!("correction returns one bit");
-        };
-        kernel.sync(&mut [(&mut readout).into(), (&mut drive).into()])?;
-        kernel.if_(*flip, |kernel, enabled| {
-            if enabled {
-                let pulse = kernel.gaussian(40, 0.5, 10)?;
-                kernel.drive(&mut drive, pulse)?;
-            }
-            Ok(())
-        })
-    })?;
+    let kernel = measure_and_correct(chip, &correction)?;
     let options = CompileOptions {
         schedule: Schedule::Rcp,
         ..CompileOptions::default()
@@ -91,7 +92,7 @@ fn check_system_file(single_controller: &Target) -> ExampleResult {
 fn main() -> ExampleResult {
     // The two-controller compile target preserves the installed wiring.
     let two = Target::from_json(include_str!("targets/qpu_two_controllers.json"))?;
-    let cross = measure_and_correct(&two)?;
+    let cross = schedule_correction(&two)?;
     let events = cross.events(10_000)?;
     let windows: Vec<_> = events
         .root_events()
@@ -123,7 +124,7 @@ fn main() -> ExampleResult {
     println!("cross-controller /2 boundary: {error}");
 
     let one = Target::from_json(include_str!("targets/qpu_one_controller.json"))?;
-    let scheduled = measure_and_correct(&one)?;
+    let scheduled = schedule_correction(&one)?;
     let options = ExportOptions {
         qudits: &[0, 2],
         ..ExportOptions::new("transmon_surface17", &one)
