@@ -3,10 +3,11 @@
 
 use cudaq_pulse::{
     Argument, BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction,
-    ClassicalType, CompileOptions, Error, Expr, Gate, Kernel, NumericType, Param, S, Target,
+    ClassicalType, CompileOptions, Error, Expr, Gate, NumericType, Param, S, Target,
     classical::calibration::{adaptive_t1_update, adaptive_t1_wait},
     compile,
     export::{ControllerProgram, ExportOptions},
+    kernel,
     simulation::{ClassicalHandler, CpuProgramOptions, SimOptions, simulate},
     system::drift::{OrnsteinUhlenbeck, QuditParameter, Telegraph},
     wire::Value as WireValue,
@@ -74,68 +75,59 @@ fn update_t1(bit: bool, shape: f64, rate: f64, wait_ns: f64) -> [f64; 3] {
 // [/docs:estimator]
 
 // [docs:tracking_kernel]
-fn track_t1<'target>(
-    target: &'target Target,
-    shots: usize,
-    estimator: &ClassicalFunction,
-) -> BuildResult<Kernel<'target>> {
-    let clock = target.clock_ghz();
-    Kernel::new("track_t1", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-        let measurement = readout.calibration(builder, [0, 1])?;
+#[kernel]
+fn track_t1(shots: usize, estimator: &ClassicalFunction, clock: f64) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+    let measurement = readout_calibration(&acquisition, [0, 1])?;
 
-        let mut shape = Expr::from(&Param::<f64>::new(0, "shape"));
-        let mut rate = Expr::from(&Param::<f64>::new(1, "rate"));
-        let mut wait = Expr::from(&Param::<f64>::new(2, "wait_ns"));
-        let min_cycles = (100.0 * clock).round() as i64;
-        let max_cycles = (200_000.0 * clock).round() as i64;
-        for _ in 0..shots {
-            builder.drive_calibrated(&mut drive, flip)?;
-            builder.variable_wait(
-                &mut drive,
-                wait.clone() * clock,
-                min_cycles,
-                Some(max_cycles),
-            )?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let bit = builder.readout_calibrated(&mut readout, measurement)?;
-            let mut request = builder.submit_classical(
-                estimator,
-                &[
-                    ClassicalArgument::Measurements(&[bit]),
-                    ClassicalArgument::Numbers(&[shape]),
-                    ClassicalArgument::Numbers(&[rate]),
-                    ClassicalArgument::Numbers(&[wait]),
-                ],
-            )?;
-            let reply = builder.wait_classical(&mut request, None)?;
-            let [
-                ClassicalAnswer::Number(next_shape),
-                ClassicalAnswer::Number(next_rate),
-                ClassicalAnswer::Number(next_wait),
-            ] = reply.answers.as_slice()
-            else {
-                return Err(BuildError::InvalidInput(
-                    "the estimator returns three numbers",
-                ));
-            };
-            shape = next_shape.clone();
-            rate = next_rate.clone();
-            wait = next_wait.clone();
+    let mut shape = Expr::from(&Param::<f64>::new(0, "shape"));
+    let mut rate = Expr::from(&Param::<f64>::new(1, "rate"));
+    let mut wait = Expr::from(&Param::<f64>::new(2, "wait_ns"));
+    let min_cycles = (100.0 * clock).round() as i64;
+    let max_cycles = (200_000.0 * clock).round() as i64;
+    for _ in 0..shots {
+        drive_calibrated(&mut control, flip)?;
+        variable_wait(
+            &mut control,
+            wait.clone() * clock,
+            min_cycles,
+            Some(max_cycles),
+        )?;
+        sync(&mut control, &mut acquisition)?;
+        let bit = readout_calibrated(&mut acquisition, measurement)?;
+        let mut request = submit_classical(
+            estimator,
+            &[
+                ClassicalArgument::Measurements(&[bit]),
+                ClassicalArgument::Numbers(&[shape]),
+                ClassicalArgument::Numbers(&[rate]),
+                ClassicalArgument::Numbers(&[wait]),
+            ],
+        )?;
+        let reply = wait_classical(&mut request, None)?;
+        let [
+            ClassicalAnswer::Number(next_shape),
+            ClassicalAnswer::Number(next_rate),
+            ClassicalAnswer::Number(next_wait),
+        ] = reply.answers.as_slice()
+        else {
+            return Err(BuildError::InvalidInput(
+                "the estimator returns three numbers",
+            ));
+        };
+        shape = next_shape.clone();
+        rate = next_rate.clone();
+        wait = next_wait.clone();
 
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            builder.if_(bit, |builder, excited| {
-                if excited {
-                    builder.drive_calibrated(&mut drive, flip)?;
-                }
-                Ok(())
-            })?;
+        sync(&mut control, &mut acquisition)?;
+        if bit {
+            drive_calibrated(&mut control, flip)?;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 // [/docs:tracking_kernel]
 
@@ -192,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut data: Value = serde_json::from_str(include_str!("../targets/transmon_surface17.json"))?;
     data["control_system"] = reference.control_system;
     let target = Target::from_json(data.to_string())?;
-    let kernel = track_t1(&target, 50, &estimator)?;
+    let kernel = track_t1(&target, 50, &estimator, target.clock_ghz())?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     // [/docs:compile]
 
@@ -223,7 +215,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:simulate_three]
     docs_snippets::region("simulate_three"); // docs:hide
-    let short = track_t1(&target, 3, &estimator)?;
+    let short = track_t1(&target, 3, &estimator, target.clock_ghz())?;
     let short = compile(&short, &CompileOptions::default())?.lower(&prior)?;
     let model = &reference.aged_points[0];
     let result = simulate(
@@ -308,15 +300,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:aged_playback]
     docs_snippets::region("aged_playback"); // docs:hide
-    let point = Kernel::new("t1_point", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-        let wait = Param::<f64>::new(0, "wait_ns");
-        let cycles = (Expr::from(&wait) * target.clock_ghz() + 0.5).cast(NumericType::I64);
-        builder.drive_calibrated(&mut drive, flip)?;
-        builder.wait(&mut drive, cycles)
-    })?;
+    #[kernel]
+    fn t1_point(clock: f64) {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+        let delay = Param::<f64>::new(0, "wait_ns");
+        let cycles = (Expr::from(&delay) * clock + 0.5).cast(NumericType::I64);
+        drive_calibrated(&mut control, flip)?;
+        wait(&mut control, cycles)?;
+    }
+    let point = t1_point(&target, target.clock_ghz())?;
     let point = compile(&point, &CompileOptions::default())?.lower(&[Argument::Float(20_000.0)])?;
     let calibrated = point.serialize()?;
     let mut populations = Vec::new();

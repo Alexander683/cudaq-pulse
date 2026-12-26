@@ -207,7 +207,7 @@ bind it:
 .. lang-only:: rust
 
    The Rust example reads the controller wiring from Python-exported targets
-   and passes the resolved output placement to the builder. The compiler
+   and passes the resolved output placement to the kernel. The compiler
    checks each coupling output's peak voltage and slew when the pulse
    values are bound, including the transitions to and from idle.
 

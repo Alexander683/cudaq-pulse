@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, CompileError, CompileOptions, CompiledKernel, Detail, Error, ErrorKind, Gate, Kernel,
-    NS, Param, Scheduled, Target,
-    builder::{CouplingPlacement, CouplingPump},
-    compile,
-    export::ExportOptions,
+    Argument, BuildResult, CompileError, CompileOptions, CompiledKernel, CouplingPlacement,
+    CouplingPump, Detail, Error, ErrorKind, Gate, NS, Param, Scheduled, Target, compile,
+    export::ExportOptions, kernel,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,61 +33,64 @@ impl CouplingOutput {
 }
 
 // [docs:transmon_line]
-fn detuned_ramsey(
+fn compile_detuned_ramsey(
     target: &Target,
     placement: CouplingPlacement,
 ) -> Result<CompiledKernel, Box<dyn std::error::Error>> {
-    let kernel = Kernel::new("detuned_ramsey", target, |builder| {
-        let z2 = builder.qudit(14)?;
-        let mut flux = builder.coupling_line_with_placement(&[z2], placement)?;
-        let mut drive = builder.drive_line(&z2)?;
-        let x90 = drive.calibration(builder, Gate::X90, [0, 1])?;
-        builder.drive_calibrated(&mut drive, x90)?;
-        builder.sync(&mut [(&mut flux).into(), (&mut drive).into()])?;
+    #[kernel]
+    fn detuned_ramsey(placement: CouplingPlacement) -> BuildResult<()> {
+        let z2 = qudit(14)?;
+        let mut flux = coupling_line_with_placement(&[z2], placement)?;
+        let mut control = drive_line(&z2)?;
+        let x90 = drive_calibration(&control, Gate::X90, [0, 1])?;
+        drive_calibrated(&mut control, x90)?;
+        sync(&mut flux, &mut control)?;
         let amplitude = Param::<f64>::new(0, "flux");
-        let detune = builder.gaussian_square(
+        let detune = gaussian_square(
             NS.checked_scale(80.0)?,
             amplitude.expr(),
             NS.checked_scale(8.0)?,
             NS.checked_scale(40.0)?,
         )?;
-        builder.drive_coupling(&mut flux, detune)?;
-        builder.sync(&mut [(&mut flux).into(), (&mut drive).into()])?;
-        builder.drive_calibrated(&mut drive, x90)
-    })?;
+        drive_coupling(&mut flux, detune)?;
+        sync(&mut flux, &mut control)?;
+        drive_calibrated(&mut control, x90)
+    }
+    let kernel = detuned_ramsey(target, placement)?;
     Ok(compile(&kernel, &CompileOptions::default())?)
 }
 // [/docs:transmon_line]
 
 // [docs:cat_line]
-fn hold(
+fn compile_hold(
     target: &Target,
     placement: CouplingPlacement,
 ) -> Result<CompiledKernel, Box<dyn std::error::Error>> {
-    let kernel = Kernel::new("hold", target, |builder| {
-        let storage = builder.qudit(0)?;
-        let buffer = builder.qudit(1)?;
-        let mut pump = builder.coupling_line_with_placement(&[storage, buffer], placement)?;
-        let mut buffer_drive = builder.drive_line(&buffer)?;
-        let tone = builder.coupling_tone(
+    #[kernel]
+    fn hold(placement: CouplingPlacement) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let mut pump = coupling_line_with_placement(&[storage, buffer], placement)?;
+        let mut buffer_drive = drive_line(&buffer)?;
+        let tone = coupling_tone(
             &pump,
             CouplingPump {
                 frequency_hz: 1.0e9,
                 followers: [(0, 2), (1, -1)],
             },
         )?;
-        builder.sync(&mut [(&mut pump).into(), (&mut buffer_drive).into()])?;
+        sync(&mut pump, &mut buffer_drive)?;
         let amplitude = Param::<f64>::new(0, "pump");
-        let pulse = builder.gaussian_square(
+        let pulse = gaussian_square(
             NS.checked_scale(200.0)?,
             amplitude.expr(),
             NS.checked_scale(8.0)?,
             NS.checked_scale(160.0)?,
         )?;
-        builder.drive_coupling_with_tone(&mut pump, pulse, tone)?;
-        let pulse = builder.square(NS.checked_scale(200.0)?, 0.1)?;
-        builder.drive(&mut buffer_drive, pulse)
-    })?;
+        drive_coupling_with_tone(&mut pump, pulse, tone)?;
+        drive(&mut buffer_drive, square(NS.checked_scale(200.0)?, 0.1)?)
+    }
+    let kernel = hold(target, placement)?;
     Ok(compile(&kernel, &CompileOptions::default())?)
 }
 // [/docs:cat_line]
@@ -145,13 +146,13 @@ fn show_voltage_limit(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("transmon_line");
     let transmons = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
-    let ramsey = detuned_ramsey(&transmons, CouplingPlacement::default())?;
+    let ramsey = compile_detuned_ramsey(&transmons, CouplingPlacement::default())?;
     let program = ramsey.lower(&[Argument::Float(0.05)])?;
     show_lines(&program, &[14])?;
 
     docs_snippets::region("cat_line");
     let cats = Target::from_json(include_str!("../targets/cat_chain_2.json"))?;
-    let pump = hold(&cats, CouplingPlacement::default())?;
+    let pump = compile_hold(&cats, CouplingPlacement::default())?;
     let program = pump.lower(&[Argument::Float(0.05)])?;
     show_lines(&program, &[0, 1])?;
 
@@ -165,8 +166,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         include_str!("../targets/coupling_lines_cat-qubits_wired.json"),
         &[0, 1],
     )?;
-    let ramsey = detuned_ramsey(&transmons, flux.placement())?;
-    let hold = hold(&cats, pump.placement())?;
+    let ramsey = compile_detuned_ramsey(&transmons, flux.placement())?;
+    let hold = compile_hold(&cats, pump.placement())?;
     let safe_flux = ramsey.lower(&[Argument::Float(0.05)])?;
     let safe_pump = hold.lower(&[Argument::Float(0.05)])?;
     println!(

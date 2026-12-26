@@ -2,26 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Error, EventKind, Gate, Kernel, NS, Schedule, Scheduled, Target,
-    compile,
+    CompileOptions, Error, EventKind, Gate, NS, Schedule, Scheduled, Target, compile,
     export::{ControllerProgram, EventKind as ControllerEventKind, ExportOptions, Format},
+    kernel,
     system::QuantumSystem,
 };
 use serde_json::json;
 
 // [docs:kernel]
-fn drive_and_measure(chip: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("drive_and_measure", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let envelope = kernel.gaussian(NS.checked_scale(40.0)?, 0.5, NS.checked_scale(10.0)?)?;
-        kernel.drive(&mut drive, envelope)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = kernel.square(NS.checked_scale(200.0)?, 0.05)?;
-        kernel.readout(&mut readout, probe)?;
-        Ok(())
-    })
+#[kernel]
+fn drive_and_measure() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let envelope = gaussian(NS.checked_scale(40.0)?, 0.5, NS.checked_scale(10.0)?)?;
+    drive(&mut control, envelope)?;
+    sync(&mut control, &mut acquisition)?;
+    readout(&mut acquisition, square(NS.checked_scale(200.0)?, 0.05)?)?;
 }
 // [/docs:kernel]
 
@@ -58,16 +55,14 @@ fn concurrent_drives(scheduled: &Scheduled, limit: i32) -> Result<Vec<(i64, i32)
 // [/docs:lane_check]
 
 // [docs:flip_four]
-fn flip_four(chip: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("flip_four", chip, |kernel| {
-        for carrier in 0..4 {
-            let qudit = kernel.qudit(carrier)?;
-            let mut drive = kernel.drive_line(&qudit)?;
-            let flip = drive.calibration(kernel, Gate::X, [0, 1])?;
-            kernel.drive_calibrated(&mut drive, flip)?;
-        }
-        Ok(())
-    })
+#[kernel]
+fn flip_four() {
+    for carrier in 0..4 {
+        let qudit = qudit(carrier)?;
+        let mut control = drive_line(&qudit)?;
+        let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+        drive_calibrated(&mut control, flip)?;
+    }
 }
 // [/docs:flip_four]
 
