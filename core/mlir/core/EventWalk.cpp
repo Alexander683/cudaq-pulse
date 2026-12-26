@@ -458,11 +458,15 @@ std::vector<AcquisitionWindow> acquisitionWindows(mlir::ModuleOp module) {
       round = 1;
       auto next = scheduledStart(probe, iteration);
       round = 0;
-      int64_t shift = 0;
-      if (next && __builtin_sub_overflow(*next, *start, &shift))
-        throw std::overflow_error("an acquisition loop shift overflows cycles");
-      window.rounds.push_back(
-          {count, next ? std::optional{shift} : std::nullopt});
+      std::optional<int64_t> shift;
+      if (next) {
+        int64_t delta;
+        if (__builtin_sub_overflow(*next, *start, &delta))
+          throw std::overflow_error(
+              "an acquisition loop shift overflows cycles");
+        shift = delta;
+      }
+      window.rounds.push_back({count, shift});
     }
     out.push_back(std::move(window));
   });
