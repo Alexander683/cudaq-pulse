@@ -63,7 +63,8 @@ def test_a_new_python_case_without_a_rust_twin_entry_fails(monkeypatch, capsys):
 
 def test_rust_gate_prefers_a_verified_main_artifact_and_can_bootstrap_from_staging(monkeypatch):
     filename = ROOT / "tools" / "rust-callgrind-baseline.py"
-    baseline = run_path(str(filename))["baseline"]
+    resolver = run_path(str(filename))
+    baseline = resolver["baseline"]
     repository = "owner/repo"
     stage, stable, fork = "staging/rust-frontend", "main", "someone/fork"
     records = {1: (stage, repository), 2: (stable, repository), 3: (stable, fork)}
@@ -91,9 +92,7 @@ def test_rust_gate_prefers_a_verified_main_artifact_and_can_bootstrap_from_stagi
             "conclusion": "success",
             "head_sha": str(run_id) * 40,
             "head_branch": branch,
-            "path": ".github/workflows/ci.yml"
-            if branch == stable
-            else ".github/workflows/rust-callgrind.yml",
+            "path": resolver["CI"] if branch == stable else resolver["STANDALONE"],
             "event": "push",
             "repository": {"full_name": repository},
             "head_repository": {"full_name": head_repository},
