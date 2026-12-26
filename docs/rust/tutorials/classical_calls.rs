@@ -5,8 +5,9 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Cond, Error, Gate, Kernel, Target, compile,
+    CompileOptions, Cond, Error, Gate, Target, compile,
     export::{ControllerProgram, ExportOptions},
+    kernel,
     simulation::{ClassicalHandler, Complex64, CpuProgramOptions, SimOptions, simulate},
     system::QuantumSystem,
     wire::Value as WireValue,
@@ -64,40 +65,31 @@ fn decode_bit(request: &[WireValue]) -> Result<Vec<WireValue>, Error> {
 // [/docs:declare]
 
 // [docs:deadline]
-fn correct_if_needed<'target>(
-    target: &'target Target,
-    carrier: i64,
-    decode: &ClassicalFunction,
-) -> BuildResult<Kernel<'target>> {
-    Kernel::new("correct_if_needed", target, |kernel| {
-        let qudit = kernel.qudit(carrier)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let flip = drive.calibration(kernel, Gate::X, [0, 1])?;
-        let measurement = readout.calibration(kernel, [0, 1])?;
+#[kernel]
+fn correct_if_needed(carrier: i64, decode: &ClassicalFunction) -> BuildResult<()> {
+    let qudit = qudit(carrier)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+    let measurement = readout_calibration(&acquisition, [0, 1])?;
 
-        let outcome = kernel.readout_calibrated(&mut readout, measurement)?;
-        let mut request =
-            kernel.submit_classical(decode, &[ClassicalArgument::Measurements(&[outcome])])?;
-        let reply = kernel.wait_classical(&mut request, Some(4000.0))?;
-        let (Some(in_time), [ClassicalAnswer::Bit(answer)]) =
-            (reply.in_time, reply.answers.as_slice())
-        else {
-            return Err(BuildError::InvalidInput(
-                "decoder needs one reply bit and a timeout flag",
-            ));
-        };
+    let outcome = readout_calibrated(&mut acquisition, measurement)?;
+    let mut request = submit_classical(decode, &[ClassicalArgument::Measurements(&[outcome])])?;
+    let reply = wait_classical(&mut request, Some(4000.0))?;
+    let (Some(in_time), [ClassicalAnswer::Bit(answer)]) = (reply.in_time, reply.answers.as_slice())
+    else {
+        return Err(BuildError::InvalidInput(
+            "decoder needs one reply bit and a timeout flag",
+        ));
+    };
 
-        let arrived = Cond::from(in_time);
-        let needs_flip = (arrived.clone() & *answer) | (!arrived & Cond::from(outcome));
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.if_cond(&needs_flip, |kernel, reached| {
-            if reached {
-                kernel.drive_calibrated(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })
+    let arrived = Cond::from(in_time);
+    let needs_flip = (arrived.clone() & *answer) | (!arrived & Cond::from(outcome));
+    sync(&mut control, &mut acquisition)?;
+    if &needs_flip {
+        drive_calibrated(&mut control, flip)?;
+    }
+    Ok(())
 }
 // [/docs:deadline]
 

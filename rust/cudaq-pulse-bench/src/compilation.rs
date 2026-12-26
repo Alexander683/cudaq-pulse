@@ -3,7 +3,7 @@
 
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalFunction,
-    ClassicalType, CompileOptions, DriveLine, Kernel, KernelBuilder, Measurement, ReadoutLine,
+    ClassicalType, CompileOptions, DriveLine, Kernel, KernelBuilder, LoopMode, Measurement,
     Schedule, Scheduled, Target, compile, kernel,
 };
 use std::{
@@ -94,7 +94,7 @@ impl PreparedCompilation {
             CompilationCase::ConstantToneChains => {
                 Kernel::new("chains", &self.target, constant_tone_chains)
             }
-            CompilationCase::KeptRequests => Kernel::new("kept", &self.target, kept_requests),
+            CompilationCase::KeptRequests => kept(&self.target),
         }
         .expect("record the compilation benchmark")
     }
@@ -163,45 +163,40 @@ fn decode_bit(
     Ok(bit)
 }
 
-fn conditional_drive(
-    builder: &mut KernelBuilder<'_>,
-    function: &ClassicalFunction,
-    drive: &mut DriveLine,
-    readout: &mut ReadoutLine,
-    length: i64,
-    amplitude: f64,
-) -> BuildResult<()> {
-    let probe = builder.square(16, 0.05)?;
-    let observed = builder.readout(readout, probe)?;
-    let bit = decode_bit(builder, function, observed)?;
-    builder.if_(bit, |builder, then_arm| {
-        if then_arm {
-            let square = builder.square(length, amplitude)?;
-            builder.drive(drive, square)?;
-        }
-        Ok(())
-    })
-}
-
-fn kept_requests(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = builder.qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
-    let mut readout = builder.readout_line(&qudit)?;
+#[kernel]
+fn kept() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
     let mut ask = ClassicalFunction::new("perf_gate_ask", 10.0);
     ask.args = vec![ClassicalType::Bits(1)];
     ask.results = vec![ClassicalType::Bits(1)];
-    builder.repeat(0, 100, 1, |builder| {
-        let probe = builder.square(8, 0.05)?;
-        let observed = builder.readout(&mut readout, probe)?;
-        builder.if_(observed, |builder, then_arm| {
-            if then_arm {
-                builder.repeat(0, 7, 1, |builder| {
-                    conditional_drive(builder, &ask, &mut drive, &mut readout, 20, 0.1)
-                })
-            } else {
-                conditional_drive(builder, &ask, &mut drive, &mut readout, 8, 0.2)
+    repeat(0..100, LoopMode::Recorded, {
+        let observed = readout(&mut acquisition, square(8, 0.05)?)?;
+        if observed {
+            repeat(0..7, LoopMode::Recorded, {
+                let observed = readout(&mut acquisition, square(16, 0.05)?)?;
+                let mut call =
+                    submit_classical(&ask, &[ClassicalArgument::Measurements(&[observed])])?;
+                let decoded = wait_classical(&mut call, None)?;
+                let ClassicalAnswer::Bit(bit) = decoded.answers[0] else {
+                    unreachable!("the decoder returns one bit");
+                };
+                if bit {
+                    drive(&mut control, square(20, 0.1)?)?;
+                }
+            })?;
+        } else {
+            let observed = readout(&mut acquisition, square(16, 0.05)?)?;
+            let mut call = submit_classical(&ask, &[ClassicalArgument::Measurements(&[observed])])?;
+            let decoded = wait_classical(&mut call, None)?;
+            let ClassicalAnswer::Bit(bit) = decoded.answers[0] else {
+                unreachable!("the decoder returns one bit");
+            };
+            if bit {
+                drive(&mut control, square(8, 0.2)?)?;
             }
-        })
+        }
     })
 }
 
