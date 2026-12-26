@@ -226,7 +226,8 @@ pub struct Target {
 
 #[derive(Clone, Debug)]
 struct TargetData {
-    document: Value,
+    // Calibration and layout updates share the unchanged JSON field values.
+    document: BTreeMap<String, Arc<Value>>,
     carrier_count: usize,
     carrier_ids: Vec<i64>,
     clock_ghz: f64,
@@ -247,8 +248,12 @@ struct TargetData {
 
 impl Target {
     pub(crate) fn cpu_only_model(&self) -> Option<&'static str> {
-        (self.data.document["simulation_model"].as_str() == Some("neutral_atom"))
-            .then_some("NeutralAtomModel")
+        let model = self
+            .data
+            .document
+            .get("simulation_model")
+            .and_then(|value| value.as_str());
+        (model == Some("neutral_atom")).then_some("NeutralAtomModel")
     }
 
     pub(crate) fn export_control_system(&self) -> &Value {
@@ -256,8 +261,10 @@ impl Target {
     }
 
     pub(crate) fn export_coupling_lines(&self) -> &[Value] {
-        self.data.document["coupling_lines"]
-            .as_array()
+        self.data
+            .document
+            .get("coupling_lines")
+            .and_then(|value| value.as_array())
             .expect("validated target coupling lines")
     }
 
@@ -566,14 +573,22 @@ impl Target {
             ));
         }
 
+        let shot_hardware = crate::compiler::ShotHardware::from_target(
+            &document["control_system"],
+            &wire.readout_depletion_ns,
+        )
+        .map(Arc::new);
+        let Value::Object(document) = document else {
+            unreachable!("validated target object")
+        };
+        let document = document
+            .into_iter()
+            .map(|(name, value)| (name, Arc::new(value)))
+            .collect();
         Ok(Self {
             bare_unit_reference_hz: None,
             acquisition_timing: Default::default(),
-            shot_hardware: crate::compiler::ShotHardware::from_target(
-                &document["control_system"],
-                &wire.readout_depletion_ns,
-            )
-            .map(Arc::new),
+            shot_hardware,
             system_readout_crosstalk: None,
             linear_drives: None,
             data: Arc::new(TargetData {
@@ -601,7 +616,13 @@ impl Target {
     /// Return the canonical `cudaq-pulse.target/1` JSON without a trailing newline.
     pub fn canonical_json(&self) -> String {
         let mut result = String::new();
-        write_json(&self.data.document, &mut result);
+        write_json_fields(
+            self.data
+                .document
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_ref())),
+            &mut result,
+        );
         result
     }
 
@@ -712,7 +733,8 @@ impl Target {
 
     pub(crate) fn replace_layout(&mut self, layout: &[i64]) {
         let data = Arc::make_mut(&mut self.data);
-        data.document["layout"] = serde_json::json!(layout);
+        *data.document.get_mut("layout").expect("validated layout") =
+            Arc::new(serde_json::json!(layout));
         data.layout = layout.to_vec();
     }
 
@@ -725,7 +747,10 @@ impl Target {
             .iter()
             .map(|(name, source)| (name.clone(), Value::String(source.clone())))
             .collect();
-        data.document["calibration_definitions"] = Value::Object(document);
+        *data
+            .document
+            .get_mut("calibration_definitions")
+            .expect("validated calibration definitions") = Arc::new(Value::Object(document));
         data.calibration_definitions = definitions;
     }
 
@@ -1011,22 +1036,29 @@ pub(crate) fn write_json(value: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Object(fields) => {
-            out.push('{');
             // Sort explicitly to keep the representation stable even when
             // serde_json's preserve_order feature is enabled by a caller.
             let mut fields = fields.iter().collect::<Vec<_>>();
             fields.sort_unstable_by_key(|(key, _)| *key);
-            for (index, (key, value)) in fields.into_iter().enumerate() {
-                if index != 0 {
-                    out.push(',');
-                }
-                write_string(key, out);
-                out.push(':');
-                write_json(value, out);
-            }
-            out.push('}');
+            write_json_fields(
+                fields.into_iter().map(|(key, value)| (key.as_str(), value)),
+                out,
+            );
         }
     }
+}
+
+fn write_json_fields<'a>(fields: impl Iterator<Item = (&'a str, &'a Value)>, out: &mut String) {
+    out.push('{');
+    for (index, (key, value)) in fields.enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        write_string(key, out);
+        out.push(':');
+        write_json(value, out);
+    }
+    out.push('}');
 }
 
 fn write_string(value: &str, out: &mut String) {
