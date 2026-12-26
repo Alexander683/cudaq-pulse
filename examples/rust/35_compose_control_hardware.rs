@@ -6,10 +6,11 @@
 use std::{fmt::Write, rc::Rc};
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, NS, Target, compile,
+    BuildResult, CompileOptions, NS, Target, compile,
     electronics::{
         Dac, DigitalLink, Line, Memory, Output, Rack, Reference, Sequencer, Stage, Tones, Wire,
     },
+    kernel,
 };
 use cudaq_pulse_examples::{
     ExampleResult,
@@ -120,6 +121,22 @@ fn build_rack() -> Rack {
     }
 }
 
+#[kernel]
+fn active_reset() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let mut readout = readout_line(&qudit)?;
+    let flip = gaussian(NS.checked_scale(40.0)?, 0.5, 10.0)?;
+    drive(&mut drive, flip)?;
+    sync(&mut drive, &mut readout)?;
+    let probe = square(NS.checked_scale(400.0)?, 0.05)?;
+    let measured = readout(&mut readout, probe)?;
+    if measured {
+        drive(&mut drive, flip)?;
+    }
+    Ok(())
+}
+
 fn main() -> ExampleResult {
     let rack = build_rack();
     let derived = rack.derive()?;
@@ -139,22 +156,7 @@ fn main() -> ExampleResult {
         [28.0; 3]
     );
 
-    let kernel = Kernel::new("active_reset", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = builder.gaussian(NS.checked_scale(40.0)?, 0.5, 10.0)?;
-        builder.drive(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = builder.square(NS.checked_scale(400.0)?, 0.05)?;
-        let measured = builder.readout(&mut readout, probe)?;
-        builder.if_(measured, |builder, excited| {
-            if excited {
-                builder.drive(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })?;
+    let kernel = active_reset(&target)?;
     let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let events = scheduled_events(&scheduled)?;
     let clock = target.clock_ghz();
