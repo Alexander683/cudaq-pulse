@@ -985,12 +985,12 @@ Besides the control flow above, a kernel body may use:
 
 .. lang-only:: rust
 
-   Use ``kernel.check(n > 0, "msg")?`` to check a host value during
-   recording. Use ``pulse::ensure!(kernel, n > 0, "invalid count: {n}")?``
-   to format the error only when the check fails. The error carries the
-   source location of the check.
+   Use ``assert!(n > 0, "invalid count: {n}")`` inside a ``#[kernel]``
+   function to check a host value during recording. A failed assertion
+   returns a compilation diagnostic with the formatted message and source
+   location of the check.
 
-   Use ``kernel.sync(&mut pulse::lines![[&mut d0, &mut d1], (&mut d2,)])?``
+   Use ``sync(&mut pulse::lines![[&mut d0, &mut d1], (&mut d2,)])?``
    to synchronize a nested group of line references in order.
 
    Fetch a line inside an arm when only that arm uses it. Fetch a shared

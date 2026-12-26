@@ -4,8 +4,9 @@
 use proc_macro2::Span;
 use quote::format_ident;
 use syn::{
-    Block, Expr, ExprCall, FnArg, Ident, Item, ItemFn, Lifetime, ReturnType, parse_quote,
-    parse_quote_spanned,
+    Attribute, Block, Expr, ExprCall, FnArg, Ident, Item, ItemFn, Lifetime, Macro, ReturnType,
+    Stmt, parse_quote, parse_quote_spanned,
+    spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
 
@@ -58,9 +59,45 @@ struct Operations<'a> {
     lowered: usize,
 }
 
+impl Operations<'_> {
+    fn lower_assertion(&mut self, mac: &Macro, attrs: &[Attribute]) -> Option<Expr> {
+        if !mac.path.is_ident("assert") {
+            return None;
+        }
+        self.lowered += 1;
+        let builder = self.builder;
+        let args = &mac.tokens;
+        Some(parse_quote_spanned! {mac.path.span()=> #(#attrs)* {
+            ::cudaq_pulse::ensure!(#builder, #args)?;
+        }})
+    }
+}
+
 impl VisitMut for Operations<'_> {
+    fn visit_stmt_mut(&mut self, statement: &mut Stmt) {
+        let lowered = match statement {
+            Stmt::Macro(mac) => self
+                .lower_assertion(&mac.mac, &mac.attrs)
+                .map(|assertion| Stmt::Expr(assertion, mac.semi_token)),
+            _ => None,
+        };
+        if let Some(lowered) = lowered {
+            *statement = lowered;
+            return;
+        }
+        visit_mut::visit_stmt_mut(self, statement);
+    }
+
     fn visit_expr_mut(&mut self, expression: &mut Expr) {
         if matches!(expression, Expr::Closure(_) | Expr::Async(_)) {
+            return;
+        }
+        let assertion = match expression {
+            Expr::Macro(mac) => self.lower_assertion(&mac.mac, &mac.attrs),
+            _ => None,
+        };
+        if let Some(assertion) = assertion {
+            *expression = assertion;
             return;
         }
         let before = self.lowered;

@@ -154,7 +154,7 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::host_iterators_and_collections_m
 [constructs.tracing_assertions]
 python = "assert and raise while tracing give a CompilationError(\"assertion failed in kernel: …\")"
 source = "kernels.rst:827-828"
-rust = "k.check(cond, \"msg\")? gives Error::Compilation with the same text; pulse::ensure! in the macro"
+rust = "assert!(cond, \"msg\") in a bare kernel reports a recording error with the message and source location"
 status = "done"
 test = "rust/cudaq-pulse/tests/kernel_macro.rs::tracing_assertions_preserve_the_python_diagnostic_and_success_words"
 

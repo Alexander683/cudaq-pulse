@@ -483,12 +483,14 @@ fn host_iterators_and_collections_match_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn tracing_assertion(k: &mut KernelBuilder<'_>, duration: i64) -> BuildResult<()> {
-    pulse::ensure!(k, duration >= 20, "{duration} cycles, need 20")?;
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let pulse = k.square(duration, 0.25)?;
-    k.drive(&mut drive, pulse)
+fn tracing_assertion(duration: i64, formatted: &mut bool) {
+    let () = assert!(duration >= 20, "{duration} cycles, need {}", {
+        *formatted = true;
+        20
+    });
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    drive(&mut control, square(duration, 0.25)?)?;
 }
 
 #[test]
@@ -501,11 +503,20 @@ fn tracing_assertions_preserve_the_python_diagnostic_and_success_words() -> Buil
         .iter()
         .map(|word| word.as_i64().unwrap())
         .collect::<Vec<_>>();
-    let observed = words(|k| tracing_assertion(k, 40))?;
-    assert_eq!(observed, expected);
-    packed_opcodes::report("tracing_assertion", &observed);
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let mut formatted = false;
+    let observed = tracing_assertion(&target, 40, &mut formatted)?;
+    assert!(!formatted);
+    assert_eq!(observed.packed_words(), expected);
+    packed_opcodes::report("tracing_assertion", observed.packed_words());
 
-    let error = words(|k| tracing_assertion(k, 10)).unwrap_err();
+    let error = tracing_assertion(&target, 10, &mut formatted)
+        .err()
+        .expect("a failed recording assertion");
+    assert!(formatted);
     assert_eq!(
         error.to_string(),
         "assertion failed in kernel: 10 cycles, need 20"
@@ -520,20 +531,19 @@ fn tracing_assertions_preserve_the_python_diagnostic_and_success_words() -> Buil
     );
     assert_eq!(error.error_code(), Some(pulse::ErrorCode::KernelRaised));
 
-    let builder = KernelBuilder::new(2.0)?;
-    let line = line!() + 1;
-    let bare = pulse::ensure!(builder, false).unwrap_err();
+    let line = line!() + 3;
+    #[pulse::kernel]
+    fn failed_assertion() {
+        assert!(false);
+    }
+    let bare = failed_assertion(&target)
+        .err()
+        .expect("a failed recording assertion");
     assert_eq!(bare.to_string(), "assertion failed in kernel");
     let pulse::BuildError::AssertionFailed { location, .. } = bare else {
         panic!("expected a recording assertion");
     };
     assert_eq!((location.file(), location.line()), (file!(), line));
-    let mut formatted = false;
-    pulse::ensure!(builder, true, "{}", {
-        formatted = true;
-        "evaluated"
-    })?;
-    assert!(!formatted);
     Ok(())
 }
 

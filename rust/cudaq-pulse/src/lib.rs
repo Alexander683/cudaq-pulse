@@ -54,6 +54,8 @@ pub mod __rt;
 /// An expression such
 /// as `let amplitude = if measured { 0.5 } else { 0.0 };` creates a
 /// [Chosen] value. A `bool` condition uses the selected host branch.
+/// An unqualified `assert!` checks a host value during recording and returns
+/// an error with the assertion's source location if it fails.
 ///
 /// ```compile_fail
 /// use cudaq_pulse::{BuildResult, KernelBuilder, kernel};
