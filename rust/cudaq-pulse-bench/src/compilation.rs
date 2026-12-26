@@ -118,9 +118,14 @@ impl PreparedCompilation {
         .expect("lower the benchmark kernel")
     }
 
-    /// Record and compile one program on this prepared target.
-    pub fn run_one(&self) -> Scheduled {
+    fn run_one(&self) -> Scheduled {
         self.lower(&self.build())
+    }
+
+    /// Record and compile one program with the native boundary counters enabled.
+    #[cfg(feature = "count-ffi")]
+    pub fn run_counted_sample(&self) {
+        black_box(self.run_one());
     }
 
     pub fn run(&self) {

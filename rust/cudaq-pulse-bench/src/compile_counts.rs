@@ -4,7 +4,6 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     env, fs,
-    hint::black_box,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
@@ -53,7 +52,7 @@ fn measure(case: CompilationCase) -> ([u64; REPETITIONS], [usize; REPETITIONS]) 
     for (call, allocation) in calls.iter_mut().zip(&mut allocations) {
         let start_calls = ffi_metrics::calls();
         let start_allocations = ALLOCATIONS.load(Relaxed);
-        black_box(prepared.run_one());
+        prepared.run_counted_sample();
         *call = ffi_metrics::calls() - start_calls;
         *allocation = ALLOCATIONS.load(Relaxed) - start_allocations;
     }
@@ -67,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let crossings_within_budget = syndrome_calls
         .iter()
         .chain(&surface_calls)
-        .all(|&count| count <= 10 && count == syndrome_calls[0]);
+        .all(|&count| (1..=10).contains(&count) && count == syndrome_calls[0]);
     let constant_allocations = syndrome_allocations
         .iter()
         .chain(&surface_allocations)
@@ -84,5 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("| --- | --- | --- |");
     println!("| `compile_syndrome` | {syndrome_calls:?} | {syndrome_allocations:?} |");
     println!("| `compile_surface_d5` | {surface_calls:?} | {surface_allocations:?} |");
+    println!("\n| Check | Pass |\n| --- | --- |");
+    println!("| Equal crossing counts at or below 10 per compile | {crossings_within_budget} |");
+    println!("| Equal Rust allocation counts across both workloads | {constant_allocations} |");
     Ok(())
 }
