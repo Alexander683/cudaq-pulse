@@ -6,13 +6,13 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use cudaq_pulse::{
-    BuildError, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Error, Expr, Kernel, NS, NumericType, RoundDirection, Scheduled, SimOptions,
-    Target, US,
+    BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Error, Expr, NS, NumericType, RoundDirection, Scheduled, SimOptions, Target,
+    US,
     classical::emulation::{EmulationOptions, ServiceTime, Transport, emulate},
     compile,
     export::{CallManifest, ControllerCall, ExportOptions},
-    simulate,
+    kernel, simulate,
     simulation::{ClassicalHandler, Complex64, CpuProgramOptions},
     wire::Value,
 };
@@ -25,50 +25,104 @@ const UPDATE_T1: &str = "update_t1__1";
 const ROUNDS: usize = 3;
 const WAIT_BOUNDS_NS: [f64; 2] = [100.0, 20_000.0];
 
-fn decoded_feed_forward(target: &Target) -> ExampleResult<Scheduled> {
+#[kernel]
+fn decoded_feed_forward(decoder: &ClassicalFunction) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let mut readout = readout_line(&qudit)?;
+    let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+    let measured = readout(&mut readout, probe)?;
+    let mut call = submit_classical(decoder, &[ClassicalArgument::Measurements(&[measured])])?;
+    let reply = wait_classical(&mut call, Some(4_000.0))?;
+    let (Some(in_time), [ClassicalAnswer::Bit(correct)]) =
+        (reply.in_time, reply.answers.as_slice())
+    else {
+        return Err(BuildError::InvalidInput("decoder must return one bit"));
+    };
+    sync(&mut drive, &mut readout)?;
+    let flip = square(NS.checked_scale(20.0)?, PI / 20.0)?;
+    if in_time {
+        if *correct {
+            drive(&mut drive, flip)?;
+        }
+    } else if measured {
+        drive(&mut drive, flip)?;
+    }
+    Ok(())
+}
+
+fn schedule_decoded_feed_forward(target: &Target) -> ExampleResult<Scheduled> {
     let mut decoder = ClassicalFunction::new(DECODE, 4_500.0);
     decoder.minimum_ns = 3_000.0;
     decoder.nominal_ns = 3_500.0;
     decoder.args = vec![ClassicalType::Bits(1)];
     decoder.results = vec![ClassicalType::Bits(1)];
-    let kernel = Kernel::new("decoded_feed_forward", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        let measured = builder.readout(&mut readout, probe)?;
-        let mut call =
-            builder.submit_classical(&decoder, &[ClassicalArgument::Measurements(&[measured])])?;
-        let reply = builder.wait_classical(&mut call, Some(4_000.0))?;
-        let (Some(in_time), [ClassicalAnswer::Bit(correct)]) =
-            (reply.in_time, reply.answers.as_slice())
-        else {
-            return Err(BuildError::InvalidInput("decoder must return one bit"));
-        };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let flip = builder.square(NS.checked_scale(20.0)?, PI / 20.0)?;
-        builder.if_(in_time, |builder, timely| {
-            if timely {
-                builder.if_(*correct, |builder, needed| {
-                    if needed {
-                        builder.drive(&mut drive, flip)?;
-                    }
-                    Ok(())
-                })
-            } else {
-                builder.if_(measured, |builder, excited| {
-                    if excited {
-                        builder.drive(&mut drive, flip)?;
-                    }
-                    Ok(())
-                })
-            }
-        })
-    })?;
+    let kernel = decoded_feed_forward(target, &decoder)?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 
-fn track_t1(target: &Target) -> ExampleResult<Scheduled> {
+#[kernel]
+fn track_t1(update: &ClassicalFunction, clock: f64) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let mut readout = readout_line(&qudit)?;
+    let flip = square(NS.checked_scale(20.0)?, PI / 20.0)?;
+    let probe = square(NS.checked_scale(200.0)?, 0.05)?;
+    let step = round_duration((&mut drive).into(), 1_i64, RoundDirection::Up)?;
+    let cycles_per_us = round_duration((&mut drive).into(), US, RoundDirection::Up)?;
+    let [low, high] = WAIT_BOUNDS_NS.map(|ns| (clock * ns) as i64);
+
+    drive(&mut drive, flip)?;
+    wait(&mut drive, US.checked_scale(5.0)?)?;
+    let mut alpha = Expr::from(1.0);
+    let mut beta = Expr::from(5_000.0);
+    let mut wait_ns = Expr::from(5_000.0);
+    for _ in 0..ROUNDS {
+        sync(&mut drive, &mut readout)?;
+        let survived = readout(&mut readout, probe)?;
+        let mut call = submit_classical(
+            update,
+            &[
+                ClassicalArgument::Measurements(&[survived]),
+                ClassicalArgument::Numbers(&[alpha]),
+                ClassicalArgument::Numbers(&[beta]),
+                ClassicalArgument::Numbers(&[wait_ns]),
+            ],
+        )?;
+        let reply = wait_classical(&mut call, None)?;
+        let [
+            ClassicalAnswer::Number(next_alpha),
+            ClassicalAnswer::Number(next_beta),
+            ClassicalAnswer::Number(next_wait),
+        ] = reply.answers.as_slice()
+        else {
+            return Err(BuildError::InvalidInput(
+                "T1 update must return three numbers",
+            ));
+        };
+        alpha = next_alpha.clone();
+        beta = next_beta.clone();
+        sync(&mut drive, &mut readout)?;
+        if survived {
+            drive(&mut drive, flip)?;
+        }
+        drive(&mut drive, flip)?;
+
+        // The estimator returns nanoseconds. Play the nearest whole timestep
+        // and pass that actual wait to the next update.
+        let cycles = (next_wait.clone() * cycles_per_us)
+            .floor_div(1000)
+            .cast(NumericType::I64);
+        let wait = ((cycles + step / 2).floor_div(step) * step).cast(NumericType::F64);
+        variable_wait(&mut drive, wait.clone(), low, Some(high))?;
+        wait_ns = wait * 1000.0 / cycles_per_us as f64;
+    }
+    sync(&mut drive, &mut readout)?;
+    readout(&mut readout, probe)?;
+    Ok(())
+}
+
+fn schedule_track_t1(target: &Target) -> ExampleResult<Scheduled> {
     let mut update = ClassicalFunction::new(UPDATE_T1, 200.0);
     update.link = 1;
     update.args = vec![
@@ -78,68 +132,7 @@ fn track_t1(target: &Target) -> ExampleResult<Scheduled> {
         ClassicalType::F64,
     ];
     update.results = vec![ClassicalType::F64; 3];
-    let kernel = Kernel::new("track_t1", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = builder.square(NS.checked_scale(20.0)?, PI / 20.0)?;
-        let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-        let step = builder.round_duration((&mut drive).into(), 1_i64, RoundDirection::Up)?;
-        let cycles_per_us = builder.round_duration((&mut drive).into(), US, RoundDirection::Up)?;
-        let [low, high] = WAIT_BOUNDS_NS.map(|ns| (target.clock_ghz() * ns) as i64);
-
-        builder.drive(&mut drive, flip)?;
-        builder.wait(&mut drive, US.checked_scale(5.0)?)?;
-        let mut alpha = Expr::from(1.0);
-        let mut beta = Expr::from(5_000.0);
-        let mut wait_ns = Expr::from(5_000.0);
-        for _ in 0..ROUNDS {
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let survived = builder.readout(&mut readout, probe)?;
-            let mut call = builder.submit_classical(
-                &update,
-                &[
-                    ClassicalArgument::Measurements(&[survived]),
-                    ClassicalArgument::Numbers(&[alpha]),
-                    ClassicalArgument::Numbers(&[beta]),
-                    ClassicalArgument::Numbers(&[wait_ns]),
-                ],
-            )?;
-            let reply = builder.wait_classical(&mut call, None)?;
-            let [
-                ClassicalAnswer::Number(next_alpha),
-                ClassicalAnswer::Number(next_beta),
-                ClassicalAnswer::Number(next_wait),
-            ] = reply.answers.as_slice()
-            else {
-                return Err(BuildError::InvalidInput(
-                    "T1 update must return three numbers",
-                ));
-            };
-            alpha = next_alpha.clone();
-            beta = next_beta.clone();
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            builder.if_(survived, |builder, excited| {
-                if excited {
-                    builder.drive(&mut drive, flip)?;
-                }
-                Ok(())
-            })?;
-            builder.drive(&mut drive, flip)?;
-
-            // The estimator returns nanoseconds. Play the nearest whole timestep
-            // and pass that actual wait to the next update.
-            let cycles = (next_wait.clone() * cycles_per_us)
-                .floor_div(1000)
-                .cast(NumericType::I64);
-            let wait = ((cycles + step / 2).floor_div(step) * step).cast(NumericType::F64);
-            builder.variable_wait(&mut drive, wait.clone(), low, Some(high))?;
-            wait_ns = wait * 1000.0 / cycles_per_us as f64;
-        }
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.readout(&mut readout, probe)?;
-        Ok(())
-    })?;
+    let kernel = track_t1(target, &update, target.clock_ghz())?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 
@@ -236,8 +229,8 @@ fn print_artifact(artifact: &EmulatorArtifact, size: usize) {
 fn main() -> ExampleResult {
     let target = Target::from_json(include_str!("targets/classical_calls.json"))?;
     let export = ExportOptions::new(SYSTEM, &target);
-    let decoded = decoded_feed_forward(&target)?;
-    let tracker = track_t1(&target)?;
+    let decoded = schedule_decoded_feed_forward(&target)?;
+    let tracker = schedule_track_t1(&target)?;
     let decoded_bytes = decoded.export_emulator(&export, None)?;
     let tracker_bytes = tracker.export_emulator(&export, None)?;
     #[cfg(test)]

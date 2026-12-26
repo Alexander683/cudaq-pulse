@@ -6,8 +6,9 @@
 use std::f64::consts::PI;
 
 use cudaq_pulse::{
-    Argument, BuildError, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Error, Expr, Kernel, MS, NS, NumericType, Param, RoundDirection, S, Target,
+    Argument, BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction,
+    ClassicalType, CompileOptions, Error, Expr, MS, NS, NumericType, Param, RoundDirection, S,
+    Target,
     classical::{
         calibration::{
             frequency_update, ramsey_probability, ramsey_setting, survival_probability, t1_update,
@@ -15,7 +16,7 @@ use cudaq_pulse::{
         },
         calibration_loop::{Estimate, EstimateLog, ParameterStore},
     },
-    compile,
+    compile, kernel,
     simulation::{ClassicalHandler, CpuProgramOptions, SimOptions, simulate},
     system::drift::{OrnsteinUhlenbeck, QuditParameter, Telegraph},
     wire::Value as WireValue,
@@ -128,81 +129,81 @@ fn estimator(values: &[WireValue]) -> Result<Vec<WireValue>, Error> {
         .into())
 }
 
-fn binary_search(reference: &Reference, target: &Target) -> ExampleResult {
+#[kernel]
+fn binary_search(function: &ClassicalFunction, clock: f64) -> BuildResult<()> {
+    let q = qudit(0)?;
+    let mut d = drive_line(&q)?;
+    let mut r = readout_line(&q)?;
+    let flip = square(NS.checked_scale(PULSE_NS)?, PI / PULSE_NS)?;
+    let half = square(NS.checked_scale(PULSE_NS)?, PI / PULSE_NS / 2.0)?;
+    let probe = square(NS.checked_scale(200.0)?, 0.05)?;
+    let (wait, initial_phase) = ramsey_setting(0.0, 2e6, 0.1, None);
+    let first = round_duration(
+        (&mut d).into(),
+        NS.checked_scale(wait - PULSE_NS)?,
+        RoundDirection::Down,
+    )?;
+    let step = round_duration((&mut d).into(), 1_i64, RoundDirection::Up)?;
+    let [low, high] = WAIT_BOUNDS_NS.map(|ns| (ns * clock).round() as i64);
+    let mut mean = Expr::from(0.0);
+    let mut sigma = Expr::from(2e6);
+    let mut gap_ns = Expr::from(first as f64 / clock);
+    let mut phase = Expr::from(initial_phase);
+    drive(&mut d, half)?;
+    wait(&mut d, first)?;
+    shift_phase(d.tone(), PI - initial_phase)?;
+    drive(&mut d, half)?;
+    for _ in 0..2 {
+        sync(&mut d, &mut r)?;
+        let bit = readout(&mut r, probe)?;
+        let mut call = submit_classical(
+            function,
+            &[
+                ClassicalArgument::Measurements(&[bit]),
+                ClassicalArgument::Numbers(&[mean]),
+                ClassicalArgument::Numbers(&[sigma]),
+                ClassicalArgument::Numbers(&[gap_ns]),
+                ClassicalArgument::Numbers(&[phase]),
+            ],
+        )?;
+        let answer = wait_classical(&mut call, None)?;
+        let [
+            ClassicalAnswer::Number(next_mean),
+            ClassicalAnswer::Number(next_sigma),
+            ClassicalAnswer::Number(next_gap),
+            ClassicalAnswer::Number(next_phase),
+        ] = answer.answers.as_slice()
+        else {
+            return Err(BuildError::InvalidInput(
+                "frequency estimator must return four numbers",
+            ));
+        };
+        mean = next_mean.clone();
+        sigma = next_sigma.clone();
+        phase = next_phase.clone();
+        sync(&mut d, &mut r)?;
+        if bit {
+            drive(&mut d, flip)?;
+        }
+        drive(&mut d, half)?;
+        let nearest = (next_gap.clone() * clock).cast(NumericType::I64) + step / 2;
+        let gap = (nearest.floor_div(step) * step).cast(NumericType::F64);
+        variable_wait(&mut d, gap.clone(), low, Some(high))?;
+        gap_ns = gap / clock;
+        shift_phase(d.tone(), Expr::from(PI) - phase.clone())?;
+        drive(&mut d, half)?;
+    }
+    sync(&mut d, &mut r)?;
+    readout(&mut r, probe)?;
+    Ok(())
+}
+
+fn run_binary_search(reference: &Reference, target: &Target) -> ExampleResult {
     let mut function = ClassicalFunction::new("frequency_estimator", 300.0);
     function.args = [vec![ClassicalType::Bits(1)], vec![ClassicalType::F64; 4]].concat();
     function.results = vec![ClassicalType::F64; 4];
     let clock = target.clock_ghz();
-    let kernel = Kernel::new("binary_search", target, |k| {
-        let q = k.qudit(0)?;
-        let mut d = k.drive_line(&q)?;
-        let mut r = k.readout_line(&q)?;
-        let flip = k.square(NS.checked_scale(PULSE_NS)?, PI / PULSE_NS)?;
-        let half = k.square(NS.checked_scale(PULSE_NS)?, PI / PULSE_NS / 2.0)?;
-        let probe = k.square(NS.checked_scale(200.0)?, 0.05)?;
-        let (wait, initial_phase) = ramsey_setting(0.0, 2e6, 0.1, None);
-        let first = k.round_duration(
-            (&mut d).into(),
-            NS.checked_scale(wait - PULSE_NS)?,
-            RoundDirection::Down,
-        )?;
-        let step = k.round_duration((&mut d).into(), 1_i64, RoundDirection::Up)?;
-        let [low, high] = WAIT_BOUNDS_NS.map(|ns| (ns * clock).round() as i64);
-        let mut mean = Expr::from(0.0);
-        let mut sigma = Expr::from(2e6);
-        let mut gap_ns = Expr::from(first as f64 / clock);
-        let mut phase = Expr::from(initial_phase);
-        k.drive(&mut d, half)?;
-        k.wait(&mut d, first)?;
-        k.shift_phase(d.tone(), PI - initial_phase)?;
-        k.drive(&mut d, half)?;
-        for _ in 0..2 {
-            k.sync(&mut [(&mut d).into(), (&mut r).into()])?;
-            let bit = k.readout(&mut r, probe)?;
-            let mut call = k.submit_classical(
-                &function,
-                &[
-                    ClassicalArgument::Measurements(&[bit]),
-                    ClassicalArgument::Numbers(&[mean]),
-                    ClassicalArgument::Numbers(&[sigma]),
-                    ClassicalArgument::Numbers(&[gap_ns]),
-                    ClassicalArgument::Numbers(&[phase]),
-                ],
-            )?;
-            let answer = k.wait_classical(&mut call, None)?;
-            let [
-                ClassicalAnswer::Number(next_mean),
-                ClassicalAnswer::Number(next_sigma),
-                ClassicalAnswer::Number(next_gap),
-                ClassicalAnswer::Number(next_phase),
-            ] = answer.answers.as_slice()
-            else {
-                return Err(BuildError::InvalidInput(
-                    "frequency estimator must return four numbers",
-                ));
-            };
-            mean = next_mean.clone();
-            sigma = next_sigma.clone();
-            phase = next_phase.clone();
-            k.sync(&mut [(&mut d).into(), (&mut r).into()])?;
-            k.if_(bit, |k, excited| {
-                if excited {
-                    k.drive(&mut d, flip)?;
-                }
-                Ok(())
-            })?;
-            k.drive(&mut d, half)?;
-            let nearest = (next_gap.clone() * clock).cast(NumericType::I64) + step / 2;
-            let gap = (nearest.floor_div(step) * step).cast(NumericType::F64);
-            k.variable_wait(&mut d, gap.clone(), low, Some(high))?;
-            gap_ns = gap / clock;
-            k.shift_phase(d.tone(), Expr::from(PI) - phase.clone())?;
-            k.drive(&mut d, half)?;
-        }
-        k.sync(&mut [(&mut d).into(), (&mut r).into()])?;
-        k.readout(&mut r, probe)?;
-        Ok(())
-    })?;
+    let kernel = binary_search(target, &function, clock)?;
     let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let result = simulate(
         &scheduled,
@@ -380,15 +381,18 @@ fn track_drift(reference: &Reference) -> ExampleResult {
     Ok(())
 }
 
+#[kernel]
+fn t1_shot(cycles_per_ns: i64) -> BuildResult<()> {
+    let q = qudit(0)?;
+    let mut line = drive_line(&q)?;
+    let flip = square(NS.checked_scale(PULSE_NS)?, PI / PULSE_NS)?;
+    drive(&mut line, flip)?;
+    let wait = Param::<i64>::new(0, "wait_ns");
+    wait(&mut line, wait.expr() * cycles_per_ns)
+}
+
 fn check_playback(reference: &Reference, target: &Target) -> ExampleResult {
-    let t1_shot = Kernel::new("t1_shot", target, |k| {
-        let q = k.qudit(0)?;
-        let mut line = k.drive_line(&q)?;
-        let flip = k.square(NS.checked_scale(PULSE_NS)?, PI / PULSE_NS)?;
-        k.drive(&mut line, flip)?;
-        let wait = Param::<i64>::new(0, "wait_ns");
-        k.wait(&mut line, wait.expr() * target.clock_ghz() as i64)
-    })?;
+    let t1_shot = t1_shot(target, target.clock_ghz() as i64)?;
     let compiled = compile(&t1_shot, &CompileOptions::default())?;
     let point = compiled.lower(&[Argument::Integer(8000)])?;
     let full = simulate(
@@ -418,7 +422,7 @@ fn main() -> ExampleResult {
     let mut input: Value = serde_json::from_str(&transmon_target()?.canonical_json())?;
     input["control_system"] = reference.control_system.clone();
     let target = Target::from_json(input.to_string())?;
-    binary_search(&reference, &target)?;
+    run_binary_search(&reference, &target)?;
     track_drift(&reference)?;
     check_playback(&reference, &target)
 }
