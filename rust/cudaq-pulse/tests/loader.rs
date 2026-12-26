@@ -282,6 +282,31 @@ fn rebind_loaded_numbers_preserves_placement_and_prior_programs() {
 }
 
 #[test]
+fn rebind_checks_gaussian_sigma_after_a_valid_binding() {
+    let target = Target::from_json(TARGET).unwrap();
+    let source = str::from_utf8(NUMERIC).unwrap().replace(
+        "pulse.square %width, %first, %zero",
+        "pulse.gaussian %width, %second, %first",
+    );
+    let values = [
+        ("first", LoadValue::Float(4.0)),
+        ("width", LoadValue::Integer(16)),
+        ("second", LoadValue::Float(0.375)),
+    ];
+    let options = LoadOptions {
+        schedule: Some("asap"),
+        values: &values,
+        ..LoadOptions::new("shot", target.clock_ghz(), 2)
+    };
+    let program = load(source.as_bytes(), &target, &[2, 0], &options).unwrap();
+    let rebound = program.rebind(&[("first", LoadValue::Float(5.0))]).unwrap();
+    let error = rebound
+        .rebind(&[("first", LoadValue::Float(0.0))])
+        .unwrap_err();
+    assert!(error.to_string().contains("sigma must be positive"));
+}
+
+#[test]
 fn rebind_loaded_definitions_preserves_values_and_qudit_order() {
     let mut target: serde_json::Value = serde_json::from_str(TARGET).unwrap();
     target["calibration_definitions"] = serde_json::json!({ "x": CALIBRATION_X });

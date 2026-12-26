@@ -9,6 +9,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -28,6 +29,13 @@ struct cqp_module_s {
                cudaq_pulse::DecodedModule decoded)
       : context(std::move(context)), decoded(std::move(decoded)) {}
 
+  // Called under the handle mutex before an in-place IR mutation.
+  void clearCachedModuleState() {
+    cachedCpuProgram.reset();
+    amplitudeVerification.reset();
+    isAmplitudeBinding = false;
+  }
+
   std::mutex mutex;
   size_t readBytes = 0;
   std::shared_ptr<mlir::MLIRContext> context;
@@ -37,6 +45,10 @@ struct cqp_module_s {
   std::shared_ptr<const mlir::FrozenRewritePatternSet> rewritePatterns;
   // Protected by mutex. An in-place IR mutation must clear this entry.
   std::shared_ptr<const cqp_cached_cpu_program> cachedCpuProgram;
+  // A scheduled source and its amplitude bindings share verification of the
+  // first binding. Each result still has its own module and controller checks.
+  std::shared_ptr<std::atomic<bool>> amplitudeVerification;
+  bool isAmplitudeBinding = false;
 };
 
 #endif // CUDAQ_PULSE_C_HANDLE_H
