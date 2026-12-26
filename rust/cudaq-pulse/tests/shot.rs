@@ -150,6 +150,14 @@ fn acquisition_stop_cycles_follow_the_last_window_as_in_python() {
             }]
         );
         assert_eq!(scheduled.acquisition_end_cycles().unwrap(), Some(expected));
+        let timing = scheduled
+            .shot_timing(&cudaq_pulse::ShotTimingOptions::default())
+            .unwrap();
+        assert_eq!(
+            timing.program.as_nanoseconds(),
+            expected as f64 / target.clock_ghz()
+        );
+        assert_eq!(timing.readouts, 1);
     }
 }
 
@@ -360,4 +368,266 @@ fn invalid_return_delays_report_the_same_paths_as_python() {
         };
         assert_eq!(error.problems()[0].path, format!("{line_path}{field}"));
     }
+}
+
+#[test]
+fn bounded_shot_timing_matches_python_reset_and_depletion() {
+    use cudaq_pulse::{CompileOptions, NS, ShotReset, ShotTimingOptions, US, compile};
+
+    #[cudaq_pulse::kernel]
+    fn measure_twice() -> cudaq_pulse::BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = readout_line(&qudit)?;
+        let waveform = square(1000, 0.05)?;
+        readout(&mut line, waveform)?;
+        readout(&mut line, waveform)?;
+        Ok(())
+    }
+
+    let mut source = system_with_shot(json!({"overhead": 2000.0, "result_transfer": 50.0}));
+    source["qudits"][0]["readout"] = json!({"kind": "dispersive", "depletion_ns": 400.0});
+    source["qudits"][0]["label"] = json!("data");
+    source["qudits"][0]["t1_us"] = json!(30.0);
+    source["qudits"][0]["thermal_population"] = json!(0.01);
+    let system = QuantumSystem::from_dict(&source).unwrap();
+    let target = system.target().unwrap();
+    let scheduled = compile(&measure_twice(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+
+    let shot = scheduled
+        .shot_timing(&ShotTimingOptions::default())
+        .unwrap();
+    assert_eq!(shot.program, US);
+    assert_eq!(shot.overhead, NS.checked_scale(2000.0).unwrap());
+    assert_eq!(shot.transfer, NS.checked_scale(100.0).unwrap());
+    assert_eq!(shot.depletion, NS.checked_scale(400.0).unwrap());
+    assert_eq!(shot.total, NS.checked_scale(3500.0).unwrap());
+    assert_eq!(shot.readouts, 2);
+
+    for (reset, depletion, total) in [(300.0, 100.0, 3500.0), (500.0, 0.0, 3600.0)] {
+        let shot = scheduled
+            .shot_timing(&ShotTimingOptions {
+                reset: ShotReset::Wait(NS.checked_scale(reset).unwrap()),
+                ..ShotTimingOptions::default()
+            })
+            .unwrap();
+        assert_eq!(shot.depletion, NS.checked_scale(depletion).unwrap());
+        assert_eq!(shot.total, NS.checked_scale(total).unwrap());
+    }
+    let relaxed = scheduled
+        .shot_timing(&ShotTimingOptions {
+            reset: ShotReset::Relax { residual: 1e-3 },
+            ..ShotTimingOptions::default()
+        })
+        .unwrap();
+    assert!((relaxed.reset.as_nanoseconds() - 206_931.148_293_859_06).abs() < 1e-8);
+    assert_eq!(relaxed.depletion.as_nanoseconds(), 0.0);
+
+    source["qudits"][0]["t1_us"] = json!(0.0);
+    let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+    let scheduled = compile(&measure_twice(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let error = scheduled
+        .shot_duration(&ShotTimingOptions {
+            reset: ShotReset::Relax { residual: 1e-3 },
+            ..ShotTimingOptions::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("data has no T1"), "{error}");
+}
+
+#[test]
+fn bounded_shot_uses_the_common_period_on_the_program_clock() {
+    use cudaq_pulse::{CompileOptions, ShotTimingOptions, Target, compile};
+
+    #[cudaq_pulse::kernel]
+    fn across_controllers() -> cudaq_pulse::BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut drive_a = drive_line(&a)?;
+        let mut drive_b = drive_line(&b)?;
+        let waveform = square(1024, 0.05)?;
+        drive(&mut drive_a, waveform)?;
+        drive(&mut drive_b, waveform)
+    }
+
+    let data: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/line_delays.json")).unwrap();
+    let target = Target::from_json(data["mixed"]["target"].to_string()).unwrap();
+    let scheduled = compile(
+        &across_controllers(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let program = scheduled.duration().unwrap().as_nanoseconds();
+    let policies = |a: f64, b: f64| {
+        [
+            Some(
+                Shot::new(ShotOptions {
+                    overhead: 800.0,
+                    period: Some(a),
+                    ..ShotOptions::default()
+                })
+                .unwrap(),
+            ),
+            Some(
+                Shot::new(ShotOptions {
+                    overhead: 700.0,
+                    period: Some(b),
+                    ..ShotOptions::default()
+                })
+                .unwrap(),
+            ),
+        ]
+    };
+    for (a, b, common) in [
+        (300.0, 200.0, 600.0),
+        (1.5, 2.0, 6.0),
+        (0.5, 0.75, 1.5),
+        (100.1, 200.0, 200200.0),
+    ] {
+        let shot = scheduled
+            .shot_timing(&ShotTimingOptions {
+                controller_shots: Some(&policies(a, b)),
+                ..ShotTimingOptions::default()
+            })
+            .unwrap();
+        assert_eq!(shot.overhead.as_nanoseconds(), 800.0);
+        assert_eq!(shot.period.unwrap().as_nanoseconds(), common);
+        assert_eq!(
+            shot.total.as_nanoseconds(),
+            ((program + 800.0) / common).ceil() * common
+        );
+    }
+    let same = scheduled
+        .shot_timing(&ShotTimingOptions {
+            controller_shots: Some(&policies(100.1, 100.1)),
+            ..ShotTimingOptions::default()
+        })
+        .unwrap();
+    assert_eq!(same.period.unwrap().as_nanoseconds(), 100.1);
+
+    let rejected = scheduled
+        .shot_duration(&ShotTimingOptions {
+            controller_shots: Some(&policies(0.25, 0.75)),
+            ..ShotTimingOptions::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(rejected.contains("3/2 cycles"), "{rejected}");
+}
+
+#[test]
+fn bounded_shot_counts_acquisitions_without_expanding_retained_rounds() {
+    use cudaq_pulse::{CompileOptions, LoopMode, ShotTimingOptions, compile};
+
+    #[cudaq_pulse::kernel]
+    fn shots(rounds: i64) -> cudaq_pulse::BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = readout_line(&qudit)?;
+        repeat(0..rounds, LoopMode::Recorded, {
+            let waveform = square(16, 0.1)?;
+            readout(&mut line, waveform)?;
+            let signal = probe(&mut line, waveform)?;
+            acquire(
+                signal,
+                square(8, 1.0)?,
+                4,
+                &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]],
+            )?;
+        })
+    }
+
+    let target = QuantumSystem::from_dict(&system_with_shot(
+        json!({"result_transfer": 1.0, "overhead": 10.0}),
+    ))
+    .unwrap()
+    .target()
+    .unwrap();
+    let rounds = 1_000_000;
+    let scheduled = compile(&shots(&target, rounds).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let shot = scheduled
+        .shot_timing(&ShotTimingOptions::default())
+        .unwrap();
+    assert_eq!(shot.readouts, 2 * rounds as u64);
+    assert_eq!(shot.transfer.as_nanoseconds(), 2.0 * rounds as f64);
+    assert_eq!(shot.total.as_nanoseconds(), 18.0 * rounds as f64 + 10.0);
+}
+
+#[test]
+fn bounded_wait_after_readout_reserves_only_the_depletion_left_over() {
+    use cudaq_pulse::{
+        ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions,
+        LoopMode, ShotTimingOptions, compile,
+    };
+
+    #[cudaq_pulse::kernel]
+    fn readout_then_wait(
+        wait_length: &ClassicalFunction,
+        rounds: i64,
+        bound: Option<i64>,
+    ) -> cudaq_pulse::BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut drive = drive_line(&qudit)?;
+        let mut readout_line = readout_line(&qudit)?;
+        let waveform = square(300, 0.05)?;
+        repeat(0..rounds, LoopMode::Recorded, {
+            readout(&mut readout_line, waveform)?;
+            sync(&mut [(&mut drive).into(), (&mut readout_line).into()])?;
+            let mut request =
+                submit_classical(wait_length, &[ClassicalArgument::Numbers(&[1.0.into()])])?;
+            let reply = wait_classical(&mut request, None)?;
+            let [ClassicalAnswer::Number(cycles)] = reply.answers.as_slice() else {
+                unreachable!("wait_length returns one number");
+            };
+            variable_wait(&mut drive, cycles.clone(), 8, bound)?;
+            sync(&mut [(&mut drive).into(), (&mut readout_line).into()])?;
+        })
+    }
+
+    let mut source = system_with_shot(json!({}));
+    source["qudits"][0]["readout"] = json!({"kind": "dispersive", "depletion_ns": 400.0});
+    let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+    let mut wait_length = ClassicalFunction::new("wait_length", 60.0);
+    wait_length.args = vec![ClassicalType::F64];
+    wait_length.results = vec![ClassicalType::F64];
+    for rounds in [1, 3, 100_000] {
+        let kernel = readout_then_wait(&target, &wait_length, rounds, Some(200)).unwrap();
+        let scheduled = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let shot = scheduled
+            .shot_timing(&ShotTimingOptions::default())
+            .unwrap();
+        assert_eq!(shot.readouts, rounds as u64);
+        assert_eq!(shot.depletion.as_nanoseconds(), 300.0);
+        assert_eq!(
+            shot.program.as_nanoseconds(),
+            scheduled.latest_end_cycles().unwrap().unwrap() as f64 / 2.0
+        );
+    }
+    let unbounded = readout_then_wait(&target, &wait_length, 1, None).unwrap();
+    let scheduled = compile(&unbounded, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let failure = scheduled
+        .shot_duration(&ShotTimingOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        failure.contains("no latest end, so no longest shot"),
+        "{failure}"
+    );
 }

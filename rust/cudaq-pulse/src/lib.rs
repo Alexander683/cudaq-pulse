@@ -190,8 +190,8 @@ pub use builder::*;
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
     DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled,
-    StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled, ShotReset,
+    ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};
@@ -290,8 +290,8 @@ pub enum Error {
         violations: Vec<String>,
         minimum_pulses: controller::MinimumPulseReport,
     },
-    /// A shot timing calculation exceeds the supported cycle range.
-    InvalidShotTiming(&'static str),
+    /// The schedule or requested policy cannot describe a bounded shot.
+    InvalidShotTiming(String),
     /// The schedule cannot be represented in a controller report.
     UnsupportedControllerReport(&'static str),
     /// A string passed to the C API contains an interior NUL byte.

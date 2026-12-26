@@ -182,6 +182,12 @@ fn load_entry(
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
             acquisition_timing: target.acquisition_timing.clone(),
+            shot_hardware: target.shot_hardware.clone(),
+            shot_qudits: target
+                .shot_hardware
+                .as_ref()
+                .filter(|hardware| hardware.has_relaxation())
+                .map(|_| Arc::from(carriers)),
             loaded: None,
         },
         ArgumentBindings {

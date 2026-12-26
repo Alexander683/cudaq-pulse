@@ -665,13 +665,18 @@ impl QuantumSystem {
     pub fn target(&self) -> Result<crate::Target, SystemError> {
         let spectrum = match &self.compile_data {
             CompileData::Inline(spectrum) => spectrum,
-            CompileData::Registered { target, .. } => return Ok(target.as_ref().clone()),
+            CompileData::Registered { target, .. } => {
+                let mut target = target.as_ref().clone();
+                target.set_shot_system(self);
+                return Ok(target);
+            }
         };
         let value = target::document(self, spectrum)?;
         let bytes = serde_json::to_vec(&value).map_err(SystemError::Json)?;
         let mut target = crate::Target::from_json(bytes).map_err(SystemError::Target)?;
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
+        target.set_shot_system(self);
         let mut stop_dead_cycles = 0;
         let mut round_trip_ns = BTreeMap::new();
         let controllers = self

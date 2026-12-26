@@ -209,6 +209,7 @@ pub struct Target {
     data: Arc<TargetData>,
     bare_unit_reference_hz: Option<f64>,
     pub(crate) acquisition_timing: crate::controller::acquisition::AcquisitionTiming,
+    pub(crate) shot_hardware: Option<Arc<crate::compiler::ShotHardware>>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
 }
 
@@ -500,6 +501,11 @@ impl Target {
         Ok(Self {
             bare_unit_reference_hz: None,
             acquisition_timing: Default::default(),
+            shot_hardware: crate::compiler::ShotHardware::from_target(
+                &document["control_system"],
+                &wire.readout_depletion_ns,
+            )
+            .map(Arc::new),
             system_readout_crosstalk: None,
             data: Arc::new(TargetData {
                 document,
@@ -580,6 +586,11 @@ impl Target {
         data: Option<Arc<SystemReadoutCrosstalk>>,
     ) {
         self.system_readout_crosstalk = data;
+    }
+
+    pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
+        let hardware = self.shot_hardware.get_or_insert_with(Default::default);
+        Arc::make_mut(hardware).set_system(system);
     }
 
     pub(crate) fn unit_warning_carrier_hz(&self) -> f64 {

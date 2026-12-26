@@ -162,9 +162,7 @@ impl AcquisitionWindow {
                     .checked_mul(shift)
                     .and_then(|delta| end.checked_add(delta))
             })
-            .ok_or(Error::InvalidShotTiming(
-                "acquisition cycle count overflows",
-            ))
+            .ok_or_else(|| Error::InvalidShotTiming("acquisition cycle count overflows".into()))
     }
 }
 

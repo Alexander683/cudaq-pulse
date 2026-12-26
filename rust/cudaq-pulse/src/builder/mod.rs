@@ -895,6 +895,7 @@ pub struct Kernel<'a> {
     unit_warnings: Vec<UnitWarning>,
     pub(crate) used_links: Vec<i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    pub(crate) shot_qudits: Vec<i64>,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,
     pub(crate) op_count: usize,
@@ -927,6 +928,18 @@ impl<'a> Kernel<'a> {
             .map(|(_, id)| -id)
             .max()
             .unwrap_or_default();
+        let shot_qudits = target
+            .shot_hardware
+            .as_ref()
+            .filter(|hardware| hardware.has_relaxation())
+            .map(|_| {
+                builder
+                    .qudits
+                    .keys()
+                    .filter_map(|&(_, qudit)| (qudit >= 0).then_some(qudit))
+                    .collect()
+            })
+            .unwrap_or_default();
         let has_selects = builder
             .sources
             .iter()
@@ -946,6 +959,7 @@ impl<'a> Kernel<'a> {
                 .map_or_else(Vec::new, |state| state.warnings),
             used_links,
             broadcast_drive_lines: builder.broadcast_drive_lines,
+            shot_qudits,
             qudit_count: builder.qudit_count,
             slot_count,
             op_count: builder.op_count,

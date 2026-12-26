@@ -66,6 +66,15 @@ impl AcquisitionTiming {
         }
     }
 
+    pub(crate) fn stop_after(&self, window_end_cycles: i64) -> Result<i64, Error> {
+        window_end_cycles
+            .checked_add_unsigned(self.stop_dead_cycles)
+            .map(|stopped| stopped.max(0))
+            .ok_or_else(|| {
+                Error::InvalidShotTiming("acquisition stop cycle count overflows".into())
+            })
+    }
+
     pub(crate) fn has_return(&self, qudit: i64) -> bool {
         self.round_trip_ns
             .as_ref()
@@ -80,9 +89,9 @@ impl AcquisitionTiming {
     ) -> Result<i64, Error> {
         cycles
             .checked_add(self.return_cycles(qudit, clock_ghz)?)
-            .ok_or(Error::InvalidShotTiming(
-                "returned acquisition cycle count overflows",
-            ))
+            .ok_or_else(|| {
+                Error::InvalidShotTiming("returned acquisition cycle count overflows".into())
+            })
     }
 
     pub(crate) fn detector_delays(
@@ -115,7 +124,7 @@ impl AcquisitionTiming {
         let cycles = (ns * clock_ghz - 1e-9).ceil().max(0.0);
         if cycles >= i64::MAX as f64 {
             return Err(Error::InvalidShotTiming(
-                "detector return cycle count overflows",
+                "detector return cycle count overflows".into(),
             ));
         }
         Ok(cycles as i64)

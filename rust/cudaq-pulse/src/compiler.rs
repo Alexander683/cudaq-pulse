@@ -20,12 +20,15 @@ use crate::{
 
 mod idle;
 mod load;
+mod shot;
 
 pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
 };
 pub use load::load;
+pub(crate) use shot::ShotHardware;
+pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
 
 /// The native scheduling policy used to place the program's operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -265,6 +268,8 @@ pub struct Scheduled {
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     acquisition_timing: AcquisitionTiming,
+    shot_hardware: Option<Arc<ShotHardware>>,
+    shot_qudits: Option<Arc<[i64]>>,
     loaded: Option<Arc<load::LoadedRequest>>,
 }
 
@@ -367,13 +372,7 @@ impl Scheduled {
             latest = Some(latest.map_or(end, |previous: i64| previous.max(end)));
         }
         latest
-            .map(|end| {
-                end.checked_add_unsigned(self.acquisition_timing.stop_dead_cycles)
-                    .map(|stopped| stopped.max(0))
-                    .ok_or(Error::InvalidShotTiming(
-                        "acquisition stop cycle count overflows",
-                    ))
-            })
+            .map(|end| self.acquisition_timing.stop_after(end))
             .transpose()
     }
 
@@ -577,6 +576,8 @@ pub struct CompiledKernel {
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     acquisition_timing: AcquisitionTiming,
+    shot_hardware: Option<Arc<ShotHardware>>,
+    shot_qudits: Option<Arc<[i64]>>,
     passes: Vec<&'static str>,
     bind_placed_values: bool,
     parameters: Vec<ParameterInfo>,
@@ -751,6 +752,9 @@ pub fn compile(
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
         acquisition_timing: kernel.target.acquisition_timing.clone(),
+        shot_hardware: kernel.target.shot_hardware.clone(),
+        shot_qudits: (!kernel.shot_qudits.is_empty())
+            .then(|| Arc::from(kernel.shot_qudits.as_slice())),
         passes,
         bind_placed_values: simple_binding
             && kernel.slot_count > 0
@@ -906,6 +910,8 @@ impl CompiledKernel {
                 cpu_only_model: self.cpu_only_model,
                 system_readout_crosstalk: self.system_readout_crosstalk.clone(),
                 acquisition_timing: self.acquisition_timing.clone(),
+                shot_hardware: self.shot_hardware.clone(),
+                shot_qudits: self.shot_qudits.clone(),
                 loaded: None,
             });
         }
@@ -985,6 +991,18 @@ impl CompiledKernel {
             cpu_only_model: self.cpu_only_model,
             system_readout_crosstalk: self.system_readout_crosstalk.clone(),
             acquisition_timing: self.acquisition_timing.clone(),
+            shot_hardware: self.shot_hardware.clone(),
+            shot_qudits: if carriers.is_empty()
+                || !self
+                    .shot_hardware
+                    .as_ref()
+                    .is_some_and(|hardware| hardware.has_relaxation())
+            {
+                self.shot_qudits.clone()
+            } else {
+                let fixed = self.shot_qudits.as_deref().unwrap_or_default();
+                Some([fixed, carriers].concat().into())
+            },
             loaded: None,
         })
     }
