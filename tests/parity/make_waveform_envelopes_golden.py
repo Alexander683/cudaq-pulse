@@ -32,7 +32,7 @@ def fixture():
         event for event in program.export_to_controller()["events"] if event["kind"] == "drive"
     ]
     result = []
-    for name, event in zip(example["NAMES"], drives, strict=True):
+    for name, event in zip(example["EXPECTED"], drives, strict=True):
         waveform = event["waveform"]
         cycles = event["duration_cycles"]
         samples = sample_waveform(waveform, cycles)
