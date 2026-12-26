@@ -168,12 +168,11 @@ def _capture(directory: Path, all_twins: bool) -> dict[str, Any]:
     }
 
 
-def _compare_twins(directory: Path) -> None:
+def paired_observations(directory: Path, commit: str) -> dict[str, tuple[str, float, float]]:
     gate = run_path(str(ROOT / "tools" / "perf-gate-rust.py"))
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     rust = gate["read_artifact"](directory, commit).cases
     python = json.loads((directory / "python-twins" / "summary.json").read_bytes())
-    rows = []
+    rows = {}
     for name, measurement in sorted(rust.items()):
         boundary, finish = _boundary(name)
         python_name = f"{name}_{boundary}" if finish is not None else name
@@ -186,13 +185,19 @@ def _compare_twins(directory: Path) -> None:
             raise ValueError(f"Invalid Python repetition count for {python_name}")
         reference = median(counts)
         candidate = measurement.instructions
-        rows.append((name, boundary, candidate / repetitions, reference / repetitions))
+        rows[name] = (boundary, candidate / repetitions, reference / repetitions)
     if python:
         raise ValueError(f"Missing Rust measurements for {', '.join(sorted(python))}")
+    return rows
+
+
+def _compare_twins(directory: Path) -> None:
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    rows = paired_observations(directory, commit)
     print("### Rust and Python instructions per repetition\n")
     print("| Workload | Output boundary | Rust Ir | Python median Ir | Rust / Python |")
     print("| --- | --- | ---: | ---: | ---: |")
-    for name, boundary, candidate, reference in rows:
+    for name, (boundary, candidate, reference) in rows.items():
         ratio = candidate / reference
         print(f"| `{name}` | {boundary} | {candidate:,.2f} | {reference:,.2f} | {ratio:.4f}× |")
 

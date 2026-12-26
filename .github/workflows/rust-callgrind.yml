@@ -203,6 +203,13 @@ jobs:
             --features native-budgets --bench budgets -- --save-summary=json |& tee "$result/budgets.log"
           uv run --no-sync python ../benchmarks/rust/native_budgets.py "$result" --commit "$GITHUB_SHA" \
             | tee -a "$result/native-budgets.md" "$GITHUB_STEP_SUMMARY"
+      - name: Summarize the hosted Rust performance evidence
+        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          uv run --no-sync python tools/check-full-parity.py \
+            --rust-perf-artifact "$result" --rust-perf-commit "$GITHUB_SHA" \
+            | tee -a "$result/parity.md" "$GITHUB_STEP_SUMMARY"
       - name: Upload measurement logs and Callgrind reports
         if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

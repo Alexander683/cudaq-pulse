@@ -63,25 +63,19 @@ def native_instructions(path: Path) -> int:
     return total
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("artifact", type=Path)
-    parser.add_argument("--commit", required=True, help="full head SHA of the Rust workflow run")
-    args = parser.parse_args()
+def measure_floors(artifact: Path, commit: str) -> dict[str, tuple[int, int, int | None]]:
     gate = run_path(str(ROOT / "tools" / "perf-gate-rust.py"))
-    measurements = gate["read_artifact"](args.artifact, args.commit).cases
+    measurements = gate["read_artifact"](artifact, commit).cases
     compile_shapes = json.loads(
         (ROOT / "rust/cudaq-pulse-bench/fixtures/compile.json").read_bytes()
     )
-    profiles = args.artifact / "callgrind/cudaq-pulse-bench/instructions"
+    profiles = artifact / "callgrind/cudaq-pulse-bench/instructions"
     floors = {}
     for summary in profiles.glob("*/*/summary.json"):
         function, case = summary.parent.name.split(".", 1)
         profile = summary.with_name(f"callgrind.{function}.{case}.out")
         floors[case] = native_instructions(profile)
-    print("### Rust instructions above the native floor\n")
-    print("| Workload | Total Ir | Native Ir | Over floor | Budget |")
-    print("| --- | ---: | ---: | ---: | ---: |")
+    rows = {}
     for name, measurement in sorted(measurements.items()):
         floor = floors[name]
         total = measurement.instructions
@@ -89,14 +83,29 @@ def main() -> None:
             raise ValueError(
                 f"Invalid native instruction attribution for {name}: {floor} of {total}"
             )
-        overhead = f"{(total - floor) / floor:.2%}" if floor else "—"
         if name in compile_shapes:
-            budget = "8%" if compile_shapes[name]["sizes"]["op_count"] < 100 else "4%"
+            budget = 8 if compile_shapes[name]["sizes"]["op_count"] < 100 else 4
         elif name.startswith(("load_", "specialize_", "rebind_", "export_")):
-            budget = "5%"
+            budget = 5
         else:
-            budget = "—"
-        print(f"| `{name}` | {total:,} | {floor:,} | {overhead} | {budget} |")
+            budget = None
+        rows[name] = (total, floor, budget)
+    return rows
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifact", type=Path)
+    parser.add_argument("--commit", required=True, help="full head SHA of the Rust workflow run")
+    args = parser.parse_args()
+    rows = measure_floors(args.artifact, args.commit)
+    print("### Rust instructions above the native floor\n")
+    print("| Workload | Total Ir | Native Ir | Over floor | Budget |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    for name, (total, floor, budget) in rows.items():
+        overhead = f"{(total - floor) / floor:.2%}" if floor else "—"
+        limit = f"{budget}%" if budget is not None else "—"
+        print(f"| `{name}` | {total:,} | {floor:,} | {overhead} | {limit} |")
 
 
 if __name__ == "__main__":

@@ -14,14 +14,10 @@ CALIBRATION_LOOKUPS = 1024  # The batch in benches/budgets.rs.
 RECORDING = ("bell", "syndrome", "surface_d5")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("artifact", type=Path)
-    parser.add_argument("--commit", required=True, help="full head SHA of the Rust workflow run")
-    args = parser.parse_args()
+def measure_budgets(artifact: Path, commit: str) -> dict[str, tuple[int, int, int]]:
     gate = run_path(str(ROOT / "tools" / "perf-gate-rust.py"))
-    native = gate["read_artifact"](args.artifact, args.commit, suite="budgets").cases
-    twins = gate["read_artifact"](args.artifact, args.commit).cases
+    native = gate["read_artifact"](artifact, commit, suite="budgets").cases
+    twins = gate["read_artifact"](artifact, commit).cases
     compile_shapes = json.loads((FIXTURES / "compile.json").read_bytes())
     bind_reps = json.loads((FIXTURES / "lowering.json").read_bytes())["bind_cached"]["repetitions"]
     measurements = {
@@ -39,7 +35,15 @@ def main() -> None:
         measurements[case] = (native.pop(case).instructions, operations, 1_000)
     if native:
         raise ValueError(f"Missing budgets for {', '.join(sorted(native))}")
+    return measurements
 
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifact", type=Path)
+    parser.add_argument("--commit", required=True, help="full head SHA of the Rust workflow run")
+    args = parser.parse_args()
+    measurements = measure_budgets(args.artifact, args.commit)
     print("### Rust-native workload budgets\n")
     print(
         "| Workload | Total Ir | Operations or calls | Ir per operation or call | Budget | Result |"

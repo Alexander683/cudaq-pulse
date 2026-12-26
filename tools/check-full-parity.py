@@ -4,6 +4,7 @@
 """Summarize the full Rust parity acceptance criteria for a staging revision."""
 
 import argparse
+import json
 import runpy
 import tomllib
 from collections import Counter
@@ -17,8 +18,75 @@ def read(path: Path) -> dict:
         return tomllib.load(source)
 
 
+def performance_evidence(root: Path, artifact: Path | None, commit: str | None) -> str:
+    ledger = read(root / "benchmarks/rust/twins.toml")["twins"]
+    measured = {row["rust_case"] for row in ledger.values() if row["status"] == "measured"}
+    facts = [f"{len(measured)}/{len(ledger)} twins have hosted measurements."]
+    if artifact is None or commit is None:
+        facts.append("Supply the current hosted artifact to check the performance budgets.")
+        return " ".join(facts)
+
+    gate = runpy.run_path(str(root / "tools/perf-gate-rust.py"))
+    actual = gate["read_artifact"](artifact, commit).cases
+    if actual.keys() != measured:
+        raise ValueError("Rust artifact workloads differ from the performance ledger")
+    facts.append(f"Verified {len(actual)} raw profiles at `{commit[:12]}`.")
+    source = artifact / "comparison.log"
+    if source.is_file() and f"Candidate {commit} on " in source.read_text():
+        facts.append("A Rust regression comparison is recorded for this commit.")
+
+    if (artifact / "python-twins/summary.json").is_file():
+        observer = runpy.run_path(str(root / "benchmarks/rust/complete_frontend.py"))
+        pairs = observer["paired_observations"](artifact, commit)
+        passing = sum(rust <= python for _, rust, python in pairs.values())
+        facts.append(f"{passing}/{len(pairs)} twins use at most Python's instructions.")
+        targets = {
+            "first_compile": 1 / 4.5,
+            "compile_surface_d5": 0.2,
+            "bind_cached": 1 / 15,
+            "simulate_setup": 0.25,
+        }
+        passing = sum(pairs[name][1] <= pairs[name][2] * limit for name, limit in targets.items())
+        facts.append(
+            f"{passing}/4 cold compile, surface-d5, cached bind and simulation targets pass."
+        )
+    if (artifact / "native-floor.md").is_file():
+        observer = runpy.run_path(str(root / "benchmarks/rust/native_floor.py"))
+        floors = observer["measure_floors"](artifact, commit)
+        budgeted = [(total, floor, cap) for total, floor, cap in floors.values() if cap is not None]
+        passing = sum((total - floor) * 100 <= floor * cap for total, floor, cap in budgeted)
+        facts.append(f"{passing}/{len(budgeted)} twins meet the native overhead limits.")
+    counts_path = artifact / "compile-counts.json"
+    if counts_path.is_file():
+        counts = json.loads(counts_path.read_bytes())
+        crossings = "pass" if counts["crossings_within_budget"] else "over budget"
+        allocations = "pass" if counts["constant_allocations"] else "vary between workloads"
+        facts.append(
+            f"C API crossings {crossings}. Allocation counts {allocations}. "
+            "Copied bytes require measurement."
+        )
+    if (artifact / "budgets.log").is_file():
+        observer = runpy.run_path(str(root / "benchmarks/rust/native_budgets.py"))
+        budgets = observer["measure_budgets"](artifact, commit)
+        passing = sum(total <= units * cap for total, units, cap in budgets.values())
+        facts.append(f"{passing}/{len(budgets)} measured Rust-native budgets pass.")
+    timing_path = artifact / "build-times/summary.json"
+    if timing_path.is_file():
+        timings = json.loads(timing_path.read_bytes())
+        if timings["commit"] != commit:
+            raise ValueError("Rust build timings identify a different commit")
+        checks = timings["checks"]
+        passing = sum(row["seconds"] <= row["limit_seconds"] for row in checks.values())
+        facts.append(f"{passing}/{len(checks)} hosted Rust build-time budgets pass.")
+    return " ".join(facts)
+
+
 def summarize(
-    root: Path, builder_log: Path | None, macro_log: Path | None
+    root: Path,
+    builder_log: Path | None,
+    macro_log: Path | None,
+    rust_perf_artifact: Path | None = None,
+    rust_perf_commit: str | None = None,
 ) -> list[tuple[str, str]]:
     checker = runpy.run_path(str(root / "tools/check-rust-parity.py"))
     docs_tool = runpy.run_path(str(root / "tools/docs-rust.py"))
@@ -118,7 +186,7 @@ def summarize(
         ),
         ("E9", "Python instruction-count gate requires hosted CI evidence for this revision"),
         ("E10", "Stable ABI 1.0 comparison requires built-library and release lock evidence"),
-        ("E12", "Rust instruction counts, overhead and build budgets require hosted evidence"),
+        ("E12", performance_evidence(root, rust_perf_artifact, rust_perf_commit)),
     ]
 
 
@@ -127,11 +195,17 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--builder-log", type=Path)
     parser.add_argument("--macro-log", type=Path)
+    parser.add_argument("--rust-perf-artifact", type=Path)
+    parser.add_argument("--rust-perf-commit", help="full head SHA recorded in the Rust artifact")
     args = parser.parse_args()
+    if bool(args.rust_perf_artifact) != bool(args.rust_perf_commit):
+        parser.error("--rust-perf-artifact and --rust-perf-commit must be used together")
     print("## Rust feature-parity audit\n")
     print("| Criterion | Evidence |")
     print("| --- | --- |")
-    for criterion, evidence in summarize(args.root, args.builder_log, args.macro_log):
+    for criterion, evidence in summarize(
+        args.root, args.builder_log, args.macro_log, args.rust_perf_artifact, args.rust_perf_commit
+    ):
         print(f"| {criterion} | {evidence} |")
     return 0
 
