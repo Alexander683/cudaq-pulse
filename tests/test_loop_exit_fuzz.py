@@ -384,7 +384,7 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
             # leave point in the rounds is longer than the exit cycles (a
             # round after it holds a readout, the rest of the round a pulse).
             if spare is None and n < 2 and not _pulses(body):
-                raise _NotWritten
+                raise _NotWrittenError
             if spare is not None:
                 spares[spare] = s.exits[c]
         if n and _used_before(s, j):
@@ -414,7 +414,7 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
     return out + _final_sync(s) + _lines(s.post, 4) + _lines(s.final, 4)
 
 
-class _NotWritten(Exception):
+class _NotWrittenError(Exception):
     """No line of the program can count the exit cycles of a way out."""
 
 
@@ -624,7 +624,7 @@ def check_shape(s: Shape, reader: Reader = read_tone, schedule: str = "asap") ->
                     written_source(s, way), system, TRUTH, schedule
                 )
                 _detail(lowered, controller)
-            except _NotWritten:
+            except _NotWrittenError:
                 continue
             except pulse.PulseError:
                 return []  # a way out the controllers refuse: nothing to compare
