@@ -17,12 +17,13 @@ use std::{
 };
 
 use cudaq_pulse::{
-    KernelBuilder, Module, NS, ReadOptions, S, Target, US,
+    BuildResult, CompileOptions, Module, NS, ReadOptions, S, Schedule, Target, US,
     classical::calibration::{frequency_update, ramsey_probability, ramsey_setting},
+    compile, kernel,
     simulation::{Complex64, CpuProgramOptions},
     system::drift::{OrnsteinUhlenbeck, QuditParameter},
 };
-use cudaq_pulse_examples::{ExampleResult, schedule, shot_rng::Pcg64, transmon_target};
+use cudaq_pulse_examples::{ExampleResult, shot_rng::Pcg64, transmon_target};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -115,18 +116,28 @@ fn calibrated_target(base: &Value, frequency_hz: f64) -> ExampleResult<Target> {
     Ok(Target::from_json(description.to_string())?)
 }
 
-fn fringe_top(target: &Target, half_pi_amplitude: f64) -> ExampleResult<Module> {
-    let mut builder = KernelBuilder::for_target(target);
-    let qudit = builder.qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
+#[kernel]
+fn fringe_top(half_pi_amplitude: f64) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
     let duration = NS.checked_scale(PULSE_NS)?;
     let sigma = NS.checked_scale(10.0)?;
-    let pulse = builder.gaussian(duration.clone(), half_pi_amplitude, sigma.clone())?;
-    builder.drive(&mut drive, pulse)?;
-    builder.wait(&mut drive, NS.checked_scale(GAP_NS)?)?;
-    let pulse = builder.gaussian(duration, half_pi_amplitude, sigma)?;
-    builder.drive(&mut drive, pulse)?;
-    schedule(target, &builder, "fringe_top", &[])
+    let pulse = gaussian(duration.clone(), half_pi_amplitude, sigma.clone())?;
+    drive(&mut drive, pulse)?;
+    wait(&mut drive, NS.checked_scale(GAP_NS)?)?;
+    let pulse = gaussian(duration, half_pi_amplitude, sigma)?;
+    drive(&mut drive, pulse)
+}
+
+fn fringe_top_bytes(target: &Target, half_pi_amplitude: f64) -> ExampleResult<Vec<u8>> {
+    let kernel = fringe_top(target, half_pi_amplitude)?;
+    let options = CompileOptions {
+        schedule: Schedule::Alap,
+        passes: &[],
+        check_program_limits: false,
+        ..CompileOptions::default()
+    };
+    Ok(compile(&kernel, &options)?.lower(&[])?.serialize()?)
 }
 
 fn calibration_worker(
@@ -137,9 +148,7 @@ fn calibration_worker(
 ) -> ExampleResult<Counts> {
     let target = calibrated_target(base, model.carrier_hz)?;
     let mut current = target.canonical_json();
-    let initial: Arc<[u8]> = fringe_top(&target, model.half_pi_amplitude)?
-        .serialize()?
-        .into();
+    let initial: Arc<[u8]> = fringe_top_bytes(&target, model.half_pi_amplitude)?.into();
     let mut cached = BTreeMap::from([(current.clone(), Arc::clone(&initial))]);
     let mut counts = Counts::default();
     let (mut mean_hz, mut sigma_hz) = (0.0, PRIOR_SIGMA_HZ);
@@ -172,9 +181,7 @@ fn calibration_worker(
                 Arc::clone(program)
             } else {
                 counts.compiled += 1;
-                let program: Arc<[u8]> = fringe_top(&target, model.half_pi_amplitude)?
-                    .serialize()?
-                    .into();
+                let program: Arc<[u8]> = fringe_top_bytes(&target, model.half_pi_amplitude)?.into();
                 cached.insert(identity.clone(), Arc::clone(&program));
                 program
             };

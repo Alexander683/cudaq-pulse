@@ -15,11 +15,13 @@ use std::{
 };
 
 use cudaq_pulse::{
-    KernelBuilder, Module, NS, Param, ReadOptions, Target,
+    BuildInputs, BuildResult, LoopMode, Module, NS, PackedParameter, Param, ReadOptions,
+    ScheduleOptions, Target,
     export::{ControllerProgram, EventKind, ExportOptions},
+    kernel,
     simulation::{Complex64, CpuProgramOptions},
 };
-use cudaq_pulse_examples::{ExampleResult, schedule, transmon_target};
+use cudaq_pulse_examples::{ExampleResult, transmon_target};
 use serde_json::{Value, json};
 
 const FIXTURE: &str = include_str!("../../tests/parity/pipelined_calibration.json");
@@ -30,18 +32,41 @@ type Setting = [f64; 2];
 type Prepared = (Vec<u8>, Vec<u8>);
 type Observation = (f64, usize);
 
-fn program(target: &Target) -> ExampleResult<Vec<u8>> {
-    let mut builder = KernelBuilder::for_target(target);
-    let qudit = builder.qudit(0)?;
-    let mut line = builder.drive_line(&qudit)?;
+#[kernel]
+fn pi_train() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
     let amplitude = Param::<f64>::new(0, "amplitude");
     let detuning = Param::<f64>::new(1, "detuning_hz");
-    builder.shift_frequency(line.tone(), &detuning)?;
-    builder.repeat(0, 9, 1, |body| {
-        let wave = body.gaussian(NS.checked_scale(40.0)?, &amplitude, NS.checked_scale(10.0)?)?;
-        body.drive(&mut line, wave)
+    shift_frequency(line.tone(), &detuning)?;
+    repeat(0..9, LoopMode::Recorded, {
+        let wave = gaussian(NS.checked_scale(40.0)?, &amplitude, NS.checked_scale(10.0)?)?;
+        drive(&mut line, wave)?;
+    })
+}
+
+fn program(target: &Target) -> ExampleResult<Vec<u8>> {
+    let kernel = pi_train(target)?;
+    let parameters: Vec<_> = kernel
+        .parameters()
+        .iter()
+        .map(|parameter| PackedParameter {
+            name: &parameter.name,
+            ty: parameter.dtype.name(),
+        })
+        .collect();
+    let inputs = BuildInputs {
+        name: Some("pi_train"),
+        parameters: &parameters,
+        ..BuildInputs::for_target(target, 1)
+    };
+    // Schedule the template once so the worker only needs to bind each setting.
+    let module = Module::from_packed(kernel.packed_words(), &inputs)?;
+    module.schedule(&ScheduleOptions {
+        policy: "alap",
+        ..ScheduleOptions::for_target(target)
     })?;
-    Ok(schedule(target, &builder, "pi_train", &[])?.serialize()?)
+    Ok(module.serialize()?)
 }
 
 fn send(mut output: impl Write, value: &Value) -> ExampleResult {
