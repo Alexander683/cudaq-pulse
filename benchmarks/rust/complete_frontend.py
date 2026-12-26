@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Observe Python's complete binding and export operations beside Rust's."""
+"""Observe Python frontend operations beside their Rust performance twins."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from runpy import run_path
@@ -19,6 +20,17 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPORT_CASES = ("export_to_controller_v2", "export_to_controller_v2_sampled")
+EAGER_CASES = {
+    "bind_cached",
+    "bind_new_value",
+    "load_calls_asap",
+    "load_calls_delayed",
+    "load_calls_rcp",
+    "load_kept_loop",
+    "rebind_amplitude",
+    "rebind_definitions_length",
+    "rebind_definitions_same_timing",
+}
 
 
 def _materialize(bound: Any) -> Any:
@@ -38,7 +50,20 @@ def _finished(case: Any, suffix: str, finish: Callable[[Any], Any]) -> Any:
     return replace(case, name=f"{case.name}_{suffix}", setup=setup)
 
 
-def _measure(library: Path, state: int) -> dict[str, int]:
+def _boundary(name: str) -> tuple[str, Callable[[Any], Any] | None]:
+    if name in EAGER_CASES:
+        return "eager", _materialize
+    if name.startswith("export_to_") or name == "first_idle_replacement":
+        return "bytes", _canonical
+    return "operation", None
+
+
+def _paired_case(case: Any) -> Any:
+    boundary, finish = _boundary(case.name)
+    return _finished(case, boundary, finish) if finish is not None else case
+
+
+def _measure(library: Path, state: int, all_twins: bool) -> dict[str, int]:
     cases = run_path(str(ROOT / "benchmarks" / "perf_gate" / "cases.py"))
     cases["_align_arenas"](str(library))
     _starting_blocks = cases["starting_state"](state)
@@ -58,17 +83,18 @@ def _measure(library: Path, state: int) -> dict[str, int]:
         _finished(new_value, "eager", _materialize),
         *byte_exports,
     )
-    for case in workloads:
+    selected = tuple(map(_paired_case, cases["CASES"])) if all_twins else workloads
+    for case in selected:
         operation = cases["_ready"](case, cases["STEADY_WARMUP"])
         cases["_measured"](case, operation, pymalloc, start, stop)
     fixtures = ROOT / "rust" / "cudaq-pulse-bench" / "fixtures"
     for name, case in zip(EXPORT_CASES, byte_exports, strict=True):
         if case.setup()(0) != (fixtures / f"{name}.json").read_bytes():
             raise RuntimeError(f"{name} differs from the benchmark's canonical controller bytes")
-    return {case.name: case.reps for case in workloads}
+    return {case.name: case.reps for case in selected}
 
 
-def _capture(directory: Path) -> dict[str, Any]:
+def _capture(directory: Path, all_twins: bool) -> dict[str, Any]:
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     gate = run_path(str(ROOT / "tools" / "perf-gate.py"))
@@ -79,9 +105,8 @@ def _capture(directory: Path) -> dict[str, Any]:
     pythonpath = str(ROOT / "build" / "dev" / "python")
     env = gate["_run_env"](pythonpath, str(directory / "home"))
     gate["_byte_compile"](sys.executable, env, pythonpath)
-    counts: dict[str, list[int]] = {}
-    repetitions: dict[str, int] = {}
-    for state in range(3):
+
+    def measure_state(state: int) -> tuple[dict[str, int], dict[str, int]]:
         run = directory / f"run{state}"
         run.mkdir()
         result = subprocess.run(
@@ -99,6 +124,7 @@ def _capture(directory: Path) -> dict[str, Any]:
                 str(marks),
                 "--state",
                 str(state),
+                *(["--all-twins"] if all_twins else []),
             ],
             env=env,
             cwd=ROOT,
@@ -110,20 +136,27 @@ def _capture(directory: Path) -> dict[str, Any]:
         if result.returncode:
             raise RuntimeError(f"Callgrind failed in {run.name}:\n{result.stderr[-4000:]}")
         reps = json.loads(result.stdout.splitlines()[-1])
-        if repetitions and repetitions != reps:
-            raise RuntimeError(f"The benchmark registry changed in {run.name}")
-        repetitions = reps
-        seen = set()
+        measured = {}
         for path in run.glob("callgrind.out*"):
             dump = gate["parse_dump"](path.read_text(encoding="utf-8", errors="replace"))
             if dump is None:
                 continue
-            if dump.name not in repetitions or dump.name in seen or dump.events.get("Ir", 0) <= 0:
+            if dump.name not in reps or dump.name in measured or dump.events.get("Ir", 0) <= 0:
                 raise RuntimeError(f"Unexpected Callgrind report {path.name} in {run.name}")
-            seen.add(dump.name)
-            counts.setdefault(dump.name, []).append(dump.events["Ir"])
-        if seen != repetitions.keys():
+            measured[dump.name] = dump.events["Ir"]
+        if measured.keys() != reps.keys():
             raise RuntimeError(f"Missing Callgrind reports in {run.name}")
+        return reps, measured
+
+    counts: dict[str, list[int]] = {}
+    repetitions: dict[str, int] = {}
+    with ThreadPoolExecutor(max_workers=3 if all_twins else 1) as pool:
+        for state, (reps, measured) in enumerate(pool.map(measure_state, range(3))):
+            if repetitions and repetitions != reps:
+                raise RuntimeError(f"The benchmark registry changed in run{state}")
+            repetitions = reps
+            for name, instructions in measured.items():
+                counts.setdefault(name, []).append(instructions)
 
     return {
         name: {
@@ -135,20 +168,53 @@ def _capture(directory: Path) -> dict[str, Any]:
     }
 
 
+def _compare_twins(directory: Path) -> None:
+    gate = run_path(str(ROOT / "tools" / "perf-gate-rust.py"))
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    rust = gate["read_artifact"](directory, commit).cases
+    python = json.loads((directory / "python-twins" / "summary.json").read_bytes())
+    rows = []
+    for name, measurement in sorted(rust.items()):
+        boundary, finish = _boundary(name)
+        python_name = f"{name}_{boundary}" if finish is not None else name
+        observed = python.pop(python_name)
+        counts = observed["batch_instructions"]
+        repetitions = observed["repetitions"]
+        if len(counts) != 3 or any(type(count) is not int or count <= 0 for count in counts):
+            raise ValueError(f"Invalid Python instruction counts for {python_name}")
+        if type(repetitions) is not int or repetitions <= 0:
+            raise ValueError(f"Invalid Python repetition count for {python_name}")
+        reference = median(counts)
+        candidate = measurement.instructions
+        rows.append((name, boundary, candidate / repetitions, reference / repetitions))
+    if python:
+        raise ValueError(f"Missing Rust measurements for {', '.join(sorted(python))}")
+    print("### Rust and Python instructions per repetition\n")
+    print("| Workload | Output boundary | Rust Ir | Python median Ir | Rust / Python |")
+    print("| --- | --- | ---: | ---: | ---: |")
+    for name, boundary, candidate, reference in rows:
+        ratio = candidate / reference
+        print(f"| `{name}` | {boundary} | {candidate:,.2f} | {reference:,.2f} | {ratio:.4f}× |")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture", type=Path)
+    mode.add_argument("--compare-twins", type=Path)
     mode.add_argument("--measure", type=Path)
     parser.add_argument("--state", type=int, default=0)
+    parser.add_argument("--all-twins", action="store_true", help="capture the whole twin registry")
     args = parser.parse_args()
     if args.capture is not None:
-        rows = _capture(args.capture)
+        rows = _capture(args.capture, args.all_twins)
         payload = json.dumps(rows, indent=2, sort_keys=True)
         (args.capture / "summary.json").write_text(payload + "\n", encoding="utf-8")
         print(payload)
+    elif args.compare_twins is not None:
+        _compare_twins(args.compare_twins)
     else:
-        print(json.dumps(_measure(args.measure, args.state)))
+        print(json.dumps(_measure(args.measure, args.state, args.all_twins)))
 
 
 if __name__ == "__main__":
