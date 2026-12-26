@@ -176,6 +176,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(event_windows(&stronger)?, event_windows(&scheduled)?);
     // [/docs:rebind]
 
+    // [docs:exposure]
+    docs_snippets::region("exposure"); // docs:hide
+    use cudaq_pulse::exposure::CoherenceTimes;
+    use cudaq_pulse_examples::surface17::{physical_system, qudit_by_label};
+
+    #[kernel]
+    fn syndrome(data: i64, ancilla: i64, rounds: i64) {
+        let data = qudit(data)?;
+        let ancilla = qudit(ancilla)?;
+        let mut d = drive_line(&data)?;
+        let mut a = drive_line(&ancilla)?;
+        let mut r = readout_line(&ancilla)?;
+        repeat(0..rounds, LoopMode::Recorded, {
+            drive(&mut d, square(16, 0.1)?)?;
+            drive(&mut a, square(16, 0.1)?)?;
+            sync(&mut d, &mut a, &mut r)?;
+            readout(&mut r, square(200, 0.05)?)?;
+            sync(&mut d, &mut a, &mut r)?;
+        })?;
+    }
+
+    let system = physical_system()?;
+    let data = qudit_by_label(&system, "D1")?;
+    let ancilla = qudit_by_label(&system, "X1")?;
+    let kernel = syndrome(&target, data.index, ancilla.index, 1_000)?;
+    let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    let coherence = [data, ancilla]
+        .into_iter()
+        .map(|qudit| {
+            (
+                qudit.index,
+                CoherenceTimes {
+                    t1_us: qudit.t1_us.as_f64().unwrap_or_default(),
+                    t2_star_us: qudit.t2_star_us.as_f64().unwrap_or_default(),
+                },
+            )
+        })
+        .collect();
+    println!("{}", program.exposure(&coherence)?);
+    // [/docs:exposure]
+
     // [docs:load]
     docs_snippets::region("load"); // docs:hide
     let text = include_bytes!("compilation/round.mlir");

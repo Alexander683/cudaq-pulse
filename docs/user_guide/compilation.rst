@@ -954,10 +954,11 @@ The exposure of a syndrome round, 1000 times:
    program = pulse.compile(syndrome).lower(data, ancilla, 1000)
    print(program.exposure)
 
-.. rust-code:: waived
-   :reason: Qudit exposure reports are a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: exposure
 
 .. code-block:: text
+   :class: output
 
    qudit  loop  rounds  cycles  drive  readout  idle  idle %  exact     decay  dephasing
        0     0    1000     216     16        0   200    92.6    yes  3.43e-03   5.69e-04
