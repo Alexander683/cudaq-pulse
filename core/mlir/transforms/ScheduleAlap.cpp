@@ -17773,10 +17773,10 @@ runOutOf(mlir::Operation *op,
 /// gives at its end, that op's own cycles later. So it is carried op by op,
 /// and lines that meet after a loop meet where the later of them is there
 /// on that way, each line's controller its own exit cycles. An op with
-/// regions moves as a whole, with the ops in it. Under alap an op placed
-/// later than its values are ready is placed so to end with what follows
-/// it, which moves too: each op is then counted from where its values are
-/// ready, as the loop's run moves them, not from its start.
+/// regions moves as a whole, with the ops in it. Under alap, an op is
+/// placed as late as what follows it allows, so it moves as that does:
+/// what follows the last such loop as its latest end, what is between two
+/// as the later loop (each counted from where values are ready).
 [[gnu::cold, gnu::noinline]] static void
 noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
   if (function.getBody().empty())
@@ -17785,6 +17785,24 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
   mlir::Builder builder(function.getContext());
   llvm::DenseMap<mlir::Value, RunOutReady> late;
   int64_t loops = 0;
+  // Each op after the first such loop, with its cycles by loop; under alap
+  // also where each timed op and each value the latest loop gives ends,
+  // as placed (forward) and where each loop runs out.
+  struct After {
+    mlir::Operation *op;
+    llvm::SmallVector<int64_t, 2> by;
+    bool loop;
+  };
+  llvm::SmallVector<After> after;
+  int64_t tailEnd = -1;
+  llvm::SmallVector<int64_t, 2> tailRanOut;
+  auto ends = [&](int64_t end, llvm::ArrayRef<int64_t> by) {
+    tailEnd = std::max(tailEnd, end);
+    if (tailRanOut.size() < by.size())
+      tailRanOut.resize(by.size(), -1);
+    for (auto [k, more] : llvm::enumerate(by))
+      tailRanOut[k] = std::max(tailRanOut[k], end + more);
+  };
   for (mlir::Operation &op : block.without_terminator()) {
     pulse::LeaveIfOp leave;
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
@@ -17798,12 +17816,7 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
     std::optional<int64_t> start =
         op.getNumRegions() ? std::nullopt : pulse::startCycles(&op);
     RunOutReady at = runOutOf(&op, late, loops, alap ? std::nullopt : start);
-    if (llvm::any_of(at.by, [](int64_t by) { return by > 0; })) {
-      mlir::DenseI64ArrayAttr by = builder.getDenseI64ArrayAttr(at.by);
-      op.walk([&](mlir::Operation *inner) {
-        inner->setAttr(pulse::kRanOutCyclesAttr, by);
-      });
-    }
+    after.push_back({&op, at.by, static_cast<bool>(leave)});
     if (leave) {
       // Its values: where the loop gives them left in its first round,
       // moved as the loop is by those before it; and where it runs out.
@@ -17812,6 +17825,8 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
       auto runOut = leave->getAttrOfType<mlir::DenseI64ArrayAttr>(
           pulse::kRunOutReadyAttr);
       leave->setAttr(pulse::kLeftNumberAttr, builder.getI64IntegerAttr(loops));
+      tailEnd = -1;
+      tailRanOut.clear();
       for (auto [k, result] : llvm::enumerate(op.getResults())) {
         RunOutReady value;
         value.by = at.by;
@@ -17819,6 +17834,7 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
           value.ready = placed[k];
           int64_t ranOut = runOut && k < runOut.size() ? runOut[k] : -1;
           value.by.push_back(std::max<int64_t>(0, ranOut - placed[k]));
+          ends(value.ready, value.by);
         } else {
           value.by.push_back(0);
         }
@@ -17836,6 +17852,8 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
     if (alap && start)
       from = at.ready == RunOutReady::kTight ? std::nullopt
                                              : std::optional<int64_t>(at.ready);
+    if (alap && start && isTimedOp(&op))
+      ends(from.value_or(*start) + duration.value_or(0), at.by);
     for (mlir::Value result : op.getResults()) {
       RunOutReady value;
       value.by = at.by;
@@ -17847,6 +17865,30 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
       late[result] = std::move(value);
     }
   }
+  // Under alap, what follows the last such loop is placed as late as its
+  // own latest end allows (backwardAfterLeaves): where a loop runs out,
+  // each of those ops moves as that end does. What is between two such
+  // loops is placed as late as the later one allows: it moves as that
+  // loop does.
+  if (alap && tailEnd >= 0) {
+    llvm::SmallVector<int64_t, 2> next(tailRanOut.size(), 0);
+    for (auto [k, end] : llvm::enumerate(tailRanOut))
+      next[k] = std::max<int64_t>(0, end - tailEnd);
+    for (After &entry : llvm::reverse(after)) {
+      if (entry.loop) {
+        next = entry.by;
+        continue;
+      }
+      entry.by = next;
+    }
+  }
+  for (After &entry : after)
+    if (llvm::any_of(entry.by, [](int64_t by) { return by > 0; })) {
+      mlir::DenseI64ArrayAttr by = builder.getDenseI64ArrayAttr(entry.by);
+      entry.op->walk([&](mlir::Operation *inner) {
+        inner->setAttr(pulse::kRanOutCyclesAttr, by);
+      });
+    }
 }
 
 /// Where `op` is a loop left at run time (it holds a pulse.leave_if): its
