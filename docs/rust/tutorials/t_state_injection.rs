@@ -10,9 +10,10 @@ use serde_json::json;
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, DriveCalibration, DriveLine, Error, EventKind, Gate, GateCalibration, Kernel,
-    KernelBuilder, NS, ReadoutLine, Scheduled, SimOptions, SimulationResult, Target, compile,
+    CompileOptions, DriveCalibration, DriveLine, Error, EventKind, Gate, GateCalibration, NS,
+    ReadoutLine, Scheduled, SimOptions, SimulationResult, Target, compile,
     export::{ControllerProgram, ExportOptions},
+    kernel,
     simulation::{
         Branch, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment, simulate,
     },
@@ -63,78 +64,90 @@ enum Axis {
     Z,
 }
 
-fn measure_t(
-    builder: &mut KernelBuilder<'_>,
-    drive: &mut DriveLine,
-    readout: &mut ReadoutLine,
-    axis: Axis,
-) -> BuildResult<()> {
-    let DriveCalibration::Drag(y90) = drive.calibration(builder, Gate::Y90, [0, 1])? else {
+#[kernel(helper)]
+fn measure_t(drive: &mut DriveLine, readout: &mut ReadoutLine, axis: Axis) -> BuildResult<()> {
+    let DriveCalibration::Drag(y90) = drive_calibration(drive, Gate::Y90, [0, 1])? else {
         return Err(BuildError::Calibration("Y90 needs a DRAG calibration"));
     };
-    let t = drive.calibration(builder, Gate::T, [0, 1])?;
-    let x90 = drive.calibration(builder, Gate::X90, [0, 1])?;
-    let measurement = readout.calibration(builder, [0, 1])?;
+    let t = drive_calibration(drive, Gate::T, [0, 1])?;
+    let x90 = drive_calibration(drive, Gate::X90, [0, 1])?;
+    let measurement = readout_calibration(readout, [0, 1])?;
 
-    builder.drive_calibrated(drive, DriveCalibration::Drag(y90))?;
-    builder.drive_calibrated(drive, t)?;
+    drive_calibrated(drive, DriveCalibration::Drag(y90))?;
+    drive_calibrated(drive, t)?;
     match axis {
         Axis::X => {
             let inverse = DriveCalibration::Drag(cudaq_pulse::DragCalibration {
                 amplitude: -y90.amplitude,
                 ..y90
             });
-            builder.drive_calibrated(drive, inverse)?;
+            drive_calibrated(drive, inverse)?;
         }
-        Axis::Y => builder.drive_calibrated(drive, x90)?,
+        Axis::Y => drive_calibrated(drive, x90)?,
         Axis::Z => {}
     }
-    builder.sync(&mut [(&mut *drive).into(), (&mut *readout).into()])?;
-    builder.readout_calibrated(readout, measurement)?;
+    sync(&mut *drive, &mut *readout)?;
+    readout_calibrated(readout, measurement)?;
     Ok(())
 }
 
-fn tomography(target: &Target, carrier: i64, axis: Axis) -> BuildResult<Kernel<'_>> {
-    Kernel::new("t_tomography", target, |builder| {
-        let qubit = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&qubit)?;
-        let mut readout = builder.readout_line(&qubit)?;
-        measure_t(builder, &mut drive, &mut readout, axis)
-    })
+#[kernel]
+fn t_tomography(carrier: i64, axis: Axis) -> BuildResult<()> {
+    let qubit = qudit(carrier)?;
+    let mut drive = drive_line(&qubit)?;
+    let mut readout = readout_line(&qubit)?;
+    inline(measure_t(&mut drive, &mut readout, axis))
 }
 // [/docs:tomography]
 
 // [docs:repeat]
+#[derive(Clone, Copy)]
+enum OnHerald {
+    Tomography(Axis),
+    Encoded {
+        cnots: [[f64; 2]; 2],
+        axis: CodeAxis,
+    },
+}
+
+#[kernel(helper)]
 fn herald_until(
-    builder: &mut KernelBuilder<'_>,
     drive: &mut DriveLine,
     readout: &mut ReadoutLine,
     herald: &ClassicalFunction,
     attempts: usize,
-    on_success: &impl Fn(&mut KernelBuilder<'_>, &mut DriveLine, &mut ReadoutLine) -> BuildResult<()>,
+    on_success: OnHerald,
 ) -> BuildResult<()> {
-    let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-    let measurement = readout.calibration(builder, [0, 1])?;
-    let outcome = builder.readout_calibrated(readout, measurement)?;
-    let mut call =
-        builder.submit_classical(herald, &[ClassicalArgument::Measurements(&[outcome])])?;
-    let reply = builder.wait_classical(&mut call, None)?;
+    let flip = drive_calibration(drive, Gate::X, [0, 1])?;
+    let measurement = readout_calibration(readout, [0, 1])?;
+    let outcome = readout_calibrated(readout, measurement)?;
+    let mut call = submit_classical(herald, &[ClassicalArgument::Measurements(&[outcome])])?;
+    let reply = wait_classical(&mut call, None)?;
     let [ClassicalAnswer::Bit(accepted)] = reply.answers.as_slice() else {
         return Err(BuildError::InvalidInput("the herald returns one bit"));
     };
-    builder.sync(&mut [(&mut *drive).into(), (&mut *readout).into()])?;
-    builder.if_(*accepted, |builder, success| {
-        if success {
-            on_success(builder, drive, readout)?;
-        } else {
-            builder.drive_calibrated(drive, flip)?;
-            builder.sync(&mut [(&mut *drive).into(), (&mut *readout).into()])?;
-            if attempts > 1 {
-                herald_until(builder, drive, readout, herald, attempts - 1, on_success)?;
+    sync(&mut *drive, &mut *readout)?;
+    if *accepted {
+        match on_success {
+            OnHerald::Tomography(axis) => inline(measure_t(drive, readout, axis))?,
+            OnHerald::Encoded { cnots, axis } => {
+                inline(encode_and_measure(drive, readout, cnots, axis))?;
             }
         }
-        Ok(())
-    })
+    } else {
+        drive_calibrated(drive, flip)?;
+        sync(&mut *drive, &mut *readout)?;
+        if attempts > 1 {
+            inline(herald_until(
+                drive,
+                readout,
+                herald,
+                attempts - 1,
+                on_success,
+            ))?;
+        }
+    }
+    Ok(())
 }
 // [/docs:repeat]
 
@@ -259,39 +272,38 @@ fn t_chain() -> Result<QuantumSystem> {
 // [/docs:chain]
 
 // [docs:cnot]
+#[kernel(helper)]
 fn controlled_turn(
-    builder: &mut KernelBuilder<'_>,
     control: &mut DriveLine,
     target: &mut DriveLine,
     amplitude: f64,
 ) -> BuildResult<()> {
-    let flip = control.calibration(builder, Gate::X, [0, 1])?;
+    let flip = drive_calibration(control, Gate::X, [0, 1])?;
     let duration = NS.checked_scale(180.0)?;
     let sigma = NS.checked_scale(10.0)?;
     let width = NS.checked_scale(100.0)?;
-    let forward =
-        builder.gaussian_square(duration.clone(), amplitude, sigma.clone(), width.clone())?;
-    let backward = builder.gaussian_square(duration, -amplitude, sigma, width)?;
+    let forward = gaussian_square(duration.clone(), amplitude, sigma.clone(), width.clone())?;
+    let backward = gaussian_square(duration, -amplitude, sigma, width)?;
     let tone = target.tone();
-    builder.sync(&mut [(&mut *control).into(), (&mut *target).into()])?;
-    builder.drive_with_tone(control, forward, tone)?;
-    builder.drive_calibrated(control, flip)?;
-    builder.drive_with_tone(control, backward, tone)?;
-    builder.drive_calibrated(control, flip)?;
-    builder.sync(&mut [control.into(), target.into()])
+    sync(&mut *control, &mut *target)?;
+    drive_with_tone(control, forward, tone)?;
+    drive_calibrated(control, flip)?;
+    drive_with_tone(control, backward, tone)?;
+    drive_calibrated(control, flip)?;
+    sync(control, target)
 }
 
+#[kernel(helper)]
 fn cnot(
-    builder: &mut KernelBuilder<'_>,
     control: &mut DriveLine,
     target: &mut DriveLine,
     [amplitude, axis_rad]: [f64; 2],
 ) -> BuildResult<()> {
-    controlled_turn(builder, control, target, amplitude)?;
-    let quarter_turn = target.calibration(builder, Gate::X90, [0, 1])?;
-    builder.shift_phase(target.tone(), -axis_rad)?;
-    builder.drive_calibrated(target, quarter_turn)?;
-    builder.shift_phase(target.tone(), axis_rad)
+    inline(controlled_turn(control, target, amplitude))?;
+    let quarter_turn = drive_calibration(target, Gate::X90, [0, 1])?;
+    shift_phase(target.tone(), -axis_rad)?;
+    drive_calibrated(target, quarter_turn)?;
+    shift_phase(target.tone(), axis_rad)
 }
 // [/docs:cnot]
 
@@ -320,58 +332,50 @@ enum CodeAxis {
 // [/docs:encoding_axis]
 
 // [docs:encode]
+#[kernel(helper)]
 fn encode_and_measure(
-    builder: &mut KernelBuilder<'_>,
     source_drive: &mut DriveLine,
     source_readout: &mut ReadoutLine,
     cnots: [[f64; 2]; 2],
     axis: CodeAxis,
 ) -> BuildResult<()> {
-    let first = builder.qudit(0)?;
-    let second = builder.qudit(2)?;
-    let [mut first_drive, mut second_drive] =
-        [builder.drive_line(&first)?, builder.drive_line(&second)?];
-    let [mut first_readout, mut second_readout] = [
-        builder.readout_line(&first)?,
-        builder.readout_line(&second)?,
-    ];
-    let y90 = source_drive.calibration(builder, Gate::Y90, [0, 1])?;
-    let t = source_drive.calibration(builder, Gate::T, [0, 1])?;
-    builder.drive_calibrated(source_drive, y90)?;
-    builder.drive_calibrated(source_drive, t)?;
-    cnot(builder, source_drive, &mut first_drive, cnots[0])?;
-    cnot(builder, source_drive, &mut second_drive, cnots[1])?;
-    builder.sync(&mut [
-        (&mut first_drive).into(),
-        (&mut *source_drive).into(),
-        (&mut second_drive).into(),
-    ])?;
+    let first = qudit(0)?;
+    let second = qudit(2)?;
+    let [mut first_drive, mut second_drive] = [drive_line(&first)?, drive_line(&second)?];
+    let [mut first_readout, mut second_readout] = [readout_line(&first)?, readout_line(&second)?];
+    let y90 = drive_calibration(source_drive, Gate::Y90, [0, 1])?;
+    let t = drive_calibration(source_drive, Gate::T, [0, 1])?;
+    drive_calibrated(source_drive, y90)?;
+    drive_calibrated(source_drive, t)?;
+    inline(cnot(source_drive, &mut first_drive, cnots[0]))?;
+    inline(cnot(source_drive, &mut second_drive, cnots[1]))?;
+    sync(&mut first_drive, &mut *source_drive, &mut second_drive)?;
     if matches!(axis, CodeAxis::T) {
-        builder.shift_phase(source_drive.tone(), -FRAC_PI_4)?;
+        shift_phase(source_drive.tone(), -FRAC_PI_4)?;
         for line in [&mut first_drive, &mut *source_drive, &mut second_drive] {
-            let DriveCalibration::Drag(y90) = line.calibration(builder, Gate::Y90, [0, 1])? else {
-                return Err(BuildError::Calibration("Y90 needs a DRAG calibration"));
-            };
-            builder.drive_calibrated(
-                line,
-                DriveCalibration::Drag(cudaq_pulse::DragCalibration {
-                    amplitude: -y90.amplitude,
-                    ..y90
-                }),
-            )?;
+            let inverse = match drive_calibration(line, Gate::Y90, [0, 1])? {
+                DriveCalibration::Drag(y90) => {
+                    Ok(DriveCalibration::Drag(cudaq_pulse::DragCalibration {
+                        amplitude: -y90.amplitude,
+                        ..y90
+                    }))
+                }
+                _ => Err(BuildError::Calibration("Y90 needs a DRAG calibration")),
+            }?;
+            drive_calibrated(line, inverse)?;
         }
     }
-    builder.sync(&mut [
-        (&mut first_drive).into(),
-        source_drive.into(),
-        (&mut second_drive).into(),
-        (&mut first_readout).into(),
-        (&mut *source_readout).into(),
-        (&mut second_readout).into(),
-    ])?;
+    sync(
+        &mut first_drive,
+        source_drive,
+        &mut second_drive,
+        &mut first_readout,
+        &mut *source_readout,
+        &mut second_readout,
+    )?;
     for line in [&mut first_readout, source_readout, &mut second_readout] {
-        let measurement = line.calibration(builder, [0, 1])?;
-        builder.readout_calibrated(line, measurement)?;
+        let measurement = readout_calibration(line, [0, 1])?;
+        readout_calibrated(line, measurement)?;
     }
     Ok(())
 }
@@ -419,26 +423,23 @@ fn encoded_fidelity(z_setting: &SimulationResult, t_setting: &SimulationResult) 
 // [/docs:logical]
 
 // [docs:inject]
-fn injected_t<'a>(
-    target: &'a Target,
+#[kernel]
+fn injected_t(
     herald: &ClassicalFunction,
     attempts: usize,
     cnots: [[f64; 2]; 2],
     axis: CodeAxis,
-) -> BuildResult<Kernel<'a>> {
-    Kernel::new("injected_t", target, |builder| {
-        let source = builder.qudit(1)?;
-        let mut drive = builder.drive_line(&source)?;
-        let mut readout = builder.readout_line(&source)?;
-        herald_until(
-            builder,
-            &mut drive,
-            &mut readout,
-            herald,
-            attempts,
-            &|builder, drive, readout| encode_and_measure(builder, drive, readout, cnots, axis),
-        )
-    })
+) -> BuildResult<()> {
+    let source = qudit(1)?;
+    let mut drive = drive_line(&source)?;
+    let mut readout = readout_line(&source)?;
+    inline(herald_until(
+        &mut drive,
+        &mut readout,
+        herald,
+        attempts,
+        OnHerald::Encoded { cnots, axis },
+    ))
 }
 // [/docs:inject]
 
@@ -463,15 +464,16 @@ fn main() -> Result {
 
     // [docs:prepare_t]
     docs_snippets::region("prepare_t"); // docs:hide
-    let prepare_t = Kernel::new("prepare_t", &target, |builder| {
-        let qubit = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&qubit)?;
-        let y90 = drive.calibration(builder, Gate::Y90, [0, 1])?;
-        let t = drive.calibration(builder, Gate::T, [0, 1])?;
-        builder.drive_calibrated(&mut drive, y90)?;
-        builder.drive_calibrated(&mut drive, t)
-    })?;
-    let scheduled_t = compile(&prepare_t, &options)?.lower(&[])?;
+    #[kernel]
+    fn prepare_t(carrier: i64) -> BuildResult<()> {
+        let qubit = qudit(carrier)?;
+        let mut drive = drive_line(&qubit)?;
+        let y90 = drive_calibration(&drive, Gate::Y90, [0, 1])?;
+        let t = drive_calibration(&drive, Gate::T, [0, 1])?;
+        drive_calibrated(&mut drive, y90)?;
+        drive_calibrated(&mut drive, t)
+    }
+    let scheduled_t = compile(&prepare_t(&target, carrier)?, &options)?.lower(&[])?;
     println!("{:8} {:>6} {:>6}", "kind", "start", "length");
     for event in scheduled_t.events(1000)?.root_events() {
         if let (
@@ -520,13 +522,14 @@ fn main() -> Result {
 
     // [docs:frame]
     docs_snippets::region("frame"); // docs:hide
-    let plus = Kernel::new("plus", &target, |builder| {
-        let qubit = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&qubit)?;
-        let y90 = drive.calibration(builder, Gate::Y90, [0, 1])?;
-        builder.drive_calibrated(&mut drive, y90)
-    })?;
-    let scheduled_plus = compile(&plus, &options)?.lower(&[])?;
+    #[kernel]
+    fn plus(carrier: i64) -> BuildResult<()> {
+        let qubit = qudit(carrier)?;
+        let mut drive = drive_line(&qubit)?;
+        let y90 = drive_calibration(&drive, Gate::Y90, [0, 1])?;
+        drive_calibrated(&mut drive, y90)
+    }
+    let scheduled_plus = compile(&plus(&target, carrier)?, &options)?.lower(&[])?;
     let ground_options = SimOptions {
         initial_state_vector: Some(&ground),
         ..physics
@@ -543,16 +546,17 @@ fn main() -> Result {
     // [/docs:frame]
     assert!(same);
 
-    let one_pulse = Kernel::new("prepare_t_one_pulse", &target, |builder| {
-        let qudit = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let x90 = drive.calibration(builder, Gate::X90, [0, 1])?;
+    #[kernel]
+    fn prepare_t_one_pulse(carrier: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut drive = drive_line(&qudit)?;
+        let x90 = drive_calibration(&drive, Gate::X90, [0, 1])?;
         let phase = 3.0 * FRAC_PI_4;
-        builder.shift_phase(drive.tone(), -phase)?;
-        builder.drive_calibrated(&mut drive, x90)?;
-        builder.shift_phase(drive.tone(), phase)
-    })?;
-    let one_pulse = compile(&one_pulse, &options)?.lower(&[])?;
+        shift_phase(drive.tone(), -phase)?;
+        drive_calibrated(&mut drive, x90)?;
+        shift_phase(drive.tone(), phase)
+    }
+    let one_pulse = compile(&prepare_t_one_pulse(&target, carrier)?, &options)?.lower(&[])?;
     let result = simulate(&one_pulse, &ground_options)?;
     let from_virtual_t = tone_bloch(&with_t, FRAC_PI_4);
     check_values(tone_bloch(&result, 0.0), from_virtual_t, 1e-4);
@@ -561,7 +565,7 @@ fn main() -> Result {
     docs_snippets::region("tomography");
     let settings = [Axis::X, Axis::Y, Axis::Z];
     let programs = settings.map(|axis| -> Result<Scheduled> {
-        Ok(compile(&tomography(&target, carrier, axis)?, &options)?.lower(&[])?)
+        Ok(compile(&t_tomography(&target, carrier, axis)?, &options)?.lower(&[])?)
     });
     let [x, y, z] = programs;
     let programs = [x?, y?, z?];
@@ -626,21 +630,27 @@ fn main() -> Result {
     docs_snippets::region("repeat");
     // [docs:compile_herald]
     docs_snippets::region("compile_herald"); // docs:hide
+    #[kernel]
+    fn heralded_t(
+        carrier: i64,
+        herald: &ClassicalFunction,
+        attempts: usize,
+        axis: Axis,
+    ) -> BuildResult<()> {
+        let qubit = qudit(carrier)?;
+        let mut drive = drive_line(&qubit)?;
+        let mut readout = readout_line(&qubit)?;
+        inline(herald_until(
+            &mut drive,
+            &mut readout,
+            herald,
+            attempts,
+            OnHerald::Tomography(axis),
+        ))
+    }
     let lower = |attempts, axis| -> Result<Scheduled> {
-        let heralded_t = Kernel::new("heralded_t", &controller_target, |builder| {
-            let qubit = builder.qudit(carrier)?;
-            let mut drive = builder.drive_line(&qubit)?;
-            let mut readout = builder.readout_line(&qubit)?;
-            herald_until(
-                builder,
-                &mut drive,
-                &mut readout,
-                &herald,
-                attempts,
-                &|builder, drive, readout| measure_t(builder, drive, readout, axis),
-            )
-        })?;
-        Ok(compile(&heralded_t, &options)?.lower(&[])?)
+        let kernel = heralded_t(&controller_target, carrier, &herald, attempts, axis)?;
+        Ok(compile(&kernel, &options)?.lower(&[])?)
     };
     let scheduled = lower(1, Axis::Z)?;
     // [/docs:compile_herald]
@@ -706,6 +716,28 @@ fn main() -> Result {
 
     // [docs:check_cnot]
     docs_snippets::region("check_cnot"); // docs:hide
+    #[kernel]
+    fn check_cnot(
+        source: i64,
+        neighbor: i64,
+        excite: bool,
+        amplitude: f64,
+        axis_rad: Option<f64>,
+    ) -> BuildResult<()> {
+        let control = qudit(source)?;
+        let neighbor = qudit(neighbor)?;
+        let mut control = drive_line(&control)?;
+        let mut neighbor = drive_line(&neighbor)?;
+        if excite {
+            let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+            drive_calibrated(&mut control, flip)?;
+        }
+        match axis_rad {
+            Some(axis_rad) => inline(cnot(&mut control, &mut neighbor, [amplitude, axis_rad])),
+            None => inline(controlled_turn(&mut control, &mut neighbor, amplitude)),
+        }
+    }
+
     let [first, source, second] = [0, 1, 2];
     let couplings = [
         chain
@@ -748,22 +780,7 @@ fn main() -> Result {
             ..Default::default()
         };
         let population = |excite, amplitude, axis_rad| -> Result<f64> {
-            let check = Kernel::new("check_cnot", &target, |builder| {
-                let control = builder.qudit(source)?;
-                let neighbor = builder.qudit(neighbor)?;
-                let mut control = builder.drive_line(&control)?;
-                let mut neighbor = builder.drive_line(&neighbor)?;
-                if excite {
-                    let flip = control.calibration(builder, Gate::X, [0, 1])?;
-                    builder.drive_calibrated(&mut control, flip)?;
-                }
-                match axis_rad {
-                    Some(axis_rad) => {
-                        cnot(builder, &mut control, &mut neighbor, [amplitude, axis_rad])
-                    }
-                    None => controlled_turn(builder, &mut control, &mut neighbor, amplitude),
-                }
-            })?;
+            let check = check_cnot(&target, source, neighbor, excite, amplitude, axis_rad)?;
             let program = compile(&check, &options)?.lower(&[])?;
             let result = simulate(&program, &pair)?;
             Ok(result
@@ -804,13 +821,15 @@ fn main() -> Result {
 
     docs_snippets::region("encode");
     docs_snippets::region("logical");
-    let encode = |axis| -> Result<SimulationResult> {
-        let program = Kernel::new("encode", &target, |builder| {
-            let source = builder.qudit(source)?;
-            let mut drive = builder.drive_line(&source)?;
-            let mut readout = builder.readout_line(&source)?;
-            encode_and_measure(builder, &mut drive, &mut readout, cnots, axis)
-        })?;
+    #[kernel]
+    fn encode(source: i64, cnots: [[f64; 2]; 2], axis: CodeAxis) -> BuildResult<()> {
+        let source = qudit(source)?;
+        let mut drive = drive_line(&source)?;
+        let mut readout = readout_line(&source)?;
+        inline(encode_and_measure(&mut drive, &mut readout, cnots, axis))
+    }
+    let run_encoding = |axis| -> Result<SimulationResult> {
+        let program = encode(&target, source, cnots, axis)?;
         let scheduled = compile(&program, &options)?.lower(&[])?;
         Ok(simulate(
             &scheduled,
@@ -827,8 +846,8 @@ fn main() -> Result {
             },
         )?)
     };
-    let z_setting = encode(CodeAxis::Z)?;
-    let t_setting = encode(CodeAxis::T)?;
+    let z_setting = run_encoding(CodeAxis::Z)?;
+    let t_setting = run_encoding(CodeAxis::T)?;
     let [space, along_t] = [in_code_space(&z_setting), parity(&t_setting)];
     let [space_expected, parity_expected] = reference.chain_state;
     assert!(
