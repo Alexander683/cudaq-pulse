@@ -8,6 +8,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Operation.h"
 
 #include <atomic>
@@ -69,6 +70,35 @@ inline std::optional<int64_t> leaveStart(mlir::Operation *leave,
   for (size_t k = 0; k < iteration.size() && k < periods.size(); ++k)
     *start += iteration[k] * periods[k];
   return start;
+}
+
+/// On a scheduled leave point: its loop's number among the loops left at
+/// run time in its function, in program order (from 0).
+inline constexpr llvm::StringLiteral kLeftNumberAttr = "pulse.left_number";
+/// On a scheduled leave point: where each value its loop gives is ready
+/// when the loop runs its rounds out, by result (-1: an untimed one), as
+/// pulse.leave_ready gives it for the loop left in its first round.
+inline constexpr llvm::StringLiteral kRunOutReadyAttr = "pulse.run_out_ready";
+/// On a scheduled op after a loop left at run time: for each such loop
+/// before it, by its number (kLeftNumberAttr), how many cycles later than
+/// placed the op starts where that loop runs its rounds out, the others
+/// left in their first rounds. Absent where that is 0 for every such loop.
+inline constexpr llvm::StringLiteral kRanOutCyclesAttr = "pulse.ran_out_cycles";
+
+/// kRanOutCyclesAttr of `op`: empty where it has none.
+inline llvm::ArrayRef<int64_t> ranOutCycles(mlir::Operation *op) {
+  if (auto by = op->getAttrOfType<mlir::DenseI64ArrayAttr>(kRanOutCyclesAttr))
+    return by.asArrayRef();
+  return {};
+}
+
+/// How many cycles later than placed `op` starts where every loop left at
+/// run time before it runs its rounds out: what each moves it by, added up.
+inline int64_t ranOutTotal(mlir::Operation *op) {
+  int64_t total = 0;
+  for (int64_t by : ranOutCycles(op))
+    total += by;
+  return total;
 }
 
 /// On an scf.for that pulse-run-out-loops made of a loop that is left at

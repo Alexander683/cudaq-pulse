@@ -10928,8 +10928,9 @@ private:
   /// it is placed for the loop left in its first round, each value the loop
   /// gives there at the leave point (and a line the exit cycles of its
   /// controller later). In a run it starts a whole number of the loop's
-  /// periods later; one that runs out the budget, by the most the values
-  /// are ready later after the last round (kRunOutShiftAttr).
+  /// periods later; where it runs out the budget, each op by its own
+  /// (noteRunOutStarts), from where each value is ready after the last
+  /// round (pulse::kRunOutReadyAttr), the most of them kRunOutShiftAttr.
   [[gnu::cold, gnu::noinline]] void afterLeftLoop(mlir::scf::ForOp loop,
                                                   pulse::LeaveIfOp leave) {
     auto found = leaveFirst.find(leave.getOperation());
@@ -10955,25 +10956,65 @@ private:
     for (mlir::Value result : loop.getResults())
       if (isLineType(result.getType()))
         own = std::max(own, exitOf(result));
+    llvm::SmallVector<int64_t, 4> runOut;
     for (mlir::Value result : loop.getResults()) {
       if (!isTimedType(result.getType())) {
         placed.push_back(-1);
+        runOut.push_back(-1);
         continue;
       }
       bool ownsOne = isLineType(result.getType()) ||
                      (owners.enabled() && owners.of(result, trace) >= 0);
-      int64_t exit = ownsOne ? exitOf(result) : own;
+      int64_t exit = ownsOne            ? exitOf(result)
+                     : owners.enabled() ? playedExit(result, own, exitOf)
+                                        : own;
       int64_t there = at + exit;
       most = std::max(most, ready(result) - there);
       // Backward, under alap, the loop's last round ends where it ends
       // here (backwardAfterLeaves).
       leftLoopEnds[result] = ready(result);
+      runOut.push_back(std::max(ready(result), there));
       readyAt[result] = there;
       placed.push_back(there);
     }
     mlir::Builder builder(loop.getContext());
     leave->setAttr(kLeaveReadyAttr, builder.getDenseI64ArrayAttr(placed));
     leave->setAttr(kRunOutShiftAttr, builder.getI64IntegerAttr(most));
+    leave->setAttr(pulse::kRunOutReadyAttr,
+                   builder.getDenseI64ArrayAttr(runOut));
+  }
+
+  /// The exit cycles after which `tone`, a tone of no line that a loop
+  /// left at run time gives, is there: those of the controller of the line
+  /// of each pulse that plays it after the loop (through the changes of
+  /// it), the most of them (`exitOf` of that line); `own`, every
+  /// controller's of the loop's lines, where no pulse plays it so or an op
+  /// with regions takes it.
+  [[gnu::cold, gnu::noinline]] int64_t
+  playedExit(mlir::Value tone, int64_t own,
+             llvm::function_ref<int64_t(mlir::Value)> exitOf) {
+    int64_t exit = -1;
+    llvm::SmallVector<mlir::Value, 4> work{tone};
+    llvm::SmallPtrSet<mlir::Operation *, 8> seen;
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      for (mlir::OpOperand &use : value.getUses()) {
+        mlir::Operation *user = use.getOwner();
+        if (!seen.insert(user).second)
+          continue;
+        if (user->getNumOperands() > 2 && use.getOperandNumber() == 2 &&
+            isLineType(user->getOperand(0).getType())) {
+          exit = std::max(exit, exitOf(user->getOperand(0)));
+          continue;
+        }
+        if (user->getNumRegions() != 0)
+          return own;
+        for (mlir::Value result : user->getResults())
+          if (mlir::isa<pulse::ToneType>(result.getType()))
+            work.push_back(result);
+      }
+    }
+    return exit < 0 ? own : exit;
   }
 
   mlir::LogicalResult forwardOp(mlir::Operation *op) {
@@ -17557,7 +17598,7 @@ static int64_t waitedLatency(mlir::Operation *root, int64_t latency) {
 }
 
 /// `a` + `b`, at INT64_MAX past it: the lengths of a program whose loops
-/// left at run time run longest (leftLoopShift).
+/// left at run time run longest (LeftShifts).
 static int64_t addSaturating(int64_t a, int64_t b) {
   int64_t sum;
   if (__builtin_add_overflow(a, b, &sum))
@@ -17668,18 +17709,147 @@ static bool playsElsewhere(mlir::Operation *op,
   return owners[qudit] >= 0 && owners[qudit] != controller;
 }
 
-/// Where `op` is a loop left at run time (it holds a pulse.leave_if): the
-/// most cycles later than the schedule places them (for the loop left in
-/// its first round) that what follows it ends, the loop left in its last
-/// round or run to the end of its budget (kRunOutShiftAttr), as the timing
-/// report counts it; else 0. Walked after the ops in it.
-[[gnu::cold, gnu::noinline]] static int64_t leftLoopShift(mlir::Operation *op) {
+/// Where a value is ready after the loops left at run time before it: as
+/// placed (`ready`, for the loops left in their first rounds; kTight where
+/// only what takes it knows, which then starts no earlier), and how many
+/// cycles later where each of those loops runs its rounds out (`by`, by the
+/// loop's number; missing at the end: 0).
+struct RunOutReady {
+  static constexpr int64_t kTight = std::numeric_limits<int64_t>::min();
+  int64_t ready = kTight;
+  llvm::SmallVector<int64_t, 2> by;
+};
+
+/// What `op` takes from `late`, the values after the loops left at run time
+/// before it, `loops` of them: how many cycles later than placed (at
+/// `start`, or where the latest of those values is ready) it starts where
+/// each loop runs its rounds out; and where its values are then ready.
+static RunOutReady
+runOutOf(mlir::Operation *op,
+         const llvm::DenseMap<mlir::Value, RunOutReady> &late, int64_t loops,
+         std::optional<int64_t> start) {
+  RunOutReady out;
+  out.by.assign(loops, 0);
+  // Where each value is ready on each way, from the latest of them as
+  // placed when the op has no start of its own (a sync, an op with
+  // regions): the op starts there.
+  int64_t from = start.value_or(RunOutReady::kTight);
+  bool tight = false;
+  llvm::SmallVector<const RunOutReady *, 4> taken;
+  for (mlir::Value operand : op->getOperands())
+    if (auto found = late.find(operand); found != late.end()) {
+      taken.push_back(&found->second);
+      if (found->second.ready == RunOutReady::kTight)
+        tight = true;
+      else if (!start)
+        from = std::max(from, found->second.ready);
+    }
+  for (const RunOutReady *value : taken)
+    for (auto [k, by] : llvm::enumerate(value->by)) {
+      if (value->ready == RunOutReady::kTight || from == RunOutReady::kTight) {
+        out.by[k] = std::max(out.by[k], by);
+        continue;
+      }
+      out.by[k] = std::max(out.by[k], value->ready + by - from);
+    }
+  out.ready = tight && !start ? RunOutReady::kTight : from;
+  return out;
+}
+
+/// After the schedule of `function`, which keeps loops left at run time:
+/// each such loop numbered (pulse::kLeftNumberAttr), and each op after one
+/// given how many cycles later than placed it starts where each runs its
+/// rounds out, the others left in their first rounds
+/// (pulse::kRanOutCyclesAttr). An op starts once every value it takes is
+/// there: a value a loop gives where pulse::kRunOutReadyAttr says, one an op
+/// gives at its end, that op's own cycles later. So it is carried op by op,
+/// and lines that meet after a loop meet where the later of them is there
+/// on that way, each line's controller its own exit cycles. An op with
+/// regions moves as a whole, with the ops in it.
+[[gnu::cold, gnu::noinline]] static void
+noteRunOutStarts(mlir::func::FuncOp function) {
+  if (function.getBody().empty())
+    return;
+  mlir::Block &block = function.getBody().front();
+  mlir::Builder builder(function.getContext());
+  llvm::DenseMap<mlir::Value, RunOutReady> late;
+  int64_t loops = 0;
+  for (mlir::Operation &op : block.without_terminator()) {
+    pulse::LeaveIfOp leave;
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+      if (pulse::LeaveIfOp inner = leaveOf(loop); inner && !runsOut(inner))
+        leave = inner;
+    if (!loops && !leave)
+      continue;
+    op.walk([](mlir::Operation *inner) {
+      inner->removeAttr(pulse::kRanOutCyclesAttr);
+    });
+    std::optional<int64_t> start =
+        op.getNumRegions() ? std::nullopt : pulse::startCycles(&op);
+    RunOutReady at = runOutOf(&op, late, loops, start);
+    if (llvm::any_of(at.by, [](int64_t by) { return by > 0; })) {
+      mlir::DenseI64ArrayAttr by = builder.getDenseI64ArrayAttr(at.by);
+      op.walk([&](mlir::Operation *inner) {
+        inner->setAttr(pulse::kRanOutCyclesAttr, by);
+      });
+    }
+    if (leave) {
+      // Its values: where the loop gives them left in its first round,
+      // moved as the loop is by those before it; and where it runs out.
+      auto placed =
+          leave->getAttrOfType<mlir::DenseI64ArrayAttr>(kLeaveReadyAttr);
+      auto runOut = leave->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          pulse::kRunOutReadyAttr);
+      leave->setAttr(pulse::kLeftNumberAttr, builder.getI64IntegerAttr(loops));
+      for (auto [k, result] : llvm::enumerate(op.getResults())) {
+        RunOutReady value;
+        value.by = at.by;
+        if (placed && k < placed.size() && placed[k] >= 0) {
+          value.ready = placed[k];
+          int64_t ranOut = runOut && k < runOut.size() ? runOut[k] : -1;
+          value.by.push_back(std::max<int64_t>(0, ranOut - placed[k]));
+        } else {
+          value.by.push_back(0);
+        }
+        late[result] = std::move(value);
+      }
+      ++loops;
+      continue;
+    }
+    // Its values: at its end, those of an op with a start of its own, on a
+    // line or a tone; any other where what takes it starts.
+    std::optional<int64_t> duration =
+        start ? pulse::durationCycles(&op) : std::nullopt;
+    for (mlir::Value result : op.getResults()) {
+      RunOutReady value;
+      value.by = at.by;
+      if (start && (isLineType(result.getType()) ||
+                    mlir::isa<pulse::ToneType>(result.getType())))
+        value.ready = *start + duration.value_or(0);
+      else if (!start && !op.getNumRegions())
+        value.ready = at.ready;
+      late[result] = std::move(value);
+    }
+  }
+}
+
+/// Where `op` is a loop left at run time (it holds a pulse.leave_if): its
+/// number (pulse::kLeftNumberAttr) and the most cycles later than the
+/// schedule places them that what follows it starts, the loop left in its
+/// last round, as the timing report counts it; else nothing. Run out, each
+/// op has its own (pulse::kRanOutCyclesAttr). Walked after the ops in it.
+[[gnu::cold, gnu::noinline]] static std::optional<std::pair<int64_t, int64_t>>
+leftLoopRounds(mlir::Operation *op) {
   auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op);
   if (!loop)
-    return 0;
+    return std::nullopt;
   for (mlir::Operation &inner : loop.getBody()->without_terminator()) {
     if (!pulse::isLeaveIf(&inner))
       continue;
+    auto number =
+        inner.getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr);
+    if (!number)
+      return std::nullopt;
     int64_t trips = pulse::constantTripCount(loop).value_or(1);
     llvm::ArrayRef<int64_t> periods =
         pulse::LeaveIfTiming{&inner}.getPeriodCycles();
@@ -17687,55 +17857,80 @@ static bool playsElsewhere(mlir::Operation *op,
     if (!periods.empty() && trips > 1)
       if (__builtin_mul_overflow(trips - 1, periods.back(), &most))
         most = INT64_MAX;
-    if (auto shift = inner.getAttrOfType<mlir::IntegerAttr>(kRunOutShiftAttr))
-      most = std::max(most, shift.getInt());
-    return std::max<int64_t>(most, 0);
+    return std::pair{number.getInt(), std::max<int64_t>(most, 0)};
   }
-  return 0;
+  return std::nullopt;
 }
 
-/// The cycles the loops left at run time walked so far move each line on
-/// their longest path (leftLoopShift): a line a loop carries moves by what
-/// the loop adds, a sync's lines by the most any of them has moved. A line
-/// no such loop holds keeps its time. Walked in program order, each loop
-/// after the ops in it (as function.walk visits them).
+/// The cycles the loops left at run time walked so far move each op on
+/// their longest path: for each loop, the more of what leaving it in its
+/// last round moves the op's line (leftLoopRounds) and what running it out
+/// moves the op (pulse::kRanOutCyclesAttr), added up over the loops. A line
+/// a loop carries moves by its rounds, a sync's lines by the most any of
+/// them has moved. A line no such loop holds keeps its time. Walked in
+/// program order, each loop after the ops in it (as function.walk visits
+/// them).
 struct LeftShifts {
-  llvm::DenseMap<mlir::Operation *, int64_t> byLine;
+  /// Per line, by loop number: what leaving the loop in its last round
+  /// moves it by.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 2>> byLine;
+  bool any = false;
 
   [[gnu::cold, gnu::noinline]] void note(mlir::Operation *op,
                                          pulse::AllocationTracer &trace) {
     if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op)) {
       if (byLine.empty())
         return;
-      int64_t most = 0;
+      llvm::SmallVector<int64_t, 2> most;
       llvm::SmallVector<mlir::Operation *, 4> lines;
       for (mlir::Value line : sync->getOperands())
         if (mlir::Operation *allocation = trace(line)) {
           lines.push_back(allocation);
-          most = std::max(most, byLine.lookup(allocation));
+          auto found = byLine.find(allocation);
+          if (found == byLine.end())
+            continue;
+          if (most.size() < found->second.size())
+            most.resize(found->second.size(), 0);
+          for (auto [k, by] : llvm::enumerate(found->second))
+            most[k] = std::max(most[k], by);
         }
-      if (most > 0)
+      if (!most.empty())
         for (mlir::Operation *allocation : lines)
           byLine[allocation] = most;
       return;
     }
-    int64_t shift = leftLoopShift(op);
-    if (shift <= 0)
+    std::optional<std::pair<int64_t, int64_t>> rounds = leftLoopRounds(op);
+    if (!rounds)
       return;
+    any = true;
+    auto [number, shift] = *rounds;
     for (mlir::Value result : op->getResults())
       if (isLineType(result.getType()))
-        if (mlir::Operation *allocation = trace(result))
-          byLine[allocation] = addSaturating(byLine.lookup(allocation), shift);
+        if (mlir::Operation *allocation = trace(result)) {
+          llvm::SmallVector<int64_t, 2> &by = byLine[allocation];
+          if (static_cast<int64_t>(by.size()) <= number)
+            by.resize(number + 1, 0);
+          by[number] = shift;
+        }
   }
 
-  /// What moves `op`, a timed op: what moved its line.
+  /// What moves `op`, a timed op: for each loop, the more of what moved its
+  /// line and what running the loop out moves the op itself.
   [[gnu::cold, gnu::noinline]] int64_t of(mlir::Operation *op,
                                           pulse::AllocationTracer &trace) {
-    if (byLine.empty() || op->getNumOperands() == 0 ||
-        !isLineType(op->getOperand(0).getType()))
+    if (!any)
       return 0;
-    mlir::Operation *allocation = trace(op->getOperand(0));
-    return allocation ? byLine.lookup(allocation) : 0;
+    llvm::ArrayRef<int64_t> line;
+    if (op->getNumOperands() != 0 && isLineType(op->getOperand(0).getType()))
+      if (mlir::Operation *allocation = trace(op->getOperand(0)))
+        if (auto found = byLine.find(allocation); found != byLine.end())
+          line = found->second;
+    llvm::ArrayRef<int64_t> ranOut = pulse::ranOutCycles(op);
+    int64_t total = 0;
+    for (size_t k = 0; k < std::max(line.size(), ranOut.size()); ++k)
+      total = addSaturating(total, std::max(k < line.size() ? line[k] : 0,
+                                            k < ranOut.size() ? ranOut[k] : 0));
+    return total;
   }
 };
 
@@ -17744,7 +17939,7 @@ struct LeftShifts {
 /// null) delays it, unless its starts hold the delays already (`placed`);
 /// with `controller`, of the ops on its lines and on lines of no known
 /// controller. With `longest`, on the longest path through the loops left
-/// at run time (leftLoopShift): what follows each ends as late as it can;
+/// at run time (LeftShifts): what follows each ends as late as it can;
 /// else as scheduled, each left in its first round.
 static int64_t programLength(mlir::func::FuncOp function,
                              const pulse::ClockAttributes *clocks = nullptr,
@@ -19340,10 +19535,16 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
       function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
   uint64_t statedBefore = statedLoopsMet.load(std::memory_order_relaxed);
   // A function without calls is scheduled as in a module without any.
-  if (mlir::failed((calls ? scheduleRegionWithCalls : scheduleRegion)(
+  mlir::LogicalResult scheduled =
+      (calls ? scheduleRegionWithCalls : scheduleRegion)(
           function.getBody(), function, resources, isAlap, data, timelines,
           pulse::LineGrid(clocks), pulse::Controllers(clocks),
-          /*mayRead=*/true)) ||
+          /*mayRead=*/true);
+  // Where each op after a loop left at run time starts when the loop runs
+  // out, which the limits below count.
+  if (mlir::succeeded(scheduled) && pulse::leaveIfVerified()) [[unlikely]]
+    noteRunOutStarts(function);
+  if (mlir::failed(scheduled) ||
       mlir::failed(checkProgramBudget(function, waited)) ||
       mlir::failed(checkDelayedLength(function, clocks)) ||
       mlir::failed(checkProgramLimits(function, clocks, waited))) {

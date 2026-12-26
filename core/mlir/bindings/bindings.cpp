@@ -4550,7 +4550,7 @@ struct ControllerEventWalk : ControllerExpressions {
 #endif
 #if PULSE_BINDINGS_LEAVES
     if (afterLeaving && start) [[unlikely]]
-      *start += afterLeaving;
+      *start += leftBy(op);
 #endif
     std::vector<WaveformNode> nodes;
     double frequency = kUnknown, phase = kUnknown;
@@ -4702,10 +4702,22 @@ struct ControllerEventWalk : ControllerExpressions {
 
 #if PULSE_BINDINGS_LEAVES
   /// What the checks place after a loop left at run time is where the loops
-  /// before it run their budgets out (their pulse.run_out_shift, added up),
+  /// before it run their budgets out (leftBy; else their
+  /// pulse.run_out_shift, added up),
   /// as loop_exit="run_out" places it: next to their last rounds, which the
   /// walk lists.
   int64_t afterLeaving = 0;
+  /// Whether the schedule numbers the loops left at run time
+  /// (pulse::kLeftNumberAttr): then each op after them has its own cycles
+  /// (pulse::kRanOutCyclesAttr), added up over the loops.
+  bool numbered = false;
+
+  /// How much later than placed the checks place `op`, after loops left at
+  /// run time (afterLeaving).
+  int64_t leftBy(mlir::Operation *op) const {
+    return numbered ? pulse::ranOutTotal(op) : afterLeaving;
+  }
+
   /// Whether the process has made a pulse.leave_if, so that the module may
   /// leave a loop at run time (leave, afterLeft): asked once per walk.
   bool exits = false;
@@ -4747,6 +4759,7 @@ struct ControllerEventWalk : ControllerExpressions {
         if (auto shift =
                 inner.getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift"))
           afterLeaving += shift.getInt();
+        numbered |= inner.hasAttr(pulse::kLeftNumberAttr);
         return;
       }
   }
@@ -4819,7 +4832,7 @@ struct ControllerEventWalk : ControllerExpressions {
 #if PULSE_BINDINGS_LEAVES
     std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
     if (afterLeaving && start) [[unlikely]]
-      *start += afterLeaving;
+      *start += leftBy(op);
     result.emplace_back(
         submit ? "submit" : "answer", classical::intAttr(op, names.device),
         classical::intAttr(op, names.instance, -1), start,
@@ -4844,7 +4857,7 @@ struct ControllerEventWalk : ControllerExpressions {
     auto duration = line_timing::scheduledDuration(op);
 #if PULSE_BINDINGS_LEAVES
     if (afterLeaving && start) [[unlikely]]
-      *start += afterLeaving;
+      *start += leftBy(op);
 #endif
     std::vector<WaveformNode> nodes;
     waveform(op->getOperand(1), nodes);
@@ -4912,7 +4925,7 @@ struct ControllerEventWalk : ControllerExpressions {
       std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
 #if PULSE_BINDINGS_LEAVES
       if (afterLeaving && start) [[unlikely]]
-        *start += afterLeaving;
+        *start += leftBy(op);
 #endif
       if (summarizing && start && *start < frame.cycles) [[unlikely]]
         heldBack.push_back(

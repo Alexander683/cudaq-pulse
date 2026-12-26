@@ -646,9 +646,9 @@ def between_two_loops_written(a, b, n: int, k1: int, k2: int):
     sync(d0, r0, d1)
 
 
-def _moved(groups, ks, n):
+def _moved(event, groups, ks, n):
     return sum(
-        group[0].ran_out_cycles if k == n else k * group[0].round_cycles
+        event.ran_out_cycles.get(group[0].index, 0) if k == n else k * group[0].round_cycles
         for group, k in zip(groups, ks, strict=False)
     )
 
@@ -673,7 +673,9 @@ def test_what_is_between_two_left_loops_waits_for_the_first_and_ends_in_the_prog
         written = compiled.lower(Q0, q1, n, *ks)
         pulses = [e for e in written.detail().events if isinstance(e, Pulse)]
         on_d1 = [e for e in pulses if e.line == d1_line]
-        assert between.start_cycles + _moved(groups[:1], ks, n) == on_d1[-1].start_cycles, ks
+        assert (
+            between.start_cycles + _moved(between, groups[:1], ks, n) == on_d1[-1].start_cycles
+        ), ks
         end = written.timing.latest_end_cycles
         assert on_d1[-1].start_cycles + on_d1[-1].duration_cycles <= end, ks
         longest = max(longest, end)

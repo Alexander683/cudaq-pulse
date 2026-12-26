@@ -148,7 +148,7 @@ def possible(lowered: ScheduledKernel, limits: Any, clocks: Any) -> bool:
     plan = (lowered._generic or lowered).clocks
     own = clocks is None and plan is None
     issue = limits.instruction_cycles
-    for kind, _, line, _, lowest, highest, _, _, _, _, moved in points:
+    for kind, _, line, _, lowest, highest, _, _, _, _, moved, _ in points:
         if 0 <= highest <= lowest or not moved:
             continue
         if not own or kind != "wait" or lowest < issue or list(moved) != [line]:

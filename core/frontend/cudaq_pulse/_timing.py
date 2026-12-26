@@ -148,12 +148,13 @@ class Timing:
         breaks: tuple[TimingBreak, ...],
         reserved: tuple[ReservedAnswer, ...] = (),
         ends: tuple[int, ...] = (),
-        moves: tuple[tuple[int, ...], ...] = (),
+        moves: tuple[tuple[tuple[int, int | None], ...], ...] = (),
         loops: tuple[LoopTiming, ...] = (),
     ) -> None:
         self._program = program
         # Each line's latest end as scheduled (-1: none), and per break the
-        # lines that end later when it takes longer.
+        # lines that end later when it takes longer, each with what it
+        # moves that line by (None: its shift_cycles).
         self._ends = ends
         self._moves = moves
         self.lines = lines
@@ -177,8 +178,8 @@ class Timing:
             most = point.shift_cycles[1]
             if most is None:
                 return None
-            for line in moved:
-                added[line] += most * point.trips
+            for line, own in moved:
+                added[line] += (most if own is None else own) * point.trips
         program = self._program
         latest = round(float(program.duration) * program.quantum_system.clock_ghz)
         # A line nothing is scheduled on ends at -1 and nothing moves it.
@@ -293,15 +294,24 @@ def exits_end(module: Any, latest: int) -> int:
     path."""
     lines, found, _ = module.timing_breaks()
     added = [0] * len(lines)
-    for kind, _, _, _, lowest, highest, trips, _, _, _, moved in found:
+    for kind, _, _, _, lowest, highest, trips, _, _, _, moved, by in found:
         if kind == "loop_exit":
-            for line in moved:
-                added[line] += (highest - lowest) * trips
+            for line, own in _moved(moved, by):
+                added[line] += (highest - lowest if own is None else own) * trips
     for (_, _, end), more in zip(lines, added, strict=True):
         # A line nothing is scheduled on ends at -1 and nothing moves it.
         if end >= 0:
             latest = max(latest, end + more)
     return latest
+
+
+def _moved(moved: Any, by: Any) -> tuple[tuple[int, int | None], ...]:
+    """Each moved line of a break with what it moves that line by: a loop
+    left at run time gives each its own (its longest run), any other break
+    none (None: the break's shift)."""
+    if len(by) == len(moved):
+        return tuple(zip(moved, by, strict=True))
+    return tuple((line, None) for line in moved)
 
 
 def _count(breaks: int) -> str:
@@ -335,7 +345,7 @@ def report(program: ScheduledKernel) -> Timing:
     names = {getattr(f, "name", None): getattr(f, "base_name", None) for f in called}
     breaks: list[TimingBreak] = []
     moves: list[tuple[int, ...]] = []
-    for kind, site, where, symbol, lowest, highest, trips, start, held, free, moved in found:
+    for kind, site, where, symbol, lowest, highest, trips, start, held, free, moved, by in found:
         file, line = sites.get(site, (None, 0))
         if not line:
             file = None
@@ -360,7 +370,7 @@ def report(program: ScheduledKernel) -> Timing:
                     first_cycles=start,
                 )
             )
-            moves.append(tuple(moved))
+            moves.append(_moved(moved, by))
             continue
         breaks.append(
             TimingBreak(
@@ -377,7 +387,7 @@ def report(program: ScheduledKernel) -> Timing:
                 first_cycles=start,
             )
         )
-        moves.append(tuple(moved))
+        moves.append(_moved(moved, by))
     # The versions of one function are one row.
     rows: dict[str, list[int]] = {}
     for symbol, count, cycles in calls:

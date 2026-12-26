@@ -59,8 +59,20 @@ class Pulse:
     Otherwise ``tone_paths`` maps every way out to the pulse's
     ``(frequency_hz, phase_rad)`` on it (``None`` where the program knows it
     only when it runs). Each value is the pulse's own: on a way out its
-    start is later by each loop's ``Leave.round_cycles`` times ``k`` (or
-    ``Leave.ran_out_cycles``), and its phase is the one it has there."""
+    start is later by each loop's ``Leave.round_cycles`` times ``k`` (or,
+    where the loop runs its rounds out, by the pulse's own
+    ``ran_out_cycles``), and its phase is the one it has there.
+
+    ``ran_out_cycles`` maps the loops that move the pulse where they run
+    their rounds out, each by the ``index`` of its first ``Leave``, to how
+    many cycles later than listed it then starts; a loop it does not name
+    does not move it then. Each pulse has its own: it starts once every
+    line and tone it plays on is there, each of them as late as the ops
+    before it on that way leave it, so that where lines of two controllers
+    with different exit cycles meet after the loop, what follows starts
+    where the later of them is there. It is never more than the loop's
+    ``Leave.ran_out_cycles``. Where several loops run out, the pulse starts
+    their cycles, added up, later."""
 
     index: int
     kind: str
@@ -78,6 +90,7 @@ class Pulse:
     tone_paths: Mapping[tuple[int, ...], tuple[float | None, float | None]] = field(
         default_factory=dict
     )
+    ran_out_cycles: Mapping[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -113,7 +126,8 @@ class Leave:
     first round runs it: its starts, and the frequency and phase of each
     tone, are those of that path. Left in round ``k`` instead, each start
     after the loop is ``k * round_cycles`` later; run to the end of its
-    budget without being left, ``ran_out_cycles`` later (at most the
+    budget without being left, each pulse's own ``Pulse.ran_out_cycles``
+    later, and ``ran_out_cycles`` is the most of them (at most the
     highest of ``TimingBreak.bounds_cycles`` less the lowest, which is the
     longest run: leaving in the last round, the controller's
     ``loop_exit_cycles`` after the leave, may end later than running out).
@@ -298,7 +312,7 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
             iteration,
             conditions,
         )
-        if "follows" in event:
+        if "follows" in event or "ran_out" in event:
             left[event["index"]] = event
         events.append(pulse)
         opened = 0 if late is None else late.get(pulse.qudit, 0)
@@ -329,6 +343,16 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                 event
                 for event in events
                 if not isinstance(event, Leave) or own.intersection(event.lines)
+            ]
+            listed = {event.index for event in events if isinstance(event, Leave)}
+            events = [
+                replace(
+                    event,
+                    ran_out_cycles={k: v for k, v in event.ran_out_cycles.items() if k in listed},
+                )
+                if isinstance(event, Pulse) and any(k not in listed for k in event.ran_out_cycles)
+                else event
+                for event in events
             ]
     return Detail(
         float(program["clock_ghz"]), tuple(program["lines"]), tuple(events), tuple(acquisitions)
@@ -373,9 +397,22 @@ def _left_in_first_round(
             assert isinstance(leave, Leave)
             out[place] = replace(leave, round_cycles=rounds, ran_out_cycles=ran_out)
         ways.loop(number, first.index, [out[place].index for place in places], first.lines)
+    # Each loop's number, by the walk, to the index of its first Leave.
+    firsts = {number: out[places[0]].index for number, places in groups.items()}
     for at, event in enumerate(out):
         if isinstance(event, Pulse) and event.index in found:
-            out[at] = ways.pulse(event, found[event.index]["follows"])
+            record = found[event.index]
+            if "follows" in record:
+                event = ways.pulse(event, record["follows"])
+            pairs = record.get("ran_out") or ()
+            moved = {
+                firsts[number]: by
+                for number, by in zip(pairs[::2], pairs[1::2], strict=True)
+                if number in firsts
+            }
+            if moved:
+                event = replace(event, ran_out_cycles=moved)
+            out[at] = event
     return out
 
 

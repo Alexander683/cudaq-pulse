@@ -24,11 +24,12 @@
 namespace cudaq_pulse {
 
 /// (kind, site, line or link, function, lowest, highest, trips, first
-/// start, held lines, free lines, moved lines): see timingBreaks().
+/// start, held lines, free lines, moved lines, what each moved line moves
+/// by): see timingBreaks().
 using TimingBreak =
     std::tuple<std::string, int64_t, int64_t, std::string, int64_t, int64_t,
                int64_t, int64_t, std::vector<int64_t>, std::vector<int64_t>,
-               std::vector<int64_t>>;
+               std::vector<int64_t>, std::vector<int64_t>>;
 
 /// (role, qudit, latest scheduled end of its drives, readouts and waits, -1
 /// without one) of a line.
@@ -67,6 +68,10 @@ using TimingRead = std::tuple<std::vector<TimedLine>, std::vector<TimingBreak>,
 /// or wait after it in the program, or in a loop around it, which keep
 /// their scheduled time. The moved lines are the held lines that end later
 /// when it takes longer: those with such an op after it, and a wait's own.
+/// A loop left at run time also gives what it moves each of them by on its
+/// longest run (the most of leaving it in its last round and running it
+/// out, each line by its own latest op then); empty where each moves by
+/// highest - lowest.
 /// A loop of no trips is not read.
 ///
 /// The program is read once, op by op: no loop is walked trip by trip.

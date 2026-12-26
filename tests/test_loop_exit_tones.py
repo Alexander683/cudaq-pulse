@@ -234,7 +234,10 @@ def _on_path(event, groups, ks):
     start = event.start_cycles
     for group, k in zip(groups, ks, strict=False):
         if group[0].index < event.index:
-            start += group[0].ran_out_cycles if k == len(group) else k * group[0].round_cycles
+            if k == len(group):
+                start += event.ran_out_cycles.get(group[0].index, 0)
+            else:
+                start += k * group[0].round_cycles
     frequency, phase = event.frequency_hz, event.phase_rad
     if event.tone_leaves:
         first = {group[0].index: k for group, k in zip(groups, ks, strict=False)}

@@ -177,6 +177,11 @@ struct ControllerRecord {
   /// left at run time (ControllerWalk::leftLoops), whose latest before it
   /// its tones follow. A pulse's: the number of the loop its tone follows.
   int64_t leftLoop = -1;
+  /// A pulse's after loops left at run time: for each that moves it where
+  /// it runs its rounds out, the loop's number (as leftLoop counts it) and
+  /// how many cycles later the pulse starts then (pulse::kRanOutCyclesAttr),
+  /// in pairs.
+  std::vector<int64_t> ranOutBy;
 #endif
 };
 
@@ -1777,6 +1782,12 @@ struct ControllerWalk : ControllerExpressions {
       r.tones.push_back(*after);
       r.leftLoop = leftLoops - 1;
     }
+    if (leftLoops) [[unlikely]]
+      for (auto [number, by] : llvm::enumerate(pulse::ranOutCycles(op)))
+        if (by > 0 && number < leftNumbers.size() && leftNumbers[number] >= 0) {
+          r.ranOutBy.push_back(leftNumbers[number]);
+          r.ranOutBy.push_back(by);
+        }
 #endif
     if (track && kind[0] != 'w')
       trackPlayed(op);
@@ -2109,6 +2120,9 @@ struct ControllerWalk : ControllerExpressions {
   std::optional<int64_t> leftAt;
   /// How many loops left at run time the walk has walked.
   int64_t leftLoops = 0;
+  /// By each such loop's number in the schedule (pulse::kLeftNumberAttr):
+  /// its number among those the walk has walked (-1: not walked).
+  std::vector<int64_t> leftNumbers;
   /// The walk's number of each tone (ToneFollows::tone).
   llvm::DenseMap<mlir::Operation *, int64_t> toneNumbers;
 
@@ -2201,6 +2215,13 @@ struct ControllerWalk : ControllerExpressions {
   /// record; then the tones as the first round left them, for what follows.
   [[gnu::cold, gnu::noinline]] void toFirstRound(mlir::Operation *leaveIf) {
     ++leftLoops;
+    if (auto number =
+            leaveIf->getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr);
+        number && number.getInt() >= 0) {
+      if (leftNumbers.size() <= static_cast<size_t>(number.getInt()))
+        leftNumbers.resize(number.getInt() + 1, -1);
+      leftNumbers[number.getInt()] = leftLoops - 1;
+    }
     if (!leftFirstAt) {
       loopLeaves.clear();
       return;
@@ -2268,12 +2289,16 @@ struct ControllerWalk : ControllerExpressions {
   /// keep them where the schedule placed them. Asked where afterLeaving is
   /// not 0, once.
   [[gnu::cold, gnu::noinline]] void placeAfterLeaves() {
+    // A schedule that numbers the loops gives each op its own cycles.
+    bool own = !leftNumbers.empty();
     for (size_t k = 0; k < leftFrom.size(); ++k) {
       auto [from, by] = leftFrom[k];
       size_t to =
           k + 1 < leftFrom.size() ? leftFrom[k + 1].first : result.size();
       for (size_t i = from; i < std::min(to, result.size()); ++i) {
         ControllerRecord &r = result[i];
+        if (own)
+          by = r.op ? pulse::ranOutTotal(r.op) : 0;
         if (r.start)
           *r.start += by;
         if (r.end)
@@ -5563,6 +5588,10 @@ private:
             nb::make_tuple(integer(tone.tone), integer(tone.follows),
                            integer(tone.cycles), integer(r.leftLoop)));
       }
+      // Where loops before it run their rounds out: how much later it
+      // starts, by loop.
+      if (!r.ranOutBy.empty()) [[unlikely]]
+        put(event, nb::str("ran_out").ptr(), ints(r.ranOutBy));
 #endif
     } else if (r.kind[0] == 'f') {
       put(event, key.op, text(r.update));

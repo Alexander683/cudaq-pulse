@@ -104,17 +104,23 @@ is computed from (``readouts``). A backend lowers it to a test of those
 outcomes that jumps past the loop. Events after the loop are listed as a
 shot that leaves the loop in its first round plays them: their starts, and
 the frequency and phase of each tone. When a shot leaves the loop in round
-``k``, each of those events starts ``k * round_cycles`` later; a shot that
-runs the loop's whole budget without leaving it starts them
-``ran_out_cycles`` later, never earlier: what follows the loop starts no
-earlier than its first leave point and the controller's exit cycles.
+``k``, each of those events starts ``k * round_cycles`` later. A shot that
+runs the loop's whole budget without leaving it starts each pulse later by
+its own ``ran_out_cycles``, a mapping from the ``index`` of the loop's
+first ``Leave`` to cycles (a loop it does not name does not move it), never
+earlier: what follows the loop starts no earlier than its first leave point
+and the controller's exit cycles. A pulse starts once every line and tone
+it plays on is there on that way, so where the lines of two controllers
+with different exit cycles meet after the loop, what follows the meeting
+starts where the later of them is there. The ``Leave`` record's own
+``ran_out_cycles`` is the most any event after the loop moves.
 
 Such a loop holds every line of the controllers that play its lines,
 those it does not use too, fetched before it or after: they meet at each leave point (``lines`` lists
 them), and every event after the loop on those lines, with or without a
 ``sync`` in the kernel, starts no earlier than the leave point. So each of
-them moves by the same offset, and none starts before the controller knows
-which way out the shot takes. Another controller is not told the outcome:
+them moves by the same offset where the shot leaves the loop in a round,
+and none starts before the controller knows which way out the shot takes. Another controller is not told the outcome:
 its lines keep their times, and ``detail(controller=c)`` lists only the
 leave points of loops that hold that controller's lines. Where a line the
 loop holds and does not use is used before it, the loop starts once every

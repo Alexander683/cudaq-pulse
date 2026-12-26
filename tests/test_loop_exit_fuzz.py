@@ -239,12 +239,6 @@ def shape(seed: int, natives: dict[str, float]) -> Shape:
         out.split = True
         out.loop_lines = "d0, r1"
         out.exits = (0, 40)
-        # A tone of no line (t12) is there after such a loop once both
-        # controllers have left it, not when its drive line's has: a known
-        # gap, so nothing after the loops takes it.
-        out.between, out.post, out.final = (
-            [op for op in ops if "t12" not in op] for ops in (out.between, out.post, out.final)
-        )
     return out
 
 
@@ -584,8 +578,6 @@ def check(
     # as the program is placed).
     truths: dict[int | None, dict[tuple[int, ...], Any]] = {c: {} for c, _ in views}
     for path in _ways(s):
-        if s.split and _runs_out(s, path):
-            continue
         for controller, visible in views:
             way = tuple(k if j in visible else 0 for j, k in enumerate(path))
             if way in truths[controller]:
@@ -619,8 +611,6 @@ def check(
         problems += _check_view(s, view, detail, truths[view[0]], reader, relative, unequal)
         if problems:
             return problems
-    if s.split:
-        return problems
     longest = max(
         truth.timing.latest_end_cycles for each in truths.values() for truth in each.values()
     )
@@ -692,7 +682,11 @@ def _check_view(
                 if not groups[j]:
                     continue
                 n, leave = s.rounds[j], groups[j][0]
-                start += leave.ran_out_cycles if path[j] == n else path[j] * leave.round_cycles
+                if path[j] == n:
+                    # Run out: each pulse by its own cycles.
+                    start += event.ran_out_cycles.get(leave.index, 0)
+                else:
+                    start += path[j] * leave.round_cycles
             frequency, phase = reader(detail, groups, event, before, dict(enumerate(path)))
             got.append((start, event.line, frequency, phase))
         got.sort()
@@ -707,16 +701,6 @@ def _check_view(
                 problems.append(f"{where}way out {path}: {a} where written out {b}")
                 break
     return problems
-
-
-def _runs_out(s: Shape, path: tuple[int, ...]) -> bool:
-    """Whether a loop of rounds runs out on the way out `path`. A loop on
-    two controllers, each with exit cycles of its own, that runs out moves
-    what follows it by one ran_out_cycles, the most any of its lines needs:
-    where lines of the two part after it, one starts later than the rounds
-    written out place it. A known gap: such a loop is compared where it is
-    left, not where it runs out, nor by its latest end."""
-    return any(n and k == n for k, n in zip(path, s.rounds, strict=True))
 
 
 def _apart_from_the_loops(s: Shape, controller: int | None) -> bool:

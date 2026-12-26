@@ -346,6 +346,8 @@ private:
       return fail(op, "operation is not scheduled; schedule the program and "
                       "specialize all numeric values first");
     int64_t moved = shifts.empty() ? 0 : shiftOf(op);
+    if (!ranOutLoops.empty()) [[unlikely]]
+      moved += ranOutBy(op);
     occurrence = {op, iteration, *start + moved, *duration, {}};
     if (onTimed)
       onTimed(occurrence);
@@ -377,6 +379,19 @@ private:
       if (auto found = shifts.find(operand); found != shifts.end())
         most = std::max(most, found->second);
     return most;
+  }
+
+  /// How much later than placed `op` starts for the loops left at run time
+  /// before it that ran their rounds out on this path: its own cycles for
+  /// each (kRanOutCyclesAttr), added up. Not carried to its values: each
+  /// op after such a loop has its own.
+  int64_t ranOutBy(mlir::Operation *op) const {
+    llvm::ArrayRef<int64_t> by = ranOutCycles(op);
+    int64_t total = 0;
+    for (int64_t number : ranOutLoops)
+      if (number >= 0 && static_cast<size_t>(number) < by.size())
+        total += by[number];
+    return total;
   }
 
   /// Each result of `op` moved by `by`.
@@ -488,6 +503,8 @@ private:
       if (auto start = scheduledStart(op, iteration)) {
         if (!shifts.empty()) [[unlikely]]
           *start += shiftOf(op);
+        if (!ranOutLoops.empty()) [[unlikely]]
+          *start += ranOutBy(op);
         double changeNs = static_cast<double>(*start) / clockGHz;
         if (changeNs > tone.timeNs) {
           tone.phase += (tone.frequencyHz - tone.frameFrequencyHz) *
@@ -740,9 +757,10 @@ private:
   }
 
   /// `loop`, which ran all its rounds: its results moved as the values it
-  /// gives are, and, where it holds a leave point no round took, by the
-  /// cycles the schedule gives a loop that runs its budget out
-  /// (pulse.run_out_shift).
+  /// gives are, and, where it holds a leave point no round took, each op
+  /// after it by its own cycles for a loop that runs its budget out
+  /// (ranOutBy); in a schedule that does not number such loops, every
+  /// result by the most of them (pulse.run_out_shift).
   [[gnu::noinline]] void ranOut(mlir::scf::ForOp loop, mlir::ValueRange given) {
     carryShifts(given, loop.getResults());
     mlir::Operation *leave = nullptr;
@@ -753,6 +771,11 @@ private:
       }
     if (!leave)
       return;
+    if (auto number =
+            leave->getAttrOfType<mlir::IntegerAttr>(kLeftNumberAttr)) {
+      ranOutLoops.push_back(number.getInt());
+      return;
+    }
     auto extra = leave->getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift");
     if (!extra || extra.getInt() <= 0)
       return;
@@ -993,6 +1016,9 @@ private:
   /// How much later than placed each value is on this path (none: not
   /// moved): what follows a loop left at run time, see leaveIf.
   llvm::DenseMap<mlir::Value, int64_t> shifts;
+  /// The numbers of the loops left at run time that ran their rounds out on
+  /// this path (kLeftNumberAttr), in program order.
+  llvm::SmallVector<int64_t, 2> ranOutLoops;
 
   friend class BitWalker;
   void reportBit(mlir::Value target, double bit);
