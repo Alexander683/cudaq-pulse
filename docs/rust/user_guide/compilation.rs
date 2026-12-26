@@ -245,6 +245,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(data_drives, [(0, 80), (240, 80), (480, 80)]);
 
+    #[kernel]
+    fn idle_pair() {
+        let [a, b, marker] = [qudit(0)?, qudit(1)?, qudit(2)?];
+        let mut a = drive_line(&a)?;
+        let mut b = drive_line(&b)?;
+        let mut marker = drive_line(&marker)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+        sync(&mut a, &mut b, &mut marker)?;
+        drive(&mut marker, square(640, 0.1)?)?;
+        sync(&mut a, &mut b, &mut marker)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+    }
+
+    let pair = compile(&idle_pair(&target)?, &CompileOptions::default())?.lower(&[])?;
+
+    // [docs:idle_rules]
+    docs_snippets::region("idle_rules"); // docs:hide
+    #[kernel]
+    fn four_echoes(carrier: i64, _window_cycles: i64) {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+        repeat(0..4, LoopMode::Expanded, {
+            wait(&mut line, 40)?;
+            drive_calibrated(&mut line, flip)?;
+            wait(&mut line, 40)?;
+        })?;
+    }
+
+    let held = [0];
+    let neighbours = [1];
+    let outcome = pair.replace_idle_rules(
+        &target,
+        &[
+            IdleReplacement {
+                threshold_cycles: 256,
+                qudits: Some(&held),
+                fill: Some(&echo),
+                ..Default::default()
+            },
+            IdleReplacement {
+                threshold_cycles: 512,
+                qudits: Some(&neighbours),
+                fill: Some(&four_echoes),
+                ..Default::default()
+            },
+        ],
+    )?;
+    // [/docs:idle_rules]
+    let windows: Vec<_> = outcome
+        .windows
+        .iter()
+        .map(|window| (window.interval.qudit, window.status))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            (held[0], IdleWindowStatus::Filled),
+            (neighbours[0], IdleWindowStatus::Filled)
+        ]
+    );
+    assert_eq!(outcome.schedule.duration_cycles()?, pair.duration_cycles()?);
+    let detail = outcome.schedule.detail()?;
+    for (carrier, expected) in [(held[0], 3), (neighbours[0], 6)] {
+        assert_eq!(
+            detail
+                .pulses
+                .iter()
+                .filter(|pulse| pulse.qudit == Some(carrier))
+                .count(),
+            expected
+        );
+    }
+
     // [docs:exposure]
     docs_snippets::region("exposure"); // docs:hide
     use cudaq_pulse::exposure::CoherenceTimes;

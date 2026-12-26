@@ -18,6 +18,10 @@
       "gpu": false,
       "output": "qudit 0: idle from cycle 80 to 480; echo at cycle 240"
     },
+    "idle_rules": {
+      "gpu": false,
+      "print_comments": []
+    },
     "load": {
       "gpu": false,
       "print_comments": []
