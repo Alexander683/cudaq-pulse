@@ -4,13 +4,14 @@
 use std::{collections::BTreeMap, env, fs};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Definition, DefinitionLines, Error, EventKind, Kernel,
-    NumericType, Param, Schedule, Scheduled, Target, compile, system::QuantumSystem,
+    Argument, BuildResult, CompileOptions, Definition, DefinitionLines, Error, EventKind,
+    NumericType, Param, Schedule, Scheduled, compile, kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
 // [docs:shot]
-fn shot(chip: &Target) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn shot() -> BuildResult<()> {
     let x = Definition {
         name: "x",
         value_types: &[NumericType::F64],
@@ -33,14 +34,12 @@ fn shot(chip: &Target) -> BuildResult<Kernel<'_>> {
         measurements: 1,
         readouts: 1,
     };
-    Kernel::new("shot", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let x_amplitude = Param::<f64>::new(0, "x_amplitude");
-        let readout_amplitude = Param::<f64>::new(1, "readout_amplitude");
-        kernel.call(&x, &[qudit], &[x_amplitude.expr()])?;
-        kernel.call(&mz, &[qudit], &[readout_amplitude.expr()])?;
-        Ok(())
-    })
+    let qudit = qudit(0)?;
+    let x_amplitude = Param::<f64>::new(0, "x_amplitude");
+    let readout_amplitude = Param::<f64>::new(1, "readout_amplitude");
+    call(&x, &[qudit], &[x_amplitude.expr()])?;
+    call(&mz, &[qudit], &[readout_amplitude.expr()])?;
+    Ok(())
 }
 // [/docs:shot]
 

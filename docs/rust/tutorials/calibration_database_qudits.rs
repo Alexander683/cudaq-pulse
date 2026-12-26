@@ -2,25 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildError, BuildResult, CompileOptions, Definition, Kernel, Param, Schedule, Target,
-    compile,
+    Argument, BuildError, BuildResult, CompileOptions, Definition, Param, Schedule, Target,
+    compile, kernel,
 };
 
 #[path = "support/calibration_calls.rs"]
 mod support;
 use support::{drive_definition, print_drives};
 
-fn shot<'a>(chip: &'a Target, second: &Definition<'_>) -> BuildResult<Kernel<'a>> {
+#[kernel]
+fn shot(second: &Definition<'_>) -> BuildResult<()> {
     let x = drive_definition("x", 1);
-    Kernel::new("shot", chip, |kernel| {
-        let q0 = kernel.qudit(0)?;
-        let q1 = kernel.qudit(1)?;
-        let amplitude_0 = Param::<f64>::new(0, "amplitude_0");
-        let amplitude_1 = Param::<f64>::new(1, "amplitude_1");
-        kernel.call(&x, &[q0], &[amplitude_0.expr()])?;
-        kernel.call(second, &[q1], &[amplitude_1.expr()])?;
-        Ok(())
-    })
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let amplitude_0 = Param::<f64>::new(0, "amplitude_0");
+    let amplitude_1 = Param::<f64>::new(1, "amplitude_1");
+    call(&x, &[q0], &[amplitude_0.expr()])?;
+    call(second, &[q1], &[amplitude_1.expr()])?;
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

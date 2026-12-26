@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Definition, DefinitionLines, Kernel, NumericType, Param,
+    Argument, BuildResult, CompileOptions, Definition, DefinitionLines, NumericType, Param,
     Schedule, Target, compile,
     export::{ControllerProgram, EventKind, ExportOptions},
+    kernel,
 };
 
 // [docs:react]
-fn shot(chip: &Target) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn shot() -> BuildResult<()> {
     let x = Definition {
         name: "x",
         value_types: &[NumericType::F64],
@@ -31,22 +33,18 @@ fn shot(chip: &Target) -> BuildResult<Kernel<'_>> {
         measurements: 1,
         readouts: 1,
     };
-    Kernel::new("shot", chip, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let flip = Param::<f64>::new(0, "x_amplitude");
-        let probe = Param::<f64>::new(1, "readout_amplitude");
-        kernel.call(&x, &[qudit], &[flip.expr()])?;
-        let measurements = kernel.call(&mz, &[qudit], &[probe.expr()])?;
-        let [outcome] = measurements.as_slice() else {
-            unreachable!("mz returns one measurement");
-        };
-        kernel.if_(*outcome, |kernel, excited| {
-            if excited {
-                kernel.call(&x, &[qudit], &[flip.expr()])?;
-            }
-            Ok(())
-        })
-    })
+    let qudit = qudit(0)?;
+    let flip = Param::<f64>::new(0, "x_amplitude");
+    let probe = Param::<f64>::new(1, "readout_amplitude");
+    call(&x, &[qudit], &[flip.expr()])?;
+    let measurements = call(&mz, &[qudit], &[probe.expr()])?;
+    let [outcome] = measurements.as_slice() else {
+        unreachable!("mz returns one measurement");
+    };
+    if *outcome {
+        call(&x, &[qudit], &[flip.expr()])?;
+    }
+    Ok(())
 }
 // [/docs:react]
 
