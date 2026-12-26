@@ -6,10 +6,23 @@ use std::fmt::{self, Display};
 use serde_json::Value;
 
 use super::{
-    Calibration, Coupling, DispersiveReadout, Drive, Frequency, ReadoutChi, ReadoutCrosstalk,
-    ResidualZZ,
+    Calibration, Coupling, DispersiveReadout, Drive, Frequency, Problem, ReadoutChi,
+    ReadoutCrosstalk, ResidualZZ,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
+
+impl Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.path.is_empty() {
+            write!(f, "{}: ", self.path)?;
+        }
+        f.write_str(&self.message)?;
+        if let Some(fix) = self.fix.as_deref().filter(|fix| !fix.is_empty()) {
+            write!(f, "; {fix}")?;
+        }
+        Ok(())
+    }
+}
 
 impl Display for Drive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

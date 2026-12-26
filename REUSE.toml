@@ -30,6 +30,7 @@ SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
 path = [
+  "tests/parity/calibration_record_display.json",
   "tests/parity/classical_calls_example_*.json",
   "tests/parity/controller_display.json",
   "tests/parity/coupling_calibration_display.json",

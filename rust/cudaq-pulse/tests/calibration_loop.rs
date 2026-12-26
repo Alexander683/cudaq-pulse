@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
+
 use cudaq_pulse::{
     ClassicalType,
-    classical::calibration_loop::{Estimate, EstimateLog, LoopError, ParameterStore},
+    classical::calibration_loop::{Estimate, EstimateLog, LoopError, ParameterStore, Update},
+    system::{Problem, ProblemKind},
     wire::Value,
 };
 
@@ -78,5 +81,77 @@ fn estimate_log_reads_python_format_and_computes_tracking_error() -> Result<(), 
         log.tracking_error("frequency"),
         Err(LoopError::MissingTruth(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn calibration_records_and_diagnostics_match_python_display() -> Result<(), LoopError> {
+    let mut store = ParameterStore::new([("zed", 1.0), ("alpha", -0.0), ("echo'Ω", 8e-7)])?;
+    let initial = store.to_string();
+    store.set("zed", 12.5, Some(7))?;
+    let quoted_update = Update {
+        name: "echo'\"Ω\n".into(),
+        value: 5e19,
+        version: 9,
+        iteration: Some(-1),
+    };
+    let estimate = Estimate {
+        iteration: 0,
+        name: "t1_us".into(),
+        value: 21.3,
+        uncertainty: None,
+        truth: None,
+        time_s: None,
+    };
+    let estimate_with_extras = Estimate {
+        iteration: 2,
+        name: "line'Ω".into(),
+        value: -0.0,
+        uncertainty: Some(2e-7),
+        truth: Some(20.0),
+        time_s: Some(3.5),
+    };
+    let problem = |message: &str, path: &str, fix: Option<&str>| Problem {
+        path: path.into(),
+        kind: ProblemKind::Invalid,
+        message: message.into(),
+        fix: fix.map(str::to_owned),
+    };
+    let actual = BTreeMap::from([
+        ("empty store", ParameterStore::default().to_string()),
+        ("initial store", initial),
+        ("updated store", store.to_string()),
+        ("initial update", store.history()[1].to_string()),
+        ("later update", store.history()[3].to_string()),
+        ("quoted update", quoted_update.to_string()),
+        ("estimate with absent extras", estimate.to_string()),
+        ("estimate with all extras", estimate_with_extras.to_string()),
+        (
+            "problem with path and fix",
+            problem(
+                "duration must be positive",
+                "controllers[0].duration",
+                Some("choose a positive duration"),
+            )
+            .to_string(),
+        ),
+        (
+            "problem with neither path nor fix",
+            problem("bad declaration", "", None).to_string(),
+        ),
+        (
+            "problem with empty fix",
+            problem("unknown program", "name", Some("")).to_string(),
+        ),
+        (
+            "problem with fix only",
+            problem("bad declaration", "", Some("remove the extra field")).to_string(),
+        ),
+    ]);
+    let expected: BTreeMap<&str, String> = serde_json::from_str(include_str!(
+        "../../../tests/parity/calibration_record_display.json"
+    ))
+    .unwrap();
+    assert_eq!(actual, expected);
     Ok(())
 }

@@ -10,7 +10,11 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ClassicalFunction, ClassicalType, wire::Value};
+use crate::{
+    ClassicalFunction, ClassicalType,
+    formatting::{PythonFloat, PythonOption, PythonString},
+    wire::Value,
+};
 
 /// An error in a calibration loop store or log.
 #[derive(Debug)]
@@ -60,6 +64,7 @@ impl std::error::Error for LoopError {
 
 /// One committed parameter update.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[doc = include_str!("../python_links/classical/calibration_loop/Update.md")]
 pub struct Update {
     /// Parameter that changed.
     pub name: String,
@@ -71,8 +76,22 @@ pub struct Update {
     pub iteration: Option<i64>,
 }
 
+impl fmt::Display for Update {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Update(name={}, value={}, version={}, iteration={})",
+            PythonString(&self.name),
+            PythonFloat(self.value),
+            self.version,
+            PythonOption(self.iteration),
+        )
+    }
+}
+
 /// Named calibration parameters with an ordered history of changes.
 #[derive(Clone, Debug, Default)]
+#[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore.md")]
 pub struct ParameterStore {
     values: BTreeMap<String, f64>,
     history: Vec<Update>,
@@ -112,6 +131,7 @@ impl ParameterStore {
     }
 
     /// Read parameters in the order a kernel takes them.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/values.md")]
     pub fn values(&self, names: &[&str]) -> Result<Vec<f64>, LoopError> {
         names.iter().map(|name| self.get(name)).collect()
     }
@@ -160,6 +180,7 @@ impl ParameterStore {
     }
 
     /// A copy of all current parameter values.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/snapshot.md")]
     pub fn snapshot(&self) -> BTreeMap<String, f64> {
         self.values.clone()
     }
@@ -184,6 +205,31 @@ impl ParameterStore {
             bounds,
             function,
         })
+    }
+}
+
+impl fmt::Display for ParameterStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ParameterStore({")?;
+        let mut seen = BTreeSet::new();
+        let mut separator = "";
+        // Follow the first insertion order and show each parameter's current value.
+        for update in &self.history {
+            let name = update.name.as_str();
+            if seen.insert(name) {
+                write!(
+                    f,
+                    "{separator}{}: {}",
+                    PythonString(name),
+                    PythonFloat(self.values[name]),
+                )?;
+                separator = ", ";
+            }
+            if seen.len() == self.values.len() {
+                break;
+            }
+        }
+        write!(f, "}}, version={})", self.version())
     }
 }
 
@@ -214,6 +260,7 @@ impl ParameterReader {
 /// One estimated quantity and any associated truth, time, and uncertainty.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[doc = include_str!("../python_links/classical/calibration_loop/Estimate.md")]
 pub struct Estimate {
     /// Index of the loop iteration.
     pub iteration: i64,
@@ -227,6 +274,21 @@ pub struct Estimate {
     pub truth: Option<f64>,
     /// Elapsed time in seconds, when recorded.
     pub time_s: Option<f64>,
+}
+
+impl fmt::Display for Estimate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Estimate(iteration={}, name={}, value={}, uncertainty={}, truth={}, time_s={})",
+            self.iteration,
+            PythonString(&self.name),
+            PythonFloat(self.value),
+            PythonOption(self.uncertainty.map(PythonFloat)),
+            PythonOption(self.truth.map(PythonFloat)),
+            PythonOption(self.time_s.map(PythonFloat)),
+        )
+    }
 }
 
 /// Estimates in their original recording order.
