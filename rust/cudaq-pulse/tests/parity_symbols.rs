@@ -101,6 +101,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::InvalidValue;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
+    let _ = cudaq_pulse::Scheduled::shot_duration;
     let _: fn(_, _, _, i64, _) -> _ = cudaq_pulse::builder::KernelBuilder::acquire;
     let _ = cudaq_pulse::builder::KernelBuilder::call;
     let _: fn(_, i64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::cosine;

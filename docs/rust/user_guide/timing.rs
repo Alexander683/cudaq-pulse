@@ -3,8 +3,12 @@
 
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, NS, Target, compile, kernel,
+    CompileOptions, NS, ShotReset, ShotTimingOptions, Target, US, compile,
+    controller::{Shot, ShotOptions},
+    kernel,
+    system::QuantumSystem,
 };
+use serde_json::json;
 
 // [docs:follow]
 #[kernel]
@@ -79,5 +83,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     // [/docs:segments]
+
+    // [docs:shot_duration]
+    docs_snippets::region("shot_duration"); // docs:hide
+    #[kernel]
+    fn probe() {
+        let carrier = qudit(0)?;
+        let mut acquisition = readout_line(&carrier)?;
+        readout(&mut acquisition, square(NS.checked_scale(400.0)?, 0.05)?)?;
+    }
+
+    let shot = Shot::new(ShotOptions {
+        overhead: 2_000.0,
+        result_transfer: 50.0,
+        period: Some(1_000.0),
+        ..Default::default()
+    })?;
+    let mut specification = QuantumSystem::from_spec("transmon_surface17")?.as_dict();
+    specification["control_system"] = json!({"controllers": [{
+        "feedback_latency_cycles": 200,
+        "shot": shot.as_dict(),
+    }]});
+    let target = QuantumSystem::from_dict(&specification)?.target()?;
+    let schedule = compile(&probe(&target)?, &CompileOptions::default())?.lower(&[])?;
+    let self_reset = schedule.shot_duration(&ShotTimingOptions::default())?;
+    let fixed_reset = schedule.shot_duration(&ShotTimingOptions {
+        reset: ShotReset::Wait(US.checked_scale(200.0)?),
+        ..Default::default()
+    })?;
+    let relax = schedule.shot_duration(&ShotTimingOptions {
+        reset: ShotReset::Relax { residual: 1e-3 },
+        ..Default::default()
+    })?;
+    // [/docs:shot_duration]
+    assert_eq!(self_reset.as_nanoseconds(), 3_000.0);
+    assert_eq!(fixed_reset.as_nanoseconds(), 203_000.0);
+    assert_eq!(relax.as_nanoseconds(), 203_000.0);
     Ok(())
 }

@@ -235,8 +235,8 @@ device time:
    scheduled.shot_duration(reset=200 * pulse.us)     # a wait for relaxation
    scheduled.shot_duration(reset="relax", residual=1e-3)
 
-.. rust-code:: waived
-   :reason: Shot-duration estimates use the Python controller and relaxation models.
+.. rust-code:: user_guide/timing.rs
+   :region: shot_duration
 
 Each is a time; ``shots * float(scheduled.shot_duration(...))`` is the device
 time of a run in ns. A shot is:
