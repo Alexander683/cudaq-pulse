@@ -239,6 +239,12 @@ def shape(seed: int, natives: dict[str, float]) -> Shape:
         out.split = True
         out.loop_lines = "d0, r1"
         out.exits = (0, 40)
+        # A tone of no line (t12) is there after such a loop once both
+        # controllers have left it, not when its drive line's has: a known
+        # gap, so nothing after the loops takes it.
+        out.between, out.post, out.final = (
+            [op for op in ops if "t12" not in op] for ops in (out.between, out.post, out.final)
+        )
     return out
 
 
