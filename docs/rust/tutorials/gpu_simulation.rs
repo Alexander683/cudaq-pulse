@@ -31,21 +31,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:kernel]
     docs_snippets::region("kernel"); // docs:hide
-    use cudaq_pulse::{CompileOptions, Gate, Kernel, compile};
+    use cudaq_pulse::{CompileOptions, Gate, Time, compile, kernel};
 
-    let evolve_pair = Kernel::new("evolve_pair", &target, |builder| {
-        let a = builder.qudit(X1 as i64)?;
-        let b = builder.qudit(D2 as i64)?;
-        let mut drive_a = builder.drive_line(&a)?;
-        let mut drive_b = builder.drive_line(&b)?;
-        let half_flip = drive_a.calibration(builder, Gate::X90, [0, 1])?;
-        let flip = drive_b.calibration(builder, Gate::X, [0, 1])?;
-        builder.drive_calibrated(&mut drive_a, half_flip)?;
-        builder.drive_calibrated(&mut drive_b, flip)?;
-        builder.sync(&mut [(&mut drive_a).into(), (&mut drive_b).into()])?;
-        builder.wait(&mut drive_a, cz_slot.clone())?;
-        builder.wait(&mut drive_b, cz_slot.clone())
-    })?;
+    #[kernel]
+    fn evolve_pair(cz_slot: Time) {
+        let a = qudit(X1 as i64)?;
+        let b = qudit(D2 as i64)?;
+        let mut drive_a = drive_line(&a)?;
+        let mut drive_b = drive_line(&b)?;
+        let half_flip = drive_calibration(&drive_a, Gate::X90, [0, 1])?;
+        let flip = drive_calibration(&drive_b, Gate::X, [0, 1])?;
+        drive_calibrated(&mut drive_a, half_flip)?;
+        drive_calibrated(&mut drive_b, flip)?;
+        sync(&mut drive_a, &mut drive_b)?;
+        wait(&mut drive_a, cz_slot.clone())?;
+        wait(&mut drive_b, cz_slot)?;
+    }
+    let evolve_pair = evolve_pair(&target, cz_slot)?;
     let scheduled = compile(&evolve_pair, &CompileOptions::default())?.lower(&[])?;
     // [/docs:kernel]
     assert_eq!(scheduled.duration()?, NS.checked_scale(138.0)?);
