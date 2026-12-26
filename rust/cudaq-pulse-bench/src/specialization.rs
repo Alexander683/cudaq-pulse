@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, CompileOptions, CompiledKernel, IrLevel, Kernel, NumericType, Param, Target, compile,
+    Argument, BuildResult, CompileOptions, CompiledKernel, IrLevel, NumericType, Param, Target,
+    compile, kernel,
 };
 use std::hint::black_box;
 
@@ -18,6 +19,33 @@ impl SpecializationCase {
     }
 }
 
+#[kernel]
+fn _amplitude() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    let amplitude = Param::<f64>::new(0, "amp");
+    for cycles in [40, 44] {
+        let envelope = gaussian(cycles, amplitude.expr(), 10.0)?;
+        drive(&mut drive_line, envelope)?;
+    }
+    Ok(())
+}
+
+#[kernel]
+fn _length_and_amplitude(clock_ghz: f64) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    let tau = Param::<f64>::new(0, "tau");
+    let amplitude = Param::<f64>::new(1, "amp");
+    let envelope = gaussian(40, amplitude.expr(), 10.0)?;
+    drive(&mut drive_line, envelope)?;
+    let cycles = tau.expr() * clock_ghz;
+    variable_wait(&mut drive_line, cycles.clone(), 0, None)?;
+    let duration = (cycles + 0.5).cast(NumericType::I64);
+    let envelope = square(duration, amplitude.expr())?;
+    drive(&mut drive_line, envelope)
+}
+
 /// Compile and warm the program before measuring specialization and printing.
 pub struct PreparedSpecialization {
     case: SpecializationCase,
@@ -28,30 +56,9 @@ impl PreparedSpecialization {
     pub fn new(case: SpecializationCase) -> Self {
         let target = Target::from_json(super::TARGET).expect("load the Python gate's target");
         let kernel = match case {
-            SpecializationCase::Amplitude => Kernel::new("_amplitude", &target, |builder| {
-                let qudit = builder.qudit(0)?;
-                let mut drive = builder.drive_line(&qudit)?;
-                let amplitude = Param::<f64>::new(0, "amp");
-                for cycles in [40, 44] {
-                    let envelope = builder.gaussian(cycles, amplitude.expr(), 10.0)?;
-                    builder.drive(&mut drive, envelope)?;
-                }
-                Ok(())
-            }),
+            SpecializationCase::Amplitude => _amplitude(&target),
             SpecializationCase::LengthAndAmplitude => {
-                Kernel::new("_length_and_amplitude", &target, |builder| {
-                    let qudit = builder.qudit(0)?;
-                    let mut drive = builder.drive_line(&qudit)?;
-                    let tau = Param::<f64>::new(0, "tau");
-                    let amplitude = Param::<f64>::new(1, "amp");
-                    let envelope = builder.gaussian(40, amplitude.expr(), 10.0)?;
-                    builder.drive(&mut drive, envelope)?;
-                    let cycles = tau.expr() * target.clock_ghz();
-                    builder.variable_wait(&mut drive, cycles.clone(), 0, None)?;
-                    let duration = (cycles + 0.5).cast(NumericType::I64);
-                    let envelope = builder.square(duration, amplitude.expr())?;
-                    builder.drive(&mut drive, envelope)
-                })
+                _length_and_amplitude(&target, target.clock_ghz())
             }
         }
         .expect("build the specialization benchmark");
