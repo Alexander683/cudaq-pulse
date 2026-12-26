@@ -20,6 +20,8 @@ use crate::{
     Module, Scheduled, gpu::GpuRuntime,
 };
 
+mod display;
+
 const NEGLIGIBLE: f64 = 1e-14;
 
 /// The measurement paths to include in the simulated ensemble.

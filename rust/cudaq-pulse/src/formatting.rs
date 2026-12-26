@@ -72,3 +72,49 @@ pub(crate) fn write_python_float(value: f64, out: &mut String) {
         }
     }
 }
+
+/// A float printed with Python's default `g` format (six significant digits).
+pub(crate) struct PythonGeneral(pub f64);
+
+impl fmt::Display for PythonGeneral {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.0.is_finite() {
+            return PythonFloat(self.0).fmt(f);
+        }
+        fn trim_fraction(text: &str) -> &str {
+            if text.contains('.') {
+                text.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                text
+            }
+        }
+        let scientific = format!("{:.5e}", self.0);
+        let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+        let exponent: i32 = exponent.parse().expect("a decimal exponent");
+        if (-4..6).contains(&exponent) {
+            let decimals = (5 - exponent) as usize;
+            f.write_str(trim_fraction(&format!("{:.decimals$}", self.0)))
+        } else {
+            write!(f, "{}e{exponent:+03}", trim_fraction(mantissa))
+        }
+    }
+}
+
+/// Sequence formatting with the Python tuple delimiters and singleton comma.
+pub(crate) struct PythonTuple<'a, T>(pub &'a [T]);
+
+impl<T: fmt::Display> fmt::Display for PythonTuple<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(")?;
+        for (index, entry) in self.0.iter().enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            entry.fmt(f)?;
+        }
+        if self.0.len() == 1 {
+            f.write_str(",")?;
+        }
+        f.write_str(")")
+    }
+}
