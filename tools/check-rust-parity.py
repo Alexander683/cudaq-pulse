@@ -257,7 +257,8 @@ def keyword_options(callable_node: ast.stmt) -> set[str]:
 def dataclass_settings(cls: ast.ClassDef) -> dict[str, ast.expr] | None:
     for decorator in cls.decorator_list:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
-        if ast.unparse(target).rsplit(".", 1)[-1] == "dataclass":
+        name = ast.unparse(target).rsplit(".", 1)[-1]
+        if name in {"dataclass", "_dataclass_when_used", "_made_when_used"}:
             return (
                 {option.arg: option.value for option in decorator.keywords if option.arg}
                 if isinstance(decorator, ast.Call)

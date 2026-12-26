@@ -62,7 +62,9 @@ def test_strict_inventory_records_generated_dataclass_api(tmp_path):
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
         "from dataclasses import dataclass, field\n"
+        "from dataclasses import dataclass as _made_when_used\n"
         "from typing import ClassVar\n"
+        "from ._errors import _dataclass_when_used\n"
         "@dataclass(kw_only=True)\n"
         "class Options:\n"
         "    shots: int = 5\n"
@@ -72,7 +74,26 @@ def test_strict_inventory_records_generated_dataclass_api(tmp_path):
         "class Result:\n"
         "    value: float\n"
         "    def __init__(self, value, /): ...\n"
+        "@_dataclass_when_used(frozen=True)\n"
+        "class Usage:\n"
+        "    cycles: int\n"
+        "    cache: int = field(init=False, default=0)\n"
+        "@_made_when_used(frozen=True)\n"
+        "class Problem:\n"
+        "    message: str\n"
+        "    version: ClassVar[int] = 2\n"
+        "@_made_when_used(repr=False, init=False)\n"
+        "class WithoutGeneratedMethods:\n"
+        "    hidden: int\n"
     )
-    inventory = tools["strict_inventory"](tmp_path, {"cudaq_pulse.Options", "cudaq_pulse.Result"})
-    assert inventory["options"] == {"cudaq_pulse.Options.shots"}
-    assert inventory["repr"] == {"cudaq_pulse.Options"}
+    public = {
+        f"cudaq_pulse.{name}"
+        for name in ("Options", "Result", "Usage", "Problem", "WithoutGeneratedMethods")
+    }
+    inventory = tools["strict_inventory"](tmp_path, public)
+    assert inventory["options"] == {
+        "cudaq_pulse.Options.shots",
+        "cudaq_pulse.Usage.cycles",
+        "cudaq_pulse.Problem.message",
+    }
+    assert inventory["repr"] == {"cudaq_pulse.Options", "cudaq_pulse.Usage", "cudaq_pulse.Problem"}
