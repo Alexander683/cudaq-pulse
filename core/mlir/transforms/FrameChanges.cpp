@@ -1066,7 +1066,8 @@ public:
   }
 
   /// After place(`change`, `line`), of a change after loops left at run time
-  /// and outside any other (in the arms of ifs too): how many cycles later it
+  /// and outside any loop, or in the first round of such a loop (in the arms
+  /// of ifs too): how many cycles later it
   /// is made for each set of those loops that runs its rounds out
   /// (pulse::kRanOutCyclesAttr), by the rule that placed it, with each value
   /// where it is free on that way: once its tone is free and, no later than the
@@ -1077,6 +1078,11 @@ public:
     mlir::Operation *around = change->getParentOp();
     while (mlir::isa<mlir::scf::IfOp>(around))
       around = around->getParentOp();
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(around);
+        loop && llvm::any_of(*loop.getBody(), [](mlir::Operation &op) {
+          return pulse::isLeaveIf(&op);
+        }))
+      around = loop->getParentOp();
     if (!mlir::isa<mlir::func::FuncOp>(around))
       return;
     std::optional<int64_t> placed = pulse::startCycles(change);
@@ -1128,7 +1134,8 @@ private:
   using FreeBySet = llvm::SmallVector<int64_t, 4>;
   llvm::DenseMap<mlir::Value, std::optional<FreeBySet>> freeOnWays;
 
-  /// Where `value`, given outside any loop, is free on each of those ways:
+  /// Where `value`, given outside any loop or in the first round of one
+  /// left at run time, is free on each of those ways:
   /// as freeAt finds it, and later by what the op that gives it moves by.
   /// None where freeAt finds none.
   [[gnu::cold, gnu::noinline]] std::optional<FreeBySet>
@@ -1137,6 +1144,15 @@ private:
       return found->second;
     std::optional<FreeBySet> out;
     mlir::Operation *def = value.getDefiningOp();
+    // In the first round of a loop, what the loop starts from.
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value))
+      if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+              argument.getOwner()->getParentOp());
+          loop && argument.getArgNumber() > 0) {
+        out = freeBySet(loop.getInitArgs()[argument.getArgNumber() - 1]);
+        freeOnWays[value] = out;
+        return out;
+      }
     auto movedBy = [&](int64_t at, mlir::Operation *op) {
       FreeBySet all(std::max<size_t>(1, pulse::ranOutCycles(op).size()), at);
       for (size_t set = 0; set < all.size(); ++set)

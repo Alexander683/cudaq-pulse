@@ -3240,8 +3240,8 @@ public:
                                      : std::optional<int64_t>(found->second);
   }
   /// Where each op of no time of its own that such a loop is before is,
-  /// forward: a change of a tone in an arm of an if, once its condition is
-  /// known too.
+  /// forward, in the first round of a loop it is in: a change of a tone in an
+  /// arm of an if, once its condition is known too.
   llvm::DenseMap<mlir::Operation *, int64_t> madeAt;
   /// Where `value` is ready, forward (0 where the pass met none).
   int64_t readyOf(mlir::Value value) const { return readyAt.lookup(value); }
@@ -11449,7 +11449,7 @@ private:
       for (mlir::Value result : op->getResults())
         readyAt[result] = time;
       if (leftLoops) [[unlikely]]
-        madeAt[op] = std::max(time, floor);
+        madeAt.try_emplace(op, std::max(time, floor));
       if (tonesWait && isToneChange(op)) [[unlikely]]
         holdLine(op, time);
       return mlir::success();
@@ -11464,7 +11464,7 @@ private:
       if (isTimedType(result.getType()))
         readyAt[result] = time;
     if (leftLoops) [[unlikely]]
-      madeAt[op] = std::max(time, floor);
+      madeAt.try_emplace(op, std::max(time, floor));
     // Only an answer or an outcome holds a line (holdLine): a program that
     // reads neither pays nothing for it.
     if (tonesWait && isToneChange(op)) [[unlikely]]
