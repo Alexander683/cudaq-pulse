@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 use super::{
     BuildError, BuildResult, Condition, DriveLine, Duration, Expr, KernelBuilder, Line, LineKey,
     LineKind, Measurement, NumericType, Probe, Qudit, ReadoutLine, ShapeTime, Tone, Waveform,
-    Writer, float_bits, regions::text_words, word,
+    Writer, bits, float_bits, regions::text_words, word,
 };
 use crate::{LineRole, packed_schema as packed, units::Time};
 
@@ -718,26 +718,37 @@ impl KernelBuilder<'_> {
         tail: &[i64],
     ) -> BuildResult<Waveform> {
         let duration = self.duration(duration, 1)?;
-        for float in floats {
-            float.literal_float()?;
+        // Primitive shapes have at most three operands after the duration.
+        let mut payload = [0; 5];
+        let end = 2 + floats.len();
+        let mut mask = 0;
+        for (index, operand) in (2..end).zip(floats) {
+            if let Some(value) = operand.literal_float()? {
+                payload[index] = bits(value);
+            } else {
+                mask |= 1 << index;
+            }
         }
         let result = self.reserve(1)?;
-        let (duration_operand, known_duration, mut mask) = match duration {
+        let (duration_operand, known_duration, duration_mask) = match duration {
             Duration::Cycles(cycles) => (cycles, Some(cycles), 0),
             Duration::Expression(expression) => {
                 (self.numeric(&expression, NumericType::I64)?, None, 1 << 1)
             }
             Duration::Time(_) => unreachable!("resolved duration"),
         };
-        // Primitive shapes have at most three operands after the duration.
-        let mut payload = [result, duration_operand, 0, 0, 0];
-        let end = 2 + floats.len();
-        for (index, value) in (2..end).zip(floats) {
-            payload[index] = self.float_operand(value, index, &mut mask)?;
+        payload[0] = result;
+        payload[1] = duration_operand;
+        if mask != 0 {
+            for (index, operand) in (2..end).zip(floats) {
+                if mask & (1 << index) != 0 {
+                    payload[index] = self.numeric(operand, NumericType::F64)?;
+                }
+            }
         }
         let len = end + tail.len();
         payload[end..len].copy_from_slice(tail);
-        self.op(writer, &payload[..len], mask)?;
+        self.op(writer, &payload[..len], mask | duration_mask)?;
         Ok(Waveform {
             value: self.value(result),
             duration: known_duration,
