@@ -6,11 +6,11 @@
 # Partial means the note identifies an operation or behavior the twin needs.
 # Pending means the twin still needs a hosted Rust measurement with equal program sizes.
 # The measured_on field records whether the measurement used the integrated frontend.
-# Run 51875858265 verified all 41 cases at integrated commit dd1410a338cd6ac1e69d3d121c1b46de5d329dd9.
+# Run 51972110234 verified all 41 cases on staging at c0334f5a09ac9176e458fb75afdb69ee0db83273.
 
 [twins.first_compile]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "first_compile"
@@ -18,7 +18,7 @@ note = "Hosted Callgrind run 51851908738 measured the first Bell compile in its 
 
 [twins.compile_bell]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_bell"
@@ -26,7 +26,7 @@ note = "Hosted Callgrind run 51851908738 measured steady Bell compilation after 
 
 [twins.compile_cnot_cr]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_cnot_cr"
@@ -34,7 +34,7 @@ note = "Hosted Callgrind run 51851908738 measured echoed cross-resonance compila
 
 [twins.compile_qaoa4]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_qaoa4"
@@ -42,7 +42,7 @@ note = "Hosted Callgrind run 51851908738 measured QAOA4 compilation and verified
 
 [twins.compile_syndrome]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_syndrome"
@@ -50,7 +50,7 @@ note = "Hosted Callgrind run 51852575410 measured syndrome compilation after mat
 
 [twins.compile_dd_cpmg8]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_dd_cpmg8"
@@ -58,7 +58,7 @@ note = "Hosted Callgrind run 51852575410 measured CPMG-8 compilation after match
 
 [twins.compile_vqe_hea]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_vqe_hea"
@@ -66,7 +66,7 @@ note = "Hosted Callgrind run 51852575410 measured hardware-efficient VQE compila
 
 [twins.compile_tone_list]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_tone_list"
@@ -74,7 +74,7 @@ note = "Hosted Callgrind run 51853262129 measured tone-list compilation and veri
 
 [twins.compile_drifting_nest]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_drifting_nest"
@@ -82,7 +82,7 @@ note = "Hosted Callgrind run 51853262129 measured nested feedback compilation an
 
 [twins.compile_surface_d5]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_surface_d5"
@@ -90,7 +90,7 @@ note = "Hosted Callgrind run 51853262129 measured distance-five syndrome compila
 
 [twins.compile_calls_small]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_calls_small"
@@ -98,7 +98,7 @@ note = "Hosted Callgrind run 51857315472 measured decoder reset compilation and 
 
 [twins.compile_calls_large]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_calls_large"
@@ -106,7 +106,7 @@ note = "Hosted Callgrind run 51857315472 measured compilation of 256 classical c
 
 [twins.compile_arm_first_fetches]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_arm_first_fetches"
@@ -114,7 +114,7 @@ note = "Hosted Callgrind run 51855446855 measured arm-local drive acquisition af
 
 [twins.bind_cached]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "bind_cached"
@@ -122,7 +122,7 @@ note = "Hosted Callgrind run 51848413234 measured cached lowering with the Pytho
 
 [twins.bind_new_value]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "bind_new_value"
@@ -130,7 +130,7 @@ note = "Hosted Callgrind run 51848413234 measured lowering a new duration with t
 
 [twins.specialize_wait]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "specialize_wait"
@@ -138,7 +138,7 @@ note = "Hosted Callgrind run 51848413234 measured wait specialization with the P
 
 [twins.specialize_amplitude]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "specialize_amplitude"
@@ -146,7 +146,7 @@ note = "Hosted Callgrind run 51851150878 measured amplitude specialization and v
 
 [twins.specialize_length_and_amplitude]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "specialize_length_and_amplitude"
@@ -154,7 +154,7 @@ note = "Hosted Callgrind run 51851150878 measured length and amplitude specializ
 
 [twins.submit]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "submit"
@@ -162,7 +162,7 @@ note = "Hosted Callgrind run 51871991563 verified the Python submission's six ar
 
 [twins.export_to_controller]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "export_to_controller"
@@ -170,7 +170,7 @@ note = "Hosted Callgrind run 51867089760 verified the exact 87,794-byte Python /
 
 [twins.export_to_controller_sampled]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "export_to_controller_sampled"
@@ -178,7 +178,7 @@ note = "Hosted Callgrind run 51867089760 verified the exact 49,449-byte sampled 
 
 [twins.export_to_controller_detuned]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "export_to_controller_detuned"
@@ -186,7 +186,7 @@ note = "Hosted Callgrind run 51867089760 verified 1,001 Python detuned /1 events
 
 [twins.export_to_emulator]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "export_to_emulator"
@@ -194,7 +194,7 @@ note = "Hosted Callgrind run 51867089760 verified the exact 39,736-byte four-lin
 
 [twins.simulate_setup]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "simulate_setup"
@@ -202,7 +202,7 @@ note = "Hosted Callgrind run 51856411714 measured the fixed-step, two-level simu
 
 [twins.load_calls_asap]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "load_calls_asap"
@@ -210,7 +210,7 @@ note = "Hosted Callgrind run 51868024448 verified 44 Python operations and the A
 
 [twins.load_calls_rcp]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "load_calls_rcp"
@@ -218,7 +218,7 @@ note = "Hosted Callgrind run 51868024448 verified 44 Python operations and the R
 
 [twins.load_calls_delayed]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "load_calls_delayed"
@@ -226,7 +226,7 @@ note = "Hosted Callgrind run 51868455107 verified 164 Python operations and thei
 
 [twins.load_kept_loop]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "load_kept_loop"
@@ -234,7 +234,7 @@ note = "Hosted Callgrind run 51868024448 verified 3,000 expanded Python operatio
 
 [twins.load_bytecode]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "load_bytecode"
@@ -242,7 +242,7 @@ note = "Hosted Callgrind run 51855446855 measured loading the same 300-round byt
 
 [twins.rebind_amplitude]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "rebind_amplitude"
@@ -258,7 +258,7 @@ note = "Hosted Callgrind run 51875858265 verified 64 Python drive lines and 10,2
 
 [twins.first_idle_replacement]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "first_idle_replacement"
@@ -266,7 +266,7 @@ note = "Hosted Callgrind run 51874390026 counted 8,461,900 instructions for the 
 
 [twins.rebind_definitions_same_timing]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "rebind_definitions_same_timing"
@@ -274,7 +274,7 @@ note = "Hosted Callgrind run 51871558021 verified 44 Python operations and the c
 
 [twins.rebind_definitions_length]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "rebind_definitions_length"
@@ -298,7 +298,7 @@ note = "Hosted Callgrind run 51875858265 verified the retained loop, both retain
 
 [twins.compile_kept_requests]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_kept_requests"
@@ -306,7 +306,7 @@ note = "Hosted Callgrind run 51857884704 measured compilation of the 100-round p
 
 [twins.compile_constant_tone_chains]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "compile_constant_tone_chains"
@@ -314,7 +314,7 @@ note = "Hosted Callgrind run 51857315472 measured 100 drives and 800 constant to
 
 [twins.replace_definition_kernels]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M21"
 capability = "available"
 rust_case = "replace_definition_kernels"
@@ -352,7 +352,7 @@ note = "The Rust workload records the kept outer loop and all two-round phase lo
 
 [twins.export_to_controller_v2]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "export_to_controller_v2"
@@ -360,7 +360,7 @@ note = "Hosted Callgrind run 51850042296 measured the 64-round feedback export a
 
 [twins.export_to_controller_v2_sampled]
 status = "measured"
-measured_on = "isolated"
+measured_on = "integrated"
 milestone = "M17"
 capability = "available"
 rust_case = "export_to_controller_v2_sampled"
