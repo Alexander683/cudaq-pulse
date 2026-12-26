@@ -6,50 +6,43 @@
 use std::path::PathBuf;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, NS, Schedule, Target, compile,
+    CompileOptions, NS, Schedule, compile, kernel,
     viz::{Timeline, TimelineMarkKind},
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 
-fn vis_demo(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("vis_demo", target, |builder| {
-        let q0 = builder.qudit(0)?;
-        let q1 = builder.qudit(1)?;
-        let q2 = builder.qudit(2)?;
-        let mut d0 = builder.drive_line(&q0)?;
-        let mut d1 = builder.drive_line(&q1)?;
-        let mut d2 = builder.drive_line(&q2)?;
-        let mut r0 = builder.readout_line(&q0)?;
-        let sigma = NS.checked_scale(5.0)?;
-        let short = builder.drag(
-            NS.checked_scale(20.0)?,
-            0.25,
-            sigma.clone(),
-            NS.checked_scale(0.25)?,
-        )?;
-        builder.drive(&mut d0, short)?;
-        builder.drive(&mut d1, short)?;
-        builder.drive(&mut d2, short)?;
-        builder.sync(&mut [(&mut d0).into(), (&mut d1).into(), (&mut d2).into()])?;
-        let long = builder.gaussian_square(
-            NS.checked_scale(150.0)?,
-            0.05,
-            sigma,
-            NS.checked_scale(130.0)?,
-        )?;
-        builder.drive_with_tone(&mut d0, long, d1.tone())?;
-        builder.wait(&mut d2, NS.checked_scale(100.0)?)?;
-        builder.drive(&mut d1, short)?;
-        builder.sync(&mut [
-            (&mut d0).into(),
-            (&mut d1).into(),
-            (&mut d2).into(),
-            (&mut r0).into(),
-        ])?;
-        let probe = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        builder.readout(&mut r0, probe)?;
-        Ok(())
-    })
+#[kernel]
+fn vis_demo() {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let q2 = qudit(2)?;
+    let mut d0 = drive_line(&q0)?;
+    let mut d1 = drive_line(&q1)?;
+    let mut d2 = drive_line(&q2)?;
+    let mut r0 = readout_line(&q0)?;
+    let sigma = NS.checked_scale(5.0)?;
+    let short = drag(
+        NS.checked_scale(20.0)?,
+        0.25,
+        sigma.clone(),
+        NS.checked_scale(0.25)?,
+    )?;
+    drive(&mut d0, short)?;
+    drive(&mut d1, short)?;
+    drive(&mut d2, short)?;
+    sync(&mut d0, &mut d1, &mut d2)?;
+    let long = gaussian_square(
+        NS.checked_scale(150.0)?,
+        0.05,
+        sigma,
+        NS.checked_scale(130.0)?,
+    )?;
+    drive_with_tone(&mut d0, long, d1.tone())?;
+    wait(&mut d2, NS.checked_scale(100.0)?)?;
+    drive(&mut d1, short)?;
+    sync(&mut d0, &mut d1, &mut d2, &mut r0)?;
+    let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+    readout(&mut r0, probe)?;
 }
 
 fn print_ascii(timeline: &Timeline, cycles: i64) {

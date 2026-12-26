@@ -6,7 +6,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, NS, SimOptions, Target, compile, simulate,
+    CompileOptions, NS, SimOptions, Target, compile, kernel, simulate,
     simulation::CpuProgramOptions,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
@@ -79,32 +79,34 @@ fn sequence(words: &[(Axes, Vec<QuarterTurn>)], choices: &[usize]) -> Vec<Quarte
     gates
 }
 
-fn survival(target: &Target, gates: &[QuarterTurn]) -> ExampleResult<f64> {
-    let kernel = Kernel::new("clifford_sequence", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let x90 = builder.drag(
-            NS.checked_scale(20.0)?,
-            0.13,
-            NS.checked_scale(5.0)?,
-            NS.checked_scale(0.25)?,
-        )?;
-        for gate in gates {
-            match gate {
-                QuarterTurn::X => builder.drive(&mut drive, x90)?,
-                QuarterTurn::Y => {
-                    builder.shift_phase(drive.tone(), FRAC_PI_2)?;
-                    builder.drive(&mut drive, x90)?;
-                    builder.shift_phase(drive.tone(), -FRAC_PI_2)?;
-                }
+#[kernel]
+fn clifford_sequence(gates: &[QuarterTurn]) {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let x90 = drag(
+        NS.checked_scale(20.0)?,
+        0.13,
+        NS.checked_scale(5.0)?,
+        NS.checked_scale(0.25)?,
+    )?;
+    for gate in gates {
+        match gate {
+            QuarterTurn::X => drive(&mut control, x90)?,
+            QuarterTurn::Y => {
+                shift_phase(control.tone(), FRAC_PI_2)?;
+                drive(&mut control, x90)?;
+                shift_phase(control.tone(), -FRAC_PI_2)?;
             }
         }
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let envelope = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        builder.readout(&mut readout, envelope)?;
-        Ok(())
-    })?;
+    }
+    sync(&mut control, &mut acquisition)?;
+    let envelope = square(NS.checked_scale(500.0)?, 0.05)?;
+    readout(&mut acquisition, envelope)?;
+}
+
+fn survival(target: &Target, gates: &[QuarterTurn]) -> ExampleResult<f64> {
+    let kernel = clifford_sequence(target, gates)?;
     let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     assert_eq!(
         scheduled.duration_cycles()?,

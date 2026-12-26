@@ -6,15 +6,16 @@
 use std::f64::consts::PI;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, IrLevel, Kernel, KernelBuilder, NS, Target, Waveform, compile,
+    BuildResult, CompileOptions, IrLevel, LoopMode, NS, Waveform, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, simulate},
     system::QuantumSystem,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 use serde_json::json;
 
-fn drag_pulse(kernel: &mut KernelBuilder<'_>, amplitude: f64) -> BuildResult<Waveform> {
-    kernel.drag(
+#[kernel(helper)]
+fn drag_pulse(amplitude: f64) -> BuildResult<Waveform> {
+    drag(
         NS.checked_scale(20.0)?,
         amplitude,
         NS.checked_scale(5.0)?,
@@ -22,74 +23,66 @@ fn drag_pulse(kernel: &mut KernelBuilder<'_>, amplitude: f64) -> BuildResult<Wav
     )
 }
 
-fn probe(kernel: &mut KernelBuilder<'_>) -> BuildResult<Waveform> {
-    kernel.square(NS.checked_scale(500.0)?, 0.05)
+#[kernel(helper)]
+fn readout_envelope() -> BuildResult<Waveform> {
+    square(NS.checked_scale(500.0)?, 0.05)
 }
 
-fn measure_single_qudit(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("measure_single_qudit", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let pulse = drag_pulse(kernel, 0.5)?;
-        kernel.drive(&mut drive, pulse)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let envelope = probe(kernel)?;
-        kernel.readout(&mut readout, envelope)?;
-        Ok(())
-    })
+#[kernel]
+fn measure_single_qudit() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let pulse = inline(drag_pulse(0.5))?;
+    drive(&mut control, pulse)?;
+    sync(&mut control, &mut acquisition)?;
+    let envelope = inline(readout_envelope())?;
+    readout(&mut acquisition, envelope)?;
 }
 
-fn active_reset(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("active_reset", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let envelope = probe(kernel)?;
-        let outcome = kernel.readout(&mut readout, envelope)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        // Retain the measurement and its conditional drive in the program.
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                let flip = kernel.square(NS.checked_scale(20.0)?, PI / 20.0)?;
-                kernel.drive(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })
+#[kernel]
+fn active_reset() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let envelope = inline(readout_envelope())?;
+    let outcome = readout(&mut acquisition, envelope)?;
+    sync(&mut control, &mut acquisition)?;
+    // Retain the measurement and its conditional drive in the program.
+    if outcome {
+        let flip = square(NS.checked_scale(20.0)?, PI / 20.0)?;
+        drive(&mut control, flip)?;
+    }
 }
 
-fn repeated_measurement(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("repeated_measurement", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let half_flip = drag_pulse(kernel, 0.25)?;
-        kernel.repeat(0, 5, 1, |kernel| {
-            kernel.drive(&mut drive, half_flip)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let envelope = probe(kernel)?;
-            kernel.readout(&mut readout, envelope)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            kernel.wait(&mut drive, NS.checked_scale(250.0)?)
-        })
-    })
+#[kernel]
+fn repeated_measurement() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let half_flip = inline(drag_pulse(0.25))?;
+    repeat(0..5, LoopMode::Recorded, {
+        drive(&mut control, half_flip)?;
+        sync(&mut control, &mut acquisition)?;
+        let envelope = inline(readout_envelope())?;
+        readout(&mut acquisition, envelope)?;
+        sync(&mut control, &mut acquisition)?;
+        wait(&mut control, NS.checked_scale(250.0)?)?;
+    })?;
 }
 
-fn ramsey_with_readout(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("ramsey_with_readout", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let half_flip = drag_pulse(kernel, 0.25)?;
-        kernel.drive(&mut drive, half_flip)?;
-        kernel.wait(&mut drive, NS.checked_scale(100.0)?)?;
-        kernel.drive(&mut drive, half_flip)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let envelope = probe(kernel)?;
-        kernel.readout(&mut readout, envelope)?;
-        Ok(())
-    })
+#[kernel]
+fn ramsey_with_readout() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let half_flip = inline(drag_pulse(0.25))?;
+    drive(&mut control, half_flip)?;
+    wait(&mut control, NS.checked_scale(100.0)?)?;
+    drive(&mut control, half_flip)?;
+    sync(&mut control, &mut acquisition)?;
+    let envelope = inline(readout_envelope())?;
+    readout(&mut acquisition, envelope)?;
 }
 
 fn simulate_reset() -> ExampleResult {
