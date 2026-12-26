@@ -151,8 +151,20 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::classical::calibration::t1_wait;
     let _ = cudaq_pulse::classical::calibration::three_point_decay;
     let _ = cudaq_pulse::classical::calibration::three_point_phase;
+    let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::entries;
+    let _: fn(_, Vec<cudaq_pulse::classical::calibration_loop::Estimate>) -> _ =
+        cudaq_pulse::classical::calibration_loop::EstimateLog::extend;
+    let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::record;
+    let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::series;
+    let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::tracking_error;
+    let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::history;
+    let _: fn(_, String, f64, _) -> _ =
+        cudaq_pulse::classical::calibration_loop::ParameterStore::set;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::snapshot;
+    let _: fn(_, Vec<(String, f64)>, _) -> _ =
+        cudaq_pulse::classical::calibration_loop::ParameterStore::update;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::values;
+    let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::version;
     let _ = cudaq_pulse::compiler::CompiledKernel::cache_info;
     let _ = cudaq_pulse::compiler::CompiledKernel::lower;
     let _ = cudaq_pulse::compiler::CompiledKernel::mlir;

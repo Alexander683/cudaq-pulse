@@ -398,6 +398,12 @@ def test_generic_rust_parity_symbols_use_function_pointer_types(rust_parity_chec
             "rust_kind": "value",
             "rust_arg_types": ["_", "i64", "fn(f64) -> f64"],
         },
+        "update": {
+            **entry,
+            "rust": "pulse::ParameterStore::update",
+            "rust_kind": "value",
+            "rust_arg_types": ["_", "Vec<(String, f64)>", "_"],
+        },
         "readout": {**entry, "rust": "pulse::KernelBuilder::readout", "rust_kind": "value"},
     }
     assert rust_parity_checker["check_symbols"](set(symbols), symbols) == []
@@ -407,6 +413,7 @@ def test_generic_rust_parity_symbols_use_function_pointer_types(rust_parity_chec
     wait = "    let _: fn(_, pulse::Line<'static>, i64) -> _ = pulse::KernelBuilder::wait;"
     assert wait in output
     assert "    let _: fn(_, i64, fn(f64) -> f64) -> _ = pulse::KernelBuilder::custom;" in output
+    assert "    let _: fn(_, Vec<(String, f64)>, _) -> _ = pulse::ParameterStore::update;" in output
 
 
 @pytest.mark.parametrize(
@@ -419,6 +426,7 @@ def test_generic_rust_parity_symbols_use_function_pointer_types(rust_parity_chec
         ("value", [7]),
         ("value", ["i64); put_code_here(); //"]),
         ("value", ["type_macro!()"]),
+        ("value", ["Vec<String>; put_code_here()"]),
         ("value", ["fn(f64) -> f64\n/*"]),
     ],
 )

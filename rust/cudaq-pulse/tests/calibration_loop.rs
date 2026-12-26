@@ -9,6 +9,86 @@ use cudaq_pulse::{
     system::{Problem, ProblemKind},
     wire::Value,
 };
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct LoopFixture {
+    log: LogFixture,
+    store: StoreFixture,
+}
+
+#[derive(Deserialize)]
+struct LogFixture {
+    recorded: Vec<Estimate>,
+    extended: Vec<Estimate>,
+    entries: Vec<Estimate>,
+    series: BTreeMap<String, Vec<Estimate>>,
+    tracking_error: f64,
+    tracking_errors: BTreeMap<String, String>,
+    json: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct StoreFixture {
+    history: Vec<Update>,
+    snapshot: BTreeMap<String, f64>,
+    version: usize,
+    failed_update: String,
+}
+
+fn loop_fixture() -> LoopFixture {
+    serde_json::from_str(include_str!(
+        "../../../tests/parity/calibration_loop_behavior.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn parameter_store_updates_match_python() -> Result<(), LoopError> {
+    let fixture = loop_fixture().store;
+    let mut store = ParameterStore::new([("phase", 0.25), ("wait", 20.0)])?;
+    store.set("gain", 3.0, Some(1))?;
+    store.update([("phase", 0.75), ("wait", 64.0)], Some(2))?;
+    let failed = store.update(
+        [("phase", 1.25), ("wait", f64::NAN), ("gain", 9.0)],
+        Some(3),
+    );
+    let error = failed.unwrap_err();
+    assert!(matches!(error, LoopError::NonFiniteParameter { .. }));
+    assert_eq!(error.to_string(), fixture.failed_update);
+    assert_eq!(store.history(), fixture.history);
+    assert_eq!(store.snapshot(), fixture.snapshot);
+    assert_eq!(store.version(), fixture.version);
+    Ok(())
+}
+
+#[test]
+fn estimate_log_methods_match_python() -> Result<(), LoopError> {
+    let fixture = loop_fixture().log;
+    let mut log = EstimateLog::new();
+    for entry in fixture.recorded {
+        log.record(entry);
+    }
+    log.extend(fixture.extended);
+    assert_eq!(log.entries(), fixture.entries);
+    for (name, series) in fixture.series {
+        assert_eq!(
+            log.series(&name).collect::<Vec<_>>(),
+            series.iter().collect::<Vec<_>>()
+        );
+    }
+    assert!((log.tracking_error("phase Ω")? - fixture.tracking_error).abs() <= 1e-15);
+    for (name, message) in fixture.tracking_errors {
+        let error = log.tracking_error(&name).unwrap_err();
+        assert!(matches!(error, LoopError::MissingTruth(_)));
+        assert_eq!(error.to_string(), message);
+    }
+    assert_eq!(log.to_string(), fixture.text);
+    assert_eq!(EstimateLog::from_json(&fixture.json)?, log);
+    assert_eq!(EstimateLog::from_json(&log.to_json()?)?, log);
+    Ok(())
+}
 
 #[test]
 fn parameter_updates_preserve_order_and_advance_each_version() -> Result<(), LoopError> {

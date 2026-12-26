@@ -43,10 +43,12 @@ impl fmt::Display for LoopError {
         match self {
             Self::MissingParameter(name) => write!(f, "no parameter {name:?}"),
             Self::NonFiniteParameter { name, value } => {
-                write!(f, "{name} must be finite, got {value}")
+                write!(f, "{name} must be finite, got {}", PythonFloat(*value))
             }
             Self::InvalidBounds => f.write_str("bounds must be (low, high) with low <= high"),
-            Self::MissingTruth(name) => write!(f, "no estimates of {name:?} with a truth"),
+            Self::MissingTruth(name) => {
+                write!(f, "no estimates of {} with a truth", PythonString(name))
+            }
             Self::NonFiniteEstimate => f.write_str("an estimate is not finite"),
             Self::Json(error) => error.fmt(f),
         }
@@ -141,6 +143,7 @@ impl ParameterStore {
     }
 
     /// Set a finite value, incrementing the version and recording the change.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/set.md")]
     pub fn set(
         &mut self,
         name: impl Into<String>,
@@ -162,6 +165,7 @@ impl ParameterStore {
     }
 
     /// Apply successive updates. If an entry fails, earlier changes are retained.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/update.md")]
     pub fn update<S: Into<String>>(
         &mut self,
         values: impl IntoIterator<Item = (S, f64)>,
@@ -174,11 +178,13 @@ impl ParameterStore {
     }
 
     /// The number of committed changes, including initial values.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/version.md")]
     pub fn version(&self) -> usize {
         self.history.len()
     }
 
     /// Changes in the order applied.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/history.md")]
     pub fn history(&self) -> &[Update] {
         &self.history
     }
@@ -315,11 +321,13 @@ impl EstimateLog {
     }
 
     /// Append one estimate.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/record.md")]
     pub fn record(&mut self, entry: Estimate) {
         self.entries.push(entry);
     }
 
     /// All entries in recording order.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/entries.md")]
     pub fn entries(&self) -> &[Estimate] {
         &self.entries
     }
@@ -335,11 +343,13 @@ impl EstimateLog {
     }
 
     /// Estimates of one quantity, in recording order.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/series.md")]
     pub fn series<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Estimate> + 'a {
         self.entries.iter().filter(move |entry| entry.name == name)
     }
 
     /// Root-mean-square of estimate minus truth over matching entries.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/tracking_error.md")]
     pub fn tracking_error(&self, name: &str) -> Result<f64, LoopError> {
         let (sum, count) = self
             .series(name)
@@ -379,6 +389,7 @@ impl EstimateLog {
 }
 
 impl Extend<Estimate> for EstimateLog {
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/extend.md")]
     fn extend<T: IntoIterator<Item = Estimate>>(&mut self, iter: T) {
         self.entries.extend(iter);
     }
