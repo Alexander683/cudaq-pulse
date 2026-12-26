@@ -26,18 +26,20 @@ fn python_words(case: &str) -> Vec<i64> {
 }
 
 #[pulse::kernel]
-fn first_pulse(k: &mut KernelBuilder<'_>, first: bool) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
+fn first_pulse(first: bool) {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
     if first {
-        let waveform = k.square(40, 0.25)?;
-        k.drive(&mut drive, waveform)?;
+        drive(&mut control, square(40, 0.25)?)?;
     }
-    Ok(())
 }
 
 #[test]
 fn first_pulse_host_condition_matches_builder() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
     for first in [false, true] {
         let expected = words(|k| {
             let qudit = k.qudit(0)?;
@@ -48,15 +50,15 @@ fn first_pulse_host_condition_matches_builder() -> BuildResult<()> {
             }
             Ok(())
         })?;
-        let observed = words(|k| first_pulse(k, first))?;
-        assert_eq!(observed, expected);
+        let observed = first_pulse(&target, first)?;
+        assert_eq!(observed.packed_words(), expected);
         packed_opcodes::report(
             if first {
                 "first_pulse"
             } else {
                 "first_pulse_skip"
             },
-            &observed,
+            observed.packed_words(),
         );
     }
     Ok(())
@@ -500,34 +502,37 @@ fn literal_match_uses_first_arm_and_matches_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn host_match(k: &mut KernelBuilder<'_>, mode: u8) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
+fn host_match(mode: u8) {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
     match mode {
-        1 | 2 => k.wait(&mut drive, 20)?,
-        3 => k.wait(&mut drive, 40)?,
-        _ => k.wait(&mut drive, 60)?,
+        1 | 2 => wait(&mut control, 20)?,
+        3 => wait(&mut control, 40)?,
+        _ => wait(&mut control, 60)?,
     }
-    Ok(())
 }
 
 #[test]
 fn literal_host_match_traces_only_the_selected_arm() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
     for (mode, duration) in [(0, 60), (1, 20), (2, 20), (3, 40)] {
         let expected = words(|k| {
             let qudit = k.qudit(0)?;
             let mut drive = k.drive_line(&qudit)?;
             k.wait(&mut drive, duration)
         })?;
-        assert_eq!(words(|k| host_match(k, mode))?, expected);
+        assert_eq!(host_match(&target, mode)?.packed_words(), expected);
     }
     Ok(())
 }
 
 #[pulse::kernel]
-fn host_iterators(k: &mut KernelBuilder<'_>, early: bool) -> BuildResult<()> {
-    let q = k.qudit(0)?;
-    let mut drive = k.drive_line(&q)?;
+fn host_iterators(early: bool) {
+    let q = qudit(0)?;
+    let mut control = drive_line(&q)?;
     let amplitudes = [0.125, 0.25, 0.375, 0.5];
     let durations = [20, 40, 60, 80];
     let mut completed = true;
@@ -539,19 +544,17 @@ fn host_iterators(k: &mut KernelBuilder<'_>, early: bool) -> BuildResult<()> {
             completed = false;
             break;
         }
-        let pulse = k.square(duration, amplitude)?;
-        k.drive(&mut drive, pulse)?;
+        drive(&mut control, square(duration, amplitude)?)?;
     }
     if completed {
-        k.wait(&mut drive, 12)?;
+        wait(&mut control, 12)?;
     }
-    Ok(())
 }
 
 #[pulse::kernel]
-fn host_collections(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q = k.qudit(0)?;
-    let mut drive = k.drive_line(&q)?;
+fn host_collections() {
+    let q = qudit(0)?;
+    let mut control = drive_line(&q)?;
     let selected: Vec<_> = [10, 20, 30, 40]
         .into_iter()
         .filter(|&cycles| cycles > 10)
@@ -563,24 +566,23 @@ fn host_collections(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
     let mut remaining = remaining.to_vec();
     remaining.splice(1.., [90, 100]);
     for duration in std::iter::once(*first).chain(remaining) {
-        let pulse = k.square(duration, 0.25)?;
-        k.drive(&mut drive, pulse)?;
+        drive(&mut control, square(duration, 0.25)?)?;
     }
-    Ok(())
 }
 
 #[test]
 fn host_iterators_and_collections_match_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
     for (case, observed) in [
-        (
-            "host_iteration_complete",
-            words(|k| host_iterators(k, false))?,
-        ),
-        ("host_iteration_break", words(|k| host_iterators(k, true))?),
-        ("host_comprehension", words(host_collections)?),
+        ("host_iteration_complete", host_iterators(&target, false)?),
+        ("host_iteration_break", host_iterators(&target, true)?),
+        ("host_comprehension", host_collections(&target)?),
     ] {
-        assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        assert_eq!(observed.packed_words(), python_words(case), "{case}");
+        packed_opcodes::report(case, observed.packed_words());
     }
     Ok(())
 }
