@@ -6,10 +6,10 @@
 use std::f64::consts::FRAC_PI_2;
 
 use cudaq_pulse::{
-    BuildResult, DriveCalibration, DriveLine, EventKind, Gate, KernelBuilder, Line, Measurement,
-    NS, ReadoutCalibration, ReadoutLine, Target, Time,
+    BuildResult, CompileOptions, DriveCalibration, DriveLine, EventKind, Gate, Line, LoopMode,
+    Measurement, NS, ReadoutCalibration, ReadoutLine, Target, Time, compile, kernel,
 };
-use cudaq_pulse_examples::{ExampleResult, schedule, transmon_target};
+use cudaq_pulse_examples::{ExampleResult, transmon_target};
 
 const LABELS: [&str; 17] = [
     "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "X1", "X2", "X3", "X4", "Z1", "Z2", "Z3",
@@ -57,94 +57,89 @@ struct QuditControl {
     measure: ReadoutCalibration,
 }
 
-impl QuditControl {
-    fn new(kernel: &mut KernelBuilder<'_>, index: i64) -> BuildResult<Self> {
-        let qudit = kernel.qudit(index)?;
-        let drive = kernel.drive_line(&qudit)?;
-        let readout = kernel.readout_line(&qudit)?;
-        Ok(Self {
-            flip: drive.calibration(kernel, Gate::X, [0, 1])?,
-            half: drive.calibration(kernel, Gate::X90, [0, 1])?,
-            measure: readout.calibration(kernel, [0, 1])?,
-            drive,
-            readout,
-        })
-    }
-
-    fn quarter_turn(&mut self, kernel: &mut KernelBuilder<'_>, sign: f64) -> BuildResult<()> {
-        let tone = self.drive.tone();
-        kernel.shift_phase(tone, -sign * FRAC_PI_2)?;
-        kernel.drive_calibrated(&mut self.drive, self.half)?;
-        kernel.shift_phase(tone, sign * FRAC_PI_2)
-    }
-
-    fn measure(&mut self, kernel: &mut KernelBuilder<'_>) -> BuildResult<Measurement> {
-        kernel.sync(&mut [(&mut self.drive).into(), (&mut self.readout).into()])?;
-        let outcome = kernel.readout_calibrated(&mut self.readout, self.measure)?;
-        kernel.sync(&mut [(&mut self.drive).into(), (&mut self.readout).into()])?;
-        Ok(outcome)
-    }
-
-    fn reset(&mut self, kernel: &mut KernelBuilder<'_>) -> BuildResult<()> {
-        let outcome = self.measure(kernel)?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive_calibrated(&mut self.drive, self.flip)?;
-            }
-            Ok(())
-        })
-    }
+#[kernel(helper)]
+fn qudit_control(index: i64) -> BuildResult<QuditControl> {
+    let qudit = qudit(index)?;
+    let drive = drive_line(&qudit)?;
+    let readout = readout_line(&qudit)?;
+    Ok(QuditControl {
+        flip: drive_calibration(&drive, Gate::X, [0, 1])?,
+        half: drive_calibration(&drive, Gate::X90, [0, 1])?,
+        measure: readout_calibration(&readout, [0, 1])?,
+        drive,
+        readout,
+    })
 }
 
-fn barrier(kernel: &mut KernelBuilder<'_>, controls: &mut [QuditControl]) -> BuildResult<()> {
+#[kernel(helper)]
+fn quarter_turn(control: &mut QuditControl, sign: f64) -> BuildResult<()> {
+    let tone = control.drive.tone();
+    shift_phase(tone, -sign * FRAC_PI_2)?;
+    drive_calibrated(&mut control.drive, control.half)?;
+    shift_phase(tone, sign * FRAC_PI_2)
+}
+
+#[kernel(helper)]
+fn measure(control: &mut QuditControl) -> BuildResult<Measurement> {
+    sync(&mut control.drive, &mut control.readout)?;
+    let outcome = readout_calibrated(&mut control.readout, control.measure)?;
+    sync(&mut control.drive, &mut control.readout)?;
+    Ok(outcome)
+}
+
+#[kernel(helper)]
+fn reset(control: &mut QuditControl) -> BuildResult<()> {
+    let excited = inline(measure(control))?;
+    if excited {
+        drive_calibrated(&mut control.drive, control.flip)?;
+    }
+    Ok(())
+}
+
+#[kernel(helper)]
+fn barrier(controls: &mut [QuditControl]) -> BuildResult<()> {
     let mut lines = Vec::with_capacity(controls.len() * 2);
     for control in controls {
         lines.push(Line::from(&mut control.drive));
         lines.push(Line::from(&mut control.readout));
     }
-    kernel.sync(&mut lines)
+    sync(&mut lines)
 }
 
-fn reset_all(
-    kernel: &mut KernelBuilder<'_>,
-    controls: &mut [QuditControl],
-    which: std::ops::Range<usize>,
-) -> BuildResult<()> {
+#[kernel(helper)]
+fn reset_all(controls: &mut [QuditControl], which: std::ops::Range<usize>) -> BuildResult<()> {
     for index in which {
-        controls[index].reset(kernel)?;
+        inline(reset(&mut controls[index]))?;
     }
-    barrier(kernel, controls)
+    inline(barrier(controls))
 }
 
-fn extract(
-    kernel: &mut KernelBuilder<'_>,
-    controls: &mut [QuditControl],
-    cz_slot: &Time,
-) -> BuildResult<()> {
+#[kernel(helper)]
+fn extract(controls: &mut [QuditControl], cz_slot: &Time) -> BuildResult<()> {
     for index in AUXILIARIES {
         let sign = if X_AUXILIARIES.contains(&index) {
             1.0
         } else {
             -1.0
         };
-        controls[index].quarter_turn(kernel, sign)?;
+        inline(quarter_turn(&mut controls[index], sign))?;
     }
     for layer in &LAYERS {
         for &index in layer.turn_in {
-            controls[index].quarter_turn(kernel, -1.0)?;
+            inline(quarter_turn(&mut controls[index], -1.0))?;
         }
-        barrier(kernel, controls)?;
+        inline(barrier(controls))?;
         for (auxiliary, data) in layer.pairs {
             let (first, second) = controls.split_at_mut(auxiliary);
             let auxiliary_line = &mut second[0].drive;
             let data_line = &mut first[data].drive;
-            kernel.sync(&mut [(&mut *auxiliary_line).into(), (&mut *data_line).into()])?;
-            kernel.wait(auxiliary_line, cz_slot.clone())?;
-            kernel.wait(data_line, cz_slot.clone())?;
+            sync(&mut *auxiliary_line, &mut *data_line)?;
+            wait(auxiliary_line, cz_slot.clone())?;
+            wait(data_line, cz_slot.clone())?;
         }
-        barrier(kernel, controls)?;
+        inline(barrier(controls))?;
         for &index in layer.turn_out {
-            controls[index].quarter_turn(kernel, 1.0)?;
+            inline(quarter_turn(&mut controls[index], 1.0))?;
         }
     }
     for index in AUXILIARIES {
@@ -153,47 +148,53 @@ fn extract(
         } else {
             1.0
         };
-        controls[index].quarter_turn(kernel, sign)?;
+        inline(quarter_turn(&mut controls[index], sign))?;
     }
-    barrier(kernel, controls)?;
+    inline(barrier(controls))?;
     for index in AUXILIARIES {
-        controls[index].measure(kernel)?;
+        inline(measure(&mut controls[index]))?;
     }
-    barrier(kernel, controls)
+    inline(barrier(controls))
 }
 
-fn syndrome_extraction(
-    kernel: &mut KernelBuilder<'_>,
-    controls: &mut [QuditControl],
-    cz_slot: &Time,
-) -> BuildResult<()> {
-    reset_all(kernel, controls, AUXILIARIES)?;
-    extract(kernel, controls, cz_slot)
+#[kernel(helper)]
+fn syndrome_extraction(controls: &mut [QuditControl], cz_slot: &Time) -> BuildResult<()> {
+    inline(reset_all(controls, AUXILIARIES))?;
+    inline(extract(controls, cz_slot))
 }
 
-fn memory(target: &Target, rounds: i64, expected_ns: i64) -> ExampleResult {
-    let mut kernel = KernelBuilder::for_target(target);
-    let mut controls = (0..17)
-        .map(|index| QuditControl::new(&mut kernel, index))
-        .collect::<BuildResult<Vec<_>>>()?;
+#[kernel]
+fn memory(rounds: i64) -> BuildResult<()> {
+    let mut controls = Vec::with_capacity(LABELS.len());
+    for index in 0..LABELS.len() {
+        controls.push(inline(qudit_control(index as i64))?);
+    }
     let cz_slot = NS.checked_scale(98.0)?;
 
     // Prepare zero, then extract the first syndrome.
-    reset_all(&mut kernel, &mut controls, 0..17)?;
-    extract(&mut kernel, &mut controls, &cz_slot)?;
+    inline(reset_all(&mut controls, 0..17))?;
+    inline(extract(&mut controls, &cz_slot))?;
     if rounds > 2 {
-        kernel.repeat(0, rounds - 2, 1, |kernel| {
-            syndrome_extraction(kernel, &mut controls, &cz_slot)
+        repeat(0..rounds - 2, LoopMode::Recorded, {
+            inline(syndrome_extraction(&mut controls, &cz_slot))?;
         })?;
     }
     // Extract the final syndrome before reading out the data in Z.
-    syndrome_extraction(&mut kernel, &mut controls, &cz_slot)?;
+    inline(syndrome_extraction(&mut controls, &cz_slot))?;
     for index in DATA {
-        controls[index].measure(&mut kernel)?;
+        inline(measure(&mut controls[index]))?;
     }
+    Ok(())
+}
 
-    let module = schedule(target, &kernel, "memory", &[])?;
-    let events = module.events(10_000)?;
+fn check_memory(target: &Target, rounds: i64, expected_ns: i64) -> ExampleResult {
+    let options = CompileOptions {
+        passes: &[],
+        check_program_limits: false,
+        ..CompileOptions::default()
+    };
+    let scheduled = compile(&memory(target, rounds)?, &options)?.lower(&[])?;
+    let events = scheduled.events(10_000)?;
     let mut makespan = 0;
     let mut measurements = 0;
     for event in events.root_events() {
@@ -229,7 +230,7 @@ fn main() -> ExampleResult {
         println!("layer {}: {}", index + 1, pairs.join(", "));
     }
     for (rounds, duration_ns) in [(2, 2_464), (3, 3_496), (10, 10_720)] {
-        memory(&target, rounds, duration_ns)?;
+        check_memory(&target, rounds, duration_ns)?;
     }
     Ok(())
 }

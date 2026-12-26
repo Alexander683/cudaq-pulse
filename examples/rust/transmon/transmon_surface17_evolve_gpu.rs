@@ -3,7 +3,7 @@
 
 //! Evolve the coupled X1–D2 pair on an NVIDIA GPU. Pass `--cpu` to use the CPU.
 
-use cudaq_pulse::{CompileOptions, EventKind, Gate, Kernel, NS, compile};
+use cudaq_pulse::{BuildResult, CompileOptions, EventKind, Gate, NS, compile, kernel};
 use cudaq_pulse::{
     gpu::GpuRuntime,
     simulation::{CpuProgramOptions, SimOptions, SimulationBackend, SimulationResult, simulate},
@@ -15,25 +15,27 @@ const D2: usize = 1;
 const X1: usize = 9;
 const LEVELS: usize = 3;
 
-fn evolve_pair(backend: SimulationBackend<'_>) -> ExampleResult<SimulationResult> {
-    let target = transmon_target()?;
-    let kernel = Kernel::new("evolve_pair", &target, |builder| {
-        let x1 = builder.qudit(X1 as i64)?;
-        let d2 = builder.qudit(D2 as i64)?;
-        let mut auxiliary = builder.drive_line(&x1)?;
-        let mut data = builder.drive_line(&d2)?;
-        let half_flip = auxiliary.calibration(builder, Gate::X90, [0, 1])?;
-        let flip = data.calibration(builder, Gate::X, [0, 1])?;
-        builder.drive_calibrated(&mut auxiliary, half_flip)?;
-        builder.drive_calibrated(&mut data, flip)?;
-        builder.sync(&mut [(&mut auxiliary).into(), (&mut data).into()])?;
+#[kernel]
+fn evolve_pair() -> BuildResult<()> {
+    let x1 = qudit(X1 as i64)?;
+    let d2 = qudit(D2 as i64)?;
+    let mut auxiliary = drive_line(&x1)?;
+    let mut data = drive_line(&d2)?;
+    let half_flip = drive_calibration(&auxiliary, Gate::X90, [0, 1])?;
+    let flip = drive_calibration(&data, Gate::X, [0, 1])?;
+    drive_calibrated(&mut auxiliary, half_flip)?;
+    drive_calibrated(&mut data, flip)?;
+    sync(&mut auxiliary, &mut data)?;
 
-        // The published X1–D2 CZ calibration reserves a 98 ns slot.
-        let cz_slot = NS.checked_scale(98.0)?;
-        builder.wait(&mut auxiliary, cz_slot.clone())?;
-        builder.wait(&mut data, cz_slot)
-    })?;
-    let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    // The published X1–D2 CZ calibration reserves a 98 ns slot.
+    let cz_slot = NS.checked_scale(98.0)?;
+    wait(&mut auxiliary, cz_slot.clone())?;
+    wait(&mut data, cz_slot)
+}
+
+fn simulate_pair(backend: SimulationBackend<'_>) -> ExampleResult<SimulationResult> {
+    let target = transmon_target()?;
+    let scheduled = compile(&evolve_pair(&target)?, &CompileOptions::default())?.lower(&[])?;
     assert_eq!(scheduled.duration()?, NS.checked_scale(138.0)?);
     let events = scheduled.events(10_000)?;
     let timed: Vec<_> = events
@@ -117,7 +119,7 @@ fn main() -> ExampleResult {
         [mode] if mode == "--cpu" => None,
         _ => return Err("usage: transmon_surface17_evolve_gpu [--cpu]".into()),
     };
-    let result = evolve_pair(
+    let result = simulate_pair(
         runtime
             .as_ref()
             .map_or(SimulationBackend::Cpu, SimulationBackend::Gpu),
@@ -134,7 +136,7 @@ fn main() -> ExampleResult {
 
 #[test]
 fn cpu_matches_python_reference() -> ExampleResult {
-    let result = evolve_pair(SimulationBackend::Cpu)?;
+    let result = simulate_pair(SimulationBackend::Cpu)?;
     assert_eq!(result.density.dimension(), LEVELS * LEVELS);
     assert!((trace(&result) - 1.0).abs() < 1e-9);
     let x1 = result.level_populations(X1 as i64).unwrap()[1];

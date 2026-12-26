@@ -4,32 +4,35 @@
 //! Export four simultaneous readouts on one feedline in controller format /2.
 
 use cudaq_pulse::{
-    CompileOptions, Error, Kernel, Line, Target, compile,
+    BuildResult, CompileOptions, Error, Target, compile,
     export::{ControllerProgram, EventKind, ExportOptions, Format, LineRole},
+    kernel,
 };
 use cudaq_pulse_examples::ExampleResult;
 
 const ANCILLAS: [i64; 4] = [9, 10, 11, 12];
 
+#[kernel]
+fn measure_ancillas() -> BuildResult<()> {
+    let [a, b, c, d] = ANCILLAS;
+    let [a, b, c, d] = [qudit(a)?, qudit(b)?, qudit(c)?, qudit(d)?];
+    let mut lines = [
+        readout_line(&a)?,
+        readout_line(&b)?,
+        readout_line(&c)?,
+        readout_line(&d)?,
+    ];
+    let [first, second, third, fourth] = &mut lines;
+    sync(first, second, third, fourth)?;
+    let probe = square(400, 0.05)?;
+    for line in &mut lines {
+        readout(line, probe)?;
+    }
+    Ok(())
+}
+
 fn export(chip: &Target) -> ExampleResult<Vec<u8>> {
-    let kernel = Kernel::new("measure_ancillas", chip, |kernel| {
-        let ancillas = ANCILLAS
-            .iter()
-            .map(|&carrier| kernel.qudit(carrier))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut lines = ancillas
-            .iter()
-            .map(|qudit| kernel.readout_line(qudit))
-            .collect::<Result<Vec<_>, _>>()?;
-        let joined = &mut lines.iter_mut().map(Line::from).collect::<Vec<_>>();
-        kernel.sync(joined)?;
-        let probe = kernel.square(400, 0.05)?;
-        for line in &mut lines {
-            kernel.readout(line, probe)?;
-        }
-        Ok(())
-    })?;
-    let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    let program = compile(&measure_ancillas(chip)?, &CompileOptions::default())?.lower(&[])?;
     let options = ExportOptions {
         qudits: &ANCILLAS,
         ..ExportOptions::new("transmon_surface17", chip)
