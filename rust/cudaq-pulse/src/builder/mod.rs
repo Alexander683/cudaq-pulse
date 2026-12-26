@@ -974,6 +974,11 @@ impl<'a> Kernel<'a> {
         &self.words
     }
 
+    /// One past the largest physical carrier ID recorded by this kernel, or zero.
+    pub fn qudit_count(&self) -> i64 {
+        self.qudit_count
+    }
+
     /// Numeric parameters in declaration order.
     pub fn parameters(&self) -> &[ParameterInfo] {
         &self.parameters

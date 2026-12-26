@@ -16,8 +16,8 @@ pub mod toy_isa;
 pub mod van_der_waals_blockade;
 
 use cudaq_pulse::{
-    BuildInputs, EventKind, EventTable, IrLevel, KernelBuilder, Module, PackedParameter,
-    ScheduleOptions, Target,
+    BuildInputs, EventKind, EventTable, IrLevel, Kernel, KernelBuilder, Module, PackedParameter,
+    ParameterInfo, ScheduleOptions, Target,
 };
 
 // Supply the C library path to this package's executable examples.
@@ -37,17 +37,50 @@ pub fn schedule(
     name: &str,
     bindings: &[f64],
 ) -> ExampleResult<Module> {
-    let parameters: Vec<_> = kernel
-        .parameters()
+    schedule_packed(
+        target,
+        kernel.qudit_count(),
+        kernel.words()?,
+        kernel.parameters(),
+        name,
+        bindings,
+    )
+}
+
+pub fn schedule_kernel(
+    target: &Target,
+    kernel: &Kernel<'_>,
+    name: &str,
+    bindings: &[f64],
+) -> ExampleResult<Module> {
+    schedule_packed(
+        target,
+        kernel.qudit_count(),
+        kernel.packed_words(),
+        kernel.parameters().iter(),
+        name,
+        bindings,
+    )
+}
+
+fn schedule_packed<'a>(
+    target: &Target,
+    qudit_count: i64,
+    words: &[i64],
+    parameters: impl Iterator<Item = &'a ParameterInfo>,
+    name: &str,
+    bindings: &[f64],
+) -> ExampleResult<Module> {
+    let parameters: Vec<_> = parameters
         .map(|parameter| PackedParameter {
             name: &parameter.name,
             ty: parameter.dtype.name(),
         })
         .collect();
-    let mut inputs = BuildInputs::for_target(target, kernel.qudit_count());
+    let mut inputs = BuildInputs::for_target(target, qudit_count);
     inputs.name = Some(name);
     inputs.parameters = &parameters;
-    let module = Module::from_packed(kernel.words()?, &inputs)?;
+    let module = Module::from_packed(words, &inputs)?;
     let module = if bindings.is_empty() {
         module
     } else {
@@ -96,7 +129,26 @@ pub fn report_drives(
     windows: &[(i64, i64, i64)],
 ) -> ExampleResult {
     let scheduled = schedule(target, kernel, name, bindings)?;
-    assert_eq!(drives(&scheduled)?, windows);
+    report_scheduled_drives(&scheduled, name, windows)
+}
+
+pub fn report_kernel_drives(
+    target: &Target,
+    kernel: &Kernel<'_>,
+    name: &str,
+    bindings: &[f64],
+    windows: &[(i64, i64, i64)],
+) -> ExampleResult {
+    let scheduled = schedule_kernel(target, kernel, name, bindings)?;
+    report_scheduled_drives(&scheduled, name, windows)
+}
+
+fn report_scheduled_drives(
+    scheduled: &Module,
+    name: &str,
+    windows: &[(i64, i64, i64)],
+) -> ExampleResult {
+    assert_eq!(drives(scheduled)?, windows);
     println!("=== {name} ===");
     print!("{}", scheduled.print(IrLevel::Pulse)?);
     Ok(())
