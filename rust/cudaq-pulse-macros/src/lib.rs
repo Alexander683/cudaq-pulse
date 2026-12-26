@@ -57,8 +57,11 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
             "only a pulse kernel helper can take a self receiver",
         ));
     }
-    let takes_builder = matches!(function.sig.inputs.first(), Some(FnArg::Typed(first))
-        if matches!(first.ty.as_ref(), Type::Reference(reference) if reference.mutability.is_some()));
+    let takes_builder = function
+        .sig
+        .inputs
+        .first()
+        .is_some_and(legacy_builder_argument);
     if !option.is_empty() || !takes_builder {
         let builder = Ident::new("__pulse_builder", Span::mixed_site());
         implicit::lower_calls(&mut function.block, &builder);
@@ -87,6 +90,18 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
         return Err(builder_error());
     }
     lower_body(&mut function.block, &builder.ident, false, false)
+}
+
+fn legacy_builder_argument(argument: &FnArg) -> bool {
+    let FnArg::Typed(argument) = argument else {
+        return false;
+    };
+    let Type::Reference(reference) = argument.ty.as_ref() else {
+        return false;
+    };
+    reference.mutability.is_some()
+        && matches!(reference.elem.as_ref(), Type::Path(path) if path.path.segments.last()
+            .is_some_and(|segment| segment.ident == "KernelBuilder"))
 }
 
 fn lower_body(

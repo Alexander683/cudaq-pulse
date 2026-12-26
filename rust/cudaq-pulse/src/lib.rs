@@ -68,8 +68,7 @@ pub mod __rt;
 /// Call a helper method with `inline(value.helper(arguments))?`.
 ///
 /// A function whose first argument is a mutable [KernelBuilder] keeps
-/// the explicit builder form. Use `#[kernel(implicit)]` when the first
-/// argument of a bare-operation kernel is a mutable host reference.
+/// the explicit builder form. Other mutable references are host arguments.
 ///
 /// A statement branch records the reachable arms for a measured condition.
 /// An expression such

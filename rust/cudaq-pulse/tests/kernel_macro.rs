@@ -273,7 +273,7 @@ fn bare_helper_methods_match_python() -> BuildResult<()> {
     Ok(())
 }
 
-#[pulse::kernel(implicit)]
+#[pulse::kernel]
 fn bare_repetition(order: &mut Vec<&'static str>, rounds: i64) -> BuildResult<()> {
     let qudit = qudit(0)?;
     let mut line = drive_line(&qudit)?;
