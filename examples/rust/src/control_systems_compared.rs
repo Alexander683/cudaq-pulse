@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ExampleResult;
 use cudaq_pulse::{
-    BuildError, BuildResult, CompileOptions, DriveLine, Gate, GateCalibration, Kernel,
-    KernelBuilder, NS, Schedule, Scheduled, SimOptions, Target, Time, compile,
+    BuildError, BuildResult, CompileOptions, DriveLine, Gate, GateCalibration, NS, Schedule,
+    Scheduled, SimOptions, Target, Time, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, ReadoutAssignment, simulate},
 };
 use serde::Deserialize;
@@ -120,24 +120,21 @@ fn modified_target(base: &Value, updates: &BTreeMap<String, Value>) -> ExampleRe
     Ok(Target::from_json(serde_json::to_vec(&raw)?)?)
 }
 
-pub fn active_reset(target: &Target, carrier: i64) -> BuildResult<Kernel<'_>> {
-    Kernel::new("active_reset", target, |builder| {
-        let qudit = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-        let probe = readout.calibration(builder, [0, 1])?;
-        builder.drive_calibrated(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let outcome = builder.readout_calibrated(&mut readout, probe)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.if_(outcome, |builder, excited| {
-            if excited {
-                builder.drive_calibrated(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })
+#[kernel]
+pub fn active_reset(carrier: i64) -> BuildResult<()> {
+    let qudit = qudit(carrier)?;
+    let mut drive = drive_line(&qudit)?;
+    let mut readout = readout_line(&qudit)?;
+    let flip = drive_calibration(&drive, Gate::X, [0, 1])?;
+    let probe = readout_calibration(&readout, [0, 1])?;
+    drive_calibrated(&mut drive, flip)?;
+    sync(&mut drive, &mut readout)?;
+    let excited = readout_calibrated(&mut readout, probe)?;
+    sync(&mut drive, &mut readout)?;
+    if excited {
+        drive_calibrated(&mut drive, flip)?;
+    }
+    Ok(())
 }
 
 pub fn compile_reset(
@@ -156,103 +153,102 @@ pub fn compile_reset(
     .lower(&[])?)
 }
 
-fn sync_drives(builder: &mut KernelBuilder<'_>, drives: &mut [DriveLine]) -> BuildResult<()> {
-    builder.sync(&mut drives.iter_mut().map(Into::into).collect::<Vec<_>>())
+#[kernel(helper)]
+fn sync_drives(drives: &mut [DriveLine]) -> BuildResult<()> {
+    sync(&mut drives.iter_mut().map(Into::into).collect::<Vec<_>>())
 }
 
-pub fn qec_round<'a>(target: &'a Target, fixture: &Fixture) -> BuildResult<Kernel<'a>> {
-    Kernel::new("qec_round", target, |builder| {
-        let qudits = (0..fixture.calibration.len() as i64)
-            .map(|carrier| builder.qudit(carrier))
-            .collect::<BuildResult<Vec<_>>>()?;
-        let mut drives = qudits
-            .iter()
-            .map(|qudit| builder.drive_line(qudit))
-            .collect::<BuildResult<Vec<_>>>()?;
-        let mut readouts = qudits
-            .iter()
-            .map(|qudit| builder.readout_line(qudit))
-            .collect::<BuildResult<Vec<_>>>()?;
-        let flips = drives
-            .iter()
-            .map(|line| line.calibration(builder, Gate::X, [0, 1]))
-            .collect::<BuildResult<Vec<_>>>()?;
-        let half_flips = drives
-            .iter()
-            .map(|line| line.calibration(builder, Gate::X90, [0, 1]))
-            .collect::<BuildResult<Vec<_>>>()?;
-        let data = fixture
-            .cz_layers
-            .iter()
-            .flatten()
-            .map(|&(_, data)| data)
-            .collect::<BTreeSet<_>>();
-        let auxiliary = fixture
-            .cz_layers
+#[kernel]
+pub fn qec_round(fixture: &Fixture) -> BuildResult<()> {
+    let count = fixture.calibration.len();
+    let mut qudits = Vec::with_capacity(count);
+    for carrier in 0..count as i64 {
+        qudits.push(qudit(carrier)?);
+    }
+    let mut drives = Vec::with_capacity(count);
+    for qudit in &qudits {
+        drives.push(drive_line(qudit)?);
+    }
+    let mut readouts = Vec::with_capacity(count);
+    for qudit in &qudits {
+        readouts.push(readout_line(qudit)?);
+    }
+    let mut flips = Vec::with_capacity(count);
+    for line in &drives {
+        flips.push(drive_calibration(line, Gate::X, [0, 1])?);
+    }
+    let mut half_flips = Vec::with_capacity(count);
+    for line in &drives {
+        half_flips.push(drive_calibration(line, Gate::X90, [0, 1])?);
+    }
+    let data = fixture
+        .cz_layers
+        .iter()
+        .flatten()
+        .map(|&(_, data)| data)
+        .collect::<BTreeSet<_>>();
+    let auxiliary = fixture
+        .cz_layers
+        .iter()
+        .flatten()
+        .map(|&(aux, _)| aux)
+        .collect::<BTreeSet<_>>();
+    let slot = NS.checked_scale(fixture.cz_ns)?;
+    for (half, layers) in fixture.cz_layers.chunks_exact(4).enumerate() {
+        let mut turned = layers
             .iter()
             .flatten()
             .map(|&(aux, _)| aux)
-            .collect::<BTreeSet<_>>();
-        let slot = NS.checked_scale(fixture.cz_ns)?;
-        for (half, layers) in fixture.cz_layers.chunks_exact(4).enumerate() {
-            let mut turned = layers
-                .iter()
-                .flatten()
-                .map(|&(aux, _)| aux)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            if half == 1 {
-                turned.extend(data.iter().copied());
-            }
-            for &index in &turned {
-                builder.drive_calibrated(&mut drives[index], half_flips[index])?;
-            }
-            for (step, layer) in layers.iter().enumerate() {
-                sync_drives(builder, &mut drives)?;
-                for &(aux, data) in layer {
-                    builder.wait(&mut drives[aux], slot.clone())?;
-                    builder.wait(&mut drives[data], slot.clone())?;
-                }
-                if step == 1 {
-                    sync_drives(builder, &mut drives)?;
-                    for &index in &data {
-                        builder.drive_calibrated(&mut drives[index], flips[index])?;
-                    }
-                }
-            }
-            sync_drives(builder, &mut drives)?;
-            for index in turned {
-                builder.drive_calibrated(&mut drives[index], half_flips[index])?;
-            }
-        }
-        let mut all_lines = drives
-            .iter_mut()
-            .map(Into::into)
-            .chain(readouts.iter_mut().map(Into::into))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect::<Vec<_>>();
-        builder.sync(&mut all_lines)?;
-        let mut outcomes = Vec::new();
-        for &index in &auxiliary {
-            let probe = readouts[index].calibration(builder, [0, 1])?;
-            outcomes.push(builder.readout_calibrated(&mut readouts[index], probe)?);
+        if half == 1 {
+            turned.extend(data.iter().copied());
         }
-        let mut all_lines = drives
-            .iter_mut()
-            .map(Into::into)
-            .chain(readouts.iter_mut().map(Into::into))
-            .collect::<Vec<_>>();
-        builder.sync(&mut all_lines)?;
-        for (index, outcome) in auxiliary.into_iter().zip(outcomes) {
-            builder.if_(outcome, |builder, excited| {
-                if excited {
-                    builder.drive_calibrated(&mut drives[index], flips[index])?;
+        for &index in &turned {
+            drive_calibrated(&mut drives[index], half_flips[index])?;
+        }
+        for (step, layer) in layers.iter().enumerate() {
+            inline(sync_drives(&mut drives))?;
+            for &(aux, data) in layer {
+                wait(&mut drives[aux], slot.clone())?;
+                wait(&mut drives[data], slot.clone())?;
+            }
+            if step == 1 {
+                inline(sync_drives(&mut drives))?;
+                for &index in &data {
+                    drive_calibrated(&mut drives[index], flips[index])?;
                 }
-                Ok(())
-            })?;
+            }
         }
-        Ok(())
-    })
+        inline(sync_drives(&mut drives))?;
+        for index in turned {
+            drive_calibrated(&mut drives[index], half_flips[index])?;
+        }
+    }
+    let mut all_lines = drives
+        .iter_mut()
+        .map(Into::into)
+        .chain(readouts.iter_mut().map(Into::into))
+        .collect::<Vec<_>>();
+    sync(&mut all_lines)?;
+    let mut outcomes = Vec::new();
+    for &index in &auxiliary {
+        let probe = readout_calibration(&readouts[index], [0, 1])?;
+        outcomes.push(readout_calibrated(&mut readouts[index], probe)?);
+    }
+    let mut all_lines = drives
+        .iter_mut()
+        .map(Into::into)
+        .chain(readouts.iter_mut().map(Into::into))
+        .collect::<Vec<_>>();
+    sync(&mut all_lines)?;
+    for (index, excited) in auxiliary.into_iter().zip(outcomes) {
+        if excited {
+            drive_calibrated(&mut drives[index], flips[index])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn compile_round(
@@ -271,18 +267,17 @@ pub fn compile_round(
     .lower(&[])?)
 }
 
-pub fn hold(base: &Target, carrier: i64, half_wait: Time) -> BuildResult<Kernel<'_>> {
-    Kernel::new("hold", base, |builder| {
-        let qudit = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let pi = drive.calibration(builder, Gate::X, [0, 1])?;
-        let half_pi = drive.calibration(builder, Gate::X90, [0, 1])?;
-        builder.drive_calibrated(&mut drive, half_pi)?;
-        builder.wait(&mut drive, half_wait.clone())?;
-        builder.drive_calibrated(&mut drive, pi)?;
-        builder.wait(&mut drive, half_wait)?;
-        builder.drive_calibrated(&mut drive, half_pi)
-    })
+#[kernel]
+pub fn hold(carrier: i64, half_wait: Time) -> BuildResult<()> {
+    let qudit = qudit(carrier)?;
+    let mut drive = drive_line(&qudit)?;
+    let pi = drive_calibration(&drive, Gate::X, [0, 1])?;
+    let half_pi = drive_calibration(&drive, Gate::X90, [0, 1])?;
+    drive_calibrated(&mut drive, half_pi)?;
+    wait(&mut drive, half_wait.clone())?;
+    drive_calibrated(&mut drive, pi)?;
+    wait(&mut drive, half_wait)?;
+    drive_calibrated(&mut drive, half_pi)
 }
 
 pub fn idle_error(
