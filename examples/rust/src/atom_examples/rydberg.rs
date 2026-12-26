@@ -7,7 +7,7 @@ use std::f64::consts::{PI, SQRT_2};
 
 use crate::ExampleResult;
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, LineRole, Param, compile,
+    Argument, BuildResult, CompileOptions, LineRole, Param, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, simulate},
     system::{QuantumSystem, ResidualZZ},
 };
@@ -46,20 +46,21 @@ pub fn print_populations() -> ExampleResult {
         "model": {"kind": "transmon", "levels": {"0": 3, "1": 3}},
     }))?;
     let target = system.target()?;
-    let duration = Param::<i64>::new(0, "duration");
-    let kernel = Kernel::new("both_to_rydberg", &target, |builder| {
-        let a = builder.qudit(0)?;
-        let b = builder.qudit(1)?;
-        let wave = builder.square(duration.expr(), 1.0)?;
+    #[kernel]
+    fn both_to_rydberg() -> BuildResult<()> {
+        let duration = Param::<i64>::new(0, "duration");
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let wave = square(duration.expr(), 1.0)?;
         for atom in [a, b] {
-            let mut line = builder.drive_line(&atom)?;
-            let rydberg = builder.transition_tone(&atom, LineRole::Drive, [1, 2])?;
-            builder.drive_with_tone(&mut line, wave, rydberg)?;
+            let mut line = drive_line(&atom)?;
+            let rydberg = transition_tone(&atom, LineRole::Drive, [1, 2])?;
+            drive_with_tone(&mut line, wave, rydberg)?;
         }
         Ok(())
-    })?;
-    let program =
-        compile(&kernel, &CompileOptions::default())?.lower(&[Argument::Integer(PAIR_PI_NS)])?;
+    }
+    let program = compile(&both_to_rydberg(&target)?, &CompileOptions::default())?
+        .lower(&[Argument::Integer(PAIR_PI_NS)])?;
     assert_eq!(program.duration()?.as_nanoseconds(), PAIR_PI_NS as f64);
 
     let mut start = [Complex64::default(); 9];

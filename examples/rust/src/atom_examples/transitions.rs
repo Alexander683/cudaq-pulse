@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 
 use crate::ExampleResult;
 use cudaq_pulse::{
-    CompileOptions, Kernel, LineRole, PulseKind, Scheduled, Target, compile,
+    BuildResult, CompileOptions, LineRole, PulseKind, Scheduled, Target, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, simulate},
 };
 use serde_json::Value;
@@ -42,14 +42,15 @@ fn populations(program: &Scheduled, initial_level: usize) -> ExampleResult<[f64;
 
 fn rydberg_tone(target: &Target, duration: i64) -> ExampleResult<Scheduled> {
     // Supply the square duration when building this Rust kernel.
-    let kernel = Kernel::new("rydberg_tone", target, |builder| {
-        let atom = builder.qudit(0)?;
-        let mut line = builder.drive_line(&atom)?;
-        let rydberg = builder.transition_tone(&atom, LineRole::Drive, [1, 2])?;
-        let wave = builder.square(duration, 1.0)?;
-        builder.drive_with_tone(&mut line, wave, rydberg)
-    })?;
-    Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
+    #[kernel]
+    fn rydberg_tone(duration: i64) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut line = drive_line(&atom)?;
+        let rydberg = transition_tone(&atom, LineRole::Drive, [1, 2])?;
+        let wave = square(duration, 1.0)?;
+        drive_with_tone(&mut line, wave, rydberg)
+    }
+    Ok(compile(&rydberg_tone(target, duration)?, &CompileOptions::default())?.lower(&[])?)
 }
 
 pub fn load() -> ExampleResult<(Target, Value)> {
@@ -69,15 +70,16 @@ pub fn load() -> ExampleResult<(Target, Value)> {
 
 // [docs:transition_pulses]
 pub fn print_populations(target: &Target, fixture: &Value) -> ExampleResult {
-    let to_rydberg = Kernel::new("to_rydberg", target, |builder| {
-        let atom = builder.qudit(0)?;
-        let mut line = builder.drive_line(&atom)?;
-        let wave = builder.square(PI_NS, 1.0)?;
-        builder.drive(&mut line, wave)?;
-        let rydberg = builder.transition_tone(&atom, LineRole::Drive, [1, 2])?;
-        builder.drive_with_tone(&mut line, wave, rydberg)
-    })?;
-    let to_rydberg = compile(&to_rydberg, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn to_rydberg() -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut line = drive_line(&atom)?;
+        let wave = square(PI_NS, 1.0)?;
+        drive(&mut line, wave)?;
+        let rydberg = transition_tone(&atom, LineRole::Drive, [1, 2])?;
+        drive_with_tone(&mut line, wave, rydberg)
+    }
+    let to_rydberg = compile(&to_rydberg(target)?, &CompileOptions::default())?.lower(&[])?;
     let cases = [
         ("pi on 0–1, then pi on 1–2", to_rydberg, 0),
         ("pi on 1–2 alone, from 0", rydberg_tone(target, PI_NS)?, 0),

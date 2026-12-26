@@ -8,7 +8,7 @@ use std::f64::consts::{PI, SQRT_2, TAU};
 
 use crate::ExampleResult;
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, EventKind, Kernel, Param, Target, compile,
+    Argument, BuildResult, CompileOptions, EventKind, NumericType, Param, Target, compile, kernel,
     simulation::{
         Complex64, CpuInterval, CpuProgramOptions, CpuSimulation, DensityResult, SimOptions,
         simulate, simulate_cpu, simulate_sweep,
@@ -20,15 +20,14 @@ pub const C6_HZ_UM6: f64 = 862.69e9;
 pub const RABI_HZ: f64 = 1.0e6;
 const SCALE: f64 = TAU * RABI_HZ * 1e-9;
 
-fn global_laser(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("global_laser", target, |kernel| {
-        let atoms = [kernel.qudit(0)?, kernel.qudit(1)?];
-        let mut laser = kernel.broadcast_drive_line(&atoms)?;
-        let duration_ns = Param::<f64>::new(0, "duration_ns");
-        let cycles = (duration_ns.expr() * target.clock_ghz()).cast(cudaq_pulse::NumericType::I64);
-        let pulse = kernel.square(cycles, 1.0)?;
-        kernel.drive(&mut laser, pulse)
-    })
+#[kernel]
+fn global_laser(clock_ghz: f64) -> BuildResult<()> {
+    let atoms = [qudit(0)?, qudit(1)?];
+    let mut laser = broadcast_drive_line(&atoms)?;
+    let duration_ns = Param::<f64>::new(0, "duration_ns");
+    let cycles = (duration_ns.expr() * clock_ghz).cast(NumericType::I64);
+    let pulse = square(cycles, 1.0)?;
+    drive(&mut laser, pulse)
 }
 
 fn populations(density: &DensityResult) -> [f64; 4] {
@@ -109,7 +108,7 @@ pub fn sample_pairs([near, far]: [&Target; 2]) -> ExampleResult<Vec<(f64, f64, f
             levels: Some([1, 1]),
             rate_hz: interaction_hz,
         }];
-        let kernel = global_laser(target)?;
+        let kernel = global_laser(target, target.clock_ghz())?;
         let compiled = compile(&kernel, &settings)?;
         let program = compiled.lower(&[Argument::Float(collective_pi_ns)])?;
         let events = program.events(100)?;
@@ -138,7 +137,7 @@ pub fn sample_pairs([near, far]: [&Target; 2]) -> ExampleResult<Vec<(f64, f64, f
 /// Sweep the near pair and fit its rate relative to the single-atom Rabi rate.
 pub fn collective_rate(near: &Target) -> ExampleResult<f64> {
     let settings = CompileOptions::default();
-    let kernel = global_laser(near)?;
+    let kernel = global_laser(near, near.clock_ghz())?;
     let compiled = compile(&kernel, &settings)?;
     let interactions = [ResidualZZ {
         qudits: [0, 1],

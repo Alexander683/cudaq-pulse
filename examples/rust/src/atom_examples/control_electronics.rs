@@ -7,8 +7,8 @@ use std::fmt::Write;
 
 use crate::{ExampleResult, electronics::scheduled_events};
 use cudaq_pulse::{
-    CompileError, CompileOptions, Error, Kernel, NS, Scheduled, SiteMove, Target, US, compile,
-    export::ExportOptions,
+    BuildResult, CompileError, CompileOptions, Error, NS, Scheduled, SiteMove, Target, US, compile,
+    export::ExportOptions, kernel,
 };
 use serde_json::Value;
 
@@ -23,15 +23,11 @@ fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
 // [docs:electronics_program]
 fn park_and_drive(target: &Target, sites: &[[f64; 2]]) -> ExampleResult<Scheduled> {
     let duration = distance(sites[0], sites[4]).max(distance(sites[1], sites[5])) / SPEED_UM_PER_US;
-    let kernel = Kernel::new("park_and_drive", target, |builder| {
-        let [a, b, c, d] = [
-            builder.qudit(0)?,
-            builder.qudit(1)?,
-            builder.qudit(2)?,
-            builder.qudit(3)?,
-        ];
-        let mut tweezers = builder.move_line(0)?;
-        builder.move_qudits(
+    #[kernel]
+    fn park_and_drive(duration_us: f64) -> BuildResult<()> {
+        let [a, b, c, d] = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?];
+        let mut tweezers = move_line(0)?;
+        move_qudits(
             &mut tweezers,
             &[
                 SiteMove {
@@ -45,68 +41,54 @@ fn park_and_drive(target: &Target, sites: &[[f64; 2]]) -> ExampleResult<Schedule
                     destination: 5,
                 },
             ],
-            US.checked_scale(duration)?,
+            US.checked_scale(duration_us)?,
         )?;
 
-        let mut c_spot = builder.drive_line_named(&c, "steered2")?;
-        let mut d_spot = builder.drive_line_named(&d, "steered3")?;
-        builder.sync(&mut [
-            (&mut tweezers).into(),
-            (&mut c_spot).into(),
-            (&mut d_spot).into(),
-        ])?;
-        let wave = builder.gaussian(800, 1.0, NS.checked_scale(100.0)?)?;
-        builder.drive(&mut c_spot, wave)?;
-        builder.drive(&mut d_spot, wave)?;
+        let mut c_spot = drive_line_named(&c, "steered2")?;
+        let mut d_spot = drive_line_named(&d, "steered3")?;
+        sync(&mut tweezers, &mut c_spot, &mut d_spot)?;
+        let wave = gaussian(800, 1.0, NS.checked_scale(100.0)?)?;
+        drive(&mut c_spot, wave)?;
+        drive(&mut d_spot, wave)?;
 
-        let mut laser = builder.broadcast_drive_line(&[a, b, c, d])?;
-        builder.sync(&mut [
-            (&mut c_spot).into(),
-            (&mut d_spot).into(),
-            (&mut laser).into(),
-        ])?;
-        builder.drive(&mut laser, wave)?;
+        let mut laser = broadcast_drive_line(&[a, b, c, d])?;
+        sync(&mut c_spot, &mut d_spot, &mut laser)?;
+        drive(&mut laser, wave)?;
         let [mut a, mut b, mut c, mut d] = [
-            builder.readout_line(&a)?,
-            builder.readout_line(&b)?,
-            builder.readout_line(&c)?,
-            builder.readout_line(&d)?,
+            readout_line(&a)?,
+            readout_line(&b)?,
+            readout_line(&c)?,
+            readout_line(&d)?,
         ];
-        builder.sync(&mut [
-            (&mut laser).into(),
-            (&mut a).into(),
-            (&mut b).into(),
-            (&mut c).into(),
-            (&mut d).into(),
-        ])?;
-        let exposure = builder.square(10_000, 0.1)?;
+        sync(&mut laser, &mut a, &mut b, &mut c, &mut d)?;
+        let exposure = square(10_000, 0.1)?;
         for line in [&mut a, &mut b, &mut c, &mut d] {
-            builder.readout(line, exposure)?;
+            readout(line, exposure)?;
         }
         Ok(())
-    })?;
-    Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
+    }
+    Ok(compile(
+        &park_and_drive(target, duration)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?)
 }
 
 // [/docs:electronics_program]
 
 // [docs:electronics_limits]
 pub fn reject_steep_pulse(target: &Target) -> ExampleResult<String> {
-    let kernel = Kernel::new("too_steep", target, |builder| {
-        let atoms = [
-            builder.qudit(0)?,
-            builder.qudit(1)?,
-            builder.qudit(2)?,
-            builder.qudit(3)?,
-        ];
-        let mut laser = builder.broadcast_drive_line(&atoms)?;
-        let pulse = builder.square(500, 1.0)?;
-        builder.drive(&mut laser, pulse)
-    })?;
+    #[kernel]
+    fn too_steep() -> BuildResult<()> {
+        let atoms = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?];
+        let mut laser = broadcast_drive_line(&atoms)?;
+        let pulse = square(500, 1.0)?;
+        drive(&mut laser, pulse)
+    }
     let Err(CompileError::Native {
         error: Error::ControllerLimit { violations },
         ..
-    }) = compile(&kernel, &CompileOptions::default())
+    }) = compile(&too_steep(target)?, &CompileOptions::default())
     else {
         return Err("the square should exceed the laser's slew limit".into());
     };
@@ -120,39 +102,29 @@ pub fn reject_steep_pulse(target: &Target) -> ExampleResult<String> {
 
 // [docs:electronics_export]
 fn spots_then_laser(target: &Target) -> ExampleResult<Value> {
-    let kernel = Kernel::new("spots_then_laser", target, |builder| {
-        let [a, b, c, d] = [
-            builder.qudit(0)?,
-            builder.qudit(1)?,
-            builder.qudit(2)?,
-            builder.qudit(3)?,
-        ];
-        let mut spot = builder.drive_line_named(&c, "steered2")?;
-        let wave = builder.gaussian(800, 1.0, NS.checked_scale(100.0)?)?;
-        builder.drive(&mut spot, wave)?;
-        let mut laser = builder.broadcast_drive_line(&[a, b, c, d])?;
-        builder.sync(&mut [(&mut spot).into(), (&mut laser).into()])?;
-        builder.drive(&mut laser, wave)?;
+    #[kernel]
+    fn spots_then_laser() -> BuildResult<()> {
+        let [a, b, c, d] = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?];
+        let mut spot = drive_line_named(&c, "steered2")?;
+        let wave = gaussian(800, 1.0, NS.checked_scale(100.0)?)?;
+        drive(&mut spot, wave)?;
+        let mut laser = broadcast_drive_line(&[a, b, c, d])?;
+        sync(&mut spot, &mut laser)?;
+        drive(&mut laser, wave)?;
         let [mut a, mut b, mut c, mut d] = [
-            builder.readout_line(&a)?,
-            builder.readout_line(&b)?,
-            builder.readout_line(&c)?,
-            builder.readout_line(&d)?,
+            readout_line(&a)?,
+            readout_line(&b)?,
+            readout_line(&c)?,
+            readout_line(&d)?,
         ];
-        builder.sync(&mut [
-            (&mut laser).into(),
-            (&mut a).into(),
-            (&mut b).into(),
-            (&mut c).into(),
-            (&mut d).into(),
-        ])?;
-        let exposure = builder.square(10_000, 0.1)?;
+        sync(&mut laser, &mut a, &mut b, &mut c, &mut d)?;
+        let exposure = square(10_000, 0.1)?;
         for line in [&mut a, &mut b, &mut c, &mut d] {
-            builder.readout(line, exposure)?;
+            readout(line, exposure)?;
         }
         Ok(())
-    })?;
-    let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    }
+    let scheduled = compile(&spots_then_laser(target)?, &CompileOptions::default())?.lower(&[])?;
     let exported = scheduled.export_v1(&ExportOptions::new("atom-row", target), None)?;
     Ok(serde_json::from_slice(&exported)?)
 }

@@ -6,7 +6,9 @@
 use std::f64::consts::TAU;
 
 use crate::ExampleResult;
-use cudaq_pulse::{CompileError, CompileOptions, Error, Kernel, Target, compile};
+use cudaq_pulse::{
+    BuildResult, CompileError, CompileOptions, Error, Kernel, Target, compile, kernel,
+};
 
 // [docs:slew]
 const SIGMA_NS: f64 = 40.0;
@@ -16,16 +18,18 @@ fn gaussian_amplitude() -> f64 {
 }
 
 pub fn optical_drive(target: &Target, gaussian: bool) -> ExampleResult<Kernel<'_>> {
-    Ok(Kernel::new("optical_drive", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let wave = if gaussian {
-            builder.gaussian(320, gaussian_amplitude(), SIGMA_NS)?
+    #[kernel]
+    fn optical_drive(shaped: bool) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let wave = if shaped {
+            gaussian(320, gaussian_amplitude(), SIGMA_NS)?
         } else {
-            builder.square(200, 0.1)?
+            square(200, 0.1)?
         };
-        builder.drive(&mut line, wave)
-    })?)
+        drive(&mut line, wave)
+    }
+    Ok(optical_drive(target, gaussian)?)
 }
 
 pub fn reject_square(square: &Kernel<'_>) -> ExampleResult<Vec<String>> {

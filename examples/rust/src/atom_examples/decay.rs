@@ -6,7 +6,7 @@
 use super::transitions;
 use crate::ExampleResult;
 use cudaq_pulse::{
-    CompileOptions, Kernel, Scheduled, US, compile,
+    BuildResult, CompileOptions, Scheduled, US, compile, kernel,
     simulation::{
         CollapseEntry, CollapseOperator, Complex64, CpuProgramOptions, DensityResult, SimOptions,
         simulate,
@@ -58,12 +58,13 @@ fn after_idle(
 
 pub fn idle() -> ExampleResult<Scheduled> {
     let (target, _) = transitions::load()?;
-    let kernel = Kernel::new("idle", &target, |builder| {
-        let atom = builder.qudit(0)?;
-        let mut line = builder.drive_line(&atom)?;
-        builder.wait(&mut line, US.checked_scale(1.0)?)
-    })?;
-    let idle = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn idle() -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut line = drive_line(&atom)?;
+        wait(&mut line, US.checked_scale(1.0)?)
+    }
+    let idle = compile(&idle(&target)?, &CompileOptions::default())?.lower(&[])?;
     assert_eq!(idle.duration()?.as_nanoseconds(), IDLE_NS);
 
     Ok(idle)
