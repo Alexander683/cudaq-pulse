@@ -4,8 +4,9 @@
 use std::{collections::BTreeSet, f64::consts::FRAC_PI_2};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Gate, Kernel, KernelBuilder, NS, Scheduled, Target, compile,
+    BuildResult, CompileOptions, Gate, LoopMode, NS, Scheduled, Target, compile,
     export::{ControllerEvent, ControllerProgram, EventKind, ExportOptions},
+    kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, simulate},
 };
 use serde::Deserialize;
@@ -294,65 +295,57 @@ fn print_budget(device: &Device, rows: &[Busy], clock_ghz: f64) {
     }
 }
 
-fn hold(target: &Target, qudit: i64, cycles: i64) -> Result<Scheduled> {
-    let kernel = Kernel::new("idle", target, |builder| {
-        let q = builder.qudit(qudit)?;
-        let mut drive = builder.drive_line(&q)?;
-        builder.wait(&mut drive, cycles)
-    })?;
-    Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
+fn hold(target: &Target, carrier: i64, cycles: i64) -> Result<Scheduled> {
+    #[kernel]
+    fn idle(carrier: i64, cycles: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut drive = drive_line(&qudit)?;
+        wait(&mut drive, cycles)
+    }
+    Ok(compile(&idle(target, carrier, cycles)?, &CompileOptions::default())?.lower(&[])?)
 }
 
 fn transmons(device: &Device) -> Result {
     // [docs:transmon_round]
     docs_snippets::region("transmon_round"); // docs:hide
-    fn record_transmon_round(
-        builder: &mut KernelBuilder<'_>,
-        data: &[i64],
-        cz_ns: f64,
-    ) -> BuildResult<()> {
-        let z2 = builder.qudit(14)?;
-        let mut drive = builder.drive_line(&z2)?;
-        let mut readout = builder.readout_line(&z2)?;
-        let mut data_drives = data
-            .iter()
-            .map(|&q| {
-                builder
-                    .qudit(q)
-                    .and_then(|qudit| builder.drive_line(&qudit))
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let half = drive.calibration(builder, Gate::X90, [0, 1])?;
-        let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-        let measure = readout.calibration(builder, [0, 1])?;
-        let slot = NS.checked_scale(cz_ns)?;
-        builder.drive_calibrated(&mut drive, half)?;
-        for line in &mut data_drives {
-            builder.sync(&mut [(&mut drive).into(), (&mut *line).into()])?;
-            builder.wait(&mut drive, slot.clone())?;
-            builder.wait(&mut *line, slot.clone())?;
-            builder.sync(&mut [(&mut drive).into(), (&mut *line).into()])?;
+    #[kernel]
+    fn z2_check(data: &[i64], cz_ns: f64, rounds: i64, mode: LoopMode) -> BuildResult<()> {
+        let z2 = qudit(14)?;
+        let mut drive = drive_line(&z2)?;
+        let mut readout = readout_line(&z2)?;
+        let mut data_drives = Vec::with_capacity(data.len());
+        for &carrier in data {
+            let qudit = qudit(carrier)?;
+            data_drives.push(drive_line(&qudit)?);
         }
-        builder.drive_calibrated(&mut drive, half)?;
-        for line in &mut data_drives {
-            let x = line.calibration(builder, Gate::X, [0, 1])?;
-            builder.drive_calibrated(line, x)?;
-        }
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let measured = builder.readout_calibrated(&mut readout, measure)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.if_(measured, |builder, excited| {
-            if excited {
-                builder.drive_calibrated(&mut drive, flip)?;
+        repeat(0..rounds, mode, {
+            let half = drive_calibration(&drive, Gate::X90, [0, 1])?;
+            let flip = drive_calibration(&drive, Gate::X, [0, 1])?;
+            let measure = readout_calibration(&readout, [0, 1])?;
+            let slot = NS.checked_scale(cz_ns)?;
+            drive_calibrated(&mut drive, half)?;
+            for line in &mut data_drives {
+                sync(&mut drive, &mut *line)?;
+                wait(&mut drive, slot.clone())?;
+                wait(&mut *line, slot.clone())?;
+                sync(&mut drive, &mut *line)?;
             }
-            Ok(())
+            drive_calibrated(&mut drive, half)?;
+            for line in &mut data_drives {
+                let x = drive_calibration(line, Gate::X, [0, 1])?;
+                drive_calibrated(line, x)?;
+            }
+            sync(&mut drive, &mut readout)?;
+            let excited = readout_calibrated(&mut readout, measure)?;
+            sync(&mut drive, &mut readout)?;
+            if excited {
+                drive_calibrated(&mut drive, flip)?;
+            }
         })
     }
 
     fn transmon_round(target: &Target, data: &[i64], cz_ns: f64) -> Result<Scheduled> {
-        let kernel = Kernel::new("z2_check", target, |builder| {
-            record_transmon_round(builder, data, cz_ns)
-        })?;
+        let kernel = z2_check(target, data, cz_ns, 1, LoopMode::Expanded)?;
         Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
     }
 
@@ -393,18 +386,7 @@ fn transmons(device: &Device) -> Result {
 
     // [docs:transmon_many]
     docs_snippets::region("transmon_many"); // docs:hide
-    let many = Kernel::new("z2_rounds", &target, |builder| {
-        let ancilla = builder.qudit(14)?;
-        builder.drive_line(&ancilla)?;
-        builder.readout_line(&ancilla)?;
-        for &carrier in &device.data {
-            let qudit = builder.qudit(carrier)?;
-            builder.drive_line(&qudit)?;
-        }
-        builder.repeat(0, 100, 1, |builder| {
-            record_transmon_round(builder, &device.data, device.cz_ns)
-        })
-    })?;
+    let many = z2_check(&target, &device.data, device.cz_ns, 100, LoopMode::Recorded)?;
     let many = compile(&many, &CompileOptions::default())?.lower(&[])?;
     let d5 = device
         .qudits
@@ -456,41 +438,35 @@ fn transmons(device: &Device) -> Result {
 fn cats(device: &Device) -> Result {
     // [docs:cat_round]
     docs_snippets::region("cat_round"); // docs:hide
-    fn record_cat_round(builder: &mut KernelBuilder<'_>, scale: f64) -> BuildResult<()> {
-        let c0 = builder.qudit(0)?;
-        let a01 = builder.qudit(4)?;
-        let mut storage = builder.drive_line(&c0)?;
-        let mut drive = builder.drive_line(&a01)?;
-        let mut readout = builder.readout_line(&a01)?;
-        let rate = FRAC_PI_2 / 20.0 / scale;
-        let quarter = builder.square(NS.checked_scale(20.0)?, rate)?;
-        let push = builder.square(NS.checked_scale(40.0)?, 0.05)?;
-        builder.drive(&mut storage, push)?;
-        builder.drive(&mut drive, quarter)?;
-        builder.sync(&mut [(&mut storage).into(), (&mut drive).into()])?;
-        builder.wait(&mut drive, NS.checked_scale(480.0)?)?;
-        builder.drive(&mut drive, quarter)?;
-        builder.sync(&mut [
-            (&mut storage).into(),
-            (&mut drive).into(),
-            (&mut readout).into(),
-        ])?;
-        let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-        let measured = builder.readout(&mut readout, probe)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let flip = builder.square(NS.checked_scale(40.0)?, rate)?;
-        builder.if_(measured, |builder, odd| {
+    #[kernel]
+    fn parity_check(scale: f64, rounds: i64, mode: LoopMode) -> BuildResult<()> {
+        let c0 = qudit(0)?;
+        let a01 = qudit(4)?;
+        let mut storage = drive_line(&c0)?;
+        let mut drive = drive_line(&a01)?;
+        let mut readout_line = readout_line(&a01)?;
+        repeat(0..rounds, mode, {
+            let rate = FRAC_PI_2 / 20.0 / scale;
+            let quarter = square(NS.checked_scale(20.0)?, rate)?;
+            let push = square(NS.checked_scale(40.0)?, 0.05)?;
+            drive(&mut storage, push)?;
+            drive(&mut drive, quarter)?;
+            sync(&mut storage, &mut drive)?;
+            wait(&mut drive, NS.checked_scale(480.0)?)?;
+            drive(&mut drive, quarter)?;
+            sync(&mut storage, &mut drive, &mut readout_line)?;
+            let probe = square(NS.checked_scale(200.0)?, 0.05)?;
+            let odd = readout(&mut readout_line, probe)?;
+            sync(&mut drive, &mut readout_line)?;
+            let flip = square(NS.checked_scale(40.0)?, rate)?;
             if odd {
-                builder.drive(&mut drive, flip)?;
+                drive(&mut drive, flip)?;
             }
-            Ok(())
         })
     }
 
     fn cat_round(target: &Target, scale: f64) -> Result<Scheduled> {
-        let kernel = Kernel::new("parity_check", target, |builder| {
-            record_cat_round(builder, scale)
-        })?;
+        let kernel = parity_check(target, scale, 1, LoopMode::Expanded)?;
         Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
     }
 
@@ -541,14 +517,7 @@ fn cats(device: &Device) -> Result {
 
     // [docs:cat_many]
     docs_snippets::region("cat_many"); // docs:hide
-    let many = Kernel::new("parity_rounds", &target, |builder| {
-        let storage = builder.qudit(0)?;
-        let ancilla = builder.qudit(4)?;
-        builder.drive_line(&storage)?;
-        builder.drive_line(&ancilla)?;
-        builder.readout_line(&ancilla)?;
-        builder.repeat(0, 100, 1, |builder| record_cat_round(builder, device.scale))
-    })?;
+    let many = parity_check(&target, device.scale, 100, LoopMode::Recorded)?;
     let many = compile(&many, &CompileOptions::default())?.lower(&[])?;
     check_exposure(&many, &target, storage, &device.repeated, true)?;
     // [/docs:cat_many]
