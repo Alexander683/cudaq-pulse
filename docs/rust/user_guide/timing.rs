@@ -99,7 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         period: Some(1_000.0),
         ..Default::default()
     })?;
-    let mut specification = QuantumSystem::from_spec("transmon_surface17")?.as_dict();
+    let mut specification = cudaq_pulse_examples::surface17::physical_system()?.as_dict();
     specification["control_system"] = json!({"controllers": [{
         "feedback_latency_cycles": 200,
         "shot": shot.as_dict(),
