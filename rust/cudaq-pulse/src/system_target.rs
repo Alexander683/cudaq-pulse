@@ -6,7 +6,6 @@ use super::{
     Frequency, PhysicalQudit, Problem, ProblemKind, QuantumSystem, SystemError, derive_spectrum,
 };
 use crate::units::gaussian_area_ns;
-use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive};
 use serde_json::{Map, Number, Value, json};
