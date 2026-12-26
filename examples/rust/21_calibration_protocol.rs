@@ -7,14 +7,14 @@ use std::{collections::BTreeMap, f64::consts::PI};
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, DriveLine, Error, EventKind, Expr, Kernel, KernelBuilder, Measurement,
-    NumericType, ReadoutLine, RoundDirection, Scheduled, Target,
+    CompileOptions, DriveLine, Error, EventKind, Expr, Measurement, NumericType, ReadoutLine,
+    RoundDirection, Scheduled, Target,
     classical::calibration::{
         adaptive_t1_update, adaptive_t1_wait, binary_search_phase, binary_search_update,
         binary_search_wait, count_ones, decay_time, pi_train_amplitude, ramsey_detuning,
         sparse_phase,
     },
-    compile,
+    compile, kernel,
     simulation::{
         Branch, BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
         SimOptions, SimulationResult, simulate,
@@ -144,13 +144,13 @@ fn declaration(
     function
 }
 
+#[kernel(helper)]
 fn submit<const N: usize>(
-    builder: &mut KernelBuilder<'_>,
     function: &ClassicalFunction,
     arguments: &[ClassicalArgument<'_>],
 ) -> BuildResult<[Expr; N]> {
-    let mut request = builder.submit_classical(function, arguments)?;
-    let reply = builder.wait_classical(&mut request, None)?;
+    let mut request = submit_classical(function, arguments)?;
+    let reply = wait_classical(&mut request, None)?;
     let values = reply
         .answers
         .into_iter()
@@ -295,25 +295,20 @@ enum Reset {
     Active(Expr),
 }
 
-fn read_and_reset(
-    builder: &mut KernelBuilder<'_>,
-    drive: &mut DriveLine,
-    readout: &mut ReadoutLine,
-    reset: Reset,
-) -> BuildResult<Measurement> {
-    builder.sync(&mut [(&mut *drive).into(), (&mut *readout).into()])?;
-    let pulse = builder.square(READOUT, READOUT_AMPLITUDE)?;
-    let measured = builder.readout(readout, pulse)?;
-    builder.sync(&mut [(&mut *drive).into(), (&mut *readout).into()])?;
-    match reset {
-        Reset::Passive => builder.wait(drive, SETTLE)?,
-        Reset::Active(amplitude) => builder.if_(measured, |builder, excited| {
-            if excited {
-                let pulse = builder.square(PULSE, amplitude.clone())?;
-                builder.drive(drive, pulse)?;
-            }
-            Ok(())
-        })?,
+#[kernel(helper)]
+fn read_and_reset(lines: &mut CalibrationLines, reset: Reset) -> BuildResult<Measurement> {
+    inline(calibration_sync(lines))?;
+    let measured = inline(calibration_read(lines))?;
+    inline(calibration_sync(lines))?;
+    let amplitude = match reset {
+        Reset::Passive => {
+            wait(&mut lines.drive, SETTLE)?;
+            return Ok(measured);
+        }
+        Reset::Active(amplitude) => amplitude,
+    };
+    if measured {
+        inline(calibration_drive(lines, amplitude.clone()))?;
     }
     Ok(measured)
 }
@@ -328,59 +323,58 @@ struct CalibrationLines {
     step: i64,
 }
 
-impl CalibrationLines {
-    fn new(k: &mut KernelBuilder<'_>) -> BuildResult<Self> {
-        let q = k.qudit(0)?;
-        let mut drive = k.drive_line(&q)?;
-        let readout = k.readout_line(&q)?;
-        let step = k.round_duration((&mut drive).into(), 1_i64, RoundDirection::Up)?;
-        Ok(Self {
-            drive,
-            readout,
-            step,
-        })
-    }
-
-    fn drive(&mut self, k: &mut KernelBuilder<'_>, amplitude: impl Into<Expr>) -> BuildResult<()> {
-        let pulse = k.square(PULSE, amplitude)?;
-        k.drive(&mut self.drive, pulse)
-    }
-
-    fn measure(&mut self, k: &mut KernelBuilder<'_>, reset: Reset) -> BuildResult<Measurement> {
-        read_and_reset(k, &mut self.drive, &mut self.readout, reset)
-    }
-
-    fn read(&mut self, k: &mut KernelBuilder<'_>) -> BuildResult<Measurement> {
-        let probe = k.square(READOUT, READOUT_AMPLITUDE)?;
-        k.readout(&mut self.readout, probe)
-    }
-
-    fn sync(&mut self, k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-        k.sync(&mut [(&mut self.drive).into(), (&mut self.readout).into()])
-    }
+#[kernel(helper)]
+fn calibration_lines() -> BuildResult<CalibrationLines> {
+    let q = qudit(0)?;
+    let mut drive = drive_line(&q)?;
+    let readout = readout_line(&q)?;
+    let step = round_duration((&mut drive).into(), 1_i64, RoundDirection::Up)?;
+    Ok(CalibrationLines {
+        drive,
+        readout,
+        step,
+    })
 }
 
-fn assignment(k: &mut KernelBuilder<'_>, lines: &mut CalibrationLines) -> BuildResult<[Expr; 2]> {
+#[kernel(helper)]
+fn calibration_drive(lines: &mut CalibrationLines, amplitude: impl Into<Expr>) -> BuildResult<()> {
+    let pulse = square(PULSE, amplitude)?;
+    drive(&mut lines.drive, pulse)
+}
+
+#[kernel(helper)]
+fn calibration_read(lines: &mut CalibrationLines) -> BuildResult<Measurement> {
+    let probe = square(READOUT, READOUT_AMPLITUDE)?;
+    readout(&mut lines.readout, probe)
+}
+
+#[kernel(helper)]
+fn calibration_sync(lines: &mut CalibrationLines) -> BuildResult<()> {
+    sync(&mut lines.drive, &mut lines.readout)
+}
+
+#[kernel(helper)]
+fn assignment(lines: &mut CalibrationLines) -> BuildResult<[Expr; 2]> {
     let function = declaration("assignment_errors", 500.0, &[SHOTS_PER_SETTING; 2], 0, 2);
-    k.wait(&mut lines.drive, SETTLE)?;
+    wait(&mut lines.drive, SETTLE)?;
     let mut ground = Vec::with_capacity(SHOTS_PER_SETTING);
     let mut excited = Vec::with_capacity(SHOTS_PER_SETTING);
     for _ in 0..SHOTS_PER_SETTING {
-        ground.push(lines.measure(k, Reset::Passive)?);
-        lines.drive(k, PI_AMPLITUDE)?;
-        excited.push(lines.measure(k, Reset::Passive)?);
+        ground.push(inline(read_and_reset(lines, Reset::Passive))?);
+        inline(calibration_drive(lines, PI_AMPLITUDE))?;
+        excited.push(inline(read_and_reset(lines, Reset::Passive))?);
     }
-    submit(
-        k,
+    inline(submit(
         &function,
         &[
             ClassicalArgument::Measurements(&ground),
             ClassicalArgument::Measurements(&excited),
         ],
-    )
+    ))
 }
 
-fn ramsey(k: &mut KernelBuilder<'_>, lines: &mut CalibrationLines) -> BuildResult<[Expr; 2]> {
+#[kernel(helper)]
+fn ramsey(lines: &mut CalibrationLines) -> BuildResult<[Expr; 2]> {
     let function = declaration("ramsey_estimator", 1000.0, &[SHOTS_PER_SETTING; 3], 1, 2);
     let mut settings = std::array::from_fn::<_, 3, _>(|_| Vec::with_capacity(SHOTS_PER_SETTING));
     let tone = lines.drive.tone();
@@ -388,17 +382,16 @@ fn ramsey(k: &mut KernelBuilder<'_>, lines: &mut CalibrationLines) -> BuildResul
     for _ in 0..SHOTS_PER_SETTING {
         for (measurements, phase) in settings.iter_mut().zip([-PI / 2.0, 0.0, PI / 2.0]) {
             let shift = PI - phase;
-            lines.drive(k, PI_AMPLITUDE * 0.5)?;
-            k.wait(&mut lines.drive, RAMSEY_GAP)?;
-            k.shift_phase(tone, shift)?;
-            lines.drive(k, PI_AMPLITUDE * 0.5)?;
-            k.shift_phase(tone, -shift)?;
-            measurements.push(lines.measure(k, Reset::Active(pi.clone()))?);
+            inline(calibration_drive(lines, PI_AMPLITUDE * 0.5))?;
+            wait(&mut lines.drive, RAMSEY_GAP)?;
+            shift_phase(tone, shift)?;
+            inline(calibration_drive(lines, PI_AMPLITUDE * 0.5))?;
+            shift_phase(tone, -shift)?;
+            measurements.push(inline(read_and_reset(lines, Reset::Active(pi.clone())))?);
         }
     }
     let [minus, zero, plus] = settings;
-    submit(
-        k,
+    inline(submit(
         &function,
         &[
             ClassicalArgument::Measurements(&minus),
@@ -406,11 +399,11 @@ fn ramsey(k: &mut KernelBuilder<'_>, lines: &mut CalibrationLines) -> BuildResul
             ClassicalArgument::Measurements(&plus),
             ClassicalArgument::Numbers(&[Expr::from(0.0)]),
         ],
-    )
+    ))
 }
 
+#[kernel(helper)]
 fn amplitude(
-    k: &mut KernelBuilder<'_>,
     lines: &mut CalibrationLines,
     amplitude: Expr,
     pulses: i64,
@@ -427,14 +420,13 @@ fn amplitude(
         {
             // The equal square pulses are contiguous on one tone, so their
             // envelope is one square with the sum of their durations.
-            let pulse = k.square(PULSE * pulses, amplitude.clone() * scale)?;
-            k.drive(&mut lines.drive, pulse)?;
-            measurements.push(lines.measure(k, Reset::Active(pi.clone()))?);
+            let pulse = square(PULSE * pulses, amplitude.clone() * scale)?;
+            drive(&mut lines.drive, pulse)?;
+            measurements.push(inline(read_and_reset(lines, Reset::Active(pi.clone())))?);
         }
     }
     let [minus, zero, plus] = settings;
-    submit(
-        k,
+    inline(submit(
         &function,
         &[
             ClassicalArgument::Measurements(&minus),
@@ -442,39 +434,34 @@ fn amplitude(
             ClassicalArgument::Measurements(&plus),
             ClassicalArgument::Numbers(&[amplitude]),
         ],
-    )
+    ))
 }
 
-fn decay(
-    k: &mut KernelBuilder<'_>,
-    lines: &mut CalibrationLines,
-    pi: &Expr,
-) -> BuildResult<[Expr; 2]> {
+#[kernel(helper)]
+fn decay(lines: &mut CalibrationLines, pi: &Expr) -> BuildResult<[Expr; 2]> {
     let spacing_fn = declaration("decay_spacing", 200.0, &[], 1, 1);
     let function = declaration("decay_estimator", 1000.0, &[SHOTS_PER_SETTING; 3], 2, 2);
     let prior = Expr::from(40_000.0);
-    let [spacing] = submit(
-        k,
+    let [spacing] = inline(submit(
         &spacing_fn,
         &[ClassicalArgument::Numbers(std::slice::from_ref(&prior))],
-    )?;
+    ))?;
     let spacing = aligned(spacing, lines.step);
     let mut settings = std::array::from_fn::<_, 3, _>(|_| Vec::with_capacity(SHOTS_PER_SETTING));
     for _ in 0..SHOTS_PER_SETTING {
         for (measurements, multiplier) in settings.iter_mut().zip([0.0, 1.0, 3.0]) {
-            lines.drive(k, pi.clone())?;
+            inline(calibration_drive(lines, pi.clone()))?;
             if multiplier == 0.0 {
-                k.wait(&mut lines.drive, FIRST_DELAY)?;
+                wait(&mut lines.drive, FIRST_DELAY)?;
             } else {
                 let wait = spacing.clone() * multiplier + FIRST_DELAY as f64;
-                k.variable_wait(&mut lines.drive, wait, FIRST_DELAY, Some(MAX_WAIT))?;
+                variable_wait(&mut lines.drive, wait, FIRST_DELAY, Some(MAX_WAIT))?;
             }
-            measurements.push(lines.measure(k, Reset::Active(pi.clone()))?);
+            measurements.push(inline(read_and_reset(lines, Reset::Active(pi.clone())))?);
         }
     }
     let [first, second, third] = settings;
-    submit(
-        k,
+    inline(submit(
         &function,
         &[
             ClassicalArgument::Measurements(&first),
@@ -483,11 +470,11 @@ fn decay(
             ClassicalArgument::Numbers(&[spacing]),
             ClassicalArgument::Numbers(&[prior]),
         ],
-    )
+    ))
 }
 
+#[kernel(helper)]
 fn track_t1(
-    k: &mut KernelBuilder<'_>,
     lines: &mut CalibrationLines,
     pi: &Expr,
     t1: Expr,
@@ -497,26 +484,24 @@ fn track_t1(
     let step_fn = declaration("adaptive_t1", 2000.0, &[1], 5, 3);
     let mut shape = Expr::from(3.0);
     let mut rate = t1 * 3.0;
-    let [mut wait] = submit(
-        k,
+    let [mut wait] = inline(submit(
         &first_fn,
         &[
             ClassicalArgument::Numbers(&[shape.clone()]),
             ClassicalArgument::Numbers(&[rate.clone()]),
         ],
-    )?;
+    ))?;
     for _ in 0..TRACKER_SHOTS {
         let played = aligned(wait, lines.step);
-        lines.drive(k, pi.clone())?;
-        k.variable_wait(
+        inline(calibration_drive(lines, pi.clone()))?;
+        variable_wait(
             &mut lines.drive,
             played.clone(),
             FIRST_DELAY,
             Some(MAX_WAIT),
         )?;
-        let measurement = lines.measure(k, Reset::Passive)?;
-        [shape, rate, wait] = submit(
-            k,
+        let measurement = inline(read_and_reset(lines, Reset::Passive))?;
+        [shape, rate, wait] = inline(submit(
             &step_fn,
             &[
                 ClassicalArgument::Measurements(&[measurement]),
@@ -526,68 +511,73 @@ fn track_t1(
                 ClassicalArgument::Numbers(&[errors[0].clone()]),
                 ClassicalArgument::Numbers(&[errors[1].clone()]),
             ],
-        )?;
+        ))?;
     }
     Ok(())
 }
 
-fn calibration_chain(target: &Target) -> ExampleResult<Scheduled> {
-    let kernel = Kernel::new("calibration_chain", target, |k| {
-        let mut lines = CalibrationLines::new(k)?;
-        let errors = assignment(k, &mut lines)?;
-        let [detuning, _] = ramsey(k, &mut lines)?;
-        k.shift_frequency(lines.drive.tone(), detuning)?;
-        let nominal = Expr::from(PI_AMPLITUDE);
-        let [pi, _] = amplitude(k, &mut lines, nominal.clone(), TRAIN, &nominal)?;
-        amplitude(k, &mut lines, pi.clone() * 0.5, 2 * TRAIN, &pi)?;
-        let [t1, _] = decay(k, &mut lines, &pi)?;
-        track_t1(k, &mut lines, &pi, t1, errors)
-    })?;
+#[kernel]
+fn calibration_chain() -> BuildResult<()> {
+    let mut lines = inline(calibration_lines())?;
+    let errors = inline(assignment(&mut lines))?;
+    let [detuning, _] = inline(ramsey(&mut lines))?;
+    shift_frequency(lines.drive.tone(), detuning)?;
+    let nominal = Expr::from(PI_AMPLITUDE);
+    let [pi, _] = inline(amplitude(&mut lines, nominal.clone(), TRAIN, &nominal))?;
+    inline(amplitude(&mut lines, pi.clone() * 0.5, 2 * TRAIN, &pi))?;
+    let [t1, _] = inline(decay(&mut lines, &pi))?;
+    inline(track_t1(&mut lines, &pi, t1, errors))
+}
+
+fn schedule_calibration_chain(target: &Target) -> ExampleResult<Scheduled> {
+    let kernel = calibration_chain(target)?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 
-fn binary_search(target: &Target) -> ExampleResult<Scheduled> {
+#[kernel]
+fn binary_search() -> BuildResult<()> {
     let function = declaration("search_step", 2000.0, &[2], 4, 4);
-    let kernel = Kernel::new("binary_search", target, |k| {
-        let mut lines = CalibrationLines::new(k)?;
-        let mut previous = lines.read(k)?;
-        lines.sync(k)?;
-        let step = lines.step as f64;
-        let (first, initial_phase) = search_setting(0.0, INITIAL_SIGMA_HZ, step);
-        let mut mean = Expr::from(0.0);
-        let mut sigma = Expr::from(INITIAL_SIGMA_HZ);
-        let mut wait = Expr::from(first);
-        let tone = lines.drive.tone();
-        lines.drive(k, PI_AMPLITUDE * 0.5)?;
-        k.wait(&mut lines.drive, first as i64)?;
-        k.shift_phase(tone, PI - initial_phase)?;
-        lines.drive(k, PI_AMPLITUDE * 0.5)?;
-        for i in 0..SEARCH_ROUNDS {
-            lines.sync(k)?;
-            let current = lines.read(k)?;
-            let phase;
-            [mean, sigma, wait, phase] = submit(
-                k,
-                &function,
-                &[
-                    ClassicalArgument::Measurements(&[current, previous]),
-                    ClassicalArgument::Numbers(&[mean]),
-                    ClassicalArgument::Numbers(&[sigma]),
-                    ClassicalArgument::Numbers(&[wait]),
-                    ClassicalArgument::Numbers(&[Expr::from(step)]),
-                ],
-            )?;
-            previous = current;
-            if i + 1 < SEARCH_ROUNDS {
-                lines.sync(k)?;
-                lines.drive(k, PI_AMPLITUDE * 0.5)?;
-                k.variable_wait(&mut lines.drive, wait.clone(), PULSE, Some(MAX_SEARCH_GAP))?;
-                k.shift_phase(tone, Expr::from(PI) - phase)?;
-                lines.drive(k, PI_AMPLITUDE * 0.5)?;
-            }
+    let mut lines = inline(calibration_lines())?;
+    let mut previous = inline(calibration_read(&mut lines))?;
+    inline(calibration_sync(&mut lines))?;
+    let step = lines.step as f64;
+    let (first, initial_phase) = search_setting(0.0, INITIAL_SIGMA_HZ, step);
+    let mut mean = Expr::from(0.0);
+    let mut sigma = Expr::from(INITIAL_SIGMA_HZ);
+    let mut wait = Expr::from(first);
+    let tone = lines.drive.tone();
+    inline(calibration_drive(&mut lines, PI_AMPLITUDE * 0.5))?;
+    wait(&mut lines.drive, first as i64)?;
+    shift_phase(tone, PI - initial_phase)?;
+    inline(calibration_drive(&mut lines, PI_AMPLITUDE * 0.5))?;
+    for i in 0..SEARCH_ROUNDS {
+        inline(calibration_sync(&mut lines))?;
+        let current = inline(calibration_read(&mut lines))?;
+        let phase;
+        [mean, sigma, wait, phase] = inline(submit(
+            &function,
+            &[
+                ClassicalArgument::Measurements(&[current, previous]),
+                ClassicalArgument::Numbers(&[mean]),
+                ClassicalArgument::Numbers(&[sigma]),
+                ClassicalArgument::Numbers(&[wait]),
+                ClassicalArgument::Numbers(&[Expr::from(step)]),
+            ],
+        ))?;
+        previous = current;
+        if i + 1 < SEARCH_ROUNDS {
+            inline(calibration_sync(&mut lines))?;
+            inline(calibration_drive(&mut lines, PI_AMPLITUDE * 0.5))?;
+            variable_wait(&mut lines.drive, wait.clone(), PULSE, Some(MAX_SEARCH_GAP))?;
+            shift_phase(tone, Expr::from(PI) - phase.clone())?;
+            inline(calibration_drive(&mut lines, PI_AMPLITUDE * 0.5))?;
         }
-        Ok(())
-    })?;
+    }
+    Ok(())
+}
+
+fn schedule_binary_search(target: &Target) -> ExampleResult<Scheduled> {
+    let kernel = binary_search(target)?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 
@@ -781,7 +771,7 @@ fn main() -> ExampleResult {
     let target = Target::from_json(input.to_string())?;
 
     println!("=== The calibration chain, on the controller ===");
-    let chain = calibration_chain(&target)?;
+    let chain = schedule_calibration_chain(&target)?;
     let events = chain.events(100_000)?;
     let readouts = events
         .root_events()
@@ -819,7 +809,7 @@ fn main() -> ExampleResult {
     show_chain(branch)?;
 
     println!("\n=== Frequency binary search, 15 shots, no reset ===");
-    let search = binary_search(&target)?;
+    let search = schedule_binary_search(&target)?;
     let mut widths = Vec::new();
     for case in &reference.search {
         let result = run(&search, &case.device, case.seed, &["search_step"])?;
