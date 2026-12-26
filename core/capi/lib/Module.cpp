@@ -1478,6 +1478,25 @@ cqp_definition_from_kernel(cqp_module module,
     addSchedulePasses(passes, settings);
     runPipelineVerifyingOnce(passes, *timed, "calibration scheduling failed",
                              true);
+    // Imported modules and extended contexts keep the parser's acceptance
+    // checks. For packed kernels in the shared context, operate on clones
+    // and keep the originals for the parser's diagnostics if conversion fails.
+    if (!source.readBytes && !pulse::holdsCouplingLines(*source.context) &&
+        !source.context->getLoadedDialect<simulation::SimulationDialect>()) {
+      try {
+        auto definition = mlir::OwningOpRef<mlir::ModuleOp>(
+            lengths.empty() ? timed->clone() : source.decoded.module->clone());
+        auto at = lengths.empty()
+                      ? mlir::OwningOpRef<mlir::ModuleOp>()
+                      : mlir::OwningOpRef<mlir::ModuleOp>(timed->clone());
+        giveBuffer(definitions::ofKernel(*definition, at.get(), name, returned,
+                                         lengths, defaults),
+                   result);
+        return;
+      } catch (const std::invalid_argument &) {
+        // Report the error with the same source locations as the text path.
+      }
+    }
     const std::string timedText = printModule(*timed);
     const std::string text =
         lengths.empty() ? timedText : printModule(*source.decoded.module);

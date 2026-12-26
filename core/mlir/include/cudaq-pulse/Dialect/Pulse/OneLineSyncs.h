@@ -75,11 +75,8 @@ inline bool mayHoldOneLineSync(llvm::StringRef text) {
 }
 
 /// Erase every pulse.sync of one line under `root`, its result replaced by
-/// its line. `text` is what `root` was read from (assembly or bytecode):
-/// text that holds no sync of one line is not walked.
-inline void eraseOneLineSyncs(mlir::Operation *root, llvm::StringRef text) {
-  if (!root || !mayHoldOneLineSync(text))
-    return;
+/// its line.
+inline void eraseOneLineSyncs(mlir::Operation *root) {
   llvm::SmallVector<mlir::Operation *> found;
   root->walk([&](mlir::Operation *op) {
     if (op->getNumOperands() == 1 && op->getNumResults() == 1 &&
@@ -90,6 +87,12 @@ inline void eraseOneLineSyncs(mlir::Operation *root, llvm::StringRef text) {
     sync->getResult(0).replaceAllUsesWith(sync->getOperand(0));
     sync->erase();
   }
+}
+
+/// Skip the walk if the assembly the operation came from has no one-line sync.
+inline void eraseOneLineSyncs(mlir::Operation *root, llvm::StringRef text) {
+  if (root && mayHoldOneLineSync(text))
+    eraseOneLineSyncs(root);
 }
 
 } // namespace pulse

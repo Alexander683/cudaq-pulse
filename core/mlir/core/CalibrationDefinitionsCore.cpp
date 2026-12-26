@@ -8,6 +8,7 @@
 #include "CalibrationDefinitionsCore.h"
 #include "ContextDialects.h"
 #include "Loader.h"
+#include "Module.h"
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/AsmParser/AsmParserState.h"
@@ -363,51 +364,34 @@ void timeLengths(mlir::func::FuncOp definition, mlir::func::FuncOp timed,
                               definition.getResultTypes()));
 }
 
-/// The definition `name` that the module a kernel compiles to, `text` (its
-/// runtime qudits and float values the function's arguments), makes: its one
-/// function, named `name`, returning the measurements of the readouts
-/// numbered `returned`, in that order, as the kernel returns them; of the
-/// module's attributes only its program clock, the names of its values and
-/// whether it gets coupling lines kept, and none on the arguments. With
-/// `timed`, the kernel's module compiled with its lengths as numbers, the
-/// arguments numbered `lengths` are lengths (timeLengths), and `defaults`,
-/// the length each is written at by name, is kept as pulse.length_defaults.
-std::string definitionOfKernel(const std::string &text, const std::string &name,
-                               const std::vector<int64_t> &returned,
-                               const std::string &timed,
-                               const std::vector<int64_t> &lengths,
-                               const std::map<std::string, int64_t> &defaults) {
-  Scratch scratch;
-  mlir::ParserConfig config(&scratch.context);
-  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
-  if (!module && scratch.takes(text)) [[unlikely]] {
-    // A kernel that probes, say: read again with those ops registered.
-    scratch.taken();
-    module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
-  }
-  if (!module)
-    throw std::invalid_argument("the kernel's module does not parse:" +
-                                scratch.taken());
-  pulse::eraseOneLineSyncs(module.get(), text);
+mlir::func::FuncOp kernelFunction(mlir::ModuleOp module) {
   std::string why;
-  mlir::func::FuncOp definition = definitionOf(*module, why);
+  mlir::func::FuncOp definition = definitionOf(module, why);
   if (!definition)
     throw std::invalid_argument("the kernel's module " + why);
   if (definition.isExternal())
     throw std::invalid_argument("the kernel's function has no body");
-  if (!timed.empty()) {
-    auto at = mlir::parseSourceString<mlir::ModuleOp>(timed, config, name);
-    if (!at)
-      throw std::invalid_argument("the kernel's module at its lengths does "
-                                  "not parse:" +
-                                  scratch.taken());
-    pulse::eraseOneLineSyncs(at.get(), timed);
-    mlir::func::FuncOp written = definitionOf(*at, why);
-    if (!written || written.isExternal())
-      throw std::invalid_argument("the kernel's module at its lengths " + why);
-    timeLengths(definition, written, lengths);
-  }
+  return definition;
+}
 
+void timeKernelLengths(mlir::func::FuncOp definition, mlir::ModuleOp timed,
+                       const std::vector<int64_t> &lengths) {
+  std::string why;
+  mlir::func::FuncOp written = definitionOf(timed, why);
+  if (!written || written.isExternal())
+    throw std::invalid_argument("the kernel's module at its lengths " + why);
+  timeLengths(definition, written, lengths);
+}
+
+/// Keep the kernel's function as a definition named `name` returning its
+/// readouts in `returned` order. Of the module's attributes, keep only its
+/// program clock, the names of its values and whether it gets coupling lines,
+/// and record the default length of each argument named in `defaults`.
+void makeKernelDefinition(mlir::ModuleOp module, mlir::func::FuncOp definition,
+                          const std::string &name,
+                          const std::vector<int64_t> &returned,
+                          const std::map<std::string, int64_t> &defaults) {
+  mlir::MLIRContext *context = module.getContext();
   // A definition holds a few readouts and acquisitions: each found by a
   // scan of them.
   llvm::SmallVector<std::pair<int64_t, mlir::Value>> measured;
@@ -435,33 +419,63 @@ std::string definitionOfKernel(const std::string &text, const std::string &name,
   mlir::Operation *end = definition.getBody().back().getTerminator();
   end->setOperands(results);
   definition.setFunctionType(
-      mlir::FunctionType::get(&scratch.context, definition.getArgumentTypes(),
+      mlir::FunctionType::get(context, definition.getArgumentTypes(),
                               mlir::ValueRange(results).getTypes()));
   definition.removeArgAttrsAttr();
   definition.removeResAttrsAttr();
   definition.setSymName(name);
 
   mlir::NamedAttrList kept;
-  if (auto system = pulse::controlSystemOf(*module)) {
-    auto clock = pulse::controlSystemAt(&scratch.context, system.clockGHz());
+  if (auto system = pulse::controlSystemOf(module)) {
+    auto clock = pulse::controlSystemAt(context, system.clockGHz());
     kept.set(pulse::kControlSystemAttr, clock ? clock : system);
   }
-  if (mlir::Attribute names = (*module)->getAttr("pulse.param_names"))
+  if (mlir::Attribute names = module->getAttr("pulse.param_names"))
     kept.set("pulse.param_names", names);
-  if (mlir::Attribute coupled = (*module)->getAttr("pulse.coupling_lines"))
+  if (mlir::Attribute coupled = module->getAttr("pulse.coupling_lines"))
     kept.set("pulse.coupling_lines", coupled);
   if (!defaults.empty()) {
     // The length each int length is written at, which a call that leaves
     // it out gives.
-    mlir::Builder build(&scratch.context);
+    mlir::Builder build(context);
     llvm::SmallVector<mlir::NamedAttribute> written;
     for (const auto &[length, cycles] : defaults)
       written.push_back(
           build.getNamedAttr(length, build.getI64IntegerAttr(cycles)));
     kept.set("pulse.length_defaults", build.getDictionaryAttr(written));
   }
-  module->setSymNameAttr({});
-  (*module)->setDiscardableAttrs(kept.getDictionary(&scratch.context));
+  module.setSymNameAttr({});
+  module->setDiscardableAttrs(kept.getDictionary(context));
+}
+
+std::string definitionOfKernel(const std::string &text, const std::string &name,
+                               const std::vector<int64_t> &returned,
+                               const std::string &timed,
+                               const std::vector<int64_t> &lengths,
+                               const std::map<std::string, int64_t> &defaults) {
+  Scratch scratch;
+  mlir::ParserConfig config(&scratch.context);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  if (!module && scratch.takes(text)) [[unlikely]] {
+    // A kernel that probes, say: read again with those ops registered.
+    scratch.taken();
+    module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  }
+  if (!module)
+    throw std::invalid_argument("the kernel's module does not parse:" +
+                                scratch.taken());
+  pulse::eraseOneLineSyncs(module.get(), text);
+  mlir::func::FuncOp definition = kernelFunction(*module);
+  if (!timed.empty()) {
+    auto at = mlir::parseSourceString<mlir::ModuleOp>(timed, config, name);
+    if (!at)
+      throw std::invalid_argument("the kernel's module at its lengths does "
+                                  "not parse:" +
+                                  scratch.taken());
+    pulse::eraseOneLineSyncs(at.get(), timed);
+    timeKernelLengths(definition, *at, lengths);
+  }
+  makeKernelDefinition(*module, definition, name, returned, defaults);
   if (mlir::failed(mlir::verify(*module)))
     throw std::invalid_argument("the kernel's definition does not verify:" +
                                 scratch.taken());
@@ -1366,6 +1380,28 @@ std::string ofKernel(const std::string &text, const std::string &name,
                      const std::vector<int64_t> &lengths,
                      const std::map<std::string, int64_t> &defaults) {
   return definitionOfKernel(text, name, returned, timed, lengths, defaults);
+}
+
+std::string ofKernel(mlir::ModuleOp module, mlir::ModuleOp timed,
+                     const std::string &name,
+                     const std::vector<int64_t> &returned,
+                     const std::vector<int64_t> &lengths,
+                     const std::map<std::string, int64_t> &defaults) {
+  ThreadErrors errors(module.getContext());
+  if (timed && mlir::failed(mlir::verify(module)))
+    throw std::invalid_argument("the kernel's module does not verify:" +
+                                errors.taken());
+  pulse::eraseOneLineSyncs(module);
+  mlir::func::FuncOp definition = kernelFunction(module);
+  if (timed) {
+    pulse::eraseOneLineSyncs(timed);
+    timeKernelLengths(definition, timed, lengths);
+  }
+  makeKernelDefinition(module, definition, name, returned, defaults);
+  if (mlir::failed(mlir::verify(module)))
+    throw std::invalid_argument("the kernel's definition does not verify:" +
+                                errors.taken());
+  return printModule(module, PrintVerification::Verified);
 }
 
 LoadedDefinitionSignature
