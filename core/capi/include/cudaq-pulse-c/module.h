@@ -103,6 +103,11 @@ CQP_API cqp_status cqp_module_swap_placed(cqp_module placed,
 
 CQP_API cqp_status cqp_module_check_program_limits(cqp_module module,
                                                    int64_t readout_latency);
+/* Apply attached line delays to a timed loaded entry and place its frame
+ * changes again. An entry already placed is left as is. On failure the
+ * module is unchanged. Readout latency is in program cycles. */
+CQP_API cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
+                                                       int64_t readout_latency);
 /* Clone a fixed, flat schedule and place the recorded fills at their absolute
  * times. The returned handle belongs to the caller. */
 CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,

@@ -133,12 +133,11 @@ bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module);
 /// For a `module` whose main function() gave as scheduled (timed), once its
 /// control system is on it: each drive, readout and wait on a line with a
 /// delay starts that line's delay later, as the schedule passes move them
-/// after scheduling; main is then placed. Its tone changes are not moved
-/// here: the caller places them again with pulse-frame-changes, as for a
-/// compiled program. Whether some operation moved. Throws
-/// std::invalid_argument where the delays take the program past 2^60
-/// cycles.
-bool applyLineDelays(mlir::ModuleOp module);
+/// after scheduling; main is then placed and its tone changes are placed
+/// again with pulse-frame-changes at the given readout latency. Whether
+/// some operation moved. Throws std::invalid_argument where the delays
+/// take the program past 2^60 cycles.
+bool applyLineDelays(mlir::ModuleOp module, int64_t readoutLatency);
 
 /// applyLineDelays for a module that holds a coupling line, in the variant
 /// that knows its ops (LoaderCoupled.cpp).

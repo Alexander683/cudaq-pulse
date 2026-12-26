@@ -28,6 +28,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
+#include "mlir/Pass/PassManager.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -192,6 +193,7 @@ asm(".text\n"
 #include "ContextDialects.h"
 #include "Diagnostics.h"
 #include "LoadedLineDelays.h"
+#include "PassPipeline.h"
 
 namespace pulse {
 /// The rules a function a pulse.call runs keeps (PulseCallCheck.cpp).
@@ -3160,12 +3162,17 @@ bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {
   return true;
 }
 
-bool applyLineDelays(mlir::ModuleOp module) {
+bool applyLineDelays(mlir::ModuleOp module, int64_t readoutLatency) {
   // A pulse on a coupling line is moved by its own line's delay, which the
   // variant that knows its ops reads (LoaderCoupled.cpp).
-  if (pulse::saysCouplingLines(module)) [[unlikely]]
-    return applyCoupledLineDelays(module);
-  return moveByLineDelays(module);
+  bool moved = pulse::saysCouplingLines(module) ? applyCoupledLineDelays(module)
+                                                : moveByLineDelays(module);
+  if (moved && pulse::hasFrameChangeWork(module)) {
+    mlir::PassManager pm(module.getContext());
+    pm.addPass(pulse::createPulseFrameChangesPass(readoutLatency));
+    runPipeline(pm, module, "load: placing the changes of the tones failed");
+  }
+  return moved;
 }
 
 namespace {

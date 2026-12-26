@@ -10,6 +10,8 @@ use cudaq_pulse::{
 
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
 const TIMED: &[u8] = include_bytes!("../../../tests/parity/fixtures/load_timed.mlir");
+const TIMED_NUMERIC: &[u8] =
+    include_bytes!("../../../tests/parity/fixtures/load_timed_numeric.mlir");
 const WIDTH: &[u8] = include_bytes!("../../../tests/parity/fixtures/load_width.mlir");
 const NUMERIC: &[u8] = include_bytes!("../../../tests/parity/fixtures/load_numeric.mlir");
 const CALIBRATION_CALLS: &[u8] =
@@ -120,6 +122,43 @@ fn delayed_target_load_matches_python_under_single_and_mixed_clocks() {
                 .map(|(kind, qudit, start, duration)| (kind.as_str(), *qudit, *start, *duration))
                 .collect::<Vec<_>>();
             assert_events(&program, &expected);
+        }
+    }
+}
+
+#[test]
+fn timed_load_and_numeric_rebind_apply_the_written_line_delay_once() {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/parity/line_delays.json")).unwrap();
+    for case in ["single", "mixed"] {
+        let target = Target::from_json(cases[case]["target"].to_string()).unwrap();
+        let options = LoadOptions {
+            values: &[("amplitude", LoadValue::Float(0.125))],
+            ..LoadOptions::new("shot", target.clock_ghz(), 2)
+        };
+        let original = load(TIMED_NUMERIC, &target, &[0, 1], &options).unwrap();
+        let rebound = original
+            .rebind(&[("amplitude", LoadValue::Float(0.25))])
+            .unwrap();
+        let rebound_again = rebound
+            .rebind(&[("amplitude", LoadValue::Float(0.375))])
+            .unwrap();
+        for (program, amplitude) in [(original, 0.125), (rebound, 0.25), (rebound_again, 0.375)] {
+            assert_events(&program, &[("drive", 0, 8, 16), ("drive", 1, 16, 16)]);
+            assert!(
+                program
+                    .mlir(IrLevel::Pulse)
+                    .unwrap()
+                    .contains("schedule_state<placed>")
+            );
+            let detail = program.detail().unwrap();
+            for pulse in &detail.pulses {
+                let waveform = detail.waveform(pulse.waveform.unwrap()).unwrap();
+                assert_eq!(
+                    sample_waveform(waveform, 16, 1, 1).unwrap().re,
+                    [amplitude; 16]
+                );
+            }
         }
     }
 }

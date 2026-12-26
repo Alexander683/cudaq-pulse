@@ -24,6 +24,7 @@
     cqp_gpu_runtime_load;
     cqp_last_error;
     cqp_module_acquisition_windows;
+    cqp_module_apply_loaded_line_delays;
     cqp_module_bind;
     cqp_module_bind_classical_call;
     cqp_module_bind_emulation_call;

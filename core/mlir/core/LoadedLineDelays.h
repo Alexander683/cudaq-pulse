@@ -36,8 +36,8 @@ bool moveByLineDelays(mlir::ModuleOp module) {
     std::optional<int64_t> start = pulse::startCycles(op);
     if (!start)
       return;
-    // Tone changes are placed again once the pulses have moved (the
-    // binding runs the tone changes pass), as for a compiled program.
+    // Tone changes are placed again once the pulses have moved, as for a
+    // compiled program.
     int64_t shift = lines.of(op);
     if (shift == 0)
       return;

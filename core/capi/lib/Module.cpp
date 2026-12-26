@@ -801,6 +801,18 @@ cqp_status cqp_module_check_program_limits(cqp_module module,
   });
 }
 
+cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
+                                               int64_t readout_latency) {
+  return capi::protect([&] {
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    auto candidate =
+        mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
+    if (loader::applyLineDelays(*candidate, readout_latency))
+      handle.decoded.module = std::move(candidate);
+  });
+}
+
 static cqp_status exportControllerV1(cqp_module module,
                                      const cqp_export_options *options,
                                      int64_t controller_index,

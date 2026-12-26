@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CompileMetrics, Schedule, Scheduled, check_schedule, link_names};
+use super::{CompileMetrics, Schedule, Scheduled, link_names};
 use crate::module::TargetControllerLimits;
 use crate::{
     Error, ErrorCode, ErrorKind, LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind,
@@ -13,7 +13,8 @@ use crate::{
 
 /// Load a Pulse MLIR entry on the target's physical carrier IDs, in qudit
 /// argument order. The input can be assembly or bytecode known to the native
-/// dialects. With no requested policy a timed entry keeps its written times.
+/// dialects. With no requested policy a timed entry uses its written times
+/// before applying the target's line delays.
 ///
 /// The clock and qudit count in the native load options must match the target
 /// and placement. Supply the entry's named numeric arguments in the load
@@ -134,8 +135,6 @@ fn load_entry(
                 return module.schedule_with_placed(&schedule);
             }
             module.schedule(&schedule)?;
-        } else if !used_links.is_empty() {
-            module.run_passes(&["pulse-classical-check"])?;
         }
         Ok(None)
     };
@@ -166,7 +165,12 @@ fn load_entry(
         let placed = place_and_schedule(&concrete)?;
         (concrete, None, placed)
     };
-    verify_bound(&module, &schedule, target)?;
+    verify_bound(
+        &module,
+        &schedule,
+        target,
+        options.schedule.is_none().then_some(options.link_ids),
+    )?;
     let metrics = CompileMetrics {
         op_count: module.events(-1)?.root_operation_count(),
         parameter_count: floats.len(),
@@ -227,15 +231,32 @@ fn verify_bound(
     module: &Module,
     schedule: &ScheduleOptions<'_>,
     target: &Target,
+    as_written_links: Option<&[(i64, i64)]>,
 ) -> Result<(), Error> {
+    if as_written_links.is_some() {
+        // The limits check accounts for line delays on a timed entry. Apply
+        // them to the bound copy before verifying the played schedule.
+        module.check_program_limits(schedule.readout_latency)?;
+        if target.native_control().has_line_delays() {
+            module
+                .apply_loaded_line_delays(schedule.readout_latency)
+                .map_err(|error| load_compilation_error(error, ErrorCode::Other))?;
+        }
+    }
     module
         .run_passes(&["pulse-verify"])
         .map_err(|error| load_compilation_error(error, ErrorCode::Other))?;
-    check_schedule(
-        module,
-        schedule.readout_latency,
-        TargetControllerLimits::for_target(target).as_ref(),
-    )
+    match as_written_links {
+        Some(links) if !links.is_empty() => module
+            .run_passes(&["pulse-classical-check"])
+            .map_err(|error| load_compilation_error(error, ErrorCode::Timing))?,
+        None => module.check_program_limits(schedule.readout_latency)?,
+        _ => {}
+    }
+    if let Some(limits) = TargetControllerLimits::for_target(target) {
+        limits.check(module)?;
+    }
+    Ok(())
 }
 
 fn load_compilation_error(error: Error, code: ErrorCode) -> Error {
@@ -416,7 +437,13 @@ impl Scheduled {
                     updated.values.get(name).map(OwnedValue::as_load_value)
                 })?;
                 let concrete = symbolic.bind_values(&floats)?;
-                verify_bound(&concrete, &self.schedule, &updated.source.target)?;
+                let source = &updated.source;
+                verify_bound(
+                    &concrete,
+                    &self.schedule,
+                    &source.target,
+                    (!source.config.schedule).then_some(source.config.link_ids.as_slice()),
+                )?;
                 let mut rebound = self.clone();
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
@@ -507,7 +534,7 @@ impl Scheduled {
                 } else {
                     module
                 };
-                verify_bound(&concrete, &self.schedule, &source.target)?;
+                verify_bound(&concrete, &self.schedule, &source.target, None)?;
                 let mut rebound = self.clone();
                 rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
                 rebound.module = Arc::new(concrete);

@@ -20,6 +20,7 @@ _cqp_gpu_runtime_free
 _cqp_gpu_runtime_load
 _cqp_last_error
 _cqp_module_acquisition_windows
+_cqp_module_apply_loaded_line_delays
 _cqp_module_bind
 _cqp_module_bind_classical_call
 _cqp_module_bind_emulation_call

@@ -99,7 +99,7 @@ module attributes {pulse.param_names = ["thr"]} {
     %n = arith.constant 16 : i64
     %off = arith.constant 20 : i64
     %length = arith.constant 8 : i64
-    %tail = arith.constant 2 : i64
+    %tail = arith.constant 4 : i64
     %a = arith.constant 0.1 : f64
     %z = arith.constant 0.0 : f64
     %one = arith.constant 1.0 : f64
@@ -111,7 +111,7 @@ module attributes {pulse.param_names = ["thr"]} {
     %m = pulse.acquire %p, %off, %wt, levels(%z, %z, %thr, %one, %z, %z)
         : i64 -> !pulse.measurement
     %held = pulse.duration_from_int %tail : (i64) -> !pulse.duration
-    %r2 = pulse.wait %r1, %held <{duration_cycles = 2 : i64, start_cycles = 16 : i64}>
+    %r2 = pulse.wait %r1, %held <{duration_cycles = 4 : i64, start_cycles = 16 : i64}>
         : (!pulse.readout_line, !pulse.duration) -> !pulse.readout_line
     return
   }
@@ -140,7 +140,7 @@ fn acquisition_stop_cycles_follow_the_last_window_as_in_python() {
         let mut options = LoadOptions::new("main", target.clock_ghz(), 1);
         options.values = &[("thr", LoadValue::Float(0.002))];
         let scheduled = load(LATE_ACQUISITION.as_bytes(), target, &[0], &options).unwrap();
-        assert_eq!(scheduled.duration_cycles().unwrap(), 18);
+        assert_eq!(scheduled.duration_cycles().unwrap(), 20);
         assert_eq!(
             scheduled.acquisition_windows().unwrap(),
             [AcquisitionWindow {
@@ -268,6 +268,34 @@ fn detector_return_timing_matches_python_with_fine_output_delay() {
         );
         assert_eq!(scheduled.acquisition_end_cycles().unwrap(), Some(stopped));
     }
+}
+
+#[test]
+fn timed_load_delays_the_probe_before_applying_detector_return_and_stop() {
+    use cudaq_pulse::{LoadOptions, LoadValue, ShotTimingOptions, load};
+
+    let source = include_str!("../../../tests/parity/systems/acquisition-return.json");
+    let target = QuantumSystem::from_dict(&serde_json::from_str(source).unwrap())
+        .unwrap()
+        .target()
+        .unwrap();
+    let options = LoadOptions {
+        values: &[("thr", LoadValue::Float(0.002))],
+        ..LoadOptions::new("main", target.clock_ghz(), 1)
+    };
+    let program = load(LATE_ACQUISITION.as_bytes(), &target, &[0], &options).unwrap();
+    assert_eq!(program.duration_cycles().unwrap(), 28);
+    let detail = program.detail().unwrap();
+    let [window] = detail.acquisitions.as_slice() else {
+        panic!("expected one acquisition window");
+    };
+    assert_eq!(detail.pulses[window.probe].start_cycles, Some(8));
+    assert_eq!(window.window_start_cycles, Some(60));
+    assert_eq!(program.acquisition_windows().unwrap()[0].end_cycles, 68);
+    assert_eq!(program.acquisition_end_cycles().unwrap(), Some(74));
+    let timing = program.shot_timing(&ShotTimingOptions::default()).unwrap();
+    assert_eq!(timing.program.as_nanoseconds(), 37.0);
+    assert_eq!(timing.readouts, 1);
 }
 
 #[test]

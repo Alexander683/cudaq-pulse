@@ -737,6 +737,16 @@ impl Module {
         })
     }
 
+    pub(crate) fn apply_loaded_line_delays(
+        &self,
+        readout_latency_cycles: i64,
+    ) -> Result<(), Error> {
+        // SAFETY: The borrowed module owns a live native handle.
+        check_status(unsafe {
+            sys::cqp_module_apply_loaded_line_delays(self.raw.as_ptr(), readout_latency_cycles)
+        })
+    }
+
     /// Serialize the native module as Pulse MLIR bytecode.
     pub fn serialize(&self) -> Result<Vec<u8>, Error> {
         let mut out = Buffer(sys::cqp_buffer {

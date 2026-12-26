@@ -3386,14 +3386,8 @@ public:
   /// compiled program's after the delays (`readoutLatency`: the schedule's).
   void apply_line_delays(int64_t readoutLatency) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    if (!cudaq_pulse::loader::applyLineDelays(*module_))
+    if (!cudaq_pulse::loader::applyLineDelays(*module_, readoutLatency))
       return;
-    if (pulse::hasFrameChangeWork(*module_)) {
-      mlir::PassManager pm(module_->getContext());
-      pm.addPass(pulse::createPulseFrameChangesPass(readoutLatency));
-      runPipeline(pm, *module_,
-                  "load: placing the changes of the tones failed");
-    }
     changed();
     programs_.clear();
   }
