@@ -170,7 +170,17 @@ impl Module {
         options: &ScheduleOptions<'_>,
         keep_placed: bool,
     ) -> Result<Option<Self>, Error> {
-        let policy = c_string(options.policy, "schedule policy")?;
+        let allocated;
+        let policy = match options.policy {
+            "asap" => c"asap",
+            "alap" => c"alap",
+            "rcp" => c"rcp",
+            "alap_rcp" => c"alap_rcp",
+            name => {
+                allocated = c_string(name, "schedule policy")?;
+                &allocated
+            }
+        };
         let raw_options = sys::cqp_schedule_options {
             size: mem::size_of::<sys::cqp_schedule_options>(),
             policy: policy.as_ptr(),
