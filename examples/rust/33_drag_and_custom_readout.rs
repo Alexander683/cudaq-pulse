@@ -6,8 +6,8 @@
 use std::f64::consts::{PI, TAU};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Kernel, KernelBuilder, Param, PulseKind, SimOptions,
-    Target, Waveform, compile, export::sample_waveform, simulate, simulation::CpuProgramOptions,
+    Argument, BuildResult, CompileOptions, Param, PulseKind, SimOptions, Waveform, compile,
+    export::sample_waveform, kernel, simulate, simulation::CpuProgramOptions,
     system::QuantumSystem,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
@@ -15,35 +15,43 @@ use serde_json::json;
 
 const X90_CYCLES: i64 = 40;
 
-fn x90(builder: &mut KernelBuilder<'_>) -> BuildResult<Waveform> {
+#[kernel(helper)]
+fn x90_envelope() -> BuildResult<Waveform> {
     let amplitude = Param::<f64>::new(0, "amp");
     let beta = Param::<f64>::new(1, "beta");
-    let envelope = builder.cosine(X90_CYCLES, 1.0)?;
-    let in_phase = builder.wf_scale(envelope, &amplitude)?;
-    let slope = builder.derivative(envelope)?;
-    let quadrature = builder.wf_scale_complex(slope, 0.0, &beta)?;
-    builder.wf_add(in_phase, quadrature)
+    let envelope = cosine(X90_CYCLES, 1.0)?;
+    let in_phase = wf_scale(envelope, &amplitude)?;
+    let slope = derivative(envelope)?;
+    let quadrature = wf_scale_complex(slope, 0.0, &beta)?;
+    wf_add(in_phase, quadrature)
 }
 
-fn x90_then_measure(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("x90_then_measure", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let pulse = x90(builder)?;
-        builder.drive(&mut drive, pulse)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let pulse = builder.square(400, 0.05)?;
-        let probe = builder.probe(&mut readout, pulse)?;
-        let weights = builder.square_complex(320, 1.0, 0.0)?;
-        let threshold = Param::<f64>::new(2, "threshold");
-        let levels = [
-            [0.0.into(), 0.0.into(), threshold.expr()],
-            [1.0.into(), 0.0.into(), 0.0.into()],
-        ];
-        builder.acquire_with_level_expressions(probe, weights, 64, &levels)?;
-        Ok(())
-    })
+#[kernel]
+fn x90() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let pulse = inline(x90_envelope())?;
+    drive(&mut drive, pulse)
+}
+
+#[kernel]
+fn x90_then_measure() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let mut readout = readout_line(&qudit)?;
+    let pulse = inline(x90_envelope())?;
+    drive(&mut drive, pulse)?;
+    sync(&mut drive, &mut readout)?;
+    let pulse = square(400, 0.05)?;
+    let probe = probe(&mut readout, pulse)?;
+    let weights = square_complex(320, 1.0, 0.0)?;
+    let threshold = Param::<f64>::new(2, "threshold");
+    let levels = [
+        [0.0.into(), 0.0.into(), threshold.expr()],
+        [1.0.into(), 0.0.into(), 0.0.into()],
+    ];
+    acquire_with_level_expressions(probe, weights, 64, &levels)?;
+    Ok(())
 }
 
 fn main() -> ExampleResult {
@@ -54,12 +62,7 @@ fn main() -> ExampleResult {
     let threshold = 0.002;
     let build = CompileOptions::default();
 
-    let rotation = Kernel::new("x90", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let pulse = x90(builder)?;
-        builder.drive(&mut drive, pulse)
-    })?;
+    let rotation = x90(&target)?;
     let rotation = compile(&rotation, &build)?;
     let simulation = SimOptions {
         program: CpuProgramOptions {

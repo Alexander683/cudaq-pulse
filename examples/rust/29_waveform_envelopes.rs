@@ -6,8 +6,9 @@
 use std::{f64::consts::PI, fmt::Write, path::PathBuf};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, NS, Target, compile,
+    BuildResult, CompileOptions, NS, Target, compile,
     export::{ControllerProgram, EventKind, ExportOptions, WaveformSamples, sample_waveform},
+    kernel,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 use serde::Deserialize;
@@ -40,45 +41,40 @@ struct Envelope {
     samples: WaveformSamples,
 }
 
-fn every_envelope(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("every_envelope", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let duration = NS.checked_scale(20.0)?;
-        let sigma = NS.checked_scale(5.0)?;
-        let gaussian = builder.gaussian(duration.clone(), 0.3, sigma.clone())?;
-        let square = builder.square_complex(duration.clone(), 0.2, 0.1)?;
-        let drag = builder.drag(
-            duration.clone(),
-            0.3,
-            sigma.clone(),
-            NS.checked_scale(0.25)?,
-        )?;
-        let cosine = builder.cosine(duration.clone(), 0.3)?;
-        let tanh_ramp = builder.tanh_ramp(duration.clone(), 0.3, NS.checked_scale(2.0)?)?;
-        let gaussian_square = builder.gaussian_square(
-            NS.checked_scale(60.0)?,
-            0.3,
-            sigma,
-            NS.checked_scale(40.0)?,
-        )?;
-        let custom = builder.custom(duration, |cycle| 0.3 * (PI * cycle / 40.0).sin())?;
-        let custom_samples = builder.custom_samples(&[0.0, 0.1, 0.2, 0.3, 0.2, 0.1, 0.0, -0.1])?;
+#[kernel]
+fn every_envelope() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive = drive_line(&qudit)?;
+    let duration = NS.checked_scale(20.0)?;
+    let sigma = NS.checked_scale(5.0)?;
+    let gaussian = gaussian(duration.clone(), 0.3, sigma.clone())?;
+    let square = square_complex(duration.clone(), 0.2, 0.1)?;
+    let drag = drag(
+        duration.clone(),
+        0.3,
+        sigma.clone(),
+        NS.checked_scale(0.25)?,
+    )?;
+    let cosine = cosine(duration.clone(), 0.3)?;
+    let tanh_ramp = tanh_ramp(duration.clone(), 0.3, NS.checked_scale(2.0)?)?;
+    let gaussian_square =
+        gaussian_square(NS.checked_scale(60.0)?, 0.3, sigma, NS.checked_scale(40.0)?)?;
+    let custom = custom(duration, |cycle| 0.3 * (PI * cycle / 40.0).sin())?;
+    let custom_samples = custom_samples(&[0.0, 0.1, 0.2, 0.3, 0.2, 0.1, 0.0, -0.1])?;
 
-        for pulse in [
-            gaussian,
-            square,
-            drag,
-            cosine,
-            tanh_ramp,
-            gaussian_square,
-            custom,
-            custom_samples,
-        ] {
-            builder.drive(&mut drive, pulse)?;
-        }
-        Ok(())
-    })
+    for pulse in [
+        gaussian,
+        square,
+        drag,
+        cosine,
+        tanh_ramp,
+        gaussian_square,
+        custom,
+        custom_samples,
+    ] {
+        drive(&mut drive, pulse)?;
+    }
+    Ok(())
 }
 
 fn sample_envelopes(target: &Target) -> ExampleResult<Vec<Envelope>> {
