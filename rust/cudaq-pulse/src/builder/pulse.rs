@@ -535,24 +535,42 @@ impl KernelBuilder<'_> {
         if lines.is_empty() {
             return Err(BuildError::InvalidInput("sync needs at least one line"));
         }
-        let mut states = Vec::with_capacity(lines.len());
+        const INLINE_LINES: usize = 8;
+        let mut inline = [0; 1 + 3 * INLINE_LINES];
+        let mut allocated;
+        let fits_inline = lines.len() <= INLINE_LINES;
+        let payload_len = 1 + 3 * lines.len();
+        let payload = if fits_inline {
+            &mut inline[..payload_len]
+        } else {
+            allocated = vec![0; payload_len];
+            allocated.as_mut_slice()
+        };
+        payload[0] = word(lines.len())?;
         let mut seen = std::collections::BTreeSet::new();
-        for line in lines.iter() {
+        for (offset, line) in lines.iter().enumerate() {
             let key = line.key();
             let state = self.line_state(key)?;
-            if !seen.insert(key.index) {
+            let duplicate = if fits_inline {
+                lines[..offset]
+                    .iter()
+                    .any(|prior| prior.key().index == key.index)
+            } else {
+                !seen.insert(key.index)
+            };
+            if duplicate {
                 return Err(BuildError::InvalidInput("sync lines must be distinct"));
             }
-            states.push((key.index, state));
+            payload[1 + 3 * offset] = state.id;
+            payload[3 + 3 * offset] = state.kind.sync_code();
         }
-        let result = self.reserve(states.len())?;
-        let mut payload = vec![word(states.len())?];
-        for (offset, (_, state)) in states.iter().enumerate() {
-            payload.extend([state.id, result + word(offset)?, state.kind.sync_code()]);
+        let result = self.reserve(lines.len())?;
+        for (offset, words) in payload[1..].chunks_exact_mut(3).enumerate() {
+            words[1] = result + word(offset)?;
         }
-        self.op(packed::write_sync, &payload, 0)?;
-        for (offset, (index, _)) in states.into_iter().enumerate() {
-            self.lines[index].id = result + word(offset)?;
+        self.op(packed::write_sync, payload, 0)?;
+        for (offset, line) in lines.iter().enumerate() {
+            self.lines[line.key().index].id = result + word(offset)?;
         }
         Ok(())
     }
@@ -711,12 +729,15 @@ impl KernelBuilder<'_> {
             }
             Duration::Time(_) => unreachable!("resolved duration"),
         };
-        let mut payload = vec![result, duration_operand];
-        for (index, value) in floats.iter().enumerate() {
-            payload.push(self.float_operand(value, index + 2, &mut mask)?);
+        // Primitive shapes have at most three operands after the duration.
+        let mut payload = [result, duration_operand, 0, 0, 0];
+        let end = 2 + floats.len();
+        for (index, value) in (2..end).zip(floats) {
+            payload[index] = self.float_operand(value, index, &mut mask)?;
         }
-        payload.extend_from_slice(tail);
-        self.op(writer, &payload, mask)?;
+        let len = end + tail.len();
+        payload[end..len].copy_from_slice(tail);
+        self.op(writer, &payload[..len], mask)?;
         Ok(Waveform {
             value: self.value(result),
             duration: known_duration,
