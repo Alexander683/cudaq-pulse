@@ -4,8 +4,8 @@
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Kernel, NS, Param, SimOptions, Target, compile,
-    simulate, simulate_sweep,
+    Argument, CompileOptions, NS, Param, SimOptions, Target, compile, kernel, simulate,
+    simulate_sweep,
     simulation::{Complex64, CpuProgramOptions, DensityResult},
     system::{Coupling, QuantumSystem},
 };
@@ -34,20 +34,16 @@ fn storage_target(t1_us: f64) -> Result<Target, Box<dyn std::error::Error>> {
 }
 // [/docs:target]
 
-fn displacement(target: &Target, count: bool) -> BuildResult<Kernel<'_>> {
-    Kernel::new("displacement", target, |builder| {
-        let mode = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&mode)?;
-        let pulse = builder.square(NS.checked_scale(LENGTH_NS)?, RATE)?;
-        builder.drive(&mut drive, pulse)?;
-        if count {
-            let mut readout = builder.readout_line(&mode)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let readout_pulse = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-            builder.readout(&mut readout, readout_pulse)?;
-        }
-        Ok(())
-    })
+#[kernel]
+fn displacement(count: bool) {
+    let mode = qudit(0)?;
+    let mut control = drive_line(&mode)?;
+    drive(&mut control, square(NS.checked_scale(LENGTH_NS)?, RATE)?)?;
+    if count {
+        let mut acquisition = readout_line(&mode)?;
+        sync(&mut control, &mut acquisition)?;
+        readout(&mut acquisition, square(NS.checked_scale(200.0)?, 0.05)?)?;
+    }
 }
 
 fn observables(state: &DensityResult) -> (f64, Complex64, f64) {
@@ -159,12 +155,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:idle]
     docs_snippets::region("idle"); // docs:hide
-    let wait_cycles = Param::<i64>::new(0, "wait_cycles");
-    let idle = Kernel::new("idle_mode", &lossy, |builder| {
-        let mode = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&mode)?;
-        builder.wait(&mut drive, wait_cycles.expr())
-    })?;
+    #[kernel]
+    fn idle_mode() {
+        let wait_cycles = Param::<i64>::new(0, "wait_cycles");
+        let mode = qudit(0)?;
+        let mut control = drive_line(&mode)?;
+        wait(&mut control, wait_cycles.expr())?;
+    }
+    let idle = idle_mode(&lossy)?;
     let compiled = compile(&idle, &CompileOptions::default())?;
     let waits_ns = [250, 500, 1000];
     let arguments = waits_ns.map(|wait_ns| [Argument::Integer(2 * wait_ns)]);
@@ -268,15 +266,16 @@ fn dispersive_shift() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:ramsey]
     docs_snippets::region("ramsey"); // docs:hide
     let wait_ns = 500.0;
-    let idle = Kernel::new("idle", &target, |builder| {
-        let ancilla = builder.qudit(0)?;
-        let mode = builder.qudit(1)?;
+    #[kernel]
+    fn idle(wait_ns: f64) {
+        let ancilla = qudit(0)?;
+        let mode = qudit(1)?;
         for qudit in [ancilla, mode] {
-            let mut drive = builder.drive_line(&qudit)?;
-            builder.wait(&mut drive, NS.checked_scale(wait_ns)?)?;
+            let mut control = drive_line(&qudit)?;
+            wait(&mut control, NS.checked_scale(wait_ns)?)?;
         }
-        Ok(())
-    })?;
+    }
+    let idle = idle(&target, wait_ns)?;
     let scheduled = compile(&idle, &CompileOptions::default())?.lower(&[])?;
     let dimension = ANCILLA_LEVELS * MODE_LEVELS;
     let mut phases = [0.0; 2];
@@ -339,26 +338,22 @@ fn photon_number_parity() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:parity_kernel]
     docs_snippets::region("parity_kernel"); // docs:hide
-    let quarter_ns = 20.0;
-    let parity = Kernel::new("parity", &target, |builder| {
-        let storage = builder.qudit(0)?;
-        let ancilla = builder.qudit(1)?;
-        let mut storage_drive = builder.drive_line(&storage)?;
-        let mut drive = builder.drive_line(&ancilla)?;
-        let mut readout = builder.readout_line(&ancilla)?;
-        let quarter = builder.square(NS.checked_scale(quarter_ns)?, FRAC_PI_2 / quarter_ns)?;
-        builder.drive(&mut drive, quarter)?;
-        builder.wait(&mut drive, NS.checked_scale(480.0)?)?;
-        builder.drive(&mut drive, quarter)?;
-        builder.sync(&mut [
-            (&mut drive).into(),
-            (&mut readout).into(),
-            (&mut storage_drive).into(),
-        ])?;
-        let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-        builder.readout(&mut readout, probe)?;
-        Ok(())
-    })?;
+    #[kernel]
+    fn parity() {
+        let quarter_ns = 20.0;
+        let storage = qudit(0)?;
+        let ancilla = qudit(1)?;
+        let mut storage_drive = drive_line(&storage)?;
+        let mut control = drive_line(&ancilla)?;
+        let mut acquisition = readout_line(&ancilla)?;
+        let quarter = square(NS.checked_scale(quarter_ns)?, FRAC_PI_2 / quarter_ns)?;
+        drive(&mut control, quarter)?;
+        wait(&mut control, NS.checked_scale(480.0)?)?;
+        drive(&mut control, quarter)?;
+        sync(&mut control, &mut acquisition, &mut storage_drive)?;
+        readout(&mut acquisition, square(NS.checked_scale(200.0)?, 0.05)?)?;
+    }
+    let parity = parity(&target)?;
     let parity = compile(&parity, &CompileOptions::default())?.lower(&[])?;
     // [/docs:parity_kernel]
 
@@ -428,15 +423,17 @@ fn photon_number_parity() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:phase_change]
     docs_snippets::region("phase_change"); // docs:hide
-    let turn = Param::<f64>::new(0, "turn");
-    let there_and_back = Kernel::new("there_and_back", &target, |builder| {
-        let mode = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&mode)?;
-        let push = builder.square(NS.checked_scale(20.0)?, 2.0 * beta / 20.0)?;
-        builder.drive(&mut drive, push)?;
-        builder.shift_phase(drive.tone(), turn.expr())?;
-        builder.drive(&mut drive, push)
-    })?;
+    #[kernel]
+    fn there_and_back(beta: f64) {
+        let turn = Param::<f64>::new(0, "turn");
+        let mode = qudit(0)?;
+        let mut control = drive_line(&mode)?;
+        let push = square(NS.checked_scale(20.0)?, 2.0 * beta / 20.0)?;
+        drive(&mut control, push)?;
+        shift_phase(control.tone(), turn.expr())?;
+        drive(&mut control, push)?;
+    }
+    let there_and_back = there_and_back(&target, beta)?;
     let compiled = compile(&there_and_back, &CompileOptions::default())?;
     let turns = [0.0, PI];
     let pushed = simulate_sweep(
