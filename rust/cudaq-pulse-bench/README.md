@@ -68,10 +68,12 @@ measurements. The standalone Rust Callgrind workflow runs on hosted Linux
 x86-64 using the Python gate's pinned image and uploads the shape check,
 instruction counts, and Callgrind reports. The ledger records the source of
 every hosted instruction measurement. On push, the gate compares against
-the latest successful `staging/rust-frontend` push artifact. When dispatching
-the workflow, set `baseline_run_id` to compare with a specific successful run
-or leave it empty to collect measurements. The gate fails when evidence is
-missing or invalid or when an instruction count rises by more than 0.4%.
+the latest successful `staging/rust-frontend` measurement artifact. CI also
+requires the gate for Rust-affecting changes and uses a successful main
+artifact for main once one exists. When dispatching the workflow, set
+`baseline_run_id` to compare with a specific successful run or leave it empty
+to collect measurements. The gate fails when evidence is missing or invalid
+or when an instruction count rises by more than 0.4%.
 The job summary and uploaded artifact include the comparison.
 Compare extracted CI artifacts from the repository root. Use the full head
 commit shown by GitHub Actions for each run.

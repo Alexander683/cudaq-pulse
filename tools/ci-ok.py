@@ -89,6 +89,7 @@ def plan(
         "perf-gate": not gpu_only and python,
         "build-free-threaded": whole and python,
         "perf-gate-base": whole and python,
+        "perf-gate-rust": whole and rust,
         "test-free-threaded": shards,
         "old-compilers": whole and native,
         "test-docs": whole and docs and not python,

@@ -1171,6 +1171,14 @@ jobs:
           tests/test_ci_changes.py tests/test_perf_gate.py
           -q -m "not gpu" -p no:cacheprovider -n auto --dist worksteal
 
+  perf-gate-rust:
+    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.rust == 'true' }}
+    needs: changes
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rust-callgrind.yml
+
   # The check of this workflow to require on main. It always runs, and holds
   # the run to the plan the classifier's answers give (tools/ci-ok.py): every
   # job the change needs succeeded and every other job was skipped. A needed
@@ -1184,7 +1192,7 @@ jobs:
       ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
       && !inputs.perf_baseline && 'ci-ok' || 'ci-ok (a partial run, not the required check)' }}
     if: ${{ always() }}
-    needs: [changes, lint, rust, build, build-macos, test, test-macos, test-docs, perf-gate, perf-gate-base, build-free-threaded, test-free-threaded, old-compilers, native-equivalence-build, native-equivalence]
+    needs: [changes, lint, rust, build, build-macos, test, test-macos, test-docs, perf-gate, perf-gate-base, perf-gate-rust, build-free-threaded, test-free-threaded, old-compilers, native-equivalence-build, native-equivalence]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
