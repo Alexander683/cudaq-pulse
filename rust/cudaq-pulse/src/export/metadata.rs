@@ -168,6 +168,16 @@ pub(crate) fn finish_flat(options: &ExportOptions<'_>, bytes: &[u8]) -> Result<V
     if controllers.is_empty() && links.is_empty() {
         return Ok(bytes.to_vec());
     }
+    if links.is_empty()
+        && let [own] = controllers
+        && control["reference_clock_ghz"].as_f64().is_none()
+        && items(&own["limits"]["drive_lines"]).is_empty()
+        && items(&own["limits"]["readout_lines"]).is_empty()
+        && uses_single_flat_controller(bytes)
+        && let Some(output) = write_canonical_field(bytes, "limits", &flat_controller_limits(own)?)
+    {
+        return Ok(output);
+    }
     let mut program: Value =
         serde_json::from_slice(bytes).map_err(|_| Error::InvalidNativeOutput {
             operation: "export_v1",
@@ -185,15 +195,9 @@ pub(crate) fn finish_flat(options: &ExportOptions<'_>, bytes: &[u8]) -> Result<V
         if let Some(reference) = control["reference_clock_ghz"].as_f64() {
             program["reference_clock_ghz"] = json!(reference);
         }
-        let mut limits = controller_limits(own)?;
-        if limits
-            .get("processors")
-            .is_none_or(|value| items(value).is_empty())
-        {
-            limits.remove("processors");
-        }
+        let limits = flat_controller_limits(own)?;
         sharing::decorate_flat(&mut program, own)?;
-        program["limits"] = Value::Object(limits);
+        program["limits"] = limits;
     }
     annotate_links(&mut program, links, false);
     let mut text = String::with_capacity(bytes.len());
@@ -236,24 +240,7 @@ fn read_program<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Err
 
 fn write_controller_limits(bytes: &[u8], own: &Value) -> Result<Vec<u8>, Error> {
     let limits = Value::Object(controller_limits(own)?);
-    if let Some(field) = canonical_controller_field(bytes) {
-        let mut replacement = String::new();
-        let span = match field {
-            ControllerField::Value(span) => {
-                write_json(&limits, &mut replacement);
-                span
-            }
-            ControllerField::InsertBefore(offset) => {
-                replacement.push_str("\"controller\":");
-                write_json(&limits, &mut replacement);
-                replacement.push(',');
-                offset..offset
-            }
-        };
-        let mut output = Vec::with_capacity(bytes.len() - span.len() + replacement.len());
-        output.extend_from_slice(&bytes[..span.start]);
-        output.extend_from_slice(replacement.as_bytes());
-        output.extend_from_slice(&bytes[span.end..]);
+    if let Some(output) = write_canonical_field(bytes, "controller", &limits) {
         return Ok(output);
     }
     let mut fields: BTreeMap<String, &RawValue> = read_program(bytes)?;
@@ -277,16 +264,59 @@ fn write_controller_limits(bytes: &[u8], own: &Value) -> Result<Vec<u8>, Error> 
     Ok(text.into_bytes())
 }
 
-enum ControllerField {
+fn flat_controller_limits(own: &Value) -> Result<Value, Error> {
+    let mut limits = controller_limits(own)?;
+    if limits
+        .get("processors")
+        .is_none_or(|value| items(value).is_empty())
+    {
+        limits.remove("processors");
+    }
+    Ok(Value::Object(limits))
+}
+
+fn uses_single_flat_controller(bytes: &[u8]) -> bool {
+    match canonical_field(bytes, "controller") {
+        Some(JsonField::InsertBefore(_)) => true,
+        Some(JsonField::Value(span)) => {
+            serde_json::from_slice::<u64>(&bytes[span]).map_or(true, |index| index == 0)
+        }
+        None => false,
+    }
+}
+
+fn write_canonical_field(bytes: &[u8], name: &str, value: &Value) -> Option<Vec<u8>> {
+    let mut replacement = String::new();
+    let span = match canonical_field(bytes, name)? {
+        JsonField::Value(span) => {
+            write_json(value, &mut replacement);
+            span
+        }
+        JsonField::InsertBefore(offset) => {
+            write_json(&Value::String(name.into()), &mut replacement);
+            replacement.push(':');
+            write_json(value, &mut replacement);
+            replacement.push(',');
+            offset..offset
+        }
+    };
+    let mut output = Vec::with_capacity(bytes.len() - span.len() + replacement.len());
+    output.extend_from_slice(&bytes[..span.start]);
+    output.extend_from_slice(replacement.as_bytes());
+    output.extend_from_slice(&bytes[span.end..]);
+    Some(output)
+}
+
+enum JsonField {
     Value(Range<usize>),
     InsertBefore(usize),
 }
 
 // The native writer sorts its keys and emits compact JSON. Read only enough of
-// the top-level object to find the controller field, leaving the typically
+// the top-level object to find the requested field, leaving the typically
 // much larger events and samples untouched. Borrowing keys makes an escaped
 // key use the full JSON reader instead.
-fn canonical_controller_field(bytes: &[u8]) -> Option<ControllerField> {
+fn canonical_field(bytes: &[u8], field: &str) -> Option<JsonField> {
     let mut remaining = bytes.strip_prefix(b"{")?;
     if bytes.last() != Some(&b'}') {
         return None;
@@ -300,9 +330,9 @@ fn canonical_controller_field(bytes: &[u8]) -> Option<ControllerField> {
             return None;
         }
         previous = name;
-        let ordering = name.cmp("controller");
+        let ordering = name.cmp(field);
         if ordering == Ordering::Greater {
-            return Some(ControllerField::InsertBefore(bytes.len() - remaining.len()));
+            return Some(JsonField::InsertBefore(bytes.len() - remaining.len()));
         }
         let mut value = serde_json::Deserializer::from_slice(value_start).into_iter::<&RawValue>();
         value.next()?.ok()?;
@@ -312,7 +342,7 @@ fn canonical_controller_field(bytes: &[u8]) -> Option<ControllerField> {
                 return None;
             }
             let range = bytes.len() - value_start.len()..bytes.len() - value_end.len();
-            return Some(ControllerField::Value(range));
+            return Some(JsonField::Value(range));
         }
         remaining = value_end.strip_prefix(b",")?;
     }
@@ -471,14 +501,14 @@ mod tests {
         let present = br#"{"calls":[{"controller":"escaped \"tone\""}],"controller":{"old":"escaped \"value\""},"events":[{"value":1.0}]}"#;
         let escaped_key = br#"{"calls":[{"controller":"escaped \"tone\""}],"contr\u006fller":null,"events":[{"value":1.0}]}"#;
         assert!(matches!(
-            canonical_controller_field(absent),
-            Some(ControllerField::InsertBefore(_))
+            canonical_field(absent, "controller"),
+            Some(JsonField::InsertBefore(_))
         ));
         assert!(matches!(
-            canonical_controller_field(present),
-            Some(ControllerField::Value(_))
+            canonical_field(present, "controller"),
+            Some(JsonField::Value(_))
         ));
-        assert!(canonical_controller_field(escaped_key).is_none());
+        assert!(canonical_field(escaped_key, "controller").is_none());
         for input in [
             absent.as_slice(),
             present.as_slice(),
@@ -486,5 +516,19 @@ mod tests {
         ] {
             assert_eq!(write_controller_limits(input, &own).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn flat_limits_preserve_sampled_events_and_the_controller_selection() {
+        let bytes = br#"{"controller":0,"events":[{"samples":[1.0,1e-07],"text":"\"limits\""}],"lines":[]}"#;
+        let other = br#"{"controller":1,"events":[],"lines":[]}"#;
+        let expected = br#"{"controller":0,"events":[{"samples":[1.0,1e-07],"text":"\"limits\""}],"limits":{"backend":null},"lines":[]}"#;
+        let limits = flat_controller_limits(&json!({"limits": {}})).unwrap();
+        assert!(uses_single_flat_controller(bytes));
+        assert!(!uses_single_flat_controller(other));
+        assert_eq!(
+            write_canonical_field(bytes, "limits", &limits).unwrap(),
+            expected
+        );
     }
 }
