@@ -510,9 +510,10 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
         (*lowered)->setAttr("pulse.simulate_coupling_lines",
                             mlir::BoolAttr::get(lowered->getContext(), true));
       const auto attributes = (*lowered)->getAttrDictionary();
-      auto &cached = module->cachedCpuProgram;
-      if (cacheable && cached && cached->attributes == attributes)
-        return cached;
+      const auto *cache = module->cache.get();
+      if (cacheable && cache && cache->cpuProgram &&
+          cache->cpuProgram->attributes == attributes)
+        return cache->cpuProgram;
       auto program = simulation::programAt(
           simulation::lowerOperatorProgram(*lowered, true), {});
       if (!tunings.empty() || !pairs.empty())
@@ -521,7 +522,7 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
       auto result = std::make_shared<const cqp_cached_cpu_program>(
           attributes, std::move(program));
       if (cacheable)
-        cached = result;
+        module->ensureCache().cpuProgram = result;
       return result;
     }();
     const auto &program = prepared->program;

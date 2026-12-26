@@ -702,7 +702,7 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
         pipeline.size() == 1 && pipeline.front() == "pulse-verify";
     auto amplitudeVerification =
         verifyOnly && handle.amplitudeBinding == AmplitudeBinding::Bound
-            ? handle.amplitudeVerification
+            ? handle.cache->amplitudeVerification
             : nullptr;
     if (amplitudeVerification &&
         amplitudeVerification->load(std::memory_order_relaxed))
@@ -715,10 +715,12 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
           mlir::OpPassManager::Nesting::Implicit);
     configurePassPipeline(*cached, pipeline, build, handle.rewrites,
                           handle.rewritePatterns);
-    if (verifyOnly)
-      handle.cachedCpuProgram.reset();
-    else
+    if (verifyOnly) {
+      if (handle.cache)
+        handle.cache->cpuProgram.reset();
+    } else {
       handle.clearCachedModuleState();
+    }
     runPipelineVerifyingOnce(*cached, *handle.decoded.module,
                              "MLIR pass pipeline failed",
                              !handle.decoded.kernelCalls);
@@ -1336,7 +1338,7 @@ cqp_status cqp_module_bind(cqp_module module, const double *values,
       handle.amplitudeBinding = AmplitudeBinding::FirstBound;
     } else if (handle.amplitudeBinding == AmplitudeBinding::FirstBound) {
       if (canShareAmplitudeVerification(*handle.decoded.module)) {
-        handle.amplitudeVerification =
+        handle.ensureCache().amplitudeVerification =
             std::make_shared<std::atomic<bool>>(false);
         handle.amplitudeBinding = AmplitudeBinding::Source;
       } else {
@@ -1345,7 +1347,8 @@ cqp_status cqp_module_bind(cqp_module module, const double *values,
     }
     if (handle.amplitudeBinding == AmplitudeBinding::Source &&
         llvm::all_of(span, [](double value) { return std::isfinite(value); })) {
-      bound->amplitudeVerification = handle.amplitudeVerification;
+      bound->ensureCache().amplitudeVerification =
+          handle.cache->amplitudeVerification;
       bound->amplitudeBinding = AmplitudeBinding::Bound;
     }
     result = bound.release();
