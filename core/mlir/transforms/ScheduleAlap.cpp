@@ -10956,6 +10956,12 @@ private:
     for (mlir::Value result : loop.getResults())
       if (isLineType(result.getType()))
         own = std::max(own, exitOf(result));
+    // Run out, the lines the loop holds meet where it ends, as where it is
+    // left: each is then ready no earlier than the latest of them.
+    int64_t met = 0;
+    for (mlir::Value result : loop.getResults())
+      if (isLineType(result.getType()))
+        met = std::max(met, ready(result));
     llvm::SmallVector<int64_t, 4> runOut;
     for (mlir::Value result : loop.getResults()) {
       if (!isTimedType(result.getType())) {
@@ -10969,11 +10975,13 @@ private:
                      : owners.enabled() ? playedExit(result, own, exitOf)
                                         : own;
       int64_t there = at + exit;
-      most = std::max(most, ready(result) - there);
+      int64_t ranOut =
+          std::max(isLineType(result.getType()) ? met : ready(result), there);
+      most = std::max(most, ranOut - there);
       // Backward, under alap, the loop's last round ends where it ends
       // here (backwardAfterLeaves).
       leftLoopEnds[result] = ready(result);
-      runOut.push_back(std::max(ready(result), there));
+      runOut.push_back(ranOut);
       readyAt[result] = there;
       placed.push_back(there);
     }
@@ -17765,9 +17773,12 @@ runOutOf(mlir::Operation *op,
 /// gives at its end, that op's own cycles later. So it is carried op by op,
 /// and lines that meet after a loop meet where the later of them is there
 /// on that way, each line's controller its own exit cycles. An op with
-/// regions moves as a whole, with the ops in it.
+/// regions moves as a whole, with the ops in it. Under alap an op placed
+/// later than its values are ready is placed so to end with what follows
+/// it, which moves too: each op is then counted from where its values are
+/// ready, as the loop's run moves them, not from its start.
 [[gnu::cold, gnu::noinline]] static void
-noteRunOutStarts(mlir::func::FuncOp function) {
+noteRunOutStarts(mlir::func::FuncOp function, bool alap) {
   if (function.getBody().empty())
     return;
   mlir::Block &block = function.getBody().front();
@@ -17786,7 +17797,7 @@ noteRunOutStarts(mlir::func::FuncOp function) {
     });
     std::optional<int64_t> start =
         op.getNumRegions() ? std::nullopt : pulse::startCycles(&op);
-    RunOutReady at = runOutOf(&op, late, loops, start);
+    RunOutReady at = runOutOf(&op, late, loops, alap ? std::nullopt : start);
     if (llvm::any_of(at.by, [](int64_t by) { return by > 0; })) {
       mlir::DenseI64ArrayAttr by = builder.getDenseI64ArrayAttr(at.by);
       op.walk([&](mlir::Operation *inner) {
@@ -17820,12 +17831,17 @@ noteRunOutStarts(mlir::func::FuncOp function) {
     // line or a tone; any other where what takes it starts.
     std::optional<int64_t> duration =
         start ? pulse::durationCycles(&op) : std::nullopt;
+    // Under alap, where its values are ready (at.ready) stands for its start.
+    std::optional<int64_t> from = start;
+    if (alap && start)
+      from = at.ready == RunOutReady::kTight ? std::nullopt
+                                             : std::optional<int64_t>(at.ready);
     for (mlir::Value result : op.getResults()) {
       RunOutReady value;
       value.by = at.by;
-      if (start && (isLineType(result.getType()) ||
-                    mlir::isa<pulse::ToneType>(result.getType())))
-        value.ready = *start + duration.value_or(0);
+      if (from && (isLineType(result.getType()) ||
+                   mlir::isa<pulse::ToneType>(result.getType())))
+        value.ready = *from + duration.value_or(0);
       else if (!start && !op.getNumRegions())
         value.ready = at.ready;
       late[result] = std::move(value);
@@ -19543,7 +19559,7 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   // Where each op after a loop left at run time starts when the loop runs
   // out, which the limits below count.
   if (mlir::succeeded(scheduled) && pulse::leaveIfVerified()) [[unlikely]]
-    noteRunOutStarts(function);
+    noteRunOutStarts(function, isAlap);
   if (mlir::failed(scheduled) ||
       mlir::failed(checkProgramBudget(function, waited)) ||
       mlir::failed(checkDelayedLength(function, clocks)) ||
