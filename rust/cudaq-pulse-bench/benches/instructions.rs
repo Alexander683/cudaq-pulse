@@ -90,6 +90,11 @@ library_benchmark_group!(name = specialization; benchmarks = specialize);
 #[bench::compile_arm_first_fetches(args = (CompilationCase::ArmFirstFetches,))]
 #[bench::compile_constant_tone_chains(args = (CompilationCase::ConstantToneChains,))]
 #[bench::compile_kept_requests(args = (CompilationCase::KeptRequests,))]
+#[bench::compile_kept_retunes(args = (CompilationCase::KeptRetunes,))]
+#[bench::compile_kept_retune_chain(args = (CompilationCase::KeptRetuneChain,))]
+#[bench::compile_kept_phases_then_retune(args = (CompilationCase::KeptPhasesThenRetune,))]
+#[bench::compile_kept_retune_loops(args = (CompilationCase::KeptRetuneLoops,))]
+#[bench::compile_kept_phase_loops(args = (CompilationCase::KeptPhaseLoops,))]
 fn compile(prepared: PreparedCompilation) -> PreparedCompilation {
     prepared.run();
     prepared

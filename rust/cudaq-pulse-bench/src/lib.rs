@@ -16,6 +16,7 @@ mod definitions;
 mod host;
 mod idle;
 mod loading;
+mod retunes;
 mod simulation;
 mod specialization;
 

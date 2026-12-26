@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 import tomllib
 from collections import Counter
@@ -241,6 +242,7 @@ def compare_artifacts(
 
     twins = tomllib.loads(LEDGER.read_text())["twins"]
     required = {row["rust_case"] for row in twins.values() if row["status"] == "measured"}
+    baseline_required = baseline_measurements(base_commit)
     known = required | twins.keys()
     baseline_names = baseline.cases.keys()
     candidate_names = candidate.cases.keys()
@@ -252,7 +254,7 @@ def compare_artifacts(
     print(f"Toolchain rustc {baseline.rustc}, {baseline.valgrind}")
     failed = False
     for label, missing in (
-        ("baseline", required - baseline_names),
+        ("baseline", baseline_required - baseline_names),
         ("candidate", (required | baseline_names) - candidate_names),
     ):
         if missing:
@@ -278,6 +280,21 @@ def compare_artifacts(
         )
         failed |= regression
     return failed
+
+
+def baseline_measurements(commit: str) -> set[str]:
+    """Read the measured Rust cases registered at the baseline's own commit."""
+    result = subprocess.run(
+        ["git", "show", f"{commit}:benchmarks/rust/twins.toml"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(f"cannot read the Rust twin ledger at baseline commit {commit}")
+    twins = tomllib.loads(result.stdout)["twins"]
+    return {row["rust_case"] for row in twins.values() if row["status"] == "measured"}
 
 
 def regression_limit(value: str) -> Fraction:

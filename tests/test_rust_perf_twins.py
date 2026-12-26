@@ -96,6 +96,7 @@ def test_rust_artifact_comparison_checks_provenance_counts_and_threshold(
     ledger.write_text('[twins.compile_bell]\nstatus = "measured"\nrust_case = "compile_bell"\n')
     main = run_path(str(CHECKER))["main"]
     monkeypatch.setitem(main.__globals__, "LEDGER", ledger)
+    monkeypatch.setitem(main.__globals__, "baseline_measurements", lambda commit: {"compile_bell"})
     compare = [
         "--compare",
         str(baseline),
@@ -133,6 +134,40 @@ def test_rust_artifact_comparison_checks_provenance_counts_and_threshold(
     raw.with_name("summary.json").unlink()
     assert main([*compare, "--strict"]) == 1
     assert "missing or inconsistent measurements for compile_bell" in capsys.readouterr().err
+
+
+def test_rust_gate_requires_new_twins_only_after_their_baseline_lands(tmp_path, monkeypatch, capsys):
+    gate = run_path(str(CHECKER))
+    compare = gate["compare_artifacts"]
+    ledger = tmp_path / "twins.toml"
+    ledger.write_text(
+        '[twins.compile_bell]\nstatus = "measured"\nrust_case = "compile_bell"\n'
+        '[twins.compile_kept_retunes]\nstatus = "measured"\nrust_case = "compile_kept_retunes"\n'
+    )
+    measurements = {"compile_bell": gate["Measurement"]("instructions::compile", 100)}
+    newer = {
+        **measurements,
+        "compile_kept_retunes": gate["Measurement"]("instructions::compile", 100),
+    }
+    baseline, candidate = tmp_path / "base", tmp_path / "head"
+    hosted = {
+        baseline: gate["HostedArtifact"]("Rust", "Callgrind", "CPU", measurements),
+        candidate: gate["HostedArtifact"]("Rust", "Callgrind", "CPU", newer),
+    }
+    monkeypatch.setitem(compare.__globals__, "LEDGER", ledger)
+    monkeypatch.setitem(compare.__globals__, "read_artifact", lambda path, commit: hosted[path])
+    monkeypatch.setitem(compare.__globals__, "baseline_measurements", lambda commit: {"compile_bell"})
+    assert not compare(baseline, candidate, "a" * 40, "b" * 40, None)
+    assert "compile_kept_retunes: 100 Ir (candidate only)" in capsys.readouterr().out
+
+    hosted[candidate] = hosted[baseline]
+    assert compare(baseline, candidate, "a" * 40, "b" * 40, None)
+    assert "candidate is missing measurements for compile_kept_retunes" in capsys.readouterr().err
+
+    hosted[candidate] = gate["HostedArtifact"]("Rust", "Callgrind", "CPU", newer)
+    monkeypatch.setitem(compare.__globals__, "baseline_measurements", lambda commit: set(newer))
+    assert compare(baseline, candidate, "a" * 40, "b" * 40, None)
+    assert "baseline is missing measurements for compile_kept_retunes" in capsys.readouterr().err
 
 
 def test_the_rust_lowering_fixtures_match_the_python_performance_gate():
@@ -236,6 +271,11 @@ def test_the_rust_compilation_cases_match_the_python_performance_gate(monkeypatc
         "compile_arm_first_fetches",
         "compile_constant_tone_chains",
         "compile_kept_requests",
+        "compile_kept_retunes",
+        "compile_kept_retune_chain",
+        "compile_kept_phases_then_retune",
+        "compile_kept_retune_loops",
+        "compile_kept_phase_loops",
     }
     original = PackedIRBuilder.get_buffer
     packed_sizes: list[int] = []
