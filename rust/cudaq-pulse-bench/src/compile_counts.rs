@@ -7,6 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
+use cudaq_pulse::Kernel;
 use cudaq_pulse_bench::{CompilationCase, PreparedCompilation};
 use cudaq_pulse_sys::ffi_metrics;
 use serde_json::json;
@@ -45,46 +46,115 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-fn measure(case: CompilationCase) -> ([u64; REPETITIONS], [usize; REPETITIONS]) {
-    let prepared = PreparedCompilation::new(case);
-    let mut calls = [0; REPETITIONS];
-    let mut allocations = [0; REPETITIONS];
-    for (call, allocation) in calls.iter_mut().zip(&mut allocations) {
-        let start_calls = ffi_metrics::calls();
-        let start_allocations = ALLOCATIONS.load(Relaxed);
-        prepared.run_counted_sample();
-        *call = ffi_metrics::calls() - start_calls;
-        *allocation = ALLOCATIONS.load(Relaxed) - start_allocations;
+#[derive(Clone, Copy)]
+struct Sample {
+    calls: u64,
+    allocations: usize,
+    packed_bytes: usize,
+    borrowed_packed_input: bool,
+    c_string_bytes: usize,
+}
+
+fn sample(prepared: &PreparedCompilation, recorded: Option<&Kernel<'_>>) -> Sample {
+    let start_calls = ffi_metrics::calls();
+    let start_allocations = ALLOCATIONS.load(Relaxed);
+    let start_c_strings = ffi_metrics::c_string_bytes();
+    let (packed_calls, _, _) = ffi_metrics::packed_input();
+    let kernel = recorded.is_none().then(|| prepared.record_counted_input());
+    let input = recorded.or(kernel.as_ref()).expect("have a recorded input");
+    prepared.run_counted_compile(input);
+    let words = input.packed_words();
+    Sample {
+        calls: ffi_metrics::calls() - start_calls,
+        allocations: ALLOCATIONS.load(Relaxed) - start_allocations,
+        packed_bytes: std::mem::size_of_val(words),
+        borrowed_packed_input: ffi_metrics::packed_input()
+            == (packed_calls + 1, words.as_ptr().addr(), words.len()),
+        c_string_bytes: ffi_metrics::c_string_bytes() - start_c_strings,
     }
-    (calls, allocations)
+}
+
+type Samples = [Sample; REPETITIONS];
+
+fn measure(case: CompilationCase) -> (Samples, Samples) {
+    let prepared = PreparedCompilation::new(case);
+    let recorded = prepared.record_counted_input();
+    let whole = std::array::from_fn(|_| sample(&prepared, None));
+    let compile = std::array::from_fn(|_| sample(&prepared, Some(&recorded)));
+    (whole, compile)
+}
+
+fn report(samples: Samples) -> serde_json::Value {
+    json!({
+        "crossings": samples.map(|sample| sample.calls),
+        "allocations": samples.map(|sample| sample.allocations),
+        "packed_bytes": samples.map(|sample| sample.packed_bytes),
+        "borrowed_packed_input": samples.map(|sample| sample.borrowed_packed_input),
+        "c_string_bytes": samples.map(|sample| sample.c_string_bytes),
+    })
+}
+
+fn print_samples(case: &str, mode: &str, samples: Samples) {
+    let calls = samples.map(|sample| sample.calls);
+    let allocations = samples.map(|sample| sample.allocations);
+    let c_strings = samples.map(|sample| sample.c_string_bytes);
+    let packed_bytes = samples[0].packed_bytes;
+    let borrowed = samples.iter().all(|sample| sample.borrowed_packed_input);
+    println!(
+        "| `{case}` | {mode} | {calls:?} | {allocations:?} | {packed_bytes} | {borrowed} | {c_strings:?} |"
+    );
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = env::args_os().nth(1).ok_or("specify a JSON output path")?;
-    let (syndrome_calls, syndrome_allocations) = measure(CompilationCase::Syndrome);
-    let (surface_calls, surface_allocations) = measure(CompilationCase::SurfaceD5);
-    let crossings_within_budget = syndrome_calls
+    let (syndrome, syndrome_compiled) = measure(CompilationCase::Syndrome);
+    let (surface, surface_compiled) = measure(CompilationCase::SurfaceD5);
+    let crossings_within_budget = syndrome
         .iter()
-        .chain(&surface_calls)
-        .all(|&count| (1..=10).contains(&count) && count == syndrome_calls[0]);
-    let constant_allocations = syndrome_allocations
+        .chain(&surface)
+        .all(|sample| (1..=10).contains(&sample.calls) && sample.calls == syndrome[0].calls);
+    let constant_allocations = syndrome
         .iter()
-        .chain(&surface_allocations)
-        .all(|&count| count == syndrome_allocations[0]);
-    let report = json!({
-        "compile_syndrome": {"crossings": syndrome_calls, "allocations": syndrome_allocations},
-        "compile_surface_d5": {"crossings": surface_calls, "allocations": surface_allocations},
+        .chain(&surface)
+        .all(|sample| sample.allocations == syndrome[0].allocations);
+    let constant_compile_allocations = syndrome_compiled
+        .iter()
+        .chain(&surface_compiled)
+        .all(|sample| sample.allocations == syndrome_compiled[0].allocations);
+    let result = json!({
+        "compile_syndrome": report(syndrome),
+        "compile_surface_d5": report(surface),
         "crossings_within_budget": crossings_within_budget,
         "constant_allocations": constant_allocations,
+        "recorded_inputs": {
+            "compile_syndrome": report(syndrome_compiled),
+            "compile_surface_d5": report(surface_compiled),
+            "constant_allocations": constant_compile_allocations,
+        },
     });
-    fs::write(output, serde_json::to_vec_pretty(&report)?)?;
-    println!("### Rust C API crossings and allocation requests\n");
-    println!("| Warm compile | Crossings | Allocation requests |");
-    println!("| --- | --- | --- |");
-    println!("| `compile_syndrome` | {syndrome_calls:?} | {syndrome_allocations:?} |");
-    println!("| `compile_surface_d5` | {surface_calls:?} | {surface_allocations:?} |");
+    fs::write(output, serde_json::to_vec_pretty(&result)?)?;
+    println!("### Rust C API crossings, allocation requests and input bytes\n");
+    println!(
+        "| Warm compile | Sample scope | Crossings | Allocation requests | Packed bytes | Packed span borrowed | Copied C string bytes |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    print_samples("compile_syndrome", "record and compile", syndrome);
+    print_samples("compile_surface_d5", "record and compile", surface);
+    print_samples(
+        "compile_syndrome",
+        "compile recorded input",
+        syndrome_compiled,
+    );
+    print_samples(
+        "compile_surface_d5",
+        "compile recorded input",
+        surface_compiled,
+    );
     println!("\n| Check | Pass |\n| --- | --- |");
     println!("| Equal crossing counts at or below 10 per compile | {crossings_within_budget} |");
     println!("| Equal Rust allocation counts across both workloads | {constant_allocations} |");
+    println!(
+        "| Equal allocations when compiling recorded inputs | {constant_compile_allocations} |"
+    );
     Ok(())
 }
