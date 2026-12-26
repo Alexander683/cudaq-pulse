@@ -2444,6 +2444,9 @@ static mlir::LogicalResult holdLinesInLeftLoops(mlir::func::FuncOp function) {
         readPastLeave(leave);
         loops.push_back(loop);
       }
+  // Each line a loop holds and does not use, as the sync made before that
+  // loop gives it (below), to the line before the sync.
+  llvm::DenseMap<mlir::Value, mlir::Value> metBefore;
   for (mlir::scf::ForOp &each : loops) {
     mlir::scf::ForOp loop = each;
     pulse::LeaveIfOp leave = leaveOf(loop);
@@ -2545,9 +2548,9 @@ static mlir::LogicalResult holdLinesInLeftLoops(mlir::func::FuncOp function) {
     // its rounds are placed alike from the first.
     llvm::SmallVector<mlir::Value, 4> fresh(extra);
     mlir::Operation *before = nullptr;
-    // Not where only loops left at run time before this one held it, whose
-    // other lines meet it where they are left: it is then free as those
-    // are, but for its controller's exit cycles where they are more.
+    // Not where nothing but loops left at run time before this one held it
+    // since its fetch: it is then free as their other lines are, but for its
+    // controller's exit cycles where they are more.
     auto exitOf = [&](mlir::Value line) {
       return loopExitCycles(
           here, controllers.enabled() ? controllers.of(line, trace) : -1);
@@ -2557,15 +2560,22 @@ static mlir::LogicalResult holdLinesInLeftLoops(mlir::func::FuncOp function) {
       if (isLineType(init.getType()))
         least = std::min(least, exitOf(init));
     bool touched = llvm::any_of(extra, [&](mlir::Value line) {
-      mlir::Operation *def = line.getDefiningOp();
-      if (!def || isLineFetch(def))
-        return false;
-      auto past = mlir::dyn_cast<mlir::scf::ForOp>(def);
-      if (!past || !llvm::is_contained(loops, past))
-        return true;
-      return !onlyHeld(past,
-                       mlir::cast<mlir::OpResult>(line).getResultNumber()) ||
-             exitOf(line) > least;
+      while (mlir::Operation *def = line.getDefiningOp()) {
+        if (isLineFetch(def))
+          return false;
+        if (mlir::Value met = metBefore.lookup(line)) {
+          line = met;
+          continue;
+        }
+        auto past = mlir::dyn_cast<mlir::scf::ForOp>(def);
+        if (!past || !llvm::is_contained(loops, past))
+          return true;
+        unsigned index = mlir::cast<mlir::OpResult>(line).getResultNumber();
+        if (!onlyHeld(past, index) || exitOf(line) > least)
+          return true;
+        line = past.getInitArgs()[index];
+      }
+      return false;
     });
     if (touched) {
       llvm::SmallVector<mlir::Value, 8> lines;
@@ -2584,8 +2594,11 @@ static mlir::LogicalResult holdLinesInLeftLoops(mlir::func::FuncOp function) {
       before = sync.getOperation();
       for (auto [k, index] : llvm::enumerate(own))
         loop.getInitArgsMutable()[index].set(sync->getResult(k));
-      for (size_t k = 0; k < extra.size(); ++k)
-        extra[k] = sync->getResult(own.size() + k);
+      for (size_t k = 0; k < extra.size(); ++k) {
+        mlir::Value met = sync->getResult(own.size() + k);
+        metBefore[met] = extra[k];
+        extra[k] = met;
+      }
     }
     size_t carried = loop.getNumResults();
     mlir::DictionaryAttr marks = loop->getDiscardableAttrDictionary();
@@ -3909,6 +3922,10 @@ private:
       auto result = mlir::cast<mlir::OpResult>(value);
       mlir::Operation *op = result.getOwner();
       unsigned index = result.getResultNumber();
+      // What a name first bound in a loop's rounds holds before them: no
+      // outcome at all.
+      if (op->getName().getStringRef() == "ub.poison") [[unlikely]]
+        continue;
       if (std::optional<int64_t> c = callReaderOf(result)) [[unlikely]] {
         reader = *c != kAnyOwner && (reader == kNoOwner || reader == *c)
                      ? *c
@@ -18561,7 +18578,9 @@ placeWays(mlir::Region &region, mlir::Operation *root,
     if (!leaves.empty())
       top.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
         bool block = mlir::isa<pulse::ScheduleBlockOp>(op);
-        if (block || isTimedOp(op)) {
+        // A leave point is later by what the loops before its own make it:
+        // the tone changes after its loop are placed from there.
+        if (block || isTimedOp(op) || pulse::isLeaveIf(op)) {
           if (std::optional<int64_t> start = pulse::startCycles(op)) {
             Placed each{op, leaves.size(), true, *start, durationOf(op)};
             each.periods.assign(pulse::periodCycles(op).begin(),
@@ -18570,7 +18589,6 @@ placeWays(mlir::Region &region, mlir::Operation *root,
           }
         } else if (op->getNumRegions() == 0 && op->getNumResults() != 0 &&
                    isTimedType(op->getResult(0).getType()) &&
-                   !pulse::isLeaveIf(op) &&
                    (mlir::isa<pulse::SyncOp>(op) || isToneChange(op))) {
           after.push_back({op, leaves.size(), false, madeIn(base, op)});
         }

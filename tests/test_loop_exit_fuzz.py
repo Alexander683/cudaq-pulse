@@ -602,7 +602,12 @@ def _labels(s: Shape, view: tuple[int | None, set[int]]) -> list[tuple[int | Non
             out += [(j, k, True, seen(j)) for _ in kinds(body)]
         if j == 0:
             out += [(None, 0, False, seen(1)) for _ in kinds(s.between)]
-    arms = [op for _, then, other in s.branches for op in (*then, *other)]
+    # Python runs the else of `f and m` where either is not: two arms.
+    arms = [
+        op
+        for test, then, other in s.branches
+        for op in (*then, *other, *(other if " and " in test else []))
+    ]
     out += [(None, 0, False, seen(len(s.rounds))) for _ in kinds([*arms, *s.post, *s.final])]
     return out
 
@@ -611,13 +616,24 @@ def _wrapped(radians: float) -> float:
     return math.remainder(radians, 2 * math.pi)
 
 
-def _same(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
-    """Two pulses alike: start and line, frequency to a mHz, phase to 1e-7."""
+def _same(a: tuple[Any, ...], b: tuple[Any, ...], arms: bool = False) -> bool:
+    """Two pulses alike: start and line, frequency to a mHz, phase to 1e-7.
+    With `arms`, the records of `a` may leave to run time (None) what `b`
+    gives: arms that leave a tone apart on one way out of a loop can leave it
+    alike on another."""
+    if arms:
+        a = tuple(y if x is None else x for x, y in zip(a, b, strict=True))
     if a[:2] != b[:2] or (a[2] is None) != (b[2] is None) or (a[3] is None) != (b[3] is None):
         return False
     if a[2] is not None and abs(a[2] - b[2]) > 1e-3:
         return False
     return a[3] is None or abs(_wrapped(a[3] - b[3])) < 1e-7
+
+
+def _in_order(entry: tuple[Any, ...]) -> tuple[Any, ...]:
+    """By start and line alone: pulses of one start on one line are in the
+    arms of an if, which both programs list in the kernel's order."""
+    return entry[:2]
 
 
 Reader = Callable[[Any, list[list[Leave]], Pulse, int, dict[int, int]], tuple[Any, Any]]
@@ -650,8 +666,8 @@ def _ways(s: Shape) -> list[tuple[int, ...]]:
         return every
     picks = [tuple(min(k, n) for n in s.rounds) for k in (0, 1, 2)]
     picks += [tuple(s.rounds)]
-    # The longest way can be leaving each loop in its last round.
-    picks += [tuple(max(n - 1, 0) for n in s.rounds)]
+    # The longest way leaves each loop in its last round or runs it out.
+    picks += itertools.product(*((max(n - 1, 0), n) for n in s.rounds))
     # Each loop run out alone, left in its last round where the others are
     # left in their first, and left first where the others run out.
     for j, n in enumerate(s.rounds):
@@ -787,9 +803,12 @@ def _check_view(
     shown = [j for j in range(len(s.rounds)) if j in visible]
     for path, truth in truths.items():
         want = sorted(
-            (e.start_cycles, (e.qudit, e.kind), e.frequency_hz, e.phase_rad)
-            for e in _detail(truth, controller).events
-            if isinstance(e, Pulse) and not (unequal and e.duration_cycles == _SHORT)
+            (
+                (e.start_cycles, (e.qudit, e.kind), e.frequency_hz, e.phase_rad)
+                for e in _detail(truth, controller).events
+                if isinstance(e, Pulse) and not (unequal and e.duration_cycles == _SHORT)
+            ),
+            key=_in_order,
         )
         got = []
         for event, (loop, k, after, before) in zip(listed, labels, strict=True):
@@ -811,7 +830,7 @@ def _check_view(
             start += event.ran_out_cycles.get(tuple(sorted(ran)), 0)
             frequency, phase = reader(detail, groups, event, before, dict(enumerate(path)))
             got.append((start, (event.qudit, event.kind), frequency, phase))
-        got.sort()
+        got.sort(key=_in_order)
         if s.slack and schedule == "alap":
             # The loops and what comes before them keep their places, where
             # the rounds written out move up to what follows them: compared
@@ -826,7 +845,7 @@ def _check_view(
             problems.append(f"{where}way out {path}: {len(got)} pulses, written out {len(want)}")
             continue
         for a, b in zip(got, want, strict=True):
-            if not _same(a, b):
+            if not _same(a, b, bool(s.branches)):
                 problems.append(f"{where}way out {path}: {a} where written out {b}")
                 break
     return problems

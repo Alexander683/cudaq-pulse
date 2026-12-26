@@ -639,6 +639,8 @@ _MOST_WAYS = 4096
 # several loops, before it prunes them to those the tone depends on.
 _MOST_BUILT = 1 << 20
 _FOLLOWS_FREQUENCY, _FOLLOWS_PHASE, _FOLLOWS_MIXED = 1, 2, 4
+# With _FOLLOWS_MIXED: the frequency follows on some arm of a branch only.
+_MIXED_FREQUENCY = 8
 # The places a tone's phase is counted over (the walk's ``turns``).
 _SET_PHASE, _SET_PHASE_IN_ARM, _LEFT = 1, 2, 3
 # A tone this close to the frequency its phase is counted from is at it: less is
@@ -903,11 +905,13 @@ class _Ways:
         frequency, phase, how, cycles = state
         if was == base:
             return frequency, phase
-        if how & _FOLLOWS_MIXED or was[0] is None or base[0] is None:
-            return None, None
-        df = was[0] - base[0]
-        if how & _FOLLOWS_FREQUENCY and frequency is not None:
-            frequency += df
+        df = None if was[0] is None or base[0] is None else was[0] - base[0]
+        if how & _FOLLOWS_FREQUENCY and frequency is not None and df != 0:
+            # The arms of a branch can leave the phase apart and the
+            # frequency alike.
+            frequency = None if df is None or how & _MIXED_FREQUENCY else frequency + df
+        if df is None or how & _FOLLOWS_MIXED:
+            return frequency, None
         if phase is not None:
             if how & _FOLLOWS_PHASE:
                 if was[1] is None or base[1] is None:

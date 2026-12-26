@@ -226,8 +226,9 @@ struct ControllerWalk : ControllerExpressions {
     /// After a loop left at run time: whether the tone's frequency
     /// (kFrequencyFollows) and its phase (kPhaseFollows) are still those the
     /// latest such loop left it at, moved on by what came after, and
-    /// kMixedFollows where arms of a branch leave that apart. `since`: while
-    /// the frequency follows, the cycle from which it runs into the phase
+    /// kMixedFollows where arms of a branch leave that apart (with
+    /// kMixedFrequency where the frequency follows on some arm only). `since`:
+    /// while the frequency follows, the cycle from which it runs into the phase
     /// (the leave point, or a later set_phase); after a set_frequency, the
     /// cycles it ran.
     uint8_t follows = 0;
@@ -448,7 +449,7 @@ struct ControllerWalk : ControllerExpressions {
   /// the process has made a pulse.leave_if (exitStep, afterLeft).
   bool exits = false;
   static constexpr uint8_t kFrequencyFollows = 1, kPhaseFollows = 2,
-                           kMixedFollows = 4;
+                           kMixedFollows = 4, kMixedFrequency = 8;
 #endif
   /// Whether any event can have something known only at run time: a tracked
   /// tone, a classical call, or a measurement used other than as a branch
@@ -912,7 +913,10 @@ struct ControllerWalk : ControllerExpressions {
         // Mixed keeps what either arm follows, so that a later set clears
         // only what it sets on every path (follow).
         if (ours.follows != other.follows || ours.since != other.since)
-          ours.follows |= other.follows | kMixedFollows;
+          ours.follows |= other.follows | kMixedFollows |
+                          ((ours.follows ^ other.follows) & kFrequencyFollows
+                               ? kMixedFrequency
+                               : 0);
 #endif
       }
       if (!has)
@@ -2249,7 +2253,7 @@ struct ControllerWalk : ControllerExpressions {
       if (!runs)
         tone.follows &= ~kMixedFollows;
     } else if (runs) {
-      tone.follows &= ~kFrequencyFollows;
+      tone.follows &= ~(kFrequencyFollows | kMixedFrequency);
       tone.since = tone.reach - tone.since;
     }
   }

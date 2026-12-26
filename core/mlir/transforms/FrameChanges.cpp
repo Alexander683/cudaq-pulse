@@ -1164,6 +1164,24 @@ private:
                                                 .getResultNumber()))) {
       out = freeBySet(loop.getInitArgs()[mlir::cast<mlir::OpResult>(value)
                                              .getResultNumber()]);
+    } else if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(def);
+               branch && !branch.getElseRegion().empty()) {
+      // Later by what the arm that gives it last is, on each way.
+      unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
+      std::optional<Time> at = freeAt(value);
+      std::optional<FreeBySet> then =
+          freeBySet(branch.thenYield().getOperand(index));
+      std::optional<FreeBySet> other =
+          freeBySet(branch.elseYield().getOperand(index));
+      if (at && then && other) {
+        out.emplace(std::max(then->size(), other->size()), 0);
+        for (size_t set = 0; set < out->size(); ++set)
+          (*out)[set] = std::max((*then)[set & (then->size() - 1)],
+                                 (*other)[set & (other->size() - 1)]);
+        const int64_t apart = at->base - out->front();
+        for (int64_t &free : *out)
+          free += apart;
+      }
     } else if (std::optional<Time> at = freeAt(value)) {
       unsigned index =
           def ? mlir::cast<mlir::OpResult>(value).getResultNumber() : 0;
