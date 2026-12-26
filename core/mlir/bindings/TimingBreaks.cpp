@@ -118,6 +118,13 @@ struct Read {
     module.walk([&](mlir::func::FuncOp function) {
       pulse::LeftShifts shifts;
       function.walk([&](mlir::Operation *op) {
+        shifts.leaveEnds(
+            op,
+            [&](mlir::Value value, int64_t end) {
+              if (int64_t line = lineOf(value); line >= 0)
+                longest[line] = std::max(longest[line], end);
+            },
+            trace);
         shifts.note(op, trace);
         bool timed = pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp,
                                     pulse::ProbeOp, pulse::WaitOp>(*op) ||

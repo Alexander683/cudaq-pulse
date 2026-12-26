@@ -137,6 +137,9 @@ class Shape:
     # On two controllers, the loops on q0's drive line and q1's readout
     # line: one loop on both controllers, each with its own exit cycles.
     split: bool = False
+    # On two controllers, q1's drive line, which no loop holds, busy past the
+    # loops and synced with q0's after them.
+    slack: bool = False
     sources: dict[Any, str] = field(default_factory=dict)
 
 
@@ -239,27 +242,24 @@ def shape(seed: int, natives: dict[str, float]) -> Shape:
         out.split = True
         out.loop_lines = "d0, r1"
         out.exits = (0, 40)
-    # Drawn last: two loops on q0's lines in sequence, q1's drive line busy
-    # before them, and after them a sync of q0's drive line with it. Where
-    # both loops run out, that sync holds q0's line back once: the slack q1's
-    # drives leave is taken up once, not once for each loop.
-    if (
-        system in ("one", "plain")
-        and loops == 2
-        and not out.apart
-        and not out.late
-        and r.random() < 0.3
-    ):
+    # Drawn last: on two controllers, two loops on the first one's lines, the
+    # other's drive line, which no loop holds, busy past where both are left
+    # in their first rounds, and after them a sync of q0's drive line with it.
+    # Where both loops run out, that sync takes up the slack once, not once
+    # for each loop.
+    if system == "two" and loops == 2 and not out.apart and not out.late and r.random() < 0.5:
         own = ("d0", "t12", "r0")
-        out.busy = r.choice((10, 14, 18, 24))
-        out.loop_lines = "d0, r0"
+        out.split, out.exits, out.loop_lines = False, (0, 0), "d0, r0"
+        out.slack = True
+        out.busy = r.choice((18, 20, 24, 28))
         out.rounds = [r.choice((1, 2, 3)) for _ in range(2)]
-        out.before = [changes(own, 1) for _ in range(2)]
         out.after = [changes(own, 2) + pulses(("d0", "t12"), 2) for _ in range(2)]
         for body in out.after:
             r.shuffle(body)
+        out.pre = [op for op in out.pre if "d1" not in op]
         out.between = [op for op in out.between if "d1" not in op]
-        out.final = ["sync(d0, d1)", _PULSES["d0"], *out.final]
+        out.post = [op for op in out.post if "d1" not in op]
+        out.final = ["sync(d0, d1)", _PULSES["d0"], *(op for op in out.final if "d1" not in op)]
     return out
 
 
@@ -572,6 +572,10 @@ def read_tone(
 
 
 def _ways(s: Shape) -> list[tuple[int, ...]]:
+    if s.slack:
+        # Left in round k, what follows a loop is listed k rounds later, with
+        # no slack taken up: only the first round and running out compare.
+        return list(itertools.product(*((0, n) for n in s.rounds)))
     every = list(itertools.product(*(range(n + 1) for n in s.rounds)))
     if len(every) <= 16:
         return every
@@ -585,7 +589,11 @@ def check(
 ) -> list[str]:
     """What program `seed` gets wrong, as lines of text (empty: nothing),
     both sides scheduled by `schedule`."""
-    s = shape(seed, natives)
+    return check_shape(shape(seed, natives), reader, schedule)
+
+
+def check_shape(s: Shape, reader: Reader = read_tone, schedule: str = "asap") -> list[str]:
+    """What program `s` gets wrong (check)."""
     system = _system(s)
     views = _views(s)
     # Under alap, a round whose lines end apart after the break (q1's
@@ -629,13 +637,18 @@ def check(
         # loops is placed as late as the program's end, which the other's
         # way out sets: compared from where it starts.
         relative = schedule == "alap" and _apart_from_the_loops(s, view[0])
-        problems += _check_view(s, view, detail, truths[view[0]], reader, relative, unequal)
+        problems += _check_view(
+            s, view, detail, truths[view[0]], reader, relative, unequal, schedule
+        )
         if problems:
             return problems
     longest = max(
         truth.timing.latest_end_cycles for each in truths.values() for truth in each.values()
     )
-    if kept.timing.latest_end_cycles != longest:
+    # With slack against a line no loop holds, the latest end is counted
+    # round by round with none taken up: a bound.
+    ended = kept.timing.latest_end_cycles
+    if ended < longest if s.slack else ended != longest:
         problems.append(f"latest end {kept.timing.latest_end_cycles}, written out {longest}")
     if s.limit:
         clock = QS.clock_ghz
@@ -659,6 +672,7 @@ def _check_view(
     reader: Reader,
     relative: bool = False,
     unequal: bool = False,
+    schedule: str = "asap",
 ) -> list[str]:
     """What detail() for `view` gets wrong against `truths` (`relative`:
     each way out's starts from its first; `unequal`: but q1's shorter drive
@@ -713,6 +727,11 @@ def _check_view(
             frequency, phase = reader(detail, groups, event, before, dict(enumerate(path)))
             got.append((start, event.line, frequency, phase))
         got.sort()
+        if s.slack and schedule == "alap":
+            # What comes before the loops keeps its place, as the program is
+            # placed: compared from the loops on.
+            rest = sum(1 for loop, *_, before in labels if loop is None and before == len(shown))
+            got, want = got[-rest:], want[-rest:]
         if relative and got and want:
             got = [(a[0] - got[0][0], *a[1:]) for a in got]
             want = [(b[0] - want[0][0], *b[1:]) for b in want]
@@ -751,6 +770,75 @@ def test_generated_programs_leave_loops_as_written_out(chunk, schedule, natives)
         if problems:
             found[seed] = problems
     assert not found, _report(found)
+
+
+def _on_two_controllers(**ops: Any) -> Shape:
+    """Loops on both controllers, the second told 40 cycles later."""
+    each = dict(rounds=[2], test=["m"], before=[[]], after=[["drive(d0, x0)"]], final=[])
+    each.update(ops)
+    return Shape(
+        seed=-1,
+        system="two",
+        nested=False,
+        pre=[],
+        post=[],
+        loop_lines="d0, r1",
+        synced=False,
+        exits=(0, 40),
+        split=True,
+        **each,
+    )
+
+
+_ON_BOTH = {
+    # One change taken by a drive and by a readout that starts later: under
+    # alap it moves as the drive does.
+    "a change two pulses take": dict(
+        final=["shift_phase(t12, 0.3)", _PULSES["t12"], "readout(r1, ro1, tone=t12)"]
+    ),
+    # The tone turns at its earlier frequency until the change, which moves
+    # by other cycles than the loop's lines do.
+    "a frequency change after the loop": dict(
+        final=[
+            "shift_frequency(t12, 1000000.0)",
+            "readout(r1, ro1, tone=t12)",
+            _PULSES["t12"],
+            _PULSES["d0"],
+        ]
+    ),
+    # Drives between the loops that nothing takes anything from.
+    "drives between two loops": dict(
+        rounds=[2, 2],
+        test=["m", "m"],
+        before=[[], []],
+        after=[[_PULSES["d0"]], [_PULSES["d0"]]],
+        between=[_PULSES["d0"], _PULSES["d1"], _PULSES["d1"]],
+        final=[_PULSES["d0"]],
+    ),
+}
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("name", _ON_BOTH)
+def test_what_follows_a_loop_on_two_controllers_is_as_written_out(name, schedule):
+    assert not check_shape(_on_two_controllers(**_ON_BOTH[name]), schedule=schedule)
+
+
+def test_two_loops_take_up_the_slack_after_them_once(natives):
+    """Where both loops run out, a line no loop holds holds what meets it
+    back once, not once for each loop: its cycles are not the loops' added
+    up, in at least one of the shapes drawn with such a line."""
+    apart = 0
+    for seed in SEEDS:
+        s = shape(seed, natives)
+        if not s.slack:
+            continue
+        assert not check_shape(s)
+        for event in _detail(_lower(kept_source(s), _system(s)), 0).events:
+            by = event.ran_out_cycles if isinstance(event, Pulse) else {}
+            for ran, cycles in by.items():
+                apart += len(ran) == 2 and cycles != sum(by.get((one,), 0) for one in ran)
+    assert apart
 
 
 def _coupled_system() -> Any:

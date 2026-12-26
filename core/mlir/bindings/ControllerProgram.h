@@ -182,10 +182,10 @@ struct ControllerRecord {
   /// their numbers (as leftLoop counts them) and how many cycles later the
   /// pulse starts then (pulse::kRanOutCyclesAttr), one after the other.
   std::vector<int64_t> ranOutBy;
-  /// With ranOutBy: how much higher than the frequency its phase is counted
-  /// from its tone plays (Frame), so that a start moved by other cycles
-  /// than the loop's own moves its phase on too.
-  double detuned = std::numeric_limits<double>::quiet_NaN();
+  /// A pulse's after loops left at run time: where in
+  /// ControllerWalk::pulseTurns the places its tone's phase is counted over
+  /// are, or -1.
+  int64_t turns = -1;
 #endif
 };
 
@@ -1716,9 +1716,9 @@ struct ControllerWalk : ControllerExpressions {
     bool untouched = false;
 #if PULSE_BINDINGS_LEAVES
     // After a loop left at run time: how the tone follows where it left it,
-    // and how far its frequency is from the one its phase is counted from.
+    // and the tone until this pulse.
     std::optional<ControllerRecord::ToneFollows> after;
-    double detuned = std::numeric_limits<double>::quiet_NaN();
+    std::optional<ToneTurn> turn;
 #endif
     if (!mlir::isa<pulse::WaitOp>(op)) {
       bool drive = mlir::isa<pulse::DriveOp>(op);
@@ -1726,7 +1726,7 @@ struct ControllerWalk : ControllerExpressions {
 #if PULSE_BINDINGS_LEAVES
       if (leftAt && start) [[unlikely]] {
         after = followed(toneRoots(op->getOperand(2)), frame, *start, false);
-        detuned = frame.frequencyHz - frame.frameFrequencyHz;
+        turn = turnAt(frame, ToneTurn::Pulse, op);
       }
 #endif
       double offset = 0.0;
@@ -1789,20 +1789,51 @@ struct ControllerWalk : ControllerExpressions {
     if (after) [[unlikely]] {
       r.tones.push_back(*after);
       r.leftLoop = leftLoops - 1;
+      r.ranOutBy = turn->ranOut;
+      r.turns = static_cast<int64_t>(pulseTurns.size());
+      pulseTurns.push_back(turnsOf.lookup(toneRoots(op->getOperand(2))));
+      pulseTurns.back().push_back(std::move(*turn));
+    } else if (leftLoops) [[unlikely]] {
+      r.ranOutBy = ranOutSets(op);
     }
-    if (leftLoops) [[unlikely]]
-      noteRanOut(r, op, detuned);
 #endif
     if (track && kind[0] != 'w')
       trackPlayed(op);
   }
 
 #if PULSE_BINDINGS_LEAVES
-  /// `r`, the record of `op`, with each set of the loops walked so far that
-  /// moves it where they run their rounds out (ControllerRecord::ranOutBy),
-  /// and its tone's offset from its tone's own frequency (`detuned`).
-  [[gnu::cold, gnu::noinline]] void
-  noteRanOut(ControllerRecord &r, mlir::Operation *op, double detuned) {
+  /// A place a tone's phase is counted over after a loop left at run time,
+  /// and the tone up to it: how much higher than the frequency its phase is
+  /// counted from it is (`detuned`, NaN where not known), how it follows
+  /// where the latest of the `loop` loops walked left it (Frame::follows,
+  /// `loop` the number of that one, -1 before any), and how many cycles
+  /// later than placed the place is for each set of loops that runs out
+  /// (`ranOut`, as ControllerRecord::ranOutBy). A tone that turns at another
+  /// rate before it than after it gains another phase where the two places
+  /// move apart.
+  struct ToneTurn {
+    /// A change of the tone; a set_phase, which starts its phase anew (in an
+    /// arm of a branch, on that arm); a loop left there (the one after
+    /// `loop`); a pulse.
+    enum Kind : uint8_t { Change, SetPhase, SetPhaseInArm, Left, Pulse };
+    double detuned;
+    uint8_t follows;
+    Kind kind;
+    int64_t loop;
+    llvm::ArrayRef<int64_t> by;
+    std::vector<int64_t> ranOut;
+  };
+  /// Each tone's places so far, by its root; where the loop walked is left
+  /// in its first round (as leftFirst); and each pulse's
+  /// (ControllerRecord::turns), itself the last.
+  llvm::DenseMap<mlir::Operation *, std::vector<ToneTurn>> turnsOf, turnsFirst;
+  std::vector<std::vector<ToneTurn>> pulseTurns;
+
+  /// Each set of the loops walked so far that moves `op` where they run
+  /// their rounds out (ControllerRecord::ranOutBy).
+  [[gnu::cold, gnu::noinline]] std::vector<int64_t>
+  ranOutSets(mlir::Operation *op) const {
+    std::vector<int64_t> out;
     llvm::ArrayRef<int64_t> by = pulse::ranOutCycles(op);
     for (size_t set = 1; set < by.size(); ++set) {
       if (by[set] <= 0)
@@ -1818,11 +1849,41 @@ struct ControllerWalk : ControllerExpressions {
         }
       if (!walked)
         continue;
-      r.ranOutBy.push_back(static_cast<int64_t>(numbers.size()));
-      r.ranOutBy.insert(r.ranOutBy.end(), numbers.begin(), numbers.end());
-      r.ranOutBy.push_back(by[set]);
-      r.detuned = detuned;
+      out.push_back(static_cast<int64_t>(numbers.size()));
+      out.insert(out.end(), numbers.begin(), numbers.end());
+      out.push_back(by[set]);
     }
+    return out;
+  }
+
+  /// The place `op` is, with `tone` as it is up to there.
+  [[gnu::cold, gnu::noinline]] ToneTurn
+  turnAt(const Frame &tone, ToneTurn::Kind kind, mlir::Operation *op) const {
+    return {tone.frequencyHz - tone.frameFrequencyHz,
+            tone.follows,
+            kind,
+            leftLoops - 1,
+            pulse::ranOutCycles(op),
+            ranOutSets(op)};
+  }
+
+  /// Notes a change `op` of the tone `root`, `tone` until then. Places that
+  /// move alike count as one: a tone changed again and again there keeps
+  /// the first.
+  [[gnu::cold, gnu::noinline]] void
+  noteTurn(mlir::Operation *root, const Frame &tone, mlir::Operation *op) {
+    std::vector<ToneTurn> &all = turnsOf[root];
+    bool sets = mlir::isa<pulse::SetPhaseOp>(op);
+    if (sets && ifDepth == 0)
+      all.clear();
+    else if (!sets && !all.empty() && all.back().kind != ToneTurn::Left &&
+             all.back().by == pulse::ranOutCycles(op))
+      return;
+    all.push_back(turnAt(tone,
+                         !sets          ? ToneTurn::Change
+                         : ifDepth == 0 ? ToneTurn::SetPhase
+                                        : ToneTurn::SetPhaseInArm,
+                         op));
   }
 #endif
 
@@ -2235,6 +2296,7 @@ struct ControllerWalk : ControllerExpressions {
     r.tones = tonesAt(*r.start);
     if (!iteration.empty() && iteration.back() == 0) {
       leftFirst = frames;
+      turnsFirst = turnsOf;
       leftFirstAt = r.start;
       // The tones' phases held now stay where they are: no change later
       // overwrites one in place (owned).
@@ -2291,6 +2353,9 @@ struct ControllerWalk : ControllerExpressions {
     for (mlir::Operation *root : roots) {
       auto first = leftFirst.find(root);
       Frame tone = first != leftFirst.end() ? first->second : startTone(root);
+      std::vector<ToneTurn> &places = turnsFirst[root];
+      places.push_back(turnAt(tone, ToneTurn::Left, leaveIf));
+      --places.back().loop;
       // From here on each tone follows where the loop left it.
       tone.follows = kFrequencyFollows | kPhaseFollows;
       tone.since = *leftFirstAt;
@@ -2298,6 +2363,8 @@ struct ControllerWalk : ControllerExpressions {
     }
     leftAt = leftFirstAt;
     leftFirst.clear();
+    turnsOf = std::move(turnsFirst);
+    turnsFirst.clear();
     leftFirstAt.reset();
     latestLeave = SIZE_MAX;
   }
@@ -2552,6 +2619,11 @@ struct ControllerWalk : ControllerExpressions {
       if (runTime && !tracked.empty())
         frameChange(op, name.drop_front(6));
       std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+#if PULSE_BINDINGS_LEAVES
+      if (leftAt) [[unlikely]]
+        if (!mlir::isa<pulse::ShiftPhaseOp>(op))
+          noteTurn(toneRoots(op->getOperand(0)), frame, op);
+#endif
       // A change that starts before `reach` takes effect there (heldBack).
       if (!(start && *start < frame.reach) ||
           !heldBack(op, frame, name, value, *start)) [[likely]] {
@@ -5624,10 +5696,17 @@ private:
       }
       // Where loops before it run their rounds out: how much later it
       // starts, by loop.
-      if (!r.ranOutBy.empty()) [[unlikely]] {
+      if (!r.ranOutBy.empty()) [[unlikely]]
         put(event, nb::str("ran_out").ptr(), ints(r.ranOutBy));
-        if (!std::isnan(r.detuned))
-          put(event, nb::str("detuned_hz").ptr(), number(r.detuned));
+      if (r.turns >= 0) [[unlikely]] {
+        const auto &all = walk.pulseTurns[r.turns];
+        nb::list out = list(all.size());
+        for (size_t i = 0; i < all.size(); ++i)
+          set(out, i,
+              nb::make_tuple(number(all[i].detuned), integer(all[i].follows),
+                             integer(all[i].kind), integer(all[i].loop),
+                             ints(all[i].ranOut)));
+        put(event, nb::str("turns").ptr(), out);
       }
 #endif
     } else if (r.kind[0] == 'f') {

@@ -89,6 +89,12 @@ inline constexpr llvm::StringLiteral kRunOutReadyAttr = "pulse.run_out_ready";
 /// where that is 0 for every set.
 inline constexpr llvm::StringLiteral kRanOutCyclesAttr = "pulse.ran_out_cycles";
 
+/// On an op under alap whose pulse.ran_out_cycles count where the program
+/// ends on that way too (it is placed as late as that allows): the cycles
+/// of each set that the values it takes make it later by, alone. Absent
+/// where the two are alike.
+inline constexpr llvm::StringLiteral kRanOutLeastAttr = "pulse.ran_out_least";
+
 /// The most loops left at run time whose rounds can run out that a
 /// function's schedule counts the sets of (kRanOutCyclesAttr).
 inline constexpr int64_t kMostRunOutLoops = 8;

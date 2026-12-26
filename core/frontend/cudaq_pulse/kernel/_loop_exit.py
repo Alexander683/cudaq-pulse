@@ -543,9 +543,13 @@ def refused_schedule(schedule: str, builder: Any) -> CompilationError | None:
 
 def unalike_rounds(text: str, schedule: str, builder: Any) -> CompilationError | None:
     """The refusal of a kept loop left at run time whose rounds the
-    schedule *text* failed with could not place alike, or None for any
-    other failure. The loop is the one at the line the text names."""
+    schedule *text* failed with could not place alike, or of more such loops
+    than the schedule counts, or None for any other failure. The loop is the
+    one at the line the text names."""
     kept = vars(builder).get("kept_exits")
+    many = re.search(r"more than (\d+) loops in this kernel can be left while it runs", text)
+    if kept and many:
+        return _too_many_left(int(many[1]), kept)
     marker = "which is left at run time, are not placed alike"
     if not kept or marker not in text:
         return None
@@ -574,6 +578,25 @@ def unalike_rounds(text: str, schedule: str, builder: Any) -> CompilationError |
         f"rounds must be placed alike: {why}",
         code="unsupported_construct",
         fix=fix,
+    )
+    error.pulse_source = (prog, branch)  # type: ignore[attr-defined]
+    from ._emit_errors import add_source_note
+
+    add_source_note(error)
+    return error
+
+
+def _too_many_left(most: int, kept: list[tuple[Any, Any]]) -> CompilationError:
+    """The refusal of a kernel with more than *most* loops left at run time
+    (*kept*, their breaks), at the first past them."""
+    prog, branch = kept[min(most, len(kept) - 1)]
+    error = CompilationError(
+        f"more than {most} loops in this kernel can be left when the program runs: when "
+        "what follows them starts depends on which of them run all their rounds, and the "
+        f"schedule counts that for at most {most} such loops",
+        code="limit_exceeded",
+        fix='split the kernel, or compile with loop_exit="run_out" to run the rest of '
+        "each loop's budget as waits",
     )
     error.pulse_source = (prog, branch)  # type: ignore[attr-defined]
     from ._emit_errors import add_source_note

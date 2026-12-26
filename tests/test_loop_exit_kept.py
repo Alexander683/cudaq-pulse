@@ -183,8 +183,12 @@ def test_more_loops_left_at_run_time_than_the_schedule_counts_are_refused():
     # The times of what follows such loops are counted for each set of them
     # that runs out, at most 2**8 sets.
     program = pulse.compile(reset_nine_times, quantum_system=QS)
-    with pytest.raises(pulse.CompilationError, match="more than 8 loops in this kernel can"):
+    with pytest.raises(pulse.CompilationError, match="more than 8 loops in this kernel") as refused:
         program.lower(Q0, 2)
+    assert refused.value.code == "limit_exceeded"
+    # Said what to do instead, it compiles.
+    run_out = pulse.compile(reset_nine_times, quantum_system=QS, loop_exit="run_out")
+    assert run_out.lower(Q0, 2).timing.exact
 
 
 def test_loop_exit_cycles_delay_what_follows_the_loop():

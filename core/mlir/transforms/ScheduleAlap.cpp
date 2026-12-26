@@ -17702,6 +17702,25 @@ static mlir::LogicalResult checkBlockBudget(pulse::ScheduleBlockOp block,
                      waitedLatency(block, latency));
 }
 
+/// The controller the control system `clocks` gives the line of
+/// `allocation`: -1 where it gives it none.
+[[gnu::cold, gnu::noinline]] static int64_t
+lineOwner(mlir::Operation *allocation, const pulse::ClockAttributes &clocks) {
+  if (!allocation)
+    return -1;
+#if PULSE_COUPLED
+  if (mlir::isa<pulse::GetCouplingLineOp>(allocation))
+    return pulse::couplingFact(allocation, "controller", -1);
+#endif
+  int64_t qudit = pulse::quditOf(allocation);
+  const llvm::SmallVector<int64_t> &owners =
+      mlir::isa<pulse::GetDriveLineOp>(allocation) ? clocks.driveOwner
+                                                   : clocks.readoutOwner;
+  if (qudit < 0 || qudit >= static_cast<int64_t>(owners.size()))
+    return -1;
+  return owners[qudit];
+}
+
 /// Whether `op` plays on a line the control system `clocks` gives another
 /// controller than `controller` (-1: any).
 static bool playsElsewhere(mlir::Operation *op,
@@ -17757,6 +17776,16 @@ struct RunOutReady {
   }
 };
 
+/// Whether `use` is a value a loop starts with that no round reads (a
+/// measurement each round takes anew): it holds nothing in the loop back.
+static bool unreadInit(mlir::OpOperand &use) {
+  auto loop = mlir::dyn_cast<mlir::scf::ForOp>(use.getOwner());
+  if (!loop || use.getOperandNumber() < loop.getNumControlOperands())
+    return false;
+  return !isLineType(use.get().getType()) &&
+         loop.getTiedLoopRegionIterArg(&use).use_empty();
+}
+
 /// What `op` takes from `late`, the values after the loops left at run time
 /// before it, `loops` of them: how many cycles later than placed (at
 /// `start`, or where the latest of those values is ready) it starts for
@@ -17774,8 +17803,9 @@ runOutOf(mlir::Operation *op,
   int64_t from = start.value_or(RunOutReady::kTight);
   bool tight = false;
   llvm::SmallVector<const RunOutReady *, 4> taken;
-  for (mlir::Value operand : op->getOperands())
-    if (auto found = late.find(operand); found != late.end()) {
+  for (mlir::OpOperand &operand : op->getOpOperands())
+    if (auto found = late.find(operand.get());
+        found != late.end() && !unreadInit(operand)) {
       taken.push_back(&found->second);
       if (found->second.ready == RunOutReady::kTight)
         tight = true;
@@ -17824,13 +17854,11 @@ static int64_t lastEndOf(mlir::Operation *op, mlir::func::FuncOp function) {
       return;
     int64_t end = *start;
     auto loops = pulse::enclosingLoops(inner, function);
-    llvm::ArrayRef<int64_t> periods = pulse::periodCycles(inner);
-    for (auto [k, loop] : llvm::enumerate(loops)) {
+    for (auto [loop, period] : llvm::zip(loops, pulse::periodCycles(inner))) {
       int64_t trips = pulse::constantTripCount(loop).value_or(1);
-      int64_t rounds = 0;
-      if (k < periods.size() && trips > 1 &&
-          __builtin_mul_overflow(trips - 1, std::max<int64_t>(0, periods[k]),
-                                 &rounds))
+      int64_t rounds;
+      if (__builtin_mul_overflow(std::max<int64_t>(0, trips - 1),
+                                 std::max<int64_t>(0, period), &rounds))
         rounds = INT64_MAX;
       end = addSaturating(end, rounds);
     }
@@ -17875,6 +17903,8 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
     llvm::SmallVector<int64_t, 4> by;
     std::optional<int64_t> start;
     bool loop;
+    // Under alap: what its values alone make of `by`.
+    llvm::SmallVector<int64_t, 4> least = {};
   };
   llvm::SmallVector<After> after;
   size_t lastLoop = 0;
@@ -17904,6 +17934,7 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
                 "counted for each set of them that runs out";
     op.walk([](mlir::Operation *inner) {
       inner->removeAttr(pulse::kRanOutCyclesAttr);
+      inner->removeAttr(pulse::kRanOutLeastAttr);
     });
     std::optional<int64_t> start =
         op.getNumRegions() ? std::nullopt : pulse::startCycles(&op);
@@ -18016,10 +18047,10 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
       // with its first start and its cycles.
       llvm::SmallVector<const After *, 4> users;
       for (mlir::Value result : entry.op->getResults())
-        for (mlir::Operation *user : result.getUsers()) {
-          mlir::Operation *top = block.findAncestorOpInBlock(*user);
+        for (mlir::OpOperand &use : result.getUses()) {
+          mlir::Operation *top = block.findAncestorOpInBlock(*use.getOwner());
           auto found = top ? entryOf.find(top) : entryOf.end();
-          if (top == entry.op || found == entryOf.end())
+          if (top == entry.op || found == entryOf.end() || unreadInit(use))
             continue;
           if (!llvm::is_contained(users, &after[found->second]))
             users.push_back(&after[found->second]);
@@ -18054,6 +18085,7 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
       for (size_t set = 0; set < by.size(); ++set)
         by[set] = std::max(by[set], least[set]);
       entry.by = std::move(by);
+      entry.least = std::move(least);
     }
   }
   for (After &entry : after) {
@@ -18062,8 +18094,16 @@ noteRunOutStarts(mlir::func::FuncOp function, bool alap, bool isolated) {
       entry.by.front() = 0;
     if (llvm::any_of(entry.by, [](int64_t by) { return by > 0; })) {
       mlir::DenseI64ArrayAttr by = builder.getDenseI64ArrayAttr(entry.by);
+      mlir::DenseI64ArrayAttr least;
+      if (!entry.least.empty()) {
+        entry.least.front() = 0;
+        if (entry.least != entry.by)
+          least = builder.getDenseI64ArrayAttr(entry.least);
+      }
       entry.op->walk([&](mlir::Operation *inner) {
         inner->setAttr(pulse::kRanOutCyclesAttr, by);
+        if (least)
+          inner->setAttr(pulse::kRanOutLeastAttr, least);
       });
     }
   }
@@ -18078,6 +18118,8 @@ using pulse::LeftShifts;
 /// with `controller`, of the ops on its lines and on lines of no known
 /// controller. With `longest`, on the longest path through the loops left
 /// at run time (LeftShifts): what follows each ends as late as it can;
+/// and a line such a loop gives is there no earlier than the loop's end and
+/// its controller's exit cycles, with nothing after it too;
 /// else as scheduled, each left in its first round.
 static int64_t programLength(mlir::func::FuncOp function,
                              const pulse::ClockAttributes *clocks = nullptr,
@@ -18092,8 +18134,21 @@ static int64_t programLength(mlir::func::FuncOp function,
   bool leaves = longest && pulse::leaveIfVerified();
   LeftShifts shifts;
   function.walk([&](mlir::Operation *op) {
-    if (leaves) [[unlikely]]
+    if (leaves) [[unlikely]] {
+      shifts.leaveEnds(
+          op,
+          [&](mlir::Value line, int64_t end) {
+            if (clocks && controller >= 0) {
+              int64_t owner = lineOwner(trace(line), *clocks);
+              if (owner >= 0 && owner != controller)
+                return;
+            }
+            length = std::max(
+                length, addSaturating(end, lines ? lines->ofLine(line) : 0));
+          },
+          trace);
       shifts.note(op, trace);
+    }
     if (!isTimedOp(op) ||
         (clocks && playsElsewhere(op, *clocks, controller, trace)))
       return;
@@ -20368,8 +20423,23 @@ static ControllerLengths controllerLengths(mlir::func::FuncOp function,
   bool leaves = pulse::leaveIfVerified();
   LeftShifts shifts;
   function.walk([&](mlir::Operation *op) {
-    if (leaves) [[unlikely]]
+    if (leaves) [[unlikely]] {
+      shifts.leaveEnds(
+          op,
+          [&](mlir::Value line, int64_t end) {
+            end = addSaturating(end, lines ? lines->ofLine(line) : 0);
+            int64_t owner = lineOwner(trace(line), clocks);
+            if (owner < 0) {
+              lengths.shared = std::max(lengths.shared, end);
+              return;
+            }
+            if (owner >= static_cast<int64_t>(lengths.own.size()))
+              lengths.own.resize(owner + 1, 0);
+            lengths.own[owner] = std::max(lengths.own[owner], end);
+          },
+          trace);
       shifts.note(op, trace);
+    }
     if (!isTimedOp(op))
       return;
     std::optional<int64_t> start = pulse::startCycles(op);
