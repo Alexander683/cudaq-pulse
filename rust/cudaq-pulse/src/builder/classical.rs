@@ -277,7 +277,7 @@ impl KernelBuilder<'_> {
     pub fn is_set(&mut self, measurement: Measurement) -> BuildResult<ClassicalBit> {
         let measurement = self.value_id(measurement.0)?;
         let result = self.reserve(1)?;
-        self.op(packed::write_is_set, &[result, measurement], 0)?;
+        self.emit(packed::write_is_set, &[result, measurement], 0)?;
         Ok(ClassicalBit(self.value(result)))
     }
 
