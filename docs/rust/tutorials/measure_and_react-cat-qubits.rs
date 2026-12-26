@@ -4,8 +4,7 @@
 use std::f64::consts::TAU;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, DriveLine, Kernel, KernelBuilder, Measurement, NS, ReadoutLine,
-    Target, Waveform, compile,
+    BuildResult, CompileOptions, NS, Target, compile, kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
     system::ResidualZZ,
 };
@@ -15,74 +14,57 @@ mod support;
 use support::print_schedule;
 
 // [docs:measurement]
-fn parity_readout(
-    kernel: &mut KernelBuilder<'_>,
-    storage_drive: &mut DriveLine,
-    ancilla_drive: &mut DriveLine,
-    ancilla_readout: &mut ReadoutLine,
-    measurement: Waveform,
-) -> BuildResult<Measurement> {
-    let push = kernel.square(NS.checked_scale(40.0)?, 0.6)?;
-    let quarter_turn = kernel.square(NS.checked_scale(20.0)?, 0.625)?;
-    kernel.drive(storage_drive, push)?;
-    kernel.sync(&mut [(&mut *storage_drive).into(), (&mut *ancilla_drive).into()])?;
-    kernel.drive(ancilla_drive, quarter_turn)?;
-    kernel.wait(&mut *ancilla_drive, NS.checked_scale(480.0)?)?;
-    kernel.drive(ancilla_drive, quarter_turn)?;
-    kernel.sync(&mut [(&mut *ancilla_drive).into(), (&mut *ancilla_readout).into()])?;
-    kernel.readout(ancilla_readout, measurement)
-}
+#[kernel]
+fn measure_parity() -> BuildResult<()> {
+    let storage = qudit(0)?;
+    let ancilla = qudit(4)?;
+    let mut storage_drive = drive_line(&storage)?;
+    let mut ancilla_drive = drive_line(&ancilla)?;
+    let mut ancilla_readout = readout_line(&ancilla)?;
+    let measurement = square(NS.checked_scale(200.0)?, 0.05)?;
+    let push = square(NS.checked_scale(40.0)?, 0.6)?;
+    let quarter_turn = square(NS.checked_scale(20.0)?, 0.625)?;
 
-fn measure_parity(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("measure_parity", target, |kernel| {
-        let storage = kernel.qudit(0)?;
-        let ancilla = kernel.qudit(4)?;
-        let mut storage_drive = kernel.drive_line(&storage)?;
-        let mut ancilla_drive = kernel.drive_line(&ancilla)?;
-        let mut ancilla_readout = kernel.readout_line(&ancilla)?;
-        let measurement = kernel.square(NS.checked_scale(200.0)?, 0.05)?;
-        parity_readout(
-            kernel,
-            &mut storage_drive,
-            &mut ancilla_drive,
-            &mut ancilla_readout,
-            measurement,
-        )?;
-        Ok(())
-    })
+    drive(&mut storage_drive, push)?;
+    sync(&mut storage_drive, &mut ancilla_drive)?;
+    drive(&mut ancilla_drive, quarter_turn)?;
+    wait(&mut ancilla_drive, NS.checked_scale(480.0)?)?;
+    drive(&mut ancilla_drive, quarter_turn)?;
+    sync(&mut ancilla_drive, &mut ancilla_readout)?;
+    readout(&mut ancilla_readout, measurement)?;
+    Ok(())
 }
 // [/docs:measurement]
 
 // [docs:reset]
-fn parity_and_reset(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("parity_and_reset", target, |kernel| {
-        let storage = kernel.qudit(0)?;
-        let ancilla = kernel.qudit(4)?;
-        let mut storage_drive = kernel.drive_line(&storage)?;
-        let mut ancilla_drive = kernel.drive_line(&ancilla)?;
-        let mut ancilla_readout = kernel.readout_line(&ancilla)?;
-        let measurement = kernel.square(NS.checked_scale(200.0)?, 0.05)?;
-        let flip = kernel.square(NS.checked_scale(40.0)?, 0.625)?;
-        let outcome = parity_readout(
-            kernel,
-            &mut storage_drive,
-            &mut ancilla_drive,
-            &mut ancilla_readout,
-            measurement,
-        )?;
+#[kernel]
+fn parity_and_reset() -> BuildResult<()> {
+    let storage = qudit(0)?;
+    let ancilla = qudit(4)?;
+    let mut storage_drive = drive_line(&storage)?;
+    let mut ancilla_drive = drive_line(&ancilla)?;
+    let mut ancilla_readout = readout_line(&ancilla)?;
+    let measurement = square(NS.checked_scale(200.0)?, 0.05)?;
+    let flip = square(NS.checked_scale(40.0)?, 0.625)?;
+    let push = square(NS.checked_scale(40.0)?, 0.6)?;
+    let quarter_turn = square(NS.checked_scale(20.0)?, 0.625)?;
 
-        kernel.sync(&mut [(&mut ancilla_drive).into(), (&mut ancilla_readout).into()])?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive(&mut ancilla_drive, flip)?;
-            }
-            Ok(())
-        })?;
+    drive(&mut storage_drive, push)?;
+    sync(&mut storage_drive, &mut ancilla_drive)?;
+    drive(&mut ancilla_drive, quarter_turn)?;
+    wait(&mut ancilla_drive, NS.checked_scale(480.0)?)?;
+    drive(&mut ancilla_drive, quarter_turn)?;
+    sync(&mut ancilla_drive, &mut ancilla_readout)?;
+    let excited = readout(&mut ancilla_readout, measurement)?;
 
-        kernel.sync(&mut [(&mut ancilla_drive).into(), (&mut ancilla_readout).into()])?;
-        kernel.readout(&mut ancilla_readout, measurement)?;
-        Ok(())
-    })
+    sync(&mut ancilla_drive, &mut ancilla_readout)?;
+    if excited {
+        drive(&mut ancilla_drive, flip)?;
+    }
+
+    sync(&mut ancilla_drive, &mut ancilla_readout)?;
+    readout(&mut ancilla_readout, measurement)?;
+    Ok(())
 }
 // [/docs:reset]
 

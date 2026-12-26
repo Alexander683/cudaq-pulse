@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Gate, Kernel, Target, compile,
+    BuildResult, CompileOptions, Gate, Target, compile, kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
 };
 
@@ -11,48 +11,43 @@ mod support;
 use support::print_schedule;
 
 // [docs:measurement]
-fn measure_superposition(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("measure_superposition", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive_line = kernel.drive_line(&qudit)?;
-        let mut readout_line = kernel.readout_line(&qudit)?;
-        let half_flip = drive_line.calibration(kernel, Gate::X90, [0, 1])?;
-        let measurement = readout_line.calibration(kernel, [0, 1])?;
+#[kernel]
+fn measure_superposition() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    let mut readout_line = readout_line(&qudit)?;
+    let half_flip = drive_calibration(&drive_line, Gate::X90, [0, 1])?;
+    let measurement = readout_calibration(&readout_line, [0, 1])?;
 
-        kernel.drive_calibrated(&mut drive_line, half_flip)?;
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.readout_calibrated(&mut readout_line, measurement)?;
-        Ok(())
-    })
+    drive_calibrated(&mut drive_line, half_flip)?;
+    sync(&mut drive_line, &mut readout_line)?;
+    readout_calibrated(&mut readout_line, measurement)?;
+    Ok(())
 }
 // [/docs:measurement]
 
 // [docs:reset]
-fn active_reset(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("active_reset", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive_line = kernel.drive_line(&qudit)?;
-        let mut readout_line = kernel.readout_line(&qudit)?;
-        let flip = drive_line.calibration(kernel, Gate::X, [0, 1])?;
-        let half_flip = drive_line.calibration(kernel, Gate::X90, [0, 1])?;
-        let measurement = readout_line.calibration(kernel, [0, 1])?;
+#[kernel]
+fn active_reset() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    let mut readout_line = readout_line(&qudit)?;
+    let flip = drive_calibration(&drive_line, Gate::X, [0, 1])?;
+    let half_flip = drive_calibration(&drive_line, Gate::X90, [0, 1])?;
+    let measurement = readout_calibration(&readout_line, [0, 1])?;
 
-        kernel.drive_calibrated(&mut drive_line, half_flip)?;
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        let outcome = kernel.readout_calibrated(&mut readout_line, measurement)?;
+    drive_calibrated(&mut drive_line, half_flip)?;
+    sync(&mut drive_line, &mut readout_line)?;
+    let excited = readout_calibrated(&mut readout_line, measurement)?;
 
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive_calibrated(&mut drive_line, flip)?;
-            }
-            Ok(())
-        })?;
+    sync(&mut drive_line, &mut readout_line)?;
+    if excited {
+        drive_calibrated(&mut drive_line, flip)?;
+    }
 
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.readout_calibrated(&mut readout_line, measurement)?;
-        Ok(())
-    })
+    sync(&mut drive_line, &mut readout_line)?;
+    readout_calibrated(&mut readout_line, measurement)?;
+    Ok(())
 }
 // [/docs:reset]
 

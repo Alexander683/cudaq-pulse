@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, NS, Target, US, compile,
+    BuildResult, CompileOptions, NS, Target, US, compile, kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
 };
 
@@ -11,48 +11,43 @@ mod support;
 use support::print_schedule;
 
 // [docs:measurement]
-fn measure_superposition(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("measure_superposition", target, |kernel| {
-        let atom = kernel.qudit(0)?;
-        let mut drive_line = kernel.drive_line(&atom)?;
-        let mut readout_line = kernel.readout_line(&atom)?;
-        let half_flip = kernel.square(NS.checked_scale(125.0)?, 1.0)?;
-        let image = kernel.square(US.checked_scale(10.0)?, 0.1)?;
+#[kernel]
+fn measure_superposition() -> BuildResult<()> {
+    let atom = qudit(0)?;
+    let mut drive_line = drive_line(&atom)?;
+    let mut readout_line = readout_line(&atom)?;
+    let half_flip = square(NS.checked_scale(125.0)?, 1.0)?;
+    let image = square(US.checked_scale(10.0)?, 0.1)?;
 
-        kernel.drive(&mut drive_line, half_flip)?;
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.readout(&mut readout_line, image)?;
-        Ok(())
-    })
+    drive(&mut drive_line, half_flip)?;
+    sync(&mut drive_line, &mut readout_line)?;
+    readout(&mut readout_line, image)?;
+    Ok(())
 }
 // [/docs:measurement]
 
 // [docs:reset]
-fn active_reset(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("active_reset", target, |kernel| {
-        let atom = kernel.qudit(0)?;
-        let mut drive_line = kernel.drive_line(&atom)?;
-        let mut readout_line = kernel.readout_line(&atom)?;
-        let half_flip = kernel.square(NS.checked_scale(125.0)?, 1.0)?;
-        let flip = kernel.square(NS.checked_scale(250.0)?, 1.0)?;
-        let image = kernel.square(US.checked_scale(10.0)?, 0.1)?;
+#[kernel]
+fn active_reset() -> BuildResult<()> {
+    let atom = qudit(0)?;
+    let mut drive_line = drive_line(&atom)?;
+    let mut readout_line = readout_line(&atom)?;
+    let half_flip = square(NS.checked_scale(125.0)?, 1.0)?;
+    let flip = square(NS.checked_scale(250.0)?, 1.0)?;
+    let image = square(US.checked_scale(10.0)?, 0.1)?;
 
-        kernel.drive(&mut drive_line, half_flip)?;
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        let outcome = kernel.readout(&mut readout_line, image)?;
+    drive(&mut drive_line, half_flip)?;
+    sync(&mut drive_line, &mut readout_line)?;
+    let in_rydberg_level = readout(&mut readout_line, image)?;
 
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.if_(outcome, |kernel, in_rydberg_level| {
-            if in_rydberg_level {
-                kernel.drive(&mut drive_line, flip)?;
-            }
-            Ok(())
-        })?;
+    sync(&mut drive_line, &mut readout_line)?;
+    if in_rydberg_level {
+        drive(&mut drive_line, flip)?;
+    }
 
-        kernel.sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
-        kernel.readout(&mut readout_line, image)?;
-        Ok(())
-    })
+    sync(&mut drive_line, &mut readout_line)?;
+    readout(&mut readout_line, image)?;
+    Ok(())
 }
 // [/docs:reset]
 
