@@ -3,45 +3,40 @@
 
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Kernel, NS, Target, compile,
+    CompileOptions, NS, Target, compile, kernel,
 };
 
 // [docs:follow]
-fn follow(chip: &Target) -> BuildResult<Kernel<'_>> {
+#[kernel]
+fn follow(clock: f64) -> BuildResult<()> {
     let mut next_gap = ClassicalFunction::new("next_gap", 212.0);
     next_gap.args = vec![ClassicalType::Bits(1)];
     next_gap.results = vec![ClassicalType::F64];
-    Kernel::new("follow", chip, |kernel| {
-        let a = kernel.qudit(0)?;
-        let b = kernel.qudit(1)?;
-        let mut drive_a = kernel.drive_line(&a)?;
-        let mut drive_b = kernel.drive_line(&b)?;
-        let mut readout_b = kernel.readout_line(&b)?;
-        let probe = kernel.square(NS.checked_scale(400.0)?, 0.05)?;
-        let outcome = kernel.readout(&mut readout_b, probe)?;
-        let mut request =
-            kernel.submit_classical(&next_gap, &[ClassicalArgument::Measurements(&[outcome])])?;
-        let reply = kernel.wait_classical(&mut request, None)?;
-        let [ClassicalAnswer::Number(gap_ns)] = reply.answers.as_slice() else {
-            unreachable!("next_gap returns one number");
-        };
-        let clock = chip.clock_ghz();
-        let lower = NS.checked_scale(20.0)?.to_cycles(clock)?;
-        let upper = NS.checked_scale(100.0)?.to_cycles(clock)?;
-        kernel.variable_wait(&mut drive_b, gap_ns.clone() * clock, lower, Some(upper))?;
-        let pulse_b = kernel.square(NS.checked_scale(40.0)?, 0.2)?;
-        kernel.drive(&mut drive_b, pulse_b)?;
-        kernel.sync(&mut [(&mut drive_a).into(), (&mut drive_b).into()])?;
-        let pulse_a = kernel.square(NS.checked_scale(20.0)?, 0.2)?;
-        kernel.drive(&mut drive_a, pulse_a)
-    })
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut drive_a = drive_line(&a)?;
+    let mut drive_b = drive_line(&b)?;
+    let mut readout_b = readout_line(&b)?;
+    let probe = square(NS.checked_scale(400.0)?, 0.05)?;
+    let outcome = readout(&mut readout_b, probe)?;
+    let mut request = submit_classical(&next_gap, &[ClassicalArgument::Measurements(&[outcome])])?;
+    let reply = wait_classical(&mut request, None)?;
+    let [ClassicalAnswer::Number(gap_ns)] = reply.answers.as_slice() else {
+        unreachable!("next_gap returns one number");
+    };
+    let lower = NS.checked_scale(20.0)?.to_cycles(clock)?;
+    let upper = NS.checked_scale(100.0)?.to_cycles(clock)?;
+    variable_wait(&mut drive_b, gap_ns.clone() * clock, lower, Some(upper))?;
+    drive(&mut drive_b, square(NS.checked_scale(40.0)?, 0.2)?)?;
+    sync(&mut drive_a, &mut drive_b)?;
+    drive(&mut drive_a, square(NS.checked_scale(20.0)?, 0.2)?)
 }
 // [/docs:follow]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("follow"); // docs:hide
     let chip = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
-    let kernel = follow(&chip)?;
+    let kernel = follow(&chip, chip.clock_ghz())?;
 
     // [docs:timing]
     docs_snippets::region("timing"); // docs:hide

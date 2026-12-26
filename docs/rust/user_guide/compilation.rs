@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BlockPolicy, CompileOptions, EventKind, Gate, IrLevel, Kernel, LoadOptions,
-    LoadValue, Module, NS, Param, ReadOptions, Schedule, Scheduled, Target, compile,
+    Argument, BlockPolicy, CompileOptions, EventKind, Gate, IrLevel, LoadOptions, LoadValue,
+    LoopMode, Module, NS, Param, ReadOptions, Schedule, Scheduled, Target, compile,
     export::{ControllerProgram, ExportOptions},
-    load,
+    kernel, load,
     simulation::{CpuProgramOptions, SimOptions, simulate, simulate_sweep},
     system::QuantumSystem,
 };
@@ -15,14 +15,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:lower]
     docs_snippets::region("lower"); // docs:hide
     let target = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
-    let rabi = Kernel::new("rabi", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&qudit)?;
+    #[kernel]
+    fn rabi() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
-        let envelope =
-            kernel.gaussian(NS.checked_scale(20.0)?, &amplitude, NS.checked_scale(5.0)?)?;
-        kernel.drive(&mut line, envelope)
-    })?;
+        let envelope = gaussian(NS.checked_scale(20.0)?, &amplitude, NS.checked_scale(5.0)?)?;
+        drive(&mut line, envelope)?;
+    }
+    let rabi = rabi(&target)?;
     let compiled = compile(&rabi, &CompileOptions::default())?;
     let scheduled = compiled.lower(&[Argument::Float(0.3)])?;
     print!("{}", scheduled.mlir(IrLevel::Pulse)?);
@@ -46,16 +47,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:duration_budget]
     docs_snippets::region("duration_budget"); // docs:hide
-    let repeated = Kernel::new("repeated", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&qudit)?;
-        kernel.repeat(0, 10_000, 1, |kernel| {
-            kernel.block(BlockPolicy::Asap, "round", Some(2_000), |kernel| {
-                let envelope = kernel.square(2_001, 0.1)?;
-                kernel.drive(&mut line, envelope)
-            })
-        })
-    })?;
+    #[kernel]
+    fn repeated() {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        repeat(0..10_000, LoopMode::Recorded, {
+            block(BlockPolicy::Asap, "round", Some(2_000), {
+                drive(&mut line, square(2_001, 0.1)?)?;
+            })?;
+        })?;
+    }
+    let repeated = repeated(&target)?;
     let over_budget = compile(&repeated, &CompileOptions::default()).unwrap_err();
     assert!(over_budget.to_string().contains("2000"));
     // [/docs:duration_budget]
@@ -86,20 +88,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:shot_records]
     docs_snippets::region("shot_records"); // docs:hide
-    let two_readouts = Kernel::new("two_readouts", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let half = drive.calibration(builder, Gate::X90, [0, 1])?;
-        let ro = readout.calibration(builder, [0, 1])?;
+    #[kernel]
+    fn two_readouts() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let half = drive_calibration(&control, Gate::X90, [0, 1])?;
+        let ro = readout_calibration(&acquisition, [0, 1])?;
         for _ in 0..2 {
-            builder.drive_calibrated(&mut drive, half)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            builder.readout_calibrated(&mut readout, ro)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
+            drive_calibrated(&mut control, half)?;
+            sync(&mut control, &mut acquisition)?;
+            readout_calibrated(&mut acquisition, ro)?;
+            sync(&mut control, &mut acquisition)?;
         }
-        Ok(())
-    })?;
+    }
+    let two_readouts = two_readouts(&target)?;
     let program = compile(&two_readouts, &CompileOptions::default())?.lower(&[])?;
     let shots = simulate(
         &program,

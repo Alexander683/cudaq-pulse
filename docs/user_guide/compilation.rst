@@ -18,8 +18,8 @@ Compile and Inspect a Program
 
 .. lang-only:: rust
 
-   Record the kernel with ``Kernel::new``, compile it for a ``Target``, and
-   call ``lower`` with concrete arguments to get a schedule. The
+   Define a ``#[kernel]`` function and call it with a ``Target``. Compile the
+   returned kernel, then call ``lower`` with concrete arguments to get a schedule. The
    :download:`complete Rust example <../rust/user_guide/compilation.rs>` uses
    the :download:`transmon target <../rust/targets/transmon_surface17.json>`.
 
