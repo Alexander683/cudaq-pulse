@@ -129,10 +129,13 @@ pub(crate) fn check_status(status: sys::cqp_status) -> Result<(), Error> {
 }
 
 pub(crate) fn c_string(text: &str, argument: &'static str) -> Result<CString, Error> {
-    CString::new(text).map_err(|error| Error::InteriorNul {
+    let value = CString::new(text).map_err(|error| Error::InteriorNul {
         argument,
         position: error.nul_position(),
-    })
+    })?;
+    #[cfg(feature = "count-ffi")]
+    sys::ffi_metrics::record_c_string_bytes(text.len());
+    Ok(value)
 }
 
 fn string_pointers(strings: &[CString]) -> Vec<*const c_char> {

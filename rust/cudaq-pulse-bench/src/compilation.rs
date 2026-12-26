@@ -158,10 +158,16 @@ impl PreparedCompilation {
         self.lower(&self.build())
     }
 
-    /// Record and compile one program with the native boundary counters enabled.
+    /// Record the input to a sample of the native compiler boundary.
     #[cfg(feature = "count-ffi")]
-    pub fn run_counted_sample(&self) {
-        black_box(self.run_one());
+    pub fn record_counted_input(&self) -> Kernel<'_> {
+        self.build()
+    }
+
+    /// Compile one recorded input with the native boundary counters enabled.
+    #[cfg(feature = "count-ffi")]
+    pub fn run_counted_compile(&self, kernel: &Kernel<'_>) {
+        black_box(self.lower(kernel));
     }
 
     pub fn run(&self) {
