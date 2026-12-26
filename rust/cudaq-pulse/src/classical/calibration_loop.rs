@@ -67,12 +67,16 @@ impl std::error::Error for LoopError {
 #[doc = include_str!("../python_links/classical/calibration_loop/Update.md")]
 pub struct Update {
     /// Parameter that changed.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Update/name.md")]
     pub name: String,
     /// New finite value.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Update/value.md")]
     pub value: f64,
     /// Store version after the update.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Update/version.md")]
     pub version: usize,
     /// Iteration that made the change, when provided.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Update/iteration.md")]
     pub iteration: Option<i64>,
 }
 
@@ -263,16 +267,22 @@ impl ParameterReader {
 #[doc = include_str!("../python_links/classical/calibration_loop/Estimate.md")]
 pub struct Estimate {
     /// Index of the loop iteration.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Estimate/iteration.md")]
     pub iteration: i64,
     /// Quantity being estimated.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Estimate/name.md")]
     pub name: String,
     /// Estimated value.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Estimate/value.md")]
     pub value: f64,
     /// Estimated standard deviation, when known.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Estimate/uncertainty.md")]
     pub uncertainty: Option<f64>,
     /// Actual value, when known.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Estimate/truth.md")]
     pub truth: Option<f64>,
     /// Elapsed time in seconds, when recorded.
+    #[doc = include_str!("../python_links/classical/calibration_loop/Estimate/time_s.md")]
     pub time_s: Option<f64>,
 }
 

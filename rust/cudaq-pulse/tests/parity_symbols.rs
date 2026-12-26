@@ -246,3 +246,43 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::wire::Response::encode;
     let _ = cudaq_pulse::wire::Schema::new;
 }
+
+#[test]
+fn parity_public_fields() {
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
+        let _ = &record.iteration;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
+        let _ = &record.name;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
+        let _ = &record.time_s;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
+        let _ = &record.truth;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
+        let _ = &record.uncertainty;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
+        let _ = &record.value;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Update| {
+        let _ = &record.iteration;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Update| {
+        let _ = &record.name;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Update| {
+        let _ = &record.value;
+    };
+    let _ = |record: &cudaq_pulse::classical::calibration_loop::Update| {
+        let _ = &record.version;
+    };
+    let _ = |record: &cudaq_pulse::system::Amplifier| {
+        let _ = &record.gain_db;
+    };
+    let _ = |record: &cudaq_pulse::system::Amplifier| {
+        let _ = &record.noise_temperature_k;
+    };
+}

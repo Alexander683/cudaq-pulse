@@ -56,6 +56,28 @@ def test_language_waiver_requires_a_compiled_rust_alternative():
     assert "pub use cudaq_pulse::builder::Kernel" in tools["render_rust_symbols"]({name: entry})
 
 
+def test_public_field_parity_compiles_the_field_access():
+    tools = checker()
+    name = "cudaq_pulse.Estimate.truth"
+    entry = {
+        "status": "done",
+        "rust": "cudaq_pulse::Estimate::truth",
+        "rust_kind": "field",
+        "test": "estimate::field_oracle",
+    }
+    assert tools["check_symbols"]({name}, {name: entry}) == []
+    rendered = tools["render_rust_symbols"]({name: entry})
+    assert "fn parity_public_fields()" in rendered
+    assert "|record: &cudaq_pulse::Estimate|" in rendered
+    assert "let _ = &record.truth;" in rendered
+    assert "pub use" not in rendered
+    invalid = {**entry, "rust": "cudaq_pulse::truth"}
+    assert any(
+        "type path followed by a field" in error
+        for error in tools["check_symbols"]({name}, {name: invalid})
+    )
+
+
 def test_strict_inventory_records_generated_dataclass_api(tmp_path):
     tools = checker()
     package = tmp_path / tools["PACKAGE"]

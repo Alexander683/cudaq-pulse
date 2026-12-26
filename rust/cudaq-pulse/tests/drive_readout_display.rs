@@ -43,12 +43,18 @@ fn drive_and_readout_display_match_python() {
         assert_eq!(actual.len(), case.amplifiers.len(), "{}", case.case);
         for (stage, expected) in actual.into_iter().zip(case.amplifiers) {
             assert_eq!(
-                stage,
-                Amplifier::new(expected.gain_db, expected.noise_temperature_k),
+                [stage.gain_db, stage.noise_temperature_k],
+                [expected.gain_db, expected.noise_temperature_k],
                 "{}",
                 case.case,
             );
             assert_eq!(stage.to_string(), expected.text, "{}", case.case);
+            assert_eq!(
+                Amplifier::new(expected.gain_db, expected.noise_temperature_k).to_string(),
+                expected.text,
+                "{}",
+                case.case,
+            );
         }
     }
 }

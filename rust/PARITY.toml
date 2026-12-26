@@ -3,8 +3,9 @@
 
 # Python public names and their Rust parity status.
 # Pending entries can be added by Python contributors as public APIs change.
-# Done entries include the rust path, the parity test and, for an associated
-# item, rust_kind = "value". Generic functions can give rust_arg_types in
+# Done entries include the Rust path and the parity test. Associated values
+# use rust_kind = "value". Public struct fields use rust_kind = "field" with
+# the type path followed by the field name. Generic functions can give rust_arg_types in
 # signature order, including the receiver for methods. A type can be a path,
 # a path with a 'static lifetime, a simple function pointer, or "_" for
 # inference. Waived entries record the reason and approval.
@@ -712,12 +713,12 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.classical.emulation.Transport.jitter_ns" = { status = "pending" }
 "cudaq_pulse.classical.emulation.UdpChannel.call" = { status = "pending", options = { "function" = { status = "pending" }, "request" = { status = "pending" } } }
 "cudaq_pulse.classical.emulation.UdpChannel.close" = { status = "pending" }
-"cudaq_pulse.classical.loop.Estimate.iteration" = { status = "pending" }
-"cudaq_pulse.classical.loop.Estimate.name" = { status = "pending" }
-"cudaq_pulse.classical.loop.Estimate.time_s" = { status = "pending" }
-"cudaq_pulse.classical.loop.Estimate.truth" = { status = "pending" }
-"cudaq_pulse.classical.loop.Estimate.uncertainty" = { status = "pending" }
-"cudaq_pulse.classical.loop.Estimate.value" = { status = "pending" }
+"cudaq_pulse.classical.loop.Estimate.iteration" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Estimate::iteration", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Estimate.name" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Estimate::name", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Estimate.time_s" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Estimate::time_s", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Estimate.truth" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Estimate::truth", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Estimate.uncertainty" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Estimate::uncertainty", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Estimate.value" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Estimate::value", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
 "cudaq_pulse.classical.loop.EstimateLog.extend" = { status = "pending", options = { "entries" = { status = "pending" } } }
 "cudaq_pulse.classical.loop.EstimateLog.from_json" = { status = "pending", options = { "text" = { status = "pending" } } }
 "cudaq_pulse.classical.loop.EstimateLog.record" = { status = "pending", options = { "iteration" = { status = "pending" }, "name" = { status = "pending" }, "time_s" = { status = "pending" }, "truth" = { status = "pending" }, "uncertainty" = { status = "pending" }, "value" = { status = "pending" } } }
@@ -729,10 +730,10 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.classical.loop.ParameterStore.snapshot" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::ParameterStore::snapshot", test = "rust/cudaq-pulse/tests/calibration_loop.rs::parameter_updates_preserve_order_and_advance_each_version", milestone = "M12", rust_kind = "value" }
 "cudaq_pulse.classical.loop.ParameterStore.update" = { status = "pending", options = { "iteration" = { status = "pending" }, "values" = { status = "pending" } } }
 "cudaq_pulse.classical.loop.ParameterStore.values" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::ParameterStore::values", test = "rust/cudaq-pulse/tests/calibration_loop.rs::parameter_updates_preserve_order_and_advance_each_version", milestone = "M12", rust_kind = "value" }
-"cudaq_pulse.classical.loop.Update.iteration" = { status = "pending" }
-"cudaq_pulse.classical.loop.Update.name" = { status = "pending" }
-"cudaq_pulse.classical.loop.Update.value" = { status = "pending" }
-"cudaq_pulse.classical.loop.Update.version" = { status = "pending" }
+"cudaq_pulse.classical.loop.Update.iteration" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Update::iteration", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Update.name" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Update::name", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Update.value" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Update::value", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.classical.loop.Update.version" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop::Update::version", test = "rust/cudaq-pulse/tests/calibration_loop.rs::calibration_records_and_diagnostics_match_python_display", milestone = "M12", rust_kind = "field" }
 "cudaq_pulse.compiler.Acquisition.detector" = { status = "pending" }
 "cudaq_pulse.compiler.Acquisition.index" = { status = "pending" }
 "cudaq_pulse.compiler.Acquisition.levels" = { status = "pending" }
@@ -1116,8 +1117,8 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.kernel.ir_builder.SymbolicValueError" = { status = "pending" }
 "cudaq_pulse.mypy_plugin.CudaqPulsePlugin.get_additional_deps" = { status = "pending", options = { "file" = { status = "pending" } } }
 "cudaq_pulse.mypy_plugin.CudaqPulsePlugin.report_config_data" = { status = "pending", options = { "ctx" = { status = "pending" } } }
-"cudaq_pulse.quantum_systems.Amplifier.gain_db" = { status = "pending" }
-"cudaq_pulse.quantum_systems.Amplifier.noise_temperature_k" = { status = "pending" }
+"cudaq_pulse.quantum_systems.Amplifier.gain_db" = { status = "done", rust = "cudaq_pulse::system::Amplifier::gain_db", test = "rust/cudaq-pulse/tests/drive_readout_display.rs::drive_and_readout_display_match_python", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.quantum_systems.Amplifier.noise_temperature_k" = { status = "done", rust = "cudaq_pulse::system::Amplifier::noise_temperature_k", test = "rust/cudaq-pulse/tests/drive_readout_display.rs::drive_and_readout_display_match_python", milestone = "M12", rust_kind = "field" }
 "cudaq_pulse.quantum_systems.Amplifier.replace" = { status = "pending" }
 "cudaq_pulse.quantum_systems.Calibration.charge_coupling_hz" = { status = "pending", options = { "pair" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.Calibration.circuit" = { status = "pending", options = { "qudit" = { status = "pending" } } }

@@ -536,10 +536,13 @@ def check_symbols(
             errors.append(f"{PARITY}: {name} needs a waiver reason and owner approval")
         if entry["status"] == "done":
             rust_path = entry.get("rust")
+            rust_kind = entry.get("rust_kind", "item")
             if not isinstance(rust_path, str) or _RUST_PATH.fullmatch(rust_path) is None:
                 errors.append(f"{PARITY}: {name} needs a qualified rust path")
-            if entry.get("rust_kind", "item") not in ("item", "value"):
-                errors.append(f'{PARITY}: {name} rust_kind must be "item" or "value"')
+            elif rust_kind == "field" and rust_path.count("::") < 2:
+                errors.append(f"{PARITY}: {name} needs a Rust type path followed by a field")
+            if rust_kind not in ("item", "value", "field"):
+                errors.append(f'{PARITY}: {name} rust_kind must be "item", "value", or "field"')
             if not isinstance(entry.get("test"), str) or not entry["test"].strip():
                 errors.append(f"{PARITY}: {name} needs a parity test")
     return errors
@@ -555,6 +558,7 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
     ]
     imports = set()
     values = set()
+    fields = set()
     for entry in data.values():
         for row in [entry, *entry.get("options", {}).values()]:
             if row.get("status") == "waived" and row.get("category") == "language":
@@ -567,8 +571,11 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
                     imports.add(path)
         if entry["status"] == "done":
             path = entry["rust"]
-            if entry.get("rust_kind") == "value":
+            kind = entry.get("rust_kind", "item")
+            if kind == "value":
                 values.add((path, tuple(entry.get("rust_arg_types", ()))))
+            elif kind == "field":
+                fields.add(path)
             else:
                 imports.add(path)
     if imports:
@@ -587,6 +594,18 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
                 lines.extend((f"    let _{annotation} =", f"        {path};"))
             else:
                 lines.append(binding)
+        lines.append("}")
+    if fields:
+        lines.extend(["", "#[test]", "fn parity_public_fields() {"])
+        for path in sorted(fields):
+            owner, field = path.rsplit("::", 1)
+            lines.extend(
+                [
+                    f"    let _ = |record: &{owner}| {{",
+                    f"        let _ = &record.{field};",
+                    "    };",
+                ]
+            )
         lines.append("}")
     return "\n".join(lines) + "\n"
 

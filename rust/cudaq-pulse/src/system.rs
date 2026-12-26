@@ -130,8 +130,10 @@ pub struct Drive {
 #[doc = include_str!("python_links/system/Amplifier.md")]
 pub struct Amplifier {
     /// The stage's power gain in decibels.
+    #[doc = include_str!("python_links/system/Amplifier/gain_db.md")]
     pub gain_db: f64,
     /// The input-referred noise temperature in kelvin.
+    #[doc = include_str!("python_links/system/Amplifier/noise_temperature_k.md")]
     pub noise_temperature_k: f64,
 }
 
