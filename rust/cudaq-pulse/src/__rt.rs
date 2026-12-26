@@ -4,11 +4,23 @@
 use std::ops::Range;
 
 use crate::{
-    BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, KernelBuilder, LoopMode,
-    Measurement,
+    BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Kernel, KernelBuilder,
+    LoopMode, Measurement, Target,
 };
 
+pub use crate::builder::KernelBuilder as Recorder;
+
 const DEFAULT_UNROLL_THRESHOLD: usize = 8;
+
+/// Record the body produced by the kernel attribute.
+#[inline]
+pub fn record<'a>(
+    name: &str,
+    target: &'a Target,
+    body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
+) -> BuildResult<Kernel<'a>> {
+    Kernel::new(name, target, body)
+}
 
 /// Use the default tracing threshold to record or unroll a fixed-shape range.
 #[track_caller]

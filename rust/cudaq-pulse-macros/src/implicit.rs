@@ -33,7 +33,7 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
     };
     let span = name.span();
     function.block = parse_quote_spanned! {span=> {
-        ::cudaq_pulse::Kernel::new(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
+        ::cudaq_pulse::__rt::record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
     }};
     function
         .sig
@@ -55,7 +55,7 @@ pub(super) fn lower_calls(body: &mut Block, builder: &Ident) {
 }
 
 pub(super) fn wrap_helper(function: &mut ItemFn, builder: &Ident) {
-    let recorder: FnArg = parse_quote!(#builder: &mut ::cudaq_pulse::KernelBuilder<'_>);
+    let recorder: FnArg = parse_quote!(#builder: &mut ::cudaq_pulse::__rt::Recorder<'_>);
     function.sig.inputs.insert(0, recorder);
     if matches!(function.sig.output, ReturnType::Default) {
         let body = &function.block;
@@ -103,7 +103,7 @@ impl Operations<'_> {
         let values = arguments.iter();
         parse_quote_spanned! {span=> #(#attrs)*
             {
-                let #invoke = |#(#parameters,)* #recorder: &mut ::cudaq_pulse::KernelBuilder<'_>|
+                let #invoke = |#(#parameters,)* #recorder: &mut ::cudaq_pulse::__rt::Recorder<'_>|
                     #function(#recorder, #(#parameters),*);
                 #invoke(#(#values,)* #builder)
             }
@@ -209,7 +209,7 @@ impl VisitMut for Operations<'_> {
                     .map(|index| format_ident!("__pulse_arg_{index}", span = Span::mixed_site()))
                     .collect();
                 *expression = parse_quote_spanned! {span=> #(#attrs)*
-                    (|#line: &::cudaq_pulse::#line_type, #(#params,)* #nested: &::cudaq_pulse::KernelBuilder<'_>|
+                    (|#line: &::cudaq_pulse::#line_type, #(#params,)* #nested: &::cudaq_pulse::__rt::Recorder<'_>|
                         #line.calibration(#nested, #(#params),*)) (#receiver, #(#rest,)* &*#builder)
                 };
                 self.lowered += 1;
@@ -302,7 +302,7 @@ impl VisitMut for Operations<'_> {
             let nested = Ident::new("__pulse_op_builder", Span::mixed_site());
             let values = args.iter();
             parse_quote_spanned! {span=> #(#attrs)*
-                (|#(#params,)* #nested: &mut ::cudaq_pulse::KernelBuilder<'_>|
+                (|#(#params,)* #nested: &mut ::cudaq_pulse::__rt::Recorder<'_>|
                     #nested.#method(#(#params),*)) (#(#values,)* #builder)
             }
         };
