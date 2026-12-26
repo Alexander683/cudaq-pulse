@@ -12,5 +12,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+count-ffi = []
+
 [lints]
 workspace = true

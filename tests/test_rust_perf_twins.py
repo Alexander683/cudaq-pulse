@@ -23,6 +23,25 @@ def test_the_python_performance_cases_have_rust_twin_entries():
     assert run_path(str(CHECKER))["main"](["--check-twins"]) == 0
 
 
+def test_the_strict_ledger_requires_hosted_measurements_for_every_case(
+    tmp_path, monkeypatch, capsys
+):
+    from benchmarks.perf_gate import cases
+
+    main = run_path(str(CHECKER))["main"]
+    case = cases.CASES[0]
+    ledger = tmp_path / "twins.toml"
+    ledger.write_text(
+        f'[twins.{case.name}]\nstatus = "pending"\nmilestone = "M17"\n'
+        'capability = "available"\nnote = "The workload is ready to measure."\n'
+    )
+    monkeypatch.setattr(cases, "CASES", (case,))
+    monkeypatch.setitem(main.__globals__, "LEDGER", ledger)
+    assert main(["--check-twins"]) == 0
+    assert main(["--check-twins", "--strict"]) == 1
+    assert f"{case.name} still needs a hosted Rust measurement" in capsys.readouterr().err
+
+
 def test_backend_tree_shapes_match_the_python_gate():
     from benchmarks.rust.capture_backend_trees import capture
 
@@ -40,6 +59,50 @@ def test_a_new_python_case_without_a_rust_twin_entry_fails(monkeypatch, capsys):
 
     assert run_path(str(CHECKER))["main"](["--check-twins"]) == 1
     assert "missing Rust twin entry for injected_python_gate_case" in capsys.readouterr().err
+
+
+def test_rust_gate_prefers_a_verified_main_artifact_and_can_bootstrap_from_staging(monkeypatch):
+    filename = ROOT / "tools" / "rust-callgrind-baseline.py"
+    resolver = run_path(str(filename))
+    baseline = resolver["baseline"]
+    repository = "owner/repo"
+    stage, stable, fork = "staging/rust-frontend", "main", "someone/fork"
+    records = {1: (stage, repository), 2: (stable, repository), 3: (stable, fork)}
+
+    def api(endpoint, *_):
+        if endpoint.endswith("/artifacts"):
+            return {
+                "artifacts": [
+                    {
+                        "name": "rust-callgrind-linux-x86_64",
+                        "id": run_id * 10,
+                        "created_at": f"2026-12-2{run_id}",
+                        "workflow_run": {
+                            "id": run_id,
+                            "head_branch": branch,
+                            "head_sha": str(run_id) * 40,
+                        },
+                    }
+                    for run_id, (branch, _) in records.items()
+                ]
+            }
+        run_id = int(endpoint.rsplit("/", 1)[-1])
+        branch, head_repository = records[run_id]
+        return {
+            "conclusion": "success",
+            "head_sha": str(run_id) * 40,
+            "head_branch": branch,
+            "path": resolver["CI"] if branch == stable else resolver["STANDALONE"],
+            "event": "push",
+            "repository": {"full_name": repository},
+            "head_repository": {"full_name": head_repository},
+        }
+
+    monkeypatch.setitem(baseline.__globals__, "gh", api)
+    assert baseline(repository, "main") == (2, "2" * 40)
+    del records[2]
+    assert baseline(repository, "main") == (1, "1" * 40)
+    assert baseline(repository, "main", requested="3") is None
 
 
 def _callgrind_artifact(path, commit, count):

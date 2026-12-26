@@ -504,6 +504,14 @@ impl KernelBuilder<'_> {
     }
 
     fn changed(&self, initial: &Snapshot, first: &Snapshot, second: &Snapshot) -> Vec<Location> {
+        // Handles first fetched inside a region cannot be carried from its entry.
+        if first.lines.starts_with(&initial.lines)
+            && second.lines.starts_with(&initial.lines)
+            && first.tones.starts_with(&initial.tones)
+            && second.tones.starts_with(&initial.tones)
+        {
+            return Vec::new();
+        }
         let mut locations = Vec::new();
         let mut line_tones = BTreeSet::new();
         let differs = |location| {
@@ -520,7 +528,7 @@ impl KernelBuilder<'_> {
             }
             if let (LineKind::Qudit(..), Some(tone)) = (line.kind, line.tone) {
                 let location = Location::Tone(tone);
-                if line_tones.insert(tone) && differs(location) {
+                if differs(location) && line_tones.insert(tone) {
                     locations.push(location);
                 }
             }
@@ -528,8 +536,8 @@ impl KernelBuilder<'_> {
         for (index, tone) in self.tones.iter().take(initial.tones.len()).enumerate() {
             let location = Location::Tone(index);
             if self.scopes.contains(&tone.scope)
-                && !line_tones.contains(&index)
                 && differs(location)
+                && !line_tones.contains(&index)
             {
                 locations.push(location);
             }
@@ -557,21 +565,23 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<(Vec<i64>, Option<i64>)> {
         let count = changed.len() + usize::from(condition.is_some());
         let start = self.reserve(count)?;
-        let mut inputs = changed
-            .iter()
-            .map(|location| first.id(*location))
-            .collect::<Vec<_>>();
-        let mut outputs = changed
-            .iter()
-            .map(|location| second.id(*location))
-            .collect::<Vec<_>>();
-        let condition_result = if let Some(carry) = condition {
-            inputs.insert(carry.position, carry.before);
-            outputs.insert(carry.position, carry.yielded);
-            Some(start + word(carry.position)?)
-        } else {
-            None
-        };
+        let count_word = word(count)?;
+        let mut payload = Vec::with_capacity(1 + 3 * count);
+        payload.push(count_word);
+        let position = condition.map_or(changed.len(), |carry| carry.position);
+        let (leading, trailing) = changed.split_at(position);
+        for (snapshot, carried_id) in [
+            (first, condition.map(|carry| carry.before)),
+            (second, condition.map(|carry| carry.yielded)),
+        ] {
+            payload.extend(leading.iter().map(|location| snapshot.id(*location)));
+            payload.extend(carried_id);
+            payload.extend(trailing.iter().map(|location| snapshot.id(*location)));
+        }
+        payload.extend(start..start + count_word);
+        let condition_result = condition
+            .map(|carry| word(carry.position).map(|position| start + position))
+            .transpose()?;
         for (position, location) in changed.iter().enumerate() {
             let offset = usize::from(condition.is_some_and(|carry| carry.position <= position));
             let result = start + word(position + offset)?;
@@ -580,10 +590,6 @@ impl KernelBuilder<'_> {
                 Location::Tone(index) => self.tones[index].id = result,
             }
         }
-        let mut payload = vec![word(count)?];
-        payload.extend(inputs);
-        payload.extend(outputs);
-        payload.extend(start..start + word(count)?);
         Ok((payload, condition_result))
     }
 }

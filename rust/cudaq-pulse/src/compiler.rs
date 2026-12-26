@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ffi::CStr,
     fmt,
     panic::Location,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -66,15 +67,22 @@ pub enum Pass {
 
 impl Pass {
     pub const fn as_str(self) -> &'static str {
+        match std::str::from_utf8(self.as_c_str().to_bytes()) {
+            Ok(name) => name,
+            Err(_) => unreachable!(),
+        }
+    }
+
+    const fn as_c_str(self) -> &'static CStr {
         match self {
-            Self::Verify => "pulse-verify",
-            Self::FoldConstants => "pulse-fold-constants",
-            Self::RemoveUnused => "pulse-remove-unused",
-            Self::MergeWaits => "pulse-merge-waits",
-            Self::SimplifyControlFlow => "pulse-simplify-control-flow",
-            Self::FoldPhases => "pulse-fold-phases",
-            Self::FusePulses => "pulse-fuse-pulses",
-            Self::HoistLoopInvariants => "pulse-hoist-loop-invariants",
+            Self::Verify => c"pulse-verify",
+            Self::FoldConstants => c"pulse-fold-constants",
+            Self::RemoveUnused => c"pulse-remove-unused",
+            Self::MergeWaits => c"pulse-merge-waits",
+            Self::SimplifyControlFlow => c"pulse-simplify-control-flow",
+            Self::FoldPhases => c"pulse-fold-phases",
+            Self::FusePulses => c"pulse-fuse-pulses",
+            Self::HoistLoopInvariants => c"pulse-hoist-loop-invariants",
         }
     }
 }
@@ -226,6 +234,22 @@ enum ArgumentKey {
     Float(u64),
     Integer(i64),
     Carrier(i64),
+}
+
+fn matches_call(key: &[ArgumentKey], arguments: &[Argument], carriers: &[i64]) -> bool {
+    let (values, slots) = key.split_at(arguments.len());
+    values
+        .iter()
+        .zip(arguments)
+        .all(|(key, argument)| match (key, argument) {
+            (ArgumentKey::Float(bits), Argument::Float(value)) => *bits == value.to_bits(),
+            (ArgumentKey::Integer(expected), Argument::Integer(value)) => expected == value,
+            _ => false,
+        })
+        && slots
+            .iter()
+            .zip(carriers)
+            .all(|(key, &carrier)| *key == ArgumentKey::Carrier(carrier))
 }
 
 #[derive(Clone, Debug)]
@@ -605,7 +629,7 @@ pub struct CompiledKernel {
     acquisition_timing: AcquisitionTiming,
     shot_hardware: Option<Arc<ShotHardware>>,
     shot_qudits: Option<Arc<[i64]>>,
-    passes: Vec<&'static str>,
+    passes: Vec<&'static CStr>,
     bind_placed_values: bool,
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
@@ -630,14 +654,14 @@ fn check_schedule(
 
 fn optimize_and_schedule(
     module: &Module,
-    passes: &[&str],
+    passes: &[&CStr],
     schedule: &ScheduleOptions<'_>,
     checks: bool,
     controller_limits: Option<&TargetControllerLimits>,
     retain_callback_source: bool,
 ) -> Result<Option<Arc<Module>>, Error> {
     if !passes.is_empty() {
-        module.run_passes(passes)?;
+        module.run_prepared_passes(passes)?;
     }
     // Scheduling may inline blocks and reshape loops. Keep a concrete copy
     // for the separate schedule in which each callback has its own submit.
@@ -692,19 +716,19 @@ pub fn compile(
         })
         .collect::<Vec<_>>();
     let inputs = BuildInputs {
-        name: Some(&kernel.name),
         parameters: &parameters,
         slot_count: kernel.slot_count,
         allow_definition_calls: kernel.has_definition_calls,
         ..BuildInputs::for_target(kernel.target, kernel.qudit_count)
     };
-    let module = Module::from_packed(kernel.packed_words(), &inputs).map_err(|error| {
-        let location = match &error {
-            Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
-            _ => None,
-        };
-        CompileError::Native { error, location }
-    })?;
+    let module = Module::from_recorded(kernel.packed_words(), &inputs, kernel.name.as_deref())
+        .map_err(|error| {
+            let location = match &error {
+                Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
+                _ => None,
+            };
+            CompileError::Native { error, location }
+        })?;
     module.apply_target(
         kernel.target,
         kernel.max_duration_cycles,
@@ -751,7 +775,7 @@ pub fn compile(
     };
     let passes = selected_passes
         .iter()
-        .map(|pass| pass.as_str())
+        .map(|pass| pass.as_c_str())
         .collect::<Vec<_>>();
     let runtime_qudits = (kernel.slot_count > 0).then(|| RuntimeQudits {
         count: kernel.slot_count as usize,
@@ -890,7 +914,7 @@ impl CompiledKernel {
         let module = placed.bind_values(values)?;
         let callback_source = optimize_and_schedule(
             &module,
-            &[Pass::FoldConstants.as_str(), Pass::Verify.as_str()],
+            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
             &self.schedule,
             self.check_program_limits,
             self.controller_limits.as_ref(),
@@ -959,35 +983,38 @@ impl CompiledKernel {
             });
         }
 
-        let mut key = Vec::with_capacity(arguments.len() + carriers.len());
-        let mut floats = Vec::new();
-        let mut integers = Vec::new();
-        for (argument, param) in arguments.iter().zip(&self.parameters) {
-            match (*argument, param.dtype) {
-                (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
-                    floats.push(value);
-                    key.push(ArgumentKey::Float(value.to_bits()));
-                }
-                (Argument::Integer(value), NumericType::I64) => {
-                    integers.push(value);
-                    key.push(ArgumentKey::Integer(value));
-                }
-                _ => {
-                    return Err(CompileError::ArgumentType {
-                        name: param.name.to_string(),
-                        expected: param.dtype,
-                    });
+        let mut cache = self.specialization_cache();
+        // Cached argument values have already been validated for this kernel.
+        let cached_index = cache
+            .calls
+            .iter()
+            .position(|(key, _)| matches_call(key, arguments, carriers));
+        let (key, concrete) = if let Some(index) = cached_index {
+            cache.hits = cache.hits.saturating_add(1);
+            cache.calls.remove(index).expect("cached index in range")
+        } else {
+            let mut key = Vec::with_capacity(arguments.len() + carriers.len());
+            let mut floats = Vec::new();
+            let mut integers = Vec::new();
+            for (argument, param) in arguments.iter().zip(&self.parameters) {
+                match (*argument, param.dtype) {
+                    (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
+                        floats.push(value);
+                        key.push(ArgumentKey::Float(value.to_bits()));
+                    }
+                    (Argument::Integer(value), NumericType::I64) => {
+                        integers.push(value);
+                        key.push(ArgumentKey::Integer(value));
+                    }
+                    _ => {
+                        return Err(CompileError::ArgumentType {
+                            name: param.name.to_string(),
+                            expected: param.dtype,
+                        });
+                    }
                 }
             }
-        }
-
-        key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
-        let mut cache = self.specialization_cache();
-        let cached_index = cache.calls.iter().position(|(cached, _)| cached == &key);
-        let concrete = if let Some(index) = cached_index {
-            cache.hits = cache.hits.saturating_add(1);
-            cache.calls.remove(index).expect("cached index in range").1
-        } else {
+            key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
             let specialized = if self.bind_placed_values
                 && floats.iter().all(|value| value.is_finite())
                 && let Some(slots) = &self.runtime_qudits
@@ -1025,7 +1052,7 @@ impl CompiledKernel {
                 cache.calls.pop_back();
                 cache.evictions = cache.evictions.saturating_add(1);
             }
-            specialized
+            (key, specialized)
         };
         cache.calls.push_front((key, concrete.clone()));
         Ok(Scheduled {

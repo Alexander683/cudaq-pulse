@@ -214,14 +214,12 @@ fn bounded_replies_in_recorded_loops_keep_padding_and_per_round_calls() {
     ] {
         let kernel = run_until_zero(&target, &echo, cycles).unwrap();
         let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+        let original = compiled.lower(arguments).unwrap().serialize().unwrap();
+        // The numeric case must simulate from the callback source on a cache hit.
         let program = compiled.lower(arguments).unwrap();
-        let original = program.serialize().unwrap();
+        assert_eq!(program.serialize().unwrap(), original);
         let result = simulate(&program, &options).unwrap();
         assert_eq!(program.serialize().unwrap(), original);
-        assert_eq!(
-            compiled.lower(arguments).unwrap().serialize().unwrap(),
-            original
-        );
         let mut weights = BTreeMap::new();
         for branch in result.branches {
             let executed = branch.levels.iter().filter(|&&level| level >= 0);

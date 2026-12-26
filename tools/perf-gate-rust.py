@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / "benchmarks" / "rust" / "twins.toml"
 CAPABILITIES = {"available", "partial", "missing"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
-BENCHMARK = re.compile(r"^(instructions::\S+) ([a-z][a-z0-9_]*)(?::|$)")
+BENCHMARK = re.compile(r"^([a-z][a-z0-9_]*::\S+) ([a-z][a-z0-9_]*)(?::|$)")
 INSTRUCTIONS = re.compile(r"^\s+Instructions:\s+(\d+)\|N/A(?:\s|$)")
 SHAPES = re.compile(r"^test result: ok\. [1-9]\d* passed; 0 failed;", re.MULTILINE)
 
 
-def check_twins() -> int:
+def check_twins(strict: bool = False) -> int:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from benchmarks.perf_gate import cases
@@ -56,6 +56,8 @@ def check_twins() -> int:
         match row.get("status"):
             case "pending":
                 statuses["pending"] += 1
+                if strict:
+                    issues.append(f"{name} still needs a hosted Rust measurement")
                 if row.get("milestone") not in ("M17", "M21"):
                     issues.append(f"{name} needs a pending milestone of M17 or M21")
                 if "rust_case" in row or "measured_on" in row:
@@ -118,11 +120,11 @@ class HostedArtifact:
     cases: dict[str, Measurement]
 
 
-def text_measurements(path: Path) -> dict[str, Measurement]:
+def text_measurements(path: Path, suite: str = "instructions") -> dict[str, Measurement]:
     measurements = {}
     heading = None
     for line in path.read_text().splitlines():
-        if match := BENCHMARK.match(line):
+        if line.startswith(f"{suite}::") and (match := BENCHMARK.match(line)):
             heading = match.groups()
         if match := INSTRUCTIONS.match(line):
             if heading is None:
@@ -194,7 +196,7 @@ def summary_measurement(path: Path, valgrind: str) -> tuple[str, Measurement]:
     return case, Measurement(module, total)
 
 
-def read_artifact(path: Path, commit: str) -> HostedArtifact:
+def read_artifact(path: Path, commit: str, suite: str = "instructions") -> HostedArtifact:
     environment = (path / "environment.txt").read_text()
     if not environment or environment.splitlines()[0] != commit:
         raise ValueError(f"{path} does not identify commit {commit}")
@@ -212,9 +214,9 @@ def read_artifact(path: Path, commit: str) -> HostedArtifact:
     if len(shape_results) != 1 or not SHAPES.match(shape_results[0]):
         raise ValueError(f"{path} lacks successful Rust workload shape checks")
 
-    expected = text_measurements(path / "instructions.log")
+    expected = text_measurements(path / f"{suite}.log", suite)
     observed = {}
-    profiles = path / "callgrind" / "cudaq-pulse-bench" / "instructions"
+    profiles = path / "callgrind" / "cudaq-pulse-bench" / suite
     for summary in sorted(profiles.glob("*/*/summary.json")):
         case, measurement = summary_measurement(summary, valgrind[0])
         if case in observed:
@@ -318,19 +320,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="fail on missing or invalid measurements or on regressions above an explicit limit",
+        help="fail on pending twins, invalid measurements, or regressions above an explicit limit",
     )
     args = parser.parse_args(argv)
     if args.check_twins:
-        if (
-            args.base_commit
-            or args.head_commit
-            or args.strict
-            or args.max_regression_percent is not None
-        ):
-            parser.error("commit arguments, regression limits, and --strict require --compare")
+        if args.base_commit or args.head_commit or args.max_regression_percent is not None:
+            parser.error("commit arguments and regression limits require --compare")
         try:
-            return check_twins()
+            return check_twins(args.strict)
         except (OSError, tomllib.TOMLDecodeError) as error:
             print(f"Cannot read {LEDGER.name} ({error})", file=sys.stderr)
             return 1

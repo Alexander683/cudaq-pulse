@@ -161,7 +161,11 @@ fn load_entry(
             placed,
         )
     } else {
-        let concrete = loaded.specialize_placed(&floats, &[], carriers, drive, readout)?;
+        let concrete = if arguments.is_empty() {
+            loaded.place_qudits(carriers, drive, readout)?
+        } else {
+            loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
+        };
         let placed = place_and_schedule(&concrete)?;
         (concrete, None, placed)
     };

@@ -449,7 +449,7 @@ fn record(
         ));
     }
     // Keep the donor's internal symbol independent of the factory's function name.
-    kernel.name.replace_range(.., "idle_fill");
+    kernel.name = Ok(c"idle_fill".to_owned());
     let options = CompileOptions {
         schedule: Schedule::Asap,
         ..Default::default()

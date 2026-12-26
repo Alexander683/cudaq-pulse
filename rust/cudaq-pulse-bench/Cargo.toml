@@ -10,6 +10,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+count-ffi = ["cudaq-pulse/count-ffi", "cudaq-pulse-sys/count-ffi"]
+native-budgets = []
+
 [dependencies]
 cudaq-pulse = { path = "../cudaq-pulse" }
 serde_json = "1"
@@ -29,6 +33,16 @@ harness = false
 [[bench]]
 name = "instructions"
 harness = false
+
+[[bin]]
+name = "compile-counts"
+path = "src/compile_counts.rs"
+required-features = ["count-ffi"]
+
+[[bench]]
+name = "budgets"
+harness = false
+required-features = ["native-budgets"]
 
 [lints]
 workspace = true

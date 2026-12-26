@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "rust"
 HEADER = ROOT / "core/capi/include/cudaq-pulse-c/cudaq_pulse.h"
 BINDINGS = RUST / "cudaq-pulse-sys/src/bindings.rs"
+COUNTED = BINDINGS.with_name("counted.rs")
 BINDGEN_VERSION = "0.72.1"
 LICENSE = """\
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -63,16 +65,31 @@ def generate() -> str:
     return LICENSE + "\n" + bindings
 
 
+def counted_bindings(bindings: str) -> str:
+    declarations = re.findall(r'^unsafe extern "C" \{\n(.*?)\n\}', bindings, re.M | re.S)
+    if not declarations:
+        raise ValueError("no C API declarations were generated")
+    return (
+        LICENSE
+        + "\n// Automatically generated from bindings.rs by tools/gen-rust-bindings.py.\n\n"
+        + "pub use super::bindings::*;\n\n"
+        + "counted_functions! {\n"
+        + "\n".join(declarations)
+        + "\n}\n"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="compare without rewriting the file")
     args = parser.parse_args()
     try:
-        expected = generate()
-        if not args.check:
-            BINDINGS.write_text(expected, encoding="utf-8")
-        elif not BINDINGS.is_file() or BINDINGS.read_text(encoding="utf-8") != expected:
-            raise ValueError("Rust bindings differ. Run python tools/gen-rust-bindings.py")
+        bindings = generate()
+        for path, expected in ((BINDINGS, bindings), (COUNTED, counted_bindings(bindings))):
+            if not args.check:
+                path.write_text(expected, encoding="utf-8")
+            elif not path.is_file() or path.read_text(encoding="utf-8") != expected:
+                raise ValueError(f"{path.name} differs. Run python tools/gen-rust-bindings.py")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"gen-rust-bindings: {error}", file=sys.stderr)
         return 1
