@@ -6,7 +6,9 @@
   "fluorescence with bright error": "FluorescenceReadout(error_0to1=0.01)",
   "fluorescence with dark error": "FluorescenceReadout(error_1to0=0.02)",
   "fluorescence without errors": "FluorescenceReadout()",
+  "inline system with a subset of carriers": "<QuantumSystem lab \u03a9 (1 qudit)>",
   "neutral atom": "NeutralAtomModel(c6_hz_um6=862690000000.0)",
+  "registered system": "<QuantumSystem transmon_surface17 (17 qudits)>",
   "relative frequency": "Offset(-125000000.0)",
   "unstated frequency": "None",
   "zero offset": "Offset(-0.0)"

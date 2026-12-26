@@ -6,10 +6,18 @@ use std::fmt::{self, Display};
 use serde_json::Value;
 
 use super::{
-    Calibration, Coupling, DispersiveReadout, Drive, Frequency, Problem, ReadoutChi,
+    Calibration, Coupling, DispersiveReadout, Drive, Frequency, Problem, QuantumSystem, ReadoutChi,
     ReadoutCrosstalk, ResidualZZ,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
+
+impl Display for QuantumSystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.layout().len();
+        let units = if count == 1 { "qudit" } else { "qudits" };
+        write!(f, "<QuantumSystem {} ({count} {units})>", self.name())
+    }
+}
 
 impl Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

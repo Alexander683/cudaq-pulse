@@ -6,7 +6,8 @@
 import json
 from pathlib import Path
 
-from cudaq_pulse.quantum_systems import Offset
+import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import Offset, PhysicalQudit
 from cudaq_pulse.quantum_systems.cat import CatModel
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 
@@ -26,6 +27,13 @@ def run():
         "fluorescence with dark error": FluorescenceReadout(error_1to0=0.02),
         "fluorescence with bright error": FluorescenceReadout(error_0to1=0.01),
         "fluorescence with both errors": FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
+        "registered system": pulse.quantum_system("transmon_surface17"),
+        "inline system with a subset of carriers": pulse.quantum_system(
+            name="lab Ω",
+            qudits={0: PhysicalQudit(0, 5e9, 0.0, 0.0), 1: PhysicalQudit(1, 5.2e9, 0.0, 0.0)},
+            layout=[1],
+            clock_ghz=1.25,
+        ),
     }
     values = {name: str(model) for name, model in cases.items()}
     Path(__file__).with_name("system_model_display.json").write_text(

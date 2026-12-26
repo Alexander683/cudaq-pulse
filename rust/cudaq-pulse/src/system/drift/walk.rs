@@ -11,6 +11,7 @@ const RATE: u64 = 4;
 
 /// A Brownian offset with standard deviation `sigma` at age `per`.
 #[derive(Clone, Copy, Debug)]
+#[doc = include_str!("../../python_links/system/drift/RandomWalk.md")]
 pub struct RandomWalk {
     key: [u64; 2],
     sigma: f64,
@@ -70,6 +71,7 @@ impl RandomWalk {
 
 /// A Brownian walk of a parameter's logarithm.
 #[derive(Clone, Copy, Debug)]
+#[doc = include_str!("../../python_links/system/drift/LogWalk.md")]
 pub struct LogWalk(RandomWalk);
 
 impl LogWalk {
@@ -93,6 +95,7 @@ impl LogWalk {
 
 /// A drift at one seeded rate, sampled with standard deviation `sigma` per `per`.
 #[derive(Clone, Copy, Debug)]
+#[doc = include_str!("../../python_links/system/drift/ConstantRate.md")]
 pub struct ConstantRate {
     rate: f64,
     per: f64,
