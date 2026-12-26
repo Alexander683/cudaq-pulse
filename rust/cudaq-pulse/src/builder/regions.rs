@@ -504,6 +504,14 @@ impl KernelBuilder<'_> {
     }
 
     fn changed(&self, initial: &Snapshot, first: &Snapshot, second: &Snapshot) -> Vec<Location> {
+        // Handles first fetched inside a region cannot be carried from its entry.
+        if first.lines.starts_with(&initial.lines)
+            && second.lines.starts_with(&initial.lines)
+            && first.tones.starts_with(&initial.tones)
+            && second.tones.starts_with(&initial.tones)
+        {
+            return Vec::new();
+        }
         let mut locations = Vec::new();
         let mut line_tones = BTreeSet::new();
         let differs = |location| {
@@ -520,7 +528,7 @@ impl KernelBuilder<'_> {
             }
             if let (LineKind::Qudit(..), Some(tone)) = (line.kind, line.tone) {
                 let location = Location::Tone(tone);
-                if line_tones.insert(tone) && differs(location) {
+                if differs(location) && line_tones.insert(tone) {
                     locations.push(location);
                 }
             }
@@ -528,8 +536,8 @@ impl KernelBuilder<'_> {
         for (index, tone) in self.tones.iter().take(initial.tones.len()).enumerate() {
             let location = Location::Tone(index);
             if self.scopes.contains(&tone.scope)
-                && !line_tones.contains(&index)
                 && differs(location)
+                && !line_tones.contains(&index)
             {
                 locations.push(location);
             }
