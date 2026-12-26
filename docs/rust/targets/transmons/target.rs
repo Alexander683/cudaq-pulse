@@ -3,7 +3,9 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use cudaq_pulse::{CompileOptions, EventKind, Gate, Kernel, Time, compile, system::ModelKind};
+use cudaq_pulse::{
+    BuildResult, CompileOptions, EventKind, Gate, Time, compile, kernel, system::ModelKind,
+};
 use cudaq_pulse_examples::{
     ExampleResult, control_systems_compared::Fixture, surface17::x1_d2_cz, transmon_target,
 };
@@ -43,27 +45,32 @@ fn main() -> ExampleResult {
         .ok_or("missing calibrated CZ duration")?;
     let cz_slot = Time::from_nanoseconds(cz_ns)?;
 
-    let gate_set = Kernel::new("gate_set", &target, |builder| {
-        let aux = builder.qudit(x1)?;
-        let data = builder.qudit(d2)?;
-        let mut a = builder.drive_line(&aux)?;
-        let mut d = builder.drive_line(&data)?;
-        let mut r = builder.readout_line(&aux)?;
-        let flip = d.calibration(builder, Gate::X, [0, 1])?;
-        let quarter = a.calibration(builder, Gate::X90, [0, 1])?;
-        let probe = r.calibration(builder, [0, 1])?;
+    #[kernel]
+    fn gate_set(x1: i64, d2: i64, cz_slot: &Time) -> BuildResult<()> {
+        let aux = qudit(x1)?;
+        let data = qudit(d2)?;
+        let mut a = drive_line(&aux)?;
+        let mut d = drive_line(&data)?;
+        let mut r = readout_line(&aux)?;
+        let flip = drive_calibration(&d, Gate::X, [0, 1])?;
+        let quarter = drive_calibration(&a, Gate::X90, [0, 1])?;
+        let probe = readout_calibration(&r, [0, 1])?;
 
-        builder.drive_calibrated(&mut d, flip)?;
-        builder.drive_calibrated(&mut a, quarter)?;
-        builder.shift_phase(a.tone(), FRAC_PI_2)?;
-        builder.sync(&mut [(&mut a).into(), (&mut d).into()])?;
-        builder.wait(&mut a, cz_slot.clone())?;
-        builder.wait(&mut d, cz_slot.clone())?;
-        builder.sync(&mut [(&mut a).into(), (&mut d).into(), (&mut r).into()])?;
-        builder.readout_calibrated(&mut r, probe)?;
+        drive_calibrated(&mut d, flip)?;
+        drive_calibrated(&mut a, quarter)?;
+        shift_phase(a.tone(), FRAC_PI_2)?;
+        sync(&mut a, &mut d)?;
+        wait(&mut a, cz_slot.clone())?;
+        wait(&mut d, cz_slot.clone())?;
+        sync(&mut a, &mut d, &mut r)?;
+        readout_calibrated(&mut r, probe)?;
         Ok(())
-    })?;
-    let pair_schedule = compile(&gate_set, &CompileOptions::default())?.lower(&[])?;
+    }
+    let pair_schedule = compile(
+        &gate_set(&target, x1, d2, &cz_slot)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
     for event in pair_schedule.events(1_000)?.root_events() {
         if let (
             EventKind::Timed {
@@ -110,27 +117,32 @@ fn main() -> ExampleResult {
         .collect();
     println!("{labels:?}");
 
-    let z_check = Kernel::new("z_check", &target, |builder| {
-        let aux = builder.qudit(z2)?;
-        let mut a = builder.drive_line(&aux)?;
-        let mut r = builder.readout_line(&aux)?;
-        let quarter = a.calibration(builder, Gate::X90, [0, 1])?;
-        let probe = r.calibration(builder, [0, 1])?;
-        builder.drive_calibrated(&mut a, quarter)?;
-        for &id in &partners {
-            let data = builder.qudit(id)?;
-            let mut d = builder.drive_line(&data)?;
-            builder.sync(&mut [(&mut a).into(), (&mut d).into()])?;
-            builder.wait(&mut a, cz_slot.clone())?;
-            builder.wait(&mut d, cz_slot.clone())?;
-            builder.sync(&mut [(&mut a).into(), (&mut d).into()])?;
+    #[kernel]
+    fn z_check(z2: i64, partners: &[i64], cz_slot: &Time) -> BuildResult<()> {
+        let aux = qudit(z2)?;
+        let mut a = drive_line(&aux)?;
+        let mut r = readout_line(&aux)?;
+        let quarter = drive_calibration(&a, Gate::X90, [0, 1])?;
+        let probe = readout_calibration(&r, [0, 1])?;
+        drive_calibrated(&mut a, quarter)?;
+        for &id in partners {
+            let data = qudit(id)?;
+            let mut d = drive_line(&data)?;
+            sync(&mut a, &mut d)?;
+            wait(&mut a, cz_slot.clone())?;
+            wait(&mut d, cz_slot.clone())?;
+            sync(&mut a, &mut d)?;
         }
-        builder.drive_calibrated(&mut a, quarter)?;
-        builder.sync(&mut [(&mut a).into(), (&mut r).into()])?;
-        builder.readout_calibrated(&mut r, probe)?;
+        drive_calibrated(&mut a, quarter)?;
+        sync(&mut a, &mut r)?;
+        readout_calibrated(&mut r, probe)?;
         Ok(())
-    })?;
-    let check_schedule = compile(&z_check, &CompileOptions::default())?.lower(&[])?;
+    }
+    let check_schedule = compile(
+        &z_check(&target, z2, &partners, &cz_slot)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
     println!("{:.0} ns", check_schedule.duration()?.as_nanoseconds());
     // [/docs:z_check]
     assert_eq!(check_schedule.duration_cycles()?, 1_344);

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::{CompileOptions, EventKind, Gate, GateCalibration, Kernel, compile};
+use cudaq_pulse::{BuildResult, CompileOptions, EventKind, Gate, GateCalibration, compile, kernel};
 use cudaq_pulse_examples::{
     ExampleResult,
     control_systems_compared::{Fixture, Physics, simulate_z4},
@@ -40,19 +40,24 @@ fn main() -> ExampleResult {
 
     // [docs:flip_and_measure]
     docs_snippets::region("flip_and_measure"); // docs:hide
-    let flip_and_measure = Kernel::new("flip_and_measure", &target, |builder| {
-        let qudit = builder.qudit(z4.index)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-        let measurement = readout.calibration(builder, [0, 1])?;
-        builder.drive_calibrated(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.readout_calibrated(&mut readout, measurement)?;
+    #[kernel]
+    fn flip_and_measure(carrier: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut drive = drive_line(&qudit)?;
+        let mut readout = readout_line(&qudit)?;
+        let flip = drive_calibration(&drive, Gate::X, [0, 1])?;
+        let measurement = readout_calibration(&readout, [0, 1])?;
+        drive_calibrated(&mut drive, flip)?;
+        sync(&mut drive, &mut readout)?;
+        readout_calibrated(&mut readout, measurement)?;
         Ok(())
-    })?;
+    }
 
-    let scheduled = compile(&flip_and_measure, &CompileOptions::default())?.lower(&[])?;
+    let scheduled = compile(
+        &flip_and_measure(&target, z4.index)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
     for event in scheduled.events(1_000)?.root_events() {
         if let (
             EventKind::Timed {
