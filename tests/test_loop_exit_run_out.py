@@ -268,6 +268,17 @@ CARRIED = {
     "the last result is read after the loop": (
         _CARRIED_HEAD + _CARRIED_LOOP + "    if m:\n" + _CARRIED_TAIL
     ),
+    # The outcome the loop is left on, read in its last round only.
+    "the outcome the loop is left on is read after it": (
+        _CARRIED_HEAD + "    for _ in range(tries):\n"
+        "        m = readout(r, ro)\n"
+        "        sync(d, r)\n"
+        "        if not m:\n"
+        "            break\n"
+        "        drive(d, flip)\n"
+        "        sync(d, r)\n"
+        "    if not m:\n" + _CARRIED_TAIL
+    ),
     # A condition on results kept in a name.
     "a condition kept in the round": (
         _CARRIED_HEAD + "    for _ in range(tries):\n"

@@ -3,14 +3,15 @@
 """Generated programs that leave loops at run time, against their rounds
 written out.
 
-Each seed makes a program of one or two loops left at a ``break`` on a
+Each seed makes a program of one or two loops (a set of them of three) left at a ``break`` on a
 readout (back to back, or one in a loop written out), with turns, retunes
 and phase and frequency sets of the lines' tones and of a second tone, before
 and after the break, before, between and after the loops, on lines the loops
 drive and lines they do not, for one or two controllers or a plain
 ``Controller()``, each scheduled asap and alap. The second of two loops may
 hold other lines than the first; what follows the loops may be synced with
-them or not, or be nothing. On two controllers the loops may hold lines of
+them or not, or be nothing, or, in a set of them, start with an if on what
+was read before the loops or in them. On two controllers the loops may hold lines of
 both, each controller with exit cycles of its own.
 What follows a loop that may be left starts no earlier than where the
 program knows whether it was, and what comes before it ends by the first
@@ -33,7 +34,7 @@ import math
 import random
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import cudaq_pulse as pulse
@@ -140,6 +141,11 @@ class Shape:
     # On two controllers, q1's drive line, which no loop holds, busy past the
     # loops and synced with q0's after them.
     slack: bool = False
+    # A readout of q0 before the loops, its outcome `f`.
+    early: bool = False
+    # Ifs between the sync after the loops and what follows it: the test,
+    # and the ops of each arm.
+    branches: list[tuple[str, list[str], list[str]]] = field(default_factory=list)
     sources: dict[Any, str] = field(default_factory=dict)
 
 
@@ -263,6 +269,54 @@ def shape(seed: int, natives: dict[str, float]) -> Shape:
     return out
 
 
+def branch_shape(seed: int, natives: dict[str, float]) -> Shape:
+    """Shape `seed` with one or two ifs after its loops: on an outcome read
+    before them, on the last one the loops read, the one a loop is left on,
+    or on both."""
+    out = shape(seed, natives)
+    r = random.Random(1_000_000 + seed)
+    out.early = True
+    own, last = ["d0", "t12"], ["d0", "t12"]
+    if out.system != "two" or out.split:
+        own = last = ["d0", "t12", "d1"]
+    elif out.apart and any(out.rounds[1:]):
+        # The second loop's outcome is its own controller's.
+        last = ["d1"]
+    tests = [("f", own), ("not f", own)]
+    if any(out.rounds):
+        tests += [("m", last), ("not m", last)]
+        if last == own:
+            tests.append(("f and m", own))
+
+    def arm(pool: list[str]) -> list[str]:
+        ops = [_change(r, pool, natives) for _ in range(r.randrange(2))]
+        ops += [_PULSES[r.choice(pool)] for _ in range(r.randrange(3))]
+        r.shuffle(ops)
+        return ops
+
+    for _ in range(r.choice((1, 1, 2))):
+        test, pool = r.choice(tests)
+        # A pulse at least: an if of nothing is no if.
+        out.branches.append((test, [*arm(pool), _PULSES[r.choice(pool)]], arm(pool)))
+    return out
+
+
+def three_loops(seed: int, natives: dict[str, float]) -> Shape | None:
+    """Shape `seed` with a third loop, its round after the break the first
+    loop's; None where the shape has not two loops on the same lines."""
+    s = shape(seed, natives)
+    if len(s.rounds) != 2 or s.apart or s.nested:
+        return None
+    return replace(
+        s,
+        rounds=[min(2, n) or 1 for n in s.rounds] + [1 + seed % 2],
+        test=[*s.test, "m"],
+        before=[*s.before, []],
+        after=[*s.after, list(s.after[0])],
+        limit=False,
+    )
+
+
 def _lines(ops: Sequence[str], indent: int) -> str:
     pad = " " * indent
     return "".join(f"{pad}{op}\n" for op in ops) or f"{pad}pass\n"
@@ -302,7 +356,13 @@ def _views(s: Shape) -> list[tuple[int | None, set[int]]]:
 
 
 def _final_sync(s: Shape) -> str:
-    return f"    sync({s.loop_lines})\n" if s.synced else ""
+    """The sync after the loops, and the ifs after it."""
+    out = f"    sync({s.loop_lines})\n" if s.synced else ""
+    for test, then, other in s.branches:
+        out += f"    if {test}:\n" + _lines(then, 8)
+        if other:
+            out += "    else:\n" + _lines(other, 8)
+    return out
 
 
 def _loop_lines(s: Shape, j: int) -> str:
@@ -391,13 +451,13 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
             out += first
         for i in range(k):
             out += _lines(before, 4)
-            out += f"    {read}\n    sync({lines})\n" + first
+            out += f"    m = {read}\n    sync({lines})\n" + first
             if i == 0:
                 out += "".join(f"    wait({line}, {e})\n" for line, e in spares.items())
             out += _lines(body, 4) + f"    sync({lines})\n"
         if k < n:
             out += _lines(before, 4)
-            out += f"    {read}\n    sync({lines})\n"
+            out += f"    m = {read}\n    sync({lines})\n"
         if n:
             # The lines meet where the loop is left or runs out; then the
             # lines of each controller meet again its exit cycles later (run
@@ -464,7 +524,8 @@ def _pulses(ops: Sequence[str]) -> list[str]:
 
 
 def _busy(s: Shape) -> str:
-    return "    drive(d1, h1)\n" * s.busy
+    early = "    f = readout(r0, ro0)\n    sync(d0, r0)\n" if s.early else ""
+    return "    drive(d1, h1)\n" * s.busy + early
 
 
 def _system(s: Shape, **limits: Any) -> Any:
@@ -531,6 +592,7 @@ def _labels(s: Shape, view: tuple[int | None, set[int]]) -> list[tuple[int | Non
 
     out: list[tuple[int | None, int, bool, int]] = []
     out += [(None, 0, False, 0) for _ in kinds(s.pre + ["drive(d1, h1)"] * s.busy)]
+    out += [(None, 0, False, 0) for _ in kinds(["readout(r0, ro0)"] * s.early)]
     out += [(None, 0, False, 0) for _ in kinds(["drive(d0, x0)"])]
     for j, n in enumerate(s.rounds):
         body = s.after[0 if s.nested else j]
@@ -540,7 +602,8 @@ def _labels(s: Shape, view: tuple[int | None, set[int]]) -> list[tuple[int | Non
             out += [(j, k, True, seen(j)) for _ in kinds(body)]
         if j == 0:
             out += [(None, 0, False, seen(1)) for _ in kinds(s.between)]
-    out += [(None, 0, False, seen(len(s.rounds))) for _ in kinds(s.post) + kinds(s.final)]
+    arms = [op for _, then, other in s.branches for op in (*then, *other)]
+    out += [(None, 0, False, seen(len(s.rounds))) for _ in kinds([*arms, *s.post, *s.final])]
     return out
 
 
@@ -586,9 +649,19 @@ def _ways(s: Shape) -> list[tuple[int, ...]]:
     if len(every) <= 16:
         return every
     picks = [tuple(min(k, n) for n in s.rounds) for k in (0, 1, 2)]
-    picks += [tuple(s.rounds), (0, s.rounds[-1]), (s.rounds[0], 0), (1, s.rounds[-1] - 1)]
+    picks += [tuple(s.rounds)]
     # The longest way can be leaving each loop in its last round.
-    picks += [tuple(n - 1 for n in s.rounds)]
+    picks += [tuple(max(n - 1, 0) for n in s.rounds)]
+    # Each loop run out alone, left in its last round where the others are
+    # left in their first, and left first where the others run out.
+    for j, n in enumerate(s.rounds):
+        for alone, rest in ((n, 0), (max(n - 1, 0), min(1, n)), (0, None)):
+            picks.append(
+                tuple(
+                    alone if i == j else (most if rest is None else min(rest, most))
+                    for i, most in enumerate(s.rounds)
+                )
+            )
     return sorted(set(picks))
 
 
@@ -608,6 +681,10 @@ def check_shape(s: Shape, reader: Reader = read_tone, schedule: str = "asap") ->
     # shorter drive) keeps the last round's shorter ops where asap puts
     # them, not as late as the round's end allows: a known gap. The rest,
     # the leave points and what follows the loops, is compared.
+    policy = schedule
+    if s.branches and any(s.rounds):
+        # With an if after a loop left at run time, alap places as asap does.
+        schedule = "asap"
     unequal = schedule == "alap" and any("s1" in op for body in s.after for op in body)
     # Loops on two controllers that share no sync: a controller is not told
     # how the other's loop is left, so what it plays is the program left
@@ -629,7 +706,7 @@ def check_shape(s: Shape, reader: Reader = read_tone, schedule: str = "asap") ->
             except pulse.PulseError:
                 return []  # a way out the controllers refuse: nothing to compare
     try:
-        kept = _lower(kept_source(s), system, NESTED if s.nested else None, schedule)
+        kept = _lower(kept_source(s), system, NESTED if s.nested else None, policy)
         details = [_detail(kept, controller) for controller, _ in views]
     except pulse.PulseError as refused:
         # Under alap, rounds whose lines end apart after the break may not
@@ -655,17 +732,15 @@ def check_shape(s: Shape, reader: Reader = read_tone, schedule: str = "asap") ->
     longest = max(
         truth.timing.latest_end_cycles for each in truths.values() for truth in each.values()
     )
-    # With slack against a line no loop holds, the latest end is counted
-    # round by round with none taken up: a bound.
     ended = kept.timing.latest_end_cycles
-    if ended < longest if s.slack else ended != longest:
-        problems.append(f"latest end {kept.timing.latest_end_cycles}, written out {longest}")
-    if s.limit:
+    if ended != longest:
+        problems.append(f"latest end {ended}, written out {longest}")
+    if s.limit or (s.system != "default" and (s.branches or len(s.rounds) > 2 or s.slack)):
         clock = QS.clock_ghz
         for cycles, fits in ((longest, True), (longest - 1, False)):
             limited = _system(s, max_program_duration=cycles / clock)
             try:
-                _lower(kept_source(s), limited, NESTED if s.nested else None, schedule)
+                _lower(kept_source(s), limited, NESTED if s.nested else None, policy)
                 if not fits:
                     problems.append(f"max_program_duration of {cycles} cycles is not refused")
             except pulse.CompilationError:
@@ -784,6 +859,34 @@ def test_generated_programs_leave_loops_as_written_out(chunk, schedule, natives)
     assert not found, _report(found)
 
 
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("chunk", range(CHUNKS))
+def test_ifs_after_loops_are_placed_as_written_out(chunk, schedule, natives):
+    """What an if after a loop tests, read before the loop or in it, and what
+    its arms play are there as late as the way out makes them."""
+    found = {}
+    for seed in range(chunk, 120 if schedule == "asap" else 36, CHUNKS):
+        problems = check_shape(branch_shape(seed, natives), schedule=schedule)
+        if problems:
+            found[seed] = problems
+    assert not found, _report(found)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("chunk", range(4))
+def test_three_loops_in_a_row_are_placed_as_written_out(chunk, schedule, natives):
+    found, compared = {}, 0
+    for seed in range(chunk, 200, 4):
+        s = three_loops(seed, natives)
+        if s is None:
+            continue
+        compared += 1
+        problems = check_shape(s, schedule=schedule)
+        if problems:
+            found[seed] = problems
+    assert compared and not found, _report(found)
+
+
 def _on_two_controllers(**ops: Any) -> Shape:
     """Loops on both controllers, the second told 40 cycles later."""
     each = dict(rounds=[2], test=["m"], before=[[]], after=[["drive(d0, x0)"]], final=[])
@@ -878,6 +981,153 @@ def test_a_branch_after_a_loop_that_ran_out_ends_as_written_out(exit, flipped):
     want = written.outcome_reads([[0, 0], [1, 0], [2, flipped]])
     assert [end for *_, end in ran[0]] == [end for *_, end in want[0]]
     assert len(ran[0]) == 1 and ran[1:] == want[1:]
+
+
+_LEFT_LOOP = (
+    "    for _ in range(3):\n        m = readout(r0, ro0)\n        sync(d0, r0)\n"
+    "        if m:\n            break\n        drive(d0, x0)\n        sync(d0, r0)\n"
+)
+_READ = "    m = readout(r0, ro0)\n    sync(d0, r0)\n"
+_ROUND = _READ + "    drive(d0, x0)\n    sync(d0, r0)\n"
+
+
+def _program(body: str, system: Any, written: bool = False, schedule: str = "asap") -> Any:
+    source = "def k(a, b):\n" + _SETUP + body
+    return _lower(source, system, TRUTH if written else None, schedule)
+
+
+def _after(lowered: Any, last: int, controller: int | None = None) -> list[Pulse]:
+    """The last `last` pulses of a program."""
+    events = _detail(lowered, controller).events
+    return [e for e in events if isinstance(e, Pulse)][-last:]
+
+
+@pytest.mark.parametrize("name", ["default", "one", "plain"])
+@pytest.mark.parametrize("test", ["f", "not f", "m", "not m"])
+def test_the_arms_of_an_if_after_a_loop_move_as_written_out(name, test):
+    """The arms take their lines from outside the if: where the loop runs
+    out they start as much later, whatever the condition was read from."""
+    system = _controllers(name)
+    head = "    f = readout(r0, ro0)\n    sync(d0, r0)\n"
+    tail = (
+        f"    if {test}:\n        drive(d0, x0)\n        drive(d0, x0)\n"
+        "    sync(d0, r0)\n    drive(d0, x0)\n"
+    )
+    kept = _program(head + _LEFT_LOOP + tail, system)
+    leaves = [e for e in kept.detail().events if isinstance(e, Leave)]
+    first, a_round = (leaves[0].index,), leaves[0].round_cycles
+    listed = _after(kept, 3)
+    ways = [_program(head + _ROUND * k + _READ + tail, system, True) for k in range(3)]
+    for k, way in enumerate(ways):
+        assert [e.start_cycles + k * a_round for e in listed] == [
+            e.start_cycles for e in _after(way, 3)
+        ]
+    ran_out = _program(head + _ROUND * 3 + tail, system, True)
+    starts = [e.start_cycles + e.ran_out_cycles[first] for e in listed]
+    assert starts == [e.start_cycles for e in _after(ran_out, 3)]
+    assert starts[:2] == [2640, 2720]
+    # What the condition is computed from: the first round's readout, or the
+    # one before the loop.
+    readouts = [e.index for e in kept.detail().events if isinstance(e, Pulse)][:2]
+    assert listed[0].conditions[0]["readouts"] == [readouts["m" in test]]
+    ends = [way.timing.latest_end_cycles for way in (*ways, ran_out)]
+    assert kept.timing.latest_end_cycles == max(ends)
+
+
+@pytest.mark.parametrize("exit", [0, 40])
+@pytest.mark.parametrize("flipped", [0, 1])
+def test_an_outcome_from_before_a_loop_is_read_until_its_branch_ends(flipped, exit):
+    system = _controllers("one", (exit, exit))
+    head = "    f = readout(r0, ro0)\n    sync(d0, r0)\n"
+    tail = (
+        "    if f:\n        drive(d0, x0)\n        drive(d0, x0)\n"
+        "    sync(d0, r0)\n    drive(d0, x0)\n"
+    )
+    kept = _program(head + _LEFT_LOOP + tail, system)._module
+    # Entries of a path: the readout's number, its iteration, its outcome.
+    # Left in round 2 or run out.
+    waits = f"    wait(d0, {exit})\n    wait(r0, {exit})\n" if exit else ""
+    for last, rounds in ((1, _ROUND * 2 + _READ + waits), (0, _ROUND * 3)):
+        written = _program(head + rounds + tail, system, True)._module
+        got = kept.outcome_reads([[0, flipped], [1, 0, 0], [1, 1, 0], [1, 2, last]])
+        want = written.outcome_reads([[0, flipped], [1, 0], [2, 0], [3, last]])
+        assert [end for *_, end in got[0]] == [end for *_, end in want[0]]
+
+
+def _refuses_below(source: str, name: str, exits: tuple[int, int], cycles: int, **how: Any):
+    """`source` fits a program limit of `cycles` and not one a cycle less."""
+    for most, fits in ((cycles, True), (cycles - 1, False)):
+        system = _controllers(name, exits, reference=True, max_program_duration=most / QS.clock_ghz)
+        if fits:
+            _program(source, system, **how)
+        else:
+            with pytest.raises(pulse.CompilationError, match="max_program_duration"):
+                _program(source, system, **how)
+
+
+def test_the_longest_program_counts_a_pulse_that_waits_through_a_condition():
+    """Left in its last round, the loop ends 40 cycles after the leave; a
+    pulse of the other controller starts as much later, through the outcome
+    it waits for."""
+    head = "    drive(d0, x0)\n    sync(d0, r0)\n"
+    tail = "    f = readout(r0, ro0)\n    if f:\n        drive(d1, h1)\n"
+    kept = head + _LEFT_LOOP.replace("        drive(d0, x0)\n        sync(d0, r0)\n", "") + tail
+    last = head + _READ * 3 + "    wait(d0, 40)\n    wait(r0, 40)\n" + tail
+    system = _controllers("two", (40, 40), reference=True)
+    longest = _program(last, system, True).timing.latest_end_cycles
+    assert _program(kept, system).timing.latest_end_cycles == longest == 2600
+    _refuses_below(kept, "two", (40, 40), longest)
+    _refuses_below(last, "two", (40, 40), longest, written=True)
+
+
+def test_the_longest_program_counts_slack_no_more_than_once():
+    """A line no loop holds, busy past every way out of the loop, takes them
+    all up: the program is no longer for them."""
+    head = "    drive(d1, h1)\n" * 60 + "    drive(d0, x0)\n    sync(d0, r0)\n"
+    tail = "    sync(d0, d1)\n    drive(d0, x0)\n"
+    system = _controllers("two", reference=True)
+    longest = _program(head + _ROUND * 3 + tail, system, True).timing.latest_end_cycles
+    assert _program(head + _LEFT_LOOP + tail, system).timing.latest_end_cycles == longest == 4880
+    _refuses_below(head + _LEFT_LOOP + tail, "two", (0, 0), longest)
+
+
+@pytest.mark.parametrize(
+    ("tail", "kind"),
+    [
+        ("    sync(d0, d1)\n    drive(d1, h1)\n", "drive pulse"),
+        ("    if f:\n        drive(d1, h1)\n", "drive pulse"),
+        ("    if m:\n        drive(d1, h1)\n", "drive pulse"),
+        ("    sync(d0, d1)\n    wait(d1, 40)\n    sync(d1, r1)\n", "wait"),
+    ],
+)
+def test_a_pulse_that_waits_for_a_loop_its_controller_is_not_told_of_is_refused(tail, kind):
+    head = "    drive(d0, x0)\n    drive(d1, h1)\n    sync(d0, r0)\n"
+    if " f:" in tail:
+        tail = "    f = readout(r0, ro0)\n" + tail
+    program = _program(head + _LEFT_LOOP + tail, _controllers("two", reference=True))
+    # The loop's own controller is told.
+    assert [e for e in program.detail(controller=0).events if isinstance(e, Leave)]
+    with pytest.raises(
+        pulse.PulseError,
+        match=rf"cannot give the start of the {kind} on line \d+, placed at cycle \d+: it waits "
+        r"for loop 0 of the loops left at run time .*holds no line of controller 1",
+    ):
+        program.detail(controller=1)
+
+
+def test_what_a_controller_plays_apart_from_anothers_loop_is_listed():
+    head = "    drive(d0, x0)\n    drive(d1, h1)\n    sync(d0, r0)\n"
+    program = _program(
+        head + _LEFT_LOOP + "    drive(d1, h1)\n", _controllers("two", reference=True)
+    )
+    assert [e.start_cycles for e in _after(program, 2, 1)] == [0, 80]
+
+
+def test_a_third_loop_starts_as_soon_as_the_first_two_are_left(natives):
+    """Loops that only pass a line on do not hold what plays on it back."""
+    s = three_loops(191, natives)
+    assert s is not None
+    assert not check_shape(s)
 
 
 def _coupled_system() -> Any:

@@ -20,6 +20,7 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse._native import MLIRPipeline, PulseModuleBuilder
 from cudaq_pulse.classical import Link
+from cudaq_pulse.compiler import Leave, Pulse
 from cudaq_pulse.controller import ControllerLimitError
 from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
 from cudaq_pulse.kernel.ir_builder import UNDEFINED_VID, CompilationError
@@ -162,6 +163,52 @@ def test_a_name_bound_after_the_break_enters_the_op_as_it_entered_the_round():
     branch = next(op for op in ops_of(ir) if op.kind == "scf.if")
     assert branch.operands[0] is end.results[end.attrs["iter_args"].index("m")]
     module_text(bound_after_the_break, Q0, 4)
+
+
+@pulse.kernel(unroll_threshold=100_000)
+def bound_after_the_break_written(qudit, tries: int, left: int):
+    """bound_after_the_break left in round *left* (*tries*: run out)."""
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    for i in range(min(left + 1, tries)):
+        m = readout(r, square(64, 0.05))
+        sync(d, r)
+        if i < left:
+            readout(r, square(64, 0.05))
+            sync(d, r)
+    if m:
+        drive(d, square(16, 0.1))
+
+
+def _the_drive(lowered) -> Pulse:
+    (found,) = (e for e in lowered.detail().events if isinstance(e, Pulse) and e.kind == "drive")
+    return found
+
+
+def test_the_outcome_a_loop_is_left_on_can_be_tested_after_it():
+    lowered = pulse.compile(bound_after_the_break, quantum_system=QS).lower(Q0, 4)
+    drive_ = _the_drive(lowered)
+    (first, *_) = leaves = [e for e in lowered.detail().events if isinstance(e, Leave)]
+    assert len(leaves) == 4
+    # The condition names the readout of the round the loop is left in.
+    assert drive_.conditions[0]["readouts"] == list(first.readouts)
+    ends = []
+    for left in range(5):
+        written = pulse.compile(bound_after_the_break_written, quantum_system=QS).lower(Q0, 4, left)
+        moved = left * first.round_cycles if left < 4 else drive_.ran_out_cycles[(first.index,)]
+        assert drive_.start_cycles + moved == _the_drive(written).start_cycles
+        ends.append(written.timing.latest_end_cycles)
+    assert lowered.timing.latest_end_cycles == max(ends)
+
+
+def test_a_loop_run_out_keeps_the_outcome_it_was_left_on():
+    ran = pulse.compile(bound_after_the_break, quantum_system=QS, loop_exit="run_out")
+    written = pulse.compile(bound_after_the_break_written, quantum_system=QS)
+    # Its whole budget, whichever round it is left in, then the drive.
+    assert (
+        ran.lower(Q0, 4).timing.latest_end_cycles
+        == written.lower(Q0, 4, 4).timing.latest_end_cycles
+    )
 
 
 # ── What is refused, by name ─────────────────────────────────────────

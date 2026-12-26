@@ -11127,12 +11127,12 @@ private:
         bool same = yielded == value || yielded == leave.getKept()[index];
         int64_t later = def && loop->isProperAncestor(def) ? rounds : 0;
         const LeftRead &first = reads[index];
-        bool asEnded = way == LeftWay::Out || (way == LeftWay::Last && same);
+        bool atItsEnd = way == LeftWay::Out || (way == LeftWay::Last && same);
         if (!isTimedType(result.getType())) {
           placed.push_back(-1);
           runOut.push_back(-1);
           given.push_back(-1);
-          if (!asEnded) {
+          if (!atItsEnd) {
             Outcome outcome = first.outcome;
             for (auto &entry : outcome)
               entry.second += later;
@@ -11143,7 +11143,7 @@ private:
         leftLoopEnds[result] = ready(result);
         placed.push_back(first.ready);
         runOut.push_back(std::max(ready(result), first.ready));
-        if (!asEnded)
+        if (!atItsEnd)
           readyAt[result] = first.ready + later;
         given.push_back(ready(result));
         continue;

@@ -124,13 +124,31 @@ those it does not use too, fetched before it or after: they meet at each leave p
 them), and every event after the loop on those lines, with or without a
 ``sync`` in the kernel, starts no earlier than the leave point. So each of
 them moves by the same offset where the shot leaves the loop in a round,
-and none starts before the controller knows which way out the shot takes. Another controller is not told the outcome:
-its lines keep their times, and ``detail(controller=c)`` lists only the
-leave points of loops that hold that controller's lines. Where a line the
+and none starts before the controller knows which way out the shot takes. A controller none of whose
+lines the loop holds is not told the outcome: ``detail(controller=c)`` lists
+only the leave points of loops that hold lines of controller ``c``, and what
+that controller plays apart from the other loops keeps its times. Where a
+pulse or a wait of it waits for such a loop, through a ``sync``, a condition
+or a tone, its start would depend on an exit the controller does not know,
+and ``detail(controller=c)`` raises a ``PulseError`` that names the pulse and
+the loop. Use a line of that controller in the loop to have the loop hold
+its lines too. Where a line the
 loop holds and does not use is used before it, the loop starts once every
 line it holds is free, as after a sync of them all: a line busy past the
 first round's leave point holds the loop back, and an event before the loop
 on such a line ends by its start, under ``schedule="alap"`` too.
+
+A condition after the loop can test what a round read before its ``break``,
+the outcome the loop is left on among them. In a run it is the value of the
+round the loop is left in, or of the last round where the loop runs out. The
+condition's ``readouts`` name the first round's readout, as what follows the
+loop is listed for a shot that leaves it there.
+
+Under ``schedule="alap"`` a pulse that nothing follows ends with the program.
+Where a loop before it may be left, it is placed as late as the ways out of
+the loop all allow, so on some of them it can start earlier than in the
+program with its rounds written out, scheduled for that way alone. A ``sync``
+after it, or ``schedule="asap"``, gives it one place on every way out.
 
 The tone a pulse after the loop plays at can differ between those ways
 out too: a round may turn or retune it, and what comes after the loop acts

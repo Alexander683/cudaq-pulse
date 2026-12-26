@@ -271,6 +271,8 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
         kind = event["kind"]
         conditions = tuple(event.get("conditions") or ())
         iteration = tuple(event.get("iteration") or ())
+        if "waits_for" in event:
+            untold.append(event)
         if kind == "wait":
             events.append(
                 Wait(
@@ -298,8 +300,6 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                 )
             )
             continue
-        if "waits_for" in event:
-            untold.append(event)
         if kind == "leave":
             leaves = True
             left[event["index"]] = event

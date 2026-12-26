@@ -12,7 +12,7 @@
 // not place one yet, and refuses it by name.
 
 // CHECK-LABEL: func.func @reset_until_zero
-// CHECK: pulse.leave_if {{.*}}start_cycles = 400 : i64}> {pulse.leave_ready = array<i64: 400, 400, 400, 400>
+// CHECK: pulse.leave_if {{.*}}start_cycles = 400 : i64}> {{.*}}pulse.leave_ready = array<i64: 400, 400, 400, 400>
 // CHECK: scf.yield
 // CHECK: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 400 : i64}>
 
