@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -204,7 +208,11 @@ impl Scheduled {
             )));
         };
         let events = self.events(-1)?;
-        let mut readouts = readouts(&events)?;
+        let readouts = readouts(&events, !timing.breaks.is_empty())?;
+        let mut counts = BTreeMap::new();
+        for (&(qudit, _), &count) in &readouts.counts {
+            add_count(&mut counts, qudit, count)?;
+        }
         let mut end = latest;
         if readouts.has_probe {
             for window in self.acquisition_windows()? {
@@ -213,7 +221,7 @@ impl Scheduled {
                     .stop_after(window.latest_end_cycles()?)?;
                 end = end.max(stop);
                 let trips = count_rounds(window.rounds.iter().map(|round| round.trips))?;
-                add_count(&mut readouts.counts, window.qudit, trips)?;
+                add_count(&mut counts, window.qudit, trips)?;
             }
         }
         let mut qudits = BTreeSet::new();
@@ -239,8 +247,8 @@ impl Scheduled {
                     depletion.max(&per_cycle * BigInt::from(end) + float_time(ns)? - &program);
             }
         }
-        let count = combine_counts(readouts.counts.values().copied())?;
-        let (overhead, transfer) = completion(shots, &readouts.counts, &hardware.owners, count)?;
+        let count = combine_counts(counts.values().copied())?;
+        let (overhead, transfer) = completion(shots, &counts, &hardware.owners, count)?;
         let periods = shots
             .iter()
             .flatten()
@@ -285,12 +293,8 @@ fn count_rounds(rounds: impl IntoIterator<Item = i64>) -> Result<u64, Error> {
     })
 }
 
-fn add_count(
-    counts: &mut BTreeMap<Option<i64>, u64>,
-    qudit: Option<i64>,
-    count: u64,
-) -> Result<(), Error> {
-    let accumulated = counts.entry(qudit).or_default();
+fn add_count<K: Ord>(counts: &mut BTreeMap<K, u64>, key: K, count: u64) -> Result<(), Error> {
+    let accumulated = counts.entry(key).or_default();
     *accumulated = accumulated
         .checked_add(count)
         .ok_or_else(|| invalid("shot result count overflows"))?;
@@ -368,7 +372,7 @@ fn common_period(
 
 #[derive(Default)]
 struct Readouts {
-    counts: BTreeMap<Option<i64>, u64>,
+    counts: BTreeMap<(Option<i64>, i64), u64>,
     ops: Vec<Readout>,
     waits: Vec<Wait>,
     has_probe: bool,
@@ -389,48 +393,80 @@ struct Wait {
     shifts: Vec<Option<i64>>,
 }
 
-fn readouts(events: &EventTable) -> Result<Readouts, Error> {
-    if !events.definitions.is_empty()
-        && events.events()[events.root_events().len()..].iter().any(|event| {
-            matches!(&event.kind, EventKind::Timed {kind, ..} if kind == "readout" || kind == "probe")
-        })
-    {
-        return Err(invalid("shot timing cannot count readouts inside retained calls"));
-    }
-    let mut result = Readouts::default();
-    let mut loops: Vec<(usize, i64)> = Vec::new();
-    let mut index = 0;
-    let root = events.root_events();
-    while let Some(event) = root.get(index) {
-        while loops.last().is_some_and(|&(end, _)| end <= index) {
-            loops.pop();
+fn readouts(events: &EventTable, track_waits: bool) -> Result<Readouts, Error> {
+    let mut walk = ReadoutWalk {
+        events,
+        track_waits,
+        definitions: events
+            .definitions
+            .iter()
+            .map(|row| (row.name.as_str(), row.events.clone()))
+            .collect(),
+        summaries: BTreeMap::new(),
+        active: BTreeSet::new(),
+    };
+    walk.rows(0..events.root_events().len(), true)
+}
+
+struct ReadoutWalk<'a> {
+    events: &'a EventTable,
+    track_waits: bool,
+    definitions: BTreeMap<&'a str, Range<usize>>,
+    summaries: BTreeMap<&'a str, Readouts>,
+    active: BTreeSet<&'a str>,
+}
+
+impl<'a> ReadoutWalk<'a> {
+    fn definition(&mut self, name: &'a str) -> Result<&Readouts, Error> {
+        if !self.summaries.contains_key(name) {
+            let range = self.definitions.get(name).cloned().ok_or_else(|| {
+                invalid(format!("shot timing requires a resolved call to {name}"))
+            })?;
+            if !self.active.insert(name) {
+                return Err(invalid(format!(
+                    "shot timing cannot follow a recursive call to {name}"
+                )));
+            }
+            let summary = self.rows(range, false)?;
+            self.active.remove(name);
+            self.summaries.insert(name, summary);
         }
-        index += 1;
-        match &event.kind {
-            EventKind::Loop { trips } => {
-                if *trips > 0 {
-                    loops.push((event.subtree_end, *trips));
+        Ok(&self.summaries[name])
+    }
+
+    fn rows(&mut self, rows: Range<usize>, root: bool) -> Result<Readouts, Error> {
+        let events = self.events;
+        let mut result = Readouts::default();
+        let mut loops: Vec<(usize, i64)> = Vec::new();
+        let mut index = rows.start;
+        while index < rows.end {
+            while loops.last().is_some_and(|&(end, _)| end <= index) {
+                loops.pop();
+            }
+            let event = &events.events()[index];
+            index += 1;
+            if let EventKind::Loop { trips } = event.kind {
+                if trips > 0 {
+                    loops.push((event.subtree_end, trips));
                 } else {
                     index = event.subtree_end;
                 }
+                continue;
             }
-            EventKind::Timed {
-                kind,
-                line,
-                qudit,
-                duration_cycles: Some(length),
-            } => {
-                let Some(start) = event.start_cycles else {
-                    continue;
-                };
-                if kind != "wait" && kind != "readout" && kind != "probe" {
-                    continue;
-                }
-                if loops.len() != event.shifts.len() {
-                    return Err(invalid("shot event has inconsistent loop shifts"));
-                }
-                let trips = loops.iter().map(|&(_, trips)| trips);
-                if kind == "wait" {
+            let Some(start) = event.start_cycles else {
+                continue;
+            };
+            let trips = loops.iter().map(|&(_, trips)| trips);
+            match &event.kind {
+                EventKind::Timed {
+                    kind,
+                    line,
+                    duration_cycles: Some(length),
+                    ..
+                } if self.track_waits && kind == "wait" => {
+                    if trips.len() != event.shifts.len() {
+                        return Err(invalid("shot wait has inconsistent loop shifts"));
+                    }
                     result.waits.push(Wait {
                         line: *line,
                         start,
@@ -438,34 +474,121 @@ fn readouts(events: &EventTable) -> Result<Readouts, Error> {
                         trips: trips.collect(),
                         shifts: event.shifts.clone(),
                     });
-                    continue;
                 }
-                if kind == "readout" {
-                    add_count(&mut result.counts, *qudit, count_rounds(trips.clone())?)?;
-                } else {
-                    result.has_probe = true;
+                EventKind::Timed {
+                    kind,
+                    line,
+                    qudit,
+                    duration_cycles: Some(length),
+                } if kind == "readout" || kind == "probe" => {
+                    if kind == "probe" && !root {
+                        return Err(invalid(
+                            "shot timing cannot count acquisitions inside retained calls",
+                        ));
+                    }
+                    result.has_probe |= kind == "probe";
+                    if kind == "readout" {
+                        add_count(
+                            &mut result.counts,
+                            (*qudit, *line),
+                            count_rounds(trips.clone())?,
+                        )?;
+                    }
+                    let start = last_start(start, trips, &event.shifts)?;
+                    let end = add_cycles(start, *length)?;
+                    result.ops.push(Readout {
+                        qudit: *qudit,
+                        line: *line,
+                        start,
+                        end,
+                    });
                 }
-                let last_start = trips
-                    .zip(&event.shifts)
-                    .try_fold(start, |start, (trips, shift)| {
-                        let more = shift.unwrap_or_default().max(0).checked_mul(trips - 1)?;
-                        start.checked_add(more)
-                    })
-                    .ok_or_else(|| invalid("readout loop time overflows"))?;
-                let end = last_start
-                    .checked_add(*length)
-                    .ok_or_else(|| invalid("readout end overflows"))?;
-                result.ops.push(Readout {
-                    qudit: *qudit,
-                    line: *line,
-                    start: last_start,
-                    end,
-                });
+                EventKind::Call { callee, lines } => {
+                    let definition = self.definition(callee)?;
+                    let count = count_rounds(trips.clone())?;
+                    let latest = last_start(start, trips.clone(), &event.shifts)?;
+                    let qudit = |line| {
+                        root.then(|| {
+                            usize::try_from(line)
+                                .ok()
+                                .and_then(|index| events.qudits_by_line.get(index).copied())
+                                .filter(|&id| id >= 0)
+                        })
+                        .flatten()
+                    };
+                    for (&(_, local), &readouts) in &definition.counts {
+                        let line = caller_line(lines, local)?;
+                        let count = count
+                            .checked_mul(readouts)
+                            .ok_or_else(|| invalid("shot result count overflows"))?;
+                        add_count(&mut result.counts, (qudit(line), line), count)?;
+                    }
+                    for readout in &definition.ops {
+                        let line = caller_line(lines, readout.line)?;
+                        result.ops.push(Readout {
+                            qudit: qudit(line),
+                            line,
+                            start: add_cycles(latest, readout.start)?,
+                            end: add_cycles(latest, readout.end)?,
+                        });
+                    }
+                    for wait in &definition.waits {
+                        result.waits.push(Wait {
+                            line: caller_line(lines, wait.line)?,
+                            start: add_cycles(start, wait.start)?,
+                            length: wait.length,
+                            trips: trips.clone().chain(wait.trips.iter().copied()).collect(),
+                            shifts: event.shifts.iter().chain(&wait.shifts).copied().collect(),
+                        });
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        if !self.track_waits {
+            // A fixed schedule only needs the last readout on each line to
+            // determine when its resonator is empty.
+            result
+                .ops
+                .sort_unstable_by_key(|op| (op.qudit, op.line, Reverse(op.end)));
+            result.ops.dedup_by_key(|op| (op.qudit, op.line));
+        }
+        Ok(result)
     }
-    Ok(result)
+}
+
+fn caller_line(lines: &[i64], local: i64) -> Result<i64, Error> {
+    if local < 0 {
+        return Ok(-1);
+    }
+    lines
+        .get(local as usize)
+        .copied()
+        .ok_or_else(|| invalid("retained call is missing its readout line"))
+}
+
+fn add_cycles(first: i64, second: i64) -> Result<i64, Error> {
+    first
+        .checked_add(second)
+        .ok_or_else(|| invalid("shot operation time overflows"))
+}
+
+fn last_start(
+    start: i64,
+    trips: impl ExactSizeIterator<Item = i64>,
+    shifts: &[Option<i64>],
+) -> Result<i64, Error> {
+    if trips.len() != shifts.len() {
+        return Err(invalid("shot event has inconsistent loop shifts"));
+    }
+    trips.zip(shifts).try_fold(start, |start, (trips, shift)| {
+        let more = shift
+            .unwrap_or_default()
+            .max(0)
+            .checked_mul(trips - 1)
+            .ok_or_else(|| invalid("shot loop time overflows"))?;
+        add_cycles(start, more)
+    })
 }
 
 impl Readout {
@@ -549,4 +672,95 @@ fn rounds_before(
             .checked_add(rounds_before(at, remaining, &shifts[1..], until)?)
             .ok_or_else(|| invalid("shot wait count overflows"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LoadOptions, Module, ReadOptions, load};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const RETAINED_READOUTS: &str = r#"
+!r = !pulse.readout_line
+!t = !pulse.tone
+!w = !pulse.waveform
+!m = !pulse.measurement
+module {
+  func.func private @read(%r: !r, %t: !t) -> (!r, !t)
+      attributes {pulse.length_cycles = 16 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %n = arith.constant 16 : i64
+    %a = arith.constant 0.05 : f64
+    %z = arith.constant 0.0 : f64
+    %w = pulse.square %n, %a, %z : i64, f64, f64 -> !w
+    %r1, %t1, %m = pulse.readout %r, %w, %t, iq <{duration_cycles = 16 : i64, start_cycles = 0 : i64}>
+        : !r, !w, !t -> !r, !t, !m
+    return %r1, %t1 : !r, !t
+  }
+  func.func private @pair(%r: !r, %t: !t) -> (!r, !t)
+      attributes {pulse.length_cycles = 32 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %left:2 = pulse.call @read(%r, %t) <{duration_cycles = 16 : i64, start_cycles = 0 : i64}>
+        : (!r, !t) -> (!r, !t)
+    %right:2 = pulse.call @read(%left#0, %left#1) <{duration_cycles = 16 : i64, start_cycles = 16 : i64}>
+        : (!r, !t) -> (!r, !t)
+    return %right#0, %right#1 : !r, !t
+  }
+  func.func @shot(%q0: !pulse.qudit, %q1: !pulse.qudit)
+      attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %r0, %t0 = pulse.get_readout_line %q0 : (!pulse.qudit) -> (!r, !t)
+    %r1, %t1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> (!r, !t)
+    %plain:2 = pulse.call @read(%r0, %t0) <{duration_cycles = 16 : i64, start_cycles = 0 : i64}>
+        : (!r, !t) -> (!r, !t)
+    %lo = arith.constant 0 : index
+    %hi = arith.constant 1000000 : index
+    %step = arith.constant 1 : index
+    %r2, %t2 = scf.for %i = %lo to %hi step %step iter_args(%r = %r1, %t = %t1) -> (!r, !t) {
+      %out:2 = pulse.call @pair(%r, %t) <{duration_cycles = 32 : i64, period_cycles = array<i64: 32>, start_cycles = 0 : i64}>
+          : (!r, !t) -> (!r, !t)
+      scf.yield %out#0, %out#1 : !r, !t
+    }
+    return
+  }
+}
+"#;
+
+    #[test]
+    fn retained_readouts_match_inlined_shot_counts_and_depletion() {
+        let system = QuantumSystem::from_dict(&json!({
+            "name": "retained shot",
+            "clock_ghz": 2.0,
+            "qudits": [
+                {"index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2e8, "t1_us": 0.0, "t2_star_us": 0.0},
+                {"index": 1, "frequency_hz": 5.1e9, "anharmonicity_hz": -2e8, "t1_us": 0.0, "t2_star_us": 0.0,
+                 "readout": {"kind": "dispersive", "depletion_ns": 400.0}}
+            ],
+            "control_system": {"controllers": [{"shot": {"result_transfer": 1.0, "overhead": 10.0}}]},
+        })).unwrap();
+        let target = system.target().unwrap();
+        let options = LoadOptions::new("shot", target.clock_ghz(), 2);
+        let inline = load(RETAINED_READOUTS.as_bytes(), &target, &[0, 1], &options).unwrap();
+        let expected = inline.shot_timing(&ShotTimingOptions::default()).unwrap();
+        assert_eq!(expected.readouts, 2_000_001);
+        assert_eq!(expected.depletion.as_nanoseconds(), 400.0);
+        assert_eq!(expected.total.as_nanoseconds(), 18_000_411.0);
+
+        let physical = RETAINED_READOUTS.replace(
+            "@shot(%q0: !pulse.qudit, %q1: !pulse.qudit)", "@shot()",
+        ).replace(
+            "    %r0, %t0 = pulse.get_readout_line %q0",
+            "    %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit\n    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit\n    %r0, %t0 = pulse.get_readout_line %q0",
+        );
+        let raw = Module::read(physical.as_bytes(), &ReadOptions::default()).unwrap();
+        let mut retained = inline;
+        retained.module = Arc::new(raw);
+        let events = retained.events(-1).unwrap();
+        assert_eq!(events.layout, crate::EventLayout::Calls);
+        let counts = readouts(&events, false).unwrap().counts;
+        assert_eq!(counts.get(&(Some(0), 0)), Some(&1));
+        assert_eq!(counts.get(&(Some(1), 1)), Some(&2_000_000));
+        assert_eq!(
+            retained.shot_timing(&ShotTimingOptions::default()).unwrap(),
+            expected
+        );
+    }
 }
