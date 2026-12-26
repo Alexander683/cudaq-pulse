@@ -163,13 +163,13 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-      - name: Observe Rust user build times
+      - name: Gate Rust user build times
         if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
         env:
           CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
         run: |
           result="$RUNNER_TEMP/rust-callgrind"
-          uv run --no-sync python benchmarks/rust/build_times.py "$result/build-times" \
+          uv run --no-sync python benchmarks/rust/build_times.py "$result/build-times" --strict \
             | tee -a "$result/build-times.log" "$GITHUB_STEP_SUMMARY"
       - name: Measure Python performance twins
         if: ${{ !cancelled() && steps.measure.outcome == 'success' }}

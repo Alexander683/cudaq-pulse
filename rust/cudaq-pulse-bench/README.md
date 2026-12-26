@@ -83,9 +83,9 @@ environment. It eagerly materializes Python's lazy bind, load and rebind
 results and serializes Python's export dictionaries to canonical JSON where
 the Rust operation returns bytes. The summary reports each workload's ratio
 alongside raw Python profiles from three starting states.
-The workflow also records clean and one-line incremental builds of a small
+The workflow also checks clean and one-line incremental builds of a small
 external crate using the builder alone or the default `macros` feature. The
-summary reports the 30-second clean, 2-second edit, and 12-second additional
+gate enforces the 30-second clean, 2-second edit, and 12-second additional
 macro build budgets. The artifact includes Cargo's timing reports for all
 four builds.
 An instrumented build counts C API crossings and Rust allocation requests
