@@ -4,14 +4,14 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use cudaq_pulse::{
-    BuildError, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, Comparison,
-    CompileOptions, Expr, IrLevel, Kernel, KernelBuilder, MS, NS, NumericType, S,
+    BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    Comparison, CompileOptions, Expr, IrLevel, MS, NS, NumericType, S,
     classical::{
         calibration::{GoldenSection, golden_section_step, t1_update, t1_wait},
         calibration_loop::ParameterStore,
         emulation::{EmulationOptions, LinkSelector, ServiceTime, Transport, emulate},
     },
-    compile,
+    compile, kernel,
     simulation::{
         BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, SimOptions,
         SimulationResult, simulate,
@@ -125,7 +125,13 @@ fn check_search_feedback(result: &SimulationResult, reference: &serde_json::Valu
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut declarations = KernelBuilder::new(2.0)?;
+    #[kernel]
+    fn declaration_examples(functions: &[ClassicalFunction]) {
+        for function in functions {
+            declare_classical(function)?;
+        }
+    }
+    let mut declarations = Vec::new();
 
     // [docs:declare]
     docs_snippets::region("declare"); // docs:hide
@@ -135,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     decode.link = 0; // gpu
     decode.args = vec![ClassicalType::Bits(1)];
     decode.results = vec![ClassicalType::Bits(1)];
-    declarations.declare_classical(&decode)?;
+    declarations.push(decode.clone()); // docs:hide
     // [/docs:declare]
 
     // [docs:variable_signature]
@@ -144,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut flip = ClassicalFunction::new(format!("flip__{length}"), 100.0);
         flip.args = vec![ClassicalType::Bits(length)];
         flip.results = vec![ClassicalType::Bits(length)];
-        declarations.declare_classical(&flip)?;
+        declarations.push(flip); // docs:hide
     }
     // [/docs:variable_signature]
 
@@ -154,7 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     frozen.link = 0; // gpu
     frozen.args = vec![ClassicalType::Bits(24), ClassicalType::I32Array(4)];
     frozen.results = vec![ClassicalType::Bits(4)];
-    declarations.declare_classical(&frozen)?;
+    declarations.push(frozen); // docs:hide
     // [/docs:fixed_signature]
 
     // [docs:external]
@@ -163,19 +169,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     table.link = 2; // feedback
     table.args = vec![ClassicalType::Bits(3)];
     table.results = vec![ClassicalType::F64];
-    declarations.declare_classical(&table)?;
+    declarations.push(table); // docs:hide
 
     let mut decode_six = ClassicalFunction::new("decode__6", 4500.0);
     decode_six.link = 0; // gpu
     decode_six.args = vec![ClassicalType::Bits(6)];
     decode_six.results = vec![ClassicalType::F64, ClassicalType::Bits(2)];
-    declarations.declare_classical(&decode_six)?;
+    declarations.push(decode_six); // docs:hide
 
     let mut echo = ClassicalFunction::new("echo__6", 4500.0);
     echo.link = 0; // gpu
     echo.args = vec![ClassicalType::Bits(6)];
     echo.results = vec![ClassicalType::Bits(6)];
-    declarations.declare_classical(&echo)?;
+    declarations.push(echo); // docs:hide
     // [/docs:external]
 
     // [docs:deadline]
@@ -185,9 +191,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     correct.link = 2; // feedback
     correct.args = vec![ClassicalType::Bits(8)];
     correct.results = vec![ClassicalType::Bits(8)];
-    declarations.declare_classical(&correct)?;
+    declarations.push(correct); // docs:hide
     // [/docs:deadline]
-    assert!(!declarations.words()?.is_empty());
 
     // [docs:links]
     docs_snippets::region("links"); // docs:hide
@@ -222,15 +227,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:feed_forward]
     docs_snippets::region("feed_forward"); // docs:hide
-    let kernel = Kernel::new("feed_forward", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        let measurement = builder.readout(&mut readout, probe)?;
-        let mut submitted = builder
-            .submit_classical(&decode, &[ClassicalArgument::Measurements(&[measurement])])?;
-        let reply = builder.wait_classical(&mut submitted, Some(4000.0))?;
+    #[kernel]
+    fn feed_forward(decode: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+        let measurement = readout(&mut acquisition, probe)?;
+        let mut submitted =
+            submit_classical(decode, &[ClassicalArgument::Measurements(&[measurement])])?;
+        let reply = wait_classical(&mut submitted, Some(4000.0))?;
         let (Some(in_time), [ClassicalAnswer::Bit(correction)]) =
             (reply.in_time, reply.answers.as_slice())
         else {
@@ -238,27 +244,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "expected one correction and a timeout flag",
             ));
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let flip = builder.square(NS.checked_scale(20.0)?, 0.16)?;
-        builder.if_(in_time, |builder, arrived| {
-            if arrived {
-                builder.if_(*correction, |builder, flip_needed| {
-                    if flip_needed {
-                        builder.drive(&mut drive, flip)?;
-                    }
-                    Ok(())
-                })
-            } else {
-                builder.if_(measurement, |builder, excited| {
-                    if excited {
-                        builder.drive(&mut drive, flip)?;
-                    }
-                    Ok(())
-                })
+        sync(&mut control, &mut acquisition)?;
+        let flip = square(NS.checked_scale(20.0)?, 0.16)?;
+        if in_time {
+            if *correction {
+                drive(&mut control, flip)?;
             }
-        })
-    })?;
-    let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        } else if measurement {
+            drive(&mut control, flip)?;
+        }
+        Ok(())
+    }
+    let scheduled =
+        compile(&feed_forward(&target, &decode)?, &CompileOptions::default())?.lower(&[])?;
     // [/docs:feed_forward]
     let ir = scheduled.mlir(IrLevel::Pulse)?;
     assert!(ir.contains("classical.submit"));
@@ -414,14 +412,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ClassicalType::F64,
     ];
     update.results = vec![ClassicalType::F64; 3];
-    let wait = Kernel::new("bounded_wait", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        let measurement = builder.readout(&mut readout, probe)?;
-        let mut submitted = builder.submit_classical(
-            &update,
+    #[kernel]
+    fn bounded_wait(update: &ClassicalFunction, clock: f64) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+        let measurement = readout(&mut acquisition, probe)?;
+        let mut submitted = submit_classical(
+            update,
             &[
                 ClassicalArgument::Measurements(&[measurement]),
                 ClassicalArgument::Numbers(&[1.0.into()]),
@@ -429,14 +428,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ClassicalArgument::Numbers(&[2000.0.into()]),
             ],
         )?;
-        let reply = builder.wait_classical(&mut submitted, None)?;
+        let reply = wait_classical(&mut submitted, None)?;
         let [_, _, ClassicalAnswer::Number(tau_ns)] = reply.answers.as_slice() else {
             return Err(BuildError::InvalidInput("expected a wait duration"));
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let clock = target.clock_ghz();
-        builder.variable_wait(&mut drive, tau_ns.clone() * clock, 200, Some(40_000))
-    })?;
+        sync(&mut control, &mut acquisition)?;
+        variable_wait(&mut control, tau_ns.clone() * clock, 200, Some(40_000))
+    }
+    let wait = bounded_wait(&target, &update, target.clock_ghz())?;
     let scheduled = compile(&wait, &CompileOptions::default())?.lower(&[])?;
     // [/docs:variable_wait]
     assert!(
@@ -457,23 +456,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let deadline_ns = 75_000.0;
     // [docs:qec_messages]
     docs_snippets::region("qec_messages"); // docs:hide
-    use cudaq_pulse::classical::qec::{DecoderEndpoint, enqueue_syndromes, get_corrections};
+    use cudaq_pulse::classical::qec::DecoderEndpoint;
 
     let decoder = DecoderEndpoint::new(0, 0)?; // decoder 0 on the GPU link
-    let qec_round = Kernel::new("qec_round", &qec_target, |builder| {
-        let first = builder.qudit(0)?;
-        let second = builder.qudit(1)?;
-        let mut first_line = builder.readout_line(&first)?;
-        let mut second_line = builder.readout_line(&second)?;
-        let pulse = builder.square(NS.checked_scale(400.0)?, 0.05)?;
-        let s0 = builder.readout(&mut first_line, pulse)?;
-        let s1 = builder.readout(&mut second_line, pulse)?;
-        enqueue_syndromes(builder, decoder, &[s0, s1], 0)?;
-        let mut call = get_corrections(builder, decoder, 3, false, 75_000.0)?;
-        let reply = builder.wait_classical(&mut call, Some(deadline_ns))?;
+    #[kernel]
+    fn qec_round(decoder: DecoderEndpoint, deadline_ns: f64) {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut first_line = readout_line(&first)?;
+        let mut second_line = readout_line(&second)?;
+        let pulse = square(NS.checked_scale(400.0)?, 0.05)?;
+        let s0 = readout(&mut first_line, pulse)?;
+        let s1 = readout(&mut second_line, pulse)?;
+        qec_enqueue_syndromes(decoder, &[s0, s1], 0)?;
+        let mut call = qec_get_corrections(decoder, 3, false, 75_000.0)?;
+        let reply = wait_classical(&mut call, Some(deadline_ns))?;
         assert_eq!(reply.answers.len(), 3);
-        Ok(())
-    })?;
+    }
+    let qec_round = qec_round(&qec_target, decoder, deadline_ns)?;
     let scheduled = compile(&qec_round, &CompileOptions::default())?.lower(&[])?;
     // [/docs:qec_messages]
     let ir = scheduled.mlir(IrLevel::Pulse)?;
@@ -496,7 +496,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ClassicalType::F64,
     ];
     t1.results = vec![ClassicalType::F64; 3];
-    declarations.declare_classical(&t1)?;
+    declarations.push(t1); // docs:hide
     let estimate_t1 = |survived, alpha, beta, wait_ns| {
         let (alpha, beta) = t1_update(alpha, beta, survived, wait_ns)?;
         let next_wait = t1_wait(alpha, beta, 1.0).clamp(100.0, 10_000.0);
@@ -505,6 +505,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [alpha, beta, wait] = estimate_t1(true, 2.0, 4000.0, 2000.0)?;
     println!("{alpha:.1} {beta:.1} {wait:.1}");
     // [/docs:t1_estimator]
+    assert!(
+        !declaration_examples(&target, &declarations)?
+            .packed_words()
+            .is_empty()
+    );
 
     // [docs:converged_search]
     docs_snippets::region("converged_search"); // docs:hide
@@ -522,39 +527,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_floats()
             .map(|value| if value.is_nan() { -1.0 } else { value })
     };
-    let search = Kernel::new("converged_search", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let mut state = wire_state(initial)
+    #[kernel]
+    fn converged_search(
+        golden_step: &ClassicalFunction,
+        initial_state: [f64; 7],
+        initial_point: f64,
+    ) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let mut state = initial_state
             .into_iter()
             .map(Expr::from)
             .collect::<Vec<_>>();
-        let mut point = Expr::from(initial.next_point());
+        let mut point = Expr::from(initial_point);
         let mut done = Expr::from(0.0);
         for _ in 0..4 {
-            let searching =
-                builder.compare_classical(Comparison::Less, done, 0.5, NumericType::F64)?;
-            builder.if_(searching, |builder, active| {
-                if active {
-                    builder.shift_frequency(drive.tone(), point.clone())?;
-                    let probe = builder.square(800, PI / 400.0)?;
-                    builder.drive(&mut drive, probe)?;
-                    builder.shift_frequency(drive.tone(), -point.clone())?;
-                }
-                Ok(())
-            })?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let probe = builder.square(400, 0.05)?;
-            let measured = builder.readout(&mut readout, probe)?;
-            let mut call = builder.submit_classical(
-                &golden_step,
+            let searching = compare_classical(Comparison::Less, done, 0.5, NumericType::F64)?;
+            if searching {
+                shift_frequency(control.tone(), point.clone())?;
+                let probe = square(800, PI / 400.0)?;
+                drive(&mut control, probe)?;
+                shift_frequency(control.tone(), -point.clone())?;
+            }
+            sync(&mut control, &mut acquisition)?;
+            let probe = square(400, 0.05)?;
+            let measured = readout(&mut acquisition, probe)?;
+            let mut call = submit_classical(
+                golden_step,
                 &[
                     ClassicalArgument::Measurements(&[measured]),
                     ClassicalArgument::Numbers(&state),
                 ],
             )?;
-            let reply = builder.wait_classical(&mut call, None)?;
+            let reply = wait_classical(&mut call, None)?;
             let [
                 packed @ ..,
                 ClassicalAnswer::Number(next),
@@ -576,17 +582,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Result<_, _>>()?;
             point = next.clone();
             done = flag.clone();
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            builder.if_(measured, |builder, excited| {
-                if excited {
-                    let reset = builder.square(40, PI / 20.0)?;
-                    builder.drive(&mut drive, reset)?;
-                }
-                Ok(())
-            })?;
+            sync(&mut control, &mut acquisition)?;
+            if measured {
+                let reset = square(40, PI / 20.0)?;
+                drive(&mut control, reset)?;
+            }
         }
         Ok(())
-    })?;
+    }
+    let search = converged_search(
+        &target,
+        &golden_step,
+        wire_state(initial),
+        initial.next_point(),
+    )?;
     let search = compile(&search, &CompileOptions::default())?.lower(&[])?;
     let handle = |arguments: &[Value]| {
         let [Value::U8(outcome), Value::F64(packed)] = arguments else {
@@ -636,17 +645,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("parameter_store"); // docs:hide
     let mut store = ParameterStore::new([("wait_ns", 2000.0)])?;
     let reader = store.reader("wait_ns", controller, 20.0, Some([0.0, 20_000.0]))?;
-    let shot = Kernel::new("read_a_wait", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut submitted = builder.submit_classical(reader.function(), &[])?;
-        let reply = builder.wait_classical(&mut submitted, None)?;
+    #[kernel]
+    fn read_a_wait(reader: &ClassicalFunction, clock: f64) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut submitted = submit_classical(reader, &[])?;
+        let reply = wait_classical(&mut submitted, None)?;
         let [ClassicalAnswer::Number(wait_ns)] = reply.answers.as_slice() else {
             return Err(BuildError::InvalidInput("expected one wait duration"));
         };
-        let clock = target.clock_ghz();
-        builder.variable_wait(&mut drive, wait_ns.clone() * clock, 0, Some(40_000))
-    })?;
+        variable_wait(&mut control, wait_ns.clone() * clock, 0, Some(40_000))
+    }
+    let shot = read_a_wait(&target, reader.function(), target.clock_ghz())?;
     let program = compile(&shot, &CompileOptions::default())?.lower(&[])?;
     for (iteration, next_wait) in [3000.0, 1000.0].into_iter().enumerate() {
         let handle = |_: &[Value]| {
@@ -692,15 +702,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }],
     }))?;
     let target = system.target()?;
-    let fringe = Kernel::new("drifted_ramsey", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let half_pi = builder.square(40, PI / 40.0)?;
-        builder.drive(&mut drive, half_pi)?;
-        builder.wait(&mut drive, 2000)?;
-        builder.drive(&mut drive, half_pi)
-    })?;
-    let scheduled = compile(&fringe, &CompileOptions::default())?.lower(&[])?;
+    #[kernel]
+    fn drifted_ramsey() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let half_pi = square(40, PI / 40.0)?;
+        drive(&mut control, half_pi)?;
+        wait(&mut control, 2000)?;
+        drive(&mut control, half_pi)?;
+    }
+    let scheduled = compile(&drifted_ramsey(&target)?, &CompileOptions::default())?.lower(&[])?;
 
     // [docs:nested_drift]
     docs_snippets::region("nested_drift"); // docs:hide

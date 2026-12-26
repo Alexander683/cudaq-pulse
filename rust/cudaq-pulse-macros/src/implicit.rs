@@ -172,6 +172,19 @@ impl VisitMut for Operations<'_> {
                 self.lowered += 1;
                 return;
             }
+            "qec_enqueue_syndromes"
+            | "qec_enqueue_syndromes_mapped"
+            | "qec_get_corrections"
+            | "qec_get_logical_measurements"
+            | "qec_reset_decoder" => {
+                let function = Ident::new(operation.trim_start_matches("qec_"), span);
+                let call = parse_quote_spanned! {span=> #(#attrs)*
+                    inline(::cudaq_pulse::classical::qec::#function(#args))
+                };
+                *expression = self.lower_inline(&call, before);
+                self.lowered += 1;
+                return;
+            }
             "block" | "repeat" | "repeat_measurement" => {
                 // The control-flow visitor lowers scoped bodies after
                 // rewriting their bare operations.
