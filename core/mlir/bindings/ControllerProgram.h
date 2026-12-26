@@ -2384,6 +2384,12 @@ struct ControllerWalk : ControllerExpressions {
           to != SIZE_MAX && !llvm::is_contained(leaves, to))
         leaves.push_back(to);
     loopLeaves = std::move(leaves);
+    // A loop left at run time is never in another loop or an arm of an
+    // if (the schedule passes refuse one there), so no record it placed
+    // (leftFrom) is among those dropped.
+    assert(llvm::all_of(leftFrom,
+                        [&](const auto &from) { return from.first <= b; }) &&
+           "a loop left at run time within a round or an arm");
   }
 #endif
 
