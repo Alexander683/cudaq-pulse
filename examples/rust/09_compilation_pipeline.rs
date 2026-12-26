@@ -5,37 +5,40 @@
 
 use std::{f64::consts::FRAC_PI_4, time::Instant};
 
-use cudaq_pulse::{BuildInputs, EventKind, IrLevel, KernelBuilder, Module, NS, ScheduleOptions};
+use cudaq_pulse::{BuildInputs, EventKind, IrLevel, Module, NS, ScheduleOptions, kernel};
 use cudaq_pulse_examples::{ExampleResult, drives, transmon_target};
+
+#[kernel]
+fn pipeline_demo() {
+    let qudit_0 = qudit(0)?;
+    let qudit_1 = qudit(1)?;
+    let mut line_0 = drive_line(&qudit_0)?;
+    let mut line_1 = drive_line(&qudit_1)?;
+
+    shift_phase(line_0.tone(), FRAC_PI_4)?;
+    let probe = gaussian(NS.checked_scale(20.0)?, 0.3, NS.checked_scale(5.0)?)?;
+    drive(&mut line_0, probe)?;
+
+    let idle = NS.checked_scale(50.0)?;
+    wait(&mut line_0, idle.clone())?;
+    wait(&mut line_0, idle)?;
+
+    let pulse = square(NS.checked_scale(25.0)?, 0.2)?;
+    drive(&mut line_0, pulse)?;
+    drive(&mut line_0, pulse)?;
+    drive(&mut line_1, probe)?;
+}
 
 fn main() -> ExampleResult {
     let target = transmon_target()?;
     let start = Instant::now();
-    let mut kernel = KernelBuilder::for_target(&target);
-    let qudit_0 = kernel.qudit(0)?;
-    let qudit_1 = kernel.qudit(1)?;
-    let mut line_0 = kernel.drive_line(&qudit_0)?;
-    let mut line_1 = kernel.drive_line(&qudit_1)?;
-
-    kernel.shift_phase(line_0.tone(), FRAC_PI_4)?;
-    let gaussian = kernel.gaussian(NS.checked_scale(20.0)?, 0.3, NS.checked_scale(5.0)?)?;
-    kernel.drive(&mut line_0, gaussian)?;
-
-    let idle = NS.checked_scale(50.0)?;
-    kernel.wait(&mut line_0, idle.clone())?;
-    kernel.wait(&mut line_0, idle)?;
-
-    let square = kernel.square(NS.checked_scale(25.0)?, 0.2)?;
-    kernel.drive(&mut line_0, square)?;
-    kernel.drive(&mut line_0, square)?;
-    kernel.drive(&mut line_1, gaussian)?;
-    let words = kernel.words()?;
+    let kernel = pipeline_demo(&target)?;
     let recording_ms = start.elapsed().as_secs_f64() * 1_000.0;
 
     let build_start = Instant::now();
-    let mut inputs = BuildInputs::for_target(&target, kernel.qudit_count());
+    let mut inputs = BuildInputs::for_target(&target, 2);
     inputs.name = Some("pipeline_demo");
-    let module = Module::from_packed(words, &inputs)?;
+    let module = Module::from_packed(kernel.packed_words(), &inputs)?;
     let build_ms = build_start.elapsed().as_secs_f64() * 1_000.0;
 
     let passes_start = Instant::now();

@@ -3,30 +3,28 @@
 
 //! Compare ASAP, ALAP and two-lane RCP on the same four-qudit kernel.
 
-use cudaq_pulse::{BuildResult, CompileOptions, EventKind, Kernel, NS, Schedule, Target, compile};
+use cudaq_pulse::{CompileOptions, EventKind, NS, Schedule, Target, compile, kernel};
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
 use serde_json::{Value, json};
 
-fn four_qudit(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("four_qudit", target, |builder| {
-        let mut lines = Vec::new();
-        let mut pulses = Vec::new();
-        for index in 0..4 {
-            let qudit = builder.qudit(index)?;
-            lines.push(builder.drive_line(&qudit)?);
-            let duration = NS.checked_scale(20.0 + 10.0 * index as f64)?;
-            pulses.push(builder.gaussian(duration, 0.25, NS.checked_scale(5.0)?)?);
-        }
+#[kernel]
+fn four_qudit() {
+    let mut lines = Vec::new();
+    let mut pulses = Vec::new();
+    for index in 0..4 {
+        let qudit = qudit(index)?;
+        lines.push(drive_line(&qudit)?);
+        let duration = NS.checked_scale(20.0 + 10.0 * index as f64)?;
+        pulses.push(gaussian(duration, 0.25, NS.checked_scale(5.0)?)?);
+    }
 
-        for (line, &pulse) in lines.iter_mut().zip(&pulses) {
-            builder.drive(line, pulse)?;
-        }
-        builder.sync(&mut lines.iter_mut().map(Into::into).collect::<Vec<_>>())?;
-        for (line, pulse) in lines.iter_mut().zip(pulses) {
-            builder.drive(line, pulse)?;
-        }
-        Ok(())
-    })
+    for (line, &pulse) in lines.iter_mut().zip(&pulses) {
+        drive(line, pulse)?;
+    }
+    sync(&mut lines.iter_mut().map(Into::into).collect::<Vec<_>>())?;
+    for (line, pulse) in lines.iter_mut().zip(pulses) {
+        drive(line, pulse)?;
+    }
 }
 
 fn main() -> ExampleResult {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::system::QuantumSystem;
-use cudaq_pulse::{CompileOptions, ControllerLimits, EventKind, Kernel, NS, compile};
+use cudaq_pulse::{CompileOptions, ControllerLimits, EventKind, NS, compile, kernel};
 use cudaq_pulse_examples::ExampleResult;
 use serde_json::json;
 
@@ -19,21 +19,20 @@ fn main() -> ExampleResult {
             "cycles_per_timestep": 4, "feedback_latency_cycles": 200}]},
     }))?;
     let target = system.target()?;
-    let kernel = Kernel::new("measure_and_flip", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-        let outcome = builder.readout(&mut readout, probe)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let pulse = builder.gaussian(NS.checked_scale(40.0)?, 0.5, NS.checked_scale(10.0)?)?;
-        builder.if_(outcome, |builder, excited| {
-            if excited {
-                builder.drive(&mut drive, pulse)?;
-            }
-            Ok(())
-        })
-    })?;
+    #[kernel]
+    fn measure_and_flip() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let probe = square(NS.checked_scale(200.0)?, 0.05)?;
+        let outcome = readout(&mut acquisition, probe)?;
+        sync(&mut control, &mut acquisition)?;
+        let pulse = gaussian(NS.checked_scale(40.0)?, 0.5, NS.checked_scale(10.0)?)?;
+        if outcome {
+            drive(&mut control, pulse)?;
+        }
+    }
+    let kernel = measure_and_flip(&target)?;
     let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let report = scheduled.check_limits(&ControllerLimits {
         feedback_latency_cycles: 200,
