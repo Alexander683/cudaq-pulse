@@ -38,12 +38,16 @@ pub struct ShotTimingOptions<'a> {
     /// Supply policies in target controller order. By default the policies
     /// come from the system used to construct the target.
     pub controller_shots: Option<&'a [Option<Shot>]>,
+    /// Starts of already chosen program pieces, in cycles of the whole program.
+    /// The first start is zero. The default uses one program.
+    pub program_starts: Option<&'a [i64]>,
 }
 
 /// Exact parts of a bounded shot, including any rounding to a controller period.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShotTiming {
-    /// Latest program or acquisition end, including the acquisition stop tail.
+    /// Latest program or acquisition end, including the acquisition stop tail
+    /// and any gaps between programs.
     pub program: Time,
     /// Reset requested by the caller.
     pub reset: Time,
@@ -194,6 +198,7 @@ impl Scheduled {
         }
         let timing = self.timing()?;
         let scheduled_end = self.duration_cycles()?;
+        let gaps = program_gaps(options.program_starts, scheduled_end, shots)?;
         let Some(latest) = timing.latest_end_cycles(scheduled_end)? else {
             let point = timing
                 .breaks
@@ -247,6 +252,7 @@ impl Scheduled {
                     depletion.max(&per_cycle * BigInt::from(end) + float_time(ns)? - &program);
             }
         }
+        let program = program + gaps;
         let count = combine_counts(counts.values().copied())?;
         let (overhead, transfer) = completion(shots, &counts, &hardware.owners, count)?;
         let periods = shots
@@ -331,6 +337,35 @@ fn completion(
         }
     }
     Ok(longest)
+}
+
+fn program_gaps(
+    starts: Option<&[i64]>,
+    scheduled_end: i64,
+    shots: &[Option<Shot>],
+) -> Result<BigRational, Error> {
+    let Some(starts) = starts else {
+        return Ok(BigRational::zero());
+    };
+    if starts.first() != Some(&0)
+        || starts
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1] || pair[1] >= scheduled_end)
+    {
+        return Err(invalid(
+            "program starts must begin at zero and increase within the schedule",
+        ));
+    }
+    if starts.len() == 1 {
+        return Ok(BigRational::zero());
+    }
+    let gap = shots
+        .iter()
+        .flatten()
+        .filter_map(|shot| shot.options().program_gap)
+        .reduce(f64::max)
+        .ok_or_else(|| invalid("a split shot needs the controller's program gap"))?;
+    Ok(float_time(gap)? * BigInt::from(starts.len() - 1))
 }
 
 fn common_period(

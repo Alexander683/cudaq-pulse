@@ -631,3 +631,101 @@ fn bounded_wait_after_readout_reserves_only_the_depletion_left_over() {
         "{failure}"
     );
 }
+
+#[test]
+fn split_shot_timing_matches_python_program_starts_and_gap_rounding() {
+    use cudaq_pulse::{CompileOptions, LoopMode, ShotTimingOptions, compile};
+
+    #[cudaq_pulse::kernel]
+    fn rounds_of(rounds: i64) -> cudaq_pulse::BuildResult<()> {
+        let q = qudit(0)?;
+        let a = qudit(1)?;
+        let mut drive_line = drive_line(&q)?;
+        let mut readout_line = readout_line(&a)?;
+        repeat(0..rounds, LoopMode::Recorded, {
+            drive(&mut drive_line, square(8, 0.1)?)?;
+            drive(&mut drive_line, square(8, 0.1)?)?;
+            sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
+            readout(&mut readout_line, square(40, 0.05)?)?;
+            sync(&mut [(&mut drive_line).into(), (&mut readout_line).into()])?;
+        })
+    }
+
+    let mut source = system_with_shot(json!({
+        "programs_per_shot": 16,
+        "program_gap": 2000.0,
+        "tones_across_programs": "continue",
+    }));
+    source["qudits"].as_array_mut().unwrap().push(json!({
+        "index": 1, "frequency_hz": 5.1e9, "anharmonicity_hz": -2e8,
+        "t1_us": 0.0, "t2_star_us": 0.0,
+    }));
+    let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+    let program = compile(
+        &rounds_of(&target, 1000).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    assert_eq!(program.duration_cycles().unwrap(), 56_000);
+    assert_eq!(
+        program
+            .shot_duration(&ShotTimingOptions::default())
+            .unwrap()
+            .as_nanoseconds(),
+        28_000.0
+    );
+
+    // Python's four instruction-limited programs for the same 1,000 rounds.
+    let starts = [0, 18_648, 37_296, 55_944];
+    let options = ShotTimingOptions {
+        program_starts: Some(&starts),
+        ..ShotTimingOptions::default()
+    };
+    let split = program.shot_timing(&options).unwrap();
+    assert_eq!(split.program.as_nanoseconds(), 34_000.0);
+    assert_eq!(split.total.as_nanoseconds(), 34_000.0);
+    assert_eq!(split.readouts, 1000);
+
+    let paced = [Some(
+        Shot::new(ShotOptions {
+            overhead: 250.0,
+            result_transfer: 0.5,
+            period: Some(700.0),
+            programs_per_shot: Some(16),
+            program_gap: Some(2000.0),
+            tones_across_programs: Some(ShotTones::Continue),
+            ..ShotOptions::default()
+        })
+        .unwrap(),
+    )];
+    let split = program
+        .shot_timing(&ShotTimingOptions {
+            controller_shots: Some(&paced),
+            ..options.clone()
+        })
+        .unwrap();
+    assert_eq!(split.overhead.as_nanoseconds(), 250.0);
+    assert_eq!(split.transfer.as_nanoseconds(), 500.0);
+    assert_eq!(split.total.as_nanoseconds(), 35_000.0);
+
+    for invalid in [&[][..], &[1], &[0, 10, 10], &[0, 56_000]] {
+        assert!(
+            program
+                .shot_duration(&ShotTimingOptions {
+                    program_starts: Some(invalid),
+                    ..options.clone()
+                })
+                .is_err()
+        );
+    }
+    let error = program
+        .shot_duration(&ShotTimingOptions {
+            controller_shots: Some(&[None]),
+            ..options
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("program gap"), "{error}");
+}
