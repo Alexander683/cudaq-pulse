@@ -4,14 +4,24 @@
 //! Drive a linear mode with photon loss and compare it to a coherent state.
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, Param, SimOptions, compile, simulate, simulate_sweep,
-    simulation::CpuProgramOptions, system::QuantumSystem,
+    Argument, BuildResult, CompileOptions, Param, SimOptions, compile, kernel, simulate,
+    simulate_sweep, simulation::CpuProgramOptions, system::QuantumSystem,
 };
 use cudaq_pulse_examples::ExampleResult;
 use serde_json::json;
 
 const AMPLITUDE: f64 = 0.002;
 const T1_NS: f64 = 1000.0;
+
+#[kernel]
+fn drive_with_loss() -> BuildResult<()> {
+    let duration = Param::<i64>::new(0, "duration_cycles");
+    let amplitude = Param::<f64>::new(1, "amplitude");
+    let mode = qudit(0)?;
+    let mut drive = drive_line(&mode)?;
+    let wave = square(duration.expr(), &amplitude)?;
+    drive(&mut drive, wave)
+}
 
 fn arguments(duration_ns: i64) -> [Argument; 2] {
     // This target has two cycles per nanosecond.
@@ -65,14 +75,7 @@ fn main() -> ExampleResult {
         "model": {"kind": "oscillator", "levels": {"0": 16}},
     }))?;
     let target = system.target()?;
-    let duration = Param::<i64>::new(0, "duration_cycles");
-    let amplitude = Param::<f64>::new(1, "amplitude");
-    let kernel = Kernel::new("drive_with_loss", &target, |builder| {
-        let mode = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&mode)?;
-        let wave = builder.square(duration.expr(), &amplitude)?;
-        builder.drive(&mut drive, wave)
-    })?;
+    let kernel = drive_with_loss(&target)?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     let durations = [1000, 2000, 4000];
     let driven = simulate_sweep(

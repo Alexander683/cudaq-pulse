@@ -6,7 +6,7 @@
 use std::f64::consts::TAU;
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, NS, Scheduled, compile,
+    BuildResult, CompileOptions, NS, Scheduled, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, DensityResult, SimOptions, simulate},
     system::{QuantumSystem, ResidualZZ},
 };
@@ -17,7 +17,18 @@ const IDLE_NS: f64 = 200.0;
 const LEVELS: usize = 3;
 const DIMENSION: usize = LEVELS * LEVELS;
 
-fn idle(program: &Scheduled, terms: &[ResidualZZ]) -> ExampleResult<DensityResult> {
+#[kernel]
+fn idle() -> BuildResult<()> {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    for qudit in [a, b] {
+        let mut line = drive_line(&qudit)?;
+        wait(&mut line, NS.checked_scale(IDLE_NS)?)?;
+    }
+    Ok(())
+}
+
+fn simulate_idle(program: &Scheduled, terms: &[ResidualZZ]) -> ExampleResult<DensityResult> {
     let start = [Complex64::new(1.0 / LEVELS as f64, 0.0); DIMENSION];
     let result = simulate(
         program,
@@ -60,19 +71,11 @@ fn main() -> ExampleResult {
         "qudits": qudits,
     }))?;
     let target = system.target()?;
-    let kernel = Kernel::new("idle", &target, |builder| {
-        let a = builder.qudit(0)?;
-        let b = builder.qudit(1)?;
-        for qudit in [a, b] {
-            let mut line = builder.drive_line(&qudit)?;
-            builder.wait(&mut line, NS.checked_scale(IDLE_NS)?)?;
-        }
-        Ok(())
-    })?;
+    let kernel = idle(&target)?;
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     assert_eq!(program.duration()?.as_nanoseconds(), IDLE_NS);
 
-    let free = idle(&program, &[])?;
+    let free = simulate_idle(&program, &[])?;
     let selective = ResidualZZ {
         qudits: [0, 1],
         levels: Some([2, 2]),
@@ -88,7 +91,7 @@ fn main() -> ExampleResult {
         ("all excited levels", vec![usual.clone()]),
         ("both terms", vec![usual, selective]),
     ] {
-        let shifted = idle(&program, &terms)?;
+        let shifted = simulate_idle(&program, &terms)?;
         for a in 0..LEVELS {
             for b in 0..LEVELS {
                 // Carrier 0 is the least significant digit of each pair state.

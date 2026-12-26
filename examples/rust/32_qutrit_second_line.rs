@@ -6,8 +6,9 @@
 use std::f64::consts::PI;
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, Param, Target, compile,
+    Argument, BuildResult, CompileOptions, Gate, Param, Target, compile,
     export::{ControllerProgram, EventKind, ExportOptions},
+    kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -15,20 +16,23 @@ use cudaq_pulse_examples::ExampleResult;
 const AMPLITUDE: f64 = 0.25;
 const EF_RABI_RAD_PER_NS: f64 = 0.08;
 
+#[kernel]
+fn ef_rabi() -> BuildResult<()> {
+    let qutrit = qudit(0)?;
+    let mut ge = drive_line_named(&qutrit, "ge")?;
+    let mut ef = drive_line_named(&qutrit, "ef")?;
+    let amplitude = Param::<f64>::new(0, "amplitude");
+    let duration = Param::<i64>::new(1, "duration");
+    let flip = drive_calibration(&ge, Gate::X, [0, 1])?;
+    drive_calibrated(&mut ge, flip)?;
+    sync(&mut ge, &mut ef)?;
+    let pulse = square(duration.expr(), &amplitude)?;
+    drive(&mut ef, pulse)
+}
+
 fn main() -> ExampleResult {
     let target = Target::from_json(include_bytes!("targets/qutrit_second_line.json"))?;
-    let kernel = Kernel::new("ef_rabi", &target, |kernel| {
-        let qutrit = kernel.qudit(0)?;
-        let mut ge = kernel.drive_line_named(&qutrit, "ge")?;
-        let mut ef = kernel.drive_line_named(&qutrit, "ef")?;
-        let amplitude = Param::<f64>::new(0, "amplitude");
-        let duration = Param::<i64>::new(1, "duration");
-        let flip = ge.calibration(kernel, cudaq_pulse::Gate::X, [0, 1])?;
-        kernel.drive_calibrated(&mut ge, flip)?;
-        kernel.sync(&mut [(&mut ge).into(), (&mut ef).into()])?;
-        let pulse = kernel.square(duration.expr(), &amplitude)?;
-        kernel.drive(&mut ef, pulse)
-    })?;
+    let kernel = ef_rabi(&target)?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     let scheduled = compiled.lower(&[Argument::Float(AMPLITUDE), Argument::Integer(100)])?;
     let exported = scheduled.export_v2(&ExportOptions::new("transmon_surface17", &target))?;
