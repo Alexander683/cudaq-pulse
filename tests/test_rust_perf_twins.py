@@ -136,7 +136,9 @@ def test_rust_artifact_comparison_checks_provenance_counts_and_threshold(
     assert "missing or inconsistent measurements for compile_bell" in capsys.readouterr().err
 
 
-def test_rust_gate_requires_new_twins_only_after_their_baseline_lands(tmp_path, monkeypatch, capsys):
+def test_rust_gate_requires_new_twins_only_after_their_baseline_lands(
+    tmp_path, monkeypatch, capsys
+):
     gate = run_path(str(CHECKER))
     compare = gate["compare_artifacts"]
     ledger = tmp_path / "twins.toml"
@@ -156,7 +158,9 @@ def test_rust_gate_requires_new_twins_only_after_their_baseline_lands(tmp_path, 
     }
     monkeypatch.setitem(compare.__globals__, "LEDGER", ledger)
     monkeypatch.setitem(compare.__globals__, "read_artifact", lambda path, commit: hosted[path])
-    monkeypatch.setitem(compare.__globals__, "baseline_measurements", lambda commit: {"compile_bell"})
+    monkeypatch.setitem(
+        compare.__globals__, "baseline_measurements", lambda commit: {"compile_bell"}
+    )
     assert not compare(baseline, candidate, "a" * 40, "b" * 40, None)
     assert "compile_kept_retunes: 100 Ir (candidate only)" in capsys.readouterr().out
 
