@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import re
 import struct
 import sys
 from typing import Any
@@ -543,20 +544,36 @@ def refused_schedule(schedule: str, builder: Any) -> CompilationError | None:
 def unalike_rounds(text: str, schedule: str, builder: Any) -> CompilationError | None:
     """The refusal of a kept loop left at run time whose rounds the
     schedule *text* failed with could not place alike, or None for any
-    other failure."""
+    other failure. The loop is the one at the line the text names."""
     kept = vars(builder).get("kept_exits")
-    if not kept or "which is left at run time, are not placed alike" not in text:
+    marker = "which is left at run time, are not placed alike"
+    if not kept or marker not in text:
         return None
-    prog, branch = kept[0]
+    at = re.search(r'loc\("[^"]*":(\d+):\d+\): the rounds of this loop, ' + marker, text)
+    named = [(prog, branch) for prog, branch in kept if at and _line(prog, branch) == at[1]]
+    prog, branch = (named or kept)[0]
+    if schedule == "alap":
+        why = (
+            "under alap, a round's ops are as late as what follows them allows, and the "
+            "last round is followed by something else"
+        )
+        fix = (
+            'compile with schedule="asap", end each round with a sync of every line its '
+            "ops use and give those lines the same length after the break, state the "
+            'rounds\' period with round_period, or compile with loop_exit="run_out"'
+        )
+    else:
+        why = "a round's ops do not start where the round before started them"
+        fix = (
+            "end each round with a sync of every line its ops use, state the rounds' "
+            'period with round_period, or compile with loop_exit="run_out"'
+        )
     error = CompilationError(
         f"schedule={schedule!r} places the rounds of a loop that is left when the program "
         f"runs (line {_line(prog, branch)}) apart from each other, and such a loop's "
-        "rounds must be placed alike: under alap, a round's ops are as late as what "
-        "follows them allows, and the last round is followed by something else",
+        f"rounds must be placed alike: {why}",
         code="unsupported_construct",
-        fix='compile with schedule="asap", end each round with a sync of every line its '
-        "ops use and give those lines the same length after the break, state the rounds' "
-        'period with round_period, or compile with loop_exit="run_out"',
+        fix=fix,
     )
     error.pulse_source = (prog, branch)  # type: ignore[attr-defined]
     from ._emit_errors import add_source_note

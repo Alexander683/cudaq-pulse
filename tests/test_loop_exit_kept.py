@@ -893,6 +893,71 @@ def test_a_line_fetched_after_the_loop_is_held_too(schedule):
     assert program.lower(Q0, q1, 3).timing.latest_end_cycles == 600 + 1440 + 80
 
 
+@pulse.kernel
+def drive_fetched_in_an_arm_after(a, b, tries: int):
+    d0 = get_drive_line(a)
+    r0 = get_readout_line(a)
+    flip = d0.get_calibration(pulse.gates.X)
+    ro = r0.get_calibration(pulse.gates.READOUT)
+    before = readout(r0, ro)
+    for _ in range(tries):
+        m = readout(r0, ro)
+        sync(d0, r0)
+        if not m:
+            break
+        drive(d0, flip)
+        sync(d0, r0)
+    if before:
+        d1 = get_drive_line(b)
+        drive(d1, d1.get_calibration(pulse.gates.X90))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_a_line_fetched_in_an_arm_after_the_loop_is_held_too(schedule):
+    q1 = QS.qudits[1]
+    program = pulse.compile(drive_fetched_in_an_arm_after, quantum_system=QS, schedule=schedule)
+    events = program.lower(Q0, q1, 3).detail().events
+    (first, *_) = [e for e in events if isinstance(e, Leave)]
+    last = [e for e in events if isinstance(e, Pulse) and e.qudit == 1]
+    # q1's drive in the arm of the if after the loop waits for where the
+    # loop is left (1200, after the readout before it), as fetched before.
+    assert [e.start_cycles for e in last] == [first.start_cycles] == [1200]
+    assert last[0].line in first.lines
+
+
+@pulse.kernel
+def alike_then_unequal(a, b, tries: int):
+    d0 = get_drive_line(a)
+    r0 = get_readout_line(a)
+    d1 = get_drive_line(b)
+    flip = d0.get_calibration(pulse.gates.X)
+    ro = r0.get_calibration(pulse.gates.READOUT)
+    for _ in range(tries):
+        m = readout(r0, ro)
+        sync(d0, r0, d1)
+        if not m:
+            break
+        drive(d0, flip)
+        sync(d0, r0, d1)
+    for _ in range(tries):
+        m = readout(r0, ro)
+        sync(d0, r0, d1)
+        if m:
+            break
+        drive(d1, square(40, 0.1))
+        drive(d0, flip)
+        sync(d0, r0, d1)
+
+
+def test_the_refusal_names_the_loop_whose_rounds_are_apart():
+    lines, first = inspect.getsourcelines(alike_then_unequal.__wrapped__)
+    second = first + next(k for k, text in enumerate(lines) if "if m:" in text)
+    with pytest.raises(pulse.CompilationError, match=f"line {second}"):
+        pulse.compile(alike_then_unequal, quantum_system=QS, schedule="alap").lower(
+            Q0, QS.qudits[1], 3
+        )
+
+
 def _two_controllers(first_exit=0, second_exit=0):
     return pulse.QuantumSystem.from_dict(
         {
