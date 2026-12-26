@@ -3,9 +3,10 @@
 
 use cudaq_pulse::{
     Argument, BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction,
-    ClassicalType, CompileError, CompileOptions, Error, ErrorKind, EventKind, Kernel, Param,
-    Scheduled, Target, compile,
+    ClassicalType, CompileError, CompileOptions, Error, ErrorKind, EventKind, Kernel, LoopMode,
+    Param, Scheduled, Target, compile,
     export::{ControllerProgram, EventKind as ExportEventKind, ExportOptions, Scalar, shape_key},
+    kernel,
 };
 use cudaq_pulse_examples::toy_isa;
 use serde_json::Value;
@@ -32,130 +33,106 @@ fn show(message: &str) {
 // [/docs:show]
 
 // [docs:flip_other]
-fn flip_other(target: &Target, other: i64) -> BuildResult<Kernel<'_>> {
-    Kernel::new("flip_other", target, |kernel| {
-        let measured = kernel.qudit(0)?;
-        let other = kernel.qudit(other)?;
-        let mut readout = kernel.readout_line(&measured)?;
-        let mut drive = kernel.drive_line(&other)?;
-        let probe = kernel.square(200, 0.05)?;
-        let flip = kernel.gaussian(40, 0.5, 10)?;
-        let outcome = kernel.readout(&mut readout, probe)?;
-        kernel.sync(&mut [(&mut readout).into(), (&mut drive).into()])?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })
+#[kernel]
+fn flip_other(other: i64) {
+    let measured = qudit(0)?;
+    let other = qudit(other)?;
+    let mut acquisition = readout_line(&measured)?;
+    let mut control = drive_line(&other)?;
+    let probe = square(200, 0.05)?;
+    let flip = gaussian(40, 0.5, 10)?;
+    let outcome = readout(&mut acquisition, probe)?;
+    sync(&mut acquisition, &mut control)?;
+    if outcome {
+        drive(&mut control, flip)?;
+    }
 }
 // [/docs:flip_other]
 
 // [docs:joint]
-fn joint(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("joint", target, |kernel| {
-        let a = kernel.qudit(0)?;
-        let b = kernel.qudit(2)?;
-        let mut first = kernel.drive_line(&a)?;
-        let mut second = kernel.drive_line(&b)?;
-        let x90 = kernel.gaussian(40, 0.25, 10)?;
-        let flat = kernel.square(40, 0.1)?;
-        kernel.drive(&mut first, x90)?;
-        kernel.sync(&mut [(&mut first).into(), (&mut second).into()])?;
-        kernel.drive(&mut first, flat)?;
-        kernel.drive(&mut second, flat)
-    })
+#[kernel]
+fn joint() {
+    let a = qudit(0)?;
+    let b = qudit(2)?;
+    let mut first = drive_line(&a)?;
+    let mut second = drive_line(&b)?;
+    let x90 = gaussian(40, 0.25, 10)?;
+    let flat = square(40, 0.1)?;
+    drive(&mut first, x90)?;
+    sync(&mut first, &mut second)?;
+    drive(&mut first, flat)?;
+    drive(&mut second, flat)?;
 }
 // [/docs:joint]
 
 // [docs:train]
-fn train(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("train", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let x90 = kernel.gaussian(40, 0.25, 10)?;
-        kernel.repeat(0, 1000, 1, |kernel| {
-            kernel.drive(&mut drive, x90)?;
-            kernel.wait(&mut drive, 8)
-        })
-    })
+#[kernel]
+fn train() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let x90 = gaussian(40, 0.25, 10)?;
+    repeat(0..1000, LoopMode::Recorded, {
+        drive(&mut control, x90)?;
+        wait(&mut control, 8)?;
+    })?;
 }
 // [/docs:train]
 
 // [docs:deadline_round]
-fn deadline_round<'a>(
-    target: &'a Target,
-    decoder: &ClassicalFunction,
-    data: i64,
-) -> BuildResult<Kernel<'a>> {
-    Kernel::new("deadline_round", target, |kernel| {
-        let measured = kernel.qudit(0)?;
-        let ancilla = kernel.qudit(1)?;
-        let data = kernel.qudit(data)?;
-        let mut first = kernel.readout_line(&measured)?;
-        let mut second = kernel.readout_line(&ancilla)?;
-        let probe = kernel.square(200, 0.05)?;
-        let flip = kernel.gaussian(40, 0.5, 10)?;
-        let syndrome = [
-            kernel.readout(&mut first, probe)?,
-            kernel.readout(&mut second, probe)?,
-        ];
-        let mut request =
-            kernel.submit_classical(decoder, &[ClassicalArgument::Measurements(&syndrome)])?;
-        let reply = kernel.wait_classical(&mut request, Some(60.0))?;
-        let (Some(in_time), [ClassicalAnswer::Bit(fix)]) =
-            (reply.in_time, reply.answers.as_slice())
-        else {
-            return Err(BuildError::InvalidInput(
-                "expected a correction bit and a timeout flag",
-            ));
-        };
-        let mut correction = kernel.drive_line(&data)?;
-        let mut fallback = kernel.drive_line(&ancilla)?;
-        kernel.if_(*fix, |kernel, needed| {
-            if needed {
-                kernel.drive(&mut correction, flip)?;
-            }
-            Ok(())
-        })?;
-        kernel.if_(in_time, |kernel, arrived| {
-            if !arrived {
-                kernel.drive(&mut fallback, flip)?;
-            }
-            Ok(())
-        })
-    })
+#[kernel]
+fn deadline_round(decoder: &ClassicalFunction, data: i64) -> BuildResult<()> {
+    let measured = qudit(0)?;
+    let ancilla = qudit(1)?;
+    let data = qudit(data)?;
+    let mut first = readout_line(&measured)?;
+    let mut second = readout_line(&ancilla)?;
+    let probe = square(200, 0.05)?;
+    let flip = gaussian(40, 0.5, 10)?;
+    let syndrome = [readout(&mut first, probe)?, readout(&mut second, probe)?];
+    let mut request = submit_classical(decoder, &[ClassicalArgument::Measurements(&syndrome)])?;
+    let reply = wait_classical(&mut request, Some(60.0))?;
+    let (Some(in_time), [ClassicalAnswer::Bit(fix)]) = (reply.in_time, reply.answers.as_slice())
+    else {
+        return Err(BuildError::InvalidInput(
+            "expected a correction bit and a timeout flag",
+        ));
+    };
+    let mut correction = drive_line(&data)?;
+    let mut fallback = drive_line(&ancilla)?;
+    if *fix {
+        drive(&mut correction, flip)?;
+    }
+    if in_time {
+        // A timely reply needs no timeout pulse.
+    } else {
+        drive(&mut fallback, flip)?;
+    }
+    Ok(())
 }
 // [/docs:deadline_round]
 
 // [docs:widths]
-fn widths(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("widths", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        for step in 0..30 {
-            let sigma = 4.0 + 0.5 * f64::from(step);
-            let shape = kernel.gaussian(40, 0.25, sigma)?;
-            kernel.drive(&mut drive, shape)?;
-        }
-        Ok(())
-    })
+#[kernel]
+fn widths() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    for step in 0..30 {
+        let sigma = 4.0 + 0.5 * f64::from(step);
+        drive(&mut control, gaussian(40, 0.25, sigma)?)?;
+    }
 }
 // [/docs:widths]
 
 // [docs:hops]
-fn hops(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("hops", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let x90 = kernel.gaussian(40, 0.25, 10)?;
-        for _ in 0..3 {
-            kernel.drive(&mut drive, x90)?;
-            kernel.shift_frequency(drive.tone(), 1.0e6)?;
-        }
-        Ok(())
-    })
+#[kernel]
+fn hops() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let x90 = gaussian(40, 0.25, 10)?;
+    repeat(0..3, LoopMode::Expanded, {
+        drive(&mut control, x90)?;
+        shift_frequency(control.tone(), 1.0e6)?;
+    })?;
 }
 // [/docs:hops]
 
@@ -435,13 +412,14 @@ fn main() -> ExampleResult {
 
     // [docs:sweep]
     docs_snippets::region("sweep"); // docs:hide
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let rabi = Kernel::new("rabi", &single, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let shape = kernel.gaussian(40, &amplitude, 10)?;
-        kernel.drive(&mut drive, shape)
-    })?;
+    #[kernel]
+    fn rabi() {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        drive(&mut control, gaussian(40, &amplitude, 10)?)?;
+    }
+    let rabi = rabi(&single)?;
     let sweep = compile(&rabi, &CompileOptions::default())?;
     let mut shapes = Vec::new();
     for amplitude in [0.2, 0.4] {

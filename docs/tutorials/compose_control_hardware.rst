@@ -480,7 +480,7 @@ if the readout read 1:
 
    The example checks the independently derived limits and wiring against
    each calibrated target exported by Python, then records the feedback
-   round with the Rust builder. The transmon round uses the target's
+   round in a Rust kernel. The transmon round uses the target's
    calibrated drive and readout pulses.
 
    .. literalinclude:: ../rust/tutorials/compose_control_hardware.rs

@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use cudaq_pulse::{
-    CompileOptions, Gate, Kernel, NS, Target, compile,
+    CompileOptions, Gate, NS, Target, compile,
     electronics::{DigitalLink, Line, Rack, Reference, Stage, System, Wire},
+    kernel,
 };
 use cudaq_pulse_examples::{
     ExampleResult,
@@ -119,22 +120,21 @@ fn target(derived: &System, reference: &Value) -> ExampleResult<Target> {
 
 // [docs:transmon_kernel]
 fn transmon_feedback(chip: &Target) -> ExampleResult<Vec<TimedEvent>> {
-    let kernel = Kernel::new("reset_round", chip, |builder| {
-        let ancilla = builder.qudit(14)?;
-        let mut drive = builder.drive_line(&ancilla)?;
-        let mut readout = builder.readout_line(&ancilla)?;
-        let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-        builder.drive_calibrated(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = readout.calibration(builder, [0, 1])?;
-        let bit = builder.readout_calibrated(&mut readout, probe)?;
-        builder.if_(bit, |builder, excited| {
-            if excited {
-                builder.drive_calibrated(&mut drive, flip)?;
-            }
-            Ok(())
-        })
-    })?;
+    #[kernel]
+    fn reset_round() {
+        let ancilla = qudit(14)?;
+        let mut control = drive_line(&ancilla)?;
+        let mut acquisition = readout_line(&ancilla)?;
+        let flip = drive_calibration(&control, Gate::X, [0, 1])?;
+        drive_calibrated(&mut control, flip)?;
+        sync(&mut control, &mut acquisition)?;
+        let probe = readout_calibration(&acquisition, [0, 1])?;
+        let bit = readout_calibrated(&mut acquisition, probe)?;
+        if bit {
+            drive_calibrated(&mut control, flip)?;
+        }
+    }
+    let kernel = reset_round(chip)?;
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     scheduled_events(&program)
 }
@@ -142,30 +142,29 @@ fn transmon_feedback(chip: &Target) -> ExampleResult<Vec<TimedEvent>> {
 
 // [docs:cat_kernel]
 fn cat_feedback(chip: &Target, quarter_rate: f64) -> ExampleResult<Vec<TimedEvent>> {
-    let kernel = Kernel::new("reset_round", chip, |builder| {
-        let storage = builder.qudit(0)?;
-        let ancilla = builder.qudit(4)?;
-        let mut storage_drive = builder.drive_line(&storage)?;
-        let mut ancilla_drive = builder.drive_line(&ancilla)?;
-        let mut ancilla_readout = builder.readout_line(&ancilla)?;
-        let quarter_turn = builder.square(NS.checked_scale(20.0)?, quarter_rate)?;
-        let storage_pulse = builder.square(NS.checked_scale(40.0)?, 0.6)?;
-        builder.drive(&mut storage_drive, storage_pulse)?;
-        builder.sync(&mut [(&mut storage_drive).into(), (&mut ancilla_drive).into()])?;
-        builder.drive(&mut ancilla_drive, quarter_turn)?;
-        builder.wait(&mut ancilla_drive, NS.checked_scale(480.0)?)?;
-        builder.drive(&mut ancilla_drive, quarter_turn)?;
-        builder.sync(&mut [(&mut ancilla_drive).into(), (&mut ancilla_readout).into()])?;
-        let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-        let measured = builder.readout(&mut ancilla_readout, probe)?;
-        let flip = builder.square(NS.checked_scale(40.0)?, quarter_rate)?;
-        builder.if_(measured, |builder, excited| {
-            if excited {
-                builder.drive(&mut ancilla_drive, flip)?;
-            }
-            Ok(())
-        })
-    })?;
+    #[kernel]
+    fn reset_round(quarter_rate: f64) {
+        let storage = qudit(0)?;
+        let ancilla = qudit(4)?;
+        let mut storage_drive = drive_line(&storage)?;
+        let mut ancilla_drive = drive_line(&ancilla)?;
+        let mut ancilla_readout = readout_line(&ancilla)?;
+        let quarter_turn = square(NS.checked_scale(20.0)?, quarter_rate)?;
+        let storage_pulse = square(NS.checked_scale(40.0)?, 0.6)?;
+        drive(&mut storage_drive, storage_pulse)?;
+        sync(&mut storage_drive, &mut ancilla_drive)?;
+        drive(&mut ancilla_drive, quarter_turn)?;
+        wait(&mut ancilla_drive, NS.checked_scale(480.0)?)?;
+        drive(&mut ancilla_drive, quarter_turn)?;
+        sync(&mut ancilla_drive, &mut ancilla_readout)?;
+        let probe = square(NS.checked_scale(200.0)?, 0.05)?;
+        let measured = readout(&mut ancilla_readout, probe)?;
+        let flip = square(NS.checked_scale(40.0)?, quarter_rate)?;
+        if measured {
+            drive(&mut ancilla_drive, flip)?;
+        }
+    }
+    let kernel = reset_round(chip, quarter_rate)?;
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     scheduled_events(&program)
 }
