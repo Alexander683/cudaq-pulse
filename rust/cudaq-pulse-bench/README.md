@@ -73,6 +73,11 @@ the workflow, set `baseline_run_id` to compare with a specific successful run
 or leave it empty to collect measurements. The gate fails when evidence is
 missing or invalid or when an instruction count rises by more than 0.4%.
 The job summary and uploaded artifact include the comparison.
+The language comparison measures the Python registry in the same hosted
+environment. It eagerly materializes Python's lazy bind, load and rebind
+results and serializes Python's export dictionaries to canonical JSON where
+the Rust operation returns bytes. The summary reports each workload's ratio
+alongside raw Python profiles from three starting states.
 The workflow also records clean and one-line incremental builds of a small
 external crate using the builder alone or the default `macros` feature. The
 summary reports the 30-second clean, 2-second edit, and 12-second additional

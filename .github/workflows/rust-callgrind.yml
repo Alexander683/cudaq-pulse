@@ -186,6 +186,14 @@ jobs:
           result="$RUNNER_TEMP/rust-callgrind"
           uv run --no-sync python benchmarks/rust/build_times.py "$result/build-times" \
             | tee -a "$result/build-times.log" "$GITHUB_STEP_SUMMARY"
+      - name: Measure Python performance twins
+        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          uv run --no-sync python benchmarks/rust/complete_frontend.py \
+            --all-twins --capture "$result/python-twins" |& tee "$result/python-twins.log"
+          uv run --no-sync python benchmarks/rust/complete_frontend.py \
+            --compare-twins "$result" | tee -a "$result/python-twins/comparison.md" "$GITHUB_STEP_SUMMARY"
       - name: Upload measurement logs and Callgrind reports
         if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
