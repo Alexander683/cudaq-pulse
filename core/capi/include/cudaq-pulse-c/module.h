@@ -51,6 +51,9 @@ typedef struct {
 /* Caller owns each acquired handle. Calls on one handle are serialized.
  * Release and free require all prior uses of that handle to have finished. */
 CQP_API cqp_status cqp_context_acquire(cqp_context *out);
+/* A private lease owns reusable contexts and runs passes on the caller's
+ * thread. Acquire one private lease per parallel compiler worker. */
+CQP_API cqp_status cqp_context_acquire_private(cqp_context *out);
 CQP_API void cqp_context_release(cqp_context context);
 
 /* Input buffers are borrowed for the call. The module keeps its context

@@ -204,12 +204,29 @@ unsafe impl Send for Context {}
 unsafe impl Sync for Context {}
 
 impl Context {
-    /// Verify the linked C ABI and acquire a context lease.
+    /// Verify the linked C ABI and acquire a shared context lease.
     pub fn acquire() -> Result<Self, Error> {
+        Self::shared()
+    }
+
+    /// Acquire a lease from the shared compiler context pool.
+    pub fn shared() -> Result<Self, Error> {
+        Self::acquire_with(sys::cqp_context_acquire)
+    }
+
+    /// Acquire a private context whose passes run on the caller's thread.
+    /// Acquire one lease per parallel compiler worker.
+    pub fn private() -> Result<Self, Error> {
+        Self::acquire_with(sys::cqp_context_acquire_private)
+    }
+
+    fn acquire_with(
+        acquire: unsafe extern "C" fn(*mut sys::cqp_context) -> sys::cqp_status,
+    ) -> Result<Self, Error> {
         check_abi()?;
         let mut raw = ptr::null_mut();
         // SAFETY: The ABI was checked and `raw` is a writable handle slot.
-        let status = unsafe { sys::cqp_context_acquire(&mut raw) };
+        let status = unsafe { acquire(&mut raw) };
         check_status(status)?;
         let raw = ptr::NonNull::new(raw).ok_or(Error::InvalidNativeOutput {
             operation: "acquire context",

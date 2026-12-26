@@ -9,9 +9,9 @@ use std::{
 };
 
 use crate::{
-    BuildInputs, Error, ErrorCode, ErrorKind, EventTable, IrLevel, Kernel, LoadOptions, LoadValue,
-    LoadedArgumentKind, Module, NumericType, PackedParameter, ParameterInfo, ReadOptions,
-    ScheduleOptions, Target, Time,
+    BuildInputs, Context, Error, ErrorCode, ErrorKind, EventTable, IrLevel, Kernel, LoadOptions,
+    LoadValue, LoadedArgumentKind, Module, NumericType, PackedParameter, ParameterInfo,
+    ReadOptions, ScheduleOptions, Target, Time,
 };
 
 /// The native scheduling policy used to place the program's operations.
@@ -517,6 +517,25 @@ pub fn compile(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledKernel, CompileError> {
+    compile_in(None, kernel, options)
+}
+
+impl Context {
+    /// Compile a recorded Rust kernel using this context lease.
+    pub fn compile(
+        &self,
+        kernel: &Kernel<'_>,
+        options: &CompileOptions<'_>,
+    ) -> Result<CompiledKernel, CompileError> {
+        compile_in(Some(self), kernel, options)
+    }
+}
+
+fn compile_in(
+    context: Option<&Context>,
+    kernel: &Kernel<'_>,
+    options: &CompileOptions<'_>,
+) -> Result<CompiledKernel, CompileError> {
     let parameters = kernel
         .parameters()
         .iter()
@@ -532,7 +551,11 @@ pub fn compile(
         allow_definition_calls: kernel.has_definition_calls,
         ..BuildInputs::for_target(kernel.target, kernel.qudit_count)
     };
-    let module = Module::from_packed(kernel.packed_words(), &inputs).map_err(|error| {
+    let module = match context {
+        Some(context) => context.build(kernel.packed_words(), &inputs),
+        None => Module::from_packed(kernel.packed_words(), &inputs),
+    }
+    .map_err(|error| {
         let location = match &error {
             Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
             _ => None,

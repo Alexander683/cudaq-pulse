@@ -32,10 +32,10 @@ static void *read_modules(void *data) {
   return NULL;
 }
 
-static void check_modules(void) {
+static cqp_buffer check_modules(cqp_status (*acquire)(cqp_context *)) {
   cqp_context context = NULL;
   cqp_module first = NULL, second = NULL, loaded = NULL;
-  assert(cqp_context_acquire(&context) == CQP_OK);
+  assert(acquire(&context) == CQP_OK);
 
   cqp_build_inputs inputs = {0};
   inputs.size = sizeof(inputs);
@@ -77,11 +77,11 @@ static void check_modules(void) {
   assert(cqp_module_serialize(first, &bytecode) == CQP_OK);
   assert(cqp_module_read(bytecode.data, bytecode.size, NULL, &loaded) ==
          CQP_OK);
-  cqp_buffer_free(bytecode);
   read_ir(loaded);
   cqp_module_free(loaded);
   cqp_module_free(second);
   cqp_module_free(first);
+  return bytecode;
 }
 
 static void check_simulation_layout(void) {
@@ -386,7 +386,12 @@ static void check_wire(void) {
 }
 
 int main(void) {
-  check_modules();
+  cqp_buffer shared = check_modules(cqp_context_acquire);
+  cqp_buffer private = check_modules(cqp_context_acquire_private);
+  assert(shared.size == private.size);
+  assert(memcmp(shared.data, private.data, shared.size) == 0);
+  cqp_buffer_free(private);
+  cqp_buffer_free(shared);
   check_simulation_layout();
   check_simulation_stops();
   check_unclocked_alignment();

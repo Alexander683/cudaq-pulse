@@ -39,11 +39,38 @@
 
 using namespace cudaq_pulse;
 
+static std::shared_ptr<mlir::MLIRContext> newPrivateContext(bool simulation,
+                                                            bool coupled) {
+  auto context = makeContext(simulation ? simulationContextDialects()
+                                        : sharedContextDialects(),
+                             CompileThreads::Pool::Load);
+  if (simulation)
+    context->printOpOnDiagnostic(false);
+  context->loadAllAvailableDialects();
+  if (coupled)
+    pulse::registerCouplingLines(*context);
+  return context;
+}
+
 struct cqp_context_s {
+  explicit cqp_context_s(bool isPrivate = false)
+      : isPrivate(isPrivate),
+        context(isPrivate ? newPrivateContext(false, false)
+                          : SharedContextPool::acquire()),
+        builder(std::make_unique<mlir::OpBuilder>(context.get())) {}
+
+  std::shared_ptr<mlir::MLIRContext> privateVariant(bool simulation) {
+    auto &variant = simulation ? privateSimulation : privateCoupled;
+    if (!variant)
+      variant = newPrivateContext(simulation, true);
+    return variant;
+  }
+
   std::mutex mutex;
-  std::shared_ptr<mlir::MLIRContext> context = SharedContextPool::acquire();
-  std::unique_ptr<mlir::OpBuilder> builder =
-      std::make_unique<mlir::OpBuilder>(context.get());
+  const bool isPrivate;
+  std::shared_ptr<mlir::MLIRContext> context;
+  std::unique_ptr<mlir::OpBuilder> builder;
+  std::shared_ptr<mlir::MLIRContext> privateSimulation, privateCoupled;
 };
 
 namespace {
@@ -206,6 +233,15 @@ cqp_status cqp_context_acquire(cqp_context *out) {
   });
 }
 
+cqp_status cqp_context_acquire_private(cqp_context *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    registerContextForkHandlers();
+    result = new cqp_context_s(true);
+  });
+}
+
 void cqp_context_release(cqp_context context) {
   capi::resetError();
   delete context;
@@ -258,22 +294,33 @@ cqp_status cqp_module_build_packed(cqp_context context, const int64_t *words,
                         (input.flags & CQP_BUILD_DEFINITION_CALLS) != 0};
     std::lock_guard guard(lease.mutex);
     auto count = static_cast<int64_t>(word_count);
-    SharedContextPool::charge(lease.context.get(), count);
+    if (!lease.isPrivate)
+      SharedContextPool::charge(lease.context.get(), count);
     auto decoded = decodePacked(*lease.builder, stream, packed);
+    std::shared_ptr<mlir::MLIRContext> privateSimulation;
     if (decoded.retry == PackedRetry::Simulation) {
-      auto simulation = SimulationContextPool::acquire(count);
-      auto builder = std::make_unique<mlir::OpBuilder>(simulation.get());
-      lease.builder = std::move(builder);
-      lease.context = std::move(simulation);
-      decoded = decodePacked(*lease.builder, stream, packed);
+      if (lease.isPrivate) {
+        privateSimulation = lease.privateVariant(true);
+        mlir::OpBuilder builder(privateSimulation.get());
+        decoded = decodePacked(builder, stream, packed);
+      } else {
+        auto simulation = SimulationContextPool::acquire(count);
+        auto builder = std::make_unique<mlir::OpBuilder>(simulation.get());
+        lease.builder = std::move(builder);
+        lease.context = std::move(simulation);
+        decoded = decodePacked(*lease.builder, stream, packed);
+      }
     }
-    auto moduleContext = lease.context;
+    auto moduleContext =
+        privateSimulation ? std::move(privateSimulation) : lease.context;
     if (decoded.retry == PackedRetry::Coupling) {
       if (!pulse::holdsCouplingLines(*moduleContext))
-        moduleContext = SharedContextPool::acquireCoupled();
+        moduleContext = lease.isPrivate ? lease.privateVariant(false)
+                                        : SharedContextPool::acquireCoupled();
       if (!moduleContext->getLoadedDialect<simulation::SimulationDialect>() &&
           packedHasExpectation(stream))
-        moduleContext = SimulationContextPool::acquire(count);
+        moduleContext = lease.isPrivate ? lease.privateVariant(true)
+                                        : SimulationContextPool::acquire(count);
       mlir::OpBuilder builder(moduleContext.get());
       decoded = decodePackedCoupled(builder, stream, packed);
     }
