@@ -4,6 +4,7 @@
 #include "ControllerExportValue.h"
 #include "FloatChars.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Unicode.h"
 
 #include <algorithm>
@@ -152,7 +153,7 @@ void writeValue(std::string &out, const Value &value, bool python) {
             for (const auto &entry : part)
               field(entry);
           } else {
-            std::vector<const Value::Object::value_type *> sorted;
+            llvm::SmallVector<const Value::Object::value_type *, 16> sorted;
             sorted.reserve(part.size());
             for (const auto &entry : part)
               sorted.push_back(&entry);
