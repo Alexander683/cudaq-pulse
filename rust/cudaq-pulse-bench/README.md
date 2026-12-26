@@ -75,6 +75,11 @@ artifact for main once one exists. When dispatching the workflow, set
 to collect measurements. The gate fails when evidence is missing or invalid
 or when an instruction count rises by more than 0.4%.
 The job summary and uploaded artifact include the comparison.
+The workflow also records clean and one-line incremental builds of a small
+external crate using the builder alone or the default `macros` feature. The
+summary reports the 30-second clean, 2-second edit, and 12-second additional
+macro build budgets. The artifact includes Cargo's timing reports for all
+four builds.
 Compare extracted CI artifacts from the repository root. Use the full head
 commit shown by GitHub Actions for each run.
 
