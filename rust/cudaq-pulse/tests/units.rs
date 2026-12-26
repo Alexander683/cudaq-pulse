@@ -105,6 +105,33 @@ fn time_arithmetic_preserves_exact_nanoseconds() {
 }
 
 #[test]
+fn time_display_matches_python() {
+    for (numerator, denominator, expected) in [
+        ("0", "1", "0 ns"),
+        ("15", "1", "15 ns"),
+        ("1250", "1", "1.25 us"),
+        ("-250125000", "1", "-250.125 ms"),
+        ("2000000000", "1", "2 s"),
+        ("1", "3", "0.3333333333333333 ns"),
+        ("1", "6", "0.16666666666666666 ns"),
+        ("1", "1000000000", "1e-09 ns"),
+        ("1", "400000", "2.5e-06 ns"),
+        ("1", "10000", "0.0001 ns"),
+        ("9999999999999999", "1000000000", "9.999999999999999 ms"),
+        ("1000000000000000000000000000000", "1", "1e+21 s"),
+        (
+            "1000000000000000000000000000001",
+            "1",
+            "1000000000000000000000.000000001 s",
+        ),
+    ] {
+        let duration =
+            Time::from_ratio(numerator.parse().unwrap(), denominator.parse().unwrap()).unwrap();
+        assert_eq!(duration.to_string(), expected, "{numerator}/{denominator}");
+    }
+}
+
+#[test]
 fn invalid_times_and_grids_return_errors() {
     assert_eq!(Time::from_nanoseconds(f64::NAN), Err(UnitError::NonFinite));
     assert_eq!(

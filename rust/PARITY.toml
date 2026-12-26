@@ -47,7 +47,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.Kernel.runtime_parameters" = { status = "pending", milestone = "M3" }
 "cudaq_pulse.Kernel.static_parameters" = { status = "pending", milestone = "M3" }
 "cudaq_pulse.RoundDirection" = { status = "done", rust = "cudaq_pulse::units::RoundDirection", test = "rust/cudaq-pulse/tests/units.rs::line_grid_rounding_matches_python_oracle", milestone = "M3" }
-"cudaq_pulse.Time" = { status = "done", rust = "cudaq_pulse::units::Time", test = "rust/cudaq-pulse/tests/units.rs::exact_cycles_match_python_oracle", milestone = "M3", display = "pending" }
+"cudaq_pulse.Time" = { status = "done", rust = "cudaq_pulse::units::Time", test = "rust/cudaq-pulse/tests/units.rs::exact_cycles_match_python_oracle; rust/cudaq-pulse/tests/units.rs::time_display_matches_python", milestone = "M3", display = "done" }
 "cudaq_pulse.UnitWarning" = { status = "done", rust = "cudaq_pulse::UnitWarning", test = "rust/cudaq-pulse/tests/unit_warnings.rs::opt_in_diagnostics_survive_compilation_without_changing_the_program", milestone = "M9a" }
 "cudaq_pulse.gates" = { status = "done", rust = "cudaq_pulse::gates", test = "rust/cudaq-pulse/tests/builder.rs::gate_catalogs_preserve_the_python_target_bytes", milestone = "M3" }
 "cudaq_pulse.gates.CZ" = { status = "pending", milestone = "M3" }

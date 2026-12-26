@@ -244,6 +244,68 @@ impl From<i64> for Time {
     }
 }
 
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let nanoseconds = self.ratio();
+        let magnitude = nanoseconds.numer().abs();
+        let (unit, scale) = [("s", 1_000_000_000), ("ms", 1_000_000), ("us", 1_000)]
+            .into_iter()
+            .find(|&(_, scale)| magnitude >= nanoseconds.denom() * scale)
+            .unwrap_or(("ns", 1));
+        let value = nanoseconds.as_ref() / BigRational::from_integer(scale.into());
+        write!(f, "{} {unit}", time_decimal(&value))
+    }
+}
+
+fn time_decimal(value: &BigRational) -> String {
+    let nearest = value.to_f64().expect("time is finite");
+    let scientific = format!("{nearest:e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+    let exponent: i32 = exponent.parse().expect("a decimal exponent");
+    let approximate = if (-4..16).contains(&exponent) {
+        let mut fixed = nearest.to_string();
+        if !fixed.contains('.') {
+            fixed.push_str(".0");
+        }
+        fixed
+    } else {
+        format!("{mantissa}e{exponent:+03}")
+    };
+
+    let mut remaining = value.denom().clone();
+    let mut places = 0_u32;
+    for factor in [2_u8, 5] {
+        let mut count = 0;
+        while (&remaining % factor).is_zero() {
+            remaining /= factor;
+            count += 1;
+        }
+        places = places.max(count);
+    }
+    if remaining != BigInt::from(1) {
+        return approximate;
+    }
+
+    let digits = value.numer().abs() * BigInt::from(10_u8).pow(places) / value.denom();
+    let places = places as usize;
+    let digits = format!("{digits:0>width$}", width = places + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - places);
+    let sign = if value.is_negative() { "-" } else { "" };
+    let exact = if fraction.is_empty() {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{fraction}")
+    };
+    if approximate.len() < exact.len()
+        && decimal_ratio(nearest)
+            .as_ref()
+            .is_ok_and(|rounded| rounded == value)
+    {
+        return approximate;
+    }
+    exact
+}
+
 impl Ord for Time {
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.0, &other.0) {
