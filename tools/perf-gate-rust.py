@@ -24,7 +24,7 @@ INSTRUCTIONS = re.compile(r"^\s+Instructions:\s+(\d+)\|N/A(?:\s|$)")
 SHAPES = re.compile(r"^test result: ok\. [1-9]\d* passed; 0 failed;", re.MULTILINE)
 
 
-def check_twins() -> int:
+def check_twins(strict: bool = False) -> int:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from benchmarks.perf_gate import cases
@@ -55,6 +55,8 @@ def check_twins() -> int:
         match row.get("status"):
             case "pending":
                 statuses["pending"] += 1
+                if strict:
+                    issues.append(f"{name} still needs a hosted Rust measurement")
                 if row.get("milestone") not in ("M17", "M21"):
                     issues.append(f"{name} needs a pending milestone of M17 or M21")
                 if "rust_case" in row or "measured_on" in row:
@@ -301,19 +303,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="fail on missing or invalid measurements or on regressions above an explicit limit",
+        help="fail on pending twins, invalid measurements, or regressions above an explicit limit",
     )
     args = parser.parse_args(argv)
     if args.check_twins:
-        if (
-            args.base_commit
-            or args.head_commit
-            or args.strict
-            or args.max_regression_percent is not None
-        ):
-            parser.error("commit arguments, regression limits, and --strict require --compare")
+        if args.base_commit or args.head_commit or args.max_regression_percent is not None:
+            parser.error("commit arguments and regression limits require --compare")
         try:
-            return check_twins()
+            return check_twins(args.strict)
         except (OSError, tomllib.TOMLDecodeError) as error:
             print(f"Cannot read {LEDGER.name} ({error})", file=sys.stderr)
             return 1

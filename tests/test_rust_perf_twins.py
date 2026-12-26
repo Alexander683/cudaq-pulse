@@ -23,6 +23,25 @@ def test_the_python_performance_cases_have_rust_twin_entries():
     assert run_path(str(CHECKER))["main"](["--check-twins"]) == 0
 
 
+def test_the_strict_ledger_requires_hosted_measurements_for_every_case(
+    tmp_path, monkeypatch, capsys
+):
+    from benchmarks.perf_gate import cases
+
+    main = run_path(str(CHECKER))["main"]
+    case = cases.CASES[0]
+    ledger = tmp_path / "twins.toml"
+    ledger.write_text(
+        f'[twins.{case.name}]\nstatus = "pending"\nmilestone = "M17"\n'
+        'capability = "available"\nnote = "The workload is ready to measure."\n'
+    )
+    monkeypatch.setattr(cases, "CASES", (case,))
+    monkeypatch.setitem(main.__globals__, "LEDGER", ledger)
+    assert main(["--check-twins"]) == 0
+    assert main(["--check-twins", "--strict"]) == 1
+    assert f"{case.name} still needs a hosted Rust measurement" in capsys.readouterr().err
+
+
 def test_backend_tree_shapes_match_the_python_gate():
     from benchmarks.rust.capture_backend_trees import capture
 
