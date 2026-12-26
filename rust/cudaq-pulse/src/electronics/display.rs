@@ -5,10 +5,10 @@ use std::fmt::{self, Display};
 
 use super::{
     Adc, Amplifier, Attenuator, Cable, Dac, DigitalLink, Discriminator, FineDelay, Input, Line,
-    LineEnd, Memory, Output, Port, QuantumElement, Reference, Sequencer, Stage, Tones, Wire,
-    WireSource, WireTarget,
+    LineEnd, Memory, Output, Port, QuantumElement, Reference, Sequencer, Stage, System, Tones,
+    Wire, WireSource, WireTarget,
 };
-use crate::formatting::PythonFloat;
+use crate::formatting::{PythonFloat, PythonString};
 
 impl Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -253,5 +253,23 @@ fn write_optional(f: &mut fmt::Formatter<'_>, value: Option<&impl Display>) -> f
     match value {
         Some(value) => value.fmt(f),
         None => f.write_str("None"),
+    }
+}
+
+impl Display for System {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("System(parts=[")?;
+        for (index, name) in self.parts().declared_names().enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}", PythonString(name))?;
+        }
+        write!(
+            f,
+            "], lines={}, wires={})",
+            self.lines().len(),
+            self.wires().len()
+        )
     }
 }

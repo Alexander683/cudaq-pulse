@@ -64,21 +64,52 @@ parts!(
 
 /// Named instrument parts in declaration order.
 #[derive(Clone, Debug, Default)]
-pub struct Parts(Vec<(String, Part)>);
+pub struct Parts {
+    flat: Vec<(String, Part)>,
+    declarations: Vec<PartDeclaration>,
+}
+
+#[derive(Clone, Debug)]
+enum PartDeclaration {
+    Direct(usize),
+    Group(String),
+}
 
 impl Parts {
     pub fn insert(&mut self, name: impl Into<String>, part: impl Into<Part>) {
-        let name = name.into();
-        let part = part.into();
-        if let Some((_, prior)) = self.0.iter_mut().find(|(existing, _)| existing == &name) {
-            *prior = part;
-        } else {
-            self.0.push((name, part));
+        let index = self.store(name.into(), part.into());
+        if !self.declared_names().any(|name| name == self.flat[index].0) {
+            self.declarations.push(PartDeclaration::Direct(index));
         }
     }
 
+    fn store(&mut self, name: String, part: Part) -> usize {
+        if let Some((index, (_, prior))) = self
+            .flat
+            .iter_mut()
+            .enumerate()
+            .find(|(_, (existing, _))| existing == &name)
+        {
+            *prior = part;
+            index
+        } else {
+            let index = self.flat.len();
+            self.flat.push((name, part));
+            index
+        }
+    }
+
+    pub(super) fn declared_names(&self) -> impl Iterator<Item = &str> {
+        self.declarations
+            .iter()
+            .map(|declaration| match declaration {
+                PartDeclaration::Direct(index) => self.flat[*index].0.as_str(),
+                PartDeclaration::Group(name) => name.as_str(),
+            })
+    }
+
     pub fn get(&self, name: &str) -> Option<Part> {
-        self.0
+        self.flat
             .iter()
             .find_map(|(path, part)| (path == name).then(|| part.clone()))
             .or_else(|| {
@@ -95,12 +126,20 @@ impl Parts {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Part)> {
-        self.0.iter().map(|(name, part)| (name.as_str(), part))
+        self.flat.iter().map(|(name, part)| (name.as_str(), part))
     }
 
     pub fn add_component(&mut self, name: &str, component: &impl Component) {
-        for (field, part) in component.parts().0 {
-            self.insert(format!("{name}.{field}"), part);
+        self.declare_group(name);
+        for (field, part) in component.parts().flat {
+            self.store(format!("{name}.{field}"), part);
+        }
+    }
+
+    fn declare_group(&mut self, name: &str) {
+        if !self.declared_names().any(|existing| existing == name) {
+            self.declarations
+                .push(PartDeclaration::Group(name.to_owned()));
         }
     }
 
@@ -146,7 +185,7 @@ impl Parts {
 
         let mut parts = Vec::new();
         let mut seen = BTreeSet::new();
-        for (name, part) in &self.0 {
+        for (name, part) in &self.flat {
             visit(name.clone(), part, &mut seen, &mut parts);
         }
         parts
@@ -183,8 +222,13 @@ impl<T: ComponentField> ComponentField for Option<T> {
 
 impl<T: ComponentField> ComponentField for [T] {
     fn append(&self, name: &str, parts: &mut Parts) {
+        let previous = parts.declarations.len();
         for (index, item) in self.iter().enumerate() {
             item.append(&format!("{name}[{index}]"), parts);
+        }
+        parts.declarations.truncate(previous);
+        if !self.is_empty() {
+            parts.declare_group(name);
         }
     }
 }
@@ -358,8 +402,10 @@ impl CopyParts {
         if std::mem::discriminant(selected) != std::mem::discriminant(&replacement) {
             return Err("a replacement must have the same kind as its selected part".into());
         }
-        let before = Parts(vec![(selected_name.clone(), selected.clone())]);
-        let after = Parts(vec![(selected_name, replacement)]);
+        let mut before = Parts::default();
+        before.insert(selected_name.clone(), selected.clone());
+        let mut after = Parts::default();
+        after.insert(selected_name, replacement);
         let after: BTreeMap<_, _> = after.walk().into_iter().collect();
         for (path, old) in before.walk() {
             if self.names.get(&old.address()) != Some(&path) {
@@ -397,18 +443,19 @@ pub fn replace_many(
     for (selected, replacement) in replacements {
         copy.swap(&selected, replacement)?;
     }
-    Ok(Parts(
-        parts
+    Ok(Parts {
+        flat: parts
             .iter()
             .map(|(name, part)| (name.to_owned(), copy.part(part)))
             .collect(),
-    ))
+        declarations: parts.declarations.clone(),
+    })
 }
 
 impl System {
     /// Derive a system from named parts, analog lines and digital feedback wiring.
     pub fn from_parts(parts: Parts, lines: Vec<Line>, wires: Vec<Rc<Wire>>) -> Result<Self> {
-        if parts.iter().any(|(name, _)| name.is_empty()) {
+        if parts.declared_names().any(str::is_empty) {
             return Err("every part needs a name".into());
         }
         let mut copy = CopyParts::new(&parts);

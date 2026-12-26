@@ -9,6 +9,8 @@ use std::{
     ops::{Index, IndexMut},
 };
 
+use crate::formatting::PythonFloat;
+
 const PLAIN_JACOBI_LIMIT: usize = 32;
 const HOPS: usize = 3;
 
@@ -30,6 +32,16 @@ impl Frequency {
         match self {
             Self::Absolute(hz) | Self::Offset(hz) => hz,
             Self::OwnCarrier => 0.0,
+        }
+    }
+}
+
+impl fmt::Display for Frequency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Absolute(hz) => PythonFloat(hz).fmt(f),
+            Self::Offset(hz) => write!(f, "Offset({})", PythonFloat(hz)),
+            Self::OwnCarrier => f.write_str("None"),
         }
     }
 }

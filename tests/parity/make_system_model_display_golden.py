@@ -6,6 +6,7 @@
 import json
 from pathlib import Path
 
+from cudaq_pulse.quantum_systems import Offset
 from cudaq_pulse.quantum_systems.cat import CatModel
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 
@@ -17,6 +18,10 @@ def run():
         ),
         "cats with equal photons": CatModel({0: 1, 2: 3}, 4.0),
         "neutral atom": NeutralAtomModel(862.69e9),
+        "absolute frequency": 5e9,
+        "relative frequency": Offset(-1.25e8),
+        "zero offset": Offset(-0.0),
+        "unstated frequency": None,
         "fluorescence without errors": FluorescenceReadout(),
         "fluorescence with dark error": FluorescenceReadout(error_1to0=0.02),
         "fluorescence with bright error": FluorescenceReadout(error_0to1=0.01),

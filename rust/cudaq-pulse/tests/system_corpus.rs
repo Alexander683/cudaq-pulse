@@ -527,6 +527,28 @@ fn system_model_display_matches_python() {
 }
 
 #[test]
+fn frequency_display_matches_python() {
+    use cudaq_pulse::system::Frequency;
+
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_model_display.json"
+    ))
+    .unwrap();
+    for (key, frequency) in [
+        ("absolute frequency", Frequency::Absolute(5e9)),
+        ("relative frequency", Frequency::Offset(-1.25e8)),
+        ("zero offset", Frequency::Offset(-0.0)),
+        ("unstated frequency", Frequency::OwnCarrier),
+    ] {
+        assert_eq!(
+            frequency.to_string(),
+            expected[key].as_str().unwrap(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn registered_qudits_and_layout_match_python() {
     for (name, labels, frequencies) in [
         ("transmon_surface17", ["D3", "D1"], [3.952e9, 3.885e9]),

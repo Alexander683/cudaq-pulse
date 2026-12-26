@@ -330,6 +330,122 @@ fn named_components_derive_and_replace_shared_parts() {
     );
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn electronics_system_display_matches_python() {
+    use cudaq_pulse::electronics::{Component, Parts, replace};
+
+    #[derive(Clone, Component)]
+    struct Instrument {
+        drive: Rc<Output>,
+        probe: Rc<Output>,
+        read: Rc<Input>,
+    }
+
+    #[derive(Component)]
+    struct Cabinet {
+        instrument: Instrument,
+    }
+
+    #[derive(Component)]
+    struct Stack {
+        instruments: [Instrument; 1],
+    }
+
+    struct Empty;
+    impl Component for Empty {
+        fn parts(&self) -> Parts {
+            Parts::default()
+        }
+    }
+
+    let rack = rack();
+    let reference = rack.sequencers[0].reference.as_ref().unwrap().clone();
+    let cabinet = Cabinet {
+        instrument: Instrument {
+            drive: rack.lines[0].output().unwrap().clone(),
+            probe: rack.lines[1].output().unwrap().clone(),
+            read: rack.lines[2].input().unwrap().clone(),
+        },
+    };
+    let mut direct = Parts::default();
+    direct.insert("reference", reference.clone());
+    direct.insert("drive", cabinet.instrument.drive.clone());
+    direct.insert("probe", cabinet.instrument.probe.clone());
+    direct.insert("read", cabinet.instrument.read.clone());
+    let wiring = vec![Rc::new(rack.wires[0].clone())];
+    let direct = System::from_parts(direct, rack.lines.clone(), wiring.clone()).unwrap();
+    let stack = Stack {
+        instruments: [cabinet.instrument.clone()],
+    };
+    let listed = System::from_parts(stack.parts(), rack.lines.clone(), wiring.clone()).unwrap();
+
+    let mut parts = Parts::default();
+    parts.add_component("lab's.cabinet", &cabinet);
+    parts.insert("reference", reference.clone());
+    parts.add_component("placeholder", &Empty);
+    parts.insert("reference", reference);
+    let nested = System::from_parts(parts.clone(), rack.lines, wiring).unwrap();
+    let measured = nested
+        .with_measured([(MeasurementPoint::Probe(0), 16.0)])
+        .unwrap();
+
+    let root = "lab's.cabinet.instrument";
+    let bank = parts.get(&format!("{root}.probe.tones")).unwrap();
+    let changed = replace(
+        &parts,
+        &bank,
+        Rc::new(Tones {
+            name: "modified".into(),
+            count: 12,
+        }),
+    )
+    .unwrap();
+    let drive = Rc::<Output>::try_from(changed.get(&format!("{root}.drive")).unwrap()).unwrap();
+    let probe = Rc::<Output>::try_from(changed.get(&format!("{root}.probe")).unwrap()).unwrap();
+    let read = Rc::<Input>::try_from(changed.get(&format!("{root}.read")).unwrap()).unwrap();
+    let replaced = System::from_parts(
+        changed,
+        vec![
+            Line::Drive {
+                output: drive.clone(),
+                element: 0,
+                stages: vec![],
+            },
+            Line::Probe {
+                output: probe,
+                element: 0,
+                stages: vec![Stage::cable(8.0, 0.0)],
+            },
+            Line::Return {
+                input: read.clone(),
+                element: 0,
+                stages: vec![Stage::cable(16.0, 0.0)],
+            },
+        ],
+        vec![Rc::new(Wire::new(
+            read,
+            drive.sequencer.clone(),
+            Some(Rc::new(DigitalLink { latency_ns: 10.0 })),
+        ))],
+    )
+    .unwrap();
+
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/electronics_system_display.json"
+    ))
+    .unwrap();
+    for (key, system) in [
+        ("direct", direct),
+        ("nested", nested),
+        ("listed", listed),
+        ("measured", measured),
+        ("nested", replaced),
+    ] {
+        assert_eq!(system.to_string(), expected[key].as_str().unwrap(), "{key}");
+    }
+}
+
 #[test]
 fn replacing_a_component_endpoint_rewires_its_owned_sequencer() {
     use cudaq_pulse::electronics::{Parts, WireTarget, replace, replace_many};
