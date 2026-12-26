@@ -811,8 +811,8 @@ would compare.
    Use ``Cond::any`` and ``Cond::all`` to combine a collection of conditions,
    or use ``&``, ``|``, ``^`` and ``!`` on a ``Cond`` expression.
    A measurement converted to ``Cond`` tests whether the observed level
-   is nonzero. Pass the expression to ``if_cond`` to branch once on its
-   truth. Use ``if_short_circuit`` to trace nested tests in operand order.
+   is nonzero. Use the condition directly in an ``if`` to branch once
+   on its truth.
 
 Inside an arm of an ``if`` on a result the result is known, and a test of
 it there is no ``if`` of the program: the kernel goes the way Python goes.
@@ -834,8 +834,8 @@ the way to an arm:
 
 .. lang-only:: rust
 
-   The second test of ``s1`` is inside its false arm. The builder calls
-   that closure once with ``false`` and records only the reachable drive.
+   The second test of ``s1`` is inside its false arm. The kernel already
+   knows that ``s1`` is false there and records only the reachable drive.
 
 The program tests ``s0`` and, where it is set, ``s1``. No outcome reaches
 the third arm, so it is not traced: its ops are not in the program, it
@@ -872,13 +872,11 @@ while the kernel traces:
 
    Use ``Chosen::map`` to apply a host function to each outcome.
    Use ``Chosen::contains`` to test the values against a slice.
-   Convert the resulting ``Chosen<bool>`` to ``Cond`` for
-   ``if_short_circuit``.
+   Use a ``Chosen<bool>`` directly in an ``if`` to trace the measurement
+   tests needed to reach each arm.
 
-   Use ``KernelBuilder::match_`` to select the first matching pattern from
-   slices of literal alternatives. Inside ``#[pulse::kernel]``, use a
-   ``match`` statement with literal patterns, ``|`` alternatives, and a
-   final ``_`` arm.
+   Inside ``#[pulse::kernel]``, use a ``match`` statement with literal
+   patterns, ``|`` alternatives, and a final ``_`` arm.
 
 This compiles to the ifs ``if not s0 and s1:`` gives. A result is not
 tested where the test comes out the same whichever way it went, given the
@@ -1088,7 +1086,7 @@ runtime parameters, so a sweep over a delay compiles once:
 
 .. lang-only:: rust
 
-   Use ``builder.variable_wait(&mut line, length, lowest, Some(highest))``
+   Use ``variable_wait(&mut line, length, lowest, Some(highest))``
    for a bounded runtime wait. For a waveform length in cycles, pass
    ``(length + 0.5).cast(NumericType::I64)`` to the waveform constructor.
 
