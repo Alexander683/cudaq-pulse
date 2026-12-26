@@ -64,21 +64,46 @@ fn first_pulse_host_condition_matches_builder() -> BuildResult<()> {
     Ok(())
 }
 
-#[pulse::kernel]
+struct RegisterPulses {
+    head_cycles: i64,
+    first_cycles: i64,
+    cycle_step: i64,
+}
+
+#[pulse::kernel(helper)]
 fn register_placement(
-    k: &mut KernelBuilder<'_>,
     head: pulse::Qudit,
     register: &[pulse::Qudit],
+    options: &RegisterPulses,
 ) -> BuildResult<()> {
-    let mut drive = k.drive_line(&head)?;
-    let waveform = k.square(24, 0.25)?;
-    k.drive(&mut drive, waveform)?;
+    let mut control = drive_line(&head)?;
+    drive(&mut control, square(options.head_cycles, 0.25)?)?;
     for (offset, qudit) in (0..).zip(register) {
-        let mut drive = k.drive_line(qudit)?;
-        let waveform = k.square(40 + 8 * offset, 0.125)?;
-        k.drive(&mut drive, waveform)?;
+        let mut control = drive_line(qudit)?;
+        let cycles = options.first_cycles + options.cycle_step * offset;
+        drive(&mut control, square(cycles, 0.125)?)?;
     }
     Ok(())
+}
+
+#[pulse::kernel]
+fn fixed_register(carriers: &[i64], options: &RegisterPulses) -> BuildResult<()> {
+    let head = qudit(0)?;
+    let mut register = Vec::with_capacity(carriers.len());
+    for &carrier in carriers {
+        register.push(qudit(carrier)?);
+    }
+    inline(register_placement(head, &register, options))
+}
+
+#[pulse::kernel]
+fn runtime_register(slots: i64, options: &RegisterPulses) -> BuildResult<()> {
+    let head = runtime_qudit(0)?;
+    let mut register = Vec::new();
+    for slot in 1..=slots {
+        register.push(runtime_qudit(slot)?);
+    }
+    inline(register_placement(head, &register, options))
 }
 
 #[test]
@@ -92,20 +117,15 @@ fn fixed_and_runtime_registers_match_python_in_carrier_order() -> BuildResult<()
     let range = system.register(&(0..2).collect::<Vec<_>>()).unwrap();
     assert_eq!(range.carriers(), [0, 1]);
     let selection = system.register(&[3, 1]).unwrap();
-    let &[first, second] = selection.carriers() else {
-        panic!("the selection contains exactly two carriers");
+    let options = RegisterPulses {
+        head_cycles: 24,
+        first_cycles: 40,
+        cycle_step: 8,
     };
-    let mut fixed = KernelBuilder::for_target(&target);
-    let head = fixed.qudit(0)?;
-    let register = [fixed.qudit(first)?, fixed.qudit(second)?];
-    register_placement(&mut fixed, head, &register)?;
-    assert_eq!(fixed.words()?, python_words("register_physical"));
+    let fixed = fixed_register(&target, selection.carriers(), &options)?;
+    assert_eq!(fixed.packed_words(), python_words("register_physical"));
 
-    let runtime = pulse::Kernel::new("register_placement", &target, |k| {
-        let head = k.runtime_qudit(0)?;
-        let register = [k.runtime_qudit(1)?, k.runtime_qudit(2)?];
-        register_placement(k, head, &register)
-    })?;
+    let runtime = runtime_register(&target, 2, &options)?;
     assert_eq!(runtime.packed_words(), python_words("register_runtime"));
     let compiled = pulse::compile(&runtime, &pulse::CompileOptions::default()).unwrap();
     for [head, first, second] in [[0, 3, 1], [1, 0, 2]] {
