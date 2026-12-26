@@ -36,6 +36,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include <algorithm>
@@ -483,6 +484,42 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
   }
 }
 
+// A finite f64 value that feeds only the real amplitude of a square cannot
+// change the Pulse verifier's lengths, types, control flow, or realness checks.
+// The first concrete binding still runs both verifiers, and unused-line
+// warnings keep their ordinary path.
+bool canShareAmplitudeVerification(mlir::ModuleOp module) {
+  if (pulse::saysCouplingLines(module) ||
+      module->hasAttr("pulse.first_rounds_wanted") ||
+      !llvm::hasSingleElement(module.getBody()->getOperations()))
+    return false;
+  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main || !main.getBody().hasOneBlock() || !main.getNumArguments() ||
+      main.getFunctionType().getNumResults())
+    return false;
+  for (mlir::BlockArgument argument : main.getArguments()) {
+    if (!argument.getType().isF64())
+      return false;
+    for (mlir::OpOperand &use : argument.getUses()) {
+      auto square = mlir::dyn_cast<pulse::SquarePulseOp>(use.getOwner());
+      if (!square || &square.getAmpRealMutable() != &use)
+        return false;
+    }
+  }
+  for (mlir::Operation &op : main.getBody().front()) {
+    if (op.getNumRegions() ||
+        mlir::isa<pulse::CallOp, simulation::ExpectationOp>(&op))
+      return false;
+    if (auto drive = mlir::dyn_cast<pulse::GetDriveLineOp>(&op);
+        drive && drive.getLine().use_empty())
+      return false;
+    if (auto readout = mlir::dyn_cast<pulse::GetReadoutLineOp>(&op);
+        readout && readout.getLine().use_empty())
+      return false;
+  }
+  return mlir::SymbolTable::symbolKnownUseEmpty(main, module);
+}
+
 void scheduleDefinitions(cqp_module_s &handle,
                          const cqp_schedule_options &options,
                          cqp_module *placed) {
@@ -523,6 +560,8 @@ void scheduleDefinitions(cqp_module_s &handle,
     (*candidate)->setAttr("pulse.program_limits", limits);
     checkProgramLimits(*candidate, options.readout_latency);
   }
+  if (handle.readBytes && canShareAmplitudeVerification(*candidate))
+    handle.amplitudeVerification = std::make_shared<std::atomic<bool>>(false);
   handle.decoded.module = std::move(candidate);
   handle.decoded.kernelCalls = false;
   handle.pendingDefinitions.reset();
@@ -622,7 +661,7 @@ cqp_status cqp_module_set_attributes(cqp_module module, const char *attr_dict) {
     auto &handle = require(module, "module");
     require(attr_dict, "attr_dict");
     std::lock_guard guard(handle.mutex);
-    handle.cachedCpuProgram.reset();
+    handle.clearCachedModuleState();
     mergeModuleAttributes(
         *handle.decoded.module,
         ContextStore::parsed(handle.context.get(), attr_dict));
@@ -659,6 +698,14 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
     if (handle.decoded.kernelCalls && std::erase(pipeline, "pulse-verify") &&
         pipeline.empty())
       return;
+    const bool verifyOnly =
+        pipeline.size() == 1 && pipeline.front() == "pulse-verify";
+    auto amplitudeVerification = verifyOnly && handle.isAmplitudeBinding
+                                     ? handle.amplitudeVerification
+                                     : nullptr;
+    if (amplitudeVerification &&
+        amplitudeVerification->load(std::memory_order_relaxed))
+      return;
     auto cached = ContextStore::takePipeline(handle.context.get(), pipeline);
     bool build = !cached;
     if (build)
@@ -667,12 +714,17 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
           mlir::OpPassManager::Nesting::Implicit);
     configurePassPipeline(*cached, pipeline, build, handle.rewrites,
                           handle.rewritePatterns);
-    handle.cachedCpuProgram.reset();
+    if (verifyOnly)
+      handle.cachedCpuProgram.reset();
+    else
+      handle.clearCachedModuleState();
     runPipelineVerifyingOnce(*cached, *handle.decoded.module,
                              "MLIR pass pipeline failed",
                              !handle.decoded.kernelCalls);
     ContextStore::keepPipeline(handle.context.get(), std::move(pipeline),
                                std::move(cached));
+    if (amplitudeVerification)
+      amplitudeVerification->store(true, std::memory_order_relaxed);
   });
 }
 
@@ -719,7 +771,7 @@ cqp_status cqp_module_lower_selects(cqp_module module, const char *const *kinds,
     std::lock_guard guard(handle.mutex);
     mlir::PassManager manager(handle.context.get());
     addLowerSelectsPass(manager, runtime);
-    handle.cachedCpuProgram.reset();
+    handle.clearCachedModuleState();
     result = runLowerSelectsPass(manager, *handle.decoded.module,
                                  handle.decoded.runTime);
   });
@@ -738,7 +790,7 @@ static cqp_status scheduleModule(cqp_module module,
           "cqp_schedule_options is smaller than this ABI requires");
     require(opts.policy, "policy");
     std::lock_guard guard(handle.mutex);
-    handle.cachedCpuProgram.reset();
+    handle.clearCachedModuleState();
     auto ir = *handle.decoded.module;
     auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
     if (handle.decoded.kernelCalls ||
@@ -813,7 +865,7 @@ cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
     auto candidate =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
     if (loader::applyLineDelays(*candidate, readout_latency)) {
-      handle.cachedCpuProgram.reset();
+      handle.clearCachedModuleState();
       handle.decoded.module = std::move(candidate);
     }
   });
@@ -1278,6 +1330,11 @@ cqp_status cqp_module_bind(cqp_module module, const double *values,
     result =
         derivedModule(handle, bindModuleValues(*handle.decoded.module,
                                                {span.data(), span.size()}));
+    if (handle.amplitudeVerification && !handle.isAmplitudeBinding &&
+        llvm::all_of(span, [](double value) { return std::isfinite(value); })) {
+      result->amplitudeVerification = handle.amplitudeVerification;
+      result->isAmplitudeBinding = true;
+    }
   });
 }
 
