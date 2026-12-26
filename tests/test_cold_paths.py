@@ -750,7 +750,10 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # or outside its if, a choice of too many values, a loop too long, range()'s
 # arity, a starred pulse value, keyword arguments with no signature, an
 # unassigned closure variable and an if on a value of another type are
-# worded in kernel/_emit_errors.py, loaded when one is raised.
+# worded in kernel/_emit_errors.py, loaded when one is raised. Less 48 more,
+# to stay under main's ceiling with main's own additions: the refusals of an
+# unpacking into the wrong number of names, a failed item assignment and a
+# failed del are worded there too.
 _FIRST_COMPILE = {
     # The test of a value that results chose and the check of what an if
     # can choose are not counted here: they are in _conditions, each behind

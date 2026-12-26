@@ -2050,11 +2050,9 @@ class PulseIREmitter:
                     if not isinstance(val, (tuple, list)):
                         val = _unpack_iterable(val, arg)
                     elif len(val) != arg:
-                        raise CompilationError(
-                            f"cannot unpack {len(val)} values into {arg} names; "
-                            f"the {type(val).__name__} has {len(val)}",
-                            code="python_error",
-                        )
+                        from ._emit_errors import unpack_count
+
+                        raise unpack_count(val, arg)
                     stack.extend(reversed(val))
 
                 elif op is _build_tuple or op is _build_list:
@@ -2173,10 +2171,9 @@ class PulseIREmitter:
                     try:
                         obj[index] = value
                     except (TypeError, IndexError, KeyError, ValueError) as e:
-                        raise CompilationError(
-                            f"assignment failed: {type(obj).__name__}[{index!r}] = ...: {e}",
-                            code="python_error",
-                        ) from e
+                        from ._emit_errors import assign_failed
+
+                        raise assign_failed(obj, index, e) from e
                     if index.__class__ is slice and obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -2247,10 +2244,9 @@ class PulseIREmitter:
                     try:
                         del obj[index]
                     except (TypeError, IndexError, KeyError) as e:
-                        raise CompilationError(
-                            f"del failed: {type(obj).__name__}[{index!r}]: {e}",
-                            code="python_error",
-                        ) from e
+                        from ._emit_errors import del_failed
+
+                        raise del_failed(obj, index, e) from e
                     if obj.__class__ is list:
                         self._track_slots(obj, 0)
 
