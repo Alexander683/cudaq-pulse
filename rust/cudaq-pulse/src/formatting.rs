@@ -130,3 +130,60 @@ impl<T: fmt::Display> fmt::Display for PythonOption<T> {
         }
     }
 }
+
+/// A string written with Python repr quoting and character escapes.
+pub(crate) struct PythonString<'a>(pub &'a str);
+
+impl fmt::Display for PythonString<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let quote = if self.0.contains('\'') && !self.0.contains('"') {
+            '"'
+        } else {
+            '\''
+        };
+        f.write_char(quote)?;
+        for character in self.0.chars() {
+            match character {
+                c if c == quote || c == '\\' => write!(f, "\\{c}")?,
+                '\t' => f.write_str("\\t")?,
+                '\n' => f.write_str("\\n")?,
+                '\r' => f.write_str("\\r")?,
+                '"' | '\'' => f.write_char(character)?,
+                c if printable(c) => f.write_char(c)?,
+                c => {
+                    let code = u32::from(c);
+                    match code {
+                        0..=0xff => write!(f, "\\x{code:02x}")?,
+                        0x100..=0xffff => write!(f, "\\u{code:04x}")?,
+                        _ => write!(f, "\\U{code:08x}")?,
+                    }
+                }
+            }
+        }
+        f.write_char(quote)
+    }
+}
+
+fn printable(character: char) -> bool {
+    if character.is_ascii() {
+        return !character.is_ascii_control();
+    }
+    // A join control can appear in an identifier but Python escapes it.
+    if matches!(character, '\u{200c}' | '\u{200d}') {
+        return false;
+    }
+    // Rust also escapes combining marks in debug strings. Keep the printable
+    // marks identified by their character properties, including the enclosing
+    // marks that do not occur in identifiers.
+    character.escape_debug().next() == Some(character)
+        || character.is_alphabetic()
+        || unicode_ident::is_xid_continue(character)
+        || matches!(
+            character,
+            '\u{0488}'..='\u{0489}'
+                | '\u{1abe}'
+                | '\u{20dd}'..='\u{20e0}'
+                | '\u{20e2}'..='\u{20e4}'
+                | '\u{a670}'..='\u{a672}'
+        )
+}

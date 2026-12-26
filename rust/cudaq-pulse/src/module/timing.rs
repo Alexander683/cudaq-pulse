@@ -8,6 +8,8 @@ use cudaq_pulse_sys as sys;
 use super::{Buffer, Module, check_status};
 use crate::Error;
 
+mod display;
+
 /// An owned timing snapshot of a scheduled program.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Timing.md")]
