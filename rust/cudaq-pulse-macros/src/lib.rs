@@ -164,12 +164,12 @@ impl Lower<'_> {
         };
     }
 
-    fn repeat_block(&mut self, expression: &mut Expr) {
+    fn repeat_block(&mut self, expression: &mut Expr, keeps_measurement: bool) {
         let Expr::Call(call) = expression else {
             unreachable!("an explicit pulse repeat is a call");
         };
         let mut arguments = call.args.iter_mut();
-        let (Some(range), Some(mode), Some(Expr::Block(body)), None) = (
+        let (Some(range), Some(option), Some(Expr::Block(body)), None) = (
             arguments.next(),
             arguments.next(),
             arguments.next(),
@@ -177,23 +177,35 @@ impl Lower<'_> {
         ) else {
             self.refuse(
                 expression,
-                "a pulse repeat needs a range, a LoopMode, and a block body",
+                if keeps_measurement {
+                    "a measurement repeat needs a range, a name, and a block yielding a measurement"
+                } else {
+                    "a pulse repeat needs a range, a LoopMode, and a block body"
+                },
             );
             return;
         };
         self.visit_expr_mut(range);
-        self.visit_expr_mut(mode);
-        joined::join_local_bindings(&mut body.block.stmts);
-        self.visit_arm(&mut body.block);
-
+        self.visit_expr_mut(option);
         let span = call.func.span();
         let builder = self.builder;
         let attrs = &call.attrs;
-        *expression = parse_quote_spanned! {span=> #(#attrs)*
-            ::cudaq_pulse::__rt::repeat_with_mode(#range, #mode, |#builder| {
-                let () = #body;
-                ::core::result::Result::Ok(())
-            }, #builder)
+        *expression = if keeps_measurement {
+            self.visit_block_mut(&mut body.block);
+            parse_quote_spanned! {span=> #(#attrs)*
+                ::cudaq_pulse::__rt::repeat_measurement_with_result(#range, #option, |#builder| {
+                    ::core::result::Result::Ok(#body)
+                }, #builder)
+            }
+        } else {
+            joined::join_local_bindings(&mut body.block.stmts);
+            self.visit_arm(&mut body.block);
+            parse_quote_spanned! {span=> #(#attrs)*
+                ::cudaq_pulse::__rt::repeat_with_mode(#range, #option, |#builder| {
+                    let () = #body;
+                    ::core::result::Result::Ok(())
+                }, #builder)
+            }
         };
     }
 
@@ -418,7 +430,14 @@ impl VisitMut for Lower<'_> {
                     && matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat")) =>
             {
-                self.repeat_block(expression);
+                self.repeat_block(expression, false);
+            }
+            Expr::Call(call)
+                if self.implicit
+                    && matches!(call.func.as_ref(), Expr::Path(path)
+                        if path.qself.is_none() && path.path.is_ident("repeat_measurement")) =>
+            {
+                self.repeat_block(expression, true);
             }
 
             Expr::If(branch)

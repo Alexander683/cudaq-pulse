@@ -40,6 +40,12 @@ pub mod __rt;
 /// loop with [`LoopMode`]. The block has a fixed shape and does not receive
 /// the range index. A Rust `for` loop can use the index in host code.
 ///
+/// Use `repeat_measurement(range, name, { ... })?` to retain the last
+/// measurement of a recorded loop. The block's final expression is a
+/// [`Measurement`], and the call returns `None` for an empty range. The
+/// name controls the ordering of the retained measurement among the
+/// values carried across the loop.
+///
 /// A function whose first argument is a mutable [KernelBuilder] keeps
 /// the explicit builder form. Use `#[kernel(implicit)]` when the first
 /// argument of a bare-operation kernel is a mutable host reference.

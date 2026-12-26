@@ -80,7 +80,7 @@ impl VisitMut for Operations<'_> {
         let attrs = &call.attrs;
         let operation = name.to_string();
         let method = match operation.as_str() {
-            "block" | "repeat" => {
+            "block" | "repeat" | "repeat_measurement" => {
                 // The control-flow visitor lowers scoped bodies after
                 // rewriting their bare operations.
                 self.lowered += 1;

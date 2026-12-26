@@ -157,8 +157,11 @@ if it read 1. The pulses' lengths are the target's own:
 
          atom_array:2 1.0
 
-The kernel is the same on every target. Rust records the counted loop
-with ``KernelBuilder::repeat``.
+The kernel is the same on every target.
+
+.. lang-only:: rust
+
+   Use ``repeat`` with ``LoopMode::Recorded`` to keep a single loop body.
 
 .. code-block:: python
 

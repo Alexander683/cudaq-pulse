@@ -1136,6 +1136,57 @@ fn refocus_unrolled(k: &mut KernelBuilder<'_>, rounds: usize) -> BuildResult<()>
 }
 
 #[test]
+fn bare_nested_measurement_loops_retain_the_last_result() -> BuildResult<()> {
+    #[pulse::kernel]
+    fn nested() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let envelope = square(40, 0.05)?;
+        let flip = square(20, 0.5)?;
+        let empty = repeat_measurement(0..0, "m", { readout(&mut acquisition, envelope)? })?;
+        assert!(empty.is_none());
+        let final_measurement = repeat_measurement(0..3, "m", {
+            let last = repeat_measurement(0..5, "m", { readout(&mut acquisition, envelope)? })?;
+            last.expect("the inner loop runs")
+        })?;
+        if final_measurement.expect("the outer loop runs") {
+            drive(&mut control, flip)?;
+        }
+        Ok(())
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let mut builder = KernelBuilder::for_target(&target);
+    let qudit = builder.qudit(0)?;
+    let mut control = builder.drive_line(&qudit)?;
+    let mut acquisition = builder.readout_line(&qudit)?;
+    let envelope = builder.square(40, 0.05)?;
+    let flip = builder.square(20, 0.5)?;
+    let final_measurement = builder.repeat_named_measurement(0, 3, 1, "m", |builder| {
+        Ok(builder
+            .repeat_named_measurement(0, 5, 1, "m", |builder| {
+                builder.readout(&mut acquisition, envelope)
+            })?
+            .expect("the inner loop runs"))
+    })?;
+    builder.if_(
+        final_measurement.expect("the outer loop runs"),
+        |builder, taken| {
+            if taken {
+                builder.drive(&mut control, flip)?;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(nested(&target)?.packed_words(), builder.words()?);
+    Ok(())
+}
+
+#[test]
 fn explicit_loop_modes_match_recorded_and_expanded_measured_bodies() -> BuildResult<()> {
     #[pulse::kernel]
     fn reset_rounds(

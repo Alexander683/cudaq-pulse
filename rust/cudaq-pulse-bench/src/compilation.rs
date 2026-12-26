@@ -4,7 +4,7 @@
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalFunction,
     ClassicalType, CompileOptions, DriveLine, Kernel, KernelBuilder, Measurement, ReadoutLine,
-    Schedule, Scheduled, Target, compile,
+    Schedule, Scheduled, Target, compile, kernel,
 };
 use std::{
     f64::consts::{FRAC_PI_2, PI},
@@ -84,7 +84,7 @@ impl PreparedCompilation {
             CompilationCase::DdCpmg8 => Kernel::new("dd_cpmg8", &self.target, dd_cpmg8),
             CompilationCase::VqeHea => Kernel::new("vqe_hea", &self.target, vqe_hea),
             CompilationCase::ToneList => Kernel::new("listed", &self.target, tone_list),
-            CompilationCase::DriftingNest => Kernel::new("nest", &self.target, drifting_nest),
+            CompilationCase::DriftingNest => nest(&self.target),
             CompilationCase::SurfaceD5 => Kernel::new("round_", &self.target, surface_d5),
             CompilationCase::CallsSmall => Kernel::new("decoded_reset", &self.target, calls_small),
             CompilationCase::CallsLarge => Kernel::new("kernel", &self.target, calls_large),
@@ -411,26 +411,24 @@ fn tone_list(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
     })
 }
 
-fn drifting_nest(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = builder.qudit(0)?;
-    let q1 = builder.qudit(1)?;
-    let mut drive = builder.drive_line(&q1)?;
-    let mut probe = builder.readout_line(&q0)?;
-    builder.repeat_named_measurement(0, 10, 1, "m", |builder| {
-        builder.wait(&mut drive, 600)?;
-        let last = builder.repeat_named_measurement(0, 1000, 1, "m", |builder| {
-            let envelope = builder.square(40, 0.05)?;
-            let outcome = builder.readout(&mut probe, envelope)?;
-            builder.if_(outcome, |builder, then_arm| {
-                if then_arm {
-                    let envelope = builder.square(10, 0.1)?;
-                    builder.drive(&mut drive, envelope)?;
-                }
-                Ok(())
-            })?;
-            Ok(outcome)
+#[kernel]
+fn nest() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut control = drive_line(&q1)?;
+    let mut probe = readout_line(&q0)?;
+    let _ = repeat_measurement(0..10, "m", {
+        wait(&mut control, 600)?;
+        let last = repeat_measurement(0..1000, "m", {
+            let envelope = square(40, 0.05)?;
+            let outcome = readout(&mut probe, envelope)?;
+            if outcome {
+                let envelope = square(10, 0.1)?;
+                drive(&mut control, envelope)?;
+            }
+            outcome
         })?;
-        Ok(last.expect("the inner benchmark loop has a measurement"))
+        last.expect("the inner benchmark loop has a measurement")
     })?;
     Ok(())
 }

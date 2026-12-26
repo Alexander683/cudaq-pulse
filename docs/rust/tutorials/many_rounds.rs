@@ -4,8 +4,8 @@
 use std::f64::consts::FRAC_PI_2;
 
 use cudaq_pulse::{
-    BuildResult, CompileError, CompileOptions, Error, ExitWhen, Kernel, LoopExit, NS, Scheduled,
-    Target, Time, US, compile,
+    BuildResult, CompileError, CompileOptions, Error, ExitWhen, Kernel, LoopExit, LoopMode, NS,
+    Scheduled, Target, Time, US, compile, kernel,
 };
 
 struct Round<'a> {
@@ -18,32 +18,28 @@ struct Round<'a> {
 }
 
 // [docs:rounds]
-fn rounds<'a>(chip: &Round<'a>, period: Option<Time>, correct: bool) -> BuildResult<Kernel<'a>> {
+#[kernel]
+fn rounds(chip: &Round<'_>, period: Option<Time>, correct: bool) -> BuildResult<()> {
     let rate = FRAC_PI_2 / chip.turn_ns / chip.drive_scale;
-    Kernel::new("rounds", chip.target, |kernel| {
-        let qudit = kernel.qudit(chip.qudit)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let turn = kernel.square(NS.checked_scale(chip.turn_ns)?, rate)?;
-        let flip = kernel.square(NS.checked_scale(2.0 * chip.turn_ns)?, rate)?;
-        let probe = kernel.square(NS.checked_scale(chip.probe_ns)?, chip.probe_amplitude)?;
-        kernel.repeat(0, 1000, 1, |kernel| {
-            if let Some(period) = period {
-                kernel.round_period(period)?;
+    let qudit = qudit(chip.qudit)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let turn = square(NS.checked_scale(chip.turn_ns)?, rate)?;
+    let flip = square(NS.checked_scale(2.0 * chip.turn_ns)?, rate)?;
+    let probe = square(NS.checked_scale(chip.probe_ns)?, chip.probe_amplitude)?;
+    repeat(0..1000, LoopMode::Recorded, {
+        if let Some(period) = &period {
+            round_period(period.clone())?;
+        }
+        drive(&mut control, turn)?;
+        sync(&mut control, &mut acquisition)?;
+        let outcome = readout(&mut acquisition, probe)?;
+        if correct {
+            if outcome {
+                drive(&mut control, flip)?;
             }
-            kernel.drive(&mut drive, turn)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let outcome = kernel.readout(&mut readout, probe)?;
-            if correct {
-                kernel.if_(outcome, |kernel, excited| {
-                    if excited {
-                        kernel.drive(&mut drive, flip)?;
-                    }
-                    Ok(())
-                })?;
-            }
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])
-        })
+        }
+        sync(&mut control, &mut acquisition)?;
     })
 }
 // [/docs:rounds]
@@ -72,21 +68,20 @@ fn show_rounds(program: &Scheduled, show_period: bool) -> Result<(), Error> {
 }
 
 // [docs:until_one]
-fn until_one<'a>(chip: &Round<'a>, mode: LoopExit) -> BuildResult<Kernel<'a>> {
+#[kernel]
+fn until_one(chip: &Round<'_>, mode: LoopExit) -> BuildResult<()> {
     let rate = FRAC_PI_2 / chip.turn_ns / chip.drive_scale;
-    Kernel::new("until_one", chip.target, |kernel| {
-        let qudit = kernel.qudit(chip.qudit)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let turn = kernel.square(NS.checked_scale(chip.turn_ns)?, rate)?;
-        let probe = kernel.square(NS.checked_scale(chip.probe_ns)?, chip.probe_amplitude)?;
-        kernel.repeat(0, 1000, 1, |kernel| {
-            kernel.drive(&mut drive, turn)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            let outcome = kernel.readout(&mut readout, probe)?;
-            kernel.leave_if(outcome, ExitWhen::True, mode)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])
-        })
+    let qudit = qudit(chip.qudit)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let turn = square(NS.checked_scale(chip.turn_ns)?, rate)?;
+    let probe = square(NS.checked_scale(chip.probe_ns)?, chip.probe_amplitude)?;
+    repeat(0..1000, LoopMode::Recorded, {
+        drive(&mut control, turn)?;
+        sync(&mut control, &mut acquisition)?;
+        let outcome = readout(&mut acquisition, probe)?;
+        leave_if(outcome, ExitWhen::True, mode)?;
+        sync(&mut control, &mut acquisition)?;
     })
 }
 // [/docs:until_one]
@@ -159,21 +154,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:transmon_free]
     docs_snippets::region("transmon_free"); // docs:hide
-    let kernel = rounds(&transmons, None, true)?;
+    let kernel = rounds(transmons.target, &transmons, None, true)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, true)?;
     // [/docs:transmon_free]
 
     // [docs:cat_free]
     docs_snippets::region("cat_free"); // docs:hide
-    let kernel = rounds(&cats, None, true)?;
+    let kernel = rounds(cats.target, &cats, None, true)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, true)?;
     // [/docs:cat_free]
 
     // [docs:atom_free]
     docs_snippets::region("atom_free"); // docs:hide
-    let kernel = rounds(&atoms, None, true)?;
+    let kernel = rounds(atoms.target, &atoms, None, true)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, true)?;
     // [/docs:atom_free]
@@ -187,21 +182,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:transmon_held]
     docs_snippets::region("transmon_held"); // docs:hide
-    let kernel = rounds(&transmons, Some(transmon_period), true)?;
+    let kernel = rounds(transmons.target, &transmons, Some(transmon_period), true)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, true)?;
     // [/docs:transmon_held]
 
     // [docs:cat_held]
     docs_snippets::region("cat_held"); // docs:hide
-    let kernel = rounds(&cats, Some(cat_period), true)?;
+    let kernel = rounds(cats.target, &cats, Some(cat_period), true)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, true)?;
     // [/docs:cat_held]
 
     // [docs:atom_held]
     docs_snippets::region("atom_held"); // docs:hide
-    let kernel = rounds(&atoms, Some(atom_period), true)?;
+    let kernel = rounds(atoms.target, &atoms, Some(atom_period), true)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, true)?;
     // [/docs:atom_held]
@@ -209,21 +204,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:transmon_short]
     docs_snippets::region("transmon_short"); // docs:hide
     let period = NS.checked_scale(transmons.probe_ns / 2.0)?;
-    let kernel = rounds(&transmons, Some(period), false)?;
+    let kernel = rounds(transmons.target, &transmons, Some(period), false)?;
     show_period_error(&kernel, &options);
     // [/docs:transmon_short]
 
     // [docs:cat_short]
     docs_snippets::region("cat_short"); // docs:hide
     let period = NS.checked_scale(cats.probe_ns / 2.0)?;
-    let kernel = rounds(&cats, Some(period), false)?;
+    let kernel = rounds(cats.target, &cats, Some(period), false)?;
     show_period_error(&kernel, &options);
     // [/docs:cat_short]
 
     // [docs:atom_short]
     docs_snippets::region("atom_short"); // docs:hide
     let period = NS.checked_scale(atoms.probe_ns / 2.0)?;
-    let kernel = rounds(&atoms, Some(period), false)?;
+    let kernel = rounds(atoms.target, &atoms, Some(period), false)?;
     show_period_error(&kernel, &options);
     // [/docs:atom_short]
 
@@ -231,7 +226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:leave_refused]
     docs_snippets::region("leave_refused"); // docs:hide
-    let kernel = until_one(&transmons, LoopExit::Leave)?;
+    let kernel = until_one(transmons.target, &transmons, LoopExit::Leave)?;
     let error = compile(&kernel, &options).unwrap_err();
     let message = native_message(&error);
     let reason = message
@@ -244,21 +239,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:transmon_run_out]
     docs_snippets::region("transmon_run_out"); // docs:hide
-    let kernel = until_one(&transmons, LoopExit::RunOut)?;
+    let kernel = until_one(transmons.target, &transmons, LoopExit::RunOut)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, false)?;
     // [/docs:transmon_run_out]
 
     // [docs:cat_run_out]
     docs_snippets::region("cat_run_out"); // docs:hide
-    let kernel = until_one(&cats, LoopExit::RunOut)?;
+    let kernel = until_one(cats.target, &cats, LoopExit::RunOut)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, false)?;
     // [/docs:cat_run_out]
 
     // [docs:atom_run_out]
     docs_snippets::region("atom_run_out"); // docs:hide
-    let kernel = until_one(&atoms, LoopExit::RunOut)?;
+    let kernel = until_one(atoms.target, &atoms, LoopExit::RunOut)?;
     let program = compile(&kernel, &options)?.lower(&[])?;
     show_rounds(&program, false)?;
     // [/docs:atom_run_out]

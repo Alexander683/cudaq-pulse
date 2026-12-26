@@ -66,13 +66,25 @@ pub fn repeat_measurement<'a>(
     name: &str,
     body: impl FnMut(&mut KernelBuilder<'a>) -> BuildResult<Measurement>,
 ) -> BuildResult<()> {
+    repeat_measurement_with_result(range, name, body, builder).map(|_| ())
+}
+
+/// Record a named measurement as the result of a counted loop.
+#[track_caller]
+pub fn repeat_measurement_with_result<'a>(
+    range: Range<impl TryInto<i64>>,
+    name: &str,
+    body: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<Measurement>,
+    builder: &mut KernelBuilder<'a>,
+) -> BuildResult<Option<Measurement>> {
     let out_of_range = |_| BuildError::LimitExceeded("a pulse loop bound must fit in i64");
     let start = range.start.try_into().map_err(out_of_range)?;
     let end = range.end.try_into().map_err(out_of_range)?;
     if end > start {
-        builder.repeat_named_measurement(start, end, 1, name, body)?;
+        builder.repeat_named_measurement(start, end, 1, name, body)
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 /// Record a scoped body with its own scheduling policy.
