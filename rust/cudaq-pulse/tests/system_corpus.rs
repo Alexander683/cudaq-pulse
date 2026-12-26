@@ -488,6 +488,45 @@ fn inline_cat_model_preserves_static_exchange_and_readback() {
 }
 
 #[test]
+fn system_model_display_matches_python() {
+    use cudaq_pulse::system::{FluorescenceReadout, NeutralAtomModel};
+
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_model_display.json"
+    ))
+    .unwrap();
+    let mut source = read_json(&Path::new(SYSTEMS).join("cat-model.json"));
+    let unequal = QuantumSystem::from_dict(&source).unwrap();
+    assert_eq!(
+        unequal.model().cat().unwrap().to_string(),
+        expected["cats with unequal photons"].as_str().unwrap(),
+    );
+    source["model"] = json!({"kind": "cat", "cats": {"0": 1, "2": 3}, "photons": 4});
+    let equal = QuantumSystem::from_dict(&source).unwrap();
+    assert_eq!(
+        equal.model().cat().unwrap().to_string(),
+        expected["cats with equal photons"].as_str().unwrap(),
+    );
+    assert_eq!(
+        NeutralAtomModel::new(862.69e9).unwrap().to_string(),
+        expected["neutral atom"].as_str().unwrap(),
+    );
+    for (name, p1, p0) in [
+        ("fluorescence without errors", 0.0, 0.0),
+        ("fluorescence with dark error", 0.02, 0.0),
+        ("fluorescence with bright error", 0.0, 0.01),
+        ("fluorescence with both errors", 0.02, 0.01),
+    ] {
+        let readout = FluorescenceReadout::new(p1, p0).unwrap();
+        assert_eq!(
+            readout.to_string(),
+            expected[name].as_str().unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn registered_qudits_and_layout_match_python() {
     for (name, labels, frequencies) in [
         ("transmon_surface17", ["D3", "D1"], [3.952e9, 3.885e9]),

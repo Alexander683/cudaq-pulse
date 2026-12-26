@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde_json::{Value, json};
 
-use crate::simulation::TwoPhotonCoupling;
+use crate::{formatting::PythonFloat, simulation::TwoPhotonCoupling};
 
 use super::{Problem, ProblemKind, QuantumSystem, SystemError};
 
@@ -22,6 +22,7 @@ pub enum CatBuffer {
 pub struct CatModel {
     pub(super) cats: BTreeMap<i64, i64>,
     pub(super) photons: BTreeMap<i64, f64>,
+    pub(super) levels: BTreeMap<i64, usize>,
     pub(super) dense_up_to: usize,
     pub(super) buffer: CatBuffer,
 }
@@ -56,13 +57,16 @@ impl CatModel {
         self.buffer
     }
 
-    pub(super) fn as_value(&self) -> Value {
-        let photons = self
-            .photons
+    fn uniform_photons(&self) -> Option<f64> {
+        self.photons
             .values()
             .next()
             .copied()
-            .filter(|first| self.photons.values().all(|value| value == first));
+            .filter(|first| self.photons.values().all(|value| value == first))
+    }
+
+    pub(super) fn as_value(&self) -> Value {
+        let photons = self.uniform_photons();
         json!({
             "kind": "cat",
             "cats": self.cats,
@@ -73,6 +77,32 @@ impl CatModel {
                 CatBuffer::Eliminated => "eliminated",
             },
         })
+    }
+}
+
+impl fmt::Display for CatModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CatModel(cats={:?}, photons=", self.cats)?;
+        if let Some(photons) = self.uniform_photons() {
+            write!(f, "{}", PythonFloat(photons))?;
+        } else {
+            f.write_str("mappingproxy({")?;
+            for (index, (storage, &photons)) in self.photons.iter().enumerate() {
+                if index != 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{storage}: {}", PythonFloat(photons))?;
+            }
+            f.write_str("})")?;
+        }
+        if !self.levels.is_empty() {
+            write!(f, ", levels={:?}", self.levels)?;
+        }
+        write!(f, ", dense_up_to={}", self.dense_up_to)?;
+        if self.buffer == CatBuffer::Eliminated {
+            f.write_str(", buffer='eliminated'")?;
+        }
+        f.write_str(")")
     }
 }
 

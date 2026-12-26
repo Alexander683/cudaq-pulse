@@ -58,7 +58,7 @@ fn main() -> ExampleResult {
         .model()
         .neutral_atom()
         .ok_or("missing neutral-atom model")?;
-    println!("C6 = {:.1} Hz um^6", model.c6_hz_um6());
+    println!("{model}");
     println!("Rabi rate at amplitude 1: {} MHz", rabi_hz / 1e6);
     println!(
         "blockade radius: {:.2} um",

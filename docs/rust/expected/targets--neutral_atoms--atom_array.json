@@ -28,7 +28,7 @@
     "interaction": {
       "abridged": false,
       "gpu": false,
-      "output": "C6 = 862690000000.0 Hz um^6\nRabi rate at amplitude 1: 2 MHz\nblockade radius: 8.69 um\n5.00 um apart: 55.212 MHz\n7.07 um apart: 6.902 MHz\n10.00 um apart: 0.863 MHz"
+      "output": "NeutralAtomModel(c6_hz_um6=862690000000.0)\nRabi rate at amplitude 1: 2 MHz\nblockade radius: 8.69 um\n5.00 um apart: 55.212 MHz\n7.07 um apart: 6.902 MHz\n10.00 um apart: 0.863 MHz"
     },
     "row": {
       "abridged": false,

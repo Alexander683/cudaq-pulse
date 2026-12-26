@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::fmt;
+
 use serde_json::{Value, json};
 
 use super::{Problem, ProblemKind, SystemError};
+use crate::formatting::PythonFloat;
 
 /// A two-level neutral atom model with a van der Waals interaction.
 #[doc = include_str!("../python_links/system/NeutralAtomModel.md")]
@@ -35,6 +38,16 @@ impl NeutralAtomModel {
     pub fn blockade_radius_um(self, rabi_hz: f64) -> Result<f64, SystemError> {
         let rate = positive(rabi_hz, "rabi_hz")?;
         Ok((self.c6_hz_um6 / rate).powf(1.0 / 6.0))
+    }
+}
+
+impl fmt::Display for NeutralAtomModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "NeutralAtomModel(c6_hz_um6={})",
+            PythonFloat(self.c6_hz_um6)
+        )
     }
 }
 
@@ -82,5 +95,21 @@ impl FluorescenceReadout {
             "error_1to0": self.error_1to0,
             "error_0to1": self.error_0to1,
         })
+    }
+}
+
+impl fmt::Display for FluorescenceReadout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FluorescenceReadout(")?;
+        if self.error_1to0 != 0.0 {
+            write!(f, "error_1to0={}", PythonFloat(self.error_1to0))?;
+        }
+        if self.error_0to1 != 0.0 {
+            if self.error_1to0 != 0.0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "error_0to1={}", PythonFloat(self.error_0to1))?;
+        }
+        f.write_str(")")
     }
 }

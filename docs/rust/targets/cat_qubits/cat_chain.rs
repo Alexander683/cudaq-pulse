@@ -68,10 +68,7 @@ fn main() -> ExampleResult {
     docs_snippets::region("model"); // docs:hide
     let system = QuantumSystem::from_dict(&chain.description)?;
     let model = system.model().cat().ok_or("missing CatModel")?;
-    println!("Storage and buffer by carrier: {:?}", model.cats());
-    println!("Photons by storage: {:?}", model.photons());
-    println!("Levels by carrier: {:?}", system.model().levels);
-    println!("Dense simulation up to {} levels", model.dense_up_to());
+    println!("{model}");
     // [/docs:model]
 
     // [docs:exchange]

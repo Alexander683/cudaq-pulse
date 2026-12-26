@@ -976,6 +976,9 @@ impl Reader {
                 }
             }
         }
+        if let Some(cat) = &mut model.cat {
+            cat.levels.clone_from(&model.levels);
+        }
         model
     }
 
@@ -1073,6 +1076,7 @@ impl Reader {
         Some(CatModel {
             cats: pairs,
             photons,
+            levels: BTreeMap::new(),
             dense_up_to,
             buffer,
         })

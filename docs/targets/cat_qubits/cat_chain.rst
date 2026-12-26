@@ -82,13 +82,6 @@ levels each qudit is simulated with:
 
    CatModel(cats={0: 1, 2: 3, 4: 5}, photons=4.0, levels={0: 20, 1: 4, 2: 20, 3: 4, 4: 20, 5: 4, 6: 2, 7: 2}, dense_up_to=512)
 
-.. rust-output::
-
-   Storage and buffer by carrier: {0: 1, 2: 3, 4: 5}
-   Photons by storage: {0: 4.0, 2: 4.0, 4: 4.0}
-   Levels by carrier: {0: 20, 1: 4, 2: 20, 3: 4, 4: 20, 5: 4, 6: 2, 7: 2}
-   Dense simulation up to 512 levels
-
 The exchange and the pump
 -------------------------
 

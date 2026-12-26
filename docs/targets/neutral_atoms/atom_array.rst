@@ -127,7 +127,7 @@ both, and neighbours in the array are that close:
 
 .. rust-output::
 
-   C6 = 862690000000.0 Hz um^6
+   NeutralAtomModel(c6_hz_um6=862690000000.0)
    Rabi rate at amplitude 1: 2 MHz
    blockade radius: 8.69 um
    5.00 um apart: 55.212 MHz
