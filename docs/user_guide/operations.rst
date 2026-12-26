@@ -714,7 +714,12 @@ known while the kernel compiles, so a sweep compiles once:
        compiled.lower(qs.qudits[0], -math.pi + 2 * math.pi * k / 50)
    print(compiled.cache_info().compiled)   # 1
 
-.. rust-code:: pending
+.. rust-code:: user_guide/operations.rs
+   :region: area_sweep
+
+Rust's ``drive_gaussian_area`` uses the physical carrier's dedicated default
+``(0, 1)`` drive and its linear Rabi rate from the quantum system. The area
+parameter binds to a concrete schedule on each call to ``lower``.
 
 Without a duration the length is solved while the program runs as well:
 it is the same formula of the area, rounded up to whole cycles in the

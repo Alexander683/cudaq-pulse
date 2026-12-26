@@ -8,7 +8,10 @@ use super::{
     LineKind, Measurement, NumericType, Probe, Qudit, ReadoutLine, ShapeTime, Tone, Waveform,
     Writer, float_bits, regions::text_words, word,
 };
-use crate::{LineRole, packed_schema as packed, units::Time};
+use crate::{
+    LineRole, packed_schema as packed,
+    units::{Time, gaussian_area_ns},
+};
 
 const MAX_CUSTOM_SAMPLES: usize = packed::EXTENDED_PAYLOAD - 3;
 
@@ -32,6 +35,63 @@ impl KernelBuilder<'_> {
             &[amplitude.into(), sigma],
             &[],
         )
+    }
+
+    /// Drive a Gaussian whose resonant rotation is `area` radians.
+    ///
+    /// Use a dedicated default drive on a physical carrier with a `(0, 1)`
+    /// tone and a linear rate from the [quantum system's target](crate::system::QuantumSystem::target).
+    /// The duration is fixed during recording and sigma is one quarter of it. The area may be a
+    /// numeric kernel parameter. The pulse uses the line's own tone state.
+    #[track_caller]
+    pub fn drive_gaussian_area(
+        &mut self,
+        line: &mut DriveLine,
+        duration: impl Into<Duration>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<()> {
+        let state = self.line_state(line.0)?;
+        let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) =
+            (state.kind, state.custom_drive)
+        else {
+            return Err(BuildError::Calibration(
+                "a Gaussian area pulse needs a dedicated default drive line",
+            ));
+        };
+        let rate = self
+            .target
+            .and_then(|target| target.default_drive_scale(carrier))
+            .ok_or(BuildError::Calibration(
+                "a Gaussian area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
+            ))?;
+        let duration = duration.into();
+        self.warn_duration("drive_gaussian_area", "duration", &duration);
+        let Duration::Cycles(cycles) = self.duration(duration, 1)? else {
+            return Err(BuildError::InvalidDuration(
+                "a Gaussian area pulse needs a duration known when recording the kernel",
+            ));
+        };
+        let sigma = cycles as f64 / 4.0;
+        let response =
+            rate * gaussian_area_ns(cycles as f64 / self.clock_ghz, sigma / self.clock_ghz);
+        let amplitude_per_radian = response.recip();
+        if !response.is_finite() || !amplitude_per_radian.is_finite() {
+            return Err(BuildError::InvalidWaveform(
+                "the Gaussian area pulse's amplitude scale must be finite",
+            ));
+        }
+        let area = area.into();
+        let amplitude = match area.literal_float()? {
+            Some(value) => Expr::from(value / response),
+            None => area * amplitude_per_radian,
+        };
+        let envelope = self.waveform(
+            packed::write_wf_gaussian,
+            Duration::Cycles(cycles),
+            &[amplitude, sigma.into()],
+            &[],
+        )?;
+        self.drive(line, envelope)
     }
 
     #[track_caller]

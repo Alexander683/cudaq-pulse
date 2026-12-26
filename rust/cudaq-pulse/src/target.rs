@@ -211,6 +211,8 @@ pub struct Target {
     pub(crate) acquisition_timing: crate::controller::acquisition::AcquisitionTiming,
     pub(crate) shot_hardware: Option<Arc<crate::compiler::ShotHardware>>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
+    // The physical drive model is supplied by the system, outside the target document.
+    linear_drive_scales: Option<Arc<BTreeMap<i64, f64>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +296,20 @@ impl Target {
             .into_iter()
             .flatten()
             .filter(move |line| line_carriers(line).any(|carrier| carrier == qudit))
+    }
+
+    pub(crate) fn set_linear_drive_scales(&mut self, scales: BTreeMap<i64, f64>) {
+        self.linear_drive_scales = (!scales.is_empty()).then(|| Arc::new(scales));
+    }
+
+    pub(crate) fn default_drive_scale(&self, carrier: i64) -> Option<f64> {
+        let scale = *self.linear_drive_scales.as_ref()?.get(&carrier)?;
+        let tones = self.line_tones(carrier, LineRole::Drive)?;
+        let broadcast = self
+            .drive_lines_on(carrier)
+            .next()
+            .is_some_and(|line| line["broadcast"] == true);
+        (tones.default_transition == [0, 1] && !broadcast).then_some(scale)
     }
 
     fn resolve_named_drive_line(
@@ -507,6 +523,7 @@ impl Target {
             )
             .map(Arc::new),
             system_readout_crosstalk: None,
+            linear_drive_scales: None,
             data: Arc::new(TargetData {
                 document,
                 carrier_count,

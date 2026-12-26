@@ -5,6 +5,8 @@ use super::dressing::Spectrum;
 use super::{
     Frequency, PhysicalQudit, Problem, ProblemKind, QuantumSystem, SystemError, derive_spectrum,
 };
+use crate::units::gaussian_area_ns;
+use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive};
 use serde_json::{Map, Number, Value, json};
@@ -586,16 +588,35 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
     Ok((value, grid, sample_rate))
 }
 
-#[cfg_attr(target_os = "linux", link(name = "m"))]
-unsafe extern "C" {
-    #[link_name = "erf"]
-    fn c_erf(value: f64) -> f64;
-}
-
-fn gaussian_area(duration: f64, sigma: f64) -> f64 {
-    let scaled = duration / (2.0 * 2.0_f64.sqrt() * sigma);
-    // SAFETY: erf takes and returns one f64 and has no pointer preconditions.
-    sigma * (2.0 * PI).sqrt() * unsafe { c_erf(scaled) }
+pub(super) fn linear_drive_scale(qudit: &PhysicalQudit) -> Result<Option<f64>, SystemError> {
+    let Some(drive) = &qudit.drive else {
+        return Ok(None);
+    };
+    if let Some(rate) = drive.amplitude_scale_rad_per_ns {
+        return Ok(Some(rate));
+    }
+    if let Some(x) = qudit.gate("x", [0, 1]) {
+        let amplitude = x
+            .fields
+            .get("amplitude")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if amplitude != 0.0 {
+            let path = format!("qudits[{}].calibrations", qudit.index);
+            let duration = x
+                .fields
+                .get("duration_ns")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| fail(&path, PULSE_SHAPE_FIX))?;
+            let sigma = x
+                .fields
+                .get("sigma_ns")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| fail(&path, PULSE_SHAPE_FIX))?;
+            return Ok(Some(PI / (amplitude * gaussian_area_ns(duration, sigma))));
+        }
+    }
+    Ok(Some(1.0))
 }
 
 #[derive(Clone, Copy)]
@@ -630,36 +651,7 @@ fn drag(q: &PhysicalQudit, name: &str, at: [usize; 2]) -> Result<Option<Drag>, S
         let amplitude = if let Some(amplitude) = fields.get("amplitude").and_then(Value::as_f64) {
             amplitude
         } else {
-            let mut scale = q
-                .drive
-                .as_ref()
-                .and_then(|d| d.amplitude_scale_rad_per_ns)
-                .unwrap_or(1.0);
-            if q.drive
-                .as_ref()
-                .is_some_and(|d| d.amplitude_scale_rad_per_ns.is_none())
-            {
-                if let Some(x) = q.gate("x", [0, 1]) {
-                    let amplitude = x
-                        .fields
-                        .get("amplitude")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    if amplitude != 0.0 {
-                        let l = x
-                            .fields
-                            .get("duration_ns")
-                            .and_then(Value::as_f64)
-                            .ok_or_else(|| fail(&path, PULSE_SHAPE_FIX))?;
-                        let w = x
-                            .fields
-                            .get("sigma_ns")
-                            .and_then(Value::as_f64)
-                            .ok_or_else(|| fail(&path, PULSE_SHAPE_FIX))?;
-                        scale = PI / (amplitude * gaussian_area(l, w));
-                    }
-                }
-            }
+            let mut scale = linear_drive_scale(q)?.unwrap_or(1.0);
             if at[1] == at[0] + 1
                 && (q.frequency != Frequency::OwnCarrier || q.anharmonicity_hz.is_some())
             {
@@ -674,7 +666,7 @@ fn drag(q: &PhysicalQudit, name: &str, at: [usize; 2]) -> Result<Option<Drag>, S
                 .get("area_rad")
                 .and_then(Value::as_f64)
                 .unwrap_or(PI / divisor);
-            area / (scale * gaussian_area(length, width))
+            area / (scale * gaussian_area_ns(length, width))
         };
         if !amplitude.is_finite() {
             return Err(fail(&path, PULSE_SHAPE_FIX));

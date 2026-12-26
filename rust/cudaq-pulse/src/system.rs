@@ -663,11 +663,20 @@ impl QuantumSystem {
     }
 
     pub fn target(&self) -> Result<crate::Target, SystemError> {
+        let linear_drive_scales = self
+            .qudits
+            .values()
+            .filter_map(|qudit| {
+                let scale = target::linear_drive_scale(qudit).ok()??;
+                (scale.is_finite() && scale != 0.0).then_some((qudit.index, scale))
+            })
+            .collect();
         let spectrum = match &self.compile_data {
             CompileData::Inline(spectrum) => spectrum,
             CompileData::Registered { target, .. } => {
                 let mut target = target.as_ref().clone();
                 target.set_shot_system(self);
+                target.set_linear_drive_scales(linear_drive_scales);
                 return Ok(target);
             }
         };
@@ -677,6 +686,7 @@ impl QuantumSystem {
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
+        target.set_linear_drive_scales(linear_drive_scales);
         let mut stop_dead_cycles = 0;
         let mut round_trip_ns = BTreeMap::new();
         let controllers = self

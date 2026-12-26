@@ -1,5 +1,9 @@
 {
   "regions": {
+    "area_sweep": {
+      "gpu": false,
+      "print_comments": []
+    },
     "calibrated_area": {
       "abridged": true,
       "gpu": false,

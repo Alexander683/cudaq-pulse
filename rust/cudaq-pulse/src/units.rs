@@ -3,7 +3,7 @@
 
 //! Exact wall-clock times and program-clock rounding.
 
-use std::{borrow::Cow, cmp::Ordering, fmt, ops::Neg};
+use std::{borrow::Cow, cmp::Ordering, f64::consts::PI, fmt, ops::Neg};
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -12,6 +12,18 @@ use serde_json::Number;
 
 const MAX_DURATION_CYCLES: i64 = 1 << 53;
 const GRID_TOLERANCE: f64 = 1e-9;
+
+#[cfg_attr(target_os = "linux", link(name = "m"))]
+unsafe extern "C" {
+    #[link_name = "erf"]
+    fn c_erf(value: f64) -> f64;
+}
+
+pub(crate) fn gaussian_area_ns(duration_ns: f64, sigma_ns: f64) -> f64 {
+    let scaled = duration_ns / (2.0 * 2.0_f64.sqrt() * sigma_ns);
+    // SAFETY: erf takes and returns one f64 and has no pointer preconditions.
+    sigma_ns * (2.0 * PI).sqrt() * unsafe { c_erf(scaled) }
+}
 
 /// One nanosecond.
 #[doc = include_str!("python_links/units/NS.md")]

@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use cudaq_pulse::{
     Argument, BuildResult, CompileOptions, Gate, GateCalibration, Kernel, NS, Param, Target, Time,
-    compile, system::QuantumSystem,
+    compile, kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
@@ -153,6 +153,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("{:.8}", pulse.amplitude);
     // [/docs:calibrated_area]
+
+    // [docs:area_sweep]
+    docs_snippets::region("area_sweep"); // docs:hide
+    #[kernel]
+    fn rabi() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut drive = drive_line(&qudit)?;
+        let area = Param::<f64>::new(0, "area");
+        drive_gaussian_area(&mut drive, NS.checked_scale(40.0)?, &area)
+    }
+
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let compiled = compile(&rabi(&target)?, &CompileOptions::default())?;
+    for step in 0..=50 {
+        let area = -PI + 2.0 * PI * f64::from(step) / 50.0;
+        let program = compiled.lower(&[Argument::Float(area)])?;
+        assert_eq!(program.duration_cycles()?, 80);
+    }
+    // [/docs:area_sweep]
 
     docs_snippets::region("compose"); // docs:hide
     let _ = compile(&combined(&chip, NS.checked_scale(40.0)?)?, &options)?.lower(&[])?;

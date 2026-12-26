@@ -172,6 +172,7 @@ impl VisitMut for Operations<'_> {
             | "drive_calibrated_with_tone"
             | "drive_coupling"
             | "drive_coupling_with_tone"
+            | "drive_gaussian_area"
             | "drive_line"
             | "drive_line_named"
             | "drive_with_tone"
