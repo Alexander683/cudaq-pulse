@@ -261,9 +261,6 @@ def program(q0, q1):
 """
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#995: the frequency change is timed at cycle 0 in the kept loop"
-)
 def test_unrolling_keeps_a_frequency_change_in_a_loop_entered_through_a_sync():
     kernel = _kernel(_FREQUENCY_CHANGE_IN_A_LOOP_ENTERED_THROUGH_A_SYNC)
     group = (0, 10)
