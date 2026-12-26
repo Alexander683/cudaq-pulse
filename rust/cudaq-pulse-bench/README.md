@@ -75,6 +75,9 @@ artifact for main once one exists. When dispatching the workflow, set
 to collect measurements. The gate fails when evidence is missing or invalid
 or when an instruction count rises by more than 0.4%.
 The job summary and uploaded artifact include the comparison.
+The native-floor report uses the measured inclusive costs of Callgrind
+edges from the Rust benchmark executable into `cqp_*` functions. It shows
+the instruction overhead against the floor and the applicable budget.
 The language comparison measures the Python registry in the same hosted
 environment. It eagerly materializes Python's lazy bind, load and rebind
 results and serializes Python's export dictionaries to canonical JSON where

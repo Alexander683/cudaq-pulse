@@ -132,6 +132,11 @@ jobs:
           export IAI_CALLGRIND_HOME="$result/callgrind"
           setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
             --bench instructions -- --save-summary=json |& tee "$result/instructions.log"
+      - name: Report the native instruction floor
+        run: |
+          result="$RUNNER_TEMP/rust-callgrind"
+          uv run --no-sync python benchmarks/rust/native_floor.py "$result" --commit "$GITHUB_SHA" \
+            | tee -a "$result/native-floor.md" "$GITHUB_STEP_SUMMARY"
       - name: Observe complete Python binding and export operations
         run: |
           uv run --no-sync python benchmarks/rust/complete_frontend.py \
