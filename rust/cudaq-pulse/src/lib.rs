@@ -62,53 +62,46 @@ pub mod __rt;
 /// an error with the assertion's source location if it fails.
 ///
 /// ```compile_fail
-/// use cudaq_pulse::{BuildResult, KernelBuilder, kernel};
+/// use cudaq_pulse::kernel;
 ///
 /// #[kernel]
-/// fn rejected(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-///     while builder.qudit_count() == 0 {}
-///     Ok(())
+/// fn rejected(keep_going: bool) {
+///     while keep_going {}
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use cudaq_pulse::{BuildResult, KernelBuilder, kernel};
+/// use cudaq_pulse::kernel;
 ///
 /// #[kernel]
-/// fn rejected(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
+/// fn rejected() {
 ///     loop {
-///         let _ = builder.clock_ghz();
 ///         break;
 ///     }
-///     Ok(())
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use cudaq_pulse::{BuildResult, KernelBuilder, kernel};
+/// use cudaq_pulse::kernel;
 ///
 /// #[kernel]
-/// async fn rejected(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-///     let _ = builder.clock_ghz();
-///     Ok(())
+/// async fn rejected() {}
+/// ```
+///
+/// ```compile_fail
+/// use cudaq_pulse::kernel;
+///
+/// #[kernel]
+/// fn rejected() {
+///     let _deferred = async { 1 };
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use cudaq_pulse::{BuildResult, KernelBuilder, kernel};
+/// use cudaq_pulse::{BuildResult, Measurement, kernel};
 ///
 /// #[kernel]
-/// fn rejected(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-///     let _deferred_clock = async { builder.clock_ghz() };
-///     Ok(())
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use cudaq_pulse::{BuildResult, KernelBuilder, Measurement, kernel};
-///
-/// #[kernel]
-/// fn rejected(builder: &mut KernelBuilder<'_>, measured: Measurement) -> BuildResult<()> {
+/// fn rejected(measured: Measurement) -> BuildResult<()> {
 ///     if measured {
 ///         return Ok(());
 ///     }
@@ -139,8 +132,8 @@ macro_rules! ensure {
 
 /// Flatten mutable line references from nested lists and tuples in source order.
 ///
-/// Pass the result to [`KernelBuilder::sync`], for example
-/// `builder.sync(&mut lines![[&mut d0, &mut d1], (&mut readout,)])?`.
+/// Pass the result to the `sync` operation inside a kernel, for example
+/// `sync(&mut lines![[&mut d0, &mut d1], (&mut readout,)])?`.
 #[macro_export]
 macro_rules! lines {
     (@append $target:ident;) => {};

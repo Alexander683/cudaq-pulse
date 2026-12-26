@@ -643,6 +643,42 @@ fn dynamic_wait_and_waveform_lengths_match_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
+fn numeric_parameter_math() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let amplitude = pulse::Param::<f64>::new(0, "amplitude");
+    let gain = -(amplitude.expr() + 0.125) * 0.5 / 2.0 - 0.0625;
+    drive(&mut control, square(40, gain)?)?;
+}
+
+#[pulse::kernel]
+fn specialized_amplitude(amplitude: f64) {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    drive(&mut control, square(40, amplitude.abs().min(0.5))?)?;
+}
+
+#[test]
+fn numeric_runtime_and_host_parameters_match_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let runtime = numeric_parameter_math(&target)?;
+    let specialized = specialized_amplitude(&target, -0.25)?;
+    assert_eq!(runtime.parameters().len(), 1);
+    assert!(specialized.parameters().is_empty());
+    for (case, observed) in [
+        ("numeric_parameter_math", runtime.packed_words()),
+        ("specialized_amplitude", specialized.packed_words()),
+    ] {
+        assert_eq!(observed, python_words(case));
+        packed_opcodes::report(case, observed);
+    }
+    Ok(())
+}
+
+#[pulse::kernel]
 fn arm_local_lines(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
     let q0 = k.qudit(0)?;
     let q1 = k.qudit(1)?;

@@ -84,6 +84,19 @@ def feedback_with_helpers(qudit):
 
 
 @pulse.kernel
+def numeric_parameter_math(qudit, amplitude: float):
+    control = get_drive_line(qudit)
+    gain = -(amplitude + 0.125) * 0.5 / 2.0 - 0.0625
+    drive(control, square(40, gain))
+
+
+@pulse.kernel
+def specialized_amplitude(qudit, amplitude):
+    control = get_drive_line(qudit)
+    drive(control, square(40, min(abs(amplitude), 0.5)))
+
+
+@pulse.kernel
 def waveform_shapes(q0):
     d0 = get_drive_line(q0)
     a = gaussian_square(20, 0.2, 2.0, 12)
@@ -620,6 +633,10 @@ def timed_period(q0, q1):
         ),
         "expectation_paths": oracle(expectation_paths, list(target.qudits[:2]), target),
         "feedback_with_helpers": oracle(feedback_with_helpers, [head], target),
+        "numeric_parameter_math": oracle(
+            numeric_parameter_math, [head, Parameter("amplitude", 0, "f64")], target
+        ),
+        "specialized_amplitude": oracle(specialized_amplitude, [head, -0.25], target),
         "register_physical": oracle(register_placement, [head, register], target),
         "register_runtime": oracle(register_placement, [slot_head, slot_register], target),
         "waveform_shapes": oracle(waveform_shapes, [target.qudits[0]], target),

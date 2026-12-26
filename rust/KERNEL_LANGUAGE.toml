@@ -66,7 +66,7 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::arithmetic_on_rust_times_matches
 [constructs.numeric_parameters]
 python = "A runtime float parameter through + - * / and negation; any other use makes it static, with a PulseWarning"
 source = "kernels.rst:841-853, :924-928"
-rust = "Param<f64> implements only the runtime operations. Param::static_value() asks for specialization explicitly."
+rust = "Param<f64>::expr records arithmetic, and a plain f64 kernel argument specializes explicitly. Both packed forms match Python. A specialization warning is pending."
 status = "pending"
 
 [constructs.runtime_lengths]
