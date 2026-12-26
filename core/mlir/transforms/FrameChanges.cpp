@@ -1066,15 +1066,18 @@ public:
   }
 
   /// After place(`change`, `line`), of a change after loops left at run time
-  /// and outside any other: how many cycles later it is made for each set of
-  /// those loops that runs its rounds out (pulse::kRanOutCyclesAttr), by the
-  /// rule that placed it, with each value where it is free on that way: once
-  /// its tone is free and, no later than the next pulse with it, its line
-  /// is; or with that pulse. One placed by another rule (once a value is in)
-  /// keeps the cycles the schedule gave it.
+  /// and outside any other (in the arms of ifs too): how many cycles later it
+  /// is made for each set of those loops that runs its rounds out
+  /// (pulse::kRanOutCyclesAttr), by the rule that placed it, with each value
+  /// where it is free on that way: once its tone is free and, no later than the
+  /// next pulse with it, its line is; or with that pulse. One placed by another
+  /// rule (once a value is in) keeps the cycles the schedule gave it.
   [[gnu::cold, gnu::noinline]] void noteRanOut(mlir::Operation *change,
                                                mlir::Value line) {
-    if (!mlir::isa<mlir::func::FuncOp>(change->getParentOp()))
+    mlir::Operation *around = change->getParentOp();
+    while (mlir::isa<mlir::scf::IfOp>(around))
+      around = around->getParentOp();
+    if (!mlir::isa<mlir::func::FuncOp>(around))
       return;
     std::optional<int64_t> placed = pulse::startCycles(change);
     if (!placed)
@@ -1112,7 +1115,6 @@ public:
     llvm::SmallVector<int64_t, 4> by(sets, 0);
     for (size_t set = 1; set < sets; ++set)
       by[set] = std::max<int64_t>(0, *made(set) - *placed);
-    change->removeAttr(pulse::kRanOutLeastAttr);
     if (llvm::any_of(by, [](int64_t cycles) { return cycles > 0; }))
       change->setAttr(pulse::kRanOutCyclesAttr,
                       mlir::DenseI64ArrayAttr::get(change->getContext(), by));

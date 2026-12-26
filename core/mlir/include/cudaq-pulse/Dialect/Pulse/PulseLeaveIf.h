@@ -89,11 +89,19 @@ inline constexpr llvm::StringLiteral kRunOutReadyAttr = "pulse.run_out_ready";
 /// where that is 0 for every set.
 inline constexpr llvm::StringLiteral kRanOutCyclesAttr = "pulse.ran_out_cycles";
 
-/// On an op under alap whose pulse.ran_out_cycles count where the program
-/// ends on that way too (it is placed as late as that allows): the cycles
-/// of each set that the values it takes make it later by, alone. Absent
-/// where the two are alike.
-inline constexpr llvm::StringLiteral kRanOutLeastAttr = "pulse.ran_out_least";
+/// On a scheduled op after a loop left at run time: how much later than
+/// placed its last execution is at most, whichever round each such loop
+/// before it is left in or where it runs its rounds out. Absent where that
+/// is 0.
+inline constexpr llvm::StringLiteral kLatestLeftAttr = "pulse.latest_left";
+/// On a scheduled leave point: where each value its loop gives is there at
+/// the latest, over the same ways, by result (-1: an untimed one).
+inline constexpr llvm::StringLiteral kLatestReadyAttr = "pulse.latest_ready";
+/// On a scheduled op of a program on several controllers: the numbers
+/// (kLeftNumberAttr) of the loops left at run time that it waits for (over a
+/// sync, a condition or a tone) and that hold no line of its controller,
+/// which is therefore not told how they are left.
+inline constexpr llvm::StringLiteral kWaitsForLeftAttr = "pulse.waits_for_left";
 
 /// The most loops left at run time whose rounds can run out that a
 /// function's schedule counts the sets of (kRanOutCyclesAttr).

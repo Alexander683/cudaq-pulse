@@ -391,9 +391,10 @@ private:
 
   /// How much later than placed `op` runs on this path: the most any value
   /// it takes is moved by (what follows a loop left in a later round than
-  /// the first, or one that runs its whole budget).
+  /// the first, or one that runs its whole budget), and, in the arms of
+  /// branches, what each of their conditions is (armShift).
   int64_t shiftOf(mlir::Operation *op) const {
-    int64_t most = 0;
+    int64_t most = armShift;
     for (mlir::Value operand : op->getOperands())
       if (auto found = shifts.find(operand); found != shifts.end())
         most = std::max(most, found->second);
@@ -1026,23 +1027,31 @@ private:
   /// For `reads`: the latest end (in cycles) of any scheduled op inside an
   /// untaken arm of a branch, or `std::nullopt` if an op in that arm has no
   /// known end (in which case the tested measurements stay open). Each op
-  /// later by `moved`, what moves the branch on this path (shiftOf of the
-  /// if), and by its own cycles for the loops run out on it (ranOutBy).
-  [[gnu::noinline]] std::optional<int64_t> armMaxEnd(mlir::Block &body,
-                                                     int64_t moved = 0) {
+  /// later as it would run in the arm: by what moves the values it takes,
+  /// those from outside the arm too, and the branches around it (shiftOf,
+  /// with `armShift` the arm's), and by its own cycles for the loops run
+  /// out on this path (ranOutBy).
+  [[gnu::noinline]] std::optional<int64_t> armMaxEnd(mlir::Block &body) {
+    const bool moves = !shifts.empty();
     auto later = [&](mlir::Operation *op) {
+      int64_t moved = moves ? shiftOf(op) : 0;
       return ranOutSet != 0 ? moved + ranOutBy(op) : moved;
     };
     int64_t end = std::numeric_limits<int64_t>::min();
     for (mlir::Operation &op : body.without_terminator()) {
+      // What the op gives is moved as it is, for the ops after it in the arm.
+      if (moves && op.getNumRegions() == 0) [[unlikely]]
+        spread(&op, shiftOf(&op));
       if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(&op)) {
         auto trips = constantTripCount(loop);
         if (!trips)
           return std::nullopt;
+        if (moves) [[unlikely]]
+          carryShifts(loop.getInitArgs(), loop.getRegionIterArgs());
         iteration.push_back(0);
         for (int64_t k = 0; k < *trips; ++k) {
           iteration.back() = k;
-          auto inner = armMaxEnd(*loop.getBody(), moved);
+          auto inner = armMaxEnd(*loop.getBody());
           if (!inner) {
             iteration.pop_back();
             return std::nullopt;
@@ -1050,19 +1059,35 @@ private:
           end = std::max(end, *inner);
         }
         iteration.pop_back();
+        if (moves) [[unlikely]]
+          carryShifts(*trips > 0
+                          ? mlir::ValueRange(
+                                loop.getBody()->getTerminator()->getOperands())
+                          : mlir::ValueRange(loop.getInitArgs()),
+                      loop.getResults());
         continue;
       }
       if (auto inner = mlir::dyn_cast<mlir::scf::IfOp>(&op)) {
-        auto thenEnd = armMaxEnd(*inner.thenBlock(), moved);
-        if (!thenEnd)
+        int64_t around = enterArm(inner);
+        auto thenEnd = armMaxEnd(*inner.thenBlock());
+        auto elseEnd = inner.getElseRegion().empty()
+                           ? thenEnd
+                           : armMaxEnd(*inner.elseBlock());
+        if (moves) [[unlikely]]
+          for (mlir::Value result : inner.getResults()) {
+            unsigned at = mlir::cast<mlir::OpResult>(result).getResultNumber();
+            if (int64_t by = std::max(
+                    {armShift, shifts.lookup(inner.thenYield().getOperand(at)),
+                     shifts.lookup(inner.elseYield().getOperand(at))});
+                by > 0)
+              shifts[result] = by;
+            else
+              shifts.erase(result);
+          }
+        armShift = around;
+        if (!thenEnd || !elseEnd)
           return std::nullopt;
-        end = std::max(end, *thenEnd);
-        if (!inner.getElseRegion().empty()) {
-          auto elseEnd = armMaxEnd(*inner.elseBlock(), moved);
-          if (!elseEnd)
-            return std::nullopt;
-          end = std::max(end, *elseEnd);
-        }
+        end = std::max({end, *thenEnd, *elseEnd});
         continue;
       }
       if (isOneOf<AcquireOp>(&op)) [[unlikely]] {
@@ -1102,10 +1127,21 @@ private:
     return end;
   }
 
-  /// For `reads`: how much later than placed `branch` runs on this path,
-  /// as the values it takes are moved (shiftOf).
-  int64_t branchMoved(mlir::scf::IfOp branch) const {
-    return shifts.empty() ? 0 : shiftOf(branch);
+  /// Into an arm of `branch`: its ops start no earlier than its condition
+  /// is there, as much later than placed as that is (armShift). Gives what
+  /// armShift was, to set again after the arm.
+  int64_t enterArm(mlir::scf::IfOp branch) {
+    int64_t around = armShift;
+    if (!shifts.empty()) [[unlikely]]
+      armShift = shiftOf(branch);
+    return around;
+  }
+  /// armMaxEnd of `arm`, an arm of `branch` this path does not take.
+  std::optional<int64_t> untakenEnd(mlir::scf::IfOp branch, mlir::Block &arm) {
+    int64_t around = enterArm(branch);
+    std::optional<int64_t> end = armMaxEnd(arm);
+    armShift = around;
+    return end;
   }
 
   /// For `reads`: a branch that ran tests `tested`, and its arms ended by
@@ -1158,7 +1194,7 @@ private:
     }
     if (*taken == 0.0 && branch.getElseRegion().empty()) {
       if (reads) [[unlikely]] {
-        auto otherEnd = armMaxEnd(*branch.thenBlock(), branchMoved(branch));
+        auto otherEnd = untakenEnd(branch, *branch.thenBlock());
         if (!otherEnd) {
           openReads(tested);
         } else {
@@ -1178,7 +1214,9 @@ private:
       armKeys.push_back(tested);
       int64_t outer = latestEnd;
       latestEnd = std::numeric_limits<int64_t>::min();
+      int64_t around = enterArm(branch);
       bool ran = block(arm);
+      armShift = around;
       int64_t armEnd = latestEnd;
       armKeys.pop_back();
       if (!ran) {
@@ -1186,7 +1224,7 @@ private:
         return false;
       }
       std::optional<int64_t> otherEnd =
-          other ? armMaxEnd(*other, branchMoved(branch))
+          other ? untakenEnd(branch, *other)
                 : std::optional<int64_t>(std::numeric_limits<int64_t>::min());
       bool yieldsMeasurement =
           llvm::any_of(branch.getResults(), [](mlir::Value r) {
@@ -1203,12 +1241,20 @@ private:
         else
           ranReads(tested, branchEnd);
       }
-    } else if (!block(arm)) {
-      return false;
+    } else {
+      int64_t around = enterArm(branch);
+      if (!block(arm))
+        return false;
+      armShift = around;
     }
     carry(arm.getTerminator()->getOperands(), branch.getResults());
-    if (!shifts.empty()) [[unlikely]]
+    if (!shifts.empty()) [[unlikely]] {
       carryShifts(arm.getTerminator()->getOperands(), branch.getResults());
+      // What the branch gives is there no earlier than its condition is.
+      if (int64_t by = shiftOf(branch); by > 0)
+        for (mlir::Value result : branch.getResults())
+          shifts[result] = std::max(shifts.lookup(result), by);
+    }
     return true;
   }
 
@@ -1234,6 +1280,9 @@ private:
   /// How much later than placed each value is on this path (none: not
   /// moved): what follows a loop left at run time, see leaveIf.
   llvm::DenseMap<mlir::Value, int64_t> shifts;
+  /// How much later than placed the condition of a branch whose arm the
+  /// walk is in is there on this path, the most of those around it.
+  int64_t armShift = 0;
   /// The loops left at run time that ran their rounds out on this path, a
   /// bit per loop by its number (kLeftNumberAttr).
   uint64_t ranOutSet = 0;

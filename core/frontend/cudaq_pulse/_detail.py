@@ -117,7 +117,11 @@ class Leave:
     the round's offset later than placed (placed for the loop left in its
     first round). ``lines`` are the lines the loop holds, which meet there
     as at a sync; ``readouts`` the ``index`` of each readout record its
-    condition is computed from. ``runs_out`` is ``True`` for a loop compiled
+    condition is computed from. A condition after the loop on what a round
+    read before its leave point names the first round's readout, as what
+    follows the loop is listed: in a run, it is that readout of the round
+    the loop is left in, or of its last round where it runs out.
+    ``runs_out`` is ``True`` for a loop compiled
     with ``loop_exit="run_out"``, which runs its whole budget instead: once
     it is left, the rest of the round and the rounds after it do nothing and
     take the time they would have taken, the events of the rest of the round
@@ -146,9 +150,14 @@ class Leave:
     lists them), and what follows the loop on any of them starts no
     earlier than the leave, with or without a ``sync`` in the kernel. No
     start after the loop depends on a way out not yet known. Another
-    controller is not told the outcome: its lines keep their times, and
-    ``detail(controller=c)`` lists only the leave points of loops that
-    hold that controller's lines. Where a line it holds and does not use is
+    controller is not told the outcome. ``detail(controller=c)`` lists only
+    the leave points of loops that hold that controller's lines, and what of
+    its lines waits for no other such loop: that keeps its times however
+    those are left. A pulse or wait of controller ``c`` that waits for a
+    loop which holds none of its lines (over a ``sync`` with a line the loop
+    holds, a condition on what the loop read, or a tone the loop gives)
+    starts at a time only the other controller knows: ``detail(controller=c)``
+    raises an error that names both. Where a line it holds and does not use is
     used before it, the loop starts once every line it holds is free, as
     after a sync of them all, so that a line busy past the first round's
     leave point holds it back; what comes before it there ends by its
@@ -243,6 +252,9 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     # The records of the leave points and of the pulses after them, by
     # index: the tones there, and how each follows the loops before it.
     left: dict[int, Mapping[str, Any]] = {}
+    # Each pulse and wait that waits for a loop which holds none of its
+    # controller's lines.
+    untold: list[Mapping[str, Any]] = []
     acquisitions: list[Acquisition] = []
     detectors: Mapping[int, int] | None = None
     # Where a readout line states its qudits' return delays, a window opens
@@ -286,6 +298,8 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                 )
             )
             continue
+        if "waits_for" in event:
+            untold.append(event)
         if kind == "leave":
             leaves = True
             left[event["index"]] = event
@@ -340,6 +354,8 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
         # A loop of another controller's lines does not move this one's: its
         # leave points are that controller's.
         own = None if controller is None else {line["line"] for line in program["lines"]}
+        if controller is not None and untold:
+            _refuse_untold(untold[0], left, exits, controller)
         events = _left_in_first_round(events, exits, left, float(program["clock_ghz"]), own)
         if own is not None:
             events = [
@@ -349,6 +365,34 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
             ]
     return Detail(
         float(program["clock_ghz"]), tuple(program["lines"]), tuple(events), tuple(acquisitions)
+    )
+
+
+def _refuse_untold(
+    event: Mapping[str, Any],
+    left: Mapping[int, Mapping[str, Any]],
+    exits: list[Any],
+    controller: int,
+) -> NoReturn:
+    """The error for *event*, on *controller*, which waits for a loop left
+    at run time that holds none of that controller's lines."""
+    from ._errors import PulseError
+
+    number = event["waits_for"][0]
+    point = exits[number] if number < len(exits) else None
+    where = ""
+    if point is not None and point.source_line:
+        where = f" (its break is at {point.source_file}:{point.source_line})"
+    first = next((r for _, r in sorted(left.items()) if r.get("left") == number), None)
+    held = "" if first is None else f", which holds lines {', '.join(map(str, first['lines']))},"
+    kind = "wait" if event["kind"] == "wait" else f"{event['kind']} pulse"
+    raise PulseError(
+        f"detail(controller={controller}) cannot give the start of the {kind} on line "
+        f"{event['line']}, placed at cycle {event['start_cycles']}: it waits for loop {number} "
+        f"of the loops left at run time{where}{held} through a sync, a condition or a tone, and "
+        f"that loop holds no line of controller {controller}, which is not told the round it is "
+        "left in. Use a line of this controller in the loop, so that the loop holds its lines "
+        "too, or keep its lines apart from what follows the loop"
     )
 
 

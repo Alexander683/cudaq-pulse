@@ -109,23 +109,18 @@ struct Read {
     ends.assign(lineIndex.size(), -1);
   }
 
-  /// Each line's latest end on the longest path through the loops left at
-  /// run time, as the schedule's limits count it (pulse::LeftShifts): each
-  /// op in its last round, later by what those loops move it. -1: none.
+  /// Each line's latest end on any way out of the loops left at run time,
+  /// as the schedule's limits count it (pulse::latestLeft): each op in its
+  /// last round, later by what those loops move it at most. -1: none.
   [[gnu::cold, gnu::noinline]] void noteLongest(mlir::ModuleOp module) {
     longest.assign(lineIndex.size(), -1);
     auto outer = last;
     module.walk([&](mlir::func::FuncOp function) {
-      pulse::LeftShifts shifts;
       function.walk([&](mlir::Operation *op) {
-        shifts.leaveEnds(
-            op,
-            [&](mlir::Value value, int64_t end) {
-              if (int64_t line = lineOf(value); line >= 0)
-                longest[line] = std::max(longest[line], end);
-            },
-            trace);
-        shifts.note(op, trace);
+        pulse::eachLeftEnd(op, [&](mlir::Value value, int64_t end) {
+          if (int64_t line = lineOf(value); line >= 0)
+            longest[line] = std::max(longest[line], end);
+        });
         bool timed = pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp,
                                     pulse::ProbeOp, pulse::WaitOp>(*op) ||
                      (!couplings.empty() && isBaseband(*op));
@@ -145,8 +140,8 @@ struct Read {
         if (!start)
           return;
         int64_t end = plus(*start, durationOf(*op));
-        longest[line] =
-            std::max(longest[line], pulse::addShift(end, shifts.of(op, trace)));
+        longest[line] = std::max(longest[line],
+                                 pulse::addShift(end, pulse::latestLeft(op)));
       });
     });
     last = std::move(outer);

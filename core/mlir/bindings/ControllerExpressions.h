@@ -386,6 +386,9 @@ struct ControllerExpressions {
                  static_cast<int64_t>(
                      mlir::cast<mlir::OpResult>(value).getResultNumber()));
     }
+    // What a round of a loop left at run time read, after the loop.
+    if (mlir::Value read = pulse::readInRound(value)) [[unlikely]]
+      return make(read, depth);
     if (def->getNumRegions() != 0 || def->getNumResults() != 1)
       return add(Expression::Unknown, 0.0, 0, 0, def->getName().getStringRef());
     bool several = !value.hasOneUse();

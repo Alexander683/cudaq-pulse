@@ -965,6 +965,18 @@ private:
     }
   }
 
+  /// Whether `branch` is the round of a loop that runs its rounds out
+  /// (RunOutLoops.cpp), and its arm for a loop left before gives the value
+  /// at `index` as it entered the round.
+  static bool passesOnLeft(mlir::scf::IfOp branch, unsigned index) {
+    auto loop = mlir::dyn_cast<mlir::scf::ForOp>(branch->getParentOp());
+    if (!loop || !loop->hasAttr(pulse::kRunOutAttr)) [[likely]]
+      return false;
+    auto args = loop.getRegionIterArgs();
+    return branch.getCondition() == args.back() && index + 1 < args.size() &&
+           branch.thenYield().getOperand(index) == args[index];
+  }
+
   /// An op that is not a readout and that `measurement` may come from, or
   /// null. Each value is followed once; a loop's carried value is assumed
   /// to come from a readout while it is being followed.
@@ -994,9 +1006,16 @@ private:
       auto result = mlir::cast<mlir::OpResult>(measurement);
       mlir::Operation *def = result.getOwner();
       unsigned index = result.getResultNumber();
-      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def))
-        wrong = follow(branch.thenYield().getOperand(index),
-                       branch.elseYield().getOperand(index));
+      if (pulse::isLeaveIf(def)) [[unlikely]]
+        // What a leave point gives back is what it takes there.
+        wrong = follow(def->getOperand(index + 1));
+      else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def))
+        // A round after a loop that runs its rounds out was left gives what
+        // an earlier round gave, never what the loop starts with.
+        wrong = passesOnLeft(branch, index)
+                    ? follow(branch.elseYield().getOperand(index))
+                    : follow(branch.thenYield().getOperand(index),
+                             branch.elseYield().getOperand(index));
       else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
         // After an iteration, the result is what the last one yielded.
         mlir::Value yielded =
@@ -1005,6 +1024,11 @@ private:
         wrong = trips && *trips > 0
                     ? follow(yielded)
                     : follow(loop.getInitArgs()[index], yielded);
+        // Or, where it is left at run time, what its leave point takes.
+        if (!wrong && pulse::leaveIfVerified()) [[unlikely]]
+          for (mlir::Operation &inner : loop.getBody()->without_terminator())
+            if (pulse::isLeaveIf(&inner))
+              wrong = follow(inner.getOperand(index + 1));
       } else if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(def))
         wrong =
             follow(block.getBody().front().getTerminator()->getOperand(index));

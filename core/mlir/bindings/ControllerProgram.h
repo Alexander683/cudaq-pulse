@@ -182,6 +182,10 @@ struct ControllerRecord {
   /// their numbers (as leftLoop counts them) and how many cycles later the
   /// pulse starts then (pulse::kRanOutCyclesAttr), one after the other.
   std::vector<int64_t> ranOutBy;
+  /// A timed op's after loops left at run time: the numbers (as leftLoop
+  /// counts them) of those that it waits for and that hold no line of its
+  /// controller (pulse::kWaitsForLeftAttr).
+  std::vector<int64_t> waitsFor;
   /// A pulse's after loops left at run time: where in
   /// ControllerWalk::pulseTurns the places its tone's phase is counted over
   /// are, or -1.
@@ -1591,6 +1595,8 @@ struct ControllerWalk : ControllerExpressions {
       }
       if (def->getNumRegions() == 0)
         work.append(def->getOperands().begin(), def->getOperands().end());
+      else if (mlir::Value read = pulse::readInRound(v)) [[unlikely]]
+        work.push_back(read);
     }
   }
 
@@ -1796,6 +1802,13 @@ struct ControllerWalk : ControllerExpressions {
     } else if (leftLoops) [[unlikely]] {
       r.ranOutBy = ranOutSets(op);
     }
+    if (leftLoops) [[unlikely]]
+      if (auto waits = op->getAttrOfType<mlir::DenseI64ArrayAttr>(
+              pulse::kWaitsForLeftAttr))
+        for (int64_t number : waits.asArrayRef())
+          if (number >= 0 && static_cast<size_t>(number) < leftNumbers.size() &&
+              leftNumbers[number] >= 0)
+            r.waitsFor.push_back(leftNumbers[number]);
 #endif
     if (track && kind[0] != 'w')
       trackPlayed(op);
@@ -2219,6 +2232,9 @@ struct ControllerWalk : ControllerExpressions {
   std::vector<int64_t> leftNumbers;
   /// The walk's number of each tone (ToneFollows::tone).
   llvm::DenseMap<mlir::Operation *, int64_t> toneNumbers;
+  /// Where the loop walked is left in its first round (as leftFirst): the
+  /// record of the latest execution of each readout there (`latest`).
+  llvm::DenseMap<mlir::Operation *, int64_t> latestFirst;
 
   /// A change of `tone` after a loop left at run time: a set_phase
   /// (`phase`) or a set_frequency at the tone's reach, from where that part
@@ -2296,6 +2312,7 @@ struct ControllerWalk : ControllerExpressions {
     r.tones = tonesAt(*r.start);
     if (!iteration.empty() && iteration.back() == 0) {
       leftFirst = frames;
+      latestFirst = latest;
       turnsFirst = turnsOf;
       leftFirstAt = r.start;
       // The tones' phases held now stay where they are: no change later
@@ -2317,6 +2334,11 @@ struct ControllerWalk : ControllerExpressions {
         leftNumbers.resize(number.getInt() + 1, -1);
       leftNumbers[number.getInt()] = leftLoops - 1;
     }
+    // What follows reads the first round's outcomes, as it is listed.
+    for (auto [op, at] : latestFirst)
+      if (leaveIf->getParentOp()->isProperAncestor(op))
+        latest[op] = at;
+    latestFirst.clear();
     if (!leftFirstAt) {
       loopLeaves.clear();
       return;
@@ -2504,6 +2526,9 @@ struct ControllerWalk : ControllerExpressions {
     };
     if (latestLeave != SIZE_MAX)
       latestLeave = kept(latestLeave);
+    for (auto &entry : latestFirst)
+      if (size_t to = kept(static_cast<size_t>(entry.second)); to != SIZE_MAX)
+        entry.second = static_cast<int64_t>(to);
     std::vector<size_t> leaves;
     for (size_t at : loopLeaves)
       if (size_t to = kept(at);
@@ -5578,6 +5603,10 @@ private:
       }
       put(event, key.conditions, conditions);
     }
+#if PULSE_BINDINGS_LEAVES
+    if (!r.waitsFor.empty()) [[unlikely]]
+      put(event, nb::str("waits_for").ptr(), ints(r.waitsFor));
+#endif
     return event;
   }
 
