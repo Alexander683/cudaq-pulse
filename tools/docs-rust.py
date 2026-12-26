@@ -21,6 +21,7 @@ OPTION = re.compile(r"^:([\w-]+):(?:\s*(.*))?$")
 LITERAL_DIRECTIVES = {"code-block", "literalinclude", "rust-code", "rust-output", "rust-page"}
 PRINT_COMMENT = re.compile(r"^\s*print(?:ln)?!\(.*\);\s*//\s*(.+)$")
 REGION_NAME = re.compile(r"^[\w-]+$")
+REGION_MARKER = re.compile(r"\s*// \[/?docs:[\w-]+\]\s*")
 EXAMPLES_START = "# BEGIN GENERATED docs-rust examples"
 EXAMPLES_END = "# END GENERATED docs-rust examples"
 
@@ -101,7 +102,11 @@ def rust_region(root: Path, path: str, region: str, directory: str = "docs/rust"
     if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
         raise ValueError(f"{path} must have one complete region named {region!r}")
     body = lines[starts[0] + 1 : ends[0]]
-    return [line for line in body if not line.rstrip().endswith("// docs:hide")]
+    return [
+        line
+        for line in body
+        if not line.rstrip().endswith("// docs:hide") and not REGION_MARKER.fullmatch(line)
+    ]
 
 
 def page_pairs(root: Path, page: Path, *, include_standalone: bool = False) -> list[dict]:
