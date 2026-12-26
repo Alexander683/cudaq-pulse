@@ -450,6 +450,10 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
             # round after it holds a readout, the rest of the round a pulse).
             if spare is None and n < 2 and not _pulses(body):
                 raise _NotWrittenError
+            # Nor may the wait there reach past the round's end, where the
+            # lines of the other controller would meet it.
+            if len(owners) > 1 and n < 2 and not _pulses(body):
+                raise _NotWrittenError
             if spare is not None:
                 spares[spare] = s.exits[c]
         if n and _used_before(s, j):
