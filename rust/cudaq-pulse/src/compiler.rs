@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
     panic::Location,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use cudaq_pulse_sys::packed_schema as packed;
@@ -256,6 +256,7 @@ struct SpecializationCache {
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
 pub struct Scheduled {
     module: Arc<Module>,
+    no_initial_measurement: OnceLock<()>,
     metrics: CompileMetrics,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
@@ -267,8 +268,30 @@ pub struct Scheduled {
 }
 
 impl Scheduled {
+    fn replace_module(&mut self, module: Module) {
+        self.module = Arc::new(module);
+        self.no_initial_measurement = OnceLock::new();
+    }
+
     pub(crate) fn simulation_module(&self) -> &Module {
         &self.module
+    }
+
+    pub(crate) fn next_simulation_measurement(
+        &self,
+        path: &[&[i64]],
+    ) -> Result<Option<crate::simulation::MeasurementStop>, Error> {
+        if !path.is_empty() {
+            return self.module.next_measurement(path);
+        }
+        if self.no_initial_measurement.get().is_some() {
+            return Ok(None);
+        }
+        let measurement = self.module.next_measurement(path)?;
+        if measurement.is_none() {
+            let _ = self.no_initial_measurement.set(());
+        }
+        Ok(measurement)
     }
 
     pub(crate) fn link_names(&self) -> &BTreeMap<i64, String> {
@@ -457,7 +480,7 @@ impl Scheduled {
         let module = Module::read(&self.serialize()?, &crate::ReadOptions::default())?;
         module.set_attributes(attributes)?;
         let mut copy = self.clone();
-        copy.module = Arc::new(module);
+        copy.replace_module(module);
         copy.system_readout_crosstalk = None;
         Ok(copy)
     }
@@ -836,6 +859,7 @@ impl CompiledKernel {
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
+                no_initial_measurement: OnceLock::new(),
                 metrics: self.metrics,
                 schedule: self.schedule,
                 clock_ghz: self.clock_ghz,
@@ -914,6 +938,7 @@ impl CompiledKernel {
         cache.calls.push_front((key, Arc::clone(&module)));
         Ok(Scheduled {
             module,
+            no_initial_measurement: OnceLock::new(),
             metrics: self.metrics,
             schedule: self.schedule,
             clock_ghz: self.clock_ghz,

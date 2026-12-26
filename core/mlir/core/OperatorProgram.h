@@ -57,6 +57,10 @@ OperatorProgram programAt(const ProgramTemplate &program,
 ProgramTemplate lowerOperatorProgram(mlir::ModuleOp module,
                                      bool checkCouplingLines);
 
+/// Lower the already-owned module in place.
+ProgramTemplate lowerOperatorProgram(mlir::OwningOpRef<mlir::ModuleOp> lowered,
+                                     bool checkCouplingLines);
+
 mlir::OwningOpRef<mlir::ModuleOp>
 withFloatArguments(mlir::ModuleOp module, const std::vector<double> &values);
 

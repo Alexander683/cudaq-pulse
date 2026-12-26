@@ -1378,13 +1378,14 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             path.calls.push(reply.record);
         }
         let entries: Vec<_> = path.entries.iter().map(Vec::as_slice).collect();
-        let module = path
-            .module
-            .as_deref()
-            .unwrap_or_else(|| program.simulation_module());
-        let measurement = module
-            .next_measurement(&entries)?
-            .filter(|stop| stop.measurement.end_ns <= path.end);
+        let (module, measurement) = match path.module.as_deref() {
+            Some(module) => (module, module.next_measurement(&entries)?),
+            None => (
+                program.simulation_module(),
+                program.next_simulation_measurement(&entries)?,
+            ),
+        };
+        let measurement = measurement.filter(|stop| stop.measurement.end_ns <= path.end);
         let next_call = if handlers.is_empty() {
             None
         } else {

@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     ops::Bound::Excluded,
-    sync::Arc,
 };
 
 use super::{CompileError, CompileOptions, Schedule, Scheduled, check_schedule, compile};
@@ -347,7 +346,7 @@ impl Scheduled {
             .collect();
         let module = self.module.insert_idle_fills(&inputs)?;
         let mut schedule = self.clone();
-        schedule.module = Arc::new(module);
+        schedule.replace_module(module);
         schedule.loaded = None;
         check_schedule(
             &schedule.module,

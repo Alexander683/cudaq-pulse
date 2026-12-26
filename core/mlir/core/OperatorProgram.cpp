@@ -114,8 +114,15 @@ ProgramTemplate lowerOperatorProgram(mlir::ModuleOp module,
   // one for whoever asked with pulse.simulate_coupling_lines.
   if (checkCouplingLines) [[unlikely]]
     refuseUnaskedCouplingLines(module);
-  auto lowered = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
-  mlir::PassManager pm(module.getContext());
+  return lowerOperatorProgram(mlir::OwningOpRef<mlir::ModuleOp>(module.clone()),
+                              false);
+}
+
+ProgramTemplate lowerOperatorProgram(mlir::OwningOpRef<mlir::ModuleOp> lowered,
+                                     bool checkCouplingLines) {
+  if (checkCouplingLines) [[unlikely]]
+    refuseUnaskedCouplingLines(*lowered);
+  mlir::PassManager pm(lowered->getContext());
   pm.addPass(pulse::createPulseToQOpPass());
   try {
     runPipeline(pm, *lowered, "pulse-to-qop failed");

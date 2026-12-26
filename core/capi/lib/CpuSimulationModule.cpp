@@ -18,6 +18,7 @@
 #include <map>
 #include <numbers>
 #include <span>
+#include <utility>
 
 using namespace cudaq_pulse;
 
@@ -497,14 +498,17 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
         (*lowered)->setAttr("pulse.bounded_classical_window",
                             mlir::UnitAttr::get(lowered->getContext()));
       }
-      if (!tunings.empty() || !pairs.empty())
+      const bool resolveCouplings = !tunings.empty() || !pairs.empty();
+      if (resolveCouplings)
         (*lowered)->setAttr("pulse.simulate_coupling_lines",
                             mlir::BoolAttr::get(lowered->getContext(), true));
+      const double clockGHz =
+          resolveCouplings ? pulse::clockGHz(*lowered) : 0.0;
       auto program = simulation::programAt(
-          simulation::lowerOperatorProgram(*lowered, true), {});
-      if (!tunings.empty() || !pairs.empty())
-        resolveCouplingDrives(program, tunings, pairs,
-                              pulse::clockGHz(*lowered), !options->step_count);
+          simulation::lowerOperatorProgram(std::move(lowered), true), {});
+      if (resolveCouplings)
+        resolveCouplingDrives(program, tunings, pairs, clockGHz,
+                              !options->step_count);
       return program;
     }();
     const size_t n = simulation::cpuDimension(program);

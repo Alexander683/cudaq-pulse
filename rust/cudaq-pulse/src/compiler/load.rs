@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::{CompileMetrics, Schedule, Scheduled, check_schedule, link_names};
 use crate::module::TargetControllerLimits;
@@ -174,6 +174,7 @@ fn load_entry(
     Ok((
         Scheduled {
             module: Arc::new(module),
+            no_initial_measurement: OnceLock::new(),
             metrics,
             schedule,
             clock_ghz: target.clock_ghz(),
@@ -411,7 +412,7 @@ impl Scheduled {
                 let concrete = symbolic.bind_values(&floats)?;
                 verify_bound(&concrete, &self.schedule, &updated.source.target)?;
                 let mut rebound = self.clone();
-                rebound.module = Arc::new(concrete);
+                rebound.replace_module(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return Ok(rebound);
             }
@@ -503,7 +504,7 @@ impl Scheduled {
                 verify_bound(&concrete, &self.schedule, &source.target)?;
                 let mut rebound = self.clone();
                 rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
-                rebound.module = Arc::new(concrete);
+                rebound.replace_module(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return Ok(rebound);
             }
