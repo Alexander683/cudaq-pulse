@@ -30,6 +30,7 @@ impl ReadoutChi {
 
 /// One directed resonator shift declared in a quantum system file.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/system/ReadoutCrosstalk.md")]
 pub struct ReadoutCrosstalk {
     pub resonator_of: i64,
     pub qudit: i64,

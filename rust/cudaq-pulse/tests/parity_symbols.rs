@@ -76,16 +76,17 @@ pub use cudaq_pulse::system::NeutralAtomModel as Symbol69;
 pub use cudaq_pulse::system::PhysicalQudit as Symbol70;
 pub use cudaq_pulse::system::Problem as Symbol71;
 pub use cudaq_pulse::system::QuantumSystem as Symbol72;
-pub use cudaq_pulse::system::ResidualZZ as Symbol73;
-pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol74;
-pub use cudaq_pulse::system::drift::Telegraph as Symbol75;
-pub use cudaq_pulse::units::MS as Symbol76;
-pub use cudaq_pulse::units::NS as Symbol77;
-pub use cudaq_pulse::units::RoundDirection as Symbol78;
-pub use cudaq_pulse::units::S as Symbol79;
-pub use cudaq_pulse::units::Time as Symbol80;
-pub use cudaq_pulse::units::US as Symbol81;
-pub use cudaq_pulse::wire::dispatch_key as Symbol82;
+pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol73;
+pub use cudaq_pulse::system::ResidualZZ as Symbol74;
+pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol75;
+pub use cudaq_pulse::system::drift::Telegraph as Symbol76;
+pub use cudaq_pulse::units::MS as Symbol77;
+pub use cudaq_pulse::units::NS as Symbol78;
+pub use cudaq_pulse::units::RoundDirection as Symbol79;
+pub use cudaq_pulse::units::S as Symbol80;
+pub use cudaq_pulse::units::Time as Symbol81;
+pub use cudaq_pulse::units::US as Symbol82;
+pub use cudaq_pulse::wire::dispatch_key as Symbol83;
 
 #[test]
 fn parity_value_symbols() {

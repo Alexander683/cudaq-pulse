@@ -32,6 +32,7 @@ SPDX-License-Identifier = "Apache-2.0"
 path = [
   "tests/parity/classical_calls_example_*.json",
   "tests/parity/controller_display.json",
+  "tests/parity/coupling_calibration_display.json",
   "tests/parity/drive_readout_display.json",
   "tests/parity/electronics_display.json",
   "tests/parity/electronics_system_display.json",

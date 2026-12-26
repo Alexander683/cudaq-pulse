@@ -5,8 +5,11 @@ use std::fmt::{self, Display};
 
 use serde_json::Value;
 
-use super::{DispersiveReadout, Drive, Frequency};
-use crate::formatting::PythonFloat;
+use super::{
+    Calibration, Coupling, DispersiveReadout, Drive, Frequency, ReadoutChi, ReadoutCrosstalk,
+    ResidualZZ,
+};
+use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
 
 impl Display for Drive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -97,5 +100,107 @@ fn write_number(f: &mut fmt::Formatter<'_>, value: &Value) -> fmt::Result {
         f.write_str("0")
     } else {
         f.write_str(number.as_str())
+    }
+}
+
+impl Display for Calibration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, fields): (&str, &[&str]) = match self.gate.as_str() {
+            "x" | "x90" | "y" | "y90" => (
+                "DragPulse",
+                &[
+                    "duration_ns",
+                    "sigma_ns",
+                    "amplitude",
+                    "beta_ns",
+                    "phase_rad",
+                    "area_rad",
+                ],
+            ),
+            "z" | "s" | "t" => ("VirtualZ", &["phase_rad"]),
+            "readout" => (
+                "ReadoutPulse",
+                &["duration_ns", "amplitude", "sigma_ns", "integration_ns"],
+            ),
+            "cz" => (
+                "FluxCZ",
+                &["duration_ns", "buffer_ns", "interaction_frequency_hz"],
+            ),
+            gate => return write!(f, "Calibration(gate={})", PythonString(gate)),
+        };
+        write!(f, "{name}(")?;
+        let mut separator = "";
+        for &field in fields {
+            let Some(value) = self.fields().get(field).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            if name == "DragPulse"
+                && matches!(field, "beta_ns" | "phase_rad")
+                && value.as_f64() == Some(0.0)
+            {
+                continue;
+            }
+            write!(f, "{separator}{field}=")?;
+            write_number(f, value)?;
+            separator = ", ";
+        }
+        f.write_str(")")
+    }
+}
+
+impl Display for Coupling {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Coupling(qudits={}, strength_hz={}, calibrations={{",
+            PythonTuple(&self.qudits),
+            PythonOption(self.strength_hz.map(PythonFloat)),
+        )?;
+        for (index, calibration) in self.calibrations.iter().enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            let gate = PythonString(&calibration.gate);
+            if let Some(transition) = calibration.transition.filter(|&pair| pair != [0, 1]) {
+                write!(f, "({gate}, {})", PythonTuple(&transition))?;
+            } else {
+                write!(f, "{gate}")?;
+            }
+            write!(f, ": {calibration}")?;
+        }
+        f.write_str("})")
+    }
+}
+
+impl Display for ResidualZZ {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ResidualZZ(qudits={}, rate_hz={}",
+            PythonTuple(&self.qudits),
+            PythonFloat(self.rate_hz)
+        )?;
+        if let Some(levels) = self.levels {
+            write!(f, ", levels={}", PythonTuple(&levels))?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl Display for ReadoutCrosstalk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ReadoutCrosstalk(resonator_of={}, qudit={}, chi_hz=",
+            self.resonator_of, self.qudit
+        )?;
+        match &self.chi_hz {
+            ReadoutChi::Constant(value) => write!(f, "{}", PythonFloat(*value))?,
+            ReadoutChi::ByLevel(values) => {
+                let values: Vec<_> = values.iter().copied().map(PythonFloat).collect();
+                write!(f, "{}", PythonTuple(&values))?;
+            }
+        }
+        f.write_str(")")
     }
 }
