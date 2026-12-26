@@ -5,6 +5,7 @@
 
 #include "Errors.h"
 #include "Lowering.h"
+#include "MainFunction.h"
 #include "PassPipeline.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 #include "llvm/ADT/StringRef.h"
@@ -61,7 +62,7 @@ refuseUnaskedCouplingLines(mlir::ModuleOp module) {
 mlir::OwningOpRef<mlir::ModuleOp>
 withFloatArguments(mlir::ModuleOp module, const std::vector<double> &values) {
   auto bound = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
-  auto funcOp = bound->lookupSymbol<mlir::func::FuncOp>("main");
+  auto funcOp = mainFunction(*bound);
   if (!funcOp)
     throw std::runtime_error("operator_program: no 'main' func in module");
   auto &entryBlock = funcOp.getBody().front();

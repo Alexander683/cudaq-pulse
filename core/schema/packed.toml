@@ -13,7 +13,7 @@ rust_pending = []
 
 [version]
 major = 1
-minor = 0
+minor = 1
 
 [header]
 extended_payload = 0xFF
@@ -591,3 +591,10 @@ value = 61
 writer = "_rounding"
 payload = 3
 slots = ["result:int", "lhs:int", "rhs:int"]
+
+[[opcodes]]
+name = "IS_SET"
+value = 62
+writer = "packed_ir_builder"
+payload = 2
+slots = ["result:int", "measurement:int"]

@@ -272,6 +272,15 @@ pub enum Comparison {
 }
 
 impl KernelBuilder<'_> {
+    /// Read the truth of a measurement as a bit for classical comparisons.
+    #[track_caller]
+    pub fn is_set(&mut self, measurement: Measurement) -> BuildResult<ClassicalBit> {
+        let measurement = self.value_id(measurement.0)?;
+        let result = self.reserve(1)?;
+        self.op(packed::write_is_set, &[result, measurement], 0)?;
+        Ok(ClassicalBit(self.value(result)))
+    }
+
     #[track_caller]
     pub fn declare_classical(&mut self, function: &ClassicalFunction) -> BuildResult<()> {
         let function = self.resolve_classical_function(function)?;

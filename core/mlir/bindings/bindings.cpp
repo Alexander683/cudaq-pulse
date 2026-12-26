@@ -133,6 +133,7 @@
 #include "LengthInference.h"
 #include "Lines.h"
 #include "Lowering.h"
+#include "MainFunction.h"
 #include "Module.h"
 #include "ModuleLoader.h"
 #include "OperatorProgram.h"
@@ -211,6 +212,7 @@ using cudaq_pulse::InvalidValue;
 using cudaq_pulse::KernelRefused;
 using cudaq_pulse::kStatedPeriodAttr;
 using cudaq_pulse::loweringDialectRegistry;
+using cudaq_pulse::mainFunction;
 using cudaq_pulse::NotSupportedYet;
 using cudaq_pulse::PackedValueError;
 using cudaq_pulse::parseModule;
@@ -2102,9 +2104,10 @@ inline void throwCoupled(const cudaq_pulse::CoupledFailure &failure) {
 #endif
 
 /// Whether CUDAQ_PULSE_VERIFY=1 asks for the verifications that only catch a
-/// bug of the compiler itself: of the module run_passes() leaves, which
-/// scheduling verifies next anyway, and of a specialization rescheduled from
-/// a verified module. The test suite sets it; read once per process.
+/// bug of the compiler itself: of the module run_passes() leaves, of a
+/// specialization rescheduled from a verified module, and of the scheduled
+/// module beyond its reads of values not yet made (verifyReads).
+/// The test suite sets it; read once per process.
 bool verifyEverything() {
   static const bool on = [] {
     const char *text = std::getenv("CUDAQ_PULSE_VERIFY");
@@ -2976,7 +2979,7 @@ simulationProgram(mlir::ModuleOp source) {
   auto program = std::make_shared<SimulationProgram>();
   program->module = mlir::OwningOpRef<mlir::ModuleOp>(source.clone());
   mlir::ModuleOp module = *program->module;
-  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  auto main = mainFunction(module);
   if (!main || !main.getBody().hasOneBlock() || main.getNumArguments() != 0 ||
       main.getBody().front().getTerminator()->getNumOperands() != 0 ||
       main->hasAttr("pulse.selected_values"))
@@ -3316,7 +3319,7 @@ public:
       }
     }
     noteCalls();
-    if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main"))
+    if (auto main = mainFunction(*module_))
       main->setAttr("pulse.loaded_entry",
                     mlir::StringAttr::get(ctx_.get(), "main"));
   }
@@ -3556,7 +3559,7 @@ public:
         before = module_->clone();
       try {
         mlir::Attribute limits;
-        if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+        if (auto main = mainFunction(*module_);
             main && main->hasAttr("pulse.loaded_entry"))
           limits = (*module_)->removeAttr("pulse.program_limits");
         scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
@@ -4725,7 +4728,7 @@ public:
   /// Each pulse.call of `main` in `module` replaced by the body of the
   /// function it runs, its arguments the call's operands.
   static void inlineCalls(mlir::ModuleOp module) {
-    auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(module);
     if (!main)
       return;
     llvm::SetVector<mlir::Operation *> callees;
@@ -5697,7 +5700,7 @@ public:
   std::vector<std::vector<std::string>> parameter_roles() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::vector<std::vector<std::string>> out;
-    auto func = writtenSource().lookupSymbol<mlir::func::FuncOp>("main");
+    auto func = mainFunction(writtenSource());
     if (!func || func.getBody().empty())
       return out;
     static const std::map<std::string, std::set<unsigned>> amplitudes = {
@@ -5976,7 +5979,7 @@ public:
       auto hold = holds.find(id);
       return hold != holds.end() ? hold->second : 0;
     };
-    auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(*copy);
     mlir::SymbolTable symbols(*copy);
     int64_t next = 0;
     std::map<int64_t, int64_t> own;
@@ -6456,6 +6459,54 @@ public:
 
   using ExpectationStop = cudaq_pulse::SimulationExpectationStop;
 
+  using OutcomeKey = std::pair<int64_t, std::vector<int64_t>>;
+  using OutcomeReads =
+      std::tuple<std::vector<std::tuple<int64_t, std::vector<int64_t>, double>>,
+                 std::vector<OutcomeKey>, bool>;
+
+  /// How the program uses the outcomes of its measurements, walked along
+  /// `path` (entries [readout index, iteration..., outcome]): per measurement
+  /// that a branch which ran on the path tests, as (readout index, iteration,
+  /// ns at which every arm of that branch has ended, or the measurement ends
+  /// where neither arm plays anything); then the measurements that a branch the
+  /// walk could not run tests, or that sits in the arms of one that ran (an arm
+  /// plays when that outcome is known); then whether the walk could not name
+  /// all that a branch tests, in which case any outcome may be read at any
+  /// time. A measurement in none of these is read by nothing on the path.
+  OutcomeReads outcome_reads(const std::vector<std::vector<int64_t>> &path) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    auto readouts = readoutOps();
+    pulse::Path chosen = toPath(path, readouts);
+    double clockGHz = clock();
+    pulse::ExecutionWalker walker(clockGHz, chosen);
+    walker.toneValues = false;
+    pulse::ExecutionWalker::OutcomeReads found;
+    walker.reads = &found;
+    auto function = getFuncOp();
+    if (!function)
+      throw std::runtime_error("no 'main' func in module");
+    if (!walker.run(function))
+      walkFailed(walker);
+    auto indexOf = [&](mlir::Operation *op) {
+      return static_cast<int64_t>(
+          std::distance(readouts.begin(), llvm::find(readouts, op)));
+    };
+    OutcomeReads result;
+    for (const auto &[key, end] : found.ended)
+      std::get<0>(result).emplace_back(indexOf(key.readout), key.iteration,
+                                       static_cast<double>(end) / clockGHz);
+    for (const auto &key : found.open)
+      std::get<1>(result).emplace_back(indexOf(key.readout), key.iteration);
+    std::get<2>(result) = found.opaque;
+    return result;
+  }
+
+  /// (number, operator name, qudits, start cycles, readouts before) of each
+  /// expectation the program takes, in program order: the qudits are those
+  /// whose lines it takes, in the order it takes them (-1 for a qudit not
+  /// bound yet); the start is -1 where it is not placed; the readouts before
+  /// it are the readout ops that come before it in program order. Each one
+  /// stands directly in the function: the schedule passes take no other yet.
   std::vector<ExpectationStop> expectations() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     return cudaq_pulse::readExpectationStops(*module_);
@@ -7015,7 +7066,7 @@ public:
       table[at] |= lines;
     };
     pulse::ControlSystemAttr system = pulse::controlSystemOf(*module_);
-    auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(*module_);
     if (system && main && !system.getLines().empty()) {
       mlir::Block &entry = main.getBody().front();
       for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
@@ -7071,7 +7122,7 @@ public:
 
   /// Make `main` take no arguments, once every use of them is replaced.
   static void dropArguments(mlir::ModuleOp module) {
-    dropArguments(module.lookupSymbol<mlir::func::FuncOp>("main"));
+    dropArguments(mainFunction(module));
   }
 
   static void dropArguments(mlir::func::FuncOp funcOp) {
@@ -7079,7 +7130,7 @@ public:
   }
 
   static void dropQrefArguments(mlir::ModuleOp module) {
-    auto funcOp = module.lookupSymbol<mlir::func::FuncOp>("main");
+    auto funcOp = mainFunction(module);
     llvm::BitVector qrefs(funcOp.getNumArguments());
     for (auto [i, type] : llvm::enumerate(funcOp.getArgumentTypes()))
       if (mlir::isa<pulse::QuditType>(type))
@@ -7223,7 +7274,7 @@ public:
     bool placed = !slots.carriers.empty();
     bool numeric = false;
     if (placed)
-      if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main"))
+      if (auto main = mainFunction(*module_))
         for (mlir::Type type : main.getArgumentTypes())
           numeric |= !mlir::isa<pulse::QuditType>(type);
     if (placed && !numeric) {
@@ -7287,7 +7338,7 @@ public:
     // already, and when one could fold away an op.
     const bool split = values && (scheduled || last.folds);
     auto clonedModule = scheduled ? module_->clone() : source().clone();
-    auto funcOp = clonedModule.lookupSymbol<mlir::func::FuncOp>("main");
+    auto funcOp = mainFunction(clonedModule);
     if (!funcOp)
       throw std::runtime_error("specialize: no 'main' func in module");
     if (placed)
@@ -7381,7 +7432,7 @@ public:
     if (!later.empty()) {
       if (scheduled && result.source_) {
         // The module before scheduling takes the values put in before it.
-        auto main = result.source_->lookupSymbol<mlir::func::FuncOp>("main");
+        auto main = mainFunction(*result.source_);
         mlir::Block &entry = main.getBody().front();
         mlir::OpBuilder at(ctx_.get());
         at.setInsertionPointToStart(&entry);
@@ -7424,7 +7475,7 @@ public:
   /// is put in as +0.0. Then main takes no arguments.
   void putValues(mlir::ModuleOp module,
                  llvm::ArrayRef<std::pair<unsigned, double>> values) {
-    auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(module);
     mlir::Block &entry = main.getBody().front();
     mlir::OpBuilder builder(ctx_.get());
     builder.setInsertionPointToStart(&entry);
@@ -7443,11 +7494,11 @@ public:
     // Fold the ops outside the pulse dialect that compute from the values,
     // each once all its operands are constants; what they fold to is put
     // at the start of main, a zero as +0.0 (-x of x = 0 gives -0.0).
-    mlir::Dialect *pulseDialect = ctx_->getLoadedDialect<pulse::PulseDialect>();
     llvm::SmallVector<mlir::Operation *, 32> work;
     auto reach = [&](mlir::Value value) {
       for (mlir::Operation *user : value.getUsers())
-        if (user->getDialect() != pulseDialect && user->getNumRegions() == 0)
+        if (!mlir::isa_and_nonnull<pulse::PulseDialect>(user->getDialect()) &&
+            user->getNumRegions() == 0)
           work.push_back(user);
     };
     for (mlir::Value value : open)
@@ -7905,7 +7956,7 @@ private:
     last.callTaken = false;
     // The written-out module: a float argument reaches the operations a
     // call wrote out there, not the call.
-    auto main = writtenSource().lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(writtenSource());
     if (!main || main.getBody().empty())
       return;
     for (mlir::Type type : main.getArgumentTypes())
@@ -8002,7 +8053,7 @@ private:
                                         int64_t readoutLatency,
                                         int64_t switchPenalty) {
     auto cloned = source().clone();
-    auto funcOp = cloned.lookupSymbol<mlir::func::FuncOp>("main");
+    auto funcOp = mainFunction(cloned);
     mlir::Block &entry = funcOp.getBody().front();
     mlir::OpBuilder builder(ctx_.get());
     builder.setInsertionPointToStart(&entry);
@@ -8155,7 +8206,8 @@ private:
   /// declares any, then run the passes that run on a scheduled module,
   /// raising with `what` on failure. `frameChanges`, when known, says
   /// whether the module has frame-change work; otherwise a walk finds out.
-  /// The module is verified at the end, unless not `verify`.
+  /// With `verify`, the module is checked at the end: in full with
+  /// verifyEverything(), otherwise for reads of values not yet made.
   void runSchedule(mlir::ModuleOp module, bool checkCalls,
                    const std::string &policy, int64_t maxDrives,
                    int64_t maxReadouts, int64_t readoutLatency,
@@ -8170,7 +8222,8 @@ private:
       passes = std::make_unique<mlir::PassManager>(ctx_.get());
       cudaq_pulse::addSchedulePasses(*passes, options);
     }
-    runPipelineVerifyingOnce(*passes, module, what, verify);
+    runPipelineVerifyingOnce(*passes, module, what,
+                             verify && verifyEverything(), verify);
     ContextStore::keep(ctx_.get(), std::move(options), std::move(passes));
   }
 
@@ -8392,7 +8445,7 @@ private:
              int64_t switchPenalty, std::map<int64_t, int64_t> lateness) {
     const SimulationProgram &program = *program_;
     mlir::ModuleOp source = *program.module;
-    auto sourceMain = source.lookupSymbol<mlir::func::FuncOp>("main");
+    auto sourceMain = mainFunction(source);
     mlir::Block &sourceBody = sourceMain.getBody().front();
     mlir::OpBuilder b(ctx_.get());
     auto module = mlir::OwningOpRef<mlir::ModuleOp>(
@@ -8595,9 +8648,7 @@ private:
 
   double clock() { return pulse::clockGHz(*module_); }
 
-  mlir::func::FuncOp getFuncOp() {
-    return module_->lookupSymbol<mlir::func::FuncOp>("main");
-  }
+  mlir::func::FuncOp getFuncOp() { return mainFunction(*module_); }
 
   /// `module` cloned with each value's uses in the order of the original's.
   /// A clone lists them in the order it makes them, where the original lists
@@ -8708,7 +8759,7 @@ private:
   [[gnu::cold, gnu::noinline]] void putCallValues() {
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(
         kernel_->callSource->of(ctx_.get()).clone());
-    auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(*copy);
     mlir::Block &entry = main.getBody().front();
     mlir::OpBuilder builder(ctx_.get());
     builder.setInsertionPointToStart(&entry);
@@ -10595,6 +10646,14 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("next_measurement", &PulseModule::next_measurement,
            nb::call_guard<nb::gil_scoped_release>(),
            "The next measurement without an outcome on a path", nb::arg("path"))
+      .def("outcome_reads", &PulseModule::outcome_reads,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "How the program uses the outcomes of its measurements along a "
+           "path: (per measurement that a branch which ran tests: readout "
+           "index, iteration, ns its last arm ends; the measurements a branch "
+           "that did not run tests; whether the walk could not name all that "
+           "a branch tests)",
+           nb::arg("path"))
       .def("operator_program", &PulseModule::operator_program,
            nb::call_guard<nb::gil_scoped_release>(),
            "The lowered Hamiltonian and collapse operators as data, with the "

@@ -65,9 +65,10 @@ constexpr int kOpAcquire = 58;
 constexpr int kOpCallDefinition = 59;
 constexpr int kOpNumCeil = 60;
 constexpr int kOpNumMax = 61;
+constexpr int kOpIsSet = 62;
 
 [[maybe_unused]] constexpr unsigned kPackedSchemaMajor = 1;
-[[maybe_unused]] constexpr unsigned kPackedSchemaMinor = 0;
+[[maybe_unused]] constexpr unsigned kPackedSchemaMinor = 1;
 constexpr int kExtendedPayload = 0x00ff;
 constexpr int64_t kNamedLinePayload = 7;
 [[maybe_unused]] constexpr int kPackedBlockPolicyAsap = 0;

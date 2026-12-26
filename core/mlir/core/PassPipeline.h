@@ -35,7 +35,8 @@ void configurePassPipeline(
 void runPipeline(mlir::PassManager &pm, mlir::Operation *op,
                  const std::string &what);
 void runPipelineVerifyingOnce(mlir::PassManager &pm, mlir::Operation *op,
-                              const std::string &what, bool verify = true);
+                              const std::string &what, bool verify = true,
+                              bool reads = false);
 
 } // namespace cudaq_pulse
 

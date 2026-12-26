@@ -2108,9 +2108,9 @@ def _plays(events, out):
 
 def test_a_change_after_the_arms_leaves_its_tone_known():
     # After the if, the arms leave ta at different reaches. The kept loop
-    # changes ta at 0 + 160 i + 40 j: its last set_phase and shift_frequency,
-    # at 600, start after the reach of either arm, so the drive at 665 is
-    # known: set at -1.229, then 65 cycles at 720 kHz.
+    # changes ta where the rounds written out do: its last set_phase and
+    # shift_frequency, at 584, start after the reach of either arm, so the
+    # drive at 665 is known: set at -1.229, then 81 cycles at 720 kHz.
     def k(a, b, f: float):
         da = get_drive_line(a)
         db = get_drive_line(b)
@@ -2146,7 +2146,7 @@ def test_a_change_after_the_arms_leaves_its_tone_known():
     (last,) = [e for e in events if e["kind"] == "drive" and e["line"] == 0][-1:]
     assert last["start_cycles"] == 665
     assert last["frequency_hz"] == pytest.approx(5.00072e9)
-    turned = -1.229 + 2 * math.pi * 720e3 * 65 * 0.5e-9
+    turned = -1.229 + 2 * math.pi * 720e3 * 81 * 0.5e-9
     assert last["phase_rad"] == pytest.approx(turned, abs=1e-9)
 
 
@@ -2734,7 +2734,7 @@ def test_the_export_walks_alike_whether_or_not_a_check_walked_first(write_out_li
     # alone. At 5000 rounds the walk again writes the outer loop out.
     default = write_out_limit()
     turned_away = 0
-    for seed in (1775, 5769):
+    for seed in (1775, 3756, 5769):
         write_out_limit(default)
         lowered = _kept_program(_with_outer_rounds(seed, 5000))
         walked_again = lowered._concrete().rolled_again(False)
@@ -3472,6 +3472,59 @@ def test_a_missing_qudit_key_is_not_reported_again_for_its_lines():
         pulse.QuantumSystem.from_dict(data)
 
     assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+
+
+@pytest.mark.level1
+@pytest.mark.parametrize(
+    ("qudit", "path"),
+    [
+        ({}, "qudits[0].index"),
+        ({"indexx": 0}, "qudits[0].indexx"),
+        (None, "qudits[0]"),
+    ],
+)
+def test_a_qudit_without_an_index_is_not_reported_again_where_it_is_named(qudit, path):
+    data = _coupled_key_example()
+    data["control_system"] = ControlSystem(controllers=[Controller(drive_lines=[0, 1])]).as_dict()
+    pulse.QuantumSystem.from_dict(data)
+    del data["qudits"][0]["index"]
+    data["qudits"][0] = qudit if qudit is None else data["qudits"][0] | qudit
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == [path]
+
+
+class _SelfIndex(int):
+    """An int subclass whose ``__index__`` gives itself, not a plain int."""
+
+    def __index__(self) -> _SelfIndex:
+        return self
+
+
+@pytest.mark.level1
+def test_every_qudit_index_answers_an_int_subclass_at_once():
+    from cudaq_pulse._system import _EVERY_INDEX
+
+    # range(2**63) compared a subclass with each index in turn: 2**62 steps.
+    assert _SelfIndex(2**62) not in _EVERY_INDEX
+    assert _SelfIndex(0) not in _EVERY_INDEX
+    assert [i in _EVERY_INDEX for i in (0, 7, 2**62, 2**63)] == [True] * 4
+    assert [v in _EVERY_INDEX for v in (-1, True, 0.0, "0", None)] == [False] * 5
+
+
+@pytest.mark.level1
+def test_a_layout_carrier_of_an_int_subclass_does_not_stall_a_qudit_without_an_index():
+    data = _coupled_key_example()
+    data["control_system"] = ControlSystem(controllers=[Controller(drive_lines=[0, 1])]).as_dict()
+    del data["qudits"][0]["index"]
+    data["layout"] = [_SelfIndex(2**62), 1]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].index"]
 
 
 @pytest.mark.level1

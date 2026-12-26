@@ -94,7 +94,6 @@ META, DOCS, PYTHON, RUST, NATIVE = (
         (["docs/tutorials/coherence.rst"], DOCS),
         (["README.md"], DOCS),
         (["CHANGELOG.md", "CITATION.cff"], DOCS),
-        (["changelog.d/1342.fixed.md"], DOCS),
         # Files that tests read: the contributing guide, the license files.
         (["CONTRIBUTING.md"], DOCS),
         (["LICENSE", "LICENSES/Apache-2.0.txt", "NOTICE", "THIRD_PARTY_NOTICES"], DOCS),
@@ -809,8 +808,8 @@ def test_the_summary_runs_the_tool_with_the_whole_context():
 def test_the_other_workflows_skip_their_job_only_on_the_classifiers_word(workflow, job, wanted):
     """The job is a required check whose skipped run counts as passed: it is
     skipped when the classifier succeeded and said ``false``, and otherwise
-    runs, its first step after the checkout failing unless the classifier
-    succeeded and answered."""
+    runs, its first step after the checkout (and the checkout again, when
+    the first stopped) failing unless the classifier succeeded and answered."""
     needs, condition = _jobs(workflow)[job]
     assert "changes" in needs
     assert condition == (
@@ -820,10 +819,10 @@ def test_the_other_workflows_skip_their_job_only_on_the_classifiers_word(workflo
     text = (_WORKFLOWS / workflow).read_text(encoding="utf-8")
     steps = text[text.index(f"\n  {job}:\n") :]
     steps = re.findall(
-        r"(?m)^      - (?:name|uses|run|id): (.*)$", steps[steps.index("    steps:") :]
+        r"(?m)^      - (?:name|uses|run|id|if): (.*)$", steps[steps.index("    steps:") :]
     )
-    assert steps[0].startswith("actions/checkout@")
-    assert steps[1] == "The classifier succeeded and answered"
+    assert steps[:2] == ["checkout", "steps.checkout.outcome != 'success'"]
+    assert steps[2] == "The classifier succeeded and answered"
     assert f"run: python3 tools/ci-ok.py classifier {wanted}\n" in text
 
 
@@ -985,7 +984,14 @@ def test_the_sanitizer_job_to_require_fails_on_each_of_its_steps():
     job = _job_text("sanitizers.yml", "sanitizers")
     assert "    name: sanitizers (${{ matrix.name }})\n" in job
     assert "- { name: address+undefined," in job
-    assert re.findall(r"continue-on-error: (.*)", job) == ["${{ matrix.sanitizers == 'thread' }}"]
+    assert re.findall(r"continue-on-error: (.*)", job) == [
+        "${{ matrix.sanitizers == 'thread' }}",
+        "true",
+    ]
+    # The step that may fail is the first checkout, stopped after 3 minutes;
+    # the checkout again after it may not.
+    assert "      - id: checkout\n" in job
+    assert "        timeout-minutes: 3\n        continue-on-error: true\n" in job
     assert "timeout " not in job
     for step in ("check-pulse-runtime", "check-pulse-mlir", "Python binding smoke check"):
         assert step in job

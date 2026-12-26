@@ -2364,6 +2364,17 @@ DecodedModule decodePacked(mlir::OpBuilder &opBuilder,
       break;
     }
 
+    case kOpIsSet: {
+      requirePayload(2);
+      mlir::Value measurement = look(p[1]);
+      if (!mlir::isa<pulse::MeasurementType>(measurement.getType()))
+        throw std::invalid_argument(
+            "packed: is_set of a value that is not a measurement");
+      bind(p[0], pulse::IsSetOp::create(*builder, loc, builder->getI1Type(),
+                                       measurement));
+      break;
+    }
+
     case kOpNumCast: {
       requirePayload(4);
       auto operand = look(p[3]);

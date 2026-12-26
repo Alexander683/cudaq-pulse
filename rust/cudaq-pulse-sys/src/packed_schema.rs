@@ -6,7 +6,7 @@
 //! Layout and low-level writers for the packed kernel stream.
 
 pub const SCHEMA_MAJOR: u32 = 1;
-pub const SCHEMA_MINOR: u32 = 0;
+pub const SCHEMA_MINOR: u32 = 1;
 pub const EXTENDED_PAYLOAD: usize = 255;
 pub const UNSCHEDULED: i64 = -1;
 pub const OPCODE_SHIFT: i64 = 0;
@@ -106,6 +106,7 @@ pub const OP_ACQUIRE: i64 = 58;
 pub const OP_CALL_DEFINITION: i64 = 59;
 pub const OP_NUM_CEIL: i64 = 60;
 pub const OP_NUM_MAX: i64 = 61;
+pub const OP_IS_SET: i64 = 62;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Payload {
@@ -1952,6 +1953,26 @@ pub const RECORD_NUM_MAX: Record = Record {
     tail: None,
 };
 
+pub const RECORD_IS_SET: Record = Record {
+    opcode: OP_IS_SET,
+    payload: Payload::Fixed(2),
+    slots: &[
+        Slot {
+            name: "result",
+            kind: SlotKind::Int,
+            masked: false,
+            error_name: None,
+        },
+        Slot {
+            name: "measurement",
+            kind: SlotKind::Int,
+            masked: false,
+            error_name: None,
+        },
+    ],
+    tail: None,
+};
+
 pub const RECORDS: &[Record] = &[
     RECORD_ALLOC_DRIVE,
     RECORD_ALLOC_READOUT,
@@ -2015,6 +2036,7 @@ pub const RECORDS: &[Record] = &[
     RECORD_CALL_DEFINITION,
     RECORD_NUM_CEIL,
     RECORD_NUM_MAX,
+    RECORD_IS_SET,
 ];
 
 fn write(
@@ -2535,4 +2557,12 @@ pub fn write_num_max(
     param_mask: u16,
 ) -> Result<(), RecordError> {
     write(out, RECORD_NUM_MAX, payload, param_mask)
+}
+
+pub fn write_is_set(
+    out: &mut Vec<i64>,
+    payload: &[i64],
+    param_mask: u16,
+) -> Result<(), RecordError> {
+    write(out, RECORD_IS_SET, payload, param_mask)
 }

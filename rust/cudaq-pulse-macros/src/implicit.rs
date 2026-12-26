@@ -250,6 +250,7 @@ impl VisitMut for Operations<'_> {
             | "expectation"
             | "gaussian"
             | "gaussian_square"
+            | "is_set"
             | "leave_if"
             | "limit_cycles"
             | "move_line"

@@ -7,7 +7,7 @@
 #define CUDAQ_PULSE_C_SCHEMA_H
 
 #define CQP_PACKED_SCHEMA_MAJOR 1
-#define CQP_PACKED_SCHEMA_MINOR 0
+#define CQP_PACKED_SCHEMA_MINOR 1
 #define CQP_PACKED_EXTENDED_PAYLOAD 0xff
 #define CQP_PACKED_UNSCHEDULED (-1)
 #define CQP_PACKED_OPCODE_SHIFT 0
@@ -80,6 +80,7 @@ typedef enum cqp_packed_opcode {
   CQP_OP_CALL_DEFINITION = 59,
   CQP_OP_NUM_CEIL = 60,
   CQP_OP_NUM_MAX = 61,
+  CQP_OP_IS_SET = 62,
 } cqp_packed_opcode;
 
 enum {

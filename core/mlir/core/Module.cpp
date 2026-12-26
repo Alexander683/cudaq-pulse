@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "Module.h"
+#include "MainFunction.h"
 #include "Contexts.h"
 #include "ControlSystemAttributes.h"
 #include "ControllerDetail.h"
@@ -313,7 +314,7 @@ mlir::OwningOpRef<mlir::ModuleOp>
 bindModuleValues(mlir::ModuleOp module, llvm::ArrayRef<double> f64_args,
                  const std::map<int64_t, std::vector<double>> &samples) {
   auto owning = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
-  auto funcOp = owning->lookupSymbol<mlir::func::FuncOp>("main");
+  auto funcOp = mainFunction(*owning);
   if (!funcOp || funcOp.isExternal())
     throw std::runtime_error("with_values: no 'main' func in module");
   mlir::Block &entryBlock = funcOp.getBody().front();
@@ -355,7 +356,7 @@ bindModuleValues(mlir::ModuleOp module, llvm::ArrayRef<double> f64_args,
 
 void bindRuntimeQudits(mlir::ModuleOp module,
                        const RuntimeQuditPlacement &placement) {
-  auto funcOp = module.lookupSymbol<mlir::func::FuncOp>("main");
+  auto funcOp = mainFunction(module);
   if (!funcOp || funcOp.isExternal())
     throw std::runtime_error("specialize: no 'main' function body in module");
   auto &entryBlock = funcOp.getBody().front();
@@ -426,7 +427,7 @@ specializeModuleArguments(mlir::ModuleOp module, llvm::ArrayRef<double> floats,
                           llvm::ArrayRef<int64_t> integers, bool verify,
                           const RuntimeQuditPlacement *placement) {
   auto copy = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
-  auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
+  auto main = mainFunction(*copy);
   if (!main || main.isExternal())
     throw std::invalid_argument("specialize: expected a main function body");
 
