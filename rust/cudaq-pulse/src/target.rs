@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use crate::ErrorKind;
+use crate::formatting::write_python_float;
 use crate::gates::{Gate, GateCalibration};
 use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
@@ -932,7 +933,7 @@ pub(crate) fn write_json(value: &Value, out: &mut String) {
         Value::Null => out.push_str("null"),
         Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
         Value::Number(number) if float_lexeme(number) => {
-            write_float(number.as_f64().expect("target floats are validated"), out);
+            write_python_float(number.as_f64().expect("target floats are validated"), out);
         }
         Value::Number(number) => out.push_str(if number.as_str() == "-0" {
             "0"
@@ -985,53 +986,4 @@ fn write_string(value: &str, out: &mut String) {
         }
     }
     out.push('"');
-}
-
-fn write_float(value: f64, out: &mut String) {
-    if value.is_sign_negative() {
-        out.push('-');
-    }
-    // Use the JSON formatter's shortest, round-to-even digits. The standard
-    // Rust float formatter resolves some decimal ties away from zero.
-    let number = Number::from_f64(value.abs()).expect("target floats are validated");
-    let text = number.as_str();
-    let (mantissa, exponent) = text.split_once('e').map_or((text, 0), |(mantissa, exp)| {
-        (mantissa, exp.parse::<i32>().expect("JSON exponent"))
-    });
-    let point = mantissa.find('.').unwrap_or(mantissa.len());
-    let digits = mantissa.replace('.', "");
-    let Some(start) = digits.find(|digit| digit != '0') else {
-        out.push_str("0.0");
-        return;
-    };
-    let digits = digits[start..].trim_end_matches('0');
-    let exponent = exponent + point as i32 - start as i32 - 1;
-    if !(-4..16).contains(&exponent) {
-        let (first, rest) = digits.split_at(1);
-        out.push_str(first);
-        if !rest.is_empty() {
-            out.push('.');
-            out.push_str(rest);
-        }
-        write!(out, "e{exponent:+03}").expect("writing to a String");
-        return;
-    }
-
-    if exponent < 0 {
-        out.push_str("0.");
-        out.extend(std::iter::repeat_n('0', (-1 - exponent) as usize));
-        out.push_str(digits);
-    } else {
-        let point = exponent as usize + 1;
-        if point >= digits.len() {
-            out.push_str(digits);
-            out.extend(std::iter::repeat_n('0', point - digits.len()));
-            out.push_str(".0");
-        } else {
-            let (integer, fraction) = digits.split_at(point);
-            out.push_str(integer);
-            out.push('.');
-            out.push_str(fraction);
-        }
-    }
 }

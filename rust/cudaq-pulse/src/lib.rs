@@ -180,6 +180,7 @@ pub mod controller;
 pub mod electronics;
 pub mod export;
 pub mod exposure;
+mod formatting;
 #[doc = include_str!("python_links/gates.md")]
 pub mod gates;
 pub mod gpu;

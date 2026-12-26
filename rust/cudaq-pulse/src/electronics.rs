@@ -17,6 +17,7 @@ use crate::system::controller_ratio;
 mod analog;
 mod components;
 mod digital;
+mod display;
 mod measurements;
 mod ports;
 
