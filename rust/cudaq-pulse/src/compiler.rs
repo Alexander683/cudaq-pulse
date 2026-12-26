@@ -228,6 +228,22 @@ enum ArgumentKey {
     Carrier(i64),
 }
 
+fn matches_call(key: &[ArgumentKey], arguments: &[Argument], carriers: &[i64]) -> bool {
+    let (values, slots) = key.split_at(arguments.len());
+    values
+        .iter()
+        .zip(arguments)
+        .all(|(key, argument)| match (key, argument) {
+            (ArgumentKey::Float(bits), Argument::Float(value)) => *bits == value.to_bits(),
+            (ArgumentKey::Integer(expected), Argument::Integer(value)) => expected == value,
+            _ => false,
+        })
+        && slots
+            .iter()
+            .zip(carriers)
+            .all(|(key, &carrier)| *key == ArgumentKey::Carrier(carrier))
+}
+
 type CachedCall = (Vec<ArgumentKey>, Arc<Module>);
 const CACHE_CAPACITY: usize = 8;
 
@@ -916,35 +932,38 @@ impl CompiledKernel {
             });
         }
 
-        let mut key = Vec::with_capacity(arguments.len() + carriers.len());
-        let mut floats = Vec::new();
-        let mut integers = Vec::new();
-        for (argument, param) in arguments.iter().zip(&self.parameters) {
-            match (*argument, param.dtype) {
-                (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
-                    floats.push(value);
-                    key.push(ArgumentKey::Float(value.to_bits()));
-                }
-                (Argument::Integer(value), NumericType::I64) => {
-                    integers.push(value);
-                    key.push(ArgumentKey::Integer(value));
-                }
-                _ => {
-                    return Err(CompileError::ArgumentType {
-                        name: param.name.to_string(),
-                        expected: param.dtype,
-                    });
+        let mut cache = self.specialization_cache();
+        // Cached argument values have already been validated for this kernel.
+        let cached_index = cache
+            .calls
+            .iter()
+            .position(|(key, _)| matches_call(key, arguments, carriers));
+        let (key, module) = if let Some(index) = cached_index {
+            cache.hits = cache.hits.saturating_add(1);
+            cache.calls.remove(index).expect("cached index in range")
+        } else {
+            let mut key = Vec::with_capacity(arguments.len() + carriers.len());
+            let mut floats = Vec::new();
+            let mut integers = Vec::new();
+            for (argument, param) in arguments.iter().zip(&self.parameters) {
+                match (*argument, param.dtype) {
+                    (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
+                        floats.push(value);
+                        key.push(ArgumentKey::Float(value.to_bits()));
+                    }
+                    (Argument::Integer(value), NumericType::I64) => {
+                        integers.push(value);
+                        key.push(ArgumentKey::Integer(value));
+                    }
+                    _ => {
+                        return Err(CompileError::ArgumentType {
+                            name: param.name.to_string(),
+                            expected: param.dtype,
+                        });
+                    }
                 }
             }
-        }
-
-        key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
-        let mut cache = self.specialization_cache();
-        let cached_index = cache.calls.iter().position(|(cached, _)| cached == &key);
-        let module = if let Some(index) = cached_index {
-            cache.hits = cache.hits.saturating_add(1);
-            cache.calls.remove(index).expect("cached index in range").1
-        } else {
+            key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
             let specialized = if self.bind_placed_values
                 && floats.iter().all(|value| value.is_finite())
                 && let Some(slots) = &self.runtime_qudits
@@ -978,7 +997,7 @@ impl CompiledKernel {
                 cache.calls.pop_back();
                 cache.evictions = cache.evictions.saturating_add(1);
             }
-            Arc::new(specialized)
+            (key, Arc::new(specialized))
         };
         cache.calls.push_front((key, Arc::clone(&module)));
         Ok(Scheduled {
