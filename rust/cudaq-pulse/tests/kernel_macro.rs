@@ -651,42 +651,48 @@ fn tracing_assertions_preserve_the_python_diagnostic_and_success_words() -> Buil
 }
 
 #[pulse::kernel]
-fn nested_sync(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = k.qudit(0)?;
-    let q1 = k.qudit(1)?;
-    let mut d0 = k.drive_line(&q0)?;
-    let mut d1 = k.drive_line(&q1)?;
-    let mut r0 = k.readout_line(&q0)?;
-    k.wait(&mut d1, 12)?;
-    k.sync(&mut pulse::lines![([&mut d0, (&mut d1,)],), [&mut r0]])?;
-    k.sync(&mut pulse::lines![(&mut d0,)])?;
-    let pulse = k.square(20, 0.25)?;
-    k.drive(&mut d0, pulse)
+fn nested_sync() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut d0 = drive_line(&q0)?;
+    let mut d1 = drive_line(&q1)?;
+    let mut r0 = readout_line(&q0)?;
+    wait(&mut d1, 12)?;
+    sync(&mut pulse::lines![([&mut d0, (&mut d1,)],), [&mut r0]])?;
+    sync(&mut pulse::lines![(&mut d0,)])?;
+    drive(&mut d0, square(20, 0.25)?)
 }
 
 #[test]
 fn nested_lines_sync_in_python_order() -> BuildResult<()> {
-    let observed = words(nested_sync)?;
-    assert_eq!(observed, python_words("nested_sync"));
-    packed_opcodes::report("nested_sync", &observed);
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let observed = nested_sync(&target)?;
+    assert_eq!(observed.packed_words(), python_words("nested_sync"));
+    packed_opcodes::report("nested_sync", observed.packed_words());
     Ok(())
 }
 
 #[pulse::kernel]
-fn runtime_lengths(k: &mut KernelBuilder<'_>, length: pulse::Param<f64>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    k.variable_wait(&mut drive, length.expr() + 3.0, 2, Some(48))?;
+fn runtime_lengths(length: pulse::Param<f64>) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    variable_wait(&mut drive_line, length.expr() + 3.0, 2, Some(48))?;
     let duration = (length.expr() * 2.0 + 0.5).cast(pulse::NumericType::I64);
-    let pulse = k.square(duration, 0.25)?;
-    k.drive(&mut drive, pulse)
+    drive(&mut drive_line, square(duration, 0.25)?)
 }
 
 #[test]
 fn dynamic_wait_and_waveform_lengths_match_python() -> BuildResult<()> {
-    let observed = words(|k| runtime_lengths(k, pulse::Param::<f64>::new(0, "length")))?;
-    assert_eq!(observed, python_words("runtime_lengths"));
-    packed_opcodes::report("runtime_lengths", &observed);
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let observed = runtime_lengths(&target, pulse::Param::<f64>::new(0, "length"))?;
+    assert_eq!(observed.packed_words(), python_words("runtime_lengths"));
+    packed_opcodes::report("runtime_lengths", observed.packed_words());
     Ok(())
 }
 
@@ -842,79 +848,79 @@ fn bare_negated_classical_bit_matches_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn arm_local_lines(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = k.qudit(0)?;
-    let q1 = k.qudit(1)?;
-    let q2 = k.qudit(2)?;
-    let mut readout = k.readout_line(&q0)?;
-    let probe = k.square(40, 0.05)?;
-    let measured = k.readout(&mut readout, probe)?;
-    let mut drive = k.drive_line(&q1)?;
+fn arm_local_lines() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let q2 = qudit(2)?;
+    let mut acquisition = readout_line(&q0)?;
+    let measured = readout(&mut acquisition, square(40, 0.05)?)?;
+    let mut control = drive_line(&q1)?;
     if measured {
-        k.set_phase(drive.tone(), 0.25)?;
-        let pulse = k.square(20, 0.25)?;
-        k.drive(&mut drive, pulse)?;
-        let mut spare = k.drive_line(&q2)?;
-        let pulse = k.square(20, 0.0625)?;
-        k.drive(&mut spare, pulse)?;
+        set_phase(control.tone(), 0.25)?;
+        drive(&mut control, square(20, 0.25)?)?;
+        let mut spare = drive_line(&q2)?;
+        drive(&mut spare, square(20, 0.0625)?)?;
     } else {
-        k.shift_frequency(drive.tone(), 1e6)?;
-        k.wait(&mut drive, 20)?;
+        shift_frequency(control.tone(), 1e6)?;
+        wait(&mut control, 20)?;
     }
-    let pulse = k.square(20, 0.125)?;
-    k.drive(&mut drive, pulse)
+    drive(&mut control, square(20, 0.125)?)
 }
 
 #[pulse::kernel]
-fn line_containers(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let q0 = k.qudit(0)?;
-    let q1 = k.qudit(1)?;
-    let d0 = k.drive_line(&q0)?;
-    let d1 = k.drive_line(&q1)?;
+fn line_containers() -> BuildResult<()> {
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let d0 = drive_line(&q0)?;
+    let d1 = drive_line(&q1)?;
     let mut lines = vec![d0];
     lines.push(d1);
     let mut first = lines.remove(0);
-    let pulse = k.square(20, 0.25)?;
-    k.drive(&mut first, pulse)?;
+    drive(&mut first, square(20, 0.25)?)?;
     lines.insert(0, first);
-    k.shift_phase(lines[0].tone(), 0.25)?;
-    let pulse = k.square(20, 0.125)?;
-    k.drive(&mut lines[0], pulse)?;
+    shift_phase(lines[0].tone(), 0.25)?;
+    drive(&mut lines[0], square(20, 0.125)?)?;
     lines.remove(0);
-    let pulse = k.square(20, 0.375)?;
-    k.drive(&mut lines[0], pulse)
+    drive(&mut lines[0], square(20, 0.375)?)
 }
 
 #[test]
 fn branch_local_and_contained_lines_match_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
     for (case, observed) in [
-        ("arm_local_lines", words(arm_local_lines)?),
-        ("line_containers", words(line_containers)?),
+        ("arm_local_lines", arm_local_lines(&target)?),
+        ("line_containers", line_containers(&target)?),
     ] {
-        assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        assert_eq!(observed.packed_words(), python_words(case), "{case}");
+        packed_opcodes::report(case, observed.packed_words());
     }
     Ok(())
 }
 
 #[pulse::kernel]
-fn time_arithmetic(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
+fn time_arithmetic() -> BuildResult<()> {
     let offset = pulse::NS.checked_scale(10.0)?;
     let length = offset
         .checked_add(&pulse::US.checked_scale(0.05)?)?
         .checked_sub(&offset)?
         .checked_div(2.0)?;
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let pulse = k.square(length, 0.25)?;
-    k.drive(&mut drive, pulse)
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    drive(&mut control, square(length, 0.25)?)
 }
 
 #[test]
 fn arithmetic_on_rust_times_matches_python_cycles() -> BuildResult<()> {
-    let observed = words(time_arithmetic)?;
-    assert_eq!(observed, python_words("time_arithmetic"));
-    packed_opcodes::report("time_arithmetic", &observed);
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let observed = time_arithmetic(&target)?;
+    assert_eq!(observed.packed_words(), python_words("time_arithmetic"));
+    packed_opcodes::report("time_arithmetic", observed.packed_words());
     Ok(())
 }
 
