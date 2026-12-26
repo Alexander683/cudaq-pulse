@@ -64,8 +64,8 @@ def measure(application: Path, output: Path, mode: str, macros: bool) -> dict[st
     package = json.dumps(str(RUST / "cudaq-pulse"))
     manifest.write_text(
         '[package]\nname = "pulse-build-benchmark"\nversion = "0.1.0"\nedition = "2024"\n'
-        '[dependencies.cudaq-pulse]\n'
-        f'path = {package}\ndefault-features = {str(macros).lower()}\n'
+        "[dependencies.cudaq-pulse]\n"
+        f"path = {package}\ndefault-features = {str(macros).lower()}\n"
     )
     main = source / "main.rs"
     original = APPLICATION + (MACRO_KERNEL if macros else BUILDER_KERNEL)
@@ -82,6 +82,7 @@ def measure(application: Path, output: Path, mode: str, macros: bool) -> dict[st
     )
     target_dir = application / "target"
     command = ["cargo", "build", "--timings", "--locked", "--target-dir", str(target_dir), *args]
+
     def timed_build(phase: str) -> float:
         start = perf_counter()
         subprocess.run(command, cwd=RUST, check=True)
