@@ -364,7 +364,7 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
         # The rules, as the docs state them. The loop holds every line of
         # its controllers that the program uses, fetched before it or after:
         # where one it does not use is used before it, it starts once all
-        # are free; they meet at its first leave point,
+        # are free; they meet at each leave point,
         # and what follows it on any of them waits for where it is left, the
         # controller's exit cycles after a leave. Run out, what follows
         # still starts no earlier than the first leave point and the exit
@@ -383,14 +383,15 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
             # Without one, the rule asks nothing: what follows the first
             # leave point in the rounds is longer than the exit cycles (a
             # round after it holds a readout, the rest of the round a pulse).
-            assert spare is not None or n >= 2 or _pulses(body), f"seed {s.seed}: no spare line"
+            if spare is None and n < 2 and not _pulses(body):
+                raise _NotWritten
             if spare is not None:
                 spares[spare] = s.exits[c]
         if n and _used_before(s, j):
             out += first
         for i in range(k):
             out += _lines(before, 4)
-            out += f"    {read}\n    sync({lines})\n" + (first if i == 0 else "")
+            out += f"    {read}\n    sync({lines})\n" + first
             if i == 0:
                 out += "".join(f"    wait({line}, {e})\n" for line, e in spares.items())
             out += _lines(body, 4) + f"    sync({lines})\n"
@@ -411,6 +412,10 @@ def written_source(s: Shape, path: Sequence[int]) -> str:
         if j == 0:
             out += _between(s)
     return out + _final_sync(s) + _lines(s.post, 4) + _lines(s.final, 4)
+
+
+class _NotWritten(Exception):
+    """No line of the program can count the exit cycles of a way out."""
 
 
 def _used_before(s: Shape, j: int) -> bool:
@@ -444,7 +449,8 @@ def _spare(s: Shape, j: int, controller: int) -> str | None:
             continue
         if line not in played or re.search(rf"\b{line}\b", rest):
             continue
-        if line in synced and s.rounds[j] != 1:
+        # Nor may one that another controller's line meets at the round's end.
+        if line in synced and (s.rounds[j] != 1 or s.split):
             continue
         return line
     return None
@@ -581,6 +587,8 @@ def _ways(s: Shape) -> list[tuple[int, ...]]:
         return every
     picks = [tuple(min(k, n) for n in s.rounds) for k in (0, 1, 2)]
     picks += [tuple(s.rounds), (0, s.rounds[-1]), (s.rounds[0], 0), (1, s.rounds[-1] - 1)]
+    # The longest way can be leaving each loop in its last round.
+    picks += [tuple(n - 1 for n in s.rounds)]
     return sorted(set(picks))
 
 
@@ -616,6 +624,8 @@ def check_shape(s: Shape, reader: Reader = read_tone, schedule: str = "asap") ->
                     written_source(s, way), system, TRUTH, schedule
                 )
                 _detail(lowered, controller)
+            except _NotWritten:
+                continue
             except pulse.PulseError:
                 return []  # a way out the controllers refuse: nothing to compare
     try:
@@ -702,7 +712,7 @@ def _check_view(
     shown = [j for j in range(len(s.rounds)) if j in visible]
     for path, truth in truths.items():
         want = sorted(
-            (e.start_cycles, e.line, e.frequency_hz, e.phase_rad)
+            (e.start_cycles, (e.qudit, e.kind), e.frequency_hz, e.phase_rad)
             for e in _detail(truth, controller).events
             if isinstance(e, Pulse) and not (unequal and e.duration_cycles == _SHORT)
         )
@@ -725,7 +735,7 @@ def _check_view(
             # Run out: each pulse by its own cycles for the loops that do.
             start += event.ran_out_cycles.get(tuple(sorted(ran)), 0)
             frequency, phase = reader(detail, groups, event, before, dict(enumerate(path)))
-            got.append((start, event.line, frequency, phase))
+            got.append((start, (event.qudit, event.kind), frequency, phase))
         got.sort()
         if s.slack and schedule == "alap":
             # The loops and what comes before them keep their places, where

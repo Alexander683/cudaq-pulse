@@ -410,7 +410,9 @@ def _left_in_first_round(
             moved = _ran_out_sets(record.get("ran_out") or (), firsts)
             if moved:
                 event = replace(event, ran_out_cycles=moved)
-                event = _ran_on(event, record, ways, firsts, counts)
+            # One that no loop moves too: its tone can have changed at a place
+            # one does.
+            event = _ran_on(event, record, ways, firsts, counts)
             out[at] = event
     return out
 
