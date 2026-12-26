@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{cmp::Ordering, collections::BTreeMap, ops::Range};
+use std::{cmp::Ordering, collections::BTreeMap, io::Read, ops::Range, str};
 
 use serde_json::{Map, Value, json, value::RawValue};
 
@@ -174,7 +174,7 @@ pub(crate) fn finish_flat(options: &ExportOptions<'_>, bytes: &[u8]) -> Result<V
         && items(&own["limits"]["drive_lines"]).is_empty()
         && items(&own["limits"]["readout_lines"]).is_empty()
         && uses_single_flat_controller(bytes)
-        && let Some(output) = write_canonical_field(bytes, "limits", &flat_controller_limits(own)?)
+        && let Some(output) = write_flat_limits(bytes, &flat_controller_limits(own)?)
     {
         return Ok(output);
     }
@@ -285,9 +285,35 @@ fn uses_single_flat_controller(bytes: &[u8]) -> bool {
     }
 }
 
+fn write_flat_limits(bytes: &[u8], limits: &Value) -> Option<Vec<u8>> {
+    let field = flat_limits_field(bytes).or_else(|| canonical_field(bytes, "limits"))?;
+    Some(write_json_field(bytes, "limits", limits, field))
+}
+
+fn flat_limits_field(bytes: &[u8]) -> Option<JsonField> {
+    // Native /1 puts the potentially large events before format and limits.
+    // Validate the suffix as an object so a nested format field cannot anchor
+    // the insertion. Native keys are sorted, including any existing limits.
+    let document = str::from_utf8(bytes).ok()?;
+    let format = document.rfind(",\"format\":\"cudaq-pulse.controller/1\"")?;
+    let suffix = &bytes[format + 1..];
+    let reader = (&b"{"[..]).chain(suffix);
+    serde_json::from_reader::<_, serde::de::IgnoredAny>(reader).ok()?;
+    canonical_field_after(bytes, suffix, "limits")
+}
+
 fn write_canonical_field(bytes: &[u8], name: &str, value: &Value) -> Option<Vec<u8>> {
+    Some(write_json_field(
+        bytes,
+        name,
+        value,
+        canonical_field(bytes, name)?,
+    ))
+}
+
+fn write_json_field(bytes: &[u8], name: &str, value: &Value, field: JsonField) -> Vec<u8> {
     let mut replacement = String::new();
-    let span = match canonical_field(bytes, name)? {
+    let span = match field {
         JsonField::Value(span) => {
             write_json(value, &mut replacement);
             span
@@ -304,7 +330,7 @@ fn write_canonical_field(bytes: &[u8], name: &str, value: &Value) -> Option<Vec<
     output.extend_from_slice(&bytes[..span.start]);
     output.extend_from_slice(replacement.as_bytes());
     output.extend_from_slice(&bytes[span.end..]);
-    Some(output)
+    output
 }
 
 enum JsonField {
@@ -317,7 +343,10 @@ enum JsonField {
 // much larger events and samples untouched. Borrowing keys makes an escaped
 // key use the full JSON reader instead.
 fn canonical_field(bytes: &[u8], field: &str) -> Option<JsonField> {
-    let mut remaining = bytes.strip_prefix(b"{")?;
+    canonical_field_after(bytes, bytes.strip_prefix(b"{")?, field)
+}
+
+fn canonical_field_after(bytes: &[u8], mut remaining: &[u8], field: &str) -> Option<JsonField> {
     if bytes.last() != Some(&b'}') {
         return None;
     }
@@ -520,15 +549,18 @@ mod tests {
 
     #[test]
     fn flat_limits_preserve_sampled_events_and_the_controller_selection() {
-        let bytes = br#"{"controller":0,"events":[{"samples":[1.0,1e-07],"text":"\"limits\""}],"lines":[]}"#;
+        let bytes = br#"{"controller":0,"events":[{"samples":[1.0,1e-07],"text":"\"limits\""}],"format":"cudaq-pulse.controller/1","lines":[]}"#;
         let other = br#"{"controller":1,"events":[],"lines":[]}"#;
-        let expected = br#"{"controller":0,"events":[{"samples":[1.0,1e-07],"text":"\"limits\""}],"limits":{"backend":null},"lines":[]}"#;
+        let nested = br#"{"events":[],"lines":[{"first":1,"format":"cudaq-pulse.controller/1"}]}"#;
+        let expected = br#"{"controller":0,"events":[{"samples":[1.0,1e-07],"text":"\"limits\""}],"format":"cudaq-pulse.controller/1","limits":{"backend":null},"lines":[]}"#;
         let limits = flat_controller_limits(&json!({"limits": {}})).unwrap();
         assert!(uses_single_flat_controller(bytes));
         assert!(!uses_single_flat_controller(other));
-        assert_eq!(
-            write_canonical_field(bytes, "limits", &limits).unwrap(),
-            expected
-        );
+        assert!(matches!(
+            flat_limits_field(bytes),
+            Some(JsonField::InsertBefore(_))
+        ));
+        assert!(flat_limits_field(nested).is_none());
+        assert_eq!(write_flat_limits(bytes, &limits).unwrap(), expected);
     }
 }
