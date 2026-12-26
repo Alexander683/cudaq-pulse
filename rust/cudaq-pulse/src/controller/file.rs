@@ -4,6 +4,8 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+use super::OpClass;
+
 pub(crate) type InvalidField = (String, &'static str);
 
 fn invalid(path: impl Into<String>, message: &'static str) -> InvalidField {
@@ -70,10 +72,6 @@ pub(crate) fn update_buses(data: &Value) -> Result<Value, InvalidField> {
     Ok(Value::Array(buses))
 }
 
-const OP_CLASSES: &[&str] = &[
-    "add", "mul", "div", "compare", "branch", "load", "convert", "popcount", "sqrt", "exp", "log",
-    "trig", "loop",
-];
 const PROCESSOR_LIMITS: &[&str] = &[
     "max_ops_per_function",
     "max_ops_total",
@@ -102,7 +100,7 @@ fn normalize_ops(processor: &mut Map<String, Value>) -> Result<(), InvalidField>
         .ok_or_else(|| invalid(path, "cycles_per_op must be a mapping"))?;
     let mut costs = Map::new();
     for (op, value) in given {
-        if !OP_CLASSES.contains(&op.as_str()) || value.as_u64().is_none() {
+        if OpClass::from_name(op).is_none() || value.as_u64().is_none() {
             return Err(invalid(
                 path,
                 "cycles_per_op must map known operations to nonnegative integers",
@@ -120,7 +118,7 @@ fn normalize_ops(processor: &mut Map<String, Value>) -> Result<(), InvalidField>
     for op in given {
         let op = op
             .as_str()
-            .filter(|op| OP_CLASSES.contains(op))
+            .filter(|op| OpClass::from_name(op).is_some())
             .ok_or_else(|| invalid(path, "unsupported names an unknown operation"))?;
         if costs.contains_key(op) {
             return Err(invalid(

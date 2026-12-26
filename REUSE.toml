@@ -29,7 +29,7 @@ SPDX-FileCopyrightText = "Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. Al
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["tests/parity/classical_calls_example_*.json", "tests/parity/electronics_display.json", "tests/parity/simulation_display.json", "tests/parity/system_model_display.json"]
+path = ["tests/parity/classical_calls_example_*.json", "tests/parity/electronics_display.json", "tests/parity/operation_cost.json", "tests/parity/simulation_display.json", "tests/parity/system_model_display.json"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved."
 SPDX-License-Identifier = "Apache-2.0"

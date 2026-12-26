@@ -5,12 +5,14 @@
 
 pub(crate) mod acquisition;
 pub(crate) mod file;
+mod operation_cost;
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use operation_cost::{OpClass, OpCounts, OpCycles};
 mod pulse_length;
 pub(crate) use pulse_length::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events};
 pub use pulse_length::{MinimumPulseReport, MinimumPulseViolation, minimum_pulse_report};
