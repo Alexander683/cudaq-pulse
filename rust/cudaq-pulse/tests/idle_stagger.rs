@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, IdleReplacementError, IdleWindowStatus, Kernel, KernelBuilder, Qudit,
-    StaggeredIdleReplacement, compile, system::QuantumSystem,
+    BuildResult, CompileOptions, IdleReplacementError, IdleWindowStatus, Kernel,
+    StaggeredIdleReplacement, compile, kernel, system::QuantumSystem,
 };
 use serde::Deserialize;
 
@@ -21,11 +21,13 @@ struct Case {
 fn weighted_staggered_idle_replacement_matches_python() {
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("../../../tests/parity/idle_stagger.json")).unwrap();
-    let fill = |builder: &mut KernelBuilder<'_>, qudit: Qudit, _, colour: usize| {
-        let mut line = builder.drive_line(&qudit)?;
-        let pulse = builder.square(40 + 8 * i64::try_from(colour).unwrap(), 0.2)?;
-        builder.drive(&mut line, pulse)
-    };
+    #[kernel]
+    fn fill(carrier: i64, _window: i64, colour: usize) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(40 + 8 * i64::try_from(colour).unwrap(), 0.2)?;
+        drive(&mut line, pulse)
+    }
     for case in cases {
         let system = QuantumSystem::from_dict(&case.system).unwrap();
         let target = system.target().unwrap();

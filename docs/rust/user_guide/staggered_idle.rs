@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, EventKind, Gate, IdleOutcome, Kernel, KernelBuilder, Qudit,
-    Scheduled, StaggeredIdleReplacement, compile, system::QuantumSystem,
+    BuildResult, CompileOptions, EventKind, Gate, IdleOutcome, Scheduled, StaggeredIdleReplacement,
+    compile, kernel, system::QuantumSystem,
 };
 use cudaq_pulse_examples::ExampleResult;
 use serde::Deserialize;
@@ -11,26 +11,20 @@ use serde::Deserialize;
 // [docs:walsh]
 const WALSH: [&[i64]; 3] = [&[4, 12], &[2, 6, 10, 14], &[2, 4, 6, 10, 12, 14]];
 
-fn walsh(
-    builder: &mut KernelBuilder<'_>,
-    qudit: Qudit,
-    window: i64,
-    colour: usize,
-) -> BuildResult<()> {
-    builder.check(
-        colour < WALSH.len(),
-        format!("no Walsh pattern for colour {colour}"),
-    )?;
-    let mut line = builder.drive_line(&qudit)?;
-    let flip = line.calibration(builder, Gate::X, [0, 1])?;
+#[kernel]
+fn walsh(carrier: i64, window: i64, colour: usize) -> BuildResult<()> {
+    let qudit = qudit(carrier)?;
+    assert!(colour < WALSH.len(), "no Walsh pattern for colour {colour}");
+    let mut line = drive_line(&qudit)?;
+    let flip = drive_calibration(&line, Gate::X, [0, 1])?;
     let mut at = 0;
     for &k in WALSH[colour] {
         let start = window * k / 16 - 40; // The calibrated X lasts 80 cycles.
-        builder.wait(&mut line, start - at)?;
-        builder.drive_calibrated(&mut line, flip)?;
+        wait(&mut line, start - at)?;
+        drive_calibrated(&mut line, flip)?;
         at = start + 80;
     }
-    builder.wait(&mut line, window - at)
+    wait(&mut line, window - at)
 }
 
 fn staggered(program: &Scheduled, system: &QuantumSystem) -> ExampleResult<IdleOutcome> {
@@ -56,22 +50,24 @@ struct Reference {
 
 fn authored(system: &QuantumSystem) -> ExampleResult<Scheduled> {
     let target = system.target()?;
-    let host = Kernel::new("coincident_windows", &target, |builder| {
-        let data = builder.qudit(0)?;
-        let ancilla = builder.qudit(13)?;
-        let clock = builder.qudit(1)?;
-        let mut a = builder.drive_line(&data)?;
-        let mut b = builder.drive_line(&ancilla)?;
-        let mut hold = builder.readout_line(&clock)?;
-        let pulse = builder.square(40, 0.1)?;
-        builder.drive(&mut a, pulse)?;
-        builder.drive(&mut b, pulse)?;
-        builder.sync(&mut [(&mut a).into(), (&mut b).into(), (&mut hold).into()])?;
-        builder.wait(&mut hold, 3200)?;
-        builder.sync(&mut [(&mut a).into(), (&mut b).into(), (&mut hold).into()])?;
-        builder.drive(&mut a, pulse)?;
-        builder.drive(&mut b, pulse)
-    })?;
+    #[kernel]
+    fn coincident_windows() -> BuildResult<()> {
+        let data = qudit(0)?;
+        let ancilla = qudit(13)?;
+        let clock = qudit(1)?;
+        let mut a = drive_line(&data)?;
+        let mut b = drive_line(&ancilla)?;
+        let mut hold = readout_line(&clock)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+        sync(&mut a, &mut b, &mut hold)?;
+        wait(&mut hold, 3200)?;
+        sync(&mut a, &mut b, &mut hold)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)
+    }
+    let host = coincident_windows(&target)?;
     Ok(compile(&host, &CompileOptions::default())?.lower(&[])?)
 }
 

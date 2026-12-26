@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Gate, IdleReplacement, Kernel, Param, compile, export::ExportOptions,
-    system::QuantumSystem,
+    Argument, BuildResult, CompileOptions, Gate, IdleReplacement, Kernel, LoopMode, Param, compile,
+    export::ExportOptions, kernel, system::QuantumSystem,
 };
 use serde_json::json;
 
@@ -50,18 +50,20 @@ pub fn first_idle_replacement() -> Vec<u8> {
         .lower_placed(&[Argument::Integer(4000)], &[0, 1])
         .expect("place the held program");
     let length = (32.0 * target.clock_ghz()).round() as i64;
-    let fill = |builder: &mut cudaq_pulse::KernelBuilder<'_>, qudit, window| {
-        let mut line = builder.drive_line(&qudit)?;
-        let flip = line.calibration(builder, Gate::X, [0, 1])?;
+    #[kernel]
+    fn fill_pattern(carrier: i64, window: i64, length: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
         let gap = (window - 4 * length) / 4;
-        builder.wait(&mut line, gap / 2)?;
-        for _ in 0..3 {
-            builder.drive_calibrated(&mut line, flip)?;
-            builder.wait(&mut line, gap)?;
-        }
-        builder.drive_calibrated(&mut line, flip)?;
-        builder.wait(&mut line, window - 4 * length - 3 * gap - gap / 2)
-    };
+        wait(&mut line, gap / 2)?;
+        repeat(0..3, LoopMode::Expanded, {
+            drive_calibrated(&mut line, flip)?;
+            wait(&mut line, gap)?;
+        })?;
+        drive_calibrated(&mut line, flip)?;
+        wait(&mut line, window - 4 * length - 3 * gap - gap / 2)
+    }
     let replaced = scheduled
         .replace_idle(
             &target,
@@ -69,7 +71,9 @@ pub fn first_idle_replacement() -> Vec<u8> {
                 threshold_cycles: 8 * length,
                 leading: true,
                 trailing: true,
-                fill: Some(&fill),
+                fill: Some(&|target, carrier, window| {
+                    fill_pattern(target, carrier, window, length)
+                }),
                 ..Default::default()
             },
         )

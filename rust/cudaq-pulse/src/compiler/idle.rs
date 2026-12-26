@@ -10,19 +10,23 @@ use std::{
 
 use super::{CompileError, CompileOptions, Schedule, Scheduled, check_schedule, compile};
 use crate::{
-    BuildError, BuildResult, Detail, Error, Kernel, KernelBuilder, LineRole, Pulse, Qudit,
-    SiteKind, SiteLineRole, SiteTree, Target,
+    BuildError, BuildResult, Detail, Error, Kernel, LineRole, Pulse, SiteKind, SiteLineRole,
+    SiteTree, Target,
     exposure::{IdleInterval, flat_idle_intervals},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
 
-/// A kernel body recorded for an idle qudit and its window length in cycles.
-pub type IdleFill<'a> = dyn Fn(&mut KernelBuilder<'_>, Qudit, i64) -> BuildResult<()> + 'a;
+/// Record a fill using the supplied target, physical carrier, and window length in cycles.
+/// A bare `#[kernel]` function taking `(carrier: i64, window_cycles: i64)` fits this callback.
+/// The returned kernel must use that target and fit fixed drives and waits on the carrier's
+/// drive line within the window.
+pub type IdleFill<'a> =
+    dyn for<'target> Fn(&'target Target, i64, i64) -> BuildResult<Kernel<'target>> + 'a;
 
-/// A drive fill that also receives the carrier's zero-based stagger colour.
+/// Like [`IdleFill`], with the carrier's zero-based stagger colour as the final argument.
 pub type StaggeredIdleFill<'a> =
-    dyn Fn(&mut KernelBuilder<'_>, Qudit, i64, usize) -> BuildResult<()> + 'a;
+    dyn for<'target> Fn(&'target Target, i64, i64, usize) -> BuildResult<Kernel<'target>> + 'a;
 
 /// Where a fill shorter than its idle interval is placed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -176,6 +180,12 @@ struct RecordedFill {
     drives: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Fill<'a> {
+    Ordinary(&'a IdleFill<'a>),
+    Staggered(&'a StaggeredIdleFill<'a>, usize),
+}
+
 impl Scheduled {
     /// Place independently recorded drive fills while preserving authored event times.
     /// Drive-line synchronization points divide its idle time into separate windows.
@@ -276,21 +286,14 @@ impl Scheduled {
         let mut recorded = Vec::new();
         for span in intervals {
             let rule = by_qudit.get(&span.qudit).copied().unwrap_or(first);
-            let coloured = staggered.zip(colours.as_ref()).map(|((_, rule), colours)| {
-                let colour = IdleColour {
-                    index: colours.carriers[&span.qudit],
-                    count: colours.count,
-                };
-                let fill = move |builder: &mut KernelBuilder<'_>, qudit, cycles| {
-                    (rule.fill)(builder, qudit, cycles, colour.index)
-                };
-                (colour, fill)
+            let colour = colours.as_ref().map(|colours| IdleColour {
+                index: colours.carriers[&span.qudit],
+                count: colours.count,
             });
-            let colour = coloured.as_ref().map(|(colour, _)| *colour);
-            let fill = coloured
-                .as_ref()
-                .map(|(_, fill)| fill as &IdleFill<'_>)
-                .or(rule.fill);
+            let fill = staggered
+                .zip(colour)
+                .map(|((_, rule), colour)| Fill::Staggered(rule.fill, colour.index))
+                .or_else(|| rule.fill.map(Fill::Ordinary));
             let leading = span.start_cycles == 0;
             let trailing = span.end_cycles == duration;
             let split_points = syncs
@@ -428,13 +431,24 @@ fn record(
     target: &Target,
     interval: IdleInterval,
     align: IdleAlign,
-    fill: &IdleFill<'_>,
+    fill: Fill<'_>,
 ) -> IdleResult<Option<RecordedFill>> {
+    let carrier = interval.qudit;
+    if carrier < 0 || target.carrier_ids().binary_search(&carrier).is_err() {
+        return Err(BuildError::InvalidInput("qudit index is not a physical carrier").into());
+    }
     let length = interval.end_cycles - interval.start_cycles;
-    let kernel = Kernel::new("idle_fill", target, |builder| {
-        let qudit = builder.qudit(interval.qudit)?;
-        fill(builder, qudit, length)
-    })?;
+    let mut kernel = match fill {
+        Fill::Ordinary(fill) => fill(target, carrier, length),
+        Fill::Staggered(fill, colour) => fill(target, carrier, length, colour),
+    }?;
+    if !std::ptr::eq(target, kernel.target) {
+        return Err(IdleReplacementError::InvalidFill(
+            "an idle fill must use its supplied target",
+        ));
+    }
+    // Keep the donor's internal symbol independent of the factory's function name.
+    kernel.name.replace_range(.., "idle_fill");
     let options = CompileOptions {
         schedule: Schedule::Asap,
         ..Default::default()
@@ -462,9 +476,8 @@ fn record(
             ));
         }
         let line = site.line.and_then(|index| tree.lines.get(index));
-        if line.is_none_or(|line| {
-            line.role != SiteLineRole::Drive || line.carrier != Some(interval.qudit)
-        }) {
+        if line.is_none_or(|line| line.role != SiteLineRole::Drive || line.carrier != Some(carrier))
+        {
             return Err(IdleReplacementError::InvalidFill(
                 "an idle fill must use its selected carrier's drive line",
             ));
@@ -475,7 +488,7 @@ fn record(
         return Ok(None);
     }
     let grid = target
-        .line_grid(interval.qudit, LineRole::Drive)
+        .line_grid(carrier, LineRole::Drive)
         .map_or(1, |line| line.grid_cycles.max(1));
     let grid = i64::try_from(grid).map_err(|_| {
         IdleReplacementError::InvalidFill("the fill line grid is outside the program cycle range")
@@ -488,7 +501,7 @@ fn record(
     };
     Ok(Some(RecordedFill {
         bytes: donor.serialize()?,
-        qudit: interval.qudit,
+        qudit: carrier,
         start_cycles: interval.start_cycles + extra,
         end_cycles: interval.end_cycles,
         drives,

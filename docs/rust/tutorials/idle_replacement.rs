@@ -4,8 +4,8 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, EventKind, Gate, IdleOutcome, IdleReplacement, Kernel,
-    KernelBuilder, Qudit, Scheduled, Target, compile,
+    BuildResult, CompileOptions, EventKind, Gate, IdleFill, IdleOutcome, IdleReplacement,
+    Scheduled, Target, compile, kernel,
     simulation::{
         Complex64, CpuProgramOptions, IqResonator, ReadoutCrosstalk, SimOptions, simulate,
     },
@@ -85,64 +85,59 @@ fn crosstalk(reference: &Reference) -> ReadoutCrosstalk<'_> {
 // [/docs:crosstalk]
 
 // [docs:kernel]
-fn data_beside_readout(
+#[kernel]
+fn data_beside_readout(data: i64, ancilla: i64, flip: bool, quarter: bool) -> BuildResult<()> {
+    let data = qudit(data)?;
+    let ancilla = qudit(ancilla)?;
+    let mut data_drive = drive_line(&data)?;
+    let mut ancilla_drive = drive_line(&ancilla)?;
+    let mut ancilla_readout = readout_line(&ancilla)?;
+    if flip {
+        let flip = drive_calibration(&ancilla_drive, Gate::X, [0, 1])?;
+        drive_calibrated(&mut ancilla_drive, flip)?;
+    }
+    sync(&mut data_drive, &mut ancilla_drive, &mut ancilla_readout)?;
+    let x90 = drive_calibration(&data_drive, Gate::X90, [0, 1])?;
+    drive_calibrated(&mut data_drive, x90)?;
+    sync(&mut data_drive, &mut ancilla_readout)?;
+    shift_frequency(ancilla_readout.tone(), 2.9e6)?;
+    let readout = readout_calibration(&ancilla_readout, [0, 1])?;
+    readout_calibrated(&mut ancilla_readout, readout)?;
+    wait(&mut ancilla_readout, 120)?;
+    sync(&mut data_drive, &mut ancilla_readout)?;
+    if quarter {
+        shift_phase(data_drive.tone(), FRAC_PI_2)?;
+    }
+    drive_calibrated(&mut data_drive, x90)
+}
+
+fn compile_data_beside_readout(
     target: &Target,
     reference: &Reference,
     flip: bool,
     quarter: bool,
 ) -> ExampleResult<Scheduled> {
     let [data, ancilla] = reference.carriers;
-    let kernel = Kernel::new("data_beside_readout", target, |k| {
-        let data = k.qudit(data)?;
-        let ancilla = k.qudit(ancilla)?;
-        let mut data_drive = k.drive_line(&data)?;
-        let mut ancilla_drive = k.drive_line(&ancilla)?;
-        let mut ancilla_readout = k.readout_line(&ancilla)?;
-        if flip {
-            let flip = ancilla_drive.calibration(k, Gate::X, [0, 1])?;
-            k.drive_calibrated(&mut ancilla_drive, flip)?;
-        }
-        k.sync(&mut [
-            (&mut data_drive).into(),
-            (&mut ancilla_drive).into(),
-            (&mut ancilla_readout).into(),
-        ])?;
-        let x90 = data_drive.calibration(k, Gate::X90, [0, 1])?;
-        k.drive_calibrated(&mut data_drive, x90)?;
-        k.sync(&mut [(&mut data_drive).into(), (&mut ancilla_readout).into()])?;
-        k.shift_frequency(ancilla_readout.tone(), 2.9e6)?;
-        let readout = ancilla_readout.calibration(k, [0, 1])?;
-        k.readout_calibrated(&mut ancilla_readout, readout)?;
-        k.wait(&mut ancilla_readout, 120)?;
-        k.sync(&mut [(&mut data_drive).into(), (&mut ancilla_readout).into()])?;
-        if quarter {
-            k.shift_phase(data_drive.tone(), FRAC_PI_2)?;
-        }
-        k.drive_calibrated(&mut data_drive, x90)
-    })?;
+    let kernel = data_beside_readout(target, data, ancilla, flip, quarter)?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 // [/docs:kernel]
 
 // [docs:fill]
-fn evenly_spaced(
-    builder: &mut KernelBuilder<'_>,
-    qudit: Qudit,
-    window: i64,
-    count: i64,
-    flip_cycles: i64,
-) -> BuildResult<()> {
-    let mut line = builder.drive_line(&qudit)?;
-    let flip = line.calibration(builder, Gate::X, [0, 1])?;
+#[kernel]
+fn evenly_spaced(carrier: i64, window: i64, count: i64, flip_cycles: i64) -> BuildResult<()> {
+    let qudit = qudit(carrier)?;
+    let mut line = drive_line(&qudit)?;
+    let flip = drive_calibration(&line, Gate::X, [0, 1])?;
     let gap = (window - count * flip_cycles) / count;
-    builder.wait(&mut line, gap / 2)?;
+    wait(&mut line, gap / 2)?;
     for index in 0..count {
-        builder.drive_calibrated(&mut line, flip)?;
+        drive_calibrated(&mut line, flip)?;
         if index + 1 < count {
-            builder.wait(&mut line, gap)?;
+            wait(&mut line, gap)?;
         }
     }
-    builder.wait(
+    wait(
         &mut line,
         window - count * flip_cycles - (count - 1) * gap - gap / 2,
     )
@@ -157,15 +152,15 @@ fn replace(
     count: i64,
 ) -> ExampleResult<IdleOutcome> {
     let data = reference.carriers[0];
-    let fill = |k: &mut KernelBuilder<'_>, q, cycles| {
-        evenly_spaced(k, q, cycles, count, reference.flip_cycles)
+    let fill: &IdleFill<'_> = &|target, carrier, cycles| {
+        evenly_spaced(target, carrier, cycles, count, reference.flip_cycles)
     };
     Ok(program.replace_idle(
         target,
         &IdleReplacement {
             threshold_cycles: 320,
             qudits: Some(&[data]),
-            fill: if count == 0 { None } else { Some(&fill) },
+            fill: (count != 0).then_some(fill),
             ..Default::default()
         },
     )?)
@@ -312,8 +307,12 @@ fn main() -> ExampleResult {
         let mut first_window = None;
         assert_eq!(row.cases.len(), populations.len());
         for (observed, case) in populations.iter_mut().zip(&row.cases) {
-            let program =
-                data_beside_readout(&target, &reference, case.flip != 0, case.quarter != 0)?;
+            let program = compile_data_beside_readout(
+                &target,
+                &reference,
+                case.flip != 0,
+                case.quarter != 0,
+            )?;
             let output = replace(&program, &target, &reference, row.count)?;
             check_schedule(&output, case)?;
             first_window = first_window.or_else(|| output.windows.first().copied());

@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use cudaq_pulse::{
-    CompileOptions, IdleAlign, IdleReplacement, IdleWindowStatus, Kernel, KernelBuilder, Module,
-    Qudit, ReadOptions, Scheduled, Target, compile,
+    BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
+    IdleWindowStatus, Kernel, Module, ReadOptions, Scheduled, Target, compile,
     exposure::{CoherenceTimes, Exposure},
+    kernel,
 };
 use serde::Deserialize;
 
@@ -38,21 +39,20 @@ fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
         .unwrap()
         .lower(&[])
         .unwrap();
-    let filled = scheduled
-        .replace_idle(
-            &target,
-            &IdleReplacement {
-                threshold_cycles: 40,
-                qudits: Some(&[0]),
-                fill: Some(&|builder, qudit, _| {
-                    let mut line = builder.drive_line(&qudit)?;
-                    let drive = builder.square(10, 0.5)?;
-                    builder.drive(&mut line, drive)
-                }),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    #[kernel]
+    fn centered(carrier: i64, window: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(window / 4, 0.5)?;
+        drive(&mut line, pulse)
+    }
+    let rule = IdleReplacement {
+        threshold_cycles: 40,
+        qudits: Some(&[0]),
+        fill: Some(&centered),
+        ..Default::default()
+    };
+    let filled = scheduled.replace_idle(&target, &rule).unwrap();
     let [window] = filled.windows.as_slice() else {
         panic!("one filled idle window")
     };
@@ -73,6 +73,45 @@ fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
     assert_eq!(drive_starts(&scheduled), [0, 60]);
     assert_eq!(drive_starts(&filled.schedule), [0, 35, 60]);
     assert_eq!(filled.schedule.duration_cycles().unwrap(), 80);
+
+    #[kernel]
+    fn oversized(carrier: i64, window: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(window + 20, 0.5)?;
+        drive(&mut line, pulse)
+    }
+    let wrong_carrier: &IdleFill<'_> = &|target, _, window| centered(target, 1, window);
+    let wrong_target: &IdleFill<'_> = &|_, carrier, window| {
+        static OTHER: OnceLock<Target> = OnceLock::new();
+        let other = OTHER.get_or_init(|| {
+            Target::from_json(include_str!(
+                "../../../tests/parity/targets/transmon_surface17.json"
+            ))
+            .unwrap()
+        });
+        centered(other, carrier, window)
+    };
+    for (fill, message) in [
+        (
+            wrong_carrier,
+            "an idle fill must use its selected carrier's drive line",
+        ),
+        (wrong_target, "an idle fill must use its supplied target"),
+        (&oversized, "the fill is longer than its idle interval"),
+    ] {
+        let result = scheduled.replace_idle(
+            &target,
+            &IdleReplacement {
+                fill: Some(fill),
+                ..rule
+            },
+        );
+        assert!(
+            matches!(result, Err(IdleReplacementError::InvalidFill(reason)) if reason == message)
+        );
+    }
+    assert_eq!(drive_starts(&scheduled), [0, 60]);
 }
 
 #[derive(Deserialize)]
@@ -149,24 +188,24 @@ fn disjoint_idle_rules_match_python_in_one_schedule() {
         .lower(&[])
         .unwrap();
 
-    let fill = |duration, amplitude| {
-        move |builder: &mut KernelBuilder<'_>, qudit: Qudit, _| {
-            let mut line = builder.drive_line(&qudit)?;
-            let drive = builder.square(duration, amplitude)?;
-            builder.drive(&mut line, drive)
-        }
-    };
+    #[kernel]
+    fn fill(carrier: i64, duration: i64, amplitude: f64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(duration, amplitude)?;
+        drive(&mut line, pulse)
+    }
     let early = IdleReplacement {
         threshold_cycles: 160,
         qudits: Some(&[0]),
         align: IdleAlign::Start,
-        fill: Some(&fill(40, 0.2)),
+        fill: Some(&|target, carrier, _| fill(target, carrier, 40, 0.2)),
         ..Default::default()
     };
     let late = IdleReplacement {
         qudits: Some(&[1]),
         align: IdleAlign::End,
-        fill: Some(&fill(80, 0.3)),
+        fill: Some(&|target, carrier, _| fill(target, carrier, 80, 0.3)),
         ..Default::default()
     };
 
@@ -221,15 +260,19 @@ fn idle_sync_windows_and_statuses_match_python() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let drive = |builder: &mut KernelBuilder<'_>, qudit: Qudit, _| {
-        let mut line = builder.drive_line(&qudit)?;
-        let pulse = builder.square(40, 0.2)?;
-        builder.drive(&mut line, pulse)
-    };
-    let wait = |builder: &mut KernelBuilder<'_>, qudit: Qudit, duration| {
-        let mut line = builder.drive_line(&qudit)?;
-        builder.wait(&mut line, duration)
-    };
+    #[kernel]
+    fn drive_fill(carrier: i64, _window: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(40, 0.2)?;
+        drive(&mut line, pulse)
+    }
+    #[kernel]
+    fn wait_fill(carrier: i64, duration: i64) -> BuildResult<()> {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        wait(&mut line, duration)
+    }
     for case in fixture.sync_cases {
         let leading = case.edge == "leading";
         let trailing = case.edge == "trailing";
@@ -268,8 +311,8 @@ fn idle_sync_windows_and_statuses_match_python() {
                     leading: leading && case.enabled,
                     trailing: trailing && case.enabled,
                     fill: match case.fill.as_str() {
-                        "drive" => Some(&drive),
-                        "wait" => Some(&wait),
+                        "drive" => Some(&drive_fill),
+                        "wait" => Some(&wait_fill),
                         "none" => None,
                         fill => panic!("unexpected fill {fill}"),
                     },
