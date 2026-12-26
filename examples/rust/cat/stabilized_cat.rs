@@ -4,8 +4,8 @@
 //! Hold a cat with a pump and buffer drive, then simulate the eliminated buffer.
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, CouplingPump, Duration, Expr, Kernel, KernelBuilder, NS,
-    Param, Scheduled, Target, compile,
+    Argument, BuildResult, CompileOptions, CouplingPump, Duration, Expr, NS, Param, Scheduled,
+    Target, compile, kernel,
     simulation::{
         CollapseOperator, Complex64, CpuProgramOptions, SimOptions, SimulationResult,
         TwoPhotonCoupling, eliminated_cat_jump, simulate,
@@ -50,19 +50,22 @@ struct ResultReference {
     times_ns: [f64; 2],
 }
 
-fn hold(target: &Target, reference: &Reference) -> ExampleResult<Scheduled> {
-    let kernel = Kernel::new("hold", target, |k| {
-        let duration = Param::<i64>::new(2, "duration");
-        let pump = Param::<f64>::new(0, "pump");
-        let buffer_drive = Param::<f64>::new(1, "buffer_drive");
-        record_hold(
-            k,
-            [STORAGE, BUFFER],
-            2.0 * reference.frequency_hz[0] - reference.frequency_hz[1],
-            duration.expr().into(),
-            [pump.expr(), buffer_drive.expr()],
-        )
-    })?;
+#[kernel]
+fn hold(pump_hz: f64) -> BuildResult<()> {
+    let duration = Param::<i64>::new(2, "duration");
+    let pump = Param::<f64>::new(0, "pump");
+    let buffer_drive = Param::<f64>::new(1, "buffer_drive");
+    inline(record_hold(
+        [STORAGE, BUFFER],
+        pump_hz,
+        duration.expr().into(),
+        [pump.expr(), buffer_drive.expr()],
+    ))
+}
+
+fn schedule_hold(target: &Target, reference: &Reference) -> ExampleResult<Scheduled> {
+    let pump_hz = 2.0 * reference.frequency_hz[0] - reference.frequency_hz[1];
+    let kernel = hold(target, pump_hz)?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[
         Argument::Float(1.0),
         Argument::Float(reference.buffer_amplitude),
@@ -70,34 +73,37 @@ fn hold(target: &Target, reference: &Reference) -> ExampleResult<Scheduled> {
     ])?)
 }
 
+#[kernel(helper)]
 fn record_hold(
-    k: &mut KernelBuilder<'_>,
     [storage_id, buffer_id]: [i64; 2],
     pump_hz: f64,
     duration: Duration,
     [pump, buffer_drive]: [Expr; 2],
 ) -> BuildResult<()> {
-    let storage = k.qudit(storage_id)?;
-    let buffer = k.qudit(buffer_id)?;
-    let mut storage_line = k.drive_line(&storage)?;
-    let mut buffer_line = k.drive_line(&buffer)?;
-    let mut pump_line = k.coupling_line(&[storage, buffer])?;
-    let tone = k.coupling_tone(
+    let storage = qudit(storage_id)?;
+    let buffer = qudit(buffer_id)?;
+    let mut storage_line = drive_line(&storage)?;
+    let mut buffer_line = drive_line(&buffer)?;
+    let mut pump_line = coupling_line(&[storage, buffer])?;
+    let tone = coupling_tone(
         &pump_line,
         CouplingPump {
             frequency_hz: pump_hz,
             followers: [(storage_id, 2), (buffer_id, -1)],
         },
     )?;
-    k.sync(&mut [
-        (&mut storage_line).into(),
-        (&mut buffer_line).into(),
-        (&mut pump_line).into(),
-    ])?;
-    let pulse = k.square(duration.clone(), pump)?;
-    k.drive_coupling_with_tone(&mut pump_line, pulse, tone)?;
-    let pulse = k.square(duration, buffer_drive)?;
-    k.drive(&mut buffer_line, pulse)
+    sync(&mut storage_line, &mut buffer_line, &mut pump_line)?;
+    let pulse = square(duration.clone(), pump)?;
+    drive_coupling_with_tone(&mut pump_line, pulse, tone)?;
+    let pulse = square(duration, buffer_drive)?;
+    drive(&mut buffer_line, pulse)
+}
+
+#[kernel]
+fn hold_storage() -> BuildResult<()> {
+    let storage = qudit(STORAGE)?;
+    let mut drive = drive_line(&storage)?;
+    wait(&mut drive, NS.checked_scale(HOLD_NS)?)
 }
 
 fn close(actual: f64, expected: f64, tolerance: f64) {
@@ -180,7 +186,7 @@ fn main() -> ExampleResult {
         drive_scale_rad_per_ns: &reference.drive_scale,
         ..Default::default()
     };
-    let full = hold(&target, &reference)?;
+    let full = schedule_hold(&target, &reference)?;
     let held = simulate(
         &full,
         &SimOptions {
@@ -201,11 +207,7 @@ fn main() -> ExampleResult {
     println!("Modeled buffer: {:?}", held.dims);
     check_result(&held, &reference.held, reference.photons)?;
 
-    let storage = Kernel::new("hold_storage", &target, |k| {
-        let storage = k.qudit(STORAGE)?;
-        let mut drive = k.drive_line(&storage)?;
-        k.wait(&mut drive, NS.checked_scale(HOLD_NS)?)
-    })?;
+    let storage = hold_storage(&target)?;
     let scheduled = compile(&storage, &CompileOptions::default())?.lower(&[])?;
     let jump = eliminated_cat_jump(
         reference.held.dims[0],

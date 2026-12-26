@@ -4,9 +4,10 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Detail, Error, Kernel, NS, Param, Pulse, PulseKind, Schedule,
+    Argument, BuildResult, CompileOptions, Detail, Error, NS, Param, Pulse, PulseKind, Schedule,
     Scheduled, Target, compile,
     export::{Expression, Scalar},
+    kernel,
     simulation::{
         CollapseOperator, CpuProgramOptions, SimOptions, SimulationResult, eliminated_cat_jump,
         simulate,
@@ -69,7 +70,47 @@ impl Reference {
     }
 }
 
+#[kernel]
 fn in_turn(
+    reference: &Reference,
+    buffer_amplitude: f64,
+    first_hold: i64,
+    extra_hold: i64,
+    fill: Option<PlacedWindow>,
+) -> BuildResult<()> {
+    let [first, second] = PAIRS;
+    let first_storage = qudit(first[0])?;
+    let second_storage = qudit(second[0])?;
+    let mut first_drive = drive_line(&first_storage)?;
+    let mut second_drive = drive_line(&second_storage)?;
+    for pair in PAIRS {
+        inline(record_hold(
+            pair,
+            reference.pump_hz(pair),
+            first_hold.into(),
+            [1.0.into(), buffer_amplitude.into()],
+        ))?;
+    }
+    sync(&mut first_drive, &mut second_drive)?;
+    if let Some(window) = fill {
+        wait(&mut first_drive, window.start - first_hold)?;
+        inline(record_hold(
+            first,
+            reference.pump_hz(first),
+            (window.end - window.start).into(),
+            [1.0.into(), buffer_amplitude.into()],
+        ))?;
+    }
+    inline(record_hold(
+        second,
+        reference.pump_hz(second),
+        extra_hold.into(),
+        [1.0.into(), buffer_amplitude.into()],
+    ))?;
+    sync(&mut first_drive, &mut second_drive)
+}
+
+fn schedule_in_turn(
     target: &Target,
     reference: &Reference,
     buffer_amplitude: f64,
@@ -77,43 +118,18 @@ fn in_turn(
 ) -> ExampleResult<Scheduled> {
     let first_hold = (HOLD_NS * target.clock_ghz()).round() as i64;
     let extra_hold = 2 * first_hold;
-    let [first, second] = PAIRS;
-    let kernel = Kernel::new("in_turn", target, |k| {
-        let first_storage = k.qudit(first[0])?;
-        let second_storage = k.qudit(second[0])?;
-        let mut first_drive = k.drive_line(&first_storage)?;
-        let mut second_drive = k.drive_line(&second_storage)?;
-        for pair in PAIRS {
-            record_hold(
-                k,
-                pair,
-                reference.pump_hz(pair),
-                first_hold.into(),
-                [1.0.into(), buffer_amplitude.into()],
-            )?;
-        }
-        k.sync(&mut [(&mut first_drive).into(), (&mut second_drive).into()])?;
-        if let Some(window) = fill {
-            assert_eq!(window.storage, first[0]);
-            assert!(window.start >= first_hold && window.end <= first_hold + extra_hold);
-            k.wait(&mut first_drive, window.start - first_hold)?;
-            record_hold(
-                k,
-                first,
-                reference.pump_hz(first),
-                (window.end - window.start).into(),
-                [1.0.into(), buffer_amplitude.into()],
-            )?;
-        }
-        record_hold(
-            k,
-            second,
-            reference.pump_hz(second),
-            extra_hold.into(),
-            [1.0.into(), buffer_amplitude.into()],
-        )?;
-        k.sync(&mut [(&mut first_drive).into(), (&mut second_drive).into()])
-    })?;
+    if let Some(window) = fill {
+        assert_eq!(window.storage, PAIRS[0][0]);
+        assert!(window.start >= first_hold && window.end <= first_hold + extra_hold);
+    }
+    let kernel = in_turn(
+        target,
+        reference,
+        buffer_amplitude,
+        first_hold,
+        extra_hold,
+        fill,
+    )?;
     let options = CompileOptions {
         schedule: Schedule::Asap,
         ..Default::default()
@@ -166,6 +182,13 @@ struct Interval {
     cycles: Range<i64>,
     pump: f64,
     buffer: f64,
+}
+
+#[kernel]
+fn cat_interval(storage: i64) -> BuildResult<()> {
+    let q = qudit(storage)?;
+    let mut line = drive_line(&q)?;
+    wait(&mut line, Param::<i64>::new(0, "cycles").expr())
 }
 
 fn intervals(
@@ -226,11 +249,7 @@ fn evolve_storage(
     // Each eliminated buffer supplies a local jump. The example has no
     // operator joining its two storages and starts in a product of vacua.
     assert_eq!(reference.thermal[storage as usize], 0.0);
-    let kernel = Kernel::new("cat_interval", target, |k| {
-        let q = k.qudit(storage)?;
-        let mut line = k.drive_line(&q)?;
-        k.wait(&mut line, Param::<i64>::new(0, "cycles").expr())
-    })?;
+    let kernel = cat_interval(target, storage)?;
     let compiled = compile(&kernel, &CompileOptions::default())?;
     let mut state: Option<SimulationResult> = None;
     for interval in intervals {
@@ -306,7 +325,7 @@ pub(super) fn verify(
     photons: f64,
 ) -> ExampleResult {
     let target = Target::from_json(reference.target.to_string())?;
-    let left = in_turn(&target, reference, amplitude, None)?;
+    let left = schedule_in_turn(&target, reference, amplitude, None)?;
     let pair = PAIRS[0];
     let [storage, buffer] = pair;
     let threshold = NS.checked_scale(100.0)?.to_cycles(target.clock_ghz())?;
@@ -333,7 +352,7 @@ pub(super) fn verify(
         return Err(invalid("the waiting Cat needs one idle window across both carriers").into());
     };
     assert_eq!([*placed], reference.windows.as_slice());
-    let kept = in_turn(&target, reference, amplitude, Some(*placed))?;
+    let kept = schedule_in_turn(&target, reference, amplitude, Some(*placed))?;
     let left_leakage =
         verify_product(&left, &target, reference, &reference.left, gain_hz, photons)?;
     let kept_leakage =
