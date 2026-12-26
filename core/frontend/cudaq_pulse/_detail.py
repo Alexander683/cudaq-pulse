@@ -431,16 +431,19 @@ def _ran_on(
     by other cycles than the loop's ``ran_out_cycles`` (the walk's run-out
     tones are read that many cycles on): its phase there moved on by its
     tone's frequency, less the one the phase is counted from, over the
-    difference. Only where the tone's frequency and phase still follow
-    where that loop left it."""
+    difference. Only where that loop holds the pulse's line, and the tone's
+    frequency and phase still follow where it left it."""
     follows = record.get("follows")
     detuned = record.get("detuned_hz")
     if follows is None or detuned is None:
         return event
     tone, how, _, number = follows
     first = firsts.get(number)
-    if first is None or how & (_FOLLOWS_FREQUENCY | _FOLLOWS_PHASE) != (
-        _FOLLOWS_FREQUENCY | _FOLLOWS_PHASE
+    # A loop that does not hold the pulse's line moves nothing on it.
+    if (
+        first is None
+        or event.line not in ways.lines.get(number, ())
+        or how & (_FOLLOWS_FREQUENCY | _FOLLOWS_PHASE) != (_FOLLOWS_FREQUENCY | _FOLLOWS_PHASE)
     ):
         return event
     leave = next(e for e in out if isinstance(e, Leave) and e.index == first)
