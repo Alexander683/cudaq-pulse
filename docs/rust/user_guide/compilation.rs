@@ -176,6 +176,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(event_windows(&stronger)?, event_windows(&scheduled)?);
     // [/docs:rebind]
 
+    // [docs:idle_echo]
+    docs_snippets::region("idle_echo"); // docs:hide
+    use cudaq_pulse::{IdleReplacement, IdleWindowStatus};
+
+    #[kernel]
+    fn syndrome_with_gap(data: i64, ancilla: i64) {
+        let data = qudit(data)?;
+        let ancilla = qudit(ancilla)?;
+        let mut d = drive_line(&data)?;
+        let mut a = drive_line(&ancilla)?;
+        let mut r = readout_line(&ancilla)?;
+        let half = drive_calibration(&d, Gate::X90, [0, 1])?;
+        let flip = drive_calibration(&a, Gate::X, [0, 1])?;
+        let probe = readout_calibration(&r, [0, 1])?;
+        drive_calibrated(&mut d, half)?;
+        drive_calibrated(&mut a, flip)?;
+        sync(&mut d, &mut a, &mut r)?;
+        readout_calibrated(&mut r, probe)?;
+        sync(&mut d, &mut a, &mut r)?;
+        drive_calibrated(&mut d, half)?;
+    }
+
+    #[kernel]
+    fn echo(carrier: i64, _window_cycles: i64) {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+        drive_calibrated(&mut line, flip)?;
+    }
+
+    let data = 0; // D1
+    let ancilla = 9; // X1
+    let kernel = syndrome_with_gap(&target, data, ancilla)?;
+    let original = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    let filled = original.replace_idle(
+        &target,
+        &IdleReplacement {
+            threshold_cycles: NS.checked_scale(100.0)?.to_cycles(target.clock_ghz())?,
+            fill: Some(&echo),
+            ..Default::default()
+        },
+    )?;
+    for window in &filled.windows {
+        assert_eq!(window.status, IdleWindowStatus::Filled);
+        let gap = window.interval;
+        if let Some(start) = window.fill_start_cycles {
+            println!(
+                "qudit {}: idle from cycle {} to {}; echo at cycle {start}",
+                gap.qudit, gap.start_cycles, gap.end_cycles
+            );
+        }
+    }
+    // [/docs:idle_echo]
+    assert_eq!(filled.windows.len(), 1);
+    assert_eq!(
+        filled.schedule.duration_cycles()?,
+        original.duration_cycles()?
+    );
+    assert_eq!(filled.schedule.duration_cycles()?, 560);
+    let data_drives: Vec<_> = filled
+        .schedule
+        .detail()?
+        .pulses
+        .iter()
+        .filter(|pulse| pulse.qudit == Some(data))
+        .filter_map(|pulse| Some((pulse.start_cycles?, pulse.duration_cycles?)))
+        .collect();
+    assert_eq!(data_drives, [(0, 80), (240, 80), (480, 80)]);
+
     // [docs:exposure]
     docs_snippets::region("exposure"); // docs:hide
     use cudaq_pulse::exposure::CoherenceTimes;

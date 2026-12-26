@@ -363,13 +363,18 @@ and the window's length in clock cycles:
    program = filled.lower(data, ancilla)
    print(program.idle_windows)
 
-.. rust-code:: waived
-   :reason: Idle-window replacement and reporting are Python features in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_echo
 
 .. code-block:: text
+   :class: output
 
    qudit  start  end  cycles  rounds  before                           result
        0     80  480     400       1  sync() at line 16 of syndrome()  filled by echo()
+
+.. rust-output::
+
+   qudit 0: idle from cycle 80 to 480; echo at cycle 240
 
 The data qudit's line now holds a wait from cycle 80 to 240, the echo from
 240 to 320 and a wait to 480; every operation of ``syndrome`` starts where
