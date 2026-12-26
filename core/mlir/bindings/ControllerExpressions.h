@@ -389,8 +389,13 @@ struct ControllerExpressions {
     // What a round of a loop left at run time read, after the loop.
     if (mlir::Value read = pulse::readInRound(value)) [[unlikely]]
       return make(read, depth);
-    if (def->getNumRegions() != 0 || def->getNumResults() != 1)
+    if (def->getNumRegions() != 0 || def->getNumResults() != 1) {
+      if (pulse::leaveIfVerified()) [[unlikely]]
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def))
+          if (int32_t given = givenByLeft(loop); given >= 0)
+            return given;
       return add(Expression::Unknown, 0.0, 0, 0, def->getName().getStringRef());
+    }
     bool several = !value.hasOneUse();
     if (several || depth >= kInline) {
       if (auto found = made.find(value); found != made.end())
@@ -411,6 +416,28 @@ struct ControllerExpressions {
     }
     return index;
   }
+
+  /// What a loop left at run time gives that no one readout of a round is
+  /// (kLeftLoopValue): its value where it runs out (`result` 1), or one read
+  /// again after the leave point (0), with the kernel line of its break
+  /// (`event`, 0: not known); -1 for any other loop.
+  [[gnu::cold, gnu::noinline]] int32_t givenByLeft(mlir::scf::ForOp loop) {
+    mlir::Operation *leave = nullptr;
+    if (loop->hasAttr(pulse::kRunOutAttr))
+      leave = loop;
+    else
+      for (mlir::Operation &op : loop.getBody()->without_terminator())
+        if (pulse::isLeaveIf(&op))
+          leave = &op;
+    if (!leave)
+      return -1;
+    auto place = mlir::dyn_cast<mlir::FileLineColLoc>(leave->getLoc());
+    return add(Expression::Unknown, 0.0,
+               place ? static_cast<int64_t>(place.getLine()) : 0,
+               leave == loop.getOperation() ? 1 : 0, kLeftLoopValue);
+  }
+  static constexpr llvm::StringLiteral kLeftLoopValue =
+      "a loop left at run time";
 
   /// Calls `leaf` on each readout and answer leaf of expression `root`,
   /// once: a term several others use is entered once.

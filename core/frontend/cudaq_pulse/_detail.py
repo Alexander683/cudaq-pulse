@@ -17,7 +17,7 @@ from __future__ import annotations
 import itertools
 import math
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -58,24 +58,26 @@ class Pulse:
     ``frequency_hz`` and ``phase_rad + k1 * step1 + k2 * step2 + ...``.
     Otherwise ``tone_paths`` maps every way out to the pulse's
     ``(frequency_hz, phase_rad)`` on it (``None`` where the program knows it
-    only when it runs). Each value is the pulse's own: on a way out its
-    start is later by each loop's ``Leave.round_cycles`` times ``k`` (or,
-    where the loop runs its rounds out, by the pulse's own
-    ``ran_out_cycles``), and its phase is the one it has there.
+    only when it runs). Each value is the pulse's own, at its own start on
+    that way out (``ran_out_cycles``).
 
-    ``ran_out_cycles`` maps each set of loops that moves the pulse where
-    those loops run their rounds out, the others left in a round, to how
-    many cycles later than listed it then starts. A set is the sorted tuple
-    of the ``index`` of each loop's first ``Leave``; a set it does not name
-    does not move it. Each pulse has its own: it starts once every line and
-    tone it plays on is there, each of them as late as the ops before it on
-    that way leave it, so that where lines of two controllers with different
-    exit cycles meet after the loop, what follows starts where the later of
-    them is there. Each set has its own too: where a line no loop holds
-    meets the loops' lines after them, it holds them back once, so two
-    loops that run out move the pulse by no more than their cycles added up,
-    and often by less. A pulse after one loop is never moved more than the
-    loop's ``Leave.ran_out_cycles``."""
+    ``ran_out_cycles`` says how many cycles later than listed the pulse
+    starts on each way out of those loops. Each key is a pair of sorted
+    tuples of loops, each named by the ``index`` of its first ``Leave``:
+    ``(ran_out, counted)``. On a way out where the loops ``ran_out`` run out
+    all their rounds and each other loop ``j`` is left in its round ``k[j]``
+    (from 0), the pulse starts later by the most, over the entries of that
+    ``ran_out``, of ``cycles + sum(k[j] * round_cycles[j] for j in counted)``,
+    with ``Leave.round_cycles`` of each loop, and never earlier (by 0 where
+    no entry says more). After one loop, a pulse that waits for nothing else
+    has ``((), (j,)): 0`` and ``((j,), ()): cycles``. A pulse starts once
+    every line and tone it plays on is there: one that waits, too, for
+    something the loop does not move, as a line of another controller that is
+    busy for longer or an answer that is not in yet, takes that time up
+    first, and has an entry of cycles below 0. Where a line no loop holds
+    meets the loops' lines after them, it holds them back once, so two loops
+    move the pulse by no more than their cycles added up, and often by
+    less."""
 
     index: int
     kind: str
@@ -93,7 +95,9 @@ class Pulse:
     tone_paths: Mapping[tuple[int, ...], tuple[float | None, float | None]] = field(
         default_factory=dict
     )
-    ran_out_cycles: Mapping[tuple[int, ...], int] = field(default_factory=dict)
+    ran_out_cycles: Mapping[tuple[tuple[int, ...], tuple[int, ...]], int] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True)
@@ -114,8 +118,8 @@ class Leave:
     (a ``break`` on a readout), at ``start_cycles`` in the round
     ``iteration``: when the condition holds there, the rest of that round
     and the rounds after it do not run, and what follows the loop starts
-    the round's offset later than placed (placed for the loop left in its
-    first round). ``lines`` are the lines the loop holds, which meet there
+    later than placed (placed for the loop left in its first round) by up to
+    the round's offset. ``lines`` are the lines the loop holds, which meet there
     as at a sync; ``readouts`` the ``index`` of each readout record its
     condition is computed from. A condition after the loop on what a round
     read before its leave point names the first round's readout, as what
@@ -131,13 +135,15 @@ class Leave:
     A loop left by the control system (``runs_out`` ``False``) is listed
     round by round, and what follows it as the path that leaves it in its
     first round runs it: its starts, and the frequency and phase of each
-    tone, are those of that path. Left in round ``k`` instead, each start
-    after the loop is ``k * round_cycles`` later; run to the end of its
-    budget without being left, each pulse's own ``Pulse.ran_out_cycles``
-    later, and ``ran_out_cycles`` is the most of them (at most the
+    tone, are those of that path. Left in round ``k`` instead, the loop
+    gives its lines on ``k * round_cycles`` later; run to the end of its
+    budget without being left, ``ran_out_cycles`` later at the most. How
+    much later that starts a pulse after the loop, which may wait for
+    something else too, is the pulse's own ``Pulse.ran_out_cycles``.
+    ``ran_out_cycles`` here is at most the
     highest of ``TimingBreak.bounds_cycles`` less the lowest, which is the
     longest run: leaving in the last round, the controller's
-    ``loop_exit_cycles`` after the leave, may end later than running out).
+    ``loop_exit_cycles`` after the leave, may end later than running out.
     It is never negative: what follows starts no earlier than the first
     round's leave point and the exit cycles, however the loop ends.
     Where a pulse after the
@@ -252,8 +258,8 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     # The records of the leave points and of the pulses after them, by
     # index: the tones there, and how each follows the loops before it.
     left: dict[int, Mapping[str, Any]] = {}
-    # Each pulse and wait that waits for a loop which holds none of its
-    # controller's lines.
+    # Each pulse, wait and tone change that waits for a loop which holds none
+    # of its controller's lines.
     untold: list[Mapping[str, Any]] = []
     acquisitions: list[Acquisition] = []
     detectors: Mapping[int, int] | None = None
@@ -329,7 +335,7 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
             iteration,
             conditions,
         )
-        if "follows" in event or "ran_out" in event:
+        if "follows" in event or "later" in event:
             left[event["index"]] = event
         events.append(pulse)
         opened = 0 if late is None else late.get(pulse.qudit, 0)
@@ -385,10 +391,13 @@ def _refuse_untold(
         where = f" (its break is at {point.source_file}:{point.source_line})"
     first = next((r for _, r in sorted(left.items()) if r.get("left") == number), None)
     held = "" if first is None else f", which holds lines {', '.join(map(str, first['lines']))},"
-    kind = "wait" if event["kind"] == "wait" else f"{event['kind']} pulse"
+    kind = {"wait": "wait", "frame_update": event.get("op", "tone change")}.get(
+        event["kind"], f"{event['kind']} pulse"
+    )
+    line = "" if event.get("line") is None else f" on line {event['line']}"
     raise PulseError(
-        f"detail(controller={controller}) cannot give the start of the {kind} on line "
-        f"{event['line']}, placed at cycle {event['start_cycles']}: it waits for loop {number} "
+        f"detail(controller={controller}) cannot give the start of the {kind}{line}, "
+        f"placed at cycle {event['start_cycles']}: it waits for loop {number} "
         f"of the loops left at run time{where}{held} through a sync, a condition or a tone, and "
         f"that loop holds no line of controller {controller}, which is not told the round it is "
         "left in. Use a line of this controller in the loop, so that the loop holds its lines "
@@ -437,7 +446,7 @@ def _left_in_first_round(
             assert isinstance(leave, Leave)
             out[place] = replace(leave, round_cycles=rounds, ran_out_cycles=ran_out)
         ways.loop(number, first.index, [out[place].index for place in places], first.lines)
-        ways.shift[number] = ran_out
+        ways.shift[number], ways.period[number] = ran_out, rounds
     # Each loop's number, by the walk, to the index of its first Leave, and
     # each first Leave to its loop's rounds.
     firsts = {
@@ -451,9 +460,14 @@ def _left_in_first_round(
             record = found[event.index]
             if "follows" in record:
                 event = ways.pulse(event, record["follows"])
-            moved = _ran_out_sets(record.get("ran_out") or (), firsts)
-            if moved:
-                event = replace(event, ran_out_cycles=moved)
+            later = _later_terms(record.get("later") or (), firsts)
+            if later:
+                named = {
+                    (tuple(firsts[n] for n in ran), tuple(firsts[n] for n in counted)): by
+                    for ran, terms in later.items()
+                    for counted, by in terms
+                }
+                event = replace(event, ran_out_cycles=named)
             # One that no loop moves too: its tone can have changed at a place
             # one does.
             event = _ran_on(event, record, ways, firsts, counts)
@@ -461,20 +475,62 @@ def _left_in_first_round(
     return out
 
 
-def _ran_out_sets(listed: Any, firsts: Mapping[int, int]) -> dict[tuple[int, ...], int]:
-    """The walk's record of what moves a pulse where loops run out (each
-    set as how many loops it holds, their numbers, then the cycles), each
-    set as the sorted indices of its loops' first ``Leave``."""
-    out: dict[tuple[int, ...], int] = {}
+# How much later a place is on the ways out where a set of loops runs out: the
+# loops whose rounds each term counts, and its cycles (Pulse.ran_out_cycles),
+# by loop number.
+_Later = dict[tuple[int, ...], list[tuple[tuple[int, ...], int]]]
+
+
+def _later_terms(listed: Any, firsts: Mapping[int, int]) -> _Later:
+    """The walk's record of where a place is on each way out of the loops
+    before it (each term as how many loops run out, their numbers, how many
+    its rounds count, their numbers, and its cycles), of the loops in
+    *firsts*."""
+    out: _Later = {}
     at = 0
     while at < len(listed):
-        count = listed[at]
-        numbers = listed[at + 1 : at + 1 + count]
-        by = listed[at + 1 + count]
-        at += count + 2
-        if all(number in firsts for number in numbers):
-            out[tuple(sorted(firsts[number] for number in numbers))] = by
+        sets = []
+        for _ in range(2):
+            count = listed[at]
+            sets.append(tuple(listed[at + 1 : at + 1 + count]))
+            at += count + 1
+        cycles = listed[at]
+        at += 1
+        if all(number in firsts for number in (*sets[0], *sets[1])):
+            out.setdefault(sets[0], []).append((sets[1], cycles))
     return out
+
+
+def _rounds_looked_at(
+    places: Sequence[tuple[Any, ...]],
+    numbers: Sequence[int],
+    rounds: Mapping[int, int],
+    period: Mapping[int, int],
+) -> dict[int, list[int]]:
+    """The rounds of each loop of *numbers* to compare places that move
+    apart at: left in its first, run out, and, where some place does not
+    move by every round, its last and those a term of the place catches up
+    with another in."""
+    looked = {n: {0, rounds[n]} for n in numbers}
+    for *_, loop, later in places:
+        before = {n for n in numbers if n <= loop and rounds[n] > 1 and period[n]}
+        for ran, terms in later.items():
+            left = tuple(n for n in sorted(before) if n not in ran)
+            floor = max((by for counted, by in terms if not counted), default=0)
+            if len(terms) == 1 and terms[0][0] == left and terms[0][1] >= floor:
+                continue
+            for n in left:
+                looked[n].add(rounds[n] - 1)
+            for counted, by in terms:
+                for n in counted:
+                    for other in (0, *(each for _, each in terms)):
+                        meets = (other - by) // period[n]
+                        looked[n].update(k for k in (meets, meets + 1) if 0 < k < rounds[n])
+        if before and not later:
+            # It does not move with them at all.
+            for n in before:
+                looked[n].add(rounds[n] - 1)
+    return {n: sorted(ks) for n, ks in looked.items()}
 
 
 def _ran_on(
@@ -482,47 +538,63 @@ def _ran_on(
     record: Mapping[str, Any],
     ways: _Ways,
     firsts: Mapping[int, int],
-    rounds: Mapping[int, int],
+    counts: Mapping[int, int],
 ) -> Pulse:
-    """*event* with its phase on each way out where loops before it run out
-    and the places its tone changes at, or the pulse itself, move by other
-    cycles than the walk counts its phase over (a loop's run-out tones are
-    read that loop's ``ran_out_cycles`` on, and what follows as if it moved
-    by as many): moved on, between each two of those places, by the tone's
+    """*event* with its phase on each way out where the places its tone
+    changes at, or the pulse itself, move by other cycles than the walk
+    counts its phase over (what follows a loop as if it moved by the rounds
+    the loop ran, or, run out, by the ``ran_out_cycles`` its run-out tones
+    are read on): moved on, between each two of those places, by the tone's
     frequency there, less the one its phase is counted from, over the
-    difference."""
+    difference. *counts* holds each loop's rounds, by its first ``Leave``."""
     turns, follows = record.get("turns"), record.get("follows")
     if not turns or follows is None or event.phase_rad is None:
         return event
     tone, line = follows[0], event.line
     # Each place: the tone's offset until it, what of the tone follows the
     # latest loop before it, what kind of place it is, that loop, and how
-    # much later it is for each set of loops that runs out.
+    # much later it is on each way out.
     places = [
-        (detuned, how, kind, loop, _ran_out_sets(moves, firsts))
+        (detuned, how, kind, loop, _later_terms(moves, firsts))
         for detuned, how, kind, loop, moves in turns
     ]
     numbers = [n for n in sorted(firsts) if n <= follows[3]]
+    rounds = {n: counts[firsts[n]] for n in numbers}
 
-    def apart(ran: frozenset[int]) -> tuple[int, ...]:
-        """Where the loops *ran* run out: how many cycles more than counted
-        there are before each place, from the one before."""
+    def apart(way: Mapping[int, int]) -> tuple[int, ...]:
+        """Where each loop is left in round ``way[loop]``: how many cycles
+        more than counted there are before each place, from the one before."""
         found = []
         before = 0
-        for _, _, kind, loop, moves in places:
-            by = moves.get(tuple(sorted(firsts[n] for n in ran if n <= loop)), 0)
+        for _, _, kind, loop, later in places:
+            ran = tuple(n for n in numbers if n <= loop and way[n] == rounds[n])
+            by = max(
+                0,
+                *(
+                    cycles + sum(way[n] * ways.period[n] for n in counted)
+                    for counted, cycles in later.get(ran, ())
+                ),
+                0,
+            )
             found.append(by - before)
             before = by
-            if kind == _LEFT and loop + 1 in ran:
-                before += ways.shift.get(loop + 1, 0)
+            if kind == _LEFT and loop + 1 in way:
+                left = way[loop + 1]
+                before += (
+                    ways.shift[loop + 1]
+                    if left == rounds[loop + 1]
+                    else left * ways.period[loop + 1]
+                )
         return tuple(found)
 
+    if not any(d is None or abs(d) > _TURNS_HZ or how for d, how, *_ in places):
+        return event
+    looked = _rounds_looked_at(places, numbers, rounds, ways.period)
     more = {
-        ran: apart(ran)
-        for size in range(len(numbers) + 1)
-        for ran in map(frozenset, itertools.combinations(numbers, size))
+        way: apart(dict(zip(numbers, way, strict=True)))
+        for way in itertools.product(*(looked[n] for n in numbers))
     }
-    # The loops the phase differs by: those whose running out changes the
+    # The loops the phase differs by: those whose way out changes the
     # cycles before a place where the tone turns, those that leave the tone
     # at another frequency there, and those with a set_phase in only some of
     # their ways out after it.
@@ -552,7 +624,9 @@ def _ran_on(
             continue
         turning[at] = True
         needed.update(
-            n for n in numbers if any(row[at] != more[ran ^ {n}][at] for ran, row in more.items())
+            n
+            for i, n in enumerate(numbers)
+            if any(row[at] != more[(*way[:i], 0, *way[i + 1 :])][at] for way, row in more.items())
         )
         needed.update(found[0] if found else ())
     if not any(turning):
@@ -565,14 +639,14 @@ def _ran_on(
             needed.add(loop + 1)
     number_of = {first: n for n, first in firsts.items()}
     leaves = tuple(sorted({*event.tone_leaves, *(firsts[n] for n in needed)}))
-    if math.prod(rounds[index] + 1 for index in leaves) > _MOST_WAYS:
+    if math.prod(counts[index] + 1 for index in leaves) > _MOST_WAYS:
         ways._too_many()
 
     def turned(way: Mapping[int, int]) -> float | None:
         """The radians its phase is further on where each loop is left in
         round ``way[loop]``; None where the program knows it only when it
         runs."""
-        row = more[frozenset(n for n, k in way.items() if k == rounds[firsts[n]])]
+        row = apart({n: way.get(n, 0) for n in numbers})
         radians: float | None = 0.0
         for at, (detuned, how, kind, loop, _) in enumerate(places):
             if turning[at] and row[at]:
@@ -604,7 +678,7 @@ def _ran_on(
     old = event.tone_leaves
     table: dict[_Way, _Tone] = {}
     changed = False
-    for way in itertools.product(*(range(rounds[index] + 1) for index in leaves)):
+    for way in itertools.product(*(range(counts[index] + 1) for index in leaves)):
         ks = tuple(way[leaves.index(index)] for index in old)
         frequency: float | None = event.frequency_hz
         phase: float | None = event.phase_rad
@@ -700,6 +774,8 @@ class _Ways:
         self.states: dict[int, list[dict[int, tuple[Any, ...]]]] = {}
         # Per loop number: how many cycles later its run-out tones are read.
         self.shift: dict[int, int] = {}
+        # Per loop number: the cycles from one of its rounds to the next.
+        self.period: dict[int, int] = {}
         # Per loop number: the lines it holds (those its way out moves).
         self.lines: dict[int, tuple[int, ...]] = {}
         # Per (loop number, tone, line): its loops and its value on each way out.

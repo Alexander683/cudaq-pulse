@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 
 namespace {
 
@@ -129,6 +130,10 @@ struct Read {
         int64_t line = lineOf(op);
         if (line < 0)
           return;
+        if (auto loops = op->getAttrOfType<mlir::DenseI64ArrayAttr>(
+                pulse::kWaitsForLeftAttr))
+          for (int64_t number : loops.asArrayRef())
+            waiting.insert({number, line});
         last.clear();
         for (mlir::scf::ForOp loop : pulse::enclosingLoops(op, function)) {
           int64_t trips = pulse::constantTripCount(loop).value_or(0);
@@ -158,6 +163,10 @@ struct Read {
   /// noteLongest: each line's latest end on the longest path through the
   /// loops left at run time.
   std::vector<int64_t> longest;
+  /// noteLongest: each loop left at run time, by its number, with each line
+  /// of a controller it holds no line of that an op waits for it on
+  /// (pulse::kWaitsForLeftAttr).
+  std::set<std::pair<int64_t, int64_t>> waiting;
   std::vector<Point> points;
   /// Per classical function called, in the order of the first calls: how
   /// often it is called and the most cycles from a submission's start to
@@ -502,14 +511,16 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
       // A loop left at run time holds the lines it carries (every line of
       // its controllers) and moves their ends, what follows it or not: its
       // longest run ends later. A line of another controller is not told
-      // and keeps its times.
+      // and keeps its times, but for one that waits for the loop: it is
+      // neither.
       if (kind == "loop_exit" && !row.carried.empty()) [[unlikely]] {
         if (llvm::is_contained(row.carried, static_cast<int64_t>(line))) {
           held.push_back(static_cast<int64_t>(line));
           moved.push_back(static_cast<int64_t>(line));
           if (numbered)
             by.push_back(given ? 0 : beyond(line));
-        } else if (later) {
+        } else if (later && !read.waiting.count(
+                                {row.number, static_cast<int64_t>(line)})) {
           free.push_back(static_cast<int64_t>(line));
         }
         continue;

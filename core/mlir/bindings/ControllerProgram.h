@@ -177,11 +177,11 @@ struct ControllerRecord {
   /// left at run time (ControllerWalk::leftLoops), whose latest before it
   /// its tones follow. A pulse's: the number of the loop its tone follows.
   int64_t leftLoop = -1;
-  /// A pulse's after loops left at run time: for each set of them that
-  /// moves it where they run their rounds out, how many loops it holds,
-  /// their numbers (as leftLoop counts them) and how many cycles later the
-  /// pulse starts then (pulse::kRanOutCyclesAttr), one after the other.
-  std::vector<int64_t> ranOutBy;
+  /// A pulse's after loops left at run time: where it starts on each way out
+  /// of them (pulse::kLaterCyclesAttr), one pulse::LaterTerm after the other:
+  /// how many loops run out, their numbers (as leftLoop counts them), how many
+  /// loops its rounds count, their numbers, and its cycles.
+  std::vector<int64_t> laterBy;
   /// A timed op's after loops left at run time: the numbers (as leftLoop
   /// counts them) of those that it waits for and that hold no line of its
   /// controller (pulse::kWaitsForLeftAttr).
@@ -1799,20 +1799,15 @@ struct ControllerWalk : ControllerExpressions {
     if (after) [[unlikely]] {
       r.tones.push_back(*after);
       r.leftLoop = leftLoops - 1;
-      r.ranOutBy = turn->ranOut;
+      r.laterBy = turn->later;
       r.turns = static_cast<int64_t>(pulseTurns.size());
       pulseTurns.push_back(turnsOf.lookup(toneRoots(op->getOperand(2))));
       pulseTurns.back().push_back(std::move(*turn));
     } else if (leftLoops) [[unlikely]] {
-      r.ranOutBy = ranOutSets(op);
+      r.laterBy = laterTerms(op);
     }
     if (leftLoops) [[unlikely]]
-      if (auto waits = op->getAttrOfType<mlir::DenseI64ArrayAttr>(
-              pulse::kWaitsForLeftAttr))
-        for (int64_t number : waits.asArrayRef())
-          if (number >= 0 && static_cast<size_t>(number) < leftNumbers.size() &&
-              leftNumbers[number] >= 0)
-            r.waitsFor.push_back(leftNumbers[number]);
+      r.waitsFor = waitedFor(op);
 #endif
     if (track && kind[0] != 'w')
       trackPlayed(op);
@@ -1823,11 +1818,10 @@ struct ControllerWalk : ControllerExpressions {
   /// and the tone up to it: how much higher than the frequency its phase is
   /// counted from it is (`detuned`, NaN where not known), how it follows
   /// where the latest of the `loop` loops walked left it (Frame::follows,
-  /// `loop` the number of that one, -1 before any), and how many cycles
-  /// later than placed the place is for each set of loops that runs out
-  /// (`ranOut`, as ControllerRecord::ranOutBy). A tone that turns at another
-  /// rate before it than after it gains another phase where the two places
-  /// move apart.
+  /// `loop` the number of that one, -1 before any), and how much later than
+  /// placed the place is on each way out of the loops (`later`, as
+  /// ControllerRecord::laterBy). A tone that turns at another rate before it
+  /// than after it gains another phase where the two places move apart.
   struct ToneTurn {
     /// A change of the tone; a set_phase, which starts its phase anew (in an
     /// arm of a branch, on that arm); a loop left there (the one after
@@ -1837,8 +1831,8 @@ struct ControllerWalk : ControllerExpressions {
     uint8_t follows;
     Kind kind;
     int64_t loop;
-    llvm::ArrayRef<int64_t> by;
-    std::vector<int64_t> ranOut;
+    pulse::LaterCycles by;
+    std::vector<int64_t> later;
   };
   /// Each tone's places so far, by its root; where the loop walked is left
   /// in its first round (as leftFirst); and each pulse's
@@ -1846,31 +1840,50 @@ struct ControllerWalk : ControllerExpressions {
   llvm::DenseMap<mlir::Operation *, std::vector<ToneTurn>> turnsOf, turnsFirst;
   std::vector<std::vector<ToneTurn>> pulseTurns;
 
-  /// Each set of the loops walked so far that moves `op` where they run
-  /// their rounds out (ControllerRecord::ranOutBy).
+  /// The loops walked so far that `op` waits for and whose controllers are
+  /// not its own (ControllerRecord::waitsFor).
   [[gnu::cold, gnu::noinline]] std::vector<int64_t>
-  ranOutSets(mlir::Operation *op) const {
-    std::vector<int64_t> out;
-    llvm::ArrayRef<int64_t> by = pulse::ranOutCycles(op);
-    for (size_t set = 1; set < by.size(); ++set) {
-      if (by[set] <= 0)
-        continue;
-      llvm::SmallVector<int64_t, 4> numbers;
+  waitedFor(mlir::Operation *op) const {
+    std::vector<int64_t> all;
+    if (auto waits = op->getAttrOfType<mlir::DenseI64ArrayAttr>(
+            pulse::kWaitsForLeftAttr))
+      for (int64_t number : waits.asArrayRef())
+        if (number >= 0 && static_cast<size_t>(number) < leftNumbers.size() &&
+            leftNumbers[number] >= 0)
+          all.push_back(leftNumbers[number]);
+    return all;
+  }
+
+  /// Where `op` starts on each way out of the loops walked so far, at the
+  /// walk's iteration (ControllerRecord::laterBy).
+  [[gnu::cold, gnu::noinline]] std::vector<int64_t>
+  laterTerms(mlir::Operation *op) const {
+    std::vector<int64_t> all;
+    const pulse::LaterCycles later(op);
+    for (size_t k = 0; k < later.size(); ++k) {
+      const pulse::LaterTerm term = later[k];
+      std::vector<int64_t> one;
       bool walked = true;
-      for (size_t number = 0; (set >> number) != 0; ++number)
-        if ((set >> number) & 1) {
-          walked =
-              walked && number < leftNumbers.size() && leftNumbers[number] >= 0;
-          if (walked)
-            numbers.push_back(leftNumbers[number]);
-        }
+      for (uint64_t set : {term.out, term.rounds}) {
+        size_t count = one.size();
+        one.push_back(0);
+        for (size_t number = 0; (set >> number) != 0; ++number)
+          if ((set >> number) & 1) {
+            walked &= number < leftNumbers.size() && leftNumbers[number] >= 0;
+            if (walked)
+              one.push_back(leftNumbers[number]);
+            ++one[count];
+          }
+      }
       if (!walked)
         continue;
-      out.push_back(static_cast<int64_t>(numbers.size()));
-      out.insert(out.end(), numbers.begin(), numbers.end());
-      out.push_back(by[set]);
+      int64_t cycles = term.cycles;
+      for (auto [by, round] : llvm::zip(term.periods, iteration))
+        cycles += by * round;
+      one.push_back(cycles);
+      all.insert(all.end(), one.begin(), one.end());
     }
-    return out;
+    return all;
   }
 
   /// The place `op` is, with `tone` as it is up to there.
@@ -1880,8 +1893,8 @@ struct ControllerWalk : ControllerExpressions {
             tone.follows,
             kind,
             leftLoops - 1,
-            pulse::ranOutCycles(op),
-            ranOutSets(op)};
+            pulse::LaterCycles(op),
+            laterTerms(op)};
   }
 
   /// Notes a change `op` of the tone `root`, `tone` until then. Places that
@@ -1894,7 +1907,8 @@ struct ControllerWalk : ControllerExpressions {
     if (sets && ifDepth == 0)
       all.clear();
     else if (!sets && !all.empty() && all.back().kind != ToneTurn::Left &&
-             all.back().by == pulse::ranOutCycles(op))
+             !all.back().by.byIteration() &&
+             all.back().by.array() == pulse::LaterCycles(op).array())
       return;
     all.push_back(turnAt(tone,
                          !sets          ? ToneTurn::Change
@@ -2119,6 +2133,10 @@ struct ControllerWalk : ControllerExpressions {
     r.frequency = c.frequency;
     r.phase = turns().radians(c.phase);
     r.update = c.op->getName().getStringRef().drop_front(6);
+#if PULSE_BINDINGS_LEAVES
+    if (leftLoops) [[unlikely]]
+      r.waitsFor = waitedFor(c.op);
+#endif
     r.value = c.value >= 0 ? c.value : add(Expression::Number, c.number);
     r.known = knownIndex;
   }
@@ -2425,7 +2443,7 @@ struct ControllerWalk : ControllerExpressions {
           k + 1 < leftFrom.size() ? leftFrom[k + 1].first : result.size();
       for (size_t i = from; i < std::min(to, result.size()); ++i) {
         ControllerRecord &r = result[i];
-        int64_t by = own && r.op ? pulse::ranOutAll(r.op) : most;
+        int64_t by = own && r.op ? pulse::ranOutAll(r.op, r.iteration) : most;
         if (r.start)
           *r.start += by;
         if (r.end)
@@ -5727,10 +5745,9 @@ private:
             nb::make_tuple(integer(tone.tone), integer(tone.follows),
                            integer(tone.cycles), integer(r.leftLoop)));
       }
-      // Where loops before it run their rounds out: how much later it
-      // starts, by loop.
-      if (!r.ranOutBy.empty()) [[unlikely]]
-        put(event, nb::str("ran_out").ptr(), ints(r.ranOutBy));
+      // How much later it starts on each way out of the loops before it.
+      if (!r.laterBy.empty()) [[unlikely]]
+        put(event, nb::str("later").ptr(), ints(r.laterBy));
       if (r.turns >= 0) [[unlikely]] {
         const auto &all = walk.pulseTurns[r.turns];
         nb::list out = list(all.size());
@@ -5738,7 +5755,7 @@ private:
           set(out, i,
               nb::make_tuple(number(all[i].detuned), integer(all[i].follows),
                              integer(all[i].kind), integer(all[i].loop),
-                             ints(all[i].ranOut)));
+                             ints(all[i].later)));
         put(event, nb::str("turns").ptr(), out);
       }
 #endif
@@ -5852,8 +5869,11 @@ private:
     if (e.kind == Expression::Number)
       return textNumber(e.number);
     if (e.kind == Expression::Unknown) {
-      if (exportable)
+      if (exportable) {
+        if (e.name == ControllerWalk::kLeftLoopValue) [[unlikely]]
+          leftLoopValue(e.event, e.result != 0);
         unexportable(e.name);
+      }
       nb::dict out;
       put(out, key.unknown, text(e.name));
       return out;
@@ -5877,6 +5897,35 @@ private:
       break;
     }
     return out;
+  }
+
+  /// Raises UnsupportedError for a value that a loop left at run time gives
+  /// and a condition or an operand after it reads, which no one record of a
+  /// readout is: the loop's break is at `line` of the kernel's file (0: not
+  /// known), and it runs its rounds out (loop_exit="run_out"), or not.
+  [[noreturn, gnu::cold]] static void leftLoopValue(int64_t line,
+                                                    bool runsOut) {
+    std::string message =
+        "detail() cannot list what this program does with an outcome after "
+        "the loop that is left at run time";
+    if (line > 0)
+      message += " (its break is at line " + std::to_string(line) + ")";
+    message +=
+        runsOut
+            ? ": with loop_exit=\"run_out\" the loop runs every round, and the "
+              "outcome it gives is that of the round a shot leaves it in, "
+              "which no one readout record is. The program compiles and "
+              "simulates; to list it, act on the outcome in the loop, before "
+              "the break, or compile it for a controller that leaves the loop"
+            : ": the round reads that outcome again after its break, so the "
+              "loop gives the one read before the break where it is left and "
+              "the one read after it where it runs out, which no one readout "
+              "record is. The program compiles and simulates; to list it, give "
+              "the outcome read after the break a name of its own";
+    nb::object error =
+        nb::module_::import_("cudaq_pulse._errors").attr("UnsupportedError");
+    PyErr_SetString(error.ptr(), message.c_str());
+    throw nb::python_error();
   }
 
   /// Raises UnsupportedError for a value computed at run time from `what`

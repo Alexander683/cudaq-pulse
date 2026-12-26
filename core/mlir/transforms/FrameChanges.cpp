@@ -126,6 +126,7 @@
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/Controllers.h"
 #include "cudaq-pulse/Analysis/Execution.h"
+#include "cudaq-pulse/Analysis/LeftShifts.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
@@ -173,6 +174,9 @@ mlir::FailureOr<bool> standInForCalls(mlir::ModuleOp standing);
 } // namespace pulse
 
 namespace {
+/// On a module with a tone change after a loop left at run time that has no
+/// one rule for its place on every way out of it (noteLater): the pass fails.
+constexpr llvm::StringLiteral kNotOnEachWayAttr = "pulse.not_on_each_way";
 /// The module's ask that the schedule passes run again and take off the
 /// first rounds of the loops whose changes placed here wanted them off
 /// (placeAndMark); read by ScheduleAlap.cpp and the bindings, which run
@@ -1067,14 +1071,16 @@ public:
 
   /// After place(`change`, `line`), of a change after loops left at run time
   /// and outside any loop, or in the first round of such a loop (in the arms
-  /// of ifs too): how many cycles later it
-  /// is made for each set of those loops that runs its rounds out
-  /// (pulse::kRanOutCyclesAttr), by the rule that placed it, with each value
-  /// where it is free on that way: once its tone is free and, no later than the
-  /// next pulse with it, its line is; or with that pulse. One placed by another
-  /// rule (once a value is in) keeps the cycles the schedule gave it.
-  [[gnu::cold, gnu::noinline]] void noteRanOut(mlir::Operation *change,
-                                               mlir::Value line) {
+  /// of ifs too): how many cycles later it is made on each way out of those
+  /// loops (pulse::kLaterCyclesAttr), by the rule that placed it, with each
+  /// value where it is free on that way: once its tone is free and, no later
+  /// than the next pulse with it, its line is; or with that pulse. One placed
+  /// by another rule (once a value is in) keeps the cycles the schedule gave
+  /// it. Fails where one way out has it placed by its line and another not.
+  /// Notes too the loops it waits for with the line that hold none of its
+  /// controller's (pulse::kWaitsForLeftAttr).
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  noteLater(mlir::Operation *change, mlir::Value line) {
     mlir::Operation *around = change->getParentOp();
     while (mlir::isa<mlir::scf::IfOp>(around))
       around = around->getParentOp();
@@ -1084,119 +1090,178 @@ public:
         }))
       around = loop->getParentOp();
     if (!mlir::isa<mlir::func::FuncOp>(around))
-      return;
+      return mlir::success();
     std::optional<int64_t> placed = pulse::startCycles(change);
     if (!placed)
-      return;
-    std::optional<FreeBySet> tone = freeBySet(change->getOperand(0));
-    std::optional<FreeBySet> reached =
-        line ? freeBySet(line) : std::optional<FreeBySet>();
-    mlir::Operation *next = firstPulse(change->getResult(0), tone.has_value());
-    std::optional<int64_t> nextStart;
-    if (next)
-      nextStart = pulse::startCycles(next);
-    size_t sets = std::max({tone ? tone->size() : size_t(1),
-                            reached ? reached->size() : size_t(1),
-                            pulse::ranOutCycles(change).size()});
-    if (sets == 1 && nextStart)
-      sets = std::max(sets, pulse::ranOutCycles(next).size());
-    if (sets == 1)
-      return;
-    auto made = [&](size_t set) -> std::optional<int64_t> {
-      std::optional<int64_t> limit;
-      if (nextStart)
-        limit = *nextStart + pulse::ranOutFor(next, set);
-      if (!tone)
-        return limit;
-      int64_t at = (*tone)[set & (tone->size() - 1)];
-      if (reached) {
-        int64_t there = (*reached)[set & (reached->size() - 1)];
-        if (there > at && (!limit || *limit >= there))
-          at = there;
+      return mlir::success();
+    std::optional<Free> tone = freeOnEachWay(change->getOperand(0));
+    std::optional<Free> reached =
+        line ? freeOnEachWay(line) : std::optional<Free>();
+    std::optional<Free> next;
+    mlir::Operation *pulse = firstPulse(change->getResult(0), tone.has_value());
+    if (pulse)
+      if (std::optional<int64_t> start = pulse::startCycles(pulse))
+        next = laterBy(*start, pulse);
+    size_t loops =
+        std::max({tone ? tone->loops : 0, reached ? reached->loops : 0,
+                  next ? next->loops : 0, pulse::LaterCycles(change).loops()});
+    if (loops == 0)
+      return mlir::success();
+    Free made{loops, {}};
+    bool byLine = false;
+    for (uint64_t out = 0; out < uint64_t(1) << loops; ++out) {
+      if (!tone) {
+        if (!next)
+          return mlir::success();
+        next->appendOn(out, made.terms);
+        continue;
       }
-      return at;
-    };
-    if (made(0) != placed)
-      return;
-    llvm::SmallVector<int64_t, 4> by(sets, 0);
-    for (size_t set = 1; set < sets; ++set)
-      by[set] = std::max<int64_t>(0, *made(set) - *placed);
-    if (llvm::any_of(by, [](int64_t cycles) { return cycles > 0; }))
-      change->setAttr(pulse::kRanOutCyclesAttr,
-                      mlir::DenseI64ArrayAttr::get(change->getContext(), by));
+      tone->appendOn(out, made.terms);
+      if (!reached || tone->covers(*reached, out))
+        continue;
+      if (!next || next->covers(*reached, out)) {
+        reached->appendOn(out, made.terms);
+        byLine = true;
+      } else if (!reached->covers(*next, out)) {
+        return change->emitError(
+            "this change of a tone after a loop that is left at run time is "
+            "made where its line is free on one way out of the loop and "
+            "before it on another; play the tone's next pulse on the line it "
+            "is a tone of, or sync the two lines before the change");
+      }
+    }
+    if (made.at(0) != *placed)
+      return mlir::success();
+    for (pulse::LaterTerm &term : made.terms)
+      term.cycles -= *placed;
+    if (mlir::DenseI64ArrayAttr by =
+            pulse::LaterCycles::get(change->getContext(), loops, made.terms))
+      change->setAttr(pulse::kLaterCyclesAttr, by);
     else
-      change->removeAttr(pulse::kRanOutCyclesAttr);
+      change->removeAttr(pulse::kLaterCyclesAttr);
+    if (byLine || !tone)
+      noteWaits(change, byLine ? line : pulse->getOperand(0), pulse);
+    return mlir::success();
   }
 
 private:
-  /// Where a value is free for each set of the loops left at run time before
-  /// it that runs its rounds out (as pulse::kRanOutCyclesAttr counts them).
-  using FreeBySet = llvm::SmallVector<int64_t, 4>;
-  llvm::DenseMap<mlir::Value, std::optional<FreeBySet>> freeOnWays;
+  /// Where a value is free on each way out of the `loops` loops left at run
+  /// time before it: the latest of the terms of the loops that run out there
+  /// (pulse::LaterTerm, its cycles counted from cycle 0).
+  struct Free {
+    size_t loops = 0;
+    llvm::SmallVector<pulse::LaterTerm, 2> terms;
+
+    /// Add to `into` the terms where the loops of `out` run out. A loop
+    /// after the value does not move it.
+    void appendOn(uint64_t out,
+                  llvm::SmallVectorImpl<pulse::LaterTerm> &into) const {
+      const uint64_t known = out & ((uint64_t(1) << loops) - 1);
+      for (const pulse::LaterTerm &term : terms)
+        if (term.out == known) {
+          into.push_back(term);
+          into.back().out = out;
+        }
+    }
+    /// Whether it is no earlier than `other` on every way out where the
+    /// loops of `out` run out.
+    bool covers(const Free &other, uint64_t out) const {
+      llvm::SmallVector<pulse::LaterTerm, 2> own, others;
+      appendOn(out, own);
+      other.appendOn(out, others);
+      return llvm::all_of(others, [&](const pulse::LaterTerm &term) {
+        return llvm::any_of(own, [&](const pulse::LaterTerm &mine) {
+          return mine.covers(term);
+        });
+      });
+    }
+    /// Where the loops of `out` run out and the others are left in their
+    /// first rounds.
+    int64_t at(uint64_t out) const {
+      int64_t latest = std::numeric_limits<int64_t>::min();
+      for (const pulse::LaterTerm &term : terms)
+        if (term.out == out)
+          latest = std::max(latest, term.cycles);
+      return latest;
+    }
+  };
+  llvm::DenseMap<mlir::Value, std::optional<Free>> freeOnWays;
+
+  /// `at`, moved on each way out as `op` is (pulse::kLaterCyclesAttr).
+  static Free laterBy(int64_t at, mlir::Operation *op) {
+    const pulse::LaterCycles later(op);
+    Free free{later.loops(), {}};
+    for (uint64_t out = 0; out < uint64_t(1) << free.loops; ++out)
+      free.terms.push_back({out, 0, at});
+    for (size_t k = 0; k < later.size(); ++k) {
+      free.terms.push_back(later[k]);
+      free.terms.back().periods.clear();
+      free.terms.back().cycles += at;
+    }
+    pulse::dropCovered(free.terms);
+    return free;
+  }
+
+  /// The later of `a` and `b` on each way out.
+  static Free latestOf(const Free &a, const Free &b) {
+    Free both{std::max(a.loops, b.loops), {}};
+    for (uint64_t out = 0; out < uint64_t(1) << both.loops; ++out) {
+      a.appendOn(out, both.terms);
+      b.appendOn(out, both.terms);
+    }
+    pulse::dropCovered(both.terms);
+    return both;
+  }
 
   /// Where `value`, given outside any loop or in the first round of one
   /// left at run time, is free on each of those ways:
   /// as freeAt finds it, and later by what the op that gives it moves by.
   /// None where freeAt finds none.
-  [[gnu::cold, gnu::noinline]] std::optional<FreeBySet>
-  freeBySet(mlir::Value value) {
+  [[gnu::cold, gnu::noinline]] std::optional<Free>
+  freeOnEachWay(mlir::Value value) {
     if (auto found = freeOnWays.find(value); found != freeOnWays.end())
       return found->second;
-    std::optional<FreeBySet> out;
+    std::optional<Free> out;
     mlir::Operation *def = value.getDefiningOp();
     // In the first round of a loop, what the loop starts from.
     if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value))
       if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
               argument.getOwner()->getParentOp());
           loop && argument.getArgNumber() > 0) {
-        out = freeBySet(loop.getInitArgs()[argument.getArgNumber() - 1]);
+        out = freeOnEachWay(loop.getInitArgs()[argument.getArgNumber() - 1]);
         freeOnWays[value] = out;
         return out;
       }
-    auto movedBy = [&](int64_t at, mlir::Operation *op) {
-      FreeBySet all(std::max<size_t>(1, pulse::ranOutCycles(op).size()), at);
-      for (size_t set = 0; set < all.size(); ++set)
-        all[set] += pulse::ranOutFor(op, set);
-      return all;
-    };
     if (auto sync = mlir::dyn_cast_or_null<pulse::SyncOp>(def)) {
-      out.emplace(1, 0);
+      out.emplace(Free{0, {{0, 0, 0}}});
       for (mlir::Value line : sync.getLines()) {
-        std::optional<FreeBySet> free = freeBySet(line);
+        std::optional<Free> free = freeOnEachWay(line);
         if (!free) {
           out.reset();
           break;
         }
-        size_t sets = std::max(out->size(), free->size());
-        FreeBySet both(sets, 0);
-        for (size_t set = 0; set < sets; ++set)
-          both[set] = std::max((*out)[set & (out->size() - 1)],
-                               (*free)[set & (free->size() - 1)]);
-        out = std::move(both);
+        out = latestOf(*out, *free);
       }
     } else if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(def);
                loop && (tripsOf(loop).value_or(0) == 0 ||
                         passesThrough(loop, mlir::cast<mlir::OpResult>(value)
                                                 .getResultNumber()))) {
-      out = freeBySet(loop.getInitArgs()[mlir::cast<mlir::OpResult>(value)
-                                             .getResultNumber()]);
+      out = freeOnEachWay(loop.getInitArgs()[mlir::cast<mlir::OpResult>(value)
+                                                 .getResultNumber()]);
     } else if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(def);
                branch && !branch.getElseRegion().empty()) {
       // Later by what the arm that gives it last is, on each way.
       unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
       std::optional<Time> at = freeAt(value);
-      std::optional<FreeBySet> then =
-          freeBySet(branch.thenYield().getOperand(index));
-      std::optional<FreeBySet> other =
-          freeBySet(branch.elseYield().getOperand(index));
+      std::optional<Free> then =
+          freeOnEachWay(branch.thenYield().getOperand(index));
+      std::optional<Free> other =
+          freeOnEachWay(branch.elseYield().getOperand(index));
       if (at && then && other) {
-        out.emplace(std::max(then->size(), other->size()), 0);
-        for (size_t set = 0; set < out->size(); ++set)
-          (*out)[set] = std::max((*then)[set & (then->size() - 1)],
-                                 (*other)[set & (other->size() - 1)]);
-        const int64_t apart = at->base - out->front();
-        for (int64_t &free : *out)
-          free += apart;
+        out = latestOf(*then, *other);
+        const int64_t apart = at->base - out->at(0);
+        for (pulse::LaterTerm &term : out->terms)
+          term.cycles += apart;
       }
     } else if (std::optional<Time> at = freeAt(value)) {
       unsigned index =
@@ -1206,8 +1271,8 @@ private:
         for (mlir::Operation &op : loop.getBody()->without_terminator())
           if (pulse::isLeaveIf(&op))
             leave = &op;
-      out =
-          def ? movedBy(at->base, leave ? leave : def) : FreeBySet(1, at->base);
+      out = def ? laterBy(at->base, leave ? leave : def)
+                : Free{0, {{0, 0, at->base}}};
       auto number =
           leave
               ? leave->getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr)
@@ -1215,19 +1280,102 @@ private:
       auto runOut = leave ? leave->getAttrOfType<mlir::DenseI64ArrayAttr>(
                                 pulse::kRunOutReadyAttr)
                           : mlir::DenseI64ArrayAttr();
-      if (number && runOut && index < runOut.size()) {
-        // Where the loop itself runs out: its own rounds later too.
-        size_t own = size_t(1) << number.getInt();
-        FreeBySet all(own << 1, 0);
-        for (size_t set = 0; set < all.size(); ++set)
-          all[set] =
-              (*out)[set & (out->size() - 1)] +
-              (set & own ? std::max<int64_t>(0, runOut[index] - at->base) : 0);
+      if (number && runOut && index < runOut.size() && number.getInt() >= 0 &&
+          number.getInt() < pulse::kMostRunOutLoops) {
+        // Left in a later round, or run out: its own rounds later too.
+        const uint64_t own = uint64_t(1) << number.getInt();
+        Free all{static_cast<size_t>(number.getInt()) + 1, {}};
+        for (uint64_t set = 0; set < own; ++set) {
+          size_t from = all.terms.size();
+          out->appendOn(set, all.terms);
+          size_t to = all.terms.size();
+          for (size_t k = from; k < to; ++k) {
+            pulse::LaterTerm ran = all.terms[k];
+            all.terms[k].rounds |= own;
+            ran.out |= own;
+            ran.cycles += std::max<int64_t>(0, runOut[index] - at->base);
+            all.terms.push_back(std::move(ran));
+          }
+        }
         out = std::move(all);
       }
     }
     freeOnWays[value] = out;
     return out;
+  }
+
+  /// `change`, made once `line` is free or with `pulse`, waits for the loops
+  /// left at run time that what gives the line, or the pulse, waits for
+  /// (pulse::kWaitsForLeftAttr), where they hold no line of the controller
+  /// of its tone.
+  [[gnu::cold, gnu::noinline]] void
+  noteWaits(mlir::Operation *change, mlir::Value line, mlir::Operation *pulse) {
+    auto module = change->getParentOfType<mlir::ModuleOp>();
+    const pulse::Controllers controllers(module);
+    if (!controllers.enabled() || controllers.count() < 2)
+      return;
+    pulse::AllocationTracer trace;
+    const int64_t owner = controllers.of(change->getOperand(0), trace);
+    if (owner < 0)
+      return;
+    // What gives the line: the op, the arms of an if, what a loop starts from.
+    std::set<int64_t> waits;
+    llvm::SmallVector<mlir::Value, 4> work{line};
+    llvm::SmallPtrSet<void *, 8> seen;
+    auto note = [&](mlir::Operation *op) {
+      if (auto by = op->getAttrOfType<mlir::DenseI64ArrayAttr>(
+              pulse::kWaitsForLeftAttr))
+        waits.insert(by.asArrayRef().begin(), by.asArrayRef().end());
+    };
+    note(change);
+    if (pulse && pulse->getOperand(0) == line)
+      note(pulse);
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      if (!seen.insert(value.getAsOpaquePointer()).second)
+        continue;
+      mlir::Operation *def = value.getDefiningOp();
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value))
+        if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+                argument.getOwner()->getParentOp());
+            loop && argument.getArgNumber() > 0)
+          work.push_back(loop.getInitArgs()[argument.getArgNumber() - 1]);
+      if (!def)
+        continue;
+      note(def);
+      unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def);
+          branch && !branch.getElseRegion().empty()) {
+        work.push_back(branch.thenYield().getOperand(index));
+        work.push_back(branch.elseYield().getOperand(index));
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+        work.push_back(loop.getInitArgs()[index]);
+        work.push_back(loop.getBody()->getTerminator()->getOperand(index));
+      }
+    }
+    if (waits.empty())
+      return;
+    llvm::SmallVector<int64_t, 2> own;
+    module.walk([&](mlir::Operation *leave) {
+      auto number =
+          pulse::isLeaveIf(leave)
+              ? leave->getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr)
+              : mlir::IntegerAttr();
+      if (!number || !waits.count(number.getInt()))
+        return;
+      if (llvm::none_of(leave->getOperands().drop_front(),
+                        [&](mlir::Value value) {
+                          return pulse::isShiftedLine(value.getType()) &&
+                                 controllers.of(value, trace) == owner;
+                        }))
+        own.push_back(number.getInt());
+    });
+    llvm::sort(own);
+    if (own.empty())
+      change->removeAttr(pulse::kWaitsForLeftAttr);
+    else
+      change->setAttr(pulse::kWaitsForLeftAttr,
+                      mlir::DenseI64ArrayAttr::get(change->getContext(), own));
   }
 
   /// Sets the time of `change`, placed at `placed` from `source`, in each
@@ -5376,7 +5524,8 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
           placement.place(op, lines->at(op), lines->opener(op),
                           lines->inOpeningLoop(op));
           if (pulse::leaveIfVerified()) [[unlikely]]
-            placement.noteRanOut(op, lines->at(op));
+            if (mlir::failed(placement.noteLater(op, lines->at(op))))
+              module->setAttr(kNotOnEachWayAttr, mark);
         }
         changes = true;
       }
@@ -5486,6 +5635,9 @@ struct PulseFrameChangesPass
     }
     // An unchanged module needs no verifying again.
     bool placed = placeAndMark<true>(module, readoutLatency);
+    if (pulse::leaveIfVerified() && module->hasAttr(kNotOnEachWayAttr))
+        [[unlikely]]
+      return signalPassFailure();
     if (pulse::saysCouplingLines(module) &&
         mlir::failed(pulse::coupled::refuseFollowedInsidePump(module)))
       return signalPassFailure();

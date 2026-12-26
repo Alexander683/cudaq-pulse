@@ -83,6 +83,9 @@ static void runOut(pulse::LeaveIfOp leave) {
   for (mlir::NamedAttribute attribute : loop->getAttrs())
     kept->setAttr(attribute.getName(), attribute.getValue());
   kept->setAttr(pulse::kRunOutAttr, mlir::UnitAttr::get(builder.getContext()));
+  // A refusal that names the loop names the kernel line of its break.
+  if (mlir::isa<mlir::FileLineColLoc>(leave->getLoc()))
+    kept->setLoc(leave->getLoc());
   // And on the module: it leaves a loop at run time, which the controller
   // export does not carry (PulseModule::leaves_loops asks it).
   if (auto module = kept->getParentOfType<mlir::ModuleOp>())

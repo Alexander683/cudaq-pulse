@@ -7,13 +7,18 @@
 #pragma once
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Operation.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <iterator>
 #include <optional>
+#include <utility>
 
 namespace pulse {
 
@@ -79,15 +84,10 @@ inline constexpr llvm::StringLiteral kLeftNumberAttr = "pulse.left_number";
 /// when the loop runs its rounds out, by result (-1: an untimed one), as
 /// pulse.leave_ready gives it for the loop left in its first round.
 inline constexpr llvm::StringLiteral kRunOutReadyAttr = "pulse.run_out_ready";
-/// On a scheduled op after a loop left at run time: for each set of such
-/// loops before it that run their rounds out, the others left in a round,
-/// how many cycles later than placed the op starts. Indexed by the set, a
-/// bit per loop by its number (kLeftNumberAttr): bit k for loop k, 2**n
-/// entries for the n such loops before the op, entry 0 (none runs out) 0.
-/// Each set has its own, as what follows meets the lines of other loops
-/// and controllers on each: the cycles of two loops do not add up. Absent
-/// where that is 0 for every set.
-inline constexpr llvm::StringLiteral kRanOutCyclesAttr = "pulse.ran_out_cycles";
+/// On a scheduled op after loops left at run time: how many cycles later
+/// than placed it starts on each way out of them (LaterCycles). Absent where
+/// no way out moves it.
+inline constexpr llvm::StringLiteral kLaterCyclesAttr = "pulse.later_cycles";
 
 /// On a scheduled op after a loop left at run time: how much later than
 /// placed its last execution is at most, whichever round each such loop
@@ -104,29 +104,151 @@ inline constexpr llvm::StringLiteral kLatestReadyAttr = "pulse.latest_ready";
 inline constexpr llvm::StringLiteral kWaitsForLeftAttr = "pulse.waits_for_left";
 
 /// The most loops left at run time whose rounds can run out that a
-/// function's schedule counts the sets of (kRanOutCyclesAttr).
+/// function's schedule counts the sets of (kLaterCyclesAttr).
 inline constexpr int64_t kMostRunOutLoops = 8;
 
-/// kRanOutCyclesAttr of `op`: empty where it has none.
-inline llvm::ArrayRef<int64_t> ranOutCycles(mlir::Operation *op) {
-  if (auto by = op->getAttrOfType<mlir::DenseI64ArrayAttr>(kRanOutCyclesAttr))
-    return by.asArrayRef();
-  return {};
+/// One of the times an op after loops left at run time waits for, against
+/// where it is placed, on the ways out where the loops in `out` run their
+/// rounds out and the others are left in a round (each a bit per loop, by
+/// kLeftNumberAttr): it is there `cycles` later than placed, and later by
+/// the rounds before the one each loop in `rounds` is left in; in iteration
+/// (i0, i1, ...) of the loops around the op, by i0 * periods[0] + ... more.
+struct LaterTerm {
+  uint64_t out = 0;
+  uint64_t rounds = 0;
+  int64_t cycles = 0;
+  llvm::SmallVector<int64_t, 1> periods = {};
+
+  /// Whether this is no earlier than `other` on every way out and iteration.
+  bool covers(const LaterTerm &other) const {
+    if (out != other.out || (other.rounds & ~rounds) != 0 ||
+        cycles < other.cycles)
+      return false;
+    for (size_t k = 0; k < std::max(periods.size(), other.periods.size()); ++k)
+      if ((k < periods.size() ? periods[k] : 0) <
+          (k < other.periods.size() ? other.periods[k] : 0))
+        return false;
+    return true;
+  }
+};
+
+/// Drop each of `terms` that another covers.
+inline void dropCovered(llvm::SmallVectorImpl<LaterTerm> &terms) {
+  llvm::SmallVector<LaterTerm, 4> kept;
+  for (LaterTerm &term : terms) {
+    if (llvm::any_of(
+            kept, [&](const LaterTerm &other) { return other.covers(term); }))
+      continue;
+    llvm::erase_if(kept,
+                   [&](const LaterTerm &other) { return term.covers(other); });
+    kept.push_back(std::move(term));
+  }
+  terms.assign(std::make_move_iterator(kept.begin()),
+               std::make_move_iterator(kept.end()));
 }
 
-/// How many cycles later than placed `op` starts where the loops left at
-/// run time in `set` (a bit per loop number) run their rounds out, the
-/// others left in a round. A loop after `op` does not move it.
-inline int64_t ranOutFor(mlir::Operation *op, uint64_t set) {
-  llvm::ArrayRef<int64_t> by = ranOutCycles(op);
-  return by.empty() ? 0 : by[set & (by.size() - 1)];
-}
+/// kLaterCyclesAttr of an op, read: on a way out it starts as much later
+/// than placed as the latest of the terms of the loops that run out there
+/// says, and never earlier. A time that does not move with a loop, as where
+/// a line of another controller is busy for longer, is so taken up by the
+/// rounds before the op moves with them: a term of cycles below 0. Held as
+/// the number of loops before the op, the number of loops around it that
+/// `periods` counts, and each term, by `out`.
+class LaterCycles {
+public:
+  LaterCycles() = default;
+  explicit LaterCycles(mlir::Operation *op) {
+    auto attr = op->getAttrOfType<mlir::DenseI64ArrayAttr>(kLaterCyclesAttr);
+    if (!attr || attr.size() < 2)
+      return;
+    llvm::ArrayRef<int64_t> all = attr.asArrayRef();
+    if (all[0] < 0 || all[0] > kMostRunOutLoops || all[1] < 0 ||
+        all[1] > static_cast<int64_t>(all.size()) ||
+        (all.size() - 2) % (3 + all[1]) != 0)
+      return;
+    raw = all;
+  }
+
+  bool empty() const { return raw.empty(); }
+  /// The loops left at run time before the op.
+  size_t loops() const { return raw.empty() ? 0 : raw[0]; }
+  size_t size() const { return raw.empty() ? 0 : (raw.size() - 2) / width(); }
+  LaterTerm operator[](size_t k) const {
+    llvm::ArrayRef<int64_t> term = raw.slice(2 + k * width(), width());
+    return {static_cast<uint64_t>(term[0]), static_cast<uint64_t>(term[1]),
+            term[2], llvm::SmallVector<int64_t, 1>(term.drop_front(3))};
+  }
+  /// The array itself: two ops of equal arrays move alike.
+  llvm::ArrayRef<int64_t> array() const { return raw; }
+  /// Whether the op moves by other cycles in one iteration of a loop around
+  /// it than in another.
+  bool byIteration() const { return !raw.empty() && raw[1] > 0; }
+
+  /// How many cycles later than placed the op starts where the loops in
+  /// `out` run their rounds out, every other loop k left `rounds[k]` cycles
+  /// of rounds after its first, in `iteration` of the loops around it. A
+  /// loop after the op does not move it.
+  int64_t on(uint64_t out, llvm::ArrayRef<int64_t> rounds,
+             llvm::ArrayRef<int64_t> iteration = {}) const {
+    if (raw.empty())
+      return 0;
+    out &= (uint64_t(1) << raw[0]) - 1;
+    int64_t most = 0;
+    for (size_t at = 2; at < raw.size(); at += width()) {
+      if (static_cast<uint64_t>(raw[at]) != out)
+        continue;
+      int64_t later = raw[at + 2];
+      for (size_t k = 0; k < rounds.size(); ++k)
+        if ((static_cast<uint64_t>(raw[at + 1]) >> k) & 1)
+          later += rounds[k];
+      for (size_t k = 0;
+           k < static_cast<size_t>(raw[1]) && k < iteration.size(); ++k)
+        later += raw[at + 3 + k] * iteration[k];
+      most = std::max(most, later);
+    }
+    return most;
+  }
+
+  /// The attribute that holds `terms`, of an op after `loops` such loops;
+  /// null where none moves it.
+  static mlir::DenseI64ArrayAttr get(mlir::MLIRContext *context, size_t loops,
+                                     llvm::SmallVectorImpl<LaterTerm> &terms) {
+    dropCovered(terms);
+    size_t levels = 0;
+    llvm::erase_if(terms, [&](const LaterTerm &term) {
+      return term.rounds == 0 && term.cycles <= 0 &&
+             llvm::all_of(term.periods, [](int64_t by) { return by <= 0; });
+    });
+    for (const LaterTerm &term : terms)
+      for (size_t k = 0; k < term.periods.size(); ++k)
+        if (term.periods[k] != 0)
+          levels = std::max(levels, k + 1);
+    if (terms.empty())
+      return {};
+    llvm::stable_sort(terms, [](const LaterTerm &a, const LaterTerm &b) {
+      return std::pair(a.out, a.rounds) < std::pair(b.out, b.rounds);
+    });
+    llvm::SmallVector<int64_t, 16> all{static_cast<int64_t>(loops),
+                                       static_cast<int64_t>(levels)};
+    for (const LaterTerm &term : terms) {
+      all.append({static_cast<int64_t>(term.out),
+                  static_cast<int64_t>(term.rounds), term.cycles});
+      for (size_t k = 0; k < levels; ++k)
+        all.push_back(k < term.periods.size() ? term.periods[k] : 0);
+    }
+    return mlir::DenseI64ArrayAttr::get(context, all);
+  }
+
+private:
+  size_t width() const { return 3 + static_cast<size_t>(raw[1]); }
+  llvm::ArrayRef<int64_t> raw;
+};
 
 /// How many cycles later than placed `op` starts where every loop left at
 /// run time before it runs its rounds out.
-inline int64_t ranOutAll(mlir::Operation *op) {
-  llvm::ArrayRef<int64_t> by = ranOutCycles(op);
-  return by.empty() ? 0 : by.back();
+inline int64_t ranOutAll(mlir::Operation *op,
+                         llvm::ArrayRef<int64_t> iteration = {}) {
+  return LaterCycles(op).on(~uint64_t(0), {}, iteration);
 }
 
 /// On an scf.for that pulse-run-out-loops made of a loop that is left at

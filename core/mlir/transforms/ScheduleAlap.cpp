@@ -2308,9 +2308,15 @@ inline constexpr llvm::StringLiteral kRunOutShiftAttr = "pulse.run_out_shift";
 /// it), left in its last, run to the end of its rounds, or (Far) left later
 /// than anything else in the program ends, which moves what waits for the
 /// loop and nothing else.
-enum class LeftWay : uint8_t { First, Last, Out, Far };
-/// How much later than its first round LeftWay::Far leaves a loop: far past
-/// the end of any program that runs.
+/// each `later` cycles later on top (First: in a later round; far past
+/// anything else the op after it waits for, what of its start moves with the
+/// loop; placeWays).
+struct LeftWay {
+  enum Kind : uint8_t { First, Last, Out } kind = First;
+  int64_t later = 0;
+};
+/// How much later placeWays leaves a loop to find what moves with it: far
+/// past the end of any program that runs.
 constexpr int64_t kFarLeft = int64_t(1) << 56;
 
 /// A measurement or a value computed from one that `leave` takes and gives
@@ -11104,18 +11110,17 @@ private:
     auto found = leaveFirst.find(leave.getOperation());
     if (found == leaveFirst.end())
       return;
-    const LeftWay way = ways.empty() ? LeftWay::First : ways[leftSeen++];
+    const LeftWay on = ways.empty() ? LeftWay() : ways[leftSeen++];
+    const LeftWay::Kind way = on.kind;
     int64_t at = found->second;
     int64_t most = 0;
     // The rounds from the first to the last, once the schedule placed them.
-    int64_t rounds = 0;
+    int64_t rounds = on.later;
     if (way == LeftWay::Last)
       if (llvm::ArrayRef<int64_t> periods = leave.getPeriodCycles();
           !periods.empty())
         rounds =
             (pulse::constantTripCount(loop).value_or(1) - 1) * periods.front();
-    if (way == LeftWay::Far)
-      rounds = kFarLeft;
     llvm::SmallVector<int64_t, 4> placed, runOut, &given = leftGiven[leave];
     given.clear();
     // Each line takes its own controller's exit cycles, here too where the
@@ -11159,8 +11164,8 @@ private:
           placed.push_back(-1);
           runOut.push_back(-1);
           given.push_back(-1);
-          if (!atItsEnd) {
-            Outcome outcome = first.outcome;
+          if (!atItsEnd || on.later != 0) {
+            Outcome outcome = atItsEnd ? outcomeOf(result) : first.outcome;
             for (auto &entry : outcome)
               entry.second += later;
             setOutcome(result, std::move(outcome));
@@ -11172,6 +11177,8 @@ private:
         runOut.push_back(std::max(ready(result), first.ready));
         if (!atItsEnd)
           readyAt[result] = first.ready + later;
+        else if (on.later != 0)
+          readyAt[result] = runOut.back() + later;
         given.push_back(ready(result));
         continue;
       }
@@ -11189,7 +11196,7 @@ private:
       leftLoopEnds[result] = ready(result);
       runOut.push_back(ranOut);
       placed.push_back(there);
-      readyAt[result] = way == LeftWay::Out ? ranOut : there + rounds;
+      readyAt[result] = (way == LeftWay::Out ? ranOut : there) + rounds;
       given.push_back(ready(result));
     }
     if (!ways.empty())
@@ -18527,32 +18534,42 @@ addRoundsAsked(mlir::Operation *root,
 
 /// After the schedule `base` of `region`, which keeps loops left at run
 /// time, is written: each such loop is numbered (pulse::kLeftNumberAttr),
-/// and what each way out of them does to each op after one is noted on it.
-/// The schedule places an op for every loop left in its first round. Left in
-/// a later round, what follows a loop starts that many of its periods
-/// later; where loops run their rounds out, each op by its own cycles, for
-/// each set of the loops that does (pulse::kRanOutCyclesAttr). So the
-/// region is scheduled again for each set (`run`, late: backward too), with
-/// what those loops give where their last round leaves it, and each op
-/// moves by what that places it later than `base`: lines that meet after a
-/// loop, the arms of an if and what its condition waits for, grids and the
-/// slack of lines from before the loops are all as the schedule has them.
+/// and where each way out of them starts each op after one is noted on it
+/// (pulse::kLaterCyclesAttr). The schedule places an op for every loop left
+/// in its first round. An op starts once the latest thing it waits for is
+/// there: a chain of ops from one of the loops, or from several in turn,
+/// moves with the rounds before the one each is left in; one from before
+/// them, as a line of another controller that is busy for longer or an
+/// answer that is not in yet, does not. So its start on any way out is the
+/// latest of a few times, one for each set of loops that move it together.
+/// The region is scheduled again (`run`, late: backward too) with the loops
+/// of a set left so much later that only what moves with them decides an
+/// op's start: that start less the cycles they were left later by is the
+/// set's time. One run with every loop later is enough where each op moves
+/// by all of it; the other sets are run where one does not. The same is done
+/// for each set of the loops that run their rounds out, with what those give
+/// where their last round leaves it. Lines that meet after a loop, the arms
+/// of an if and what its condition waits for, grids and the slack of lines
+/// from before the loops are all as the schedule has them.
 /// How much later than placed an op's last execution is at most
-/// (pulse::kLatestLeftAttr), and where each loop gives its values at the
-/// latest (pulse::kLatestReadyAttr), come from the ways where each loop is
-/// left in its last round or runs out, which hold the longest. Under
-/// several controllers, a pulse that waits for a loop which holds no line of
-/// its controller names it (pulse::kWaitsForLeftAttr): one that moves with
-/// that loop however late it is left. Fails past pulse::kMostRunOutLoops
-/// loops.
+/// (pulse::kLatestLeftAttr) is its time where each loop is left in its last
+/// round or runs out, which hold the longest; where each loop gives its
+/// values at the latest (pulse::kLatestReadyAttr) comes from those ways too.
+/// Under several controllers, a pulse that waits for a loop which holds no line
+/// of its controller names it (pulse::kWaitsForLeftAttr): one that moves with
+/// that loop however late it is left. Sets `tooLate` where, scheduled
+/// backward, an op ends by the earlier of two things that move apart, which
+/// is no latest time of the sets. Fails past pulse::kMostRunOutLoops loops,
+/// and where rounds of a loop would take an op off its controller's grid.
 template <bool Gridded, typename Run>
 [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
 placeWays(mlir::Region &region, mlir::Operation *root,
           const Scheduler<Gridded> &base, bool late,
-          const pulse::Controllers &controllers, Run run) {
+          const pulse::LineGrid &grid, const pulse::Controllers &controllers,
+          Run run, bool &tooLate) {
   mlir::Builder builder(region.getContext());
   region.walk([](mlir::Operation *op) {
-    for (llvm::StringRef name : {llvm::StringRef(pulse::kRanOutCyclesAttr),
+    for (llvm::StringRef name : {llvm::StringRef(pulse::kLaterCyclesAttr),
                                  llvm::StringRef(pulse::kLatestLeftAttr),
                                  llvm::StringRef(pulse::kLatestReadyAttr),
                                  llvm::StringRef(pulse::kWaitsForLeftAttr)})
@@ -18570,7 +18587,7 @@ placeWays(mlir::Region &region, mlir::Operation *root,
     bool timed;
     int64_t start = 0, duration = 0;
     llvm::SmallVector<int64_t, 2> periods = {};
-    llvm::SmallVector<int64_t, 4> by = {};
+    llvm::SmallVector<pulse::LaterTerm, 4> later = {};
     int64_t latest = 0;
     llvm::SmallVector<int64_t, 2> waits = {};
   };
@@ -18622,13 +18639,21 @@ placeWays(mlir::Region &region, mlir::Operation *root,
   if (leaves.empty())
     return mlir::success();
   const size_t count = leaves.size();
-  // `op`'s start in the first round of the loops around it, as `way` places
-  // it, and how much later its last execution is than in `base`.
+
+  // How much later `way` places an op than `base`: its start in the first
+  // round of the loops around it, and each round of theirs. `alike` false:
+  // the rounds of a loop after the first, not left at run time, are placed
+  // unlike each other on this way, and `first` is the first execution's.
+  struct Moved {
+    bool alike = true;
+    int64_t first = 0;
+    llvm::SmallVector<int64_t, 1> periods = {};
+  };
   auto placeAs = [&](const Placed &each, const Scheduler<Gridded> &way,
                      const ExtrapolationsByLoop &extrapolationsByLoop) {
-    std::pair<int64_t, int64_t> moved{0, 0};
+    Moved moved;
     if (!each.timed) {
-      moved.first = moved.second = madeIn(way, each.op) - each.start;
+      moved.first = madeIn(way, each.op) - each.start;
       return moved;
     }
     auto found = way.samples.find(each.op);
@@ -18638,25 +18663,19 @@ placeWays(mlir::Region &region, mlir::Operation *root,
                              extrapolationsByLoop, way.covers);
     std::optional<int64_t> start = pulse::startCycles(each.op);
     llvm::SmallVector<int64_t, 2> periods(pulse::periodCycles(each.op));
-    // Rounds of a loop after it that this way places unlike each other: the
-    // op moves as its first execution does.
     if (apart && !found->second.empty()) {
+      moved.alike = false;
       start = found->second.front().start;
       periods = each.periods;
     }
     pulse::setTiming(each.op, each.start, each.duration, each.periods);
     if (!start)
       return moved;
-    moved.first = moved.second = *start - each.start;
-    auto loops = pulse::enclosingLoops(each.op, root);
-    for (size_t level = 0; level < loops.size() && level < periods.size() &&
-                           level < each.periods.size();
-         ++level)
-      moved.second +=
-          (std::max<int64_t>(pulse::constantTripCount(loops[level]).value_or(1),
-                             1) -
-           1) *
-          (periods[level] - each.periods[level]);
+    moved.first = *start - each.start;
+    for (auto [now, placed] : llvm::zip(periods, each.periods))
+      moved.periods.push_back(now - placed);
+    if (llvm::all_of(moved.periods, [](int64_t by) { return by == 0; }))
+      moved.periods.clear();
     return moved;
   };
   // Where each loop gives its values at the latest.
@@ -18671,21 +18690,37 @@ placeWays(mlir::Region &region, mlir::Operation *root,
         most = std::max(most, at);
     }
   };
-  // Each set of the loops that runs out.
-  const size_t sets = size_t(1) << count;
-  llvm::SmallVector<LeftWay, 8> ways(count, LeftWay::First);
-  for (Placed &each : after)
-    each.by.assign(size_t(1) << each.before, 0);
-  // Left in its last round or run out, whichever gives every value later:
-  // one of them where one does, else both.
-  llvm::SmallVector<llvm::SmallVector<LeftWay, 2>, 8> longest(count);
+
+  // The loops of more than one round, a bit each, and of each the cycles
+  // from one round to the next, how many rounds later it can be left, and how
+  // much later than its first round `run` leaves it to find what moves with
+  // it: whole rounds, on every grid.
+  uint64_t counted = 0;
+  llvm::SmallVector<int64_t, 8> period(count, 0), most(count, 0),
+      far(count, kFarLeft);
+  const int64_t step = Gridded ? grid.lcm() : 1;
   for (size_t k = 0; k < count; ++k) {
     auto loop = mlir::cast<mlir::scf::ForOp>(leaves[k]->getParentOp());
-    int64_t rounds =
-        std::max<int64_t>(pulse::constantTripCount(loop).value_or(1) - 1, 0) *
-        (leaves[k].getPeriodCycles().empty()
-             ? 0
-             : leaves[k].getPeriodCycles().front());
+    most[k] =
+        std::max<int64_t>(pulse::constantTripCount(loop).value_or(1) - 1, 0);
+    if (!leaves[k].getPeriodCycles().empty())
+      period[k] = leaves[k].getPeriodCycles().front();
+    if (most[k] > 0 && period[k] > 0)
+      counted |= uint64_t(1) << k;
+    int64_t whole = std::max<int64_t>(period[k], 1);
+    whole = whole / std::gcd(whole, step);
+    if (whole <= kFarLeft / step)
+      whole *= step;
+    far[k] = std::max<int64_t>(kFarLeft / whole, 1) * whole;
+  }
+  const size_t sets = size_t(1) << count;
+  llvm::SmallVector<LeftWay, 8> ways(count);
+
+  // Left in its last round or run out, whichever gives every value later:
+  // one of them where one does, else both.
+  llvm::SmallVector<llvm::SmallVector<LeftWay::Kind, 2>, 8> longest(count);
+  for (size_t k = 0; k < count; ++k) {
+    int64_t rounds = most[k] * period[k];
     auto placed =
         leaves[k]->getAttrOfType<mlir::DenseI64ArrayAttr>(kLeaveReadyAttr);
     auto runOut = leaves[k]->getAttrOfType<mlir::DenseI64ArrayAttr>(
@@ -18705,39 +18740,143 @@ placeWays(mlir::Region &region, mlir::Operation *root,
   const bool outIsLongest = llvm::all_of(longest, [](const auto &options) {
     return options.size() == 1 && options.front() == LeftWay::Out;
   });
-  for (size_t set = 1; set < sets; ++set) {
+
+  // Schedules the region with the loops of `out` run out, those of `later`
+  // far later, and gives each op after them to `with`, with how it is moved.
+  auto placeWith = [&](uint64_t out, uint64_t later, auto with) {
     for (size_t k = 0; k < count; ++k)
-      ways[k] = (set >> k) & 1 ? LeftWay::Out : LeftWay::First;
+      ways[k] = {(out >> k) & 1 ? LeftWay::Out : LeftWay::First,
+                 (later >> k) & 1 ? far[k] : 0};
     auto way = run(ways, late);
     if (!way)
-      return mlir::failure();
+      return false;
     ExtrapolationsByLoop extrapolationsByLoop(way->extrapolations);
-    const bool most = outIsLongest && set + 1 == sets;
-    for (Placed &each : after) {
-      // A loop after the op does not move it.
-      if (set >= each.by.size() && !most)
-        continue;
-      auto [first, last] = placeAs(each, *way, extrapolationsByLoop);
-      if (set < each.by.size())
-        each.by[set] = std::max<int64_t>(0, first);
-      if (most)
-        each.latest = std::max(each.latest, last);
-    }
-    if (most)
+    for (Placed &each : after)
+      with(each, placeAs(each, *way, extrapolationsByLoop));
+    if (outIsLongest && out + 1 == sets && later == 0)
       noteLatest(*way);
+    return true;
+  };
+  auto farBy = [&](uint64_t later) {
+    int64_t by = 0;
+    for (size_t k = 0; k < count; ++k)
+      if ((later >> k) & 1)
+        by += far[k];
+    return by;
+  };
+  // The time of the set `later` of an op so moved, on the ways where the
+  // loops of `out` run out, `outLater` of them moved later too.
+  bool unlike = false;
+  auto noteTerm = [&](Placed &each, uint64_t out, uint64_t outLater,
+                      uint64_t later, const Moved &moved) {
+    if (!moved.alike) {
+      unlike = true;
+      return;
+    }
+    const uint64_t before = (uint64_t(1) << each.before) - 1;
+    later &= before;
+    pulse::LaterTerm term{out, later,
+                          moved.first - farBy(later | (outLater & before)),
+                          moved.periods};
+    // One no way out reaches: the op does not wait for some loop of the set.
+    int64_t reach = term.cycles;
+    for (size_t k = 0; k < each.before; ++k)
+      if ((later >> k) & 1)
+        reach = addSaturating(reach, most[k] * period[k]);
+    if (!term.periods.empty())
+      for (auto [loop, by] :
+           llvm::zip(pulse::enclosingLoops(each.op, root), term.periods))
+        reach = addSaturating(
+            reach, std::max<int64_t>(by, 0) *
+                       std::max<int64_t>(
+                           pulse::constantTripCount(loop).value_or(1) - 1, 0));
+    if (reach <= 0)
+      return;
+    each.later.push_back(std::move(term));
+  };
+  auto within = [](const Placed &each, uint64_t set) {
+    return (set >> each.before) == 0;
+  };
+
+  bool anyLoose = false;
+  for (uint64_t out = 0; out < sets; ++out) {
+    // Where these run out and the others are left in their first rounds.
+    llvm::SmallVector<Moved, 0> here;
+    bool apart = false;
+    if (out != 0) {
+      here.reserve(after.size());
+      if (!placeWith(out, 0, [&](Placed &each, Moved moved) {
+            if (within(each, out)) {
+              apart |= !moved.alike;
+              if (moved.alike)
+                noteTerm(each, out, 0, 0, moved);
+            }
+            here.push_back(std::move(moved));
+          }))
+        return mlir::failure();
+    }
+    // Where the others are left later, all of them: enough where each op is
+    // later by all of it.
+    const uint64_t others = counted & ~out;
+    bool loose = false;
+    if (others != 0) {
+      size_t at = 0;
+      if (!placeWith(out, others, [&](Placed &each, const Moved &moved) {
+            size_t place = at++;
+            const uint64_t before = others & ((uint64_t(1) << each.before) - 1);
+            if (!within(each, out) || before == 0)
+              return;
+            noteTerm(each, out, 0, others, moved);
+            const Moved none;
+            const Moved &from = out ? here[place] : none;
+            loose |= !moved.alike || !from.alike ||
+                     moved.first - farBy(before) != from.first ||
+                     moved.periods != from.periods;
+          }))
+        return mlir::failure();
+    }
+    anyLoose |= loose;
+    if (loose)
+      for (uint64_t later = (others - 1) & others; later != 0;
+           later = (later - 1) & others)
+        if (!placeWith(out, later, [&](Placed &each, const Moved &moved) {
+              if (within(each, out | later))
+                noteTerm(each, out, 0, later, moved);
+            }))
+          return mlir::failure();
+    // An op in a loop after them whose rounds these ways place unlike each
+    // other, as a time that moves with the loops run out catches up with one
+    // that does not, or falls behind it: each time on its own.
+    if (apart) {
+      for (uint64_t outLater = out; outLater != 0;
+           outLater = (outLater - 1) & out)
+        for (uint64_t later = others;; later = (later - 1) & others) {
+          if (!placeWith(out, outLater | later,
+                         [&](Placed &each, const Moved &moved) {
+                           if (within(each, out | later) &&
+                               !here[&each - after.data()].alike)
+                             noteTerm(each, out, outLater, later, moved);
+                         }))
+            return mlir::failure();
+          if (later == 0)
+            break;
+        }
+    }
   }
+  if (unlike)
+    return leaves.front().emitError(
+        "a loop after this one, which is left at run time, does not repeat "
+        "alike on every way out of it, and the schedule passes do not take a "
+        "round off it for one way out: sync its lines in each round, or give "
+        "its rounds the same shape");
   if (!outIsLongest) {
     llvm::SmallVector<size_t, 8> chosen(count, 0);
     while (true) {
       for (size_t k = 0; k < count; ++k)
-        ways[k] = longest[k][chosen[k]];
+        ways[k] = {longest[k][chosen[k]], 0};
       auto way = run(ways, late);
       if (!way)
         return mlir::failure();
-      ExtrapolationsByLoop extrapolationsByLoop(way->extrapolations);
-      for (Placed &each : after)
-        each.latest = std::max(
-            each.latest, placeAs(each, *way, extrapolationsByLoop).second);
       noteLatest(*way);
       size_t k = 0;
       while (k < count && ++chosen[k] == longest[k].size())
@@ -18746,10 +18885,133 @@ placeWays(mlir::Region &region, mlir::Operation *root,
         break;
     }
   }
+  llvm::SmallVector<int64_t, 8> last(count);
+  for (size_t k = 0; k < count; ++k)
+    last[k] = most[k] * period[k];
+  for (Placed &each : after)
+    if (mlir::DenseI64ArrayAttr by = pulse::LaterCycles::get(
+            builder.getContext(), each.before, each.later)) {
+      // A schedule block's ops move with it.
+      each.op->walk([&](mlir::Operation *op) {
+        op->setAttr(pulse::kLaterCyclesAttr, by);
+      });
+      // Its last execution, each loop left in its last round or run out.
+      llvm::SmallVector<int64_t, 2> iteration;
+      for (mlir::scf::ForOp loop : pulse::enclosingLoops(each.op, root))
+        iteration.push_back(std::max<int64_t>(
+            pulse::constantTripCount(loop).value_or(1) - 1, 0));
+      const pulse::LaterCycles later(each.op);
+      for (uint64_t out = 0; out < uint64_t(1) << each.before; ++out)
+        each.latest = std::max(each.latest, later.on(out, last, iteration));
+    }
+
+  // Whether the schedule places every op where its times say, with the loops
+  // of `out` run out and each other loop k left in round `left[k]`.
+  auto holds = [&](uint64_t out,
+                   llvm::ArrayRef<int64_t> left) -> std::optional<bool> {
+    llvm::SmallVector<int64_t, 8> rounds(count, 0);
+    for (size_t k = 0; k < count; ++k) {
+      bool runs = (out >> k) & 1;
+      rounds[k] = runs ? 0 : left[k] * period[k];
+      ways[k] = {runs ? LeftWay::Out : LeftWay::First, rounds[k]};
+    }
+    auto way = run(ways, late);
+    if (!way)
+      return std::nullopt;
+    ExtrapolationsByLoop extrapolationsByLoop(way->extrapolations);
+    return llvm::all_of(after, [&](const Placed &each) {
+      Moved moved = placeAs(each, *way, extrapolationsByLoop);
+      return moved.first == pulse::LaterCycles(each.op).on(out, rounds);
+    });
+  };
+  // Rounds that are not whole steps of every grid: an op of another
+  // controller, rounded up to its own, is not a round later for each. The
+  // rounds until the two meet again are each looked at.
+  constexpr int64_t kMostLooked = 64;
+  if (step > 1)
+    for (size_t k = 0; k < count; ++k) {
+      if (!((counted >> k) & 1) || period[k] % step == 0)
+        continue;
+      int64_t until = std::min(most[k], step / std::gcd(step, period[k]) - 1);
+      bool same = until <= kMostLooked;
+      llvm::SmallVector<int64_t, 8> left(count, 0);
+      for (int64_t round = 1; same && round <= until; ++round) {
+        left[k] = round;
+        std::optional<bool> held = holds(0, left);
+        if (!held)
+          return mlir::failure();
+        same = *held;
+      }
+      if (!same)
+        return leaves[k].emitError("a round of this loop, which is left at "
+                                   "run time, takes ")
+               << period[k]
+               << " cycles, not a whole number of the steps the controllers "
+                  "of what follows it start on ("
+               << step
+               << " cycles in all), so what follows would start at another "
+                  "place in a step for each round it is left in; give its "
+                  "rounds a length of whole steps, or state one with "
+                  "round_period";
+    }
+  // Backward, an op ends by the earliest of what follows it: where those
+  // move apart, its start is no latest time. Looked at where a time catches
+  // up with another, on either side.
+  if (late && anyLoose) {
+    std::set<std::pair<uint64_t, llvm::SmallVector<int64_t, 8>>> looked;
+    for (uint64_t out = 0; out < sets; ++out) {
+      auto look = [&](uint64_t loops, int64_t round) {
+        llvm::SmallVector<int64_t, 8> left(count, 0);
+        for (size_t k = 0; k < count; ++k)
+          if ((loops >> k) & 1)
+            left[k] = std::clamp<int64_t>(round, 0, most[k]);
+        if (llvm::any_of(left, [](int64_t each) { return each > 0; }))
+          looked.emplace(out, std::move(left));
+      };
+      const uint64_t others = counted & ~out;
+      look(others, 1);
+      look(others, std::numeric_limits<int64_t>::max());
+      for (const Placed &each : after) {
+        if (!within(each, out))
+          continue;
+        const pulse::LaterCycles later(each.op);
+        const int64_t from = later.on(out, {});
+        for (size_t i = 0; i < later.size(); ++i) {
+          const pulse::LaterTerm term = later[i];
+          if (term.out != out || term.rounds == 0 || term.cycles >= from)
+            continue;
+          int64_t sum = 0;
+          for (size_t k = 0; k < count; ++k)
+            if ((term.rounds >> k) & 1) {
+              const int64_t round = (from - term.cycles) / period[k];
+              look(uint64_t(1) << k, round);
+              look(uint64_t(1) << k, round + 1);
+              sum += period[k];
+            }
+          look(term.rounds, (from - term.cycles) / sum);
+          look(term.rounds, (from - term.cycles) / sum + 1);
+        }
+        if (looked.size() > static_cast<size_t>(kMostLooked))
+          break;
+      }
+    }
+    tooLate = looked.size() > static_cast<size_t>(kMostLooked);
+    for (const auto &[out, left] : looked) {
+      if (tooLate)
+        break;
+      std::optional<bool> held = holds(out, left);
+      if (!held)
+        return mlir::failure();
+      tooLate = !*held;
+    }
+    if (tooLate)
+      return mlir::success();
+  }
+
   // What waits for a loop that holds no line of its controller.
   if (controllers.enabled() && controllers.count() > 1) {
     pulse::AllocationTracer trace;
-    std::fill(ways.begin(), ways.end(), LeftWay::First);
+    std::fill(ways.begin(), ways.end(), LeftWay());
     auto first = run(ways, /*late=*/false);
     if (!first)
       return mlir::failure();
@@ -18758,27 +19020,38 @@ placeWays(mlir::Region &region, mlir::Operation *root,
       for (mlir::Value value : leaves[k].getValues())
         if (isLineType(value.getType()))
           owners.push_back(controllers.of(value, trace));
-      ways[k] = LeftWay::Far;
-      auto far = run(ways, /*late=*/false);
-      ways[k] = LeftWay::First;
-      if (!far)
+      ways[k].later = far[k];
+      auto later = run(ways, /*late=*/false);
+      ways[k].later = 0;
+      if (!later)
         return mlir::failure();
-      auto startIn = [](const Scheduler<Gridded> &way, mlir::Operation *op) {
-        auto found = way.samples.find(op);
+      auto startIn = [&](const Scheduler<Gridded> &way, const Placed &each) {
+        if (!each.timed)
+          return madeIn(way, each.op);
+        auto found = way.samples.find(each.op);
         return found == way.samples.end() || found->second.empty()
                    ? int64_t(-1)
                    : found->second.front().start;
       };
       for (Placed &each : after) {
-        if (!each.timed || each.before <= k ||
-            startIn(*far, each.op) <= startIn(*first, each.op))
+        if (each.before <= k || startIn(*later, each) <= startIn(*first, each))
           continue;
         bool elsewhere = false;
         each.op->walk([&](mlir::Operation *op) {
-          if (!isTimedOp(op) || !isLineType(op->getOperand(0).getType()))
+          if (!isTimedOp(op) && !isToneChange(op) &&
+              !mlir::isa<pulse::SyncOp>(op))
             return;
-          int64_t owner = controllers.of(op->getOperand(0), trace);
-          elsewhere |= owner >= 0 && !llvm::is_contained(owners, owner);
+          // Any line of a sync: a tone change on it after the sync, which
+          // the schedule does not place by its line, reads it there.
+          bool sync = mlir::isa<pulse::SyncOp>(op);
+          for (mlir::Value value :
+               op->getOperands().take_front(sync ? op->getNumOperands() : 1)) {
+            if (!isLineType(value.getType()) &&
+                !mlir::isa<pulse::ToneType>(value.getType()))
+              continue;
+            int64_t owner = controllers.of(value, trace);
+            elsewhere |= owner >= 0 && !llvm::is_contained(owners, owner);
+          }
         });
         if (elsewhere)
           each.waits.push_back(static_cast<int64_t>(k));
@@ -18789,15 +19062,11 @@ placeWays(mlir::Region &region, mlir::Operation *root,
     leaves[k]->setAttr(pulse::kLatestReadyAttr,
                        builder.getDenseI64ArrayAttr(latest[k]));
   for (Placed &each : after) {
-    mlir::DenseI64ArrayAttr by, waits;
-    if (llvm::any_of(each.by, [](int64_t cycles) { return cycles > 0; }))
-      by = builder.getDenseI64ArrayAttr(each.by);
+    mlir::DenseI64ArrayAttr waits;
     if (!each.waits.empty())
       waits = builder.getDenseI64ArrayAttr(each.waits);
     // A schedule block's ops move with it.
     each.op->walk([&](mlir::Operation *op) {
-      if (by)
-        op->setAttr(pulse::kRanOutCyclesAttr, by);
       if (each.latest > 0)
         op->setAttr(pulse::kLatestLeftAttr,
                     builder.getI64IntegerAttr(each.latest));
@@ -19402,9 +19671,17 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
               "placed for another way out of the loop");
           return std::unique_ptr<Scheduler<Gridded>>();
         };
+        bool tooLate = false;
         if (mlir::failed(placeWays<Gridded>(region, root, scheduler, placedLate,
-                                            controllers, run)))
+                                            grid, controllers, run, tooLate)))
           return mlir::failure();
+        // What follows the loops, as late as it can be, has no start on each
+        // way that its marks can tell: the region is placed as soon as
+        // possible, as where a loop or an if follows (alapAroundLeaves).
+        if (tooLate) {
+          isAlap = false;
+          continue;
+        }
       }
       break;
     }

@@ -363,8 +363,8 @@ private:
       return fail(op, "operation is not scheduled; schedule the program and "
                       "specialize all numeric values first");
     int64_t moved = shifts.empty() ? 0 : shiftOf(op);
-    if (ranOutSet != 0) [[unlikely]]
-      moved += ranOutBy(op);
+    if (leftBefore) [[unlikely]]
+      moved += laterBy(op);
     occurrence = {op, iteration, *start + moved, *duration, {}};
     if (reads) [[unlikely]]
       latestEnd = std::max(latestEnd, *start + moved + *duration);
@@ -401,12 +401,11 @@ private:
     return most;
   }
 
-  /// How much later than placed `op` starts for the loops left at run time
-  /// before it that ran their rounds out on this path: its own cycles for
-  /// that set of them (kRanOutCyclesAttr). Not carried to its values: each
-  /// op after such a loop has its own.
-  int64_t ranOutBy(mlir::Operation *op) const {
-    return ranOutFor(op, ranOutSet);
+  /// How much later than placed `op` starts on this path for the loops left
+  /// at run time before it: its own cycles for the round each is left in, or
+  /// for those that ran out (kLaterCyclesAttr).
+  int64_t laterBy(mlir::Operation *op) const {
+    return LaterCycles(op).on(ranOutSet, roundsRun, iteration);
   }
 
   /// Each result of `op` moved by `by`.
@@ -520,8 +519,8 @@ private:
       if (auto start = scheduledStart(op, iteration)) {
         if (!shifts.empty()) [[unlikely]]
           *start += shiftOf(op);
-        if (ranOutSet != 0) [[unlikely]]
-          *start += ranOutBy(op);
+        if (leftBefore) [[unlikely]]
+          *start += laterBy(op);
         double changeNs = static_cast<double>(*start) / clockGHz;
         if (changeNs > tone.timeNs) {
           tone.phase += (tone.frequencyHz - tone.frameFrequencyHz) *
@@ -755,9 +754,20 @@ private:
         shifts.erase(target);
   }
 
+  /// The number the schedule gives the loop of `leave`, a leave point, among
+  /// the loops left at run time; -1 where it gives none.
+  static int64_t numberOf(mlir::Operation *leave) {
+    auto number = leave->getAttrOfType<mlir::IntegerAttr>(kLeftNumberAttr);
+    return number && number.getInt() >= 0 && number.getInt() < kMostRunOutLoops
+               ? number.getInt()
+               : -1;
+  }
+
   /// `loop`, left in the round the walk is in at `leaving`: its results are the
-  /// values the leave point takes, moved by the rounds before (the leave
-  /// point's start in this round, against its start in the first).
+  /// values the leave point takes. Each op after it is later by its own
+  /// cycles for the rounds before (the leave point's start in this round,
+  /// against its start in the first; laterBy); in a schedule that does not
+  /// number such loops, every result is by those.
   [[gnu::noinline]] bool leftLoop(mlir::scf::ForOp loop) {
     mlir::Operation *leave = leaving;
     leaving = nullptr;
@@ -769,6 +779,13 @@ private:
       by += *here - *there;
     iteration.pop_back();
     carry(leave->getOperands().drop_front(), loop.getResults());
+    if (int64_t number = numberOf(leave); number >= 0) {
+      leftBefore = true;
+      if (roundsRun.size() <= static_cast<size_t>(number))
+        roundsRun.resize(number + 1, 0);
+      roundsRun[number] = by;
+      return true;
+    }
     for (mlir::Value result : loop.getResults())
       if (by > 0)
         shifts[result] = by;
@@ -780,7 +797,7 @@ private:
   /// `loop`, which ran all its rounds: its results moved as the values it
   /// gives are, and, where it holds a leave point no round took, each op
   /// after it by its own cycles for a loop that runs its budget out
-  /// (ranOutBy); in a schedule that does not number such loops, every
+  /// (laterBy); in a schedule that does not number such loops, every
   /// result by the most of them (pulse.run_out_shift).
   [[gnu::noinline]] void ranOut(mlir::scf::ForOp loop, mlir::ValueRange given) {
     carryShifts(given, loop.getResults());
@@ -792,10 +809,9 @@ private:
       }
     if (!leave)
       return;
-    if (auto number =
-            leave->getAttrOfType<mlir::IntegerAttr>(kLeftNumberAttr)) {
-      if (number.getInt() >= 0 && number.getInt() < 64)
-        ranOutSet |= uint64_t(1) << number.getInt();
+    if (int64_t number = numberOf(leave); number >= 0) {
+      leftBefore = true;
+      ranOutSet |= uint64_t(1) << number;
       return;
     }
     auto extra = leave->getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift");
@@ -1029,13 +1045,13 @@ private:
   /// known end (in which case the tested measurements stay open). Each op
   /// later as it would run in the arm: by what moves the values it takes,
   /// those from outside the arm too, and the branches around it (shiftOf,
-  /// with `armShift` the arm's), and by its own cycles for the loops run
-  /// out on this path (ranOutBy).
+  /// with `armShift` the arm's), and by its own cycles for the loops left at
+  /// run time before it on this path (laterBy).
   [[gnu::noinline]] std::optional<int64_t> armMaxEnd(mlir::Block &body) {
     const bool moves = !shifts.empty();
     auto later = [&](mlir::Operation *op) {
       int64_t moved = moves ? shiftOf(op) : 0;
-      return ranOutSet != 0 ? moved + ranOutBy(op) : moved;
+      return leftBefore ? moved + laterBy(op) : moved;
     };
     int64_t end = std::numeric_limits<int64_t>::min();
     for (mlir::Operation &op : body.without_terminator()) {
@@ -1094,14 +1110,18 @@ private:
         auto acquire = mlir::cast<AcquireOp>(&op);
         std::optional<int64_t> start;
         if (auto found = probes.find(acquire.getAnchor());
-            found != probes.end())
+            found != probes.end()) {
           start = found->second.startCycles;
-        else if (mlir::Operation *anchor = acquire.getAnchor())
+        } else if (mlir::Operation *anchor = acquire.getAnchor()) {
           start = scheduledStart(anchor, iteration);
+          if (start && leftBefore) [[unlikely]]
+            *start += laterBy(anchor);
+        }
         auto to = acquire.getWindowEndCycles();
         if (!start || !to)
           return std::nullopt;
-        end = std::max(end, *start + *to + later(&op));
+        // Where its probe is, moved with it.
+        end = std::max(end, *start + *to + (moves ? shiftOf(&op) : 0));
         continue;
       }
       llvm::StringRef name = op.getName().getStringRef();
@@ -1283,9 +1303,14 @@ private:
   /// How much later than placed the condition of a branch whose arm the
   /// walk is in is there on this path, the most of those around it.
   int64_t armShift = 0;
-  /// The loops left at run time that ran their rounds out on this path, a
-  /// bit per loop by its number (kLeftNumberAttr).
+  /// Whether a loop left at run time that the schedule numbers
+  /// (kLeftNumberAttr) has ended on this path, left or run out.
+  bool leftBefore = false;
+  /// Those that ran their rounds out, a bit per loop by its number.
   uint64_t ranOutSet = 0;
+  /// By number, the cycles of the rounds each of the others ran before the
+  /// one it was left in.
+  llvm::SmallVector<int64_t, 2> roundsRun;
   /// For `reads`: the end of each readout the walk has run (cycles), the
   /// latest end of any op run since the arm in progress began, and the
   /// measurements tested by the branches whose arms are being run.
