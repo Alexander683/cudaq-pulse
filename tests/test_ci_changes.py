@@ -218,6 +218,7 @@ _CI = {
     "build-free-threaded": "python == 'true'",
     "perf-gate": "python == 'true'",
     "perf-gate-base": "python == 'true'",
+    "perf-gate-rust": "rust == 'true'",
     "test-free-threaded": "python == 'true'",
     "old-compilers": "native == 'true'",
     "test-docs": "docs == 'true'",
@@ -602,6 +603,7 @@ _ALL = (
     "test-docs",
     "perf-gate",
     "perf-gate-base",
+    "perf-gate-rust",
     "build-free-threaded",
     "test-free-threaded",
     "old-compilers",
@@ -630,7 +632,7 @@ _PYTHON_JOBS = (
     "native-equivalence-build",
     "native-equivalence",
 )
-_NATIVE_JOBS = (*_PYTHON_JOBS, "old-compilers", "rust")
+_NATIVE_JOBS = (*_PYTHON_JOBS, "old-compilers", "rust", "perf-gate-rust")
 _DOCS_JOBS = ("changes", "lint", "test-docs", "native-equivalence-build", "native-equivalence")
 
 
@@ -641,7 +643,8 @@ _DOCS_JOBS = ("changes", "lint", "test-docs", "native-equivalence-build", "nativ
         ("native", _results(_NATIVE_JOBS), True),
         ("python", _results(_PYTHON_JOBS), True),
         ("docs", _results(_DOCS_JOBS), True),
-        ("rust", _results(("changes", "lint", "rust")), True),
+        ("rust", _results(("changes", "lint", "rust", "perf-gate-rust")), True),
+        ("rust", _results(("changes", "lint", "rust")), False),
         ("rust", _results(("changes", "lint")), False),
         ("none", _results(("changes", "lint")), True),
         # A job the change needs failed or was cancelled.

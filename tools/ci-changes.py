@@ -82,6 +82,7 @@ PYTHON = (
     ".pre-commit-config.yaml",
 )
 RUST = (
+    "benchmarks/rust/",
     "rust/",
     "docs/rust/",
     "examples/rust/",
@@ -89,6 +90,8 @@ RUST = (
     "core/schema/",
     "tests/parity/",
     "tools/gen-rust-bindings.py",
+    "tools/perf-gate-rust.py",
+    "tools/rust-callgrind-baseline.py",
     "tools/check-capi-abi.py",
     "tools/docs-rust.py",
 )

@@ -42,6 +42,51 @@ def test_a_new_python_case_without_a_rust_twin_entry_fails(monkeypatch, capsys):
     assert "missing Rust twin entry for injected_python_gate_case" in capsys.readouterr().err
 
 
+def test_rust_gate_prefers_a_verified_main_artifact_and_can_bootstrap_from_staging(monkeypatch):
+    filename = ROOT / "tools" / "rust-callgrind-baseline.py"
+    baseline = run_path(str(filename))["baseline"]
+    repository = "owner/repo"
+    stage, stable, fork = "staging/rust-frontend", "main", "someone/fork"
+    records = {1: (stage, repository), 2: (stable, repository), 3: (stable, fork)}
+
+    def api(endpoint, *_):
+        if endpoint.endswith("/artifacts"):
+            return {
+                "artifacts": [
+                    {
+                        "name": "rust-callgrind-linux-x86_64",
+                        "id": run_id * 10,
+                        "created_at": f"2026-12-2{run_id}",
+                        "workflow_run": {
+                            "id": run_id,
+                            "head_branch": branch,
+                            "head_sha": str(run_id) * 40,
+                        },
+                    }
+                    for run_id, (branch, _) in records.items()
+                ]
+            }
+        run_id = int(endpoint.rsplit("/", 1)[-1])
+        branch, head_repository = records[run_id]
+        return {
+            "conclusion": "success",
+            "head_sha": str(run_id) * 40,
+            "head_branch": branch,
+            "path": ".github/workflows/ci.yml"
+            if branch == stable
+            else ".github/workflows/rust-callgrind.yml",
+            "event": "push",
+            "repository": {"full_name": repository},
+            "head_repository": {"full_name": head_repository},
+        }
+
+    monkeypatch.setitem(baseline.__globals__, "gh", api)
+    assert baseline(repository, "main") == (2, "2" * 40)
+    del records[2]
+    assert baseline(repository, "main") == (1, "1" * 40)
+    assert baseline(repository, "main", requested="3") is None
+
+
 def _callgrind_artifact(path, commit, count):
     case = "compile_bell"
     module = "instructions::compilation::compile"
