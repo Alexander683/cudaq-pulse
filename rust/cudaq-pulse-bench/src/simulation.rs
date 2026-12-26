@@ -2,10 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Scheduled, SimOptions, SimulationResult, Target, compile, simulate,
-    simulation::CpuProgramOptions,
+    BuildResult, CompileOptions, Scheduled, SimOptions, SimulationResult, Target, compile, kernel,
+    simulate, simulation::CpuProgramOptions,
 };
 use std::hint::black_box;
+
+#[kernel]
+fn pi_pulse() -> BuildResult<()> {
+    let qudit = runtime_qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    let waveform = square(8, 0.1)?;
+    drive(&mut drive_line, waveform)
+}
 
 /// Measure simulation setup and evolution of the Python gate's eight-cycle drive.
 pub struct PreparedSimulation {
@@ -18,13 +26,7 @@ impl PreparedSimulation {
 
     pub fn prepare() -> Self {
         let target = Target::from_json(super::TARGET).expect("load the Python gate's target");
-        let kernel = Kernel::new("pi_pulse", &target, |builder| {
-            let qudit = builder.runtime_qudit(0)?;
-            let mut drive = builder.drive_line(&qudit)?;
-            let square = builder.square(8, 0.1)?;
-            builder.drive(&mut drive, square)
-        })
-        .expect("build the simulation benchmark");
+        let kernel = pi_pulse(&target).expect("build the simulation benchmark");
         let program = compile(&kernel, &CompileOptions::default())
             .expect("compile the simulation benchmark")
             .lower_placed(&[], &[0])

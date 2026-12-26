@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, KernelBuilder, Schedule, Scheduled, Target, compile,
-    export::ExportOptions,
+    BuildResult, CompileOptions, Kernel, LoopMode, Schedule, Scheduled, Target, compile,
+    export::ExportOptions, kernel,
 };
 use std::hint::black_box;
 
@@ -47,20 +47,22 @@ pub struct PreparedControllerExport {
 
 impl PreparedControllerExport {
     pub fn new(case: ControllerExportCase) -> Self {
-        let (source, kernel_name, schedule) = match case {
-            ControllerExportCase::Detuned => (super::TARGET, "train", Schedule::Alap),
-            ControllerExportCase::Emulator => (super::TARGET, "kernel", Schedule::Asap),
-            _ => (TARGET, "program", Schedule::Rcp),
+        let (source, schedule) = match case {
+            ControllerExportCase::Detuned => (super::TARGET, Schedule::Alap),
+            ControllerExportCase::Emulator => (super::TARGET, Schedule::Asap),
+            _ => (TARGET, Schedule::Rcp),
         };
         let target = Target::from_json(source).expect("load the Python export target");
-        let kernel = Kernel::new(kernel_name, &target, |builder| match case {
-            ControllerExportCase::Flat | ControllerExportCase::Structured => feedback(builder, 64),
+        let kernel = match case {
+            ControllerExportCase::Flat | ControllerExportCase::Structured => program(&target, 64),
             ControllerExportCase::FlatSampled | ControllerExportCase::Sampled => {
-                feedback(builder, 16)
+                program(&target, 16)
             }
-            ControllerExportCase::Detuned => detuned(builder),
-            ControllerExportCase::Emulator => super::compilation::classical_rounds(builder, 64),
-        })
+            ControllerExportCase::Detuned => train(&target),
+            ControllerExportCase::Emulator => Kernel::new("kernel", &target, |builder| {
+                super::compilation::classical_rounds(builder, 64)
+            }),
+        }
         .expect("build the export benchmark");
         let carriers: &[i64] = if matches!(case, ControllerExportCase::Emulator) {
             &[]
@@ -117,38 +119,35 @@ impl PreparedControllerExport {
     }
 }
 
-fn feedback(builder: &mut KernelBuilder<'_>, rounds: usize) -> BuildResult<()> {
-    let qudit = builder.runtime_qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
-    let mut readout = builder.readout_line(&qudit)?;
-    for _ in 0..rounds {
-        let envelope = builder.gaussian(16, 0.1, 4.0)?;
-        builder.drive(&mut drive, envelope)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = builder.square(40, 0.05)?;
-        let outcome = builder.readout(&mut readout, probe)?;
-        builder.sync(&mut [(&mut readout).into(), (&mut drive).into()])?;
-        builder.if_(outcome, |builder, then_arm| {
-            if then_arm {
-                let reset = builder.square(8, 0.1)?;
-                builder.drive(&mut drive, reset)?;
-            }
-            Ok(())
-        })?;
-    }
-    Ok(())
+#[kernel]
+fn program(rounds: usize) -> BuildResult<()> {
+    let qudit = runtime_qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    let mut readout_line = readout_line(&qudit)?;
+    repeat(0..rounds, LoopMode::Expanded, {
+        let envelope = gaussian(16, 0.1, 4.0)?;
+        drive(&mut drive_line, envelope)?;
+        sync(&mut drive_line, &mut readout_line)?;
+        let probe = square(40, 0.05)?;
+        let outcome = readout(&mut readout_line, probe)?;
+        sync(&mut readout_line, &mut drive_line)?;
+        if outcome {
+            let reset = square(8, 0.1)?;
+            drive(&mut drive_line, reset)?;
+        }
+    })
 }
 
-fn detuned(builder: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = builder.runtime_qudit(0)?;
-    let mut drive = builder.drive_line(&qudit)?;
-    builder.shift_frequency(drive.tone(), 3e6)?;
-    for _ in 0..1000 {
-        let envelope = builder.square(16, 0.1)?;
-        builder.drive(&mut drive, envelope)?;
-        builder.shift_phase(drive.tone(), 0.37)?;
-    }
-    Ok(())
+#[kernel]
+fn train() -> BuildResult<()> {
+    let qudit = runtime_qudit(0)?;
+    let mut drive_line = drive_line(&qudit)?;
+    shift_frequency(drive_line.tone(), 3e6)?;
+    repeat(0..1000, LoopMode::Expanded, {
+        let envelope = square(16, 0.1)?;
+        drive(&mut drive_line, envelope)?;
+        shift_phase(drive_line.tone(), 0.37)?;
+    })
 }
 
 #[cfg(test)]
