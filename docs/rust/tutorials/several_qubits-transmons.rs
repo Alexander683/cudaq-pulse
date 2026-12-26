@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Gate, Kernel, KernelBuilder, Target, US, compile as compile_kernel,
+    BuildResult, CompileOptions, Gate, LoopMode, Schedule, Target, US, compile as compile_kernel,
+    kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
     system::Coupling,
 };
@@ -60,20 +61,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("register"); // docs:hide
     let target = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
     let data = [0, 1, 2];
-    let flip_all = Kernel::new("flip_all", &target, |builder| {
-        for carrier in data {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let flip = line.calibration(builder, Gate::X, [0, 1])?;
-            builder.drive_calibrated(&mut line, flip)?;
+    #[kernel]
+    fn flip_all(carriers: &[i64]) -> BuildResult<()> {
+        for &carrier in carriers {
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+            drive_calibrated(&mut line, flip)?;
         }
         Ok(())
-    })?;
+    }
     // [/docs:register]
 
     // [docs:schedule]
     docs_snippets::region("schedule"); // docs:hide
-    let program = compile_kernel(&flip_all, &options)?.lower(&[])?;
+    let program = compile_kernel(&flip_all(&target, &data)?, &options)?.lower(&[])?;
     print_drive_schedule(&program.events(10_000)?);
     // [/docs:schedule]
 
@@ -102,41 +104,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:sync]
     docs_snippets::region("sync"); // docs:hide
-    let mut uneven = KernelBuilder::for_target(&target);
-    let first = uneven.qudit(0)?;
-    let second = uneven.qudit(1)?;
-    let mut first_drive = uneven.drive_line(&first)?;
-    let mut second_drive = uneven.drive_line(&second)?;
-    let mut first_readout = uneven.readout_line(&first)?;
-    let mut second_readout = uneven.readout_line(&second)?;
+    #[kernel]
+    fn uneven() -> BuildResult<()> {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut first_drive = drive_line(&first)?;
+        let mut second_drive = drive_line(&second)?;
+        let mut first_readout = readout_line(&first)?;
+        let mut second_readout = readout_line(&second)?;
 
-    let first_flip = first_drive.calibration(&uneven, Gate::X, [0, 1])?;
-    let second_flip = second_drive.calibration(&uneven, Gate::X, [0, 1])?;
-    let first_measure = first_readout.calibration(&uneven, [0, 1])?;
-    let second_measure = second_readout.calibration(&uneven, [0, 1])?;
+        let first_flip = drive_calibration(&first_drive, Gate::X, [0, 1])?;
+        let second_flip = drive_calibration(&second_drive, Gate::X, [0, 1])?;
+        let first_measure = readout_calibration(&first_readout, [0, 1])?;
+        let second_measure = readout_calibration(&second_readout, [0, 1])?;
 
-    for _ in 0..3 {
-        uneven.drive_calibrated(&mut first_drive, first_flip)?;
+        repeat(0..3, LoopMode::Expanded, {
+            drive_calibrated(&mut first_drive, first_flip)?;
+        })?;
+        drive_calibrated(&mut second_drive, second_flip)?;
+
+        // Both readouts start after the last pulse.
+        sync(
+            &mut first_drive,
+            &mut second_drive,
+            &mut first_readout,
+            &mut second_readout,
+        )?;
+        readout_calibrated(&mut first_readout, first_measure)?;
+        readout_calibrated(&mut second_readout, second_measure)?;
+        Ok(())
     }
-    uneven.drive_calibrated(&mut second_drive, second_flip)?;
-
-    // Both readouts start after the last pulse.
-    uneven.sync(&mut [
-        (&mut first_drive).into(),
-        (&mut second_drive).into(),
-        (&mut first_readout).into(),
-        (&mut second_readout).into(),
-    ])?;
-    uneven.readout_calibrated(&mut first_readout, first_measure)?;
-    uneven.readout_calibrated(&mut second_readout, second_measure)?;
     // [/docs:sync]
 
     // [docs:policies]
     docs_snippets::region("policies"); // docs:hide
-    for policy in ["alap", "asap"] {
-        let program = compile(&target, &uneven, policy, &[])?;
+    let uneven = uneven(&target)?;
+    for policy in [Schedule::Alap, Schedule::Asap] {
+        let program = compile(&uneven, policy, &[])?;
         let starts = drive_starts(&program, 1)?;
-        println!("{policy}: second qubit's pulse at cycle {starts:?}");
+        println!(
+            "{}: second qubit's pulse at cycle {starts:?}",
+            policy.as_str()
+        );
     }
     // [/docs:policies]
 
@@ -153,29 +162,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:ramsey]
     docs_snippets::region("ramsey"); // docs:hide
-    let ramsey_next_to = |excite| {
-        Kernel::new("ramsey_next_to", &target, |kernel| {
-            let qubit = kernel.qudit(0)?;
-            let neighbour = kernel.qudit(10)?;
-            let mut drive = kernel.drive_line(&qubit)?;
-            let mut other_drive = kernel.drive_line(&neighbour)?;
-            let mut readout = kernel.readout_line(&qubit)?;
-            let half_flip = drive.calibration(kernel, Gate::X90, [0, 1])?;
-            let neighbour_flip = other_drive.calibration(kernel, Gate::X, [0, 1])?;
-            let measure = readout.calibration(kernel, [0, 1])?;
+    #[kernel]
+    fn ramsey_next_to(excite: bool) -> BuildResult<()> {
+        let qubit = qudit(0)?;
+        let neighbour = qudit(10)?;
+        let mut drive = drive_line(&qubit)?;
+        let mut other_drive = drive_line(&neighbour)?;
+        let mut readout = readout_line(&qubit)?;
+        let half_flip = drive_calibration(&drive, Gate::X90, [0, 1])?;
+        let neighbour_flip = drive_calibration(&other_drive, Gate::X, [0, 1])?;
+        let measure = readout_calibration(&readout, [0, 1])?;
 
-            if excite {
-                kernel.drive_calibrated(&mut other_drive, neighbour_flip)?;
-            }
-            kernel.sync(&mut [(&mut drive).into(), (&mut other_drive).into()])?;
-            kernel.drive_calibrated(&mut drive, half_flip)?;
-            kernel.wait(&mut drive, US.checked_scale(10.0)?)?;
-            kernel.drive_calibrated(&mut drive, half_flip)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            kernel.readout_calibrated(&mut readout, measure)?;
-            Ok(())
-        })
-    };
+        if excite {
+            drive_calibrated(&mut other_drive, neighbour_flip)?;
+        }
+        sync(&mut drive, &mut other_drive)?;
+        drive_calibrated(&mut drive, half_flip)?;
+        wait(&mut drive, US.checked_scale(10.0)?)?;
+        drive_calibrated(&mut drive, half_flip)?;
+        sync(&mut drive, &mut readout)?;
+        readout_calibrated(&mut readout, measure)?;
+        Ok(())
+    }
     // [/docs:ramsey]
 
     // [docs:ramsey_excited]
@@ -194,7 +202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .enumerate()
     {
-        let program = compile_kernel(&ramsey_next_to(excite)?, &options)?.lower(&[])?;
+        let program = compile_kernel(&ramsey_next_to(&target, excite)?, &options)?.lower(&[])?;
         let result = simulate(&program, &simulation)?;
         let excited = result
             .level_population(0, 1)

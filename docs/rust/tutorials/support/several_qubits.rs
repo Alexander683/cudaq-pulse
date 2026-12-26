@@ -2,36 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildInputs, EventKind, EventTable, KernelBuilder, Module, PackedParameter, ScheduleOptions,
-    Target,
+    Argument, CompileError, CompileOptions, EventKind, EventTable, Kernel, Schedule, Scheduled,
+    compile as compile_kernel,
 };
 
 pub fn compile(
-    target: &Target,
-    kernel: &KernelBuilder<'_>,
-    policy: &str,
-    values: &[f64],
-) -> Result<Module, Box<dyn std::error::Error>> {
-    let parameters: Vec<_> = kernel
-        .parameters()
-        .map(|parameter| PackedParameter {
-            name: &parameter.name,
-            ty: parameter.dtype.name(),
-        })
-        .collect();
-    let mut inputs = BuildInputs::for_target(target, kernel.qudit_count());
-    inputs.parameters = &parameters;
-    let module = Module::from_packed(kernel.words()?, &inputs)?;
-    let module = if values.is_empty() {
-        module
-    } else {
-        module.bind_values(values)?
-    };
-    module.schedule(&ScheduleOptions {
-        policy,
-        ..ScheduleOptions::for_target(target)
-    })?;
-    Ok(module)
+    kernel: &Kernel<'_>,
+    schedule: Schedule,
+    arguments: &[Argument],
+) -> Result<Scheduled, CompileError> {
+    compile_kernel(
+        kernel,
+        &CompileOptions {
+            schedule,
+            passes: &[],
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )?
+    .lower(arguments)
 }
 
 pub fn print_drive_schedule(events: &EventTable) {
@@ -51,8 +40,8 @@ pub fn print_drive_schedule(events: &EventTable) {
     }
 }
 
-pub fn drive_starts(module: &Module, carrier: i64) -> Result<Vec<i64>, cudaq_pulse::Error> {
-    let events = module.events(10_000)?;
+pub fn drive_starts(program: &Scheduled, carrier: i64) -> Result<Vec<i64>, cudaq_pulse::Error> {
+    let events = program.events(10_000)?;
     Ok(events
         .root_events()
         .iter()

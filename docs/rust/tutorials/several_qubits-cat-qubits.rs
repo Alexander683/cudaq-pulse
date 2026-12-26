@@ -4,8 +4,8 @@
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Kernel, KernelBuilder, NS, Param, Target,
-    compile as compile_kernel,
+    Argument, BuildResult, CompileOptions, LoopMode, NS, Param, Schedule, Target,
+    compile as compile_kernel, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, simulate},
     system::ResidualZZ,
 };
@@ -24,24 +24,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:register]
     docs_snippets::region("register"); // docs:hide
-    let amplitude = Param::<f64>::new(0, "amplitude");
     let scale = TAU * 20e-3;
     let call_amplitude = 2.0 / (scale * 20.0);
-    let displace = |builder: &mut KernelBuilder<'_>, carrier| -> BuildResult<()> {
-        let qudit = builder.qudit(carrier)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let push = builder.square(NS.checked_scale(20.0)?, &amplitude)?;
-        builder.drive(&mut line, push)
-    };
-    let mut displace_all = KernelBuilder::for_target(&target);
-    for carrier in storages {
-        displace(&mut displace_all, carrier)?;
+    #[kernel]
+    fn displace_all(carriers: &[i64]) -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        for &carrier in carriers {
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            let push = square(NS.checked_scale(20.0)?, &amplitude)?;
+            drive(&mut line, push)?;
+        }
+        Ok(())
     }
     // [/docs:register]
 
     // [docs:schedule]
     docs_snippets::region("schedule"); // docs:hide
-    let program = compile(&target, &displace_all, "alap", &[call_amplitude])?;
+    let arguments = [Argument::Float(call_amplitude)];
+    let program = compile(
+        &displace_all(&target, &storages)?,
+        Schedule::Alap,
+        &arguments,
+    )?;
     print_drive_schedule(&program.events(10_000)?);
     // [/docs:schedule]
 
@@ -62,9 +67,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("levels simulated: {:?}", [mode_levels; 3]);
     // With the buffers and ancillas out of the register, the modes evolve independently.
     for (number, carrier) in storages.into_iter().enumerate() {
-        let mut only_this_mode = KernelBuilder::for_target(&target);
-        displace(&mut only_this_mode, carrier)?;
-        let single = compile(&target, &only_this_mode, "alap", &[call_amplitude])?;
+        let single = compile(
+            &displace_all(&target, &[carrier])?,
+            Schedule::Alap,
+            &arguments,
+        )?;
         let result = single.propagate_cpu(&CpuProgramOptions {
             modes: &[carrier],
             ..storage_physics
@@ -78,39 +85,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:sync]
     docs_snippets::region("sync"); // docs:hide
-    let mut uneven = KernelBuilder::for_target(&target);
-    let first = uneven.qudit(0)?;
-    let second = uneven.qudit(2)?;
-    let mut first_drive = uneven.drive_line(&first)?;
-    let mut second_drive = uneven.drive_line(&second)?;
-    let mut first_readout = uneven.readout_line(&first)?;
-    let mut second_readout = uneven.readout_line(&second)?;
+    #[kernel]
+    fn uneven() -> BuildResult<()> {
+        let first = qudit(0)?;
+        let second = qudit(2)?;
+        let mut first_drive = drive_line(&first)?;
+        let mut second_drive = drive_line(&second)?;
+        let mut first_readout = readout_line(&first)?;
+        let mut second_readout = readout_line(&second)?;
 
-    let push = uneven.square(NS.checked_scale(20.0)?, &amplitude)?;
-    let count = uneven.square(NS.checked_scale(200.0)?, 0.05)?;
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let push = square(NS.checked_scale(20.0)?, &amplitude)?;
+        let count = square(NS.checked_scale(200.0)?, 0.05)?;
 
-    for _ in 0..3 {
-        uneven.drive(&mut first_drive, push)?;
+        repeat(0..3, LoopMode::Expanded, {
+            drive(&mut first_drive, push)?;
+        })?;
+        drive(&mut second_drive, push)?;
+
+        // Both readouts start after the last pulse.
+        sync(
+            &mut first_drive,
+            &mut second_drive,
+            &mut first_readout,
+            &mut second_readout,
+        )?;
+        readout(&mut first_readout, count)?;
+        readout(&mut second_readout, count)?;
+        Ok(())
     }
-    uneven.drive(&mut second_drive, push)?;
-
-    // Both readouts start after the last pulse.
-    uneven.sync(&mut [
-        (&mut first_drive).into(),
-        (&mut second_drive).into(),
-        (&mut first_readout).into(),
-        (&mut second_readout).into(),
-    ])?;
-    uneven.readout(&mut first_readout, count)?;
-    uneven.readout(&mut second_readout, count)?;
     // [/docs:sync]
 
     // [docs:policies]
     docs_snippets::region("policies"); // docs:hide
-    for policy in ["alap", "asap"] {
-        let program = compile(&target, &uneven, policy, &[call_amplitude])?;
+    let uneven = uneven(&target)?;
+    for policy in [Schedule::Alap, Schedule::Asap] {
+        let program = compile(&uneven, policy, &arguments)?;
         let starts = drive_starts(&program, 2)?;
-        println!("{policy}: second mode's pulse at cycle {starts:?}");
+        println!(
+            "{}: second mode's pulse at cycle {starts:?}",
+            policy.as_str()
+        );
     }
     // [/docs:policies]
 
@@ -136,15 +151,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:ramsey]
     docs_snippets::region("ramsey"); // docs:hide
     let wait_ns = 200.0;
-    let idles = Kernel::new("idles", &target, |builder| {
+    #[kernel]
+    fn idles(wait_ns: f64) -> BuildResult<()> {
         for carrier in [0, 6] {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            builder.wait(&mut line, NS.checked_scale(wait_ns)?)?;
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            wait(&mut line, NS.checked_scale(wait_ns)?)?;
         }
         Ok(())
-    })?;
-    let program = compile_kernel(&idles, &CompileOptions::default())?.lower(&[])?;
+    }
+    let program =
+        compile_kernel(&idles(&target, wait_ns)?, &CompileOptions::default())?.lower(&[])?;
     let size = usize::try_from(mode_levels)?;
     let mut phases = [0.0; 2];
     for (level, phase) in phases.iter_mut().enumerate() {

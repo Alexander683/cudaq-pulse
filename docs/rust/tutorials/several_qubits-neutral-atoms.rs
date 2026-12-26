@@ -4,7 +4,8 @@
 use std::f64::consts::{SQRT_2, TAU};
 
 use cudaq_pulse::{
-    KernelBuilder, NS, Target, US, simulation::CpuProgramOptions, system::ResidualZZ,
+    BuildResult, LoopMode, NS, Schedule, Target, US, kernel, simulation::CpuProgramOptions,
+    system::ResidualZZ,
 };
 
 #[path = "support/several_qubits.rs"]
@@ -16,18 +17,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("register"); // docs:hide
     let target = Target::from_json(include_str!("../targets/three_atoms.json"))?;
     let data = [0, 1, 2];
-    let mut flip_all = KernelBuilder::for_target(&target);
-    for carrier in data {
-        let qudit = flip_all.qudit(carrier)?;
-        let mut line = flip_all.drive_line(&qudit)?;
-        let flip = flip_all.square(NS.checked_scale(250.0)?, 1.0)?;
-        flip_all.drive(&mut line, flip)?;
+    #[kernel]
+    fn flip_all(carriers: &[i64]) -> BuildResult<()> {
+        for &carrier in carriers {
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            let flip = square(NS.checked_scale(250.0)?, 1.0)?;
+            drive(&mut line, flip)?;
+        }
+        Ok(())
     }
     // [/docs:register]
 
     // [docs:schedule]
     docs_snippets::region("schedule"); // docs:hide
-    let program = compile(&target, &flip_all, "alap", &[])?;
+    let program = compile(&flip_all(&target, &data)?, Schedule::Alap, &[])?;
     print_drive_schedule(&program.events(10_000)?);
     // [/docs:schedule]
 
@@ -61,39 +65,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:sync]
     docs_snippets::region("sync"); // docs:hide
-    let mut uneven = KernelBuilder::for_target(&target);
-    let first = uneven.qudit(0)?;
-    let second = uneven.qudit(1)?;
-    let mut first_drive = uneven.drive_line(&first)?;
-    let mut second_drive = uneven.drive_line(&second)?;
-    let mut first_readout = uneven.readout_line(&first)?;
-    let mut second_readout = uneven.readout_line(&second)?;
+    #[kernel]
+    fn uneven() -> BuildResult<()> {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut first_drive = drive_line(&first)?;
+        let mut second_drive = drive_line(&second)?;
+        let mut first_readout = readout_line(&first)?;
+        let mut second_readout = readout_line(&second)?;
 
-    let flip = uneven.square(NS.checked_scale(250.0)?, 1.0)?;
-    let image = uneven.square(US.checked_scale(10.0)?, 0.1)?;
+        let flip = square(NS.checked_scale(250.0)?, 1.0)?;
+        let image = square(US.checked_scale(10.0)?, 0.1)?;
 
-    for _ in 0..3 {
-        uneven.drive(&mut first_drive, flip)?;
+        repeat(0..3, LoopMode::Expanded, {
+            drive(&mut first_drive, flip)?;
+        })?;
+        drive(&mut second_drive, flip)?;
+
+        // Both images start after the last pulse.
+        sync(
+            &mut first_drive,
+            &mut second_drive,
+            &mut first_readout,
+            &mut second_readout,
+        )?;
+        readout(&mut first_readout, image)?;
+        readout(&mut second_readout, image)?;
+        Ok(())
     }
-    uneven.drive(&mut second_drive, flip)?;
-
-    // Both images start after the last pulse.
-    uneven.sync(&mut [
-        (&mut first_drive).into(),
-        (&mut second_drive).into(),
-        (&mut first_readout).into(),
-        (&mut second_readout).into(),
-    ])?;
-    uneven.readout(&mut first_readout, image)?;
-    uneven.readout(&mut second_readout, image)?;
     // [/docs:sync]
 
     // [docs:policies]
     docs_snippets::region("policies"); // docs:hide
-    for policy in ["alap", "asap"] {
-        let program = compile(&target, &uneven, policy, &[])?;
+    let uneven = uneven(&target)?;
+    for policy in [Schedule::Alap, Schedule::Asap] {
+        let program = compile(&uneven, policy, &[])?;
         let starts = drive_starts(&program, 1)?;
-        println!("{policy}: second atom's pulse at cycle {starts:?}");
+        println!(
+            "{}: second atom's pulse at cycle {starts:?}",
+            policy.as_str()
+        );
     }
     // [/docs:policies]
 
