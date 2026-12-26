@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, f64::consts::TAU, time::Instant};
 
 use cudaq_pulse::{
-    CompileOptions, Gate, Kernel, NS, Scheduled, Target, US, compile,
+    CompileOptions, Gate, LoopMode, NS, Scheduled, Target, US, compile, kernel,
     simulation::{
         CollapseEntry, CollapseOperator, CpuProgramOptions, SimOptions, SimulationResult, simulate,
     },
@@ -182,40 +182,57 @@ fn square_reads(
     readout_ns: f64,
     readout_amplitude: f64,
 ) -> Result<Scheduled> {
-    let kernel = Kernel::new("repeated_reads", target, |builder| {
-        let q = builder.qudit(carrier)?;
-        let mut drive = builder.drive_line(&q)?;
-        let mut readout = builder.readout_line(&q)?;
-        let half = builder.square(NS.checked_scale(drive_ns)?, amplitude)?;
-        let probe = builder.square(NS.checked_scale(readout_ns)?, readout_amplitude)?;
-        for _ in 0..reads {
-            builder.drive(&mut drive, half)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            builder.readout(&mut readout, probe)?;
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        }
-        Ok(())
-    })?;
+    #[kernel]
+    fn repeated_reads(
+        carrier: i64,
+        reads: usize,
+        drive_ns: f64,
+        amplitude: f64,
+        readout_ns: f64,
+        readout_amplitude: f64,
+    ) {
+        let q = qudit(carrier)?;
+        let mut control = drive_line(&q)?;
+        let mut acquisition = readout_line(&q)?;
+        let half = square(NS.checked_scale(drive_ns)?, amplitude)?;
+        let probe = square(NS.checked_scale(readout_ns)?, readout_amplitude)?;
+        repeat(0..reads, LoopMode::Expanded, {
+            drive(&mut control, half)?;
+            sync(&mut control, &mut acquisition)?;
+            readout(&mut acquisition, probe)?;
+            sync(&mut control, &mut acquisition)?;
+        })?;
+    }
+    let kernel = repeated_reads(
+        target,
+        carrier,
+        reads,
+        drive_ns,
+        amplitude,
+        readout_ns,
+        readout_amplitude,
+    )?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 
 fn transmon_drive(target: &Target, modes: &[i64], read: bool) -> Result<Scheduled> {
-    let kernel = Kernel::new("drive_transmons", target, |builder| {
+    #[kernel]
+    fn drive_transmons(modes: &[i64], read: bool) {
         for &q in modes {
-            let q = builder.qudit(q)?;
-            let mut drive = builder.drive_line(&q)?;
+            let q = qudit(q)?;
+            let mut control = drive_line(&q)?;
             let gate = if read { Gate::X90 } else { Gate::X };
-            let pulse = drive.calibration(builder, gate, [0, 1])?;
-            builder.drive_calibrated(&mut drive, pulse)?;
+            let pulse = drive_calibration(&control, gate, [0, 1])?;
+            drive_calibrated(&mut control, pulse)?;
             if read {
-                let mut readout = builder.readout_line(&q)?;
-                let probe = readout.calibration(builder, [0, 1])?;
-                builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-                builder.readout_calibrated(&mut readout, probe)?;
+                let mut acquisition = readout_line(&q)?;
+                let probe = readout_calibration(&acquisition, [0, 1])?;
+                sync(&mut control, &mut acquisition)?;
+                readout_calibrated(&mut acquisition, probe)?;
             }
         }
-        Ok(())
-    })?;
+    }
+    let kernel = drive_transmons(target, modes, read)?;
     Ok(compile(&kernel, &CompileOptions::default())?.lower(&[])?)
 }
 
@@ -254,34 +271,35 @@ fn transmons(reference: &Transmons) -> Result {
     // [docs:transmon_register]
     docs_snippets::region("transmon_register"); // docs:hide
     let target = Target::from_json(include_str!("../targets/transmon_surface17.json"))?;
-    let kernel = Kernel::new("z2_check", &target, |builder| {
-        let z2 = builder.qudit(14)?;
-        let mut drive = builder.drive_line(&z2)?;
-        let mut readout = builder.readout_line(&z2)?;
-        let mut data = reference
-            .data
-            .iter()
-            .map(|&i| builder.qudit(i).and_then(|q| builder.drive_line(&q)))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let half = drive.calibration(builder, Gate::X90, [0, 1])?;
-        let probe = readout.calibration(builder, [0, 1])?;
-        let slot = NS.checked_scale(reference.cz_ns)?;
-        builder.drive_calibrated(&mut drive, half)?;
-        for line in &mut data {
-            builder.sync(&mut [(&mut drive).into(), (&mut *line).into()])?;
-            builder.wait(&mut drive, slot.clone())?;
-            builder.wait(&mut *line, slot.clone())?;
-            builder.sync(&mut [(&mut drive).into(), (&mut *line).into()])?;
+    #[kernel]
+    fn z2_check(carriers: &[i64], cz_ns: f64) {
+        let z2 = qudit(14)?;
+        let mut control = drive_line(&z2)?;
+        let mut acquisition = readout_line(&z2)?;
+        let mut data = Vec::new();
+        for &carrier in carriers {
+            let q = qudit(carrier)?;
+            data.push(drive_line(&q)?);
         }
-        builder.drive_calibrated(&mut drive, half)?;
+        let half = drive_calibration(&control, Gate::X90, [0, 1])?;
+        let probe = readout_calibration(&acquisition, [0, 1])?;
+        let slot = NS.checked_scale(cz_ns)?;
+        drive_calibrated(&mut control, half)?;
         for line in &mut data {
-            let flip = line.calibration(builder, Gate::X, [0, 1])?;
-            builder.drive_calibrated(line, flip)?;
+            sync(&mut control, &mut *line)?;
+            wait(&mut control, slot.clone())?;
+            wait(&mut *line, slot.clone())?;
+            sync(&mut control, &mut *line)?;
         }
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.readout_calibrated(&mut readout, probe)?;
-        Ok(())
-    })?;
+        drive_calibrated(&mut control, half)?;
+        for line in &mut data {
+            let flip = drive_calibration(line, Gate::X, [0, 1])?;
+            drive_calibrated(line, flip)?;
+        }
+        sync(&mut control, &mut acquisition)?;
+        readout_calibrated(&mut acquisition, probe)?;
+    }
+    let kernel = z2_check(&target, &reference.data, reference.cz_ns)?;
     let check = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     trace(&check, &reference.size)?;
     let d = dimension(&reference.size.dims);
@@ -369,28 +387,24 @@ fn cats(reference: &Cats) -> Result {
     docs_snippets::region("cat_register"); // docs:hide
     let target = Target::from_json(include_str!("../targets/cat_chain_2.json"))?;
     let quarter_rate = std::f64::consts::FRAC_PI_2 / 20.0 / reference.drive_scale[1];
-    let check = Kernel::new("parity_check", &target, |builder| {
-        let c0 = builder.qudit(0)?;
-        let a01 = builder.qudit(4)?;
-        let mut storage = builder.drive_line(&c0)?;
-        let mut drive = builder.drive_line(&a01)?;
-        let mut readout = builder.readout_line(&a01)?;
-        let push = builder.square(NS.checked_scale(40.0)?, 0.05)?;
-        let quarter = builder.square(NS.checked_scale(20.0)?, quarter_rate)?;
-        builder.drive(&mut storage, push)?;
-        builder.drive(&mut drive, quarter)?;
-        builder.sync(&mut [(&mut storage).into(), (&mut drive).into()])?;
-        builder.wait(&mut drive, NS.checked_scale(480.0)?)?;
-        builder.drive(&mut drive, quarter)?;
-        builder.sync(&mut [
-            (&mut storage).into(),
-            (&mut drive).into(),
-            (&mut readout).into(),
-        ])?;
-        let probe = builder.square(NS.checked_scale(200.0)?, 0.05)?;
-        builder.readout(&mut readout, probe)?;
-        Ok(())
-    })?;
+    #[kernel]
+    fn parity_check(quarter_rate: f64) {
+        let c0 = qudit(0)?;
+        let a01 = qudit(4)?;
+        let mut storage = drive_line(&c0)?;
+        let mut control = drive_line(&a01)?;
+        let mut acquisition = readout_line(&a01)?;
+        let push = square(NS.checked_scale(40.0)?, 0.05)?;
+        let quarter = square(NS.checked_scale(20.0)?, quarter_rate)?;
+        drive(&mut storage, push)?;
+        drive(&mut control, quarter)?;
+        sync(&mut storage, &mut control)?;
+        wait(&mut control, NS.checked_scale(480.0)?)?;
+        drive(&mut control, quarter)?;
+        sync(&mut storage, &mut control, &mut acquisition)?;
+        readout(&mut acquisition, square(NS.checked_scale(200.0)?, 0.05)?)?;
+    }
+    let check = parity_check(&target, quarter_rate)?;
     let check = compile(&check, &CompileOptions::default())?.lower(&[])?;
     trace(&check, &reference.size)?;
     let d = dimension(&reference.size.dims);
@@ -400,34 +414,45 @@ fn cats(reference: &Cats) -> Result {
 
     // [docs:cat_buffer]
     docs_snippets::region("cat_buffer"); // docs:hide
-    use cudaq_pulse::builder::CouplingPump;
+    use cudaq_pulse::{BuildResult, CouplingPump};
 
     let [storage, buffer] = reference.pump.modes;
-    let hold = Kernel::new("hold", &target, |builder| {
-        let c0 = builder.qudit(storage)?;
-        let b0 = builder.qudit(buffer)?;
-        let mut c0_drive = builder.drive_line(&c0)?;
-        let mut b0_drive = builder.drive_line(&b0)?;
-        let mut pump = builder.coupling_line(&[c0, b0])?;
-        let tone = builder.coupling_tone(
+    let pump_hz = 2.0 * target.qudit_frequencies_hz()[storage as usize]
+        - target.qudit_frequencies_hz()[buffer as usize];
+    #[kernel]
+    fn hold(
+        storage: i64,
+        buffer: i64,
+        pump_hz: f64,
+        duration_ns: f64,
+        amplitude: f64,
+    ) -> BuildResult<()> {
+        let c0 = qudit(storage)?;
+        let b0 = qudit(buffer)?;
+        let mut c0_drive = drive_line(&c0)?;
+        let mut b0_drive = drive_line(&b0)?;
+        let mut pump = coupling_line(&[c0, b0])?;
+        let tone = coupling_tone(
             &pump,
             CouplingPump {
-                frequency_hz: 2.0 * target.qudit_frequencies_hz()[storage as usize]
-                    - target.qudit_frequencies_hz()[buffer as usize],
+                frequency_hz: pump_hz,
                 followers: [(storage, 2), (buffer, -1)],
             },
         )?;
-        builder.sync(&mut [
-            (&mut c0_drive).into(),
-            (&mut b0_drive).into(),
-            (&mut pump).into(),
-        ])?;
-        let duration = NS.checked_scale(reference.pump.duration)?;
-        let wave = builder.square(duration.clone(), 1.0)?;
-        builder.drive_coupling_with_tone(&mut pump, wave, tone)?;
-        let wave = builder.square(duration, reference.pump.buffer_amplitude)?;
-        builder.drive(&mut b0_drive, wave)
-    })?;
+        sync(&mut c0_drive, &mut b0_drive, &mut pump)?;
+        let duration = NS.checked_scale(duration_ns)?;
+        let wave = square(duration.clone(), 1.0)?;
+        drive_coupling_with_tone(&mut pump, wave, tone)?;
+        drive(&mut b0_drive, square(duration, amplitude)?)
+    }
+    let hold = hold(
+        &target,
+        storage,
+        buffer,
+        pump_hz,
+        reference.pump.duration,
+        reference.pump.buffer_amplitude,
+    )?;
     let held = compile(&hold, &CompileOptions::default())?.lower(&[])?;
     let detail = held.detail()?;
     assert_eq!(held.duration()?.as_nanoseconds(), reference.pump.duration);
@@ -462,11 +487,13 @@ fn cats(reference: &Cats) -> Result {
         amplitude: scale * g2 * ((n * (n - 1)) as f64).sqrt(),
     }));
 
-    let hold_storage = Kernel::new("hold_storage", &target, |builder| {
-        let c0 = builder.qudit(storage)?;
-        let mut line = builder.drive_line(&c0)?;
-        builder.wait(&mut line, NS.checked_scale(pump.duration)?)
-    })?;
+    #[kernel]
+    fn hold_storage(storage: i64, duration_ns: f64) {
+        let c0 = qudit(storage)?;
+        let mut line = drive_line(&c0)?;
+        wait(&mut line, NS.checked_scale(duration_ns)?)?;
+    }
+    let hold_storage = hold_storage(&target, storage, pump.duration)?;
     let reduced = compile(&hold_storage, &CompileOptions::default())?.lower(&[])?;
     let eliminated = simulate(
         &reduced,
@@ -531,13 +558,15 @@ fn cats(reference: &Cats) -> Result {
 
     // [docs:cat_timing]
     docs_snippets::region("cat_timing"); // docs:hide
-    let displace = Kernel::new("displace", &target, |builder| {
-        let c0 = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&c0)?;
-        let push = builder.square(NS.checked_scale(40.0)?, 0.4)?;
-        builder.drive(&mut drive, push)?;
-        builder.wait(&mut drive, NS.checked_scale(250.0)?)
-    })?;
+    #[kernel]
+    fn displace() {
+        let c0 = qudit(0)?;
+        let mut control = drive_line(&c0)?;
+        let push = square(NS.checked_scale(40.0)?, 0.4)?;
+        drive(&mut control, push)?;
+        wait(&mut control, NS.checked_scale(250.0)?)?;
+    }
+    let displace = displace(&target)?;
     let displaced = compile(&displace, &CompileOptions::default())?.lower(&[])?;
     assert_eq!(displaced.duration()?.as_nanoseconds(), 290.0);
     for (levels, expected) in [10, 20, 40, 80].into_iter().zip(&reference.size.timings) {
@@ -606,27 +635,23 @@ fn atoms(reference: &Atoms) -> Result {
     // [docs:atom_register]
     docs_snippets::region("atom_register"); // docs:hide
     let target = Target::from_json(reference.targets[1].to_string())?;
-    let check = Kernel::new("atom_pair", &target, |builder| {
-        let a = builder.qudit(0)?;
-        let b = builder.qudit(1)?;
-        let mut da = builder.drive_line(&a)?;
-        let mut db = builder.drive_line(&b)?;
-        let mut ra = builder.readout_line(&a)?;
-        let mut rb = builder.readout_line(&b)?;
-        let flip = builder.square(NS.checked_scale(250.0)?, 1.0)?;
-        builder.drive(&mut da, flip)?;
-        builder.drive(&mut db, flip)?;
-        builder.sync(&mut [
-            (&mut da).into(),
-            (&mut db).into(),
-            (&mut ra).into(),
-            (&mut rb).into(),
-        ])?;
-        let image = builder.square(US.checked_scale(10.0)?, 0.1)?;
-        builder.readout(&mut ra, image)?;
-        builder.readout(&mut rb, image)?;
-        Ok(())
-    })?;
+    #[kernel]
+    fn atom_pair() {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut da = drive_line(&a)?;
+        let mut db = drive_line(&b)?;
+        let mut ra = readout_line(&a)?;
+        let mut rb = readout_line(&b)?;
+        let flip = square(NS.checked_scale(250.0)?, 1.0)?;
+        drive(&mut da, flip)?;
+        drive(&mut db, flip)?;
+        sync(&mut da, &mut db, &mut ra, &mut rb)?;
+        let image = square(US.checked_scale(10.0)?, 0.1)?;
+        readout(&mut ra, image)?;
+        readout(&mut rb, image)?;
+    }
+    let check = atom_pair(&target)?;
     let check = compile(&check, &CompileOptions::default())?.lower(&[])?;
     trace(&check, &reference.size)?;
     let d = dimension(&reference.size.dims);
@@ -671,19 +696,20 @@ fn atoms(reference: &Atoms) -> Result {
 
     // [docs:atom_timing]
     docs_snippets::region("atom_timing"); // docs:hide
+    #[kernel]
+    fn drive_row(carriers: &[i64]) {
+        let flip = square(NS.checked_scale(250.0)?, 1.0)?;
+        for &carrier in carriers {
+            let q = qudit(carrier)?;
+            let mut line = drive_line(&q)?;
+            drive(&mut line, flip)?;
+        }
+    }
     for (i, row) in reference.targets.iter().enumerate() {
         let count = i + 1;
         let target = Target::from_json(row.to_string())?;
         let carriers: Vec<_> = (0..count as i64).collect();
-        let drives = Kernel::new("drive_row", &target, |builder| {
-            let flip = builder.square(NS.checked_scale(250.0)?, 1.0)?;
-            for &carrier in &carriers {
-                let q = builder.qudit(carrier)?;
-                let mut drive = builder.drive_line(&q)?;
-                builder.drive(&mut drive, flip)?;
-            }
-            Ok(())
-        })?;
+        let drives = drive_row(&target, &carriers)?;
         let driven = compile(&drives, &CompileOptions::default())?.lower(&[])?;
         let shifts = pair_shifts(count);
         let step = atom_step(&shifts, target.clock_ghz());
