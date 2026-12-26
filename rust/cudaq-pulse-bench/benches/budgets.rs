@@ -6,16 +6,36 @@ use cudaq_pulse::{Gate, Target};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use cudaq_pulse_bench::{CompilationCase, PreparedCompilation};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-use iai_callgrind::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
+use iai_callgrind::{
+    Callgrind, EntryPoint, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
+};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::hint::black_box;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[library_benchmark(setup = PreparedCompilation::prepare_recording)]
+fn native_budget_config(entry_point: &str) -> LibraryBenchmarkConfig {
+    let mut config = LibraryBenchmarkConfig::default();
+    config.tool(Callgrind::default().entry_point(EntryPoint::Custom(entry_point.to_owned())));
+    config
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[library_benchmark(
+    setup = PreparedCompilation::prepare_recording,
+    config = native_budget_config(stringify!(cudaq_pulse_bench_record_budget))
+)]
 #[bench::build_bell(args = (CompilationCase::Bell,))]
 #[bench::build_syndrome(args = (CompilationCase::Syndrome,))]
 #[bench::build_surface_d5(args = (CompilationCase::SurfaceD5,))]
 fn record(prepared: PreparedCompilation) -> PreparedCompilation {
+    cudaq_pulse_bench_record_budget(prepared)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+// Callgrind starts counting at this fixed symbol in the optimized benchmark.
+#[unsafe(no_mangle)]
+#[inline(never)]
+fn cudaq_pulse_bench_record_budget(prepared: PreparedCompilation) -> PreparedCompilation {
     prepared.record_batch();
     prepared
 }
@@ -62,9 +82,19 @@ impl PreparedCalibration {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[library_benchmark(setup = PreparedCalibration::new)]
+#[library_benchmark(
+    setup = PreparedCalibration::new,
+    config = native_budget_config(stringify!(cudaq_pulse_bench_calibrate_budget))
+)]
 #[bench::calibration_query(args = ())]
 fn calibrate(prepared: PreparedCalibration) -> PreparedCalibration {
+    cudaq_pulse_bench_calibrate_budget(prepared)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+#[inline(never)]
+fn cudaq_pulse_bench_calibrate_budget(prepared: PreparedCalibration) -> PreparedCalibration {
     prepared.query();
     prepared
 }
