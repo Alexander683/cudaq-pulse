@@ -42,10 +42,10 @@ pub fn kernel(attribute: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
-    if !matches!(option, "" | "implicit") {
+    if !matches!(option, "" | "implicit" | "helper") {
         return Err(Error::new_spanned(
             &function.sig.ident,
-            "the kernel attribute takes no arguments or `implicit`",
+            "the kernel attribute takes no arguments, `helper`, or `implicit`",
         ));
     }
     if let Some(token) = function.sig.asyncness {
@@ -59,12 +59,16 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
     }
     let takes_builder = matches!(function.sig.inputs.first(), Some(FnArg::Typed(first))
         if matches!(first.ty.as_ref(), Type::Reference(reference) if reference.mutability.is_some()));
-    if option == "implicit" || !takes_builder {
+    if !option.is_empty() || !takes_builder {
         let builder = Ident::new("__pulse_builder", Span::mixed_site());
         implicit::lower_calls(&mut function.block, &builder);
         let unit_body = matches!(function.sig.output, ReturnType::Default);
         lower_body(&mut function.block, &builder, true, unit_body)?;
-        implicit::wrap(function, &builder);
+        if option == "helper" {
+            implicit::wrap_helper(function, &builder);
+        } else {
+            implicit::wrap(function, &builder);
+        }
         return Ok(());
     }
     let builder_error = || {

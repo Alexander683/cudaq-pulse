@@ -46,6 +46,10 @@ pub mod __rt;
 /// name controls the ordering of the retained measurement among the
 /// values carried across the loop.
 ///
+/// Mark a reusable pulse helper with `#[kernel(helper)]` and invoke it as
+/// `inline(helper(arguments))?` inside a kernel. The helper records operations
+/// on the caller's lines and can return a measurement or other Rust value.
+///
 /// A function whose first argument is a mutable [KernelBuilder] keeps
 /// the explicit builder form. Use `#[kernel(implicit)]` when the first
 /// argument of a bare-operation kernel is a mutable host reference.

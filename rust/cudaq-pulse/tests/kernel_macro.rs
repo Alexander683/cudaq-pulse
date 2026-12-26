@@ -175,6 +175,54 @@ fn bare_feedback(carrier: i64, probe_cycles: &[i64]) {
     }
 }
 
+#[pulse::kernel(helper)]
+fn measure_carrier(carrier: pulse::Qudit) -> BuildResult<pulse::Measurement> {
+    let mut acquisition = readout_line(&carrier)?;
+    readout(&mut acquisition, square(40, 0.05)?)
+}
+
+#[pulse::kernel(helper)]
+fn correct(line: &mut pulse::DriveLine) {
+    drive(line, square(20, 0.5)?)?;
+}
+
+#[pulse::kernel]
+fn feedback_with_helpers() {
+    let outcome = inline(measure_carrier(qudit(0)?))?;
+    let carrier = qudit(0)?;
+    let mut control = drive_line(&carrier)?;
+    if outcome {
+        inline(correct(&mut control))?;
+    }
+}
+
+#[test]
+fn bare_helpers_record_on_the_callers_lines_and_return_measurements() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let expected = pulse::Kernel::new("feedback_with_helpers", &target, |k| {
+        let carrier = k.qudit(0)?;
+        let mut acquisition = k.readout_line(&carrier)?;
+        let probe = k.square(40, 0.05)?;
+        let outcome = k.readout(&mut acquisition, probe)?;
+        let mut control = k.drive_line(&carrier)?;
+        k.if_(outcome, |k, excited| {
+            if excited {
+                let pulse = k.square(20, 0.5)?;
+                k.drive(&mut control, pulse)?;
+            }
+            Ok(())
+        })
+    })?;
+    assert_eq!(
+        feedback_with_helpers(&target)?.packed_words(),
+        expected.packed_words()
+    );
+    Ok(())
+}
+
 #[pulse::kernel(implicit)]
 fn bare_repetition(order: &mut Vec<&'static str>, rounds: i64) -> BuildResult<()> {
     let qudit = qudit(0)?;

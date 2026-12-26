@@ -54,12 +54,62 @@ pub(super) fn lower_calls(body: &mut Block, builder: &Ident) {
     .visit_block_mut(body);
 }
 
+pub(super) fn wrap_helper(function: &mut ItemFn, builder: &Ident) {
+    let recorder: FnArg = parse_quote!(#builder: &mut ::cudaq_pulse::KernelBuilder<'_>);
+    function.sig.inputs.insert(0, recorder);
+    if matches!(function.sig.output, ReturnType::Default) {
+        let body = &function.block;
+        function.block = parse_quote!({
+            let () = #body;
+            ::core::result::Result::Ok(())
+        });
+        function.sig.output = parse_quote!(-> ::cudaq_pulse::BuildResult<()>);
+    }
+}
+
 struct Operations<'a> {
     builder: &'a Ident,
     lowered: usize,
 }
 
 impl Operations<'_> {
+    fn lower_inline(&self, call: &ExprCall, before: usize) -> Expr {
+        let mut outer_arguments = call.args.iter();
+        let (Some(Expr::Call(helper)), None) = (outer_arguments.next(), outer_arguments.next())
+        else {
+            let error = syn::Error::new_spanned(
+                call,
+                "inline needs a call to a function annotated with #[kernel(helper)]",
+            )
+            .into_compile_error();
+            return parse_quote!({ #error });
+        };
+        let builder = self.builder;
+        let function = &helper.func;
+        let arguments = &helper.args;
+        let attrs = call.attrs.iter().chain(&helper.attrs);
+        let span = call.func.span();
+        if self.lowered == before {
+            let values = arguments.iter();
+            return parse_quote_spanned! {span=> #(#attrs)* #function(#builder, #(#values),*) };
+        }
+        // The typed closure reborrows mutable arguments and evaluates nested
+        // pulse operations before lending the recorder to the helper.
+        let parameters: Vec<_> = (0..arguments.len())
+            .map(|index| format_ident!("__pulse_helper_arg_{index}", span = Span::mixed_site()))
+            .collect();
+        let recorder = Ident::new("__pulse_helper_recorder", Span::mixed_site());
+        let values = arguments.iter();
+        parse_quote_spanned! {span=> #(#attrs)*
+            #[allow(clippy::redundant_closure_call)]
+            {
+                (|#(#parameters,)* #recorder: &mut ::cudaq_pulse::KernelBuilder<'_>|
+                    #function(#recorder, #(#parameters),*))
+                    (#(#values,)* #builder)
+            }
+        }
+    }
+
     fn lower_assertion(&mut self, mac: &Macro, attrs: &[Attribute]) -> Option<Expr> {
         if !mac.path.is_ident("assert") {
             return None;
@@ -117,6 +167,11 @@ impl VisitMut for Operations<'_> {
         let attrs = &call.attrs;
         let operation = name.to_string();
         let method = match operation.as_str() {
+            "inline" => {
+                *expression = self.lower_inline(call, before);
+                self.lowered += 1;
+                return;
+            }
             "block" | "repeat" | "repeat_measurement" => {
                 // The control-flow visitor lowers scoped bodies after
                 // rewriting their bare operations.
