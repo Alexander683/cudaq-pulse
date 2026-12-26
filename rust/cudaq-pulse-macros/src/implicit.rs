@@ -175,6 +175,7 @@ impl VisitMut for Operations<'_> {
             "qec_enqueue_syndromes"
             | "qec_enqueue_syndromes_mapped"
             | "qec_get_corrections"
+            | "qec_get_corrections_with_latency"
             | "qec_get_logical_measurements"
             | "qec_reset_decoder" => {
                 let function = Ident::new(operation.trim_start_matches("qec_"), span);

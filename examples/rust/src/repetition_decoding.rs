@@ -7,9 +7,9 @@ use std::{cell::Cell, collections::BTreeMap};
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalReply,
-    ClassicalType, Cond, DriveLine, Error, Gate, Kernel, KernelBuilder, Measurement, NS, Scheduled,
-    Target,
+    ClassicalType, Cond, DriveLine, Error, Gate, Kernel, Measurement, NS, Scheduled, Target,
     classical::qec::{self, DecoderEndpoint},
+    kernel,
     simulation::{
         CallRecord, ClassicalHandler, ClassicalHandlerWithHistory, CpuProgramOptions, SimOptions,
         SimulationResult, simulate,
@@ -103,31 +103,28 @@ pub fn repetition_chain() -> ExampleResult<QuantumSystem> {
 // [/docs:chain]
 
 // [docs:extract]
-fn extract(
-    builder: &mut KernelBuilder<'_>,
-    drives: &mut [DriveLine; 3],
-    ancillas: &[DriveLine; 2],
-) -> BuildResult<()> {
-    let cross = builder.gaussian_square(
+#[kernel(helper)]
+fn extract(drives: &mut [DriveLine; 3], ancillas: &[DriveLine; 2]) -> BuildResult<()> {
+    let cross = gaussian_square(
         NS.checked_scale(190.0)?,
         0.12,
         NS.checked_scale(10.0)?,
         NS.checked_scale(150.0)?,
     )?;
-    for step in 0..2 {
+    for step in [0, 1] {
         for (check, ancilla) in ancillas.iter().enumerate() {
-            builder.drive_with_tone(&mut drives[check + step], cross, ancilla.tone())?;
+            drive_with_tone(&mut drives[check + step], cross, ancilla.tone())?;
         }
         let [left, middle, right] = drives;
-        builder.sync(&mut [left.into(), middle.into(), right.into()])?;
+        sync(left, middle, right)?;
     }
     Ok(())
 }
 // [/docs:extract]
 
 // [docs:deadline]
+#[kernel(helper)]
 fn apply_corrections(
-    builder: &mut KernelBuilder<'_>,
     drives: &mut [DriveLine; 3],
     syndrome: [Measurement; 2],
     reply: ClassicalReply,
@@ -150,62 +147,91 @@ fn apply_corrections(
     let ready = Cond::from(in_time);
     for ((line, answer), fallback) in drives.iter_mut().zip([*a, *b, *c]).zip(table) {
         let flip = (ready.clone() & answer) | (!ready.clone() & fallback);
-        let x = line.calibration(builder, Gate::X, [0, 1])?;
-        builder.if_cond(&flip, |builder, correct| {
-            if correct {
-                builder.drive_calibrated(line, x)?;
-            }
-            Ok(())
-        })?;
+        let x = drive_calibration(line, Gate::X, [0, 1])?;
+        if &flip {
+            drive_calibrated(line, x)?;
+        }
     }
     Ok(())
+}
+
+enum RoundTail<'a> {
+    Lookup {
+        decode: &'a ClassicalFunction,
+        deadline_ns: f64,
+    },
+    Server(DecoderEndpoint),
+    Timed {
+        endpoint: DecoderEndpoint,
+        deadline_ns: f64,
+        nominal_ns: f64,
+        maximum_ns: f64,
+    },
+    ReadSyndrome {
+        wait_ns: f64,
+    },
 }
 
 fn recorded_round<'target>(
     target: &'target Target,
     error: Option<usize>,
-    after_readouts: impl FnOnce(
-        &mut KernelBuilder<'_>,
-        &mut [DriveLine; 3],
-        [Measurement; 2],
-    ) -> BuildResult<()>,
+    tail: RoundTail<'_>,
 ) -> BuildResult<Kernel<'target>> {
-    Kernel::new("qec_round", target, |builder| {
-        let [d0, d1, d2, a0, a1] = [
-            builder.qudit(0)?,
-            builder.qudit(1)?,
-            builder.qudit(2)?,
-            builder.qudit(3)?,
-            builder.qudit(4)?,
-        ];
-        let mut drives = [
-            builder.drive_line(&d0)?,
-            builder.drive_line(&d1)?,
-            builder.drive_line(&d2)?,
-        ];
-        let ancillas = [builder.drive_line(&a0)?, builder.drive_line(&a1)?];
-        let mut left = builder.readout_line(&a0)?;
-        let mut right = builder.readout_line(&a1)?;
+    #[kernel]
+    fn qec_round(error: Option<usize>, tail: RoundTail<'_>) -> BuildResult<()> {
+        let [d0, d1, d2, a0, a1] = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?, qudit(4)?];
+        let mut drives = [drive_line(&d0)?, drive_line(&d1)?, drive_line(&d2)?];
+        let ancillas = [drive_line(&a0)?, drive_line(&a1)?];
+        let mut left = readout_line(&a0)?;
+        let mut right = readout_line(&a1)?;
         if let Some(index) = error {
             let drive = drives
                 .get_mut(index)
                 .ok_or(BuildError::InvalidInput("a flip must name a data qubit"))?;
-            let flip = drive.calibration(builder, Gate::X, [0, 1])?;
-            builder.drive_calibrated(drive, flip)?;
+            let flip = drive_calibration(drive, Gate::X, [0, 1])?;
+            drive_calibrated(drive, flip)?;
         }
-        extract(builder, &mut drives, &ancillas)?;
-        builder.sync(&mut [
-            (&mut drives[0]).into(),
-            (&mut left).into(),
-            (&mut right).into(),
-        ])?;
-        let pulse = builder.square(NS.checked_scale(400.0)?, 0.05)?;
-        let syndrome = [
-            builder.readout(&mut left, pulse)?,
-            builder.readout(&mut right, pulse)?,
-        ];
-        after_readouts(builder, &mut drives, syndrome)
-    })
+        inline(extract(&mut drives, &ancillas))?;
+        sync(&mut drives[0], &mut left, &mut right)?;
+        let pulse = square(NS.checked_scale(400.0)?, 0.05)?;
+        let syndrome = [readout(&mut left, pulse)?, readout(&mut right, pulse)?];
+        match tail {
+            RoundTail::Lookup {
+                decode,
+                deadline_ns,
+            } => {
+                let mut request =
+                    submit_classical(decode, &[ClassicalArgument::Measurements(&syndrome)])?;
+                let reply = wait_classical(&mut request, Some(deadline_ns))?;
+                inline(apply_corrections(&mut drives, syndrome, reply))
+            }
+            RoundTail::Server(endpoint) => {
+                inline(server_corrections(endpoint, &mut drives, syndrome))
+            }
+            RoundTail::Timed {
+                endpoint,
+                deadline_ns,
+                nominal_ns,
+                maximum_ns,
+            } => {
+                qec_enqueue_syndromes(endpoint, &syndrome, 0)?;
+                let mut request =
+                    qec_get_corrections_with_latency(endpoint, 3, false, nominal_ns, maximum_ns)?;
+                let reply = wait_classical(&mut request, Some(deadline_ns))?;
+                inline(apply_corrections(&mut drives, syndrome, reply))
+            }
+            RoundTail::ReadSyndrome { wait_ns } => {
+                if wait_ns > 0.0 {
+                    let duration = NS.checked_scale(wait_ns)?;
+                    for drive in &mut drives {
+                        wait(drive, duration.clone())?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+    qec_round(target, error, tail)
 }
 
 pub fn round<'target>(
@@ -214,12 +240,14 @@ pub fn round<'target>(
     error: Option<usize>,
     deadline_ns: f64,
 ) -> BuildResult<Kernel<'target>> {
-    recorded_round(target, error, |builder, drives, syndrome| {
-        let mut request =
-            builder.submit_classical(decode, &[ClassicalArgument::Measurements(&syndrome)])?;
-        let reply = builder.wait_classical(&mut request, Some(deadline_ns))?;
-        apply_corrections(builder, drives, syndrome, reply)
-    })
+    recorded_round(
+        target,
+        error,
+        RoundTail::Lookup {
+            decode,
+            deadline_ns,
+        },
+    )
 }
 // [/docs:deadline]
 
@@ -274,14 +302,21 @@ pub fn summarize(result: &SimulationResult) -> Summary {
 // [/docs:simulate]
 
 // [docs:server_requests]
+#[kernel(helper)]
+fn server_corrections(
+    endpoint: DecoderEndpoint,
+    drives: &mut [DriveLine; 3],
+    syndrome: [Measurement; 2],
+) -> BuildResult<()> {
+    qec_reset_decoder(endpoint)?;
+    qec_enqueue_syndromes(endpoint, &syndrome, 0)?;
+    let mut request = qec_get_corrections(endpoint, 3, true, 500.0)?;
+    let reply = wait_classical(&mut request, Some(1000.0))?;
+    inline(apply_corrections(drives, syndrome, reply))
+}
+
 pub fn server_round(target: &Target, endpoint: DecoderEndpoint) -> BuildResult<Kernel<'_>> {
-    recorded_round(target, Some(1), |builder, drives, syndrome| {
-        qec::reset_decoder(builder, endpoint)?;
-        qec::enqueue_syndromes(builder, endpoint, &syndrome, 0)?;
-        let mut request = qec::get_corrections(builder, endpoint, 3, true, 500.0)?;
-        let reply = builder.wait_classical(&mut request, Some(1000.0))?;
-        apply_corrections(builder, drives, syndrome, reply)
-    })
+    recorded_round(target, Some(1), RoundTail::Server(endpoint))
 }
 // [/docs:server_requests]
 
@@ -290,15 +325,7 @@ pub fn read_syndrome_round(
     error: Option<usize>,
     wait_ns: f64,
 ) -> BuildResult<Kernel<'_>> {
-    recorded_round(target, error, |builder, drives, _syndrome| {
-        if wait_ns > 0.0 {
-            let duration = NS.checked_scale(wait_ns)?;
-            for drive in drives {
-                builder.wait(drive, duration.clone())?;
-            }
-        }
-        Ok(())
-    })
+    recorded_round(target, error, RoundTail::ReadSyndrome { wait_ns })
 }
 
 pub fn qec_round(
@@ -309,13 +336,16 @@ pub fn qec_round(
     nominal_ns: f64,
     maximum_ns: f64,
 ) -> BuildResult<Kernel<'_>> {
-    recorded_round(target, error, |builder, drives, syndrome| {
-        qec::enqueue_syndromes(builder, endpoint, &syndrome, 0)?;
-        let mut request =
-            qec::get_corrections_with_latency(builder, endpoint, 3, false, nominal_ns, maximum_ns)?;
-        let reply = builder.wait_classical(&mut request, Some(deadline_ns))?;
-        apply_corrections(builder, drives, syndrome, reply)
-    })
+    recorded_round(
+        target,
+        error,
+        RoundTail::Timed {
+            endpoint,
+            deadline_ns,
+            nominal_ns,
+            maximum_ns,
+        },
+    )
 }
 
 fn syndrome(arguments: &[Value]) -> Result<[u8; 2], Error> {
