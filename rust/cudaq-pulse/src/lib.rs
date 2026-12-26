@@ -57,6 +57,10 @@ pub mod __rt;
 /// [`Measurement`], and the call returns `None` for an empty range. The
 /// name controls the ordering of the retained measurement among the
 /// values carried across the loop.
+/// Use `repeat_condition(range, name, initial, { ... })?` for a block that
+/// yields a condition of the same kind as `initial`. It returns the final
+/// condition, or `initial` for an empty range. References captured before
+/// the loop still refer to their original values.
 ///
 /// Mark a reusable pulse helper with `#[kernel(helper)]` and invoke it as
 /// `inline(helper(arguments))?` inside a kernel. The helper records operations

@@ -99,6 +99,42 @@ pub fn repeat_measurement_with_result<'a>(
     }
 }
 
+/// Record a condition loop while preserving the value captured before it.
+#[track_caller]
+pub fn repeat_condition<'a, T: Into<crate::Condition>>(
+    range: Range<impl TryInto<i64>>,
+    name: &str,
+    entering: impl Into<crate::Condition>,
+    body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<T>,
+    builder: &mut Recorder<'a>,
+) -> BuildResult<crate::Condition> {
+    let out_of_range = |_| BuildError::LimitExceeded("a pulse loop bound must fit in i64");
+    let start = range.start.try_into().map_err(out_of_range)?;
+    let end = range.end.try_into().map_err(out_of_range)?;
+    if start < end && end.checked_sub(start).is_none() {
+        return Err(BuildError::LimitExceeded(
+            "a pulse loop may have at most i64::MAX trips",
+        ));
+    }
+
+    let entering = entering.into();
+    let stand_in = if start < end {
+        Some(builder.stand_in_condition(entering)?)
+    } else {
+        None
+    };
+    let carried = stand_in
+        .as_ref()
+        .map_or(entering, crate::builder::StandInCondition::condition);
+    let result = builder.repeat_condition(start, end, 1, carried, Some(name), |builder, _| {
+        body(builder).map(Into::into)
+    })?;
+    if let Some(stand_in) = stand_in {
+        builder.serve_condition_stand_in(stand_in, None)?;
+    }
+    Ok(result)
+}
+
 /// Record a scoped body with its own scheduling policy.
 #[track_caller]
 pub fn timing_block<'a>(

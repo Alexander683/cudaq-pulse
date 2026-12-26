@@ -213,6 +213,38 @@ impl Lower<'_> {
         };
     }
 
+    fn repeat_condition(&mut self, expression: &mut Expr) {
+        let Expr::Call(call) = expression else {
+            unreachable!("a pulse condition repeat is a call");
+        };
+        let mut arguments = call.args.iter_mut();
+        let (Some(range), Some(name), Some(entering), Some(Expr::Block(body)), None) = (
+            arguments.next(),
+            arguments.next(),
+            arguments.next(),
+            arguments.next(),
+            arguments.next(),
+        ) else {
+            self.refuse(
+                expression,
+                "a condition repeat needs a range, a name, an initial condition, and a block yielding a condition",
+            );
+            return;
+        };
+        self.visit_expr_mut(range);
+        self.visit_expr_mut(name);
+        self.visit_expr_mut(entering);
+        self.visit_block_mut(&mut body.block);
+        let span = call.func.span();
+        let builder = self.builder;
+        let attrs = &call.attrs;
+        *expression = parse_quote_spanned! {span=> #(#attrs)*
+            ::cudaq_pulse::__rt::repeat_condition(#range, #name, #entering, |#builder| {
+                ::core::result::Result::Ok(#body)
+            }, #builder)
+        };
+    }
+
     fn counted_loop(&mut self, loop_: &mut ExprForLoop) -> Option<Stmt> {
         let calls = counted::builder_calls(loop_, self.builder, self.implicit)?;
         let builder = self.builder;
@@ -442,6 +474,13 @@ impl VisitMut for Lower<'_> {
                         if path.qself.is_none() && path.path.is_ident("repeat_measurement")) =>
             {
                 self.repeat_block(expression, true);
+            }
+            Expr::Call(call)
+                if self.implicit
+                    && matches!(call.func.as_ref(), Expr::Path(path)
+                        if path.qself.is_none() && path.path.is_ident("repeat_condition")) =>
+            {
+                self.repeat_condition(expression);
             }
             Expr::ForLoop(loop_) if self.implicit => {
                 self.visit_expr_mut(&mut loop_.expr);

@@ -1240,26 +1240,6 @@ fn timed_tones_and_calibration_calls_match_python() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn early_exit_records(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    k.name_line(&mut drive, "d")?;
-    k.name_line(&mut readout, "r")?;
-    for _ in 0..3 {
-        let probe = k.square(40, 0.05)?;
-        let measured = k.readout(&mut readout, probe)?;
-        if !measured {
-            break;
-        }
-        let pulse = k.square(20, 0.2)?;
-        k.drive(&mut drive, pulse)?;
-        k.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-    }
-    Ok(())
-}
-
-#[pulse::kernel]
 fn bare_early_exit() {
     let qudit = qudit(0)?;
     let mut drive_port = drive_line(&qudit)?;
@@ -1277,51 +1257,78 @@ fn bare_early_exit() {
 }
 
 #[pulse::kernel]
-fn aliased_condition(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    k.name_line(&mut drive, "d")?;
-    k.name_line(&mut readout, "r")?;
-    let probe = k.square(40, 0.05)?;
-    let saved = k.readout(&mut readout, probe)?;
-    let first = k.stand_in_condition(saved)?;
-    let last = k.repeat_condition(0, 3, 1, first.condition(), Some("first"), |k, _| {
-        let probe = k.square(40, 0.05)?;
-        let measured = k.readout(&mut readout, probe)?;
-        k.if_(saved, |k, reached| {
-            if reached {
-                let pulse = k.square(20, 0.2)?;
-                k.drive(&mut drive, pulse)?;
-            }
-            Ok(())
-        })?;
-        Ok(measured.into())
+fn aliased_condition() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    name_line(&mut control, "d")?;
+    name_line(&mut acquisition, "r")?;
+    let saved = readout(&mut acquisition, square(40, 0.05)?)?;
+    let last = repeat_condition(0..3, "first", saved, {
+        let measured = readout(&mut acquisition, square(40, 0.05)?)?;
+        if saved {
+            drive(&mut control, square(20, 0.2)?)?;
+        }
+        measured
     })?;
-    k.serve_condition_stand_in(first, None)?;
     if last {
-        let pulse = k.square(20, 0.3)?;
-        k.drive(&mut drive, pulse)?;
+        drive(&mut control, square(20, 0.3)?)?;
+    }
+}
+
+#[test]
+fn loop_exit_and_saved_condition_records_match_python() -> BuildResult<()> {
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    for (case, observed) in [
+        ("loop_leave", bare_early_exit(&target)?),
+        ("aliased_condition", aliased_condition(&target)?),
+    ] {
+        assert_eq!(observed.packed_words(), python_words(case), "{case}");
+        packed_opcodes::report(case, observed.packed_words());
     }
     Ok(())
 }
 
 #[test]
-fn loop_exit_and_saved_condition_records_match_python() -> BuildResult<()> {
-    for (case, observed) in [
-        ("loop_leave", words(early_exit_records)?),
-        ("aliased_condition", words(aliased_condition)?),
-    ] {
-        assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+fn empty_condition_repeat_retains_its_initial_value() -> BuildResult<()> {
+    #[pulse::kernel]
+    fn empty_condition_repeat(end: i64) {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let initial = readout(&mut acquisition, square(40, 0.05)?)?;
+        let mut recorded = false;
+        let last = repeat_condition(3..end, "first", initial, {
+            recorded = true;
+            initial
+        })?;
+        assert!(!recorded);
+        if last {
+            drive(&mut control, square(20, 0.3)?)?;
+        }
     }
+
+    #[pulse::kernel]
+    fn measure_once() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let initial = readout(&mut acquisition, square(40, 0.05)?)?;
+        if initial {
+            drive(&mut control, square(20, 0.3)?)?;
+        }
+    }
+
     let target = pulse::Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
     assert_eq!(
-        bare_early_exit(&target)?.packed_words(),
-        python_words("loop_leave")
+        empty_condition_repeat(&target, 3)?.packed_words(),
+        measure_once(&target)?.packed_words()
     );
     Ok(())
 }

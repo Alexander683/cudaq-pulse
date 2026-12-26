@@ -186,7 +186,7 @@ impl VisitMut for Operations<'_> {
                 self.lowered += 1;
                 return;
             }
-            "block" | "repeat" | "repeat_measurement" => {
+            "block" | "repeat" | "repeat_measurement" | "repeat_condition" => {
                 // The control-flow visitor lowers scoped bodies after
                 // rewriting their bare operations.
                 self.lowered += 1;
