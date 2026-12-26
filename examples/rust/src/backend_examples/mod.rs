@@ -29,10 +29,11 @@ pub(crate) fn general(value: f64) -> String {
 }
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Target,
+    CompileOptions, Target,
     backends::{Backend, BackendError, FlatProgram, TimedInstruction},
     compile,
     export::{ExportOptions, WaveformSamples},
+    kernel,
     system::QuantumSystem,
 };
 use serde::Deserialize;
@@ -69,28 +70,27 @@ pub fn one_qubit(control_system: Value) -> ExampleResult<Target> {
     Ok(system.target()?)
 }
 
-fn export_demo(target: &Target, feedback: bool) -> ExampleResult<FlatProgram> {
-    let kernel = Kernel::new("drive_and_measure", target, |builder| {
-        let qubit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qubit)?;
-        let mut readout = builder.readout_line(&qubit)?;
-        let flip = builder.gaussian(40, 0.5, 10.0)?;
-        builder.drive(&mut drive, flip)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let measurement = builder.square(200, 0.05)?;
-        let outcome = builder.readout(&mut readout, measurement)?;
+#[kernel]
+fn drive_and_measure(feedback: bool) {
+    let qubit = qudit(0)?;
+    let mut control = drive_line(&qubit)?;
+    let mut acquisition = readout_line(&qubit)?;
+    let flip = gaussian(40, 0.5, 10.0)?;
+    drive(&mut control, flip)?;
+    sync(&mut control, &mut acquisition)?;
+    let measurement = square(200, 0.05)?;
+    let outcome = readout(&mut acquisition, measurement)?;
 
-        if feedback {
-            builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            builder.if_(outcome, |builder, excited| {
-                if excited {
-                    builder.drive(&mut drive, flip)?;
-                }
-                Ok(())
-            })?;
+    if feedback {
+        sync(&mut control, &mut acquisition)?;
+        if outcome {
+            drive(&mut control, flip)?;
         }
-        Ok(())
-    })?;
+    }
+}
+
+fn export_demo(target: &Target, feedback: bool) -> ExampleResult<FlatProgram> {
+    let kernel = drive_and_measure(target, feedback)?;
     let scheduled = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let export = ExportOptions::new("one-qubit", target);
     Ok(FlatProgram::from_bytes(

@@ -4,7 +4,7 @@
 //! Check a compiled schedule against a concurrent-drive limit.
 
 use cudaq_pulse::{
-    CompileOptions, EventKind, EventLayout, Kernel, NS, Schedule, Scheduled, Target, compile,
+    CompileOptions, EventKind, EventLayout, NS, Schedule, Scheduled, Target, compile, kernel,
 };
 use serde_json::json;
 
@@ -68,20 +68,21 @@ fn concurrent_drive_violations(
 }
 
 fn parallel_x(target: &Target, schedule: Schedule) -> ExampleResult<Scheduled> {
-    let kernel = Kernel::new("parallel_x", target, |builder| {
-        let pulse = builder.drag(
+    #[kernel]
+    fn parallel_x() {
+        let pulse = drag(
             NS.checked_scale(20.0)?,
             0.25,
             NS.checked_scale(5.0)?,
             NS.checked_scale(0.25)?,
         )?;
         for carrier in 0..4 {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            builder.drive(&mut line, pulse)?;
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            drive(&mut line, pulse)?;
         }
-        Ok(())
-    })?;
+    }
+    let kernel = parallel_x(target)?;
     Ok(compile(
         &kernel,
         &CompileOptions {

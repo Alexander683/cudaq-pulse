@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use cudaq_pulse::{
-    CompileOptions, DriveCalibration, EventKind, Gate, GateCalibration, Kernel, LineRole, compile,
+    CompileOptions, DriveCalibration, EventKind, Gate, GateCalibration, LineRole, compile, kernel,
     system::QuantumSystem,
 };
 use serde_json::json;
@@ -126,26 +126,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:gates]
     docs_snippets::region("gates"); // docs:hide
     let target = chip.target()?;
-    let x_then_measure = Kernel::new("x_then_measure", &target, |kernel| {
-        let qudit = kernel.qudit(4)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let DriveCalibration::Drag(x) = drive.calibration(kernel, Gate::X, [0, 1])? else {
+    #[kernel]
+    fn x_then_measure() {
+        let qudit = qudit(4)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let DriveCalibration::Drag(x) = drive_calibration(&control, Gate::X, [0, 1])? else {
             unreachable!("X on this target is a DRAG pulse");
         };
         let smaller = DriveCalibration::Drag(cudaq_pulse::DragCalibration {
             amplitude: x.amplitude / 4.0,
             ..x
         });
-        let probe = readout.calibration(kernel, [0, 1])?;
-        kernel.drive_calibrated(&mut drive, DriveCalibration::Drag(x))?;
-        kernel.drive_calibrated(&mut drive, smaller)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.readout_calibrated(&mut readout, probe)?;
-        Ok(())
-    })?;
+        let probe = readout_calibration(&acquisition, [0, 1])?;
+        drive_calibrated(&mut control, DriveCalibration::Drag(x))?;
+        drive_calibrated(&mut control, smaller)?;
+        sync(&mut control, &mut acquisition)?;
+        readout_calibrated(&mut acquisition, probe)?;
+    }
     let options = CompileOptions::default();
-    let program = compile(&x_then_measure, &options)?.lower(&[])?;
+    let program = compile(&x_then_measure(&target)?, &options)?.lower(&[])?;
     let events = program.events(20)?;
     let windows: Vec<_> = events
         .root_events()
@@ -171,15 +171,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:transition_gate]
     docs_snippets::region("transition_gate"); // docs:hide
-    let repair_leakage = Kernel::new("repair_leakage", &target, |kernel| {
-        let q = kernel.qudit(4)?;
-        let mut drive = kernel.drive_line(&q)?;
+    #[kernel]
+    fn repair_leakage() {
+        let q = qudit(4)?;
+        let mut control = drive_line(&q)?;
         let transition = [1, 2];
-        let pulse = drive.calibration(kernel, Gate::X, transition)?;
-        let tone = kernel.transition_tone(&q, LineRole::Drive, transition)?;
-        kernel.drive_calibrated_with_tone(&mut drive, pulse, tone)
-    })?;
-    let repair = compile(&repair_leakage, &options)?.lower(&[])?;
+        let pulse = drive_calibration(&control, Gate::X, transition)?;
+        let tone = transition_tone(&q, LineRole::Drive, transition)?;
+        drive_calibrated_with_tone(&mut control, pulse, tone)?;
+    }
+    let repair = compile(&repair_leakage(&target)?, &options)?.lower(&[])?;
     assert_eq!(repair.duration_cycles()?, 40);
     assert!(matches!(
         repair.events(10)?.root_events()[0].kind,

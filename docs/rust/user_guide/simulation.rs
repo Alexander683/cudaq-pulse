@@ -4,7 +4,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, IrLevel, Kernel, NS, Param, Target, compile,
+    Argument, CompileOptions, IrLevel, NS, Param, Target, compile, kernel,
     simulation::{
         CollapseEntry, CollapseOperator, Complex64, CpuProgramOptions, IqAmplifier,
         IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTransition,
@@ -45,19 +45,17 @@ fn compare_moments(samples: &[Complex64], expected: &Moments, tolerance: f64) {
 }
 
 // [docs:rabi]
-fn rabi(target: &Target) -> BuildResult<Kernel<'_>> {
-    Kernel::new("rabi", target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let amplitude = Param::<f64>::new(0, "amplitude");
-        let flip = kernel.gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
-        kernel.drive(&mut drive, flip)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let probe = kernel.square(NS.checked_scale(300.0)?, 0.05)?;
-        kernel.readout(&mut readout, probe)?;
-        Ok(())
-    })
+#[kernel]
+fn rabi() {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let amplitude = Param::<f64>::new(0, "amplitude");
+    let flip = gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
+    drive(&mut control, flip)?;
+    sync(&mut control, &mut acquisition)?;
+    let probe = square(NS.checked_scale(300.0)?, 0.05)?;
+    readout(&mut acquisition, probe)?;
 }
 // [/docs:rabi]
 
@@ -66,22 +64,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs_snippets::region("active_reset"); // docs:hide
     let target = Target::from_json(include_bytes!("../targets/transmon_surface17.json"))?;
     let options = CompileOptions::default();
-    let active_reset = Kernel::new("active_reset", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let probe = kernel.square(NS.checked_scale(500.0)?, 0.05)?;
-        let pi_pulse = kernel.square(NS.checked_scale(20.0)?, PI / 20.0)?;
-        let outcome = kernel.readout(&mut readout, probe)?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.if_(outcome, |kernel, excited| {
-            if excited {
-                kernel.drive(&mut drive, pi_pulse)?;
-            }
-            Ok(())
-        })
-    })?;
-    let scheduled = compile(&active_reset, &options)?.lower(&[])?;
+    #[kernel]
+    fn active_reset() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+        let pi_pulse = square(NS.checked_scale(20.0)?, PI / 20.0)?;
+        let outcome = readout(&mut acquisition, probe)?;
+        sync(&mut control, &mut acquisition)?;
+        if outcome {
+            drive(&mut control, pi_pulse)?;
+        }
+    }
+    let scheduled = compile(&active_reset(&target)?, &options)?.lower(&[])?;
     let initial = [
         Complex64::new(FRAC_1_SQRT_2, 0.0),
         Complex64::new(FRAC_1_SQRT_2, 0.0),
@@ -374,24 +370,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:expectations]
     docs_snippets::region("expectations"); // docs:hide
-    let excite_then_measure = Kernel::new("excite_then_measure", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        let turn = kernel.square(NS.checked_scale(10.0)?, PI / 20.0)?;
-        let probe = kernel.square(NS.checked_scale(500.0)?, 0.05)?;
-        kernel.drive(&mut drive, turn)?;
-        kernel.expectation(&[qudit], "number")?;
-        kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        kernel.readout(&mut readout, probe)?;
-        kernel.expectation(&[qudit], "number")?;
-        Ok(())
-    })?;
+    #[kernel]
+    fn excite_then_measure() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        let mut acquisition = readout_line(&qudit)?;
+        let turn = square(NS.checked_scale(10.0)?, PI / 20.0)?;
+        let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+        drive(&mut control, turn)?;
+        expectation(&[qudit], "number")?;
+        sync(&mut control, &mut acquisition)?;
+        readout(&mut acquisition, probe)?;
+        expectation(&[qudit], "number")?;
+    }
     let mut number = [Complex64::default(); 9];
     number[4] = Complex64::new(1.0, 0.0);
     number[8] = Complex64::new(2.0, 0.0);
     let operators = [(0, number.as_slice()), (1, number.as_slice())];
-    let program = compile(&excite_then_measure, &options)?.lower(&[])?;
+    let program = compile(&excite_then_measure(&target)?, &options)?.lower(&[])?;
     let result = simulate(
         &program,
         &SimOptions {
@@ -504,16 +500,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:chevron]
     docs_snippets::region("chevron"); // docs:hide
-    let chevron = Kernel::new("chevron", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
+    #[kernel]
+    fn chevron() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
         let detuning_hz = Param::<f64>::new(1, "detuning_hz");
-        kernel.shift_frequency(drive.tone(), &detuning_hz)?;
-        let pulse = kernel.gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
-        kernel.drive(&mut drive, pulse)
-    })?;
-    let chevron = compile(&chevron, &options)?;
+        shift_frequency(control.tone(), &detuning_hz)?;
+        let pulse = gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
+        drive(&mut control, pulse)?;
+    }
+    let chevron = compile(&chevron(&target)?, &options)?;
     let points = [0.0, 0.08, 0.16, 0.24, 0.32]
         .into_iter()
         .flat_map(|amplitude| {
@@ -529,22 +526,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:pairs]
     docs_snippets::region("pairs"); // docs:hide
-    let pulse_pair = Kernel::new("pulse_pair", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
+    #[kernel]
+    fn pulse_pair() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
         for (index, name) in ["first_amplitude", "second_amplitude"]
             .into_iter()
             .enumerate()
         {
             let amplitude = Param::<f64>::new(index, name);
-            let pulse =
-                kernel.gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
-            kernel.drive(&mut drive, pulse)?;
+            let pulse = gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
+            drive(&mut control, pulse)?;
         }
-        Ok(())
-    })?;
+    }
     let pairs = [[0.08, 0.08], [0.16, 0.0], [0.16, 0.16]];
-    let pair = compile(&pulse_pair, &options)?;
+    let pair = compile(&pulse_pair(&target)?, &options)?;
     let sweep = simulate_sweep(
         &pair,
         &[3],
@@ -557,17 +553,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:lowering]
     docs_snippets::region("lowering"); // docs:hide
-    let two_pulses = Kernel::new("two_pulses", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
+    #[kernel]
+    fn two_pulses() {
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
         let duration = NS.checked_scale(32.0)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
-        let pulse = kernel.gaussian(duration.clone(), &amplitude, NS.checked_scale(8.0)?)?;
-        kernel.drive(&mut drive, pulse)?;
-        kernel.wait(&mut drive, duration)?;
-        kernel.drive(&mut drive, pulse)
-    })?;
-    let scheduled = compile(&two_pulses, &options)?.lower(&[Argument::Float(0.16)])?;
+        let pulse = gaussian(duration.clone(), &amplitude, NS.checked_scale(8.0)?)?;
+        drive(&mut control, pulse)?;
+        wait(&mut control, duration)?;
+        drive(&mut control, pulse)?;
+    }
+    let scheduled = compile(&two_pulses(&target)?, &options)?.lower(&[Argument::Float(0.16)])?;
     for level in [IrLevel::Pulse, IrLevel::Qop, IrLevel::Cudm, IrLevel::Llvm] {
         print!("{}", scheduled.mlir(level)?);
     }
