@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "Module.h"
-#include "MainFunction.h"
 #include "Contexts.h"
 #include "ControlSystemAttributes.h"
 #include "ControllerDetail.h"
 #include "Diagnostics.h"
 #include "Errors.h"
+#include "MainFunction.h"
 #include "Packed.h"
 #include "PassPipeline.h"
 #include "cudaq-pulse/Transforms/Passes.h"

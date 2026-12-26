@@ -2371,7 +2371,7 @@ DecodedModule decodePacked(mlir::OpBuilder &opBuilder,
         throw std::invalid_argument(
             "packed: is_set of a value that is not a measurement");
       bind(p[0], pulse::IsSetOp::create(*builder, loc, builder->getI1Type(),
-                                       measurement));
+                                        measurement));
       break;
     }
 

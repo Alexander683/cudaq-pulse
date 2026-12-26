@@ -243,7 +243,8 @@ void runPipeline(mlir::PassManager &pm, mlir::Operation *op,
 /// with `reads` instead, only that it reads no value before it is made
 /// (verifyReads). Run as the module asks (runAsAsked).
 void runPipelineVerifyingOnce(mlir::PassManager &pm, mlir::Operation *op,
-                              const std::string &what, bool verify, bool reads) {
+                              const std::string &what, bool verify,
+                              bool reads) {
   DiagnosticCollector diagnostics(pm.getContext());
   pm.enableVerifier(false);
   if (mlir::failed(runAsAsked(pm, op)) ||
