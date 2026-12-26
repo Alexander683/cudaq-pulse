@@ -760,29 +760,6 @@ impl Target {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn calibration_lookup_preserves_resolved_rows_and_rejects_duplicates() {
-        let source = include_str!("../../../tests/parity/targets/transmon_surface17.json");
-        let target = Target::from_json(source).unwrap();
-        let mut document: Value = serde_json::from_str(source).unwrap();
-        let rows = document["gate_calibrations"].as_array_mut().unwrap();
-        for value in rows.iter() {
-            let row = GateCalibrationRow::deserialize(value).unwrap();
-            assert_eq!(
-                target.gate_calibration(row.qudit, row.gate, row.transition),
-                Some(row.pulse)
-            );
-        }
-        assert_eq!(target.gate_calibration(-1, Gate::X, [0, 1]), None);
-        rows.push(rows[0].clone());
-        assert!(Target::from_json(serde_json::to_vec(&document).unwrap()).is_err());
-    }
-}
-
 pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
     line.as_i64()
         .or_else(|| line["qudit"].as_i64())
@@ -1068,4 +1045,27 @@ fn write_string(value: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_lookup_preserves_resolved_rows_and_rejects_duplicates() {
+        let source = include_str!("../../../tests/parity/targets/transmon_surface17.json");
+        let target = Target::from_json(source).unwrap();
+        let mut document: Value = serde_json::from_str(source).unwrap();
+        let rows = document["gate_calibrations"].as_array_mut().unwrap();
+        for value in rows.iter() {
+            let row = GateCalibrationRow::deserialize(value).unwrap();
+            assert_eq!(
+                target.gate_calibration(row.qudit, row.gate, row.transition),
+                Some(row.pulse)
+            );
+        }
+        assert_eq!(target.gate_calibration(-1, Gate::X, [0, 1]), None);
+        rows.push(rows[0].clone());
+        assert!(Target::from_json(serde_json::to_vec(&document).unwrap()).is_err());
+    }
 }
