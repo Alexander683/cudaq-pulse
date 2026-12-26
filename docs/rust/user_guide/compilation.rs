@@ -394,6 +394,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // [/docs:loaded_calls]
 
+    // [docs:loaded_callback]
+    docs_snippets::region("loaded_callback"); // docs:hide
+    use cudaq_pulse::{
+        Error,
+        simulation::{ClassicalHandler, ReadoutAssignment},
+        wire::Value,
+    };
+
+    let text = include_bytes!("compilation/decide.mlir");
+    let options = LoadOptions {
+        latencies: &[("decide__1", [0.0, 400.0, 400.0])],
+        link_ids: &[(0, 0)],
+        ..LoadOptions::new("main", linked_target.clock_ghz(), 2)
+    };
+    let program = load(text, &linked_target, &[0, 2], &options)?;
+    let decide = |inputs: &[Value]| match inputs {
+        [Value::U8(bits)] if bits.len() == 1 => Ok(inputs.to_vec()),
+        _ => Err(Error::InvalidWireInput("decide expects one bit")),
+    };
+    let result = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0, 2],
+                level_counts: &[2, 0, 2], // Indexed by physical carrier.
+                ..Default::default()
+            },
+            handlers: &[ClassicalHandler {
+                function: "decide__1",
+                handle: &decide,
+            }],
+            readout_assignments: &[ReadoutAssignment {
+                qudit: 0,
+                probabilities: &[&[0.0, 1.0], &[0.0, 1.0]],
+            }],
+            ..Default::default()
+        },
+    )?;
+    // [/docs:loaded_callback]
+    assert!(!result.branches.is_empty());
+    for branch in result.branches {
+        assert_eq!(branch.levels, [1, 1]);
+        assert_eq!(branch.calls.len(), 2);
+        for (call, start_ns) in branch.calls.iter().zip([58.0, 108.0]) {
+            assert_eq!(call.function, "decide__1");
+            assert_eq!(call.start_ns, start_ns);
+            assert_eq!(call.timing.maximum_ns, 400.0);
+            assert_eq!(call.arguments, [Value::U8(vec![1])]);
+            assert_eq!(call.answer, call.arguments);
+            assert!(call.in_time);
+        }
+    }
+
     // [docs:loaded_values]
     docs_snippets::region("loaded_values"); // docs:hide
     let text = include_bytes!("compilation/drag.mlir");

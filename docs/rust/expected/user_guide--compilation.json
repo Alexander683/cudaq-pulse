@@ -26,6 +26,10 @@
       "gpu": false,
       "print_comments": []
     },
+    "loaded_callback": {
+      "gpu": false,
+      "print_comments": []
+    },
     "loaded_calls": {
       "abridged": false,
       "gpu": false,

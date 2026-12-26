@@ -1310,8 +1310,16 @@ and implementation replace the module's:
    qudits = [system.qudits[0], system.qudits[2]]
    program = pulse.load(text, entry="main", qudits=qudits, classical=[decide])
 
-.. rust-code:: waived
-   :reason: Rust attaches named host callbacks when simulating the loaded program.
+.. rust-code:: user_guide/compilation.rs
+   :region: loaded_callback
+
+.. lang-only:: rust
+
+   Set the timing by callable name in ``LoadOptions::latencies`` and
+   register the function in ``SimOptions::handlers`` for the loaded
+   program. The MLIR fixture has a separate submit operation in each of
+   its two rounds. The readout assignments make both calls receive one
+   and return it.
 
 A function that is not scheduled is refused. ``schedule=`` names the policy
 to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,
