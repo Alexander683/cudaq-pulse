@@ -62,8 +62,10 @@ class TimingBreak:
     the point and move together, so they stay exact relative to each other.
     ``free_lines`` are the lines that have a drive, readout or wait after
     the point in the program, or in a loop around it, and are not held: they
-    keep their scheduled time, whatever the point takes. Lines are numbered
-    as ``ScheduledEvent.line`` numbers them.
+    keep their scheduled time, whatever the point takes. A line of a
+    controller that is not told of a loop left at run time, with an operation
+    that waits for it (through a sync, a condition or a tone), is in neither.
+    Lines are numbered as ``ScheduledEvent.line`` numbers them.
     """
 
     cause: str

@@ -733,8 +733,14 @@ def between_two_loops_written(a, b, n: int, k1: int, k2: int):
 def _moved(event, groups, ks, n):
     pairs = list(zip(groups, ks, strict=False))
     ran = tuple(sorted(group[0].index for group, k in pairs if k == n))
-    return event.ran_out_cycles.get(ran, 0) + sum(
-        k * group[0].round_cycles for group, k in pairs if k != n
+    rounds = {group[0].index: k * group[0].round_cycles for group, k in pairs}
+    return max(
+        [0]
+        + [
+            cycles + sum(rounds[j] for j in counted)
+            for (ran_out, counted), cycles in event.ran_out_cycles.items()
+            if ran_out == ran
+        ]
     )
 
 

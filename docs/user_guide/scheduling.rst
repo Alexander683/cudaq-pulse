@@ -722,6 +722,11 @@ controller export carries neither form of a loop left at run time. A backend
 reads it through ``detail()``, where each leave point is a ``Leave`` record,
 with ``runs_out=True`` for ``"run_out"`` (see :doc:`backend_program`).
 
+What follows the loop can test the outcome the loop is left on, in either
+form. ``detail()`` does not list every such program: it refuses, and names
+the loop, where the loop was compiled with ``loop_exit="run_out"``, and where
+a round reads the outcome again after its ``break`` under the same name.
+
 The scheduler does not yet place such a loop in every case. It refuses one
 that is nested in another loop or in an ``if`` arm, one under a
 ``schedule`` block, one without a constant count, one under ``"rcp"`` or
@@ -730,7 +735,8 @@ that is nested in another loop or in an ``if`` arm, one under a
 before the loop are placed as late as the loop's last round allows, and
 what follows the loop keeps its place after the leave point. When something
 after the loop holds an ``if`` or a loop that is not itself left at run
-time, the kernel is scheduled as early as possible instead.
+time, or ends by the earlier of two things that one way out moves apart, the
+kernel is scheduled as early as possible instead.
 
 .. _schedule-summary:
 

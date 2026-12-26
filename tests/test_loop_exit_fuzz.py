@@ -26,10 +26,17 @@ program just below it and not at it, and a program whose ways out the
 controllers accept must not be refused. Programs with a coupling line are
 checked for their latest end and limits.
 
-Accepted, and outside the seeds run here: under alap, a drive that nothing
-follows, on a controller that is not told of the other's loop, ends with the
-last round of that loop, whichever way it is left (seed 871), where the
-rounds written out end it with the shorter program.
+Known, and outside the seeds run here:
+
+- Under alap, a drive that nothing follows, on a controller that is not told
+  of the other's loop, ends with the last round of that loop, whichever way
+  it is left (seed 871), where the rounds written out end it with the shorter
+  program. The guide states it.
+- The phase of a tone that a kept loop changes in its rounds can differ from
+  that of the rounds written out, in a loop without a break too: seeds 266,
+  325, 386, 630, 718, 865 and 873, and 468 and 756 with a third loop. That is
+  the placement of tone changes in kept loops, not how one is left, and is
+  tested with it.
 """
 
 from __future__ import annotations
@@ -38,7 +45,7 @@ import itertools
 import math
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -152,6 +159,9 @@ class Shape:
     # and the ops of each arm.
     branches: list[tuple[str, list[str], list[str]]] = field(default_factory=list)
     sources: dict[Any, str] = field(default_factory=dict)
+    # The second controller plays after a sync with the first one's loops:
+    # only the first can list what follows them.
+    meets: bool = False
 
 
 def _change(r: random.Random, tones: Sequence[str], natives: dict[str, float]) -> str:
@@ -322,6 +332,53 @@ def three_loops(seed: int, natives: dict[str, float]) -> Shape | None:
     )
 
 
+def slack_shape(seed: int, natives: dict[str, float]) -> Shape:
+    """Loops on the first of two controllers and a line of the second, busy
+    before them for less than their first rounds or past their last, that a
+    sync meets after them, between them or both: what follows waits for the
+    later of the two on each way out, and takes up what one is later by."""
+    r = random.Random(2_000_000 + seed)
+    own = ("d0", "t12", "r0")
+
+    def ops(most: int) -> list[str]:
+        out = [_change(r, own, natives) for _ in range(r.randrange(2))]
+        out += [_PULSES[r.choice(own)] for _ in range(r.randrange(most + 1))]
+        r.shuffle(out)
+        return out
+
+    count = r.choice((1, 1, 2))
+    exit = r.choice((0, 0, 8, 40))
+    out = Shape(
+        seed=seed,
+        system="two",
+        nested=False,
+        rounds=[r.choice((1, 2, 3)) for _ in range(count)],
+        test=[r.choice(("not m", "m")) for _ in range(count)],
+        pre=[],
+        before=[ops(0) for _ in range(count)],
+        after=[
+            [op for op in ops(2) if not op.startswith("readout")] or [_PULSES["d0"]]
+            for _ in range(count)
+        ],
+        post=ops(1),
+        final=ops(1),
+        loop_lines="d0, r0",
+        synced=r.random() < 0.7,
+        exits=(exit, r.choice((0, 40))),
+        slack=True,
+        busy=r.randrange(4, 90),
+    )
+    meet = ["sync(d0, d1)", *([_PULSES["d1"]] * r.randrange(3)), *ops(2)]
+    if count == 2 and r.random() < 0.5:
+        # The second loop is entered on lines that meet, as its rounds end.
+        out.between = [*ops(1), *meet, "sync(d0, r0)"]
+        if r.random() < 0.5:
+            meet = ["sync(d0, d1)", *ops(1)]
+    out.final += [*meet, "sync(d0, r0)", _PULSES["d0"]]
+    out.meets = True
+    return out
+
+
 def _lines(ops: Sequence[str], indent: int) -> str:
     pad = " " * indent
     return "".join(f"{pad}{op}\n" for op in ops) or f"{pad}pass\n"
@@ -353,6 +410,8 @@ def _views(s: Shape) -> list[tuple[int | None, set[int]]]:
     every = set(range(len(s.rounds)))
     if s.system != "two":
         return [(None, every)]
+    if s.meets:
+        return [(0, every)]
     if s.split:
         return [(0, every), (1, every)]
     if s.apart:
@@ -538,9 +597,10 @@ def _busy(s: Shape) -> str:
 
 
 def _system(s: Shape, **limits: Any) -> Any:
-    # A loop on both controllers syncs lines of each: they lock to one
+    # A loop on both controllers, or a sync after one, syncs lines of each:
+    # they lock to one
     # reference clock, so that its syncs line them up to the cycle.
-    return _controllers(s.system, s.exits, reference=s.split, **limits)
+    return _controllers(s.system, s.exits, reference=s.split or s.meets, **limits)
 
 
 def _controllers(
@@ -665,11 +725,20 @@ def read_tone(
     return event.tone_paths[ks]
 
 
+def later(event: Pulse, left: Mapping[int, tuple[int, int, int]]) -> int:
+    """How many cycles later than listed `event` starts, by its
+    ``ran_out_cycles``: `left` holds each loop before it, by its first
+    ``Leave``, as the round it is left in, its number of rounds (then it runs
+    out) and its ``round_cycles``."""
+    ran = tuple(sorted(first for first, (k, n, _) in left.items() if k == n))
+    moved = [0]
+    for (ran_out, counted), cycles in event.ran_out_cycles.items():
+        if ran_out == ran:
+            moved.append(cycles + sum(left[j][0] * left[j][2] for j in counted))
+    return max(moved)
+
+
 def _ways(s: Shape) -> list[tuple[int, ...]]:
-    if s.slack:
-        # Left in round k, what follows a loop is listed k rounds later, with
-        # no slack taken up: only the first round and running out compare.
-        return list(itertools.product(*((0, n) for n in s.rounds)))
     every = list(itertools.product(*(range(n + 1) for n in s.rounds)))
     if len(every) <= 16:
         return every
@@ -810,6 +879,9 @@ def _check_view(
             ):
                 problems.append(f"{where}loop {j}: its leave records differ")
     shown = [j for j in range(len(s.rounds)) if j in visible]
+    # Each value a record leaves to run time, and whether it is so written out
+    # on some way out.
+    left: dict[tuple[int, int], bool] = {}
     for path, truth in truths.items():
         want = sorted(
             (
@@ -825,20 +897,16 @@ def _check_view(
                 continue
             if unequal and event.duration_cycles == _SHORT:
                 continue
-            start = event.start_cycles
-            ran = []
-            for j in shown[:before]:
-                if not groups[j]:
-                    continue
-                n, leave = s.rounds[j], groups[j][0]
-                if path[j] == n:
-                    ran.append(leave.index)
-                else:
-                    start += path[j] * leave.round_cycles
-            # Run out: each pulse by its own cycles for the loops that do.
-            start += event.ran_out_cycles.get(tuple(sorted(ran)), 0)
+            start = event.start_cycles + later(
+                event,
+                {
+                    groups[j][0].index: (path[j], s.rounds[j], groups[j][0].round_cycles)
+                    for j in shown[:before]
+                    if groups[j]
+                },
+            )
             frequency, phase = reader(detail, groups, event, before, dict(enumerate(path)))
-            got.append((start, (event.qudit, event.kind), frequency, phase))
+            got.append((start, (event.qudit, event.kind), frequency, phase, event.index))
         got.sort(key=_in_order)
         if s.slack and schedule == "alap":
             # The loops and what comes before them keep their places, where
@@ -846,17 +914,27 @@ def _check_view(
             # from the loops on, by start alone (a phase counts the cycles
             # since before them).
             rest = sum(1 for loop, *_, before in labels if loop is None and before == len(shown))
-            got, want = ([(*e[:3], None) for e in each[-rest:]] for each in (got, want))
+            got, want = (
+                [(*e[:3], None, *e[4:]) for e in each[len(each) - rest :]] for each in (got, want)
+            )
         if relative and got and want:
             got = [(a[0] - got[0][0], *a[1:]) for a in got]
             want = [(b[0] - want[0][0], *b[1:]) for b in want]
         if len(got) != len(want):
             problems.append(f"{where}way out {path}: {len(got)} pulses, written out {len(want)}")
             continue
-        for a, b in zip(got, want, strict=True):
-            if not _same(a, b, bool(s.branches)):
-                problems.append(f"{where}way out {path}: {a} where written out {b}")
+        for (*a, index), b in zip(got, want, strict=True):
+            for at in (2, 3) if s.branches else ():
+                if a[at] is None:
+                    left[index, at] = left.get((index, at), False) or b[at] is None
+            if not _same(tuple(a), b, bool(s.branches)):
+                problems.append(f"{where}way out {path}: {tuple(a)} where written out {b}")
                 break
+    if not problems:
+        for (index, at), known in left.items():
+            if not known:
+                value = "frequency" if at == 2 else "phase"
+                problems.append(f"{where}the {value} of pulse {index} is left out for no way out")
     return problems
 
 
@@ -913,6 +991,17 @@ def test_three_loops_in_a_row_are_placed_as_written_out(chunk, schedule, natives
         if problems:
             found[seed] = problems
     assert compared and not found, _report(found)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("chunk", range(CHUNKS))
+def test_what_waits_for_a_busy_line_after_a_loop_is_placed_as_written_out(chunk, schedule, natives):
+    found = {}
+    for seed in range(chunk, 120, CHUNKS):
+        problems = check_shape(slack_shape(seed, natives), schedule=schedule)
+        if problems:
+            found[seed] = problems
+    assert not found, _report(found)
 
 
 def _on_two_controllers(**ops: Any) -> Shape:
@@ -979,8 +1068,9 @@ def test_two_loops_take_up_the_slack_after_them_once(natives):
         assert not check_shape(s)
         for event in _detail(_lower(kept_source(s), _system(s)), 0).events:
             by = event.ran_out_cycles if isinstance(event, Pulse) else {}
-            for ran, cycles in by.items():
-                apart += len(ran) == 2 and cycles != sum(by.get((one,), 0) for one in ran)
+            out = {ran: cycles for (ran, counted), cycles in by.items() if not counted}
+            for ran, cycles in out.items():
+                apart += len(ran) == 2 and cycles != sum(out.get((one,), 0) for one in ran)
     assert apart
 
 
@@ -1043,15 +1133,14 @@ def test_the_arms_of_an_if_after_a_loop_move_as_written_out(name, test):
     )
     kept = _program(head + _LEFT_LOOP + tail, system)
     leaves = [e for e in kept.detail().events if isinstance(e, Leave)]
-    first, a_round = (leaves[0].index,), leaves[0].round_cycles
+    first, a_round = leaves[0].index, leaves[0].round_cycles
     listed = _after(kept, 3)
     ways = [_program(head + _ROUND * k + _READ + tail, system, True) for k in range(3)]
     for k, way in enumerate(ways):
-        assert [e.start_cycles + k * a_round for e in listed] == [
-            e.start_cycles for e in _after(way, 3)
-        ]
+        moved = [e.start_cycles + later(e, {first: (k, 3, a_round)}) for e in listed]
+        assert moved == [e.start_cycles for e in _after(way, 3)]
     ran_out = _program(head + _ROUND * 3 + tail, system, True)
-    starts = [e.start_cycles + e.ran_out_cycles[first] for e in listed]
+    starts = [e.start_cycles + later(e, {first: (3, 3, a_round)}) for e in listed]
     assert starts == [e.start_cycles for e in _after(ran_out, 3)]
     assert starts[:2] == [2640, 2720]
     # What the condition is computed from: the first round's readout, or the
@@ -1119,9 +1208,50 @@ def test_the_longest_program_counts_slack_no_more_than_once():
     _refuses_below(head + _LEFT_LOOP + tail, "two", (0, 0), longest)
 
 
+def test_a_shot_ends_where_the_rounds_it_ran_written_out_do():
+    """A line of another controller, busy until cycle 3200, holds back what
+    follows the loop however it is left: a readout after it is measured in
+    each shot, and no shot is longer than the program says."""
+    head = "    drive(d0, x0)\n    sync(d0, r0)\n" + "    drive(d1, h1)\n" * 40
+    loop = _LEFT_LOOP.replace("if m", "if not m")
+    tail = "    sync(d0, d1)\n    drive(d0, x0)\n    sync(d0, r0)\n    g = readout(r0, ro0)\n"
+    system = _controllers("two", reference=True)
+    kept = _program(head + loop + tail, system)
+    ways = [_program(head + _ROUND * k + _READ + tail, system, True) for k in range(3)]
+    ways.append(_program(head + _ROUND * 3 + tail, system, True))
+    assert [way.timing.latest_end_cycles for way in ways] == [3880] * 4
+    assert kept.timing.latest_end_cycles == 3880
+    _refuses_below(head + loop + tail, "two", (0, 0), 3880)
+    leaves = [e for e in kept.detail(controller=0).events if isinstance(e, Leave)]
+    first, a_round = leaves[0].index, leaves[0].round_cycles
+    drives = _after(kept, 2, 0)
+    for k, way in enumerate(ways):
+        starts = [e.start_cycles + later(e, {first: (k, 3, a_round)}) for e in drives]
+        assert starts == [e.start_cycles for e in _after(way, 2, 0)] == [3200, 3280]
+    records = pulse.simulate(kept, levels=2, shots_count=20, seed=1).records
+    # The loop's readouts, -1 from where the shot left it, then the last one.
+    seen = {tuple(row[:3]).index(0) if 0 in row[:3] else 3 for row in records.tolist()}
+    assert len(seen) > 1
+    assert all(row[-1] >= 0 for row in records.tolist())
+
+
+def test_the_start_of_what_waits_for_a_loop_and_a_busy_line_is_the_later():
+    head = "    drive(d1, h1)\n" * 25 + "    drive(d0, x0)\n    sync(d0, r0)\n"
+    tail = "    sync(d0, d1)\n    drive(d0, x0)\n"
+    system = _controllers("two", reference=True)
+    kept = _program(head + _LEFT_LOOP + tail, system)
+    (leave, *_) = [e for e in kept.detail(controller=0).events if isinstance(e, Leave)]
+    (drive_,) = _after(kept, 1, 0)
+    # The first round is left at cycle 680, the other line is busy until 2000.
+    assert (leave.start_cycles, drive_.start_cycles) == (680, 2000)
+    loop = (leave.index,)
+    assert drive_.ran_out_cycles == {((), loop): 680 - 2000, (loop, ()): 2120 - 2000}
+
+
 @pytest.mark.parametrize(
     ("tail", "kind"),
     [
+        ("    sync(d0, d1)\n    shift_phase(d1.tone, 0.3)\n", "shift_phase"),
         ("    sync(d0, d1)\n    drive(d1, h1)\n", "drive pulse"),
         ("    if f:\n        drive(d1, h1)\n", "drive pulse"),
         ("    if m:\n        drive(d1, h1)\n", "drive pulse"),
@@ -1141,6 +1271,17 @@ def test_a_pulse_that_waits_for_a_loop_its_controller_is_not_told_of_is_refused(
         r"for loop 0 of the loops left at run time .*holds no line of controller 1",
     ):
         program.detail(controller=1)
+
+
+@pytest.mark.parametrize("op", ["drive(d1, h1)", "shift_phase(d1.tone, 0.3)"])
+def test_the_report_does_not_say_a_line_that_waits_for_a_loop_keeps_its_time(op):
+    head = "    drive(d0, x0)\n    drive(d1, h1)\n    sync(d0, r0)\n"
+    system = _controllers("two", reference=True)
+    waits = _program(head + _LEFT_LOOP + f"    sync(d0, d1)\n    {op}\n    drive(d1, h1)\n", system)
+    apart = _program(head + _LEFT_LOOP + f"    {op}\n    drive(d1, h1)\n", system)
+    assert waits.timing.breaks[0].free_lines == ()
+    assert "keeping their scheduled time" not in str(waits.timing)
+    assert "not held, keeping their scheduled time: q1.drive\n" in str(apart.timing)
 
 
 def test_what_a_controller_plays_apart_from_anothers_loop_is_listed():

@@ -231,15 +231,20 @@ def _on_path(event, groups, ks):
     """`event` (listed for every loop left in round 0) where loop j of
     `groups` is left in round ``ks[j]`` (its rounds: run out), by the rules
     ``Leave`` and ``Pulse`` state."""
-    start = event.start_cycles
-    ran = []
-    for group, k in zip(groups, ks, strict=False):
-        if group[0].index < event.index:
-            if k == len(group):
-                ran.append(group[0].index)
-            else:
-                start += k * group[0].round_cycles
-    start += event.ran_out_cycles.get(tuple(sorted(ran)), 0)
+    left = {
+        group[0].index: (k, len(group), group[0].round_cycles)
+        for group, k in zip(groups, ks, strict=False)
+        if group[0].index < event.index
+    }
+    ran = tuple(sorted(first for first, (k, n, _) in left.items() if k == n))
+    start = event.start_cycles + max(
+        [0]
+        + [
+            cycles + sum(left[j][0] * left[j][2] for j in counted)
+            for (ran_out, counted), cycles in event.ran_out_cycles.items()
+            if ran_out == ran
+        ]
+    )
     frequency, phase = event.frequency_hz, event.phase_rad
     if event.tone_leaves:
         first = {group[0].index: k for group, k in zip(groups, ks, strict=False)}

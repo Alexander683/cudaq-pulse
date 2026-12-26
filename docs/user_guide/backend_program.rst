@@ -103,34 +103,60 @@ there as at a sync, and the ``index`` of each readout record its condition
 is computed from (``readouts``). A backend lowers it to a test of those
 outcomes that jumps past the loop. Events after the loop are listed as a
 shot that leaves the loop in its first round plays them: their starts, and
-the frequency and phase of each tone. When a shot leaves the loop in round
-``k``, each of those events starts ``k * round_cycles`` later. A shot that
-runs the loop's whole budget without leaving it starts each pulse later by
-its own ``ran_out_cycles``, never earlier: what follows the loop starts no
-earlier than its first leave point and the controller's exit cycles.
-``ran_out_cycles`` maps each set of loops that run their budgets out, the
-sorted tuple of the ``index`` of each one's first ``Leave``, to cycles; a
-set it does not name does not move the pulse. A pulse starts once every
-line and tone it plays on is there on that way, so where the lines of two
-controllers with different exit cycles meet after the loop, what follows
-the meeting starts where the later of them is there. Each set has its own
-cycles: a line no loop holds that meets the loops' lines after them holds
-them back once, so where two loops run out, a pulse moves by no more than
-their cycles added up, and often by less. The ``Leave`` record's own
-``ran_out_cycles`` is the most any event after the loop moves.
+the frequency and phase of each tone. On another way out each pulse after the loop
+starts later by its own ``ran_out_cycles``, never earlier: what follows the
+loop starts no earlier than its first leave point and the controller's exit
+cycles.
+
+Each entry of ``Pulse.ran_out_cycles`` is one thing the pulse waits for. Its
+key is a pair of tuples of loops, ``(ran_out, counted)``, each loop named by
+the ``index`` of its first ``Leave``; its value is a number of cycles. Take
+the way out where the loops ``ran_out``, of those before the pulse, run their
+whole budgets, and every other loop ``j`` is left in its round ``k[j]``,
+counted from 0. Each entry with that ``ran_out`` is there
+``cycles + sum(k[j] * round_cycles[j] for j in counted)`` later than the
+pulse is listed, and the pulse starts later by the most of them (by 0 where
+none says more):
+
+.. code-block:: python
+   :class: fragment
+
+   def later(pulse, ran_out, k, round_cycles):
+       return max(
+           [0]
+           + [
+               cycles + sum(k[j] * round_cycles[j] for j in counted)
+               for (ran, counted), cycles in pulse.ran_out_cycles.items()
+               if ran == ran_out
+           ]
+       )
+
+A pulse that waits for one loop and nothing else has two entries:
+``((), (j,)): 0``, so it is ``round_cycles`` later for each round, and
+``((j,), ()): cycles`` for a shot that runs the loop out. A pulse starts once
+every line and tone it plays on is there. One that also waits for something
+the loop does not move, such as a line of another controller that is busy
+for longer or an answer that is not in yet, has an entry of cycles below 0:
+the rounds take that time up before they move the pulse. Where the lines of
+two controllers with different exit cycles meet after the loop, what follows
+the meeting starts where the later of them is there. A line no loop holds
+that meets the loops' lines after them holds them back once, so two loops
+move a pulse by no more than their cycles added up, and often by less. The
+``Leave`` record's own ``ran_out_cycles`` is the most any event after the
+loop moves where the loop runs out. A ``Wait`` or ``ToneChange`` record after
+a loop is listed for the shot that leaves it in its first round only.
 
 Such a loop holds every line of the controllers that play its lines,
 those it does not use too, fetched before it or after: they meet at each leave point (``lines`` lists
 them), and every event after the loop on those lines, with or without a
-``sync`` in the kernel, starts no earlier than the leave point. So each of
-them moves by the same offset where the shot leaves the loop in a round,
-and none starts before the controller knows which way out the shot takes. A controller none of whose
+``sync`` in the kernel, starts no earlier than the leave point. So none
+starts before the controller knows which way out the shot takes. A controller none of whose
 lines the loop holds is not told the outcome: ``detail(controller=c)`` lists
 only the leave points of loops that hold lines of controller ``c``, and what
 that controller plays apart from the other loops keeps its times. Where a
-pulse or a wait of it waits for such a loop, through a ``sync``, a condition
+pulse, a wait or a tone change of it waits for such a loop, through a ``sync``, a condition
 or a tone, its start would depend on an exit the controller does not know,
-and ``detail(controller=c)`` raises a ``PulseError`` that names the pulse and
+and ``detail(controller=c)`` raises a ``PulseError`` that names it and
 the loop. Use a line of that controller in the loop to have the loop hold
 its lines too. Where a line the
 loop holds and does not use is used before it, the loop starts once every
@@ -142,7 +168,12 @@ A condition after the loop can test what a round read before its ``break``,
 the outcome the loop is left on among them. In a run it is the value of the
 round the loop is left in, or of the last round where the loop runs out. The
 condition's ``readouts`` name the first round's readout, as what follows the
-loop is listed for a shot that leaves it there.
+loop is listed for a shot that leaves it there. Two programs compile and
+simulate, but no one readout record is what their condition tests, and
+``detail()`` raises an ``UnsupportedError`` that names the loop: one compiled
+with ``loop_exit="run_out"`` whose condition after the loop tests an outcome
+its rounds read, and one whose round reads the outcome again after its
+``break``, under the same name, and tests that name after the loop.
 
 Under ``schedule="alap"`` a pulse that nothing follows ends with the program.
 A controller that plays none of the loop's lines plays the same whichever way
