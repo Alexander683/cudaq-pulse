@@ -383,6 +383,17 @@ void timeKernelLengths(mlir::func::FuncOp definition, mlir::ModuleOp timed,
   timeLengths(definition, written, lengths);
 }
 
+// The text reader erases one-line syncs at import. A native kernel has no
+// source text to scan, so apply that same normalization to the verified IR.
+void normalizeKernelSyncs(mlir::ModuleOp module) {
+  module.walk([](pulse::SyncOp sync) {
+    if (sync->getNumOperands() == 1 && sync->getNumResults() == 1) {
+      sync->getResult(0).replaceAllUsesWith(sync->getOperand(0));
+      sync.erase();
+    }
+  });
+}
+
 /// Keep the kernel's function as a definition named `name` returning its
 /// readouts in `returned` order. Of the module's attributes, keep only its
 /// program clock, the names of its values and whether it gets coupling lines,
@@ -1391,10 +1402,10 @@ std::string ofKernel(mlir::ModuleOp module, mlir::ModuleOp timed,
   if (timed && mlir::failed(mlir::verify(module)))
     throw std::invalid_argument("the kernel's module does not verify:" +
                                 errors.taken());
-  pulse::eraseOneLineSyncs(module);
+  normalizeKernelSyncs(module);
   mlir::func::FuncOp definition = kernelFunction(module);
   if (timed) {
-    pulse::eraseOneLineSyncs(timed);
+    normalizeKernelSyncs(timed);
     timeKernelLengths(definition, timed, lengths);
   }
   makeKernelDefinition(module, definition, name, returned, defaults);
