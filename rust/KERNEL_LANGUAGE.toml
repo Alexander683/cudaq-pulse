@@ -200,7 +200,7 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::kernel_returns_follow_authored_r
 [constructs.waveform_area]
 python = "area= waveforms (gaussian(40*ns, area=pi, tone=d.tone))"
 source = "kernel/_area.py, operations.rst:577-730"
-rust = "drive_gaussian_area and drive_gaussian_area_with_ceiling support fixed durations and peak-bounded length sweeps on a dedicated default physical (0, 1) drive. Automatic bounds, other shapes, and tone retargeting are pending."
+rust = "area_pulse supports fixed lengths, peak ceilings, and automatic limits for square, cosine, Gaussian, and tanh ramps on a dedicated linear drive. Automatic DRAG supports published transitions. Other shape parameters, custom waveforms, and retargeting remain open."
 status = "pending"
 
 [constructs.classical_calls]

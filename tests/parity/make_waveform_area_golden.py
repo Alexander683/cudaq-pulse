@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 import cudaq_pulse as pulse
+from cudaq_pulse.ops import cosine, square, tanh_ramp
 
 GOLDEN = Path(__file__).with_name("waveform_area.json")
 
@@ -83,6 +84,47 @@ def operations():
     }
 
 
+def linear_envelopes():
+    source = inline_system(1.03)
+    source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "max_amplitude": 0.05}]}
+    system = pulse.QuantumSystem.from_dict(source)
+    carrier = system.qudits[0]
+    areas = [-1.0, 0.0, 0.03125, 1.0]
+
+    def kernels(shape):
+        @pulse.kernel
+        def fixed(q, area: float):
+            d = get_drive_line(q)
+            drive(d, shape(40 * pulse.ns, area=area, tone=d.tone))
+
+        @pulse.kernel
+        def under_ceiling(q, area: float):
+            d = get_drive_line(q)
+            drive(d, shape(amplitude=0.025, area=area, tone=d.tone))
+
+        @pulse.kernel
+        def automatic(q, area: float):
+            d = get_drive_line(q)
+            drive(d, shape(area=area, tone=d.tone))
+
+        return (("fixed", fixed), ("ceiling", under_ceiling), ("auto", automatic))
+
+    families = {}
+    for shape in (square, cosine, tanh_ramp):
+        modes = {}
+        for name, kernel in kernels(shape):
+            compiled = pulse.compile(kernel, quantum_system=system)
+            solved = []
+            for area in areas:
+                (event,) = compiled.lower(carrier, area).export_to_controller()["events"]
+                waveform = event["waveform"]
+                assert waveform["shape"] == shape.__name__
+                solved.append(waveform["params"])
+            modes[name] = solved
+        families[shape.__name__] = modes
+    return {"system": source, "areas": areas, "families": families}
+
+
 def fixture():
     """Sweep signed areas on the preset, an explicitly tuned drive, and a calibrated drive."""
     areas = [-math.pi + 2.0 * math.pi * k / 50.0 for k in range(51)]
@@ -127,6 +169,7 @@ def fixture():
         "cases": cases,
         "operations": operations(),
         "automatic_limits": automatic_limits(),
+        "linear_envelopes": linear_envelopes(),
     }
 
 

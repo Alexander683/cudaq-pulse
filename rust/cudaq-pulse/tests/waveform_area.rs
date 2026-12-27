@@ -6,8 +6,8 @@
 use std::{collections::BTreeMap, f64::consts::PI};
 
 use cudaq_pulse::{
-    Argument, BuildError, BuildResult, CompileOptions, Gate, GateCalibration, LineRole, NS, Param,
-    Target, compile,
+    AreaEnvelope, AreaLength, Argument, BuildError, BuildResult, CompileOptions, Gate,
+    GateCalibration, LineRole, NS, Param, Target, compile,
     export::{ExportOptions, Expression, Scalar, Waveform},
     kernel,
     system::QuantumSystem,
@@ -21,6 +21,7 @@ struct Fixture {
     cases: Vec<Case>,
     operations: Tutorial,
     automatic_limits: AutomaticLimits,
+    linear_envelopes: LinearEnvelopes,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +74,65 @@ struct AutomaticLimits {
 struct AutomaticCase {
     system: serde_json::Value,
     solved: Vec<SolvedPulse>,
+}
+
+#[derive(Deserialize)]
+struct LinearEnvelopes {
+    system: serde_json::Value,
+    areas: Vec<f64>,
+    families: BTreeMap<String, BTreeMap<String, Vec<BTreeMap<String, f64>>>>,
+}
+
+#[kernel]
+fn linear_envelope(envelope: AreaEnvelope, length: AreaLength) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = area_pulse(&line, envelope, length, area.expr())?;
+    drive(&mut line, pulse)?;
+}
+
+#[test]
+fn square_cosine_and_ramp_area_sweeps_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let fixture = fixture.linear_envelopes;
+    let target = QuantumSystem::from_dict(&fixture.system)?.target()?;
+    for (shape, envelope) in [
+        ("square", AreaEnvelope::Square),
+        ("cosine", AreaEnvelope::Cosine),
+        ("tanh_ramp", AreaEnvelope::TanhRamp),
+    ] {
+        for (mode, length) in [
+            ("fixed", AreaLength::Fixed(80_i64.into())),
+            ("ceiling", AreaLength::PeakCeiling(0.025)),
+            ("auto", AreaLength::Automatic),
+        ] {
+            let kernel = linear_envelope(&target, envelope, length)?;
+            let compiled = compile(&kernel, &CompileOptions::default())?;
+            assert_eq!(compiled.parameters()[0].name.as_ref(), "area");
+            let expected = &fixture.families[shape][mode];
+            assert_eq!(expected.len(), fixture.areas.len());
+            for (&area, expected) in fixture.areas.iter().zip(expected) {
+                let scheduled = compiled.lower(&[Argument::Float(area)])?;
+                let detail = scheduled.detail()?;
+                let [pulse] = detail.pulses.as_slice() else {
+                    panic!("one drive for each area");
+                };
+                let waveform = detail.waveform(pulse.waveform.unwrap()).unwrap();
+                assert_eq!(waveform.shape, shape);
+                assert_eq!(waveform.params.as_ref().unwrap().len(), expected.len());
+                for (parameter, &value) in expected {
+                    let actual = scalar(waveform, parameter);
+                    assert!(
+                        (actual - value).abs() <= value.abs().max(1.0) * 1e-13,
+                        "{shape}/{mode}, {area} rad: {parameter} is {actual}, expected {value}",
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[kernel]

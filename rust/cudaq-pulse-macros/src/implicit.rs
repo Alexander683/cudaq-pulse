@@ -265,6 +265,7 @@ impl VisitMut for Operations<'_> {
             }
             "acquire"
             | "acquire_with_level_expressions"
+            | "area_pulse"
             | "broadcast_drive_line"
             | "call"
             | "compare_classical"

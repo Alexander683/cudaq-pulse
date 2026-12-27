@@ -73,6 +73,7 @@ pub use definitions::{Definition, DefinitionLines};
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
+pub use pulse::{AreaEnvelope, AreaLength};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{Location, LoopState};
 pub use returns::{

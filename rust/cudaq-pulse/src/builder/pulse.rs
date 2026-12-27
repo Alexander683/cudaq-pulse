@@ -16,7 +16,124 @@ use crate::{
 
 const MAX_CUSTOM_SAMPLES: usize = packed::EXTENDED_PAYLOAD - 3;
 
+/// Built-in envelopes whose area at unit amplitude scales with duration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum AreaEnvelope {
+    /// A constant envelope.
+    Square,
+    /// A raised cosine with zero amplitude at both ends.
+    Cosine,
+    /// A Gaussian with sigma equal to a quarter of its duration.
+    Gaussian,
+    /// A hyperbolic tangent ramp with sigma equal to a quarter of its duration.
+    TanhRamp,
+}
+
+impl AreaEnvelope {
+    fn area_ns(self, cycles: f64, clock_ghz: f64) -> f64 {
+        let length = cycles / clock_ghz;
+        match self {
+            Self::Square => length,
+            Self::Cosine | Self::TanhRamp => length / 2.0,
+            Self::Gaussian => gaussian_area_ns(length, cycles * 0.25 / clock_ghz),
+        }
+    }
+
+    fn leakage_crossing(self) -> f64 {
+        // Python's 1% spectral leakage threshold, in detuning times duration.
+        match self {
+            Self::Square => 198.189_974_716_748_1,
+            Self::Cosine => 17.565_939_520_136_453,
+            Self::Gaussian => 41.944_772_603_514_14,
+            Self::TanhRamp => 198.807_682_587_299_5,
+        }
+    }
+}
+
+/// How an area pulse selects its duration and amplitude.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum AreaLength {
+    /// Solve only the amplitude for a duration fixed during kernel recording.
+    Fixed(Duration),
+    /// Solve the shortest duration under an explicit positive finite peak amplitude.
+    PeakCeiling(f64),
+    /// Use the target's neighbouring transition and controller amplitude limit.
+    Automatic,
+}
+
 impl KernelBuilder<'_> {
+    /// Construct a resonant area pulse for a dedicated default physical drive.
+    /// `area` is a signed rotation in radians. The result uses the line's
+    /// linear Rabi rate and the envelope's area at unit amplitude.
+    #[track_caller]
+    pub fn area_pulse(
+        &mut self,
+        line: &DriveLine,
+        envelope: AreaEnvelope,
+        length: AreaLength,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carrier, drive) = self.linear_area_drive(line)?;
+        let area = area.into();
+        let (duration, amplitude, sigma) = match length {
+            AreaLength::Fixed(duration) => {
+                self.warn_duration("area_pulse", "duration", &duration);
+                let Duration::Cycles(cycles) = self.duration(duration, 1)? else {
+                    return Err(BuildError::InvalidDuration(
+                        "an area pulse needs a duration known when recording the kernel",
+                    ));
+                };
+                let response = drive.scale * envelope.area_ns(cycles as f64, self.clock_ghz);
+                let reciprocal = response.recip();
+                if !response.is_finite() || !reciprocal.is_finite() {
+                    return Err(BuildError::InvalidWaveform(
+                        "the area pulse's amplitude scale must be finite",
+                    ));
+                }
+                let amplitude = match area.literal_float()? {
+                    Some(value) => (value / response).into(),
+                    None => area * reciprocal,
+                };
+                (
+                    Duration::Cycles(cycles),
+                    amplitude,
+                    (cycles as f64 * 0.25).into(),
+                )
+            }
+            AreaLength::PeakCeiling(peak) => {
+                self.solved_area(envelope, drive.scale, Some(peak), 1.0, area)?
+            }
+            AreaLength::Automatic => {
+                self.automatic_area(envelope, carrier, drive, drive.scale, area)?
+            }
+        };
+        match envelope {
+            AreaEnvelope::Square => self.waveform(
+                packed::write_wf_square,
+                duration,
+                &[amplitude, 0.0.into()],
+                &[],
+            ),
+            AreaEnvelope::Cosine => {
+                self.waveform(packed::write_wf_cosine, duration, &[amplitude], &[])
+            }
+            AreaEnvelope::Gaussian => self.waveform(
+                packed::write_wf_gaussian,
+                duration,
+                &[amplitude, sigma],
+                &[],
+            ),
+            AreaEnvelope::TanhRamp => self.waveform(
+                packed::write_wf_tanh_ramp,
+                duration,
+                &[amplitude, sigma],
+                &[],
+            ),
+        }
+    }
+
     #[track_caller]
     #[doc = include_str!("../python_links/builder/KernelBuilder/gaussian.md")]
     pub fn gaussian(
@@ -100,8 +217,13 @@ impl KernelBuilder<'_> {
             ));
         }
         let rate = self.gaussian_area_rate(line)?;
-        let (duration, amplitude, sigma) =
-            self.solved_gaussian_area(rate, Some(peak_ceiling), 1.0, area.into())?;
+        let (duration, amplitude, sigma) = self.solved_area(
+            AreaEnvelope::Gaussian,
+            rate,
+            Some(peak_ceiling),
+            1.0,
+            area.into(),
+        )?;
         let envelope = self.waveform(
             packed::write_wf_gaussian,
             duration,
@@ -122,8 +244,13 @@ impl KernelBuilder<'_> {
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
         let (carrier, drive) = self.linear_area_drive(line)?;
-        let (duration, amplitude, sigma) =
-            self.automatic_gaussian_area(carrier, drive, drive.scale, area.into())?;
+        let (duration, amplitude, sigma) = self.automatic_area(
+            AreaEnvelope::Gaussian,
+            carrier,
+            drive,
+            drive.scale,
+            area.into(),
+        )?;
         self.waveform(
             packed::write_wf_gaussian,
             duration,
@@ -162,7 +289,7 @@ impl KernelBuilder<'_> {
             drive.scale
         };
         let (duration, amplitude, sigma) =
-            self.automatic_gaussian_area(carrier, drive, rate, area.into())?;
+            self.automatic_area(AreaEnvelope::Gaussian, carrier, drive, rate, area.into())?;
         let beta = drive
             .anharmonicity_rad_per_ns
             .map_or(0.0, |alpha| -self.clock_ghz / alpha);
@@ -176,15 +303,14 @@ impl KernelBuilder<'_> {
         Ok(envelope)
     }
 
-    fn automatic_gaussian_area(
+    fn automatic_area(
         &self,
+        envelope: AreaEnvelope,
         carrier: i64,
         drive: LinearDrive,
         rate: f64,
         area: Expr,
     ) -> BuildResult<(Duration, Expr, Expr)> {
-        // Python's Gaussian crossing for the 1% spectral leakage rule, in detuning times length.
-        const GAUSSIAN_CROSSING: f64 = 41.944_772_603_514_14;
         let ceiling = self
             .target
             .and_then(|target| target.drive_amplitude_limit(carrier));
@@ -194,37 +320,38 @@ impl KernelBuilder<'_> {
             ));
         }
         let minimum = drive.anharmonicity_rad_per_ns.map_or(1.0, |alpha| {
-            (GAUSSIAN_CROSSING / alpha.abs() * self.clock_ghz - 1e-9)
+            (envelope.leakage_crossing() / alpha.abs() * self.clock_ghz - 1e-9)
                 .ceil()
                 .max(1.0)
         });
-        self.solved_gaussian_area(rate, ceiling, minimum, area)
+        self.solved_area(envelope, rate, ceiling, minimum, area)
     }
 
-    fn solved_gaussian_area(
+    fn solved_area(
         &self,
+        envelope: AreaEnvelope,
         rate: f64,
         peak_ceiling: Option<f64>,
         minimum: f64,
         area: Expr,
     ) -> BuildResult<(Duration, Expr, Expr)> {
-        let per_cycle = gaussian_area_ns(1.0 / self.clock_ghz, 0.25 / self.clock_ghz);
+        let per_cycle = envelope.area_ns(1.0, self.clock_ghz);
         let cycles_per_radian = peak_ceiling.map(|peak| (rate.abs() * peak * per_cycle).recip());
         let amplitude_per_radian_cycle = (rate * per_cycle).recip();
-        if peak_ceiling.is_some_and(|peak| peak <= 0.0)
+        if peak_ceiling.is_some_and(|peak| !peak.is_finite() || peak <= 0.0)
             || cycles_per_radian.is_some_and(|cycles| !cycles.is_finite())
             || !amplitude_per_radian_cycle.is_finite()
         {
             return Err(BuildError::InvalidWaveform(
-                "the Gaussian area pulse's amplitude scale must be finite",
+                "the area pulse's amplitude scale and positive ceiling must be finite",
             ));
         }
 
         const MAX_SOLVED_LENGTH: f64 = (1 << 22) as f64;
         let too_long = BuildError::InvalidDuration(if peak_ceiling.is_some() {
-            "no Gaussian pulse of up to 4194304 cycles makes this rotation under the ceiling"
+            "no pulse of up to 4194304 cycles makes this rotation under the ceiling"
         } else {
-            "no Gaussian area pulse fits the bandwidth limit within 4194304 cycles"
+            "no area pulse fits the bandwidth limit within 4194304 cycles"
         });
         if minimum > MAX_SOLVED_LENGTH {
             return Err(too_long);
@@ -248,7 +375,7 @@ impl KernelBuilder<'_> {
             return Err(too_long);
         }
         let sigma = cycles * 0.25;
-        let response = rate * gaussian_area_ns(cycles / self.clock_ghz, sigma / self.clock_ghz);
+        let response = rate * envelope.area_ns(cycles, self.clock_ghz);
         let amplitude = match literal {
             Some(area) => {
                 let amplitude = area / response;
@@ -271,14 +398,14 @@ impl KernelBuilder<'_> {
             (state.kind, state.custom_drive)
         else {
             return Err(BuildError::Calibration(
-                "a Gaussian area pulse needs a dedicated default drive line",
+                "an area pulse needs a dedicated default drive line",
             ));
         };
         self.target
             .and_then(|target| target.default_linear_drive(carrier))
             .map(|drive| (carrier, drive))
             .ok_or(BuildError::Calibration(
-                "a Gaussian area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
+                "an area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
             ))
     }
 

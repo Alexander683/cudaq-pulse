@@ -567,6 +567,12 @@ chosen in a measured ``if`` as any other:
 Rust's ``gaussian_area_auto`` and ``drag_area_auto`` use the default
 shape parameters on a dedicated physical drive with a linear response.
 
+.. lang-only:: rust
+
+   Use ``area_pulse`` with ``AreaEnvelope`` for a square, raised cosine,
+   Gaussian, or tanh ramp. ``AreaLength`` selects a fixed duration, an
+   explicit peak ceiling, or the target's automatic limits.
+
 The rotation of a pulse is the Rabi rate integrated over it, ``integral
 Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives
 ``Omega`` (``Drive.rabi_rate_rad_per_ns``). A ``Drive`` or ``MicrowaveDrive``
