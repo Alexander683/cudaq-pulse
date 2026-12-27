@@ -170,6 +170,10 @@ impl BuildError {
     /// Return the stable diagnostic code, when one was assigned.
     pub fn error_code(&self) -> Option<crate::ErrorCode> {
         match self {
+            Self::InvalidDuration(_) => Some(crate::ErrorCode::InvalidDuration),
+            Self::InvalidWaveform(_) => Some(crate::ErrorCode::InvalidWaveform),
+            Self::LimitExceeded(_) => Some(crate::ErrorCode::LimitExceeded),
+            Self::Calibration(_) => Some(crate::ErrorCode::Calibration),
             Self::AssertionFailed { .. } => Some(crate::ErrorCode::KernelRaised),
             Self::Native(error) => error.error_code(),
             _ => None,

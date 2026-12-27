@@ -8,7 +8,17 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem
-from cudaq_pulse.ops import drive, get_drive_line, square, wait
+from cudaq_pulse.ops import (
+    custom,
+    custom_samples,
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    square,
+    wait,
+)
+from cudaq_pulse.quantum_systems import ReadoutPulse
 
 from tests.test_load import MODULE
 
@@ -90,6 +100,44 @@ def unknown_system_name(system):
     pulse.quantum_system("transmon_17")
 
 
+def record_negative_duration(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        wait(get_drive_line(qudit), -1)
+
+    run.lower(system.qudits[0])
+
+
+def record_empty_envelope(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), custom_samples([]))
+
+    run.lower(system.qudits[0])
+
+
+def _flat_envelope(_):
+    return 0.1
+
+
+def record_oversized_envelope(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), custom(256, _flat_envelope))
+
+    run.lower(system.qudits[0])
+
+
+def record_incomplete_calibration(system):
+    calibration = ReadoutPulse()
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        readout(get_readout_line(qudit), calibration)
+
+    run.lower(system.qudits[0])
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -105,6 +153,10 @@ def unknown_system_name(system):
         lookup_omitted_qudit,
         system_data_type,
         unknown_system_name,
+        record_negative_duration,
+        record_empty_envelope,
+        record_oversized_envelope,
+        record_incomplete_calibration,
     ],
     ids=lambda case: case.__name__,
 )

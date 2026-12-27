@@ -50,5 +50,25 @@
     "kind": "UnknownQuantumSystemError",
     "code": null,
     "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are "
+  },
+  "record_negative_duration": {
+    "kind": "CompilationError",
+    "code": "invalid_duration",
+    "message": "duration is -1 cycles; a wait cannot be negative"
+  },
+  "record_empty_envelope": {
+    "kind": "CompilationError",
+    "code": "invalid_waveform",
+    "message": "requires at least one sample"
+  },
+  "record_oversized_envelope": {
+    "kind": "CompilationError",
+    "code": "limit_exceeded",
+    "message": "is over the limit of 252"
+  },
+  "record_incomplete_calibration": {
+    "kind": "CompilationError",
+    "code": "calibration",
+    "message": "has no duration_ns, so it does not play"
   }
 }
