@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Run scheduled pulse programs against classical services in virtual time.
+//! Supply [`EmulationRandom`] to replay Python measurement levels and jitter
+//! draws exactly. A seed reproduces the Rust sampler's stream.
 
 use std::{
     collections::BTreeMap,
@@ -25,17 +27,22 @@ const NOT_READY: i32 = 4;
 
 /// The delay for one direction of a classical link.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[doc = include_str!("../python_links/classical/emulation/Transport.md")]
 pub struct Transport {
     /// Fixed overhead in nanoseconds.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/fixed_ns.md")]
     pub fixed_ns: f64,
     /// Throughput in bytes per nanosecond, or zero for unlimited throughput.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/bytes_per_ns.md")]
     pub bytes_per_ns: f64,
     /// Mean exponential jitter in nanoseconds, or zero for no jitter.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/jitter_ns.md")]
     pub jitter_ns: f64,
 }
 
 impl Transport {
     /// Draw the time to transfer one request or answer.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/delay_ns.md")]
     pub fn delay_ns(
         self,
         byte_count: usize,
@@ -115,20 +122,28 @@ impl EmulationRandom for Sampler {
 
 /// One classical call on an emulated shot.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/classical/emulation/CallTrace.md")]
 pub struct CallTrace {
     /// Name of the invoked classical function in the compiled program.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/function.md")]
     pub function: String,
     /// Virtual submission time since the start of the shot, in nanoseconds.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/submit_ns.md")]
     pub submit_ns: f64,
     /// Virtual round-trip latency in nanoseconds, including service time when configured.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/latency_ns.md")]
     pub latency_ns: f64,
     /// Nanoseconds budgeted for the transport and service, excluding feedback delay.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/budget_ns.md")]
     pub budget_ns: f64,
     /// Whether the service supplied a ready answer within the call's budget.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/in_time.md")]
     pub in_time: bool,
     /// Decoded classical arguments in the function's declaration order.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/inputs.md")]
     pub inputs: Vec<Value>,
     /// The answer from the service, including an answer that came late.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/answer.md")]
     pub answer: Vec<Value>,
     /// Whether the program waits for this call.
     pub waited: bool,
@@ -136,12 +151,16 @@ pub struct CallTrace {
 
 /// Per-shot outcomes, classical calls and final times from an emulation.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[doc = include_str!("../python_links/classical/emulation/EmulationResult.md")]
 pub struct EmulationResult {
     /// Measurement levels reported for each shot, in execution order.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/outcomes.md")]
     pub outcomes: Vec<Vec<i64>>,
     /// Classical calls made on each shot, in submission order.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/calls.md")]
     pub calls: Vec<Vec<CallTrace>>,
     /// Virtual duration of each completed shot, in nanoseconds.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/ends_ns.md")]
     pub ends_ns: Vec<f64>,
     /// Measured wall-clock time of the run, in seconds.
     pub wall_s: f64,
@@ -149,6 +168,7 @@ pub struct EmulationResult {
 
 impl EmulationResult {
     /// Fraction of calls waited on by the program whose answers missed their budget.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/late_fraction.md")]
     pub fn late_fraction(&self) -> f64 {
         let mut wait_count = 0;
         let mut late_count = 0;
@@ -197,6 +217,7 @@ pub trait Channel {
 }
 
 /// A channel that runs named Rust callbacks in this process.
+#[doc = include_str!("../python_links/classical/emulation/InProcess.md")]
 pub struct InProcess<'a> {
     handlers: BTreeMap<&'a str, &'a crate::simulation::CallHandler<'a>>,
 }
@@ -322,6 +343,7 @@ fn seed(options: &EmulationOptions<'_>) -> u64 {
 }
 
 /// Emulate concrete classical calls using the supplied Rust handlers.
+#[doc = include_str!("../python_links/classical/emulation/emulate.md")]
 pub fn emulate(
     program: &Scheduled,
     options: &EmulationOptions<'_>,

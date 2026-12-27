@@ -27,75 +27,79 @@ pub use cudaq_pulse::classical::calibration_loop::Estimate as Symbol20;
 pub use cudaq_pulse::classical::calibration_loop::EstimateLog as Symbol21;
 pub use cudaq_pulse::classical::calibration_loop::ParameterStore as Symbol22;
 pub use cudaq_pulse::classical::calibration_loop::Update as Symbol23;
-pub use cudaq_pulse::compiler::CompileMetrics as Symbol24;
-pub use cudaq_pulse::compiler::CompiledKernel as Symbol25;
-pub use cudaq_pulse::compiler::Scheduled as Symbol26;
-pub use cudaq_pulse::compiler::compile as Symbol27;
-pub use cudaq_pulse::controller::OpClass as Symbol28;
-pub use cudaq_pulse::controller::OpCounts as Symbol29;
-pub use cudaq_pulse::controller::OpCycles as Symbol30;
-pub use cudaq_pulse::controller::Shot as Symbol31;
-pub use cudaq_pulse::electronics::Adc as Symbol32;
-pub use cudaq_pulse::electronics::Amplifier as Symbol33;
-pub use cudaq_pulse::electronics::Attenuator as Symbol34;
-pub use cudaq_pulse::electronics::Cable as Symbol35;
-pub use cudaq_pulse::electronics::Dac as Symbol36;
-pub use cudaq_pulse::electronics::DigitalLink as Symbol37;
-pub use cudaq_pulse::electronics::Discriminator as Symbol38;
-pub use cudaq_pulse::electronics::FineDelay as Symbol39;
-pub use cudaq_pulse::electronics::Input as Symbol40;
-pub use cudaq_pulse::electronics::Line as Symbol41;
-pub use cudaq_pulse::electronics::Memory as Symbol42;
-pub use cudaq_pulse::electronics::Output as Symbol43;
-pub use cudaq_pulse::electronics::Part as Symbol44;
-pub use cudaq_pulse::electronics::Port as Symbol45;
-pub use cudaq_pulse::electronics::QuantumElement as Symbol46;
-pub use cudaq_pulse::electronics::Reference as Symbol47;
-pub use cudaq_pulse::electronics::Sequencer as Symbol48;
-pub use cudaq_pulse::electronics::Stage as Symbol49;
-pub use cudaq_pulse::electronics::System as Symbol50;
-pub use cudaq_pulse::electronics::Tones as Symbol51;
-pub use cudaq_pulse::electronics::Wire as Symbol52;
-pub use cudaq_pulse::export::ControllerEvent as Symbol53;
-pub use cudaq_pulse::export::ExpressionTerm as Symbol54;
-pub use cudaq_pulse::export::evaluate_expression as Symbol55;
-pub use cudaq_pulse::export::sample_waveform as Symbol56;
-pub use cudaq_pulse::export::shape_key as Symbol57;
-pub use cudaq_pulse::export::shape_known as Symbol58;
-pub use cudaq_pulse::exposure::Exposure as Symbol59;
-pub use cudaq_pulse::exposure::QuditExposure as Symbol60;
-pub use cudaq_pulse::gates as Symbol61;
-pub use cudaq_pulse::gates::Gate as Symbol62;
-pub use cudaq_pulse::gpu::GpuRuntime as Symbol63;
-pub use cudaq_pulse::gpu::GpuRuntimeError as Symbol64;
-pub use cudaq_pulse::simulate as Symbol65;
-pub use cudaq_pulse::simulation::Branch as Symbol66;
-pub use cudaq_pulse::simulation::BranchCoverage as Symbol67;
-pub use cudaq_pulse::simulation::Measurement as Symbol68;
-pub use cudaq_pulse::system::Amplifier as Symbol69;
-pub use cudaq_pulse::system::CatModel as Symbol70;
-pub use cudaq_pulse::system::Coupling as Symbol71;
-pub use cudaq_pulse::system::DispersiveReadout as Symbol72;
-pub use cudaq_pulse::system::Drive as Symbol73;
-pub use cudaq_pulse::system::FluorescenceReadout as Symbol74;
-pub use cudaq_pulse::system::NeutralAtomModel as Symbol75;
-pub use cudaq_pulse::system::PhysicalQudit as Symbol76;
-pub use cudaq_pulse::system::Problem as Symbol77;
-pub use cudaq_pulse::system::QuantumSystem as Symbol78;
-pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol79;
-pub use cudaq_pulse::system::ResidualZZ as Symbol80;
-pub use cudaq_pulse::system::drift::ConstantRate as Symbol81;
-pub use cudaq_pulse::system::drift::LogWalk as Symbol82;
-pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol83;
-pub use cudaq_pulse::system::drift::RandomWalk as Symbol84;
-pub use cudaq_pulse::system::drift::Telegraph as Symbol85;
-pub use cudaq_pulse::units::MS as Symbol86;
-pub use cudaq_pulse::units::NS as Symbol87;
-pub use cudaq_pulse::units::RoundDirection as Symbol88;
-pub use cudaq_pulse::units::S as Symbol89;
-pub use cudaq_pulse::units::Time as Symbol90;
-pub use cudaq_pulse::units::US as Symbol91;
-pub use cudaq_pulse::wire::dispatch_key as Symbol92;
+pub use cudaq_pulse::classical::emulation::CallTrace as Symbol24;
+pub use cudaq_pulse::classical::emulation::EmulationResult as Symbol25;
+pub use cudaq_pulse::classical::emulation::InProcess as Symbol26;
+pub use cudaq_pulse::classical::emulation::Transport as Symbol27;
+pub use cudaq_pulse::compiler::CompileMetrics as Symbol28;
+pub use cudaq_pulse::compiler::CompiledKernel as Symbol29;
+pub use cudaq_pulse::compiler::Scheduled as Symbol30;
+pub use cudaq_pulse::compiler::compile as Symbol31;
+pub use cudaq_pulse::controller::OpClass as Symbol32;
+pub use cudaq_pulse::controller::OpCounts as Symbol33;
+pub use cudaq_pulse::controller::OpCycles as Symbol34;
+pub use cudaq_pulse::controller::Shot as Symbol35;
+pub use cudaq_pulse::electronics::Adc as Symbol36;
+pub use cudaq_pulse::electronics::Amplifier as Symbol37;
+pub use cudaq_pulse::electronics::Attenuator as Symbol38;
+pub use cudaq_pulse::electronics::Cable as Symbol39;
+pub use cudaq_pulse::electronics::Dac as Symbol40;
+pub use cudaq_pulse::electronics::DigitalLink as Symbol41;
+pub use cudaq_pulse::electronics::Discriminator as Symbol42;
+pub use cudaq_pulse::electronics::FineDelay as Symbol43;
+pub use cudaq_pulse::electronics::Input as Symbol44;
+pub use cudaq_pulse::electronics::Line as Symbol45;
+pub use cudaq_pulse::electronics::Memory as Symbol46;
+pub use cudaq_pulse::electronics::Output as Symbol47;
+pub use cudaq_pulse::electronics::Part as Symbol48;
+pub use cudaq_pulse::electronics::Port as Symbol49;
+pub use cudaq_pulse::electronics::QuantumElement as Symbol50;
+pub use cudaq_pulse::electronics::Reference as Symbol51;
+pub use cudaq_pulse::electronics::Sequencer as Symbol52;
+pub use cudaq_pulse::electronics::Stage as Symbol53;
+pub use cudaq_pulse::electronics::System as Symbol54;
+pub use cudaq_pulse::electronics::Tones as Symbol55;
+pub use cudaq_pulse::electronics::Wire as Symbol56;
+pub use cudaq_pulse::export::ControllerEvent as Symbol57;
+pub use cudaq_pulse::export::ExpressionTerm as Symbol58;
+pub use cudaq_pulse::export::evaluate_expression as Symbol59;
+pub use cudaq_pulse::export::sample_waveform as Symbol60;
+pub use cudaq_pulse::export::shape_key as Symbol61;
+pub use cudaq_pulse::export::shape_known as Symbol62;
+pub use cudaq_pulse::exposure::Exposure as Symbol63;
+pub use cudaq_pulse::exposure::QuditExposure as Symbol64;
+pub use cudaq_pulse::gates as Symbol65;
+pub use cudaq_pulse::gates::Gate as Symbol66;
+pub use cudaq_pulse::gpu::GpuRuntime as Symbol67;
+pub use cudaq_pulse::gpu::GpuRuntimeError as Symbol68;
+pub use cudaq_pulse::simulate as Symbol69;
+pub use cudaq_pulse::simulation::Branch as Symbol70;
+pub use cudaq_pulse::simulation::BranchCoverage as Symbol71;
+pub use cudaq_pulse::simulation::Measurement as Symbol72;
+pub use cudaq_pulse::system::Amplifier as Symbol73;
+pub use cudaq_pulse::system::CatModel as Symbol74;
+pub use cudaq_pulse::system::Coupling as Symbol75;
+pub use cudaq_pulse::system::DispersiveReadout as Symbol76;
+pub use cudaq_pulse::system::Drive as Symbol77;
+pub use cudaq_pulse::system::FluorescenceReadout as Symbol78;
+pub use cudaq_pulse::system::NeutralAtomModel as Symbol79;
+pub use cudaq_pulse::system::PhysicalQudit as Symbol80;
+pub use cudaq_pulse::system::Problem as Symbol81;
+pub use cudaq_pulse::system::QuantumSystem as Symbol82;
+pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol83;
+pub use cudaq_pulse::system::ResidualZZ as Symbol84;
+pub use cudaq_pulse::system::drift::ConstantRate as Symbol85;
+pub use cudaq_pulse::system::drift::LogWalk as Symbol86;
+pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol87;
+pub use cudaq_pulse::system::drift::RandomWalk as Symbol88;
+pub use cudaq_pulse::system::drift::Telegraph as Symbol89;
+pub use cudaq_pulse::units::MS as Symbol90;
+pub use cudaq_pulse::units::NS as Symbol91;
+pub use cudaq_pulse::units::RoundDirection as Symbol92;
+pub use cudaq_pulse::units::S as Symbol93;
+pub use cudaq_pulse::units::Time as Symbol94;
+pub use cudaq_pulse::units::US as Symbol95;
+pub use cudaq_pulse::wire::dispatch_key as Symbol96;
 
 #[test]
 fn parity_value_symbols() {
@@ -175,6 +179,9 @@ fn parity_value_symbols() {
         cudaq_pulse::classical::calibration_loop::ParameterStore::update;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::values;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::version;
+    let _ = cudaq_pulse::classical::emulation::EmulationResult::late_fraction;
+    let _ = cudaq_pulse::classical::emulation::Transport::delay_ns;
+    let _ = cudaq_pulse::classical::emulation::emulate;
     let _ = cudaq_pulse::compiler::CompiledKernel::cache_info;
     let _ = cudaq_pulse::compiler::CompiledKernel::lower;
     let _ = cudaq_pulse::compiler::CompiledKernel::mlir;
@@ -366,6 +373,45 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::classical::calibration_loop::Update| {
         let _ = &record.version;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.answer;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.budget_ns;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.function;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.in_time;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.inputs;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.latency_ns;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::CallTrace| {
+        let _ = &record.submit_ns;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::EmulationResult| {
+        let _ = &record.calls;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::EmulationResult| {
+        let _ = &record.ends_ns;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::EmulationResult| {
+        let _ = &record.outcomes;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::Transport| {
+        let _ = &record.bytes_per_ns;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::Transport| {
+        let _ = &record.fixed_ns;
+    };
+    let _ = |record: &cudaq_pulse::classical::emulation::Transport| {
+        let _ = &record.jitter_ns;
     };
     let _ = |record: &cudaq_pulse::controller::ShotOptions| {
         let _ = &record.cut_at;
