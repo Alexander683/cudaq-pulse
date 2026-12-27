@@ -21,17 +21,20 @@ def floats(state):
 
 def main():
     result = {}
-    for name, state, step in (
-        ("golden", GoldenSection(-2.0, 4.0, -0.5, 2.0, 0.4, 3.0, 0.01), golden_section_step),
+    nelder = NelderMead(
+        ((1.0, 0.0), (2.0, 0.0), (1.0, 1.0)), (3.0, 2.0, 4.0), 1, 2, (2.0, -1.0), 1.25, 0.02
+    )
+    for name, state, step, cost in (
         (
-            "nelder",
-            NelderMead(
-                ((1.0, 0.0), (2.0, 0.0), (1.0, 1.0)), (3.0, 2.0, 4.0), 1, 2, (2.0, -1.0), 1.25, 0.02
-            ),
-            nelder_mead_step,
+            "golden",
+            GoldenSection(-2.0, 4.0, -0.5, 2.0, 0.4, 3.0, 0.01),
+            golden_section_step,
+            0.5,
         ),
+        ("nelder_expansion", nelder, nelder_mead_step, 0.5),
+        ("nelder_contraction", nelder, nelder_mead_step, 5.0),
     ):
-        next_state, point, done = step(state, 0.5)
+        next_state, point, done = step(state, cost)
         result[name] = {
             "state": floats(state),
             "next_state": floats(next_state),
