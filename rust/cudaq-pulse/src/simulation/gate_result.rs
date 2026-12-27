@@ -159,7 +159,10 @@ impl<'a> GateMetricsResult<'a> {
                     .into(),
             )
         })?;
-        let prepared = GateMap::read(program.as_ref(), options, &self.result.dims)?;
+        let program = program.as_ref();
+        let prepared = super::ensemble::with_simulation_options(program, options, |options| {
+            GateMap::read(program, options, &self.result.dims)
+        })?;
         let _ = self.map.set(prepared);
         Ok(self.map.get().expect("initialized gate process map"))
     }
