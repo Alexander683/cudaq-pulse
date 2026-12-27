@@ -95,8 +95,21 @@ def fixture():
             correlations.append(
                 [actual, reported, group.real.mean(), group.imag.mean(), (group.imag > 0).mean()]
             )
+    selected = result.postselect(lambda branch: branch.calls[0].answer == 240.0)
+    try:
+        _ = selected.iq
+    except pulse.InvalidValueError:
+        iq_retained = False
+    else:
+        iq_retained = True
     return {
         "shots": len(points),
+        "postselection": {
+            "acceptance": selected.acceptance,
+            "records_retained": selected.records is not None,
+            "true_records_retained": selected.true_records is not None,
+            "iq_retained": iq_retained,
+        },
         "mean": [points.real.mean(), points.imag.mean()],
         "variance": [points.real.var(), points.imag.var()],
         "groups": [[*key, probability] for key, probability in sorted(probabilities.items())],

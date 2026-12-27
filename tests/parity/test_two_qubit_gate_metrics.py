@@ -81,6 +81,29 @@ def single_qubit_metrics(system):
     }
 
 
+def swept_qubit_metrics(system):
+    @pulse.kernel
+    def swept(q, phase: float):
+        out = get_drive_line(q)
+        drive(out, square(16, 1e-8))
+        shift_phase(out.tone, phase)
+
+    phases = np.array([[0.0, 0.2], [0.5, 0.7]])
+    result = pulse.simulate(swept, system.qudits[0], phases, levels=3, dt_ns=0.05, backend="cpu")
+    gate = pulse.gates.X90
+    errors = result.gate_error(gate)
+    leakage = result.leakage()
+    paulis = result.pauli_error(gate)
+    assert errors.shape == leakage.shape == phases.shape
+    assert all(values.shape == phases.shape for values in paulis.values())
+    return {
+        "shape": list(phases.shape),
+        "errors": errors.ravel().tolist(),
+        "leakage": leakage.ravel().tolist(),
+        "pauli_errors": {label: values.ravel().tolist() for label, values in paulis.items()},
+    }
+
+
 def fixture():
     system = pulse.quantum_system(
         name="isolated_cz",
@@ -132,6 +155,7 @@ def fixture():
         "cases": cases,
         "branched": branched,
         "single_qubit": single_qubit_metrics(system),
+        "swept_qubit": swept_qubit_metrics(system),
     }
 
 
@@ -147,6 +171,11 @@ def test_two_qubit_gate_metrics_match_python_oracle():
             assert got[key] == pytest.approx(expected[key], abs=1e-9)
     for key in ("error", "leakage", "pauli_errors", "x90_error", "x90_pauli_errors"):
         assert actual["single_qubit"][key] == pytest.approx(recorded["single_qubit"][key], abs=1e-9)
+    assert actual["swept_qubit"]["shape"] == recorded["swept_qubit"]["shape"]
+    for key in ("errors", "leakage"):
+        assert actual["swept_qubit"][key] == pytest.approx(recorded["swept_qubit"][key], abs=1e-9)
+    for label, values in actual["swept_qubit"]["pauli_errors"].items():
+        assert values == pytest.approx(recorded["swept_qubit"]["pauli_errors"][label], abs=1e-9)
 
 
 if __name__ == "__main__":

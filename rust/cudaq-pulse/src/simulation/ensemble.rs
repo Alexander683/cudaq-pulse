@@ -280,9 +280,30 @@ impl SimulationResult {
     /// ensemble, and each kept measurement record retains its original columns.
     ///
     /// This returns an error if the selected branches have no probability.
-    /// Without IQ retention, records are omitted when their levels cannot
-    /// identify which branches were kept.
+    /// Records and their IQ data are omitted when a reported outcome occurs
+    /// in both kept and rejected branches.
+    #[doc = include_str!("../python_links/SimulationResult/postselect.md")]
     pub fn postselect(&self, keep: impl FnMut(&Branch) -> bool) -> Result<Self, Error> {
+        self.postselect_impl(keep, false)
+    }
+
+    /// Postselect while using stored branch identities or true outcomes to
+    /// recover shots whose reported outcomes are ambiguous.
+    ///
+    /// Records are omitted when the additional data still cannot identify
+    /// which branches were kept.
+    pub fn postselect_with_shot_identity(
+        &self,
+        keep: impl FnMut(&Branch) -> bool,
+    ) -> Result<Self, Error> {
+        self.postselect_impl(keep, true)
+    }
+
+    fn postselect_impl(
+        &self,
+        keep: impl FnMut(&Branch) -> bool,
+        use_shot_identity: bool,
+    ) -> Result<Self, Error> {
         let kept = self.branches.iter().map(keep).collect::<Vec<_>>();
         let selected = self
             .branches
@@ -330,6 +351,17 @@ impl SimulationResult {
                 .as_ref()
                 .zip(self.true_records())
                 .and_then(|(records, true_records)| {
+                    if !use_shot_identity {
+                        let outcomes: BTreeSet<_> = branches
+                            .iter()
+                            .map(|branch| branch.levels.as_slice())
+                            .collect();
+                        if self.branches.iter().zip(&kept).any(|(branch, &keep)| {
+                            !keep && outcomes.contains(branch.levels.as_slice())
+                        }) {
+                            return None;
+                        }
+                    }
                     let rows = records.iter().zip(true_records);
                     if self.callback_iq.is_some() || self.iq.is_some() {
                         let mut indices = (0..branches.len()).peekable();
@@ -375,6 +407,7 @@ impl SimulationResult {
                     })
                 });
         let (records, true_records) = selected_shots.unzip();
+        let has_records = records.is_some();
         Ok(Self {
             density: DensityResult { dimension, density },
             dims: self.dims.clone(),
@@ -390,12 +423,12 @@ impl SimulationResult {
                     .collect()
             }),
             true_records: true_records.filter(|_| self.true_records.is_some()),
-            callback_iq: callback_iq.filter(|_| self.records.is_some()),
+            callback_iq: callback_iq.filter(|_| has_records),
             iq: self
                 .iq
                 .as_ref()
                 .zip(iq_selection.as_ref())
-                .filter(|_| self.records.is_some())
+                .filter(|_| has_records)
                 .map(|(iq, rows)| iq.select(rows)),
             times_ns: self.times_ns,
             acceptance: self.acceptance * accepted,
@@ -564,14 +597,7 @@ impl SweepResult {
 
     /// One member by its index on each axis.
     pub fn get(&self, index: &[usize]) -> Option<&SimulationResult> {
-        if index.len() != self.shape.len() {
-            return None;
-        }
-        let flat = index
-            .iter()
-            .zip(&self.shape)
-            .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))?;
-        self.members.get(flat)
+        self.members.get(sweep_offset(&self.shape, index)?)
     }
 
     /// Population of the selected carrier and level for all sweep points.
@@ -593,13 +619,20 @@ impl SweepResult {
     }
 }
 
-/// Specialize and simulate each argument row using one compiled kernel.
-pub fn simulate_sweep<A: AsRef<[Argument]>>(
-    program: &CompiledKernel,
+pub(super) fn sweep_offset(shape: &[usize], index: &[usize]) -> Option<usize> {
+    if index.len() != shape.len() {
+        return None;
+    }
+    index
+        .iter()
+        .zip(shape)
+        .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))
+}
+
+pub(super) fn sweep_rows<A>(
     shape: &[usize],
     arguments: impl IntoIterator<Item = A>,
-    options: &SimOptions<'_>,
-) -> Result<SweepResult, CompileError> {
+) -> Result<Vec<A>, Error> {
     let expected = shape
         .iter()
         .try_fold(1usize, |size, dim| size.checked_mul(*dim))
@@ -609,8 +642,21 @@ pub fn simulate_sweep<A: AsRef<[Argument]>>(
         .take(expected.saturating_add(1))
         .collect();
     if rows.len() != expected {
-        return Err(invalid(format!("sweep shape requires {expected} argument rows")).into());
+        return Err(invalid(format!(
+            "sweep shape requires {expected} argument rows"
+        )));
     }
+    Ok(rows)
+}
+
+/// Specialize and simulate each argument row using one compiled kernel.
+pub fn simulate_sweep<A: AsRef<[Argument]>>(
+    program: &CompiledKernel,
+    shape: &[usize],
+    arguments: impl IntoIterator<Item = A>,
+    options: &SimOptions<'_>,
+) -> Result<SweepResult, CompileError> {
+    let rows = sweep_rows(shape, arguments)?;
     let members = rows
         .into_iter()
         .map(|args| {
@@ -690,6 +736,67 @@ fn initial_vector(
     Ok(())
 }
 
+// Test whether the Hermitian density shifted by the allowed negative
+// eigenvalue tolerance admits a Cholesky factorization. The factor is needed
+// only for validation and can overwrite the density's reserved output storage.
+fn check_density_eigenvalues(
+    initial: &[Complex64],
+    dimension: usize,
+    workspace: &mut Vec<Complex64>,
+) -> Result<(), Error> {
+    const EIGENVALUE_TOLERANCE: f64 = 1e-3;
+    let negative_eigenvalue = || invalid("initial density must have no eigenvalue below -0.001");
+
+    // The eigenvalues of a diagonal density are already available.
+    if initial
+        .chunks_exact(dimension)
+        .enumerate()
+        .all(|(row, entries)| {
+            entries
+                .iter()
+                .enumerate()
+                .all(|(column, value)| row == column || *value == Complex64::default())
+        })
+    {
+        if initial
+            .iter()
+            .step_by(dimension + 1)
+            .any(|entry| entry.real < -EIGENVALUE_TOLERANCE)
+        {
+            return Err(negative_eigenvalue());
+        }
+        return Ok(());
+    }
+
+    workspace.extend_from_slice(initial);
+    // Include a roundoff allowance so that a matrix whose lowest eigenvalue
+    // equals the bound can be factored with positive pivots.
+    let shift = EIGENVALUE_TOLERANCE + f64::EPSILON * dimension as f64;
+    for column in 0..dimension {
+        let pivot = workspace[column * dimension + column].real + shift;
+        if pivot <= 0.0 || !pivot.is_finite() {
+            return Err(negative_eigenvalue());
+        }
+        let scale = pivot.sqrt().recip();
+        for row in column + 1..dimension {
+            let entry = &mut workspace[row * dimension + column];
+            entry.real *= scale;
+            entry.imaginary *= scale;
+        }
+        for row in column + 1..dimension {
+            let left = workspace[row * dimension + column];
+            for other in column + 1..=row {
+                let right = workspace[other * dimension + column];
+                let entry = &mut workspace[row * dimension + other];
+                entry.real -= left.real * right.real + left.imaginary * right.imaginary;
+                entry.imaginary -= left.imaginary * right.real - left.real * right.imaginary;
+            }
+        }
+    }
+    workspace.clear();
+    Ok(())
+}
+
 fn mode(modes: &[i64], qudit: i64) -> Result<usize, Error> {
     modes.iter().position(|id| *id == qudit).ok_or_else(|| {
         invalid(format!(
@@ -708,10 +815,10 @@ pub(super) fn dimensions(program: &CpuProgramOptions<'_>) -> Result<Vec<usize>, 
             .ok()
             .and_then(|id| program.level_counts.get(id))
             .and_then(|count| usize::try_from(*count).ok())
-            .filter(|count| *count != 0)
+            .filter(|count| *count >= 2)
             .ok_or_else(|| {
                 invalid(format!(
-                    "no positive level count for physical carrier {qudit}"
+                    "physical carrier {qudit} needs at least two levels"
                 ))
             })?;
         dims.push(count);
@@ -1345,6 +1452,9 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     {
         return Err(invalid("dt_ns must be finite and positive"));
     }
+    if options.shots_count == Some(0) {
+        return Err(invalid("shots_count must be a positive int, got 0"));
+    }
     if options.dt_ns.is_some() && options.program.steps != 0 {
         return Err(invalid("choose dt_ns or a fixed step count"));
     }
@@ -1473,6 +1583,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
                 return Err(invalid("initial density must be Hermitian"));
             }
         }
+        check_density_eigenvalues(initial, dimension, &mut density)?;
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
