@@ -364,7 +364,7 @@ pub use module::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use module::{
     BuildInputs, Context, Event, EventDefinition, EventKind, EventLayout, EventTable, IrLevel,
     LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, Module, NativeError,
-    PackedParameter, ReadOptions, ScheduleOptions,
+    PackedParameter, ReadOptions, ReadoutResultWait, ResultWaitLine, ScheduleOptions,
 };
 pub use module::{ControllerLimitReport, ControllerLimits};
 
@@ -477,6 +477,15 @@ pub enum Error {
     },
     /// The backend supplied invalid native instruction counts.
     InvalidBackendInstructionCounts(String),
+    /// The backend supplied invalid readout result timing.
+    InvalidBackendResultTiming(String),
+    /// Readout result timing could not be applied during scheduling.
+    BackendResultTiming {
+        /// Diagnostic describing the backend failure or unresolved constraint.
+        message: String,
+        /// Stable compilation diagnostic code.
+        code: ErrorCode,
+    },
     /// The schedule or requested policy cannot describe a bounded shot.
     InvalidShotTiming(String),
     /// The schedule cannot be represented in a controller report.
@@ -594,7 +603,9 @@ impl fmt::Display for Error {
                     minimum_pulses.violation_count
                 )
             }
-            Self::InvalidBackendInstructionCounts(reason) => f.write_str(reason),
+            Self::InvalidBackendInstructionCounts(reason)
+            | Self::InvalidBackendResultTiming(reason) => f.write_str(reason),
+            Self::BackendResultTiming { message, .. } => f.write_str(message),
             Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
             Self::UnsupportedControllerReport(reason) => f.write_str(reason),
             Self::InteriorNul { argument, position } => {
@@ -680,7 +691,7 @@ impl Error {
                 code: ErrorCode::Timing,
                 ..
             } => ErrorKind::Timing,
-            Self::Compilation { .. } => ErrorKind::Compilation,
+            Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 ErrorKind::ControllerLimit
             }
@@ -694,6 +705,7 @@ impl Error {
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
             | Self::InvalidBackendInstructionCounts(_)
+            | Self::InvalidBackendResultTiming(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
             | Self::InvalidSimulationInput(_)
@@ -709,7 +721,7 @@ impl Error {
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native(error) => error.error_code(),
-            Self::Compilation { code, .. } => Some(*code),
+            Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 Some(ErrorCode::ControllerLimit)
             }

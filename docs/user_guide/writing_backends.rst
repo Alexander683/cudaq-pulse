@@ -168,6 +168,14 @@ has the drive on 9 start 100 cycles after the readout ends and the one on 10
 300 cycles after, where a controller with a feedback latency of 40 cycles
 and no such backend starts both 40 cycles after.
 
+.. lang-only:: rust
+
+   Implement ``Backend::result_ready_cycles`` to return a
+   ``ResultReadyCycles`` map. Set ``CompileOptions::backend_result_ready`` and
+   call ``CompiledKernel::lower_placed_with_backend`` with the controller
+   index and backend. The compiler asks that backend about the selected
+   controller's export and reschedules before checking instruction counts.
+
 A late schedule (``alap``) ends readouts together, so a short readout read
 with a longer one starts inside the longer one's acquisition; an instrument
 that joins such readouts into one acquisition returns

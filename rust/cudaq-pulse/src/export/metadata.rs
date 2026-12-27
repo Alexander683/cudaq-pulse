@@ -104,6 +104,7 @@ pub(crate) fn finish(
     options: &ExportOptions<'_>,
     bytes: &[u8],
     places: &[i64],
+    write_frequencies: bool,
 ) -> Result<Vec<u8>, Error> {
     let Some(target) = options.target else {
         return Ok(bytes.to_vec());
@@ -137,7 +138,7 @@ pub(crate) fn finish(
         if grid > 1 {
             visit_events(&mut program["events"], &mut |event| on_grid(event, grid));
         }
-        if let Some(lines) = program["lines"].as_array_mut() {
+        if write_frequencies && let Some(lines) = program["lines"].as_array_mut() {
             for (line, &number) in lines.iter_mut().zip(places) {
                 if line["role"] == "drive"
                     && let [qudit] = items(&line["qudits"])
@@ -149,7 +150,7 @@ pub(crate) fn finish(
             }
         }
         let limits = controller_limits(own)?;
-        sharing::renumber(&mut program, own, places, options)?;
+        sharing::renumber(&mut program, own, places, options, write_frequencies)?;
         program["controller"] = Value::Object(limits);
     }
     annotate_links(&mut program, links, true);

@@ -118,25 +118,11 @@ std::optional<controller_export::SampleRatio> exportSampleRatio(double sample,
                                                                 double clock) {
   if (!(sample > 0) || !std::isfinite(sample))
     throw InvalidValue("sample_rate_ghz must be positive and finite");
-  double error = std::numeric_limits<double>::infinity();
-  controller_export::SampleRatio best{};
-  for (int64_t den = 1; den <= 10000; ++den) {
-    double num = std::round((sample / clock) * static_cast<double>(den));
-    if (!(num > 0 && num < 0x1p63))
-      continue;
-    double difference =
-        std::abs((num / static_cast<double>(den)) * clock - sample);
-    if (difference < error) {
-      error = difference;
-      best = {static_cast<int64_t>(num), den};
-      if (difference == 0)
-        break;
-    }
-  }
-  if (error > 1e-9 * sample)
+  auto ratio = controller_export::controllerSampleRatio(sample, clock);
+  if (!ratio)
     throw InvalidValue(
         "sample rate has no whole-cycle ratio to the program clock");
-  return best;
+  return ratio;
 }
 
 controller_export::Value::Array exportSegments(mlir::ModuleOp module) {
@@ -1464,6 +1450,37 @@ cqp_status cqp_module_schedule_with_placed(cqp_module module,
   return scheduleModule(module, options, placed, true);
 }
 
+cqp_status cqp_module_with_result_waits(cqp_module module,
+                                        const cqp_result_wait *waits,
+                                        size_t wait_count, cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &handle = require(module, "module");
+    std::map<int64_t, std::vector<int64_t>> byReadout;
+    for (const auto &wait : inputSpan(waits, wait_count, "waits")) {
+      if (wait.readout_operation < 0 || wait.qudit < -1 || wait.cycles < 0 ||
+          wait.cycles > pulse::kScheduleCycleLimit ||
+          (wait.line_kind != CQP_RESULT_WAIT_DRIVE &&
+           wait.line_kind != CQP_RESULT_WAIT_READOUT &&
+           wait.line_kind != CQP_RESULT_WAIT_OTHER))
+        throw InvalidValue("invalid readout result wait");
+      auto &lineWaits = byReadout[wait.readout_operation];
+      lineWaits.insert(lineWaits.end(), {static_cast<int64_t>(wait.line_kind),
+                                         wait.qudit, wait.cycles});
+    }
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main ||
+        pulse::scheduleStateOf(main) != pulse::ScheduleState::Unscheduled)
+      throw InvalidValue("result waits need an unscheduled main function");
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(ir.clone());
+    annotateResultWaits(*copy, byReadout, true);
+    result = derivedModule(handle, std::move(copy));
+  });
+}
+
 cqp_status cqp_module_swap_placed(cqp_module placed, cqp_module replacement,
                                   const char *const *names, size_t count,
                                   cqp_module *out) {
@@ -1512,6 +1529,83 @@ cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
   });
 }
 
+// Keep the concrete and symbolic modules locked while the writer reads them.
+class ControllerExportSource {
+public:
+  ControllerExportSource(cqp_module_s &handle, const cqp_export_role *role,
+                         std::span<const double> drive,
+                         std::span<const double> readout)
+      : concreteGuard(handle.mutex, std::defer_lock) {
+    if (!role) {
+      concreteGuard.lock();
+      return;
+    }
+    if (role->size < sizeof(*role))
+      throw capi::AbiError("cqp_export_role is too small");
+    auto &symbolic = require(role->symbolic_module, "symbolic module");
+    if (&handle == &symbolic)
+      throw InvalidValue("the concrete and symbolic modules must be distinct");
+    symbolicGuard = std::unique_lock(symbolic.mutex, std::defer_lock);
+    std::lock(concreteGuard, symbolicGuard);
+    const char *id = &require(role->program_id, "program ID");
+    auto carriers = inputSpan(role->slot_carriers.data,
+                              role->slot_carriers.size, "slot carriers");
+    if (!*id ||
+        llvm::any_of(carriers, [](int64_t carrier) { return carrier < 0; }))
+      throw InvalidValue(
+          "the export role requires a program ID and valid carriers");
+    std::set<std::string_view> names;
+    std::set<int64_t> slots;
+    for (const auto &symbol :
+         inputSpan(role->symbols, role->symbol_count, "symbols")) {
+      const char *name = &require(symbol.name, "symbol name");
+      const char *parameter = &require(symbol.parameter, "symbol parameter");
+      if (!*name || !*parameter || symbol.position < -1 ||
+          !names.emplace(name).second)
+        throw InvalidValue("invalid or duplicate controller symbol");
+      using RoleSymbol = controller_export::RoleSymbol;
+      RoleSymbol::Kind kind;
+      switch (symbol.kind) {
+      case CQP_EXPORT_SYMBOL_SLOT:
+        kind = RoleSymbol::Kind::Slot;
+        if (static_cast<uint64_t>(symbol.slot) >= carriers.size() ||
+            std::string_view(name) != "s" + std::to_string(symbol.slot) ||
+            !slots.insert(symbol.slot).second)
+          throw InvalidValue("invalid controller carrier symbol");
+        break;
+      case CQP_EXPORT_SYMBOL_FLOAT:
+        kind = RoleSymbol::Kind::Float;
+        break;
+      case CQP_EXPORT_SYMBOL_VECTOR:
+        kind = RoleSymbol::Kind::Vector;
+        break;
+      default:
+        throw InvalidValue("unknown controller symbol type");
+      }
+      if (kind != RoleSymbol::Kind::Slot && !std::isfinite(symbol.value))
+        throw InvalidValue("the controller symbol value must be finite");
+      symbols.push_back(
+          {name, parameter, kind, symbol.position, symbol.slot, symbol.value});
+    }
+    if (slots.size() != carriers.size())
+      throw InvalidValue(
+          "the export role requires a symbol for each carrier slot");
+    provenance.emplace(controller_export::FlatRole{
+        *symbolic.decoded.module, symbolic.decoded.runTime, id, carriers,
+        symbols, drive, readout});
+  }
+
+  const controller_export::FlatRole *role() const {
+    return provenance ? &*provenance : nullptr;
+  }
+
+private:
+  std::unique_lock<std::mutex> concreteGuard;
+  std::unique_lock<std::mutex> symbolicGuard;
+  std::vector<controller_export::RoleSymbol> symbols;
+  std::optional<controller_export::FlatRole> provenance;
+};
+
 static cqp_status exportControllerV1(cqp_module module,
                                      const cqp_export_options *options,
                                      int64_t controller_index,
@@ -1538,67 +1632,8 @@ static cqp_status exportControllerV1(cqp_module module,
     auto depletion =
         inputSpan(input.readout_depletion_ns.data,
                   input.readout_depletion_ns.size, "readout_depletion_ns");
-    std::unique_lock guard(handle.mutex, std::defer_lock);
-    std::unique_lock<std::mutex> symbolicGuard;
-    std::optional<FlatRole> provenance;
-    std::vector<RoleSymbol> symbols;
-    if (role) {
-      if (role->size < sizeof(*role))
-        throw capi::AbiError("cqp_export_role is too small");
-      auto &symbolic = require(role->symbolic_module, "symbolic module");
-      if (&handle == &symbolic)
-        throw InvalidValue(
-            "the concrete and symbolic modules must be distinct");
-      symbolicGuard = std::unique_lock(symbolic.mutex, std::defer_lock);
-      std::lock(guard, symbolicGuard);
-      const char *id = &require(role->program_id, "program ID");
-      auto carriers = inputSpan(role->slot_carriers.data,
-                                role->slot_carriers.size, "slot carriers");
-      if (!*id ||
-          llvm::any_of(carriers, [](int64_t carrier) { return carrier < 0; }))
-        throw InvalidValue(
-            "the export role requires a program ID and valid carriers");
-      std::set<std::string_view> names;
-      std::set<int64_t> slots;
-      for (const auto &symbol :
-           inputSpan(role->symbols, role->symbol_count, "symbols")) {
-        const char *name = &require(symbol.name, "symbol name");
-        const char *parameter = &require(symbol.parameter, "symbol parameter");
-        if (!*name || !*parameter || symbol.position < -1 ||
-            !names.emplace(name).second)
-          throw InvalidValue("invalid or duplicate controller symbol");
-        RoleSymbol::Kind kind;
-        switch (symbol.kind) {
-        case CQP_EXPORT_SYMBOL_SLOT:
-          kind = RoleSymbol::Kind::Slot;
-          if (static_cast<uint64_t>(symbol.slot) >= carriers.size() ||
-              std::string_view(name) != "s" + std::to_string(symbol.slot) ||
-              !slots.insert(symbol.slot).second)
-            throw InvalidValue("invalid controller carrier symbol");
-          break;
-        case CQP_EXPORT_SYMBOL_FLOAT:
-          kind = RoleSymbol::Kind::Float;
-          break;
-        case CQP_EXPORT_SYMBOL_VECTOR:
-          kind = RoleSymbol::Kind::Vector;
-          break;
-        default:
-          throw InvalidValue("unknown controller symbol type");
-        }
-        if (kind != RoleSymbol::Kind::Slot && !std::isfinite(symbol.value))
-          throw InvalidValue("the controller symbol value must be finite");
-        symbols.push_back({name, parameter, kind, symbol.position, symbol.slot,
-                           symbol.value});
-      }
-      if (slots.size() != carriers.size())
-        throw InvalidValue(
-            "the export role requires a symbol for each carrier slot");
-      provenance.emplace(FlatRole{*symbolic.decoded.module,
-                                  symbolic.decoded.runTime, id, carriers,
-                                  symbols, drive, readout});
-    } else {
-      guard.lock();
-    }
+    ControllerExportSource source(handle, role, drive, readout);
+    const auto *provenance = source.role();
     auto ir = *handle.decoded.module;
     if (auto fn = ir.lookupSymbol<mlir::func::FuncOp>("main");
         !fn || fn.getNumArguments())
@@ -1613,18 +1648,20 @@ static cqp_status exportControllerV1(cqp_module module,
         (controller_index >= 0 &&
          static_cast<uint64_t>(controller_index) >= std::max<size_t>(1, count)))
       throw InvalidValue("controller index is outside the control system");
-    if (control && llvm::any_of(control.getLines(), [](auto row) {
-          return row.getFineCycles() != 0 || row.getDelayCycles() != 0;
+    bool delayedLines = false;
+    if (control && llvm::any_of(control.getLines(), [&](auto row) {
+          delayedLines |= row.getDelayCycles() != 0;
+          return row.getFineCycles() != 0;
         }))
-      throw cudaq_pulse::Unsupported("format /1 does not carry line delays");
+      throw cudaq_pulse::Unsupported(
+          "format /1 does not carry fractional line delays");
 
     auto metadata =
         exportMetadata(ir, systemName, schedule,
                        input.sample ? Value(input.sample_rate_ghz) : Value(),
                        depletion, false);
-    auto program =
-        flatFromModule(ir, handle.decoded.runTime, std::move(metadata),
-                       provenance ? &*provenance : nullptr);
+    auto program = flatFromModule(ir, handle.decoded.runTime,
+                                  std::move(metadata), provenance);
     selectFlatController(ir, program, controller_index);
     auto &events = std::get<Value::Array>(program.find("events")->data);
     if (input.refused_tone_capabilities)
@@ -1667,6 +1704,8 @@ static cqp_status exportControllerV1(cqp_module module,
       if (!provenance || provenance->carriers.empty())
         line.set("native_frequency_hz",
                  Value(frequencies[static_cast<size_t>(qudit)]));
+      if (delayedLines)
+        line.set("fine_delay_ns", Value(0.0));
       used.insert(qudit);
     }
     Value::Array carriers;
@@ -1766,9 +1805,10 @@ cqp_status cqp_module_classical_metadata(cqp_module module, cqp_buffer *out) {
   });
 }
 
-cqp_status cqp_export_controller_v2(cqp_module module,
-                                    const cqp_export_options *options,
-                                    cqp_buffer *out, cqp_buffer *line_places) {
+static cqp_status exportControllerV2(cqp_module module,
+                                     const cqp_export_options *options,
+                                     const cqp_export_role *role,
+                                     cqp_buffer *out, cqp_buffer *line_places) {
   using namespace controller_export;
   return capi::protect([&] {
     auto &result = require(out, "out");
@@ -1794,7 +1834,8 @@ cqp_status cqp_export_controller_v2(cqp_module module,
     auto depletion =
         inputSpan(input.readout_depletion_ns.data,
                   input.readout_depletion_ns.size, "readout_depletion_ns");
-    std::lock_guard guard(handle.mutex);
+    ControllerExportSource source(handle, role, drive, readout);
+    const auto *provenance = source.role();
     auto ir = *handle.decoded.module;
     if (auto fn = ir.lookupSymbol<mlir::func::FuncOp>("main");
         !fn || fn.getNumArguments())
@@ -1824,8 +1865,10 @@ cqp_status cqp_export_controller_v2(cqp_module module,
     auto metadata = exportMetadata(ir, systemName, schedule,
                                    Value(rate ? input.sample_rate_ghz : clock),
                                    depletion, true);
-    auto program = fromModule(ir, handle.decoded.runTime, std::move(metadata),
-                              rate, input.refused_tone_capabilities);
+    auto program =
+        fromModule(ir, handle.decoded.runTime, std::move(metadata), rate,
+                   input.refused_tone_capabilities, provenance);
+    const bool writeFrequencies = !provenance || provenance->carriers.empty();
     std::vector<int64_t> used;
     for (auto &line : std::get<Value::Array>(program.find("lines")->data)) {
       const auto &ids = std::get<Value::Array>(line.find("qudits")->data);
@@ -1834,13 +1877,16 @@ cqp_status cqp_export_controller_v2(cqp_module module,
       Value::Array hz;
       for (const auto &id : ids) {
         const auto qudit = std::get<int64_t>(id.data);
-        if (qudit < 0 || static_cast<size_t>(qudit) >= frequencies.size())
-          throw InvalidValue(
-              "native frequency table does not cover a program line");
-        hz.emplace_back(frequencies[static_cast<size_t>(qudit)]);
+        if (writeFrequencies) {
+          if (qudit < 0 || static_cast<size_t>(qudit) >= frequencies.size())
+            throw InvalidValue(
+                "native frequency table does not cover a program line");
+          hz.emplace_back(frequencies[static_cast<size_t>(qudit)]);
+        }
         used.push_back(qudit);
       }
-      line.set("native_frequencies_hz", std::move(hz));
+      if (writeFrequencies)
+        line.set("native_frequencies_hz", std::move(hz));
     }
     if (qudits.empty()) {
       std::sort(used.begin(), used.end());
@@ -1868,6 +1914,27 @@ cqp_status cqp_export_controller_v2(cqp_module module,
     if (line_places)
       *line_places = {placesData.release(), placesBytes};
   });
+}
+
+cqp_status cqp_export_controller_v2(cqp_module module,
+                                    const cqp_export_options *options,
+                                    cqp_buffer *out, cqp_buffer *line_places) {
+  return exportControllerV2(module, options, nullptr, out, line_places);
+}
+
+cqp_status cqp_export_controller_v2_with_role(cqp_module module,
+                                              const cqp_export_options *options,
+                                              const cqp_export_role *role,
+                                              cqp_buffer *out,
+                                              cqp_buffer *line_places) {
+  if (!role)
+    return capi::protect([&] {
+      require(out, "out") = {};
+      if (line_places)
+        *line_places = {};
+      require(role, "role");
+    });
+  return exportControllerV2(module, options, role, out, line_places);
 }
 
 cqp_status cqp_sample_waveform(const cqp_waveform_input_node *nodes,

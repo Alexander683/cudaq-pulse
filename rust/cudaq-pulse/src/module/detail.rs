@@ -106,6 +106,13 @@ pub struct Acquisition {
 
 const OPERATION: &str = "read module detail";
 
+pub(crate) struct NumberedReadout {
+    pub qudit: i64,
+    pub start: i64,
+    pub iteration: Vec<i64>,
+    pub operation: i64,
+}
+
 fn invalid(reason: &'static str) -> Error {
     Error::InvalidNativeOutput {
         operation: OPERATION,
@@ -250,6 +257,53 @@ impl Module {
         let storage = Buffer(raw.storage);
         check_status(status)?;
         copy_detail(&raw, &storage)
+    }
+
+    pub(crate) fn numbered_readouts(
+        &self,
+        rolled_loops: bool,
+    ) -> Result<Vec<NumberedReadout>, Error> {
+        // SAFETY: A zeroed table with its size initialized is a valid ABI output slot.
+        let mut raw: sys::cqp_detail_table = unsafe { mem::zeroed() };
+        raw.size = mem::size_of::<sys::cqp_detail_table>();
+        let flags = if rolled_loops {
+            sys::CQP_DETAIL_ROLLED_LOOPS
+        } else {
+            0
+        };
+        // SAFETY: The module is live and the table is writable for the duration of the call.
+        let status = unsafe { sys::cqp_module_detail(self.raw.as_ptr(), flags, &mut raw) };
+        let storage = Buffer(raw.storage);
+        check_status(status)?;
+        // SAFETY: The successful native call returns these columns in storage.
+        let (strings, kinds, ids, qudits, starts, present, iterations, integers) = unsafe {
+            (
+                storage.table_strings(raw.strings, OPERATION)?,
+                storage.column(raw.kinds, raw.count, OPERATION)?,
+                storage.column(raw.operation_ids, raw.count, OPERATION)?,
+                storage.column(raw.qudits, raw.count, OPERATION)?,
+                storage.column(raw.starts, raw.count, OPERATION)?,
+                storage.column(raw.present, raw.count, OPERATION)?,
+                storage.column(raw.iterations, raw.count, OPERATION)?,
+                storage.column(raw.integers.data, raw.integers.size, OPERATION)?,
+            )
+        };
+        let mut readouts = Vec::new();
+        for index in 0..raw.count {
+            if ids[index] >= 0
+                && qudits[index] >= 0
+                && present[index] & 1 != 0
+                && strings.get(kinds[index])? == "readout"
+            {
+                readouts.push(NumberedReadout {
+                    qudit: qudits[index],
+                    start: starts[index],
+                    iteration: section(integers, iterations[index])?.to_vec(),
+                    operation: ids[index],
+                });
+            }
+        }
+        Ok(readouts)
     }
 }
 

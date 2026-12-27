@@ -13,6 +13,85 @@ use cudaq_pulse::{
 use serde::Deserialize;
 
 #[test]
+fn controller_v2_with_role_matches_python_bound_exports() {
+    use cudaq_pulse::Schedule;
+    use cudaq_pulse::export::{ExportRole, ExportSymbol, ExportSymbolValue};
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        quantum_system: String,
+        drive_frequencies_hz: Vec<f64>,
+        readout_frequencies_hz: Vec<f64>,
+        cases: BTreeMap<String, Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        concrete: String,
+        symbolic: String,
+        schedule: String,
+        qudits: Vec<i64>,
+        slot_carriers: Vec<i64>,
+        program_id: String,
+        symbols: Vec<Symbol>,
+        expected: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Symbol {
+        symbol: String,
+        kind: String,
+        parameter: String,
+        position: Option<usize>,
+        value: serde_json::Value,
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_v2_roles.json"
+    ))
+    .unwrap();
+    let read = |text: &str| Module::read(text.as_bytes(), &ReadOptions::default()).unwrap();
+    for (name, case) in fixture.cases {
+        let concrete = read(&case.concrete);
+        let symbolic = read(&case.symbolic);
+        let symbols: Vec<_> = case
+            .symbols
+            .iter()
+            .map(|entry| ExportSymbol {
+                name: &entry.symbol,
+                parameter: &entry.parameter,
+                position: entry.position,
+                value: match entry.kind.as_str() {
+                    "slot" => ExportSymbolValue::Slot(entry.symbol[1..].parse().unwrap()),
+                    "float" => ExportSymbolValue::Float(entry.value.as_f64().unwrap()),
+                    "vector" => ExportSymbolValue::VectorElement(entry.value.as_f64().unwrap()),
+                    _ => panic!("unexpected export symbol kind {}", entry.kind),
+                },
+            })
+            .collect();
+        let role = ExportRole {
+            symbolic_module: &symbolic,
+            program_id: &case.program_id,
+            slot_carriers: &case.slot_carriers,
+            symbols: &symbols,
+        };
+        assert_eq!(case.schedule, "alap");
+        let options = ExportOptions {
+            quantum_system: &fixture.quantum_system,
+            drive_frequencies_hz: &fixture.drive_frequencies_hz,
+            readout_frequencies_hz: &fixture.readout_frequencies_hz,
+            readout_depletion_ns: &[],
+            target: None,
+            qudits: &case.qudits,
+            sample_rate_ghz: None,
+            schedule: Schedule::Alap,
+        };
+        let actual = concrete.export_v2_with_role(&options, &role).unwrap();
+        assert_eq!(String::from_utf8(actual).unwrap(), case.expected, "{name}");
+    }
+}
+
+#[test]
 fn flat_export_preserves_broadcast_members_at_a_nonzero_line_placement() {
     use serde_json::{Value, json};
 

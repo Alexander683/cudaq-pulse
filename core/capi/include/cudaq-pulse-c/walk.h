@@ -379,6 +379,8 @@ typedef struct {
 } cqp_detail_table;
 
 #define CQP_DETAIL_SEGMENTS UINT32_C(1)
+/* Keep loops in the detail walk, matching format /2 iteration coordinates. */
+#define CQP_DETAIL_ROLLED_LOOPS 2U
 
 /* The latest end in a concrete schedule, measured in program cycles. */
 CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);

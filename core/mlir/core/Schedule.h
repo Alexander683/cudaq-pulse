@@ -5,9 +5,11 @@
 #define CUDAQ_PULSE_CORE_SCHEDULE_H
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace mlir {
 class ModuleOp;
@@ -28,6 +30,13 @@ SchedulePipelineOptions schedulePipelineOptions(
 
 void addSchedulePasses(mlir::PassManager &pm,
                        const SchedulePipelineOptions &options);
+
+/// Number drive, readout and frame operations in walk order and attach the
+/// requested (line kind, qudit, cycles after readout end) triples by readout
+/// operation ID. Replace any previous result waits.
+void annotateResultWaits(mlir::ModuleOp module,
+                         const std::map<int64_t, std::vector<int64_t>> &waits,
+                         bool requireAllReadouts = false);
 
 void scheduleModuleCalls(mlir::ModuleOp module, const std::string &policy,
                          int64_t maxDrives, int64_t maxReadouts,

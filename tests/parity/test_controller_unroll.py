@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
+import pytest
 from cudaq_pulse.controller import DriveLine, unroll
 from cudaq_pulse.ops import (
     drive,
@@ -16,6 +17,8 @@ from cudaq_pulse.ops import (
     sync,
     wait,
 )
+
+from tests.export_v2.plugin import canonical
 
 
 @pulse.kernel(unroll_threshold=0)
@@ -41,6 +44,49 @@ def test_standalone_unroll_oracle():
     structured = scheduled.export_to_controller(version=2)
     assert structured == expected["structured"]
     assert unroll(structured) == expected["flat"]
+
+
+@pytest.mark.parametrize(
+    ("name", "case"),
+    [
+        ("controller_unroll", None),
+        ("controller_unroll_classical", None),
+        ("controller_unroll_sampled", None),
+        ("controller_unroll_segments", None),
+        ("controller_unroll_symbols", None),
+        ("controller_unroll_runtime", "waveform"),
+        ("controller_unroll_runtime", "frame"),
+        ("controller_unroll_shared", None),
+        ("controller_unroll_shared_metadata", "frame"),
+        ("controller_unroll_shared_metadata", "segment"),
+    ],
+)
+def test_native_standalone_unroll_matches_the_python_reference(name, case):
+    from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
+
+    path = Path(__file__).parent / "fixtures" / f"{name}.json"
+    expected = json.loads(path.read_bytes())
+    if case is not None:
+        expected = expected[case]
+    structured, flat = expected["structured"], expected["flat"]
+    actual = _controller_unroll_canonical(structured, len(flat["events"]))
+    assert actual == canonical(unroll(structured)) == canonical(flat)
+
+
+@pytest.mark.parametrize("outer_delta,inner_delta", [(0.1, 0.25), (0.0, 0.25), (0.5, 0.0)])
+def test_native_standalone_unroll_preserves_fractional_periods(outer_delta, inner_delta):
+    from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
+
+    path = Path(__file__).parent / "fixtures" / "controller_unroll.json"
+    structured = json.loads(path.read_bytes())["structured"]
+    outer = structured["events"][0]
+    inner = outer["body"][0]
+    if outer_delta:
+        outer["period_cycles"] += outer_delta
+    if inner_delta:
+        inner["period_cycles"] += inner_delta
+    flat = unroll(structured)
+    assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
 
 
 @pulse.kernel(unroll_threshold=0)
@@ -242,6 +288,30 @@ def symbolic_probe(qudit: pulse.Qudit, amplitude: float, step: float):
     for _ in range(3):
         drive(line, square(16, amplitude))
         shift_phase(line.tone, step)
+
+
+@pulse.kernel(unroll_threshold=0)
+def symbolic_vector_probe(qudit: pulse.Qudit, controls: list[float]):
+    line = get_drive_line(qudit)
+    for _ in range(3):
+        drive(line, square(16, controls[0]))
+        shift_phase(line.tone, controls[1])
+
+
+@pytest.mark.parametrize(
+    ("case", "kernel", "arguments"),
+    [
+        ("scalar", symbolic_probe, (0.125, -0.25)),
+        ("vector", symbolic_vector_probe, ([0.125, -0.25],)),
+    ],
+)
+def test_controller_v2_bound_symbol_writer_oracle(case, kernel, arguments):
+    path = Path(__file__).parent / "fixtures" / "controller_v2_roles.json"
+    fixture = json.loads(path.read_bytes())
+    system = pulse.quantum_system(fixture["quantum_system"])
+    scheduled = kernel.lower(system.qudits[1], *arguments)
+    expected = fixture["cases"][case]["expected"]
+    assert canonical(scheduled.export_to_controller(version=2)).decode() == expected
 
 
 def test_bound_symbol_standalone_unroll_oracle():

@@ -8,6 +8,7 @@
 #include "ControllerExportValue.h"
 
 #include <complex>
+#include <optional>
 #include <span>
 #include <unordered_map>
 
@@ -25,6 +26,10 @@ struct SampleRatio {
   int64_t numerator;
   int64_t denominator;
 };
+
+/// Samples per program cycle, if the clock ratio can be represented on a
+/// supported sample grid.
+std::optional<SampleRatio> controllerSampleRatio(double sample, double clock);
 
 /// The real and imaginary envelope arrays in format /2.
 Value sampleWaveform(const Value &waveform, int64_t duration,

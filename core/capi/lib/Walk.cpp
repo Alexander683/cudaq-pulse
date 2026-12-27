@@ -718,12 +718,13 @@ cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
   return capi::protect([&] {
     cqp_detail_table view{};
     view.size = prepare(module, out);
-    if (flags & ~CQP_DETAIL_SEGMENTS)
+    if (flags & ~(CQP_DETAIL_SEGMENTS | CQP_DETAIL_ROLLED_LOOPS))
       throw std::invalid_argument("unknown controller detail flags");
     auto detail = readModule(module, [&](mlir::ModuleOp ir) {
       ControllerDetailOptions options;
       options.runtime = module->decoded.runTime;
       options.segments = (flags & CQP_DETAIL_SEGMENTS) != 0;
+      options.rolledLoops = (flags & CQP_DETAIL_ROLLED_LOOPS) != 0;
       return readControllerDetail(ir, options);
     });
     DetailColumns{}.collect(detail, view);
