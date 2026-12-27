@@ -91,7 +91,11 @@ impl BareQudit {
             && self.anharmonicity_hz.is_none()
     }
 
-    fn energies(self, model: ModelKind, levels: usize) -> Result<Vec<f64>, SpectrumError> {
+    pub(super) fn energies(
+        self,
+        model: ModelKind,
+        levels: usize,
+    ) -> Result<Vec<f64>, SpectrumError> {
         let frequency = self.frequency.compiler_hz();
         if !model.uses_exchange() {
             return collect_energies(levels, |level| level as f64 * frequency);
