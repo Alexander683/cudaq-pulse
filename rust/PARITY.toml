@@ -1123,7 +1123,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.kernel._emitter._UndefinedLocalError" = { status = "pending" }
 "cudaq_pulse.kernel._host_state.ChangesStateError" = { status = "pending" }
 "cudaq_pulse.kernel._kept_slots.CrossingError" = { status = "pending" }
-"cudaq_pulse.kernel._kernel._QuditTwiceError" = { status = "pending" }
+"cudaq_pulse.kernel._kernel._QuditTwiceError" = { status = "done", rust = "cudaq_pulse::CompileError::DuplicateCarrier", test = "rust/cudaq-pulse/tests/compiler.rs::duplicate_runtime_qudits_match_python", milestone = "M16" }
 "cudaq_pulse.kernel._settled.EnteringResultError" = { status = "pending" }
 "cudaq_pulse.kernel._unit_warnings.UnitWarning" = { status = "done", rust = "cudaq_pulse::UnitWarning", test = "rust/cudaq-pulse/tests/unit_warnings.rs::warning_locations_follow_helpers_and_waveform_operands", milestone = "M9a" }
 "cudaq_pulse.kernel.ir_builder.SymbolicValueError" = { status = "pending" }

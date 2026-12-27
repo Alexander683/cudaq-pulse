@@ -270,7 +270,13 @@
     "status": "pending"
   },
   "cudaq_pulse.kernel._kernel._QuditTwiceError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::CompileError::DuplicateCarrier",
+        "test": "rust/cudaq-pulse/tests/compiler.rs::duplicate_runtime_qudits_match_python"
+      }
+    ]
   },
   "cudaq_pulse.kernel._settled.EnteringResultError": {
     "status": "pending"

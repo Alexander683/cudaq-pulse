@@ -3,13 +3,59 @@
 
 use cudaq_pulse::{
     Argument, BuildInputs, BuildResult, CacheInfo, ClassicalAnswer, ClassicalFunction,
-    ClassicalType, CompileError, CompileOptions, Definition, DefinitionLines, EventKind, IrLevel,
-    LineRole, LoopMode, Module, NS, Param, ScheduleOptions, SiteMove, Target, Time, compile,
+    ClassicalType, CompileError, CompileOptions, Definition, DefinitionLines, ErrorKind, EventKind,
+    IrLevel, LineRole, LoopMode, Module, NS, Param, ScheduleOptions, SiteMove, Target, Time,
+    compile,
     export::{ControllerProgram, EventKind as ExportEvent, ExportOptions},
     kernel,
 };
 
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
+
+#[test]
+fn duplicate_runtime_qudits_match_python() {
+    #[kernel]
+    fn pair() -> BuildResult<()> {
+        let first = runtime_qudit(0)?;
+        let second = runtime_qudit(1)?;
+        let mut lhs = drive_line(&first)?;
+        let mut rhs = drive_line(&second)?;
+        drive(&mut lhs, square(40, 0.1)?)?;
+        drive(&mut rhs, square(40, 0.1)?)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let recorded = pair(&target).unwrap();
+    let compiled = compile(&recorded, &CompileOptions::default()).unwrap();
+    compiled.lower_placed(&[], &[1, 0]).unwrap();
+    let before = compiled.cache_info();
+    let error = compiled.lower_placed(&[], &[0, 0]).unwrap_err();
+    assert!(matches!(
+        error,
+        CompileError::DuplicateCarrier {
+            first: 0,
+            second: 1,
+            carrier: 0,
+        }
+    ));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &oracle["compile_duplicate_qudit"];
+    assert_eq!(expected["kind"].as_str(), Some("InvalidTypeError"));
+    assert_eq!(error.kind(), ErrorKind::InvalidType);
+    assert_eq!(
+        error.error_code().map(|code| code.as_str()),
+        expected["code"].as_str()
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(expected["message"].as_str().unwrap())
+    );
+    assert_eq!(compiled.cache_info(), before);
+}
 
 #[test]
 fn compile_and_lower_reuses_a_concrete_schedule() {

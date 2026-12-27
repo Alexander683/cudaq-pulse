@@ -203,6 +203,16 @@ pub enum CompileError {
         /// Physical carrier ID supplied for that slot.
         carrier: i64,
     },
+    /// Two runtime qudit slots were bound to the same physical carrier.
+    #[doc = include_str!("python_links/CompileError/DuplicateCarrier.md")]
+    DuplicateCarrier {
+        /// Index of the first runtime qudit slot using this carrier.
+        first: usize,
+        /// Index of the second runtime qudit slot using this carrier.
+        second: usize,
+        /// Physical carrier ID supplied for both slots.
+        carrier: i64,
+    },
 }
 
 impl CompileError {
@@ -210,9 +220,10 @@ impl CompileError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native { error, .. } => error.kind(),
-            Self::ArgumentCount { .. } | Self::ArgumentType { .. } | Self::CarrierCount { .. } => {
-                ErrorKind::InvalidType
-            }
+            Self::ArgumentCount { .. }
+            | Self::ArgumentType { .. }
+            | Self::CarrierCount { .. }
+            | Self::DuplicateCarrier { .. } => ErrorKind::InvalidType,
             Self::InvalidCarrier { .. } => ErrorKind::InvalidValue,
         }
     }
@@ -256,6 +267,14 @@ impl fmt::Display for CompileError {
                     "carrier {carrier} for runtime qudit slot {slot} is not on the compile target"
                 )
             }
+            Self::DuplicateCarrier {
+                first,
+                second,
+                carrier,
+            } => write!(
+                f,
+                "kernel got carrier {carrier} for runtime qudit slots {first} and {second}; each argument needs a distinct qudit"
+            ),
         }
     }
 }
@@ -1058,7 +1077,8 @@ impl CompiledKernel {
     }
 
     /// Bind runtime qudits to physical carrier IDs in slot order, bind numeric
-    /// arguments and schedule the call. Repeated calls reuse the native module.
+    /// arguments and schedule the call. Each slot must use a distinct carrier.
+    /// Repeated calls reuse the native module.
     pub fn lower_placed(
         &self,
         arguments: &[Argument],
@@ -1119,6 +1139,18 @@ impl CompiledKernel {
                 concrete
             }
         } else {
+            for (second, &carrier) in carriers.iter().enumerate().skip(1) {
+                if let Some(first) = carriers[..second]
+                    .iter()
+                    .position(|&prior| prior == carrier)
+                {
+                    return Err(CompileError::DuplicateCarrier {
+                        first,
+                        second,
+                        carrier,
+                    });
+                }
+            }
             let mut key = Vec::with_capacity(arguments.len() + carriers.len());
             let mut floats = Vec::new();
             let mut integers = Vec::new();

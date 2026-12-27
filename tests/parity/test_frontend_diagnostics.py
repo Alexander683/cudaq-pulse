@@ -34,6 +34,16 @@ def compile_missing_value(system):
     pulse.compile(rabi).lower(system.qudits[0])
 
 
+def compile_duplicate_qudit(system):
+    @pulse.kernel
+    def pair(first: pulse.Qudit, second: pulse.Qudit):
+        drive(get_drive_line(first), square(40, 0.1))
+        drive(get_drive_line(second), square(40, 0.1))
+
+    qudit = system.qudits[0]
+    pulse.compile(pair).lower(qudit, qudit)
+
+
 def compile_minimum_pulse(system):
     @pulse.kernel
     def short(qudit: pulse.Qudit):
@@ -167,6 +177,7 @@ def record_incomplete_calibration(system):
     "case",
     [
         compile_missing_value,
+        compile_duplicate_qudit,
         compile_minimum_pulse,
         compile_duration_budget,
         resource_constrained_schedule_block,

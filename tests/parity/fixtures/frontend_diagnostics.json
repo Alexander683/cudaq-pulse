@@ -1,5 +1,10 @@
 {
   "compile_missing_value": {"kind": "TypeError", "code": null},
+  "compile_duplicate_qudit": {
+    "kind": "InvalidTypeError",
+    "code": null,
+    "message": "each argument needs a distinct qudit"
+  },
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",
