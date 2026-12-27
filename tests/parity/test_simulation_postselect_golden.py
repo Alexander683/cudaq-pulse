@@ -15,6 +15,7 @@ def test_postselection_matches_python():
     for selection, actual in oracle().items():
         expected = reference[selection]
         assert actual["acceptance"] == pytest.approx(expected["acceptance"], abs=1e-9)
+        assert actual["expectation"] == pytest.approx(expected["expectation"], abs=1e-9)
         np.testing.assert_allclose(actual["density"], expected["density"], atol=1e-9, rtol=0)
         for got, want in zip(actual["branches"], expected["branches"], strict=True):
             assert got[0] == want[0]

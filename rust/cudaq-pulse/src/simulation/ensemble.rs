@@ -214,6 +214,26 @@ impl PartialEq for Branch {
     }
 }
 
+/// The contribution to a mean of the branches that reached an expectation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExpectationWeight {
+    /// Probability of reaching the statement when no shots were requested.
+    Probability(f64),
+    /// Number of sampled shots that reached the statement.
+    Shots(usize),
+}
+
+/// Statistics for a recorded expectation in a density-matrix simulation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExpectationStatistics {
+    /// Probability-weighted expectation among branches that reached it.
+    pub value: Complex64,
+    /// Statistical error, zero for the density-matrix solver.
+    pub error: f64,
+    /// Reaching weight in this result, including any postselection.
+    pub weight: ExpectationWeight,
+}
+
 /// The density matrix, branches, and optional shot records of an evolution.
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/SimulationResult.md")]
@@ -242,6 +262,7 @@ pub struct SimulationResult {
     /// Cumulative probability of the branches retained by postselection.
     #[doc = include_str!("../python_links/SimulationResult/acceptance.md")]
     pub acceptance: f64,
+    expectation_shots: Option<Vec<usize>>,
     true_records: Option<Vec<Vec<i64>>>,
     callback_iq: Option<Vec<CallbackIqShot>>,
     iq: Option<IqResult>,
@@ -363,6 +384,13 @@ impl SimulationResult {
             measurements: self.measurements.clone(),
             branches,
             records,
+            expectation_shots: self.expectation_shots.as_ref().map(|shots| {
+                shots
+                    .iter()
+                    .zip(&kept)
+                    .filter_map(|(&count, &keep)| keep.then_some(count))
+                    .collect()
+            }),
             true_records: true_records.filter(|_| self.true_records.is_some()),
             callback_iq: callback_iq.filter(|_| self.records.is_some()),
             iq: self
@@ -441,17 +469,41 @@ impl SimulationResult {
 
     /// The probability-weighted mean of this expectation over paths that reached it.
     pub fn expectation(&self, number: i64) -> Option<Complex64> {
+        self.expectation_statistics(number)
+            .map(|statistics| statistics.value)
+    }
+
+    /// Return the value, statistical error, and reaching weight for an expectation.
+    ///
+    /// The mean uses the branch probabilities, even when shots were requested.
+    /// An expectation beyond the simulation's time window has no statistics.
+    pub fn expectation_statistics(&self, number: i64) -> Option<ExpectationStatistics> {
         let mut mean = Complex64::default();
         let mut probability = 0.0;
-        for branch in &self.branches {
+        let mut shots = 0;
+        for (index, branch) in self.branches.iter().enumerate() {
             if let Some(value) = branch.values.get(&number) {
                 mean.real += value.real * branch.probability;
                 mean.imaginary += value.imaginary * branch.probability;
                 probability += branch.probability;
+                if let Some(count) = self
+                    .expectation_shots
+                    .as_ref()
+                    .and_then(|counts| counts.get(index))
+                {
+                    shots += count;
+                }
             }
         }
-        (probability > 0.0)
-            .then(|| Complex64::new(mean.real / probability, mean.imaginary / probability))
+        (probability > 0.0).then(|| ExpectationStatistics {
+            value: Complex64::new(mean.real / probability, mean.imaginary / probability),
+            error: 0.0,
+            weight: if self.expectation_shots.is_some() {
+                ExpectationWeight::Shots(shots)
+            } else {
+                ExpectationWeight::Probability(probability)
+            },
+        })
     }
 }
 
@@ -1848,6 +1900,16 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             .map(|&index| branches[index].levels.clone())
             .collect()
     });
+    let expectation_shots = shot_outcomes
+        .as_ref()
+        .filter(|_| !options.expectations.is_empty())
+        .map(|outcomes| {
+            let mut counts = vec![0; branches.len()];
+            for &index in outcomes {
+                counts[index] += 1;
+            }
+            counts
+        });
     let iq = iq_paths
         .zip(shot_outcomes.as_deref())
         .map(|(paths, outcomes)| {
@@ -1868,6 +1930,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         measurements,
         branches,
         records,
+        expectation_shots,
         true_records,
         callback_iq,
         iq,

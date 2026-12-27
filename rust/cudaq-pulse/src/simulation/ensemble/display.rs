@@ -131,6 +131,7 @@ mod tests {
             records: None,
             times_ns: [-0.0, 4.0],
             acceptance: 1.0,
+            expectation_shots: None,
             true_records: None,
             callback_iq: None,
             iq: None,

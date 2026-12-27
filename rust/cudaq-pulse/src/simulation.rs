@@ -35,9 +35,9 @@ pub(crate) use crosstalk::readout_crosstalk_attributes;
 pub(crate) use ensemble::Sampler;
 
 pub use ensemble::{
-    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Measurement,
-    ReadoutAssignment, SimOptions, SimulationBackend, SimulationResult, SweepResult, simulate,
-    simulate_sweep,
+    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, ExpectationStatistics,
+    ExpectationWeight, Measurement, ReadoutAssignment, SimOptions, SimulationBackend,
+    SimulationResult, SweepResult, simulate, simulate_sweep,
 };
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,

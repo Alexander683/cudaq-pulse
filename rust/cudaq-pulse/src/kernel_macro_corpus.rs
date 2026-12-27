@@ -219,6 +219,22 @@ fn kernel_returns_follow_authored_readouts_with_out_of_order_measurements() -> B
         kernel.run_shot(&compiler, &[], &[], &simulation).unwrap(),
         ([0, 1], 1, "two readouts")
     );
+    let truncated = pulse::SimOptions {
+        program: CpuProgramOptions {
+            window_ns: Some([0.0, 15.0]),
+            ..simulation.program
+        },
+        ..simulation
+    };
+    let missing = kernel
+        .simulate_returned(&compiler, &[], &[], &truncated)
+        .err()
+        .expect("the authored first measurement is outside the window");
+    let pulse::KernelRunError::Simulation(error) = missing else {
+        panic!("expected a simulation error, got {missing}");
+    };
+    assert_eq!(error.kind(), pulse::ErrorKind::Execution);
+    assert_eq!(error, pulse::Error::MissingReturnMeasurement(0));
     #[pulse::kernel]
     fn returns_nothing() {
         let mut line = readout_line(&qudit(0)?)?;

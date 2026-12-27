@@ -17,6 +17,7 @@ GOLDEN = Path(__file__).with_name("simulation_postselect.json")
 def _snapshot(result):
     return {
         "acceptance": result.acceptance,
+        "expectation": [float(result.returned), float(result.errors), float(result.counts)],
         "density": [[float(value.real), float(value.imag)] for value in result.density_matrix.flat],
         "branches": [
             [list(branch.levels), branch.probability, list(branch.values)]

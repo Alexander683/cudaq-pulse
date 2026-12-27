@@ -501,6 +501,8 @@ pub enum Error {
     InvalidLoadInput(&'static str),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
+    /// The simulation window ended before a measurement the kernel returns.
+    MissingReturnMeasurement(i64),
     /// A classical UDP service did not answer before the channel timed out.
     #[doc = include_str!("python_links/Error/ClassicalCallTimeout.md")]
     ClassicalCallTimeout {
@@ -600,6 +602,10 @@ impl fmt::Display for Error {
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
+            Self::MissingReturnMeasurement(number) => write!(
+                f,
+                "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
+            ),
             Self::ClassicalCallTimeout {
                 function,
                 address,
@@ -673,6 +679,7 @@ impl Error {
                 ErrorKind::ControllerLimit
             }
             Self::ClassicalExecution(_)
+            | Self::MissingReturnMeasurement(_)
             | Self::ClassicalCallTimeout { .. }
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
