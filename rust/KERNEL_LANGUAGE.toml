@@ -208,9 +208,9 @@ status = "pending"
 [constructs.classical_calls]
 python = "Classical calls: list lengths, fixed lengths, dispatch keys, external, timeouts, random_index, between-shot loops"
 source = "classical_calls.rst:76-218, :735-759"
-rust = "ClassicalFunction declares each compiled version's wire lengths and dispatch route. Bare submit_classical and wait_classical support external handlers, discarded replies, blocking waits and timeouts. ParameterStore drives compiled-once runs between updates. On-device random_index metadata and runtime support remain pending."
+rust = "ClassicalFunction declares each compiled version's wire lengths and dispatch route. Bare submit_classical and wait_classical support external handlers, discarded replies, blocking waits and timeouts. ParameterStore drives compiled-once runs between updates. Rust-recorded random_index sources mark controller manifests and run in exact and sampled CPU simulation and virtual-time emulation. Generic MLIR loading does not yet restore the random range."
 status = "pending"
-test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots; rust/cudaq-pulse/tests/emulation.rs::blocking_replies_and_discarded_answers_match_python; rust/cudaq-pulse/tests/system_corpus.rs::controller_resources_match_python; docs/rust/user_guide/classical_calls.rs::main"
+test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots; rust/cudaq-pulse/tests/emulation.rs::blocking_replies_and_discarded_answers_match_python; rust/cudaq-pulse/tests/random_index.rs::controller_random_index_manifest_and_cpu_paths_match_python; rust/cudaq-pulse/tests/random_index.rs::controller_random_index_emulates_send_only_and_timed_calls_locally; rust/cudaq-pulse/tests/system_corpus.rs::controller_resources_match_python; docs/rust/user_guide/classical_calls.rs::main"
 
 [constructs.source_diagnostics]
 python = "Errors carry kernel source lines; misspelled ops get suggestions"
