@@ -1219,6 +1219,8 @@ mod tests {
         let persisted = crate::Target::from_json(updated.canonical_json()).unwrap();
         assert_eq!(system.mlir_definitions(), &definitions);
         assert_eq!(persisted.calibration_definitions(), &definitions);
+        assert!(updated.same_recording_document(&persisted));
+        assert!(!original.same_recording_document(&updated));
         assert_eq!(
             updated.qudit_frequencies_hz(),
             original.qudit_frequencies_hz()

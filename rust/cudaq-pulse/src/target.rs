@@ -222,6 +222,7 @@ struct WireTarget {
 #[derive(Clone, Debug)]
 pub struct Target {
     data: Arc<TargetData>,
+    calibration_definitions: Arc<BTreeMap<String, String>>,
     bare_unit_reference_hz: Option<f64>,
     pub(crate) acquisition_timing: crate::controller::acquisition::AcquisitionTiming,
     pub(crate) shot_hardware: Option<Arc<crate::compiler::ShotHardware>>,
@@ -246,7 +247,6 @@ struct TargetData {
     grids: BTreeMap<(i64, LineRole), LineGrid>,
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
-    calibration_definitions: BTreeMap<String, String>,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
@@ -464,7 +464,8 @@ impl Target {
 
     /// Read target JSON and validate the tables passed to the native compiler.
     pub fn from_json(json: impl AsRef<[u8]>) -> Result<Self, TargetError> {
-        let document: Value = serde_json::from_slice(json.as_ref()).map_err(TargetError::Json)?;
+        let mut document: Value =
+            serde_json::from_slice(json.as_ref()).map_err(TargetError::Json)?;
         let format = document
             .get("format")
             .and_then(Value::as_str)
@@ -572,7 +573,11 @@ impl Target {
             ));
         }
 
+        // Keep the key for canonical serialization and share the rest of the
+        // target when a caller replaces its definitions.
+        document["calibration_definitions"] = Value::Null;
         Ok(Self {
+            calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
             acquisition_timing: Default::default(),
             shot_hardware: crate::compiler::ShotHardware::from_target(
@@ -597,7 +602,6 @@ impl Target {
                 grids,
                 schedule,
                 native_control: native,
-                calibration_definitions: wire.calibration_definitions,
                 first_transition_gates,
                 gate_calibrations,
             }),
@@ -607,12 +611,32 @@ impl Target {
     /// Return the canonical `cudaq-pulse.target/1` JSON without a trailing newline.
     pub fn canonical_json(&self) -> String {
         let mut result = String::new();
-        write_json(&self.data.document, &mut result);
+        let fields = self.data.document.as_object().expect("validated target");
+        write_json_object(fields, &mut result, |key, value, out| {
+            if key == "calibration_definitions" {
+                out.push('{');
+                for (index, (name, source)) in self.calibration_definitions.iter().enumerate() {
+                    if index != 0 {
+                        out.push(',');
+                    }
+                    write_string(name, out);
+                    out.push(':');
+                    write_string(source, out);
+                }
+                out.push('}');
+            } else {
+                write_json(value, out);
+            }
+        });
         result
     }
 
     pub(crate) fn same_recording_document(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.data, &other.data) || self.data.document == other.data.document
+        (Arc::ptr_eq(&self.data, &other.data) || self.data.document == other.data.document)
+            && (Arc::ptr_eq(
+                &self.calibration_definitions,
+                &other.calibration_definitions,
+            ) || self.calibration_definitions == other.calibration_definitions)
     }
 
     /// The program clock in GHz.
@@ -717,7 +741,7 @@ impl Target {
 
     /// Pulse MLIR text of each named calibration definition.
     pub fn calibration_definitions(&self) -> &BTreeMap<String, String> {
-        &self.data.calibration_definitions
+        &self.calibration_definitions
     }
 
     pub(crate) fn replace_layout(&mut self, layout: &[i64]) {
@@ -730,13 +754,7 @@ impl Target {
         &mut self,
         definitions: BTreeMap<String, String>,
     ) {
-        let data = Arc::make_mut(&mut self.data);
-        let document = definitions
-            .iter()
-            .map(|(name, source)| (name.clone(), Value::String(source.clone())))
-            .collect();
-        data.document["calibration_definitions"] = Value::Object(document);
-        data.calibration_definitions = definitions;
+        self.calibration_definitions = Arc::new(definitions);
     }
 
     /// Get the resolved gate pulse for a physical carrier and transition.
@@ -1021,22 +1039,30 @@ pub(crate) fn write_json(value: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Object(fields) => {
-            out.push('{');
-            // Sort explicitly to keep the representation stable even when
-            // serde_json's preserve_order feature is enabled by a caller.
-            let mut fields = fields.iter().collect::<Vec<_>>();
-            fields.sort_unstable_by_key(|(key, _)| *key);
-            for (index, (key, value)) in fields.into_iter().enumerate() {
-                if index != 0 {
-                    out.push(',');
-                }
-                write_string(key, out);
-                out.push(':');
-                write_json(value, out);
-            }
-            out.push('}');
+            write_json_object(fields, out, |_, value, out| write_json(value, out));
         }
     }
+}
+
+fn write_json_object(
+    fields: &serde_json::Map<String, Value>,
+    out: &mut String,
+    write_field: impl Fn(&str, &Value, &mut String),
+) {
+    out.push('{');
+    // Sort explicitly to keep the representation stable even when
+    // serde_json's preserve_order feature is enabled by a caller.
+    let mut fields = fields.iter().collect::<Vec<_>>();
+    fields.sort_unstable_by_key(|(key, _)| *key);
+    for (index, (key, value)) in fields.into_iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        write_string(key, out);
+        out.push(':');
+        write_field(key, value, out);
+    }
+    out.push('}');
 }
 
 fn write_string(value: &str, out: &mut String) {
