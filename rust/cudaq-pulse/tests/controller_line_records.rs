@@ -285,3 +285,47 @@ fn named_readout_acquires_a_distinct_probe_without_retuning() {
         Some(cudaq_pulse::BuildError::InvalidInput(message)) if message.contains("transition this carrier does not have")
     ));
 }
+
+#[cudaq_pulse::kernel]
+fn shared_named_readout() -> cudaq_pulse::BuildResult<()> {
+    let mut lines = readout_lines_named("feed")?;
+    let mut first = lines.remove(0);
+    let mut second = lines.remove(0);
+    readout(&mut first, square(40, 0.05)?)?;
+    readout(&mut second, square(60, 0.05)?)?;
+    Ok(())
+}
+
+#[test]
+fn acquiring_a_shared_readout_by_name_keeps_carrier_order() {
+    use cudaq_pulse::{CompileOptions, Target, compile};
+
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    document["layout"] = json!([0, 1]);
+    document["control_system"]["line_owners"] = json!([
+        {"controller": 0, "qudit": 0, "role": "drive"},
+        {"controller": 0, "qudit": 1, "role": "drive"},
+        {"controller": 0, "qudit": 0, "role": "readout"},
+        {"controller": 0, "qudit": 1, "role": "readout"},
+    ]);
+    document["control_system"]["controllers"][0]["limits"]["drive_lines"] = json!([0, 1]);
+    document["control_system"]["controllers"][0]["limits"]["readout_lines"] =
+        json!([{"qudits": [1, 0], "name": "feed", "max_concurrent_tones": 2}]);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let program = compile(
+        &shared_named_readout(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let pulses = program.detail().unwrap().pulses;
+    let durations: BTreeMap<_, _> = pulses
+        .iter()
+        .map(|pulse| (pulse.qudit.unwrap(), pulse.duration_cycles.unwrap()))
+        .collect();
+    assert_eq!(durations, BTreeMap::from([(0, 60), (1, 40)]));
+}
