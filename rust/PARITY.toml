@@ -438,47 +438,47 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.ControlSystem.max_concurrent_readouts" = { status = "pending" }
 "cudaq_pulse.ControlSystem.reference_clock_ghz" = { status = "pending" }
 "cudaq_pulse.Controller.acquisition_stop_dead_cycles" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_acquisition_stop_dead_cycles", test = "rust/cudaq-pulse/tests/system_corpus.rs::controller_file_metadata_matches_python", rust_kind = "value", milestone = "M12" }
-"cudaq_pulse.Controller.alignment_tolerance_cycles" = { status = "pending" }
+"cudaq_pulse.Controller.alignment_tolerance_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::alignment_tolerance_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.as_dict" = { status = "pending" }
 "cudaq_pulse.Controller.backend" = { status = "pending" }
-"cudaq_pulse.Controller.blocks_on_calls" = { status = "pending" }
-"cudaq_pulse.Controller.clock_ghz" = { status = "pending" }
-"cudaq_pulse.Controller.clock_skew_cycles" = { status = "pending" }
+"cudaq_pulse.Controller.blocks_on_calls" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::blocks_on_calls", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.clock_ghz" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::clock_ghz", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.clock_skew_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::clock_skew_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.coupling_lines" = { status = "pending" }
-"cudaq_pulse.Controller.cycles_per_timestep" = { status = "pending" }
-"cudaq_pulse.Controller.detector_recovery_cycles" = { status = "pending" }
+"cudaq_pulse.Controller.cycles_per_timestep" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::cycles_per_timestep", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.detector_recovery_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::detector_recovery_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.detectors" = { status = "pending" }
 "cudaq_pulse.Controller.drive_lines" = { status = "pending" }
-"cudaq_pulse.Controller.feedback_latency_cycles" = { status = "pending" }
-"cudaq_pulse.Controller.fine_delay_step_ns" = { status = "pending" }
-"cudaq_pulse.Controller.instruction_cycles" = { status = "pending" }
+"cudaq_pulse.Controller.feedback_latency_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::feedback_latency_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.fine_delay_step_ns" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::fine_delay_step_ns", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.instruction_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::instruction_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.max_amplitude" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_max_amplitude", test = "rust/cudaq-pulse/tests/controller_memory.rs::controller_circuit_limits_match_python", rust_kind = "value", milestone = "M11" }
-"cudaq_pulse.Controller.max_condition_readouts" = { status = "pending" }
-"cudaq_pulse.Controller.max_fine_delay_ns" = { status = "pending" }
+"cudaq_pulse.Controller.max_condition_readouts" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_condition_readouts", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.max_fine_delay_ns" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_fine_delay_ns", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.max_frequencies_per_line" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_max_frequencies_per_line", test = "rust/cudaq-pulse/tests/controller_memory.rs::controller_circuit_limits_match_python", rust_kind = "value", milestone = "M11" }
-"cudaq_pulse.Controller.max_frequency_offset_hz" = { status = "pending" }
-"cudaq_pulse.Controller.max_instructions" = { status = "pending" }
+"cudaq_pulse.Controller.max_frequency_offset_hz" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_frequency_offset_hz", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.max_instructions" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_instructions", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.max_line_instructions" = { status = "pending" }
-"cudaq_pulse.Controller.max_program_duration" = { status = "pending" }
-"cudaq_pulse.Controller.max_pulse_cycles" = { status = "pending" }
+"cudaq_pulse.Controller.max_program_duration" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_program_duration", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.max_pulse_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_pulse_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.max_pulses" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_max_pulses", test = "rust/cudaq-pulse/tests/controller_memory.rs::controller_circuit_limits_match_python", rust_kind = "value", milestone = "M11" }
-"cudaq_pulse.Controller.max_slew_per_ns" = { status = "pending" }
-"cudaq_pulse.Controller.min_idle_cycles" = { status = "pending" }
-"cudaq_pulse.Controller.min_pulse_cycles" = { status = "pending" }
-"cudaq_pulse.Controller.model" = { status = "pending" }
+"cudaq_pulse.Controller.max_slew_per_ns" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::max_slew_per_ns", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.min_idle_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::min_idle_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.min_pulse_cycles" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::min_pulse_cycles", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
+"cudaq_pulse.Controller.model" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::model", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.move_lines" = { status = "pending" }
 "cudaq_pulse.Controller.peer_latency_cycles" = { status = "pending" }
-"cudaq_pulse.Controller.persistent_frames" = { status = "pending" }
+"cudaq_pulse.Controller.persistent_frames" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::persistent_frames", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.processors" = { status = "pending" }
 "cudaq_pulse.Controller.readout_lines" = { status = "pending" }
-"cudaq_pulse.Controller.sample_rate_ghz" = { status = "pending" }
+"cudaq_pulse.Controller.sample_rate_ghz" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::sample_rate_ghz", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.shot" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_shot", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "value", milestone = "M11" }
-"cudaq_pulse.Controller.space_updates" = { status = "pending" }
+"cudaq_pulse.Controller.space_updates" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::space_updates", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.supports" = { status = "pending" }
 "cudaq_pulse.Controller.supports_capability" = { status = "pending", options = { "capability" = { status = "pending" } } }
-"cudaq_pulse.Controller.supports_timeouts" = { status = "pending" }
+"cudaq_pulse.Controller.supports_timeouts" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::supports_timeouts", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.update_buses" = { status = "pending" }
-"cudaq_pulse.Controller.version" = { status = "pending" }
+"cudaq_pulse.Controller.version" = { status = "done", rust = "cudaq_pulse::controller::ControllerSettings::version", test = "rust/cudaq-pulse/tests/controller_scalar_settings.rs::controller_scalar_settings_match_python", rust_kind = "field" }
 "cudaq_pulse.Controller.waveform_memory" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_waveform_memory", test = "rust/cudaq-pulse/tests/controller_memory.rs::waveform_memory_scope_and_bounds_match_python", rust_kind = "value", milestone = "M11" }
 "cudaq_pulse.Controller.waveform_memory_samples" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::controller_waveform_memory_samples", test = "rust/cudaq-pulse/tests/controller_memory.rs::waveform_memory_scope_and_bounds_match_python", rust_kind = "value", milestone = "M11" }
 "cudaq_pulse.Controller.with_coupling_lines" = { status = "pending", options = { "lines" = { status = "pending" } } }
