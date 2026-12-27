@@ -1,0 +1,14 @@
+{
+  "pulse_cycles": 16,
+  "instruction_cycles": 20,
+  "cases": [
+    {
+      "lines": [1, 0],
+      "detail": "line 1: two pulses start 16 cycles apart; the controller issues one per 20"
+    },
+    {
+      "lines": [0, 1],
+      "detail": "line 0: two pulses start 16 cycles apart; the controller issues one per 20"
+    }
+  ]
+}

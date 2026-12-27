@@ -141,6 +141,44 @@ fn limits_apply_to_emitted_pulse_count_and_spacing() {
     assert_eq!(report.rows()[2].status, ValidationStatus::Pass);
 }
 
+#[test]
+fn spacing_reports_the_first_emitted_line_like_python() {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/backend_validation_spacing.json"
+    ))
+    .unwrap();
+    let cycles = oracle["pulse_cycles"].as_i64().unwrap();
+    let mut events = Vec::new();
+    for line in [0, 1] {
+        for start in [0, cycles] {
+            events.push(json!({
+                "index": events.len(), "kind": "drive", "line": line,
+                "start_cycles": start, "duration_cycles": cycles, "conditions": [],
+            }));
+        }
+    }
+    let program = flat_program(
+        json!(events),
+        json!({"cycles_per_timestep": 1, "instruction_cycles": oracle["instruction_cycles"]}),
+    );
+    for case in oracle["cases"].as_array().unwrap() {
+        let mut events = Vec::new();
+        for line in case["lines"].as_array().unwrap() {
+            for start in [0, cycles] {
+                events.push(ValidationEvent {
+                    line: line.as_i64().unwrap(),
+                    ..readback("play", start, Some(cycles))
+                });
+            }
+        }
+        let mut validator = BackendValidator::new("test");
+        validator.check_program("spacing", &program, Ok(()), |_| Ok(Some(vec![events])));
+        let report = validator.finish();
+        assert_eq!(report.rows()[0].status, ValidationStatus::Fail);
+        assert_eq!(report.rows()[0].detail.as_deref(), case["detail"].as_str());
+    }
+}
+
 #[cfg(feature = "macros")]
 #[test]
 fn generated_corpus_uses_the_controller_override_and_partitions() {
