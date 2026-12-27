@@ -539,6 +539,11 @@ qudit's window, the anchor's, and names the others as a kernel does:
 .. rust-code:: user_guide/compilation.rs
    :region: idle_patch_rounds
 
+.. rust-output::
+
+   Surface-17 idle from cycle 1824 to 6472
+   extraction requests at cycles [3648, 5472]
+
 .. lang-only:: rust
 
    The fixture uses the Surface-17 extraction layers with reserved CZ slots.
