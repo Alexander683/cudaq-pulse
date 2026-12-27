@@ -51,7 +51,13 @@
     "status": "pending"
   },
   "cudaq_pulse._errors.InvalidTypeError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::system::SystemError::InvalidType",
+        "test": "rust/cudaq-pulse/tests/system_data_diagnostics.rs::system_data_type_matches_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.InvalidValueError": {
     "status": "done",
@@ -277,7 +283,13 @@
     ]
   },
   "cudaq_pulse.quantum_systems._registry.UnknownQuantumSystemError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::system::SystemError::UnknownSystem",
+        "test": "rust/cudaq-pulse/tests/system_data_diagnostics.rs::unknown_system_name_matches_python"
+      }
+    ]
   },
   "cudaq_pulse.runtime.gpu.GpuDeviceUnavailableError": {
     "status": "done",

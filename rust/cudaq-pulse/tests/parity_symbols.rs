@@ -251,7 +251,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::replace_mlir_definitions;
     let _ = cudaq_pulse::system::QuantumSystem::residual_zz;
     let _ = cudaq_pulse::system::SystemError::Definition;
+    let _ = cudaq_pulse::system::SystemError::InvalidType;
     let _ = cudaq_pulse::system::SystemError::NoProcessSystem;
+    let _ = cudaq_pulse::system::SystemError::UnknownSystem;
     let _ = cudaq_pulse::system::SystemError::problems;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::wire::Request::decode;

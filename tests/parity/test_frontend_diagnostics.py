@@ -82,6 +82,14 @@ def lookup_omitted_qudit(system):
     pulse.quantum_system(system.name, layout=[4, 5]).qudit("D1")
 
 
+def system_data_type(system):
+    pulse.QuantumSystem.from_dict([1])
+
+
+def unknown_system_name(system):
+    pulse.quantum_system("transmon_17")
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -95,6 +103,8 @@ def lookup_omitted_qudit(system):
         lookup_qudit_index,
         lookup_qudit_label,
         lookup_omitted_qudit,
+        system_data_type,
+        unknown_system_name,
     ],
     ids=lambda case: case.__name__,
 )

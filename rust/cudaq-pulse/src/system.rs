@@ -82,6 +82,12 @@ pub enum SystemError {
     Io(io::Error),
     /// The system file could not be decoded as JSON.
     Json(serde_json::Error),
+    /// An in-memory system definition is not a mapping. Contains its input type.
+    #[doc = include_str!("python_links/system/SystemError/InvalidType.md")]
+    InvalidType(&'static str),
+    /// A system specification has no known registered name.
+    #[doc = include_str!("python_links/system/SystemError/UnknownSystem.md")]
+    UnknownSystem(String),
     #[doc = include_str!("python_links/system/SystemError/Definition.md")]
     Definition(Vec<Problem>),
     /// The system could not be converted into a compile target.
@@ -110,6 +116,22 @@ impl fmt::Display for SystemError {
             ),
             Self::Io(error) => write!(f, "could not read quantum system: {error}"),
             Self::Json(error) => write!(f, "invalid quantum system JSON: {error}"),
+            Self::InvalidType(input_type) => {
+                write!(f, "quantum system data must be a mapping, got {input_type}")
+            }
+            Self::UnknownSystem(spec) => {
+                let names = target::registered_names();
+                let name = spec.split_once(':').map_or(spec.as_str(), |(name, _)| name);
+                let hint = reader::closest(name, &names).map_or(String::new(), |near| {
+                    format!("did you mean {}? ", PythonString(near))
+                });
+                write!(
+                    f,
+                    "no registered quantum system {}; {hint}the registered names are {}",
+                    PythonString(spec),
+                    names.join(", ")
+                )
+            }
             Self::Target(error) => write!(f, "{error}"),
             Self::Native(error) => write!(f, "could not validate calibration definitions: {error}"),
             Self::Definition(problems) => {
@@ -133,7 +155,10 @@ impl std::error::Error for SystemError {
             Self::Json(error) => Some(error),
             Self::Target(error) => Some(error),
             Self::Native(error) => Some(error),
-            Self::NoProcessSystem | Self::Definition(_) => None,
+            Self::NoProcessSystem
+            | Self::InvalidType(_)
+            | Self::UnknownSystem(_)
+            | Self::Definition(_) => None,
         }
     }
 }
@@ -471,11 +496,20 @@ struct SiteGeometry {
 impl QuantumSystem {
     #[doc = include_str!("python_links/system/QuantumSystem/from_dict.md")]
     pub fn from_dict(input: &Value) -> Result<Self, SystemError> {
+        check_dict_type(input)?;
         reader::read(input)
     }
 
     /// Read a system with backend bindings resolved against the supplied instances.
     pub fn from_dict_with_backends<B: crate::backends::Backend>(
+        input: &Value,
+        backends: &[&B],
+    ) -> Result<Self, SystemError> {
+        check_dict_type(input)?;
+        Self::read_with_backends(input, backends)
+    }
+
+    fn read_with_backends<B: crate::backends::Backend>(
         input: &Value,
         backends: &[&B],
     ) -> Result<Self, SystemError> {
@@ -490,7 +524,7 @@ impl QuantumSystem {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SystemError> {
         let data = fs::read(path).map_err(SystemError::Io)?;
         let value = serde_json::from_slice(&data).map_err(SystemError::Json)?;
-        Self::from_dict(&value)
+        reader::read(&value)
     }
 
     /// Read the system named by `CUDAQ_PULSE_QUANTUM_SYSTEM`.
@@ -515,7 +549,14 @@ impl QuantumSystem {
             let json_path = path
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
-            if target::registered(name).is_some() || (!json_path && !path.is_file()) {
+            if target::registered(name).is_some() {
+                return Self::from_dict(&json!({"name": name}));
+            }
+            if !json_path && !path.is_file() {
+                let stem = name.split_once(':').map_or(name, |(stem, _)| stem);
+                if !target::registered_names().contains(&stem) {
+                    return Err(SystemError::UnknownSystem(name.to_owned()));
+                }
                 return Self::from_dict(&json!({"name": name}));
             }
         }
@@ -529,7 +570,7 @@ impl QuantumSystem {
     ) -> Result<Self, SystemError> {
         let data = fs::read(path).map_err(SystemError::Io)?;
         let value = serde_json::from_slice(&data).map_err(SystemError::Json)?;
-        Self::from_dict_with_backends(&value, backends)
+        Self::read_with_backends(&value, backends)
     }
 
     /// The system's name.
@@ -1032,6 +1073,19 @@ impl<'a> Register<'a> {
         let system = self.system;
         self.carriers.iter().map(move |id| &system.qudits[id])
     }
+}
+
+fn check_dict_type(input: &Value) -> Result<(), SystemError> {
+    let input_type = match input {
+        Value::Object(_) => return Ok(()),
+        Value::Array(_) => "list",
+        Value::String(_) => "str",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.as_str().contains(['.', 'e', 'E']) => "float",
+        Value::Number(_) => "int",
+        Value::Null => "NoneType",
+    };
+    Err(SystemError::InvalidType(input_type))
 }
 
 fn spectral_problem(id: i64, error: dressing::SpectrumError) -> SystemError {

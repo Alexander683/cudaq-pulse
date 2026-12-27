@@ -40,5 +40,15 @@
     "kind": "NotFoundError",
     "code": null,
     "message": "qudit 'D1' is carrier 0 of transmon_surface17, which the layout of quantum system 'transmon_surface17' leaves out"
+  },
+  "system_data_type": {
+    "kind": "InvalidTypeError",
+    "code": null,
+    "message": "quantum system data must be a mapping, got list"
+  },
+  "unknown_system_name": {
+    "kind": "UnknownQuantumSystemError",
+    "code": null,
+    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are "
   }
 }
