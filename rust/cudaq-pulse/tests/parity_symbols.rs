@@ -156,6 +156,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::SimulationResult::iq_trace;
     let _ = cudaq_pulse::SimulationResult::level_population;
     let _ = cudaq_pulse::SimulationResult::level_populations;
+    let _: fn(_, fn(&cudaq_pulse::simulation::Branch) -> bool) -> _ =
+        cudaq_pulse::SimulationResult::postselect;
     let _ = cudaq_pulse::SimulationResult::true_records;
     let _ = cudaq_pulse::SweepResult::density_matrices;
     let _ = cudaq_pulse::SweepResult::dims;

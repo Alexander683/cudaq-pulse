@@ -51,7 +51,7 @@ _RUST_TYPE_TUPLE = rf"\({_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})+\)"
 _RUST_GENERIC_ARG = rf"(?:{_RUST_TYPE_PATH}|{_RUST_TYPE_TUPLE})"
 _RUST_ARG_TYPE = re.compile(
     rf"(?:{_RUST_TYPE_PATH}(?:<(?:'static|{_RUST_GENERIC_ARG}(?:, {_RUST_GENERIC_ARG})*)>)?"
-    rf"|fn\((?:{_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})*)?\) -> {_RUST_TYPE_PATH})"
+    rf"|fn\((?:&?{_RUST_TYPE_PATH}(?:, &?{_RUST_TYPE_PATH})*)?\) -> {_RUST_TYPE_PATH})"
 )
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
