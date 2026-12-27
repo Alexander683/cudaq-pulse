@@ -39,6 +39,15 @@ impl ControllerUsage {
     pub fn link_limits_exceeded(&self) -> impl Iterator<Item = LimitExceeded> + '_ {
         self.links.iter().flat_map(LinkUsage::limits_exceeded)
     }
+
+    /// Processor limits exceeded by scheduled call counts, wire traffic, or concurrency.
+    pub fn processor_traffic_limits_exceeded(&self) -> Result<Vec<LimitExceeded>, Error> {
+        let mut exceeded = Vec::new();
+        for processor in &self.processors {
+            exceeded.extend(processor.traffic_limits_exceeded()?);
+        }
+        Ok(exceeded)
+    }
 }
 
 /// A numeric controller or link limit exceeded by a program.
@@ -67,6 +76,16 @@ impl LimitExceeded {
     #[doc = include_str!("../python_links/controller/LimitExceeded/over.md")]
     pub fn over(&self) -> f64 {
         self.value - self.most
+    }
+
+    fn from_counts(location: String, limit: &str, value: u128, most: u128, unit: &str) -> Self {
+        Self {
+            location,
+            limit: limit.to_owned(),
+            value: value as f64,
+            most: most as f64,
+            unit: unit.to_owned(),
+        }
     }
 }
 
@@ -164,15 +183,23 @@ impl LinkUsage {
                 Some(index) => format!("link {link} on controllers[{index}]"),
                 None => format!("link {link}"),
             };
-            LimitExceeded {
-                location,
-                limit: limit.to_owned(),
-                value: value as f64,
-                most: most as f64,
-                unit: unit.to_owned(),
-            }
+            LimitExceeded::from_counts(location, limit, value, most as u128, unit)
         })
     }
+}
+
+/// Limits that can be measured directly from a processor's scheduled traffic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessorTrafficLimits {
+    /// Allowed calls per shot, or no bound when `None`.
+    #[doc = include_str!("../python_links/controller/ProcessorTrafficLimits/max_calls_per_shot.md")]
+    pub max_calls_per_shot: Option<u64>,
+    /// Allowed bytes across requests and replies per shot, or no bound when `None`.
+    #[doc = include_str!("../python_links/controller/ProcessorTrafficLimits/max_bytes_per_shot.md")]
+    pub max_bytes_per_shot: Option<u64>,
+    /// Allowed simultaneous calls in flight on the processor.
+    #[doc = include_str!("../python_links/controller/ProcessorTrafficLimits/max_concurrent_calls.md")]
+    pub max_concurrent_calls: u64,
 }
 
 /// Functions scheduled on a processor, with observed compute costs when supplied.
@@ -181,6 +208,8 @@ pub struct ProcessorUsage {
     /// Index into the target's controllers.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/controller.md")]
     pub controller: usize,
+    /// Model name configured for the controller, when supplied.
+    pub controller_model: Option<String>,
     /// Index into the controller's processors.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/processor.md")]
     pub processor: usize,
@@ -193,6 +222,8 @@ pub struct ProcessorUsage {
     /// Largest number of assigned calls in flight at the same cycle.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/peak_concurrent_calls.md")]
     pub peak_concurrent_calls: i64,
+    /// Bounds on the number of calls, bytes, and concurrent requests.
+    pub traffic_limits: ProcessorTrafficLimits,
 }
 
 impl ProcessorUsage {
@@ -216,6 +247,48 @@ impl ProcessorUsage {
                 total.checked_add(requests)?.checked_add(answers)
             })
             .ok_or(OVERFLOW)
+    }
+
+    fn traffic_limits_exceeded(&self) -> Result<impl Iterator<Item = LimitExceeded> + '_, Error> {
+        Ok([
+            (
+                "max_calls_per_shot",
+                self.calls_per_shot()? as u128,
+                self.traffic_limits.max_calls_per_shot,
+                "calls",
+            ),
+            (
+                "max_bytes_per_shot",
+                self.bytes_per_shot()? as u128,
+                self.traffic_limits.max_bytes_per_shot,
+                "bytes",
+            ),
+            (
+                "max_concurrent_calls",
+                self.peak_concurrent_calls.max(0) as u128,
+                Some(self.traffic_limits.max_concurrent_calls),
+                "calls",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(limit, value, most, unit)| {
+            let most = u128::from(most?);
+            (value > most).then(|| {
+                let processor = self.processor;
+                let controller = self.controller;
+                let location = match self
+                    .controller_model
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                {
+                    Some(model) => {
+                        format!("processors[{processor}] of controllers[{controller}] ({model})")
+                    }
+                    None => format!("processors[{processor}] of controllers[{controller}]"),
+                };
+                LimitExceeded::from_counts(location, limit, value, most, unit)
+            })
+        }))
     }
 }
 
@@ -464,10 +537,18 @@ pub(crate) fn report_usage(
                 (
                     ProcessorUsage {
                         controller: index,
+                        controller_model: controller["limits"]["model"].as_str().map(str::to_owned),
                         processor,
                         clock_ghz,
                         functions: Vec::new(),
                         peak_concurrent_calls: 0,
+                        traffic_limits: ProcessorTrafficLimits {
+                            max_calls_per_shot: settings["max_calls_per_shot"].as_u64(),
+                            max_bytes_per_shot: settings["max_bytes_per_shot"].as_u64(),
+                            max_concurrent_calls: settings["max_concurrent_calls"]
+                                .as_u64()
+                                .unwrap_or(1),
+                        },
                     },
                     BTreeMap::new(),
                 )

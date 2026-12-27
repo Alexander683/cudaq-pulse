@@ -12,7 +12,7 @@ import cudaq_pulse as pulse
 from cudaq_pulse import Link
 from cudaq_pulse._controller_cost import _Found, _link_usage
 from cudaq_pulse._target import export
-from cudaq_pulse.controller import LimitExceeded
+from cudaq_pulse.controller import ControllerLimitError, LimitExceeded
 
 
 def record(limit):
@@ -61,21 +61,55 @@ def two_links(a, b):
         drive(get_drive_line(b), square(20, 0.1))
 
 
-def processor_case():
-    system = pulse.quantum_system("transmon_surface17")
-    processor = pulse.Processor(links=["first", "second"], max_concurrent_calls=2)
+def processor_usage(system, processor, model=None):
     control = pulse.ControlSystem(
-        controllers=[pulse.Controller(processors=[processor])],
+        controllers=[pulse.Controller(processors=[processor], model=model)],
         links={name: Link(slots=1) for name in ("first", "second")},
     )
     compiled = pulse.compile(
         two_links, quantum_system=system, control_system=control, schedule="asap"
     )
-    usage = compiled.lower(*system.qudits[:2]).controller_usage
+    try:
+        usage = compiled.lower(*system.qudits[:2]).controller_usage
+    except ControllerLimitError as error:
+        usage = error.usage
+    return control, usage
+
+
+def processor_case():
+    system = pulse.quantum_system("transmon_surface17")
+    links = ["first", "second"]
+    processor = pulse.Processor(links=links, max_concurrent_calls=2)
+    control, usage = processor_usage(system, processor)
+    traffic = {}
+    cases = {
+        "calls and bytes unbounded": ({"max_concurrent_calls": 2}, None),
+        "fits exactly": (
+            {"max_calls_per_shot": 2, "max_bytes_per_shot": 98, "max_concurrent_calls": 2},
+            None,
+        ),
+        "concurrency on unnamed controller": ({}, None),
+        "all limits on named controller": (
+            {"max_calls_per_shot": 1, "max_bytes_per_shot": 97, "max_concurrent_calls": 1},
+            "TrafficBoard",
+        ),
+    }
+    for name, (limits, model) in cases.items():
+        processor = pulse.Processor(links=links, **limits)
+        _, limited = processor_usage(system, processor, model)
+        traffic[name] = {
+            "model": model,
+            "limits": {
+                field: getattr(processor, field)
+                for field in ("max_calls_per_shot", "max_bytes_per_shot", "max_concurrent_calls")
+            },
+            "exceeded": [record(item) for item in limited.exceeded],
+        }
     return {
         "control_system": export(system, control)["control_system"],
         "processor_peak": usage.controllers[0].processors[0].peak_concurrent_calls,
         "link_peaks": [row.peak_slots_used for row in usage.links],
+        "traffic_cases": traffic,
     }
 
 

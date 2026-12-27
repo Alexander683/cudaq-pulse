@@ -66,11 +66,73 @@ fn controller_link_limits_match_python() {
 fn controller_concurrency_spans_links_on_the_same_processor() {
     let golden = usage_golden();
     let shared = &golden["shared_processor"];
+    let usage = two_link_usage(shared["control_system"].clone());
+    let [processor] = usage.processors.as_slice() else {
+        panic!("expected both calls on one processor");
+    };
+    assert_eq!(
+        processor.peak_concurrent_calls,
+        shared["processor_peak"].as_i64().unwrap()
+    );
+    assert_eq!(
+        usage
+            .links
+            .iter()
+            .map(|row| row.peak_slots_used)
+            .collect::<Vec<_>>(),
+        serde_json::from_value::<Vec<i64>>(shared["link_peaks"].clone()).unwrap()
+    );
+}
+
+#[test]
+fn processor_traffic_limits_match_python() {
+    let golden = usage_golden();
+    let shared = &golden["shared_processor"];
+    for (name, case) in shared["traffic_cases"].as_object().unwrap() {
+        let mut control = shared["control_system"].clone();
+        let controller = &mut control["controllers"][0]["limits"];
+        controller["model"] = case["model"].clone();
+        let settings = controller["processors"][0].as_object_mut().unwrap();
+        settings.extend(case["limits"].as_object().unwrap().clone());
+
+        let usage = two_link_usage(control);
+        let [processor] = usage.processors.as_slice() else {
+            panic!("expected both calls on one processor for {name}");
+        };
+        assert_eq!(
+            processor.controller_model.as_deref(),
+            case["model"].as_str()
+        );
+        assert_eq!(
+            processor.traffic_limits.max_calls_per_shot,
+            case["limits"]["max_calls_per_shot"].as_u64(),
+            "{name}"
+        );
+        assert_eq!(
+            processor.traffic_limits.max_bytes_per_shot,
+            case["limits"]["max_bytes_per_shot"].as_u64(),
+            "{name}"
+        );
+        assert_eq!(
+            processor.traffic_limits.max_concurrent_calls,
+            case["limits"]["max_concurrent_calls"].as_u64().unwrap(),
+            "{name}"
+        );
+        let exceeded = usage.processor_traffic_limits_exceeded().unwrap();
+        let expected = case["exceeded"].as_array().unwrap();
+        assert_eq!(exceeded.len(), expected.len(), "{name}");
+        for (limit, expected) in exceeded.iter().zip(expected) {
+            assert_limit(limit, expected);
+        }
+    }
+}
+
+fn two_link_usage(control: Value) -> ControllerUsage {
     let mut target: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    target["control_system"] = shared["control_system"].clone();
+    target["control_system"] = control;
     let target = Target::from_json(target.to_string()).unwrap();
 
     #[kernel]
@@ -116,22 +178,7 @@ fn controller_concurrency_spans_links_on_the_same_processor() {
     .unwrap()
     .lower(&[])
     .unwrap();
-    let usage = program.controller_usage(&[]).unwrap();
-    let [processor] = usage.processors.as_slice() else {
-        panic!("expected both calls on one processor");
-    };
-    assert_eq!(
-        processor.peak_concurrent_calls,
-        shared["processor_peak"].as_i64().unwrap()
-    );
-    assert_eq!(
-        usage
-            .links
-            .iter()
-            .map(|row| row.peak_slots_used)
-            .collect::<Vec<_>>(),
-        serde_json::from_value::<Vec<i64>>(shared["link_peaks"].clone()).unwrap()
-    );
+    program.controller_usage(&[]).unwrap()
 }
 
 fn assert_limit(limit: &LimitExceeded, expected: &Value) {

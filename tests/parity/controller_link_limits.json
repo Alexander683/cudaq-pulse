@@ -236,6 +236,78 @@
     "link_peaks": [
       1,
       1
-    ]
+    ],
+    "traffic_cases": {
+      "calls and bytes unbounded": {
+        "model": null,
+        "limits": {
+          "max_calls_per_shot": null,
+          "max_bytes_per_shot": null,
+          "max_concurrent_calls": 2
+        },
+        "exceeded": []
+      },
+      "fits exactly": {
+        "model": null,
+        "limits": {
+          "max_calls_per_shot": 2,
+          "max_bytes_per_shot": 98,
+          "max_concurrent_calls": 2
+        },
+        "exceeded": []
+      },
+      "concurrency on unnamed controller": {
+        "model": null,
+        "limits": {
+          "max_calls_per_shot": null,
+          "max_bytes_per_shot": null,
+          "max_concurrent_calls": 1
+        },
+        "exceeded": [
+          {
+            "where": "processors[0] of controllers[0]",
+            "limit": "max_concurrent_calls",
+            "value": 2,
+            "most": 1,
+            "unit": "calls",
+            "over": 1
+          }
+        ]
+      },
+      "all limits on named controller": {
+        "model": "TrafficBoard",
+        "limits": {
+          "max_calls_per_shot": 1,
+          "max_bytes_per_shot": 97,
+          "max_concurrent_calls": 1
+        },
+        "exceeded": [
+          {
+            "where": "processors[0] of controllers[0] (TrafficBoard)",
+            "limit": "max_calls_per_shot",
+            "value": 2,
+            "most": 1,
+            "unit": "calls",
+            "over": 1
+          },
+          {
+            "where": "processors[0] of controllers[0] (TrafficBoard)",
+            "limit": "max_bytes_per_shot",
+            "value": 98,
+            "most": 97,
+            "unit": "bytes",
+            "over": 1
+          },
+          {
+            "where": "processors[0] of controllers[0] (TrafficBoard)",
+            "limit": "max_concurrent_calls",
+            "value": 2,
+            "most": 1,
+            "unit": "calls",
+            "over": 1
+          }
+        ]
+      }
+    }
   }
 }

@@ -585,6 +585,15 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::controller::LinkUsage| {
         let _ = &record.slots;
     };
+    let _ = |record: &cudaq_pulse::controller::ProcessorTrafficLimits| {
+        let _ = &record.max_bytes_per_shot;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorTrafficLimits| {
+        let _ = &record.max_calls_per_shot;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorTrafficLimits| {
+        let _ = &record.max_concurrent_calls;
+    };
     let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
         let _ = &record.clock_ghz;
     };
