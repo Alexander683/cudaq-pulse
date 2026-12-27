@@ -30,7 +30,10 @@ pub(crate) fn general(value: f64) -> String {
 
 use cudaq_pulse::{
     CompileOptions, Target,
-    backends::{Backend, BackendError, FlatProgram, TimedInstruction},
+    backends::{
+        Backend, BackendError, BackendValidator, FlatProgram, TimedInstruction, ValidationReport,
+        ValidationResult, ValidationStatus,
+    },
     compile,
     export::{ExportOptions, WaveformSamples},
     kernel,
@@ -137,7 +140,7 @@ struct SupplementalCase {
 #[derive(Deserialize)]
 struct Case {
     name: String,
-    status: String,
+    status: ValidationStatus,
     detail: String,
     program: Option<Value>,
     artifact: Option<Artifact>,
@@ -168,6 +171,14 @@ fn corpus(backend: &str) -> ExampleResult<Corpus> {
     Ok(serde_json::from_value(fixture[backend].take())?)
 }
 
+pub(crate) fn probe_subject(name: &str) -> ExampleResult<&'static str> {
+    match name {
+        "unsupported_event" => Ok("'forward_outcome'"),
+        "newer_format" => Ok("a format it does not read"),
+        _ => Err(format!("unknown validation probe {name}").into()),
+    }
+}
+
 fn check_corpus<B>(
     backend: &B,
     demo: &B::Artifact,
@@ -178,69 +189,43 @@ where
 {
     let corpus = corpus(backend.name())?;
     check(backend, demo, corpus.demo)?;
-    let (mut passed, mut refused, mut skipped) = (0, 0, 0);
-    let mut results = Vec::new();
+    let mut validator = BackendValidator::new(backend.name());
+    let mut expected = Vec::new();
     for case in corpus.cases {
-        let name = case.name;
-        let Some(program) = case.program else {
-            assert_eq!(case.status, "SKIP", "{name}");
-            skipped += 1;
-            results.push(format!("SKIP {name}: {}", case.detail));
-            continue;
-        };
-        let emitted = FlatProgram::from_value(program).and_then(|program| backend.emit(&program));
-        if case.probe {
-            assert!(
-                matches!(emitted, Err(BackendError::Incompatible(_))),
-                "{name}"
-            );
-            passed += 1;
-            results.push(format!("PASS {name}"));
-            continue;
-        }
-        match (emitted, case.status.as_str()) {
-            (Ok(actual), "PASS") => {
-                check(
-                    backend,
-                    &actual,
-                    case.artifact.ok_or("missing Python artifact")?,
-                )
-                .map_err(|error| format!("{name}: {error}"))?;
-                passed += 1;
-                results.push(format!("PASS {name}"));
+        let name = &case.name;
+        match case.program {
+            None => validator.skip(name, &case.detail),
+            Some(program) if case.probe => {
+                let program = serde_json::from_value(program)?;
+                validator.check_probe(name, probe_subject(name)?, backend.emit(&program));
             }
-            (Err(BackendError::Incompatible(actual)), "REFUSED") => {
-                assert_eq!(case.detail, actual, "{name}");
-                refused += 1;
-                results.push(format!("REFUSED {name}: {actual}"));
-            }
-            (Ok(_), status) => {
-                return Err(format!("{name}: Rust emitted a program, expected {status}").into());
-            }
-            (Err(error), status) => {
-                return Err(format!("{name}: expected {status}, Rust returned {error}").into());
+            Some(program) => {
+                let program = FlatProgram::from_value(program)?;
+                let actual = validator.check_backend_program(backend, name, &program);
+                if let Some(actual) = actual {
+                    let artifact = case
+                        .artifact
+                        .ok_or_else(|| format!("{name}: missing Python artifact"))?;
+                    check(backend, &actual, artifact)
+                        .map_err(|error| format!("{name}: {error}"))?;
+                }
             }
         }
+        expected.push(ValidationResult {
+            name: case.name,
+            status: case.status,
+            detail: (!case.detail.is_empty()).then_some(case.detail),
+        });
     }
-    let mut summary = format!(
-        "backend '{}': {passed} passed, {refused} refused",
-        backend.name()
-    );
-    if skipped > 0 {
-        summary.push_str(&format!(", {skipped} skipped"));
-    }
-    assert_eq!(summary, corpus.report);
+    let report = validator.finish();
+    assert_eq!(report.rows(), expected, "{report}");
+    assert_eq!(report.summary(), corpus.report);
     if let Some(wait) = corpus.register_wait {
         let program = FlatProgram::from_value(wait.program)?;
         let artifact = backend.emit(&program)?;
         check(backend, &artifact, wait.artifact)?;
     }
-    Ok(ValidationReport { results, summary })
-}
-
-struct ValidationReport {
-    results: Vec<String>,
-    summary: String,
+    Ok(report)
 }
 
 pub fn validate_text(backend: &TextBackend, artifact: &[String]) -> ExampleResult<String> {
@@ -251,23 +236,21 @@ pub fn validate_text(backend: &TextBackend, artifact: &[String]) -> ExampleResul
         assert_eq!(*actual, expected);
         Ok(())
     })?;
-    Ok(report.summary)
+    Ok(report.summary())
 }
 
 pub fn validate_sequencer(
     backend: &SequencerBackend,
     artifact: &sequencer::Listing,
 ) -> ExampleResult<String> {
-    Ok(sequencer_report(backend, artifact)?.summary)
+    Ok(sequencer_report(backend, artifact)?.summary())
 }
 
 pub fn validate_sequencer_detailed(
     backend: &SequencerBackend,
     artifact: &sequencer::Listing,
 ) -> ExampleResult<String> {
-    let mut report = sequencer_report(backend, artifact)?;
-    report.results.push(report.summary);
-    Ok(report.results.join("\n"))
+    Ok(sequencer_report(backend, artifact)?.to_string())
 }
 
 pub fn validate_branch_timing(
@@ -280,37 +263,19 @@ pub fn validate_branch_timing(
         .find(|case| case.name == "branch")
         .ok_or("missing branch validation program")?;
     let program = FlatProgram::from_value(branch.program.ok_or("missing branch export")?)?;
-    let mut expected = branch.artifact.ok_or("missing branch artifact")?.events;
     let mut listing = backend.emit(&program)?;
     alter(&mut listing);
-    let mut actual = listing.read_back();
-    expected.sort_by_key(|event| (event.line, event.start_cycles));
-    actual.sort_by_key(|event| (event.line, event.start_cycles));
-    assert_eq!(actual.len(), expected.len(), "branch event count");
-    for (position, (wanted, emitted)) in expected.iter().zip(&actual).enumerate() {
-        if wanted != emitted {
-            let line = wanted.line;
-            let index = actual[..position]
-                .iter()
-                .filter(|event| event.line == line)
-                .count();
-            let kind = |kind: &str| {
-                if kind == "drive" {
-                    "play"
-                } else {
-                    "instruction"
-                }
-            };
-            return Ok(Some(format!(
-                "FAIL branch: line {line}: event {index} is a {} at {} cycles; the controller program has a {} at {}",
-                kind(&emitted.kind),
-                emitted.start_cycles,
-                kind(&wanted.kind),
-                wanted.start_cycles,
-            )));
-        }
-    }
-    Ok(None)
+    let mut validator = BackendValidator::new(backend.name());
+    validator.check_program("branch", &program, Ok(listing), |artifact| {
+        let events = artifact.read_back().into_iter().map(Into::into).collect();
+        Ok(Some(vec![events]))
+    });
+    let report = validator.finish();
+    Ok(report
+        .rows()
+        .iter()
+        .find(|row| row.status == ValidationStatus::Fail)
+        .map(ToString::to_string))
 }
 
 fn sequencer_report(

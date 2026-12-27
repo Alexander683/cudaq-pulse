@@ -15,6 +15,12 @@ use serde_json::Value;
 use crate::export::{Expression, Waveform, WaveformSamples};
 use crate::system::QuantumSystem;
 
+mod validation;
+
+pub use validation::{
+    BackendValidator, ValidationEvent, ValidationReport, ValidationResult, ValidationStatus,
+};
+
 /// The flat controller format read by this interface.
 #[doc = include_str!("python_links/backends/FORMAT.md")]
 pub const FORMAT: &str = "cudaq-pulse.controller/1";
@@ -285,6 +291,12 @@ pub struct FlatLimits {
     pub feedback_latency_cycles: i64,
     /// Delay for forwarding an outcome to peer controllers, when specified.
     pub peer_latency_cycles: Option<PeerLatency>,
+    /// Minimum spacing between pulse starts on a line.
+    pub instruction_cycles: Option<i64>,
+    /// Limit on the number of pulses resident on the controller.
+    pub max_pulses: Option<usize>,
+    /// Supported event kinds, when the controller enumerates them.
+    pub supports: Option<Vec<String>>,
 }
 
 /// Forwarding delay in the sending controller's own clock cycles.

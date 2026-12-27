@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::{CompileOptions, EventKind, IrLevel, Schedule, compile, export::ExportOptions};
+use cudaq_pulse::{
+    CompileOptions, EventKind, IrLevel, Schedule, backends::ValidationStatus, compile,
+    export::ExportOptions,
+};
 use cudaq_pulse_examples::{ExampleResult, toy_isa};
 use serde_json::Value;
 
@@ -138,13 +141,17 @@ fn main() -> ExampleResult {
     // [docs:validate]
     docs_snippets::region("validate"); // docs:hide
     let report = toy_isa::ToyBackend.validate()?;
-    println!("{report}");
+    println!("{}", report.summary());
     // [/docs:validate]
 
     // [docs:skips]
     docs_snippets::region("skips"); // docs:hide
-    for name in report.skipped {
-        println!("SKIP {name}");
+    for row in report
+        .rows()
+        .iter()
+        .filter(|row| row.status == ValidationStatus::Skip)
+    {
+        println!("SKIP {}", row.name);
     }
     // [/docs:skips]
 

@@ -14,15 +14,19 @@ use cudaq_pulse::export::{Expression, ShapeKey, WaveformSamples, sample_waveform
 use cudaq_pulse::{
     Target,
     backends::{
-        FlatCondition as Condition, FlatEvent as Event, FlatGain as Gain, FlatLine as Line,
-        FlatProgram as Program, PeerLatency,
+        BackendError, BackendValidator, FlatCondition as Condition, FlatEvent as Event,
+        FlatGain as Gain, FlatLine as Line, FlatProgram as Program, PeerLatency, ValidationEvent,
+        ValidationReport,
     },
     kernel,
 };
 
 use serde::Deserialize;
 
-use crate::{ExampleResult, backend_examples::general};
+use crate::{
+    ExampleResult,
+    backend_examples::{general, probe_subject},
+};
 
 struct Wire {
     channel: usize,
@@ -473,10 +477,14 @@ fn units(events: &[Event]) -> Result<Vec<Vec<&Event>>, Error> {
 // [docs:lower]
 pub fn lower(json: &[u8]) -> ExampleResult<ToyProgram> {
     let program: Program = serde_json::from_slice(json)?;
+    lower_program(&program)
+}
+
+fn lower_program(program: &Program) -> ExampleResult<ToyProgram> {
     if program.format != "cudaq-pulse.controller/1" {
         return Err(refuse("the toy sequencer reads cudaq-pulse.controller/1 only").into());
     }
-    let mut toy = ToyProgram::new(&program)?;
+    let mut toy = ToyProgram::new(program)?;
     let units = units(&program.events)?;
     for unit in units {
         if unit[0].conditions.is_empty() {
@@ -766,6 +774,7 @@ pub fn ramsey_then_reset() {
 #[derive(Deserialize)]
 struct ValidationFixture {
     cases: Vec<ValidationCase>,
+    summary: String,
 }
 
 #[derive(Deserialize)]
@@ -780,115 +789,69 @@ struct ValidationCase {
 enum ValidationOutcome {
     Pass {
         program: serde_json::Value,
-        expected_program_count: usize,
-        expected_events: Vec<ValidationEvent>,
     },
     Refused {
         program: serde_json::Value,
         detail: String,
     },
-    Skip,
-}
-
-#[derive(Deserialize)]
-struct ValidationEvent {
-    kind: String,
-    line: i64,
-    start_cycles: i64,
-    duration_cycles: Option<i64>,
-}
-
-/// The result of replaying the Python toy backend validation corpus.
-pub struct Validation {
-    passed: usize,
-    pub skipped: Vec<String>,
-}
-
-impl fmt::Display for Validation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "backend 'toy': {} passed, {} skipped",
-            self.passed,
-            self.skipped.len()
-        )
-    }
-}
-
-fn event_group(kind: &str, line: i64) -> (bool, i64) {
-    (matches!(kind, "call" | "submit" | "answer"), line)
-}
-
-fn same_timing(mut played: Vec<PlayedEvent>, mut expected: Vec<ValidationEvent>) -> bool {
-    played.sort_by_key(|row| event_group(row.kind, row.line));
-    expected.sort_by_key(|row| event_group(&row.kind, row.line));
-    played.len() == expected.len()
-        && played.iter().zip(&expected).all(|(event, reference)| {
-            let kind = if reference.kind == "call" {
-                "submit"
-            } else {
-                &reference.kind
-            };
-            event.kind == kind
-                && event.line == reference.line
-                && event.start_cycles == reference.start_cycles
-                && (event.duration_cycles == reference.duration_cycles
-                    || (event_group(kind, event.line).0 && event.duration_cycles.is_none()))
-        })
+    Skip {
+        detail: String,
+    },
 }
 
 impl ToyBackend {
     /// Replay the reference controller exports and compare the events read
     /// back from the emitted code. Return the reference compiler's skips.
-    pub fn validate(&self) -> ExampleResult<Validation> {
+    pub fn validate(&self) -> ExampleResult<ValidationReport> {
         let fixture: ValidationFixture = serde_json::from_str(include_str!(
             "../../../tests/parity/toy_backend_validation.json"
         ))?;
-        let mut report = Validation {
-            passed: 0,
-            skipped: Vec::new(),
+        let mut validator = BackendValidator::new("toy");
+        let emit = |program: &Program| {
+            lower_program(program).map_err(|error| {
+                let detail = error.to_string();
+                if error
+                    .downcast_ref::<Error>()
+                    .is_some_and(|reason| reason.kind() == ErrorKind::InvalidData)
+                {
+                    BackendError::Incompatible(detail)
+                } else {
+                    BackendError::Execution(detail)
+                }
+            })
         };
         for ValidationCase { name, outcome } in fixture.cases {
             match outcome {
-                ValidationOutcome::Pass {
-                    program,
-                    expected_program_count,
-                    expected_events,
-                } => {
-                    let bytes = serde_json::to_vec(&program)?;
-                    let artifact = self
-                        .emit(&bytes)
-                        .map_err(|error| refuse(format!("{name}: {error}")))?;
-                    if expected_program_count != 1
-                        || !same_timing(self.events(&artifact)?, expected_events)
-                    {
-                        return Err(refuse(format!(
-                            "{name}: listing differs from the controller schedule"
-                        ))
-                        .into());
-                    }
-                    report.passed += 1;
+                ValidationOutcome::Pass { program } => {
+                    let program = Program::from_value(program)?;
+                    validator.check_program(&name, &program, emit(&program), |artifact| {
+                        let events = self
+                            .events(artifact)
+                            .map_err(|error| BackendError::Execution(error.to_string()))?
+                            .into_iter()
+                            .map(|event| ValidationEvent {
+                                kind: event.kind.into(),
+                                line: event.line,
+                                start_cycles: event.start_cycles,
+                                duration_cycles: event.duration_cycles,
+                            })
+                            .collect();
+                        Ok(Some(vec![events]))
+                    });
                 }
                 ValidationOutcome::Refused { program, detail } => {
-                    let bytes = serde_json::to_vec(&program)?;
-                    match self.emit(&bytes) {
-                        Err(error) if detail.ends_with(&error.to_string()) => report.passed += 1,
-                        Err(error) => {
-                            return Err(
-                                refuse(format!("{name}: unexpected refusal {error}")).into()
-                            );
-                        }
-                        Ok(_) => {
-                            return Err(refuse(format!(
-                                "{name}: the sequencer accepted a refusal probe"
-                            ))
-                            .into());
-                        }
+                    let program = serde_json::from_value(program)?;
+                    let emitted = emit(&program);
+                    if let Err(BackendError::Incompatible(actual)) = &emitted {
+                        assert!(detail.ends_with(actual), "{name}: {actual}");
                     }
+                    validator.check_probe(&name, probe_subject(&name)?, emitted);
                 }
-                ValidationOutcome::Skip => report.skipped.push(name),
+                ValidationOutcome::Skip { detail } => validator.skip(&name, detail),
             }
         }
+        let report = validator.finish();
+        assert_eq!(report.summary(), fixture.summary, "{report}");
         Ok(report)
     }
 }
