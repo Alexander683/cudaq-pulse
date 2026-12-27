@@ -24,7 +24,7 @@ use cudaq_pulse::{LoadOptions, LoadValue, Target, compiler::load};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = Target::from_json(include_str!("target.json"))?;
-    let values = [("width", LoadValue::Integer(@DURATION@))];
+    let values = [("width", LoadValue::Integer(@DURATION@))]; // remnant-ok: Rust loader value
     let options = LoadOptions {
         schedule: Some("asap"),
         values: &values,
