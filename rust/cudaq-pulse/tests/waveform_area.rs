@@ -24,6 +24,7 @@ struct Fixture {
     linear_envelopes: LinearEnvelopes,
     explicit_gaussian_square_shapes: ExplicitSquares,
     explicit_area_shapes: Vec<ExplicitAreaShape>,
+    custom_area_sweeps: Vec<CustomAreaSystem>,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +110,85 @@ struct ExplicitAreaShape {
     area: f64,
     frequency_hz: f64,
     params: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct CustomAreaSystem {
+    system: serde_json::Value,
+    ratio: [i64; 2],
+    data: Vec<f64>,
+    cases: Vec<CustomAreaCase>,
+}
+
+#[derive(Deserialize)]
+struct CustomAreaCase {
+    kind: String,
+    area: f64,
+    waveform: serde_json::Value,
+}
+
+fn triangular(cycles: f64) -> f64 {
+    1.0 - (cycles - 2.0).abs() / 2.0
+}
+
+#[kernel]
+fn custom_function_area() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = custom_area(&line, 4, triangular, area.expr())?;
+    drive(&mut line, pulse)?;
+}
+
+#[kernel]
+fn custom_data_area(samples: &[f64], ratio: [i64; 2]) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = custom_samples_area(&line, samples, Some(ratio), area.expr())?;
+    drive(&mut line, pulse)?;
+}
+
+#[test]
+fn custom_function_and_samples_area_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    for case_system in fixture.custom_area_sweeps {
+        let system = QuantumSystem::from_dict(&case_system.system)?;
+        let target = system.target()?;
+        let export = ExportOptions::new(system.name(), &target);
+        let function = compile(&custom_function_area(&target)?, &CompileOptions::default())?;
+        let samples = compile(
+            &custom_data_area(&target, &case_system.data, case_system.ratio)?,
+            &CompileOptions::default(),
+        )?;
+        for case in case_system.cases {
+            let compiled = match case.kind.as_str() {
+                "function" => &function,
+                "samples" => &samples,
+                other => panic!("unexpected custom waveform {other}"),
+            };
+            let program = compiled.lower(&[Argument::Float(case.area)])?;
+            let result: serde_json::Value =
+                serde_json::from_slice(&program.export_v1(&export, None)?)?;
+            let [event] = result["events"].as_array().unwrap().as_slice() else {
+                panic!("one drive for each area");
+            };
+            assert_eq!(event["duration_cycles"], 4);
+            let actual = &event["waveform"];
+            let expected = case.waveform;
+            assert_eq!(actual["shape"], expected["shape"]);
+            assert_eq!(actual["of"], expected["of"]);
+            let factor = actual["params"]["factor"].as_f64().unwrap();
+            let expected_factor = expected["params"]["factor"].as_f64().unwrap();
+            assert!((factor - expected_factor).abs() <= expected_factor.abs().max(1.0) * 1e-13);
+        }
+        assert!(matches!(
+            custom_data_area(&target, &[0.5, -0.5], [1, 1]),
+            Err(BuildError::InvalidWaveform(_))
+        ));
+    }
+    Ok(())
 }
 
 #[kernel]

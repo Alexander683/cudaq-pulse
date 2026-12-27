@@ -578,6 +578,9 @@ shape parameters on a dedicated physical drive with a linear response.
    width for a fixed duration. Use ``gaussian_area_with_sigma`` and
    ``tanh_ramp_area_with_sigma`` to set sigma for a fixed duration, or
    ``drag_area_with_shape`` to set both sigma and beta for a transition.
+   Use ``custom_area`` to sample a function on the drive's clock grid or
+   ``custom_samples_area`` to scale existing samples. Both take a signed
+   rotation in radians.
 
 The rotation of a pulse is the Rabi rate integrated over it, ``integral
 Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives

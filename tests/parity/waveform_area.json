@@ -1449,5 +1449,682 @@
         "beta": -5.75
       }
     }
+  ],
+  "custom_area_sweeps": [
+    {
+      "system": {
+        "format": "cudaq-pulse.system/1",
+        "name": "measured_drive",
+        "clock_ghz": 2.0,
+        "model": {
+          "kind": "transmon"
+        },
+        "qudits": [
+          {
+            "index": 0,
+            "frequency_hz": 5000000000.0,
+            "anharmonicity_hz": -200000000.0,
+            "t1_us": 0.0,
+            "t2_star_us": 0.0,
+            "drive": {
+              "kind": "microwave",
+              "amplitude_scale_rad_per_ns": 1.03
+            },
+            "calibrations": [
+              {
+                "gate": "x",
+                "duration_ns": 40.0,
+                "sigma_ns": 10.0,
+                "amplitude": 0.2
+              }
+            ]
+          }
+        ],
+        "control_system": {
+          "controllers": [
+            {
+              "clock_ghz": 2.0,
+              "sample_rate_ghz": 2.0
+            }
+          ]
+        }
+      },
+      "ratio": [
+        1,
+        1
+      ],
+      "data": [
+        -0.125,
+        0.5,
+        0.5,
+        0.25
+      ],
+      "cases": [
+        {
+          "kind": "function",
+          "area": -1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": -0.970873786407767
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.25,
+                  0.75,
+                  0.75,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": -1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": -1.725997842502697
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 0.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.0
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.25,
+                  0.75,
+                  0.75,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 0.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.0
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 0.03125,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.03033980582524272
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.25,
+                  0.75,
+                  0.75,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 0.03125,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.05393743257820928
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.970873786407767
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.25,
+                  0.75,
+                  0.75,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 1.725997842502697
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "system": {
+        "format": "cudaq-pulse.system/1",
+        "name": "measured_drive",
+        "clock_ghz": 2.0,
+        "model": {
+          "kind": "transmon"
+        },
+        "qudits": [
+          {
+            "index": 0,
+            "frequency_hz": 5000000000.0,
+            "anharmonicity_hz": -200000000.0,
+            "t1_us": 0.0,
+            "t2_star_us": 0.0,
+            "drive": {
+              "kind": "microwave",
+              "amplitude_scale_rad_per_ns": 1.03
+            },
+            "calibrations": [
+              {
+                "gate": "x",
+                "duration_ns": 40.0,
+                "sigma_ns": 10.0,
+                "amplitude": 0.2
+              }
+            ]
+          }
+        ],
+        "control_system": {
+          "controllers": [
+            {
+              "clock_ghz": 2.0,
+              "sample_rate_ghz": 4.0
+            }
+          ]
+        }
+      },
+      "ratio": [
+        2,
+        1
+      ],
+      "data": [
+        -0.125,
+        0.5,
+        0.5,
+        0.25,
+        -0.125,
+        0.5,
+        0.5,
+        0.25
+      ],
+      "cases": [
+        {
+          "kind": "function",
+          "area": -1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": -0.970873786407767
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.125,
+                  0.375,
+                  0.625,
+                  0.875,
+                  0.875,
+                  0.625,
+                  0.375,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": -1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": -1.725997842502697
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25,
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 0.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.0
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.125,
+                  0.375,
+                  0.625,
+                  0.875,
+                  0.875,
+                  0.625,
+                  0.375,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 0.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.0
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25,
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 0.03125,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.03033980582524272
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.125,
+                  0.375,
+                  0.625,
+                  0.875,
+                  0.875,
+                  0.625,
+                  0.375,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 0.03125,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.05393743257820928
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25,
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.970873786407767
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.125,
+                  0.375,
+                  0.625,
+                  0.875,
+                  0.875,
+                  0.625,
+                  0.375,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 1.725997842502697
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25,
+                  -0.125,
+                  0.5,
+                  0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "system": {
+        "format": "cudaq-pulse.system/1",
+        "name": "measured_drive",
+        "clock_ghz": 2.0,
+        "model": {
+          "kind": "transmon"
+        },
+        "qudits": [
+          {
+            "index": 0,
+            "frequency_hz": 5000000000.0,
+            "anharmonicity_hz": -200000000.0,
+            "t1_us": 0.0,
+            "t2_star_us": 0.0,
+            "drive": {
+              "kind": "microwave",
+              "amplitude_scale_rad_per_ns": 1.03
+            },
+            "calibrations": [
+              {
+                "gate": "x",
+                "duration_ns": 40.0,
+                "sigma_ns": 10.0,
+                "amplitude": 0.2
+              }
+            ]
+          }
+        ],
+        "control_system": {
+          "controllers": [
+            {
+              "clock_ghz": 2.0,
+              "sample_rate_ghz": 1.0
+            }
+          ]
+        }
+      },
+      "ratio": [
+        1,
+        2
+      ],
+      "data": [
+        -0.125,
+        0.5
+      ],
+      "cases": [
+        {
+          "kind": "function",
+          "area": -1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": -0.970873786407767
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.5,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": -1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": -2.5889967637540456
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 0.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.0
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.5,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 0.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.0
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 0.03125,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.03033980582524272
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.5,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 0.03125,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.08090614886731393
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "function",
+          "area": 1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 0.970873786407767
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  0.5,
+                  0.5
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "samples",
+          "area": 1.0,
+          "waveform": {
+            "shape": "scale",
+            "params": {
+              "factor": 2.5889967637540456
+            },
+            "of": [
+              {
+                "shape": "custom_samples",
+                "samples": [
+                  -0.125,
+                  0.5
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
   ]
 }

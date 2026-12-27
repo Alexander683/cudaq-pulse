@@ -828,20 +828,45 @@ impl KernelBuilder<'_> {
     pub fn custom(
         &mut self,
         duration: impl Into<Duration>,
-        mut envelope: impl FnMut(f64) -> f64,
+        envelope: impl FnMut(f64) -> f64,
     ) -> BuildResult<Waveform> {
         let duration = duration.into();
         self.warn_duration("custom", "duration", &duration);
-        let count = self.known_duration(duration, 1)?;
-        if count as u64 > MAX_CUSTOM_SAMPLES as u64 {
-            return Err(BuildError::LimitExceeded(
-                "custom waveform exceeds the sample limit",
-            ));
-        }
-        let samples = (0..count)
-            .map(|index| envelope(index as f64 + 0.5))
-            .collect::<Vec<_>>();
+        let cycles = self.known_duration(duration, 1)?;
+        let samples = sample_envelope(cycles, None, envelope)?;
         self.custom_samples(&samples)
+    }
+
+    /// Sample an envelope on the drive's sample grid and scale it to a signed rotation.
+    ///
+    /// The sample callback takes the midpoint of each sample interval in kernel cycles.
+    /// The drive must be a dedicated default physical drive with a linear Rabi rate.
+    #[track_caller]
+    pub fn custom_area(
+        &mut self,
+        line: &DriveLine,
+        duration: impl Into<Duration>,
+        envelope: impl FnMut(f64) -> f64,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carrier, drive) = self.linear_area_drive(line)?;
+        let duration = duration.into();
+        self.warn_duration("custom", "duration", &duration);
+        let cycles = self.known_duration(duration, 1)?;
+        let ratio = self
+            .target
+            .and_then(|target| target.line_grid(carrier, LineRole::Drive))
+            .map(|grid| grid.sample_rate)
+            .filter(|ratio| ratio[0] != ratio[1])
+            .map(|[numerator, denominator]| {
+                Ok::<_, BuildError>([
+                    i64::try_from(numerator).map_err(|_| BuildError::ValueOverflow)?,
+                    i64::try_from(denominator).map_err(|_| BuildError::ValueOverflow)?,
+                ])
+            })
+            .transpose()?;
+        let samples = sample_envelope(cycles, ratio, envelope)?;
+        self.record_custom_area(&samples, ratio, drive.scale, area.into())
     }
 
     /// Reference a custom envelope defined by a symbol in the compiled module.
@@ -898,6 +923,50 @@ impl KernelBuilder<'_> {
     #[track_caller]
     pub fn custom_samples(&mut self, samples: &[f64]) -> BuildResult<Waveform> {
         self.custom_samples_at_rate(samples, None)
+    }
+
+    /// Scale real samples to a signed rotation on a dedicated linear drive.
+    ///
+    /// Supply the samples-per-cycle ratio as a numerator and denominator, or pass
+    /// `None` for one sample per kernel cycle.
+    #[track_caller]
+    pub fn custom_samples_area(
+        &mut self,
+        line: &DriveLine,
+        samples: &[f64],
+        sample_rate: Option<[i64; 2]>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (_, drive) = self.linear_area_drive(line)?;
+        self.record_custom_area(samples, sample_rate, drive.scale, area.into())
+    }
+
+    #[track_caller]
+    fn record_custom_area(
+        &mut self,
+        samples: &[f64],
+        sample_rate: Option<[i64; 2]>,
+        rate: f64,
+        area: Expr,
+    ) -> BuildResult<Waveform> {
+        let [numerator, denominator] = sample_rate.unwrap_or([1, 1]);
+        if numerator <= 0 || denominator <= 0 {
+            return Err(BuildError::InvalidInput("sample rate must be positive"));
+        }
+        let sample_rate_ghz = self.clock_ghz * numerator as f64 / denominator as f64;
+        let response = rate * (sum_sample_values(samples) / sample_rate_ghz);
+        let reciprocal = response.recip();
+        if !response.is_finite() || !reciprocal.is_finite() {
+            return Err(BuildError::InvalidWaveform(
+                "custom area needs a finite nonzero envelope area",
+            ));
+        }
+        let factor = match area.literal_float()? {
+            Some(value) => (value * reciprocal).into(),
+            None => area * reciprocal,
+        };
+        let waveform = self.custom_samples_at_rate(samples, sample_rate)?;
+        self.wf_scale(waveform, factor)
     }
 
     /// Encode samples with an explicit sample-to-cycle ratio when present.
@@ -1508,6 +1577,46 @@ impl KernelBuilder<'_> {
         self.tones[tone.index].id = result;
         Ok(())
     }
+}
+
+fn sample_envelope(
+    cycles: i64,
+    sample_rate: Option<[i64; 2]>,
+    mut envelope: impl FnMut(f64) -> f64,
+) -> BuildResult<Vec<f64>> {
+    let [numerator, denominator] = sample_rate.unwrap_or([1, 1]);
+    let sample_slots = i128::from(cycles) * i128::from(numerator);
+    if sample_slots % i128::from(denominator) != 0 {
+        return Err(BuildError::InvalidDuration(
+            "custom duration must span a whole number of samples",
+        ));
+    }
+    let count = sample_slots / i128::from(denominator);
+    let limit = MAX_CUSTOM_SAMPLES - 2 * usize::from(sample_rate.is_some());
+    if count > limit as i128 {
+        return Err(BuildError::LimitExceeded(
+            "custom waveform exceeds the sample limit",
+        ));
+    }
+    let interval = denominator as f64 / numerator as f64;
+    Ok((0..count)
+        .map(|index| envelope((index as f64 + 0.5) * interval))
+        .collect())
+}
+
+fn sum_sample_values(samples: &[f64]) -> f64 {
+    // Compensate for rounding when positive and negative samples cancel.
+    let (mut sum, mut correction) = (0.0_f64, 0.0);
+    for &sample in samples {
+        let next = sum + sample;
+        correction += if sum.abs() >= sample.abs() {
+            (sum - next) + sample
+        } else {
+            (sample - next) + sum
+        };
+        sum = next;
+    }
+    sum + correction
 }
 
 fn fixed_area_amplitude(response: f64, area: Expr) -> BuildResult<Expr> {

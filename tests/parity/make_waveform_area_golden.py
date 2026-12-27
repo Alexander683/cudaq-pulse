@@ -202,6 +202,48 @@ def explicit_area_shapes():
     return cases
 
 
+def custom_area_sweeps():
+    def triangular(t):
+        return 1.0 - abs(t - 2.0) / 2.0
+
+    @pulse.kernel
+    def function(q, area: float):
+        d = get_drive_line(q)
+        drive(d, custom(4, triangular, area=area, tone=d.tone))
+
+    @pulse.kernel
+    def samples(q, area: float, data, rate):
+        d = get_drive_line(q)
+        drive(d, custom_samples(data, rate, area=area, tone=d.tone))
+
+    systems = []
+    for numerator, denominator in ((1, 1), (2, 1), (1, 2)):
+        source = inline_system(1.03)
+        rate = 2.0 * numerator / denominator
+        source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "sample_rate_ghz": rate}]}
+        system = pulse.QuantumSystem.from_dict(source)
+        carrier = system.qudits[0]
+        data = [
+            (-0.125, 0.5, 0.5, 0.25)[index % 4] for index in range(4 * numerator // denominator)
+        ]
+        compiled_function = pulse.compile(function, quantum_system=system)
+        compiled_samples = pulse.compile(samples, quantum_system=system)
+        cases = []
+        for area in (-1.0, 0.0, 0.03125, 1.0):
+            outcomes = (
+                ("function", compiled_function.lower(carrier, area)),
+                ("samples", compiled_samples.lower(carrier, area, data, rate)),
+            )
+            for name, scheduled in outcomes:
+                (event,) = scheduled.export_to_controller()["events"]
+                assert event["duration_cycles"] == 4
+                cases.append({"kind": name, "area": area, "waveform": event["waveform"]})
+        systems.append(
+            {"system": source, "ratio": [numerator, denominator], "data": data, "cases": cases}
+        )
+    return systems
+
+
 def fixture():
     """Sweep signed areas on the preset, an explicitly tuned drive, and a calibrated drive."""
     areas = [-math.pi + 2.0 * math.pi * k / 50.0 for k in range(51)]
@@ -249,6 +291,7 @@ def fixture():
         "linear_envelopes": linear_envelopes(),
         "explicit_gaussian_square_shapes": explicit_gaussian_square_shapes(),
         "explicit_area_shapes": explicit_area_shapes(),
+        "custom_area_sweeps": custom_area_sweeps(),
     }
 
 
