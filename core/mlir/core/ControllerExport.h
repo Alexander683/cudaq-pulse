@@ -13,9 +13,8 @@ class Operation;
 
 namespace cudaq_pulse::controller_export {
 
-/// Build /2 from a concrete scheduled module using the rolled controller walk.
-Value fromModule(mlir::ModuleOp module, bool runtime, Value metadata,
-                 std::optional<SampleRatio> rate, uint8_t refusedTones);
+/// The value roles reached by each floating-point argument of the module.
+std::vector<std::vector<std::string>> parameterRoles(mlir::ModuleOp module);
 
 struct RoleSymbol {
   enum class Kind { Slot, Float, Vector };
@@ -33,6 +32,12 @@ struct FlatRole {
   std::span<const RoleSymbol> symbols;
   std::span<const double> driveFrequencies, readoutFrequencies;
 };
+
+/// Build /2 from a concrete scheduled module using the rolled controller walk.
+/// With a role, resolve bound values and rolled dependencies of its source.
+Value fromModule(mlir::ModuleOp module, bool runtime, Value metadata,
+                 std::optional<SampleRatio> rate, uint8_t refusedTones,
+                 const FlatRole *role = nullptr);
 
 /// Build the /1 event stream of a concrete scheduled module, expanding loops.
 Value flatFromModule(mlir::ModuleOp module, bool runtime, Value metadata,
