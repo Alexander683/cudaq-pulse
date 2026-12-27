@@ -280,9 +280,29 @@ impl SimulationResult {
     /// ensemble, and each kept measurement record retains its original columns.
     ///
     /// This returns an error if the selected branches have no probability.
-    /// Without IQ retention, records are omitted when their levels cannot
-    /// identify which branches were kept.
+    /// Records and their IQ data are omitted when a reported outcome occurs
+    /// in both kept and rejected branches.
     pub fn postselect(&self, keep: impl FnMut(&Branch) -> bool) -> Result<Self, Error> {
+        self.postselect_impl(keep, false)
+    }
+
+    /// Postselect while using stored branch identities or true outcomes to
+    /// recover shots whose reported outcomes are ambiguous.
+    ///
+    /// Records are omitted when the additional data still cannot identify
+    /// which branches were kept.
+    pub fn postselect_with_shot_identity(
+        &self,
+        keep: impl FnMut(&Branch) -> bool,
+    ) -> Result<Self, Error> {
+        self.postselect_impl(keep, true)
+    }
+
+    fn postselect_impl(
+        &self,
+        keep: impl FnMut(&Branch) -> bool,
+        use_shot_identity: bool,
+    ) -> Result<Self, Error> {
         let kept = self.branches.iter().map(keep).collect::<Vec<_>>();
         let selected = self
             .branches
@@ -330,6 +350,17 @@ impl SimulationResult {
                 .as_ref()
                 .zip(self.true_records())
                 .and_then(|(records, true_records)| {
+                    if !use_shot_identity {
+                        let outcomes: BTreeSet<_> = branches
+                            .iter()
+                            .map(|branch| branch.levels.as_slice())
+                            .collect();
+                        if self.branches.iter().zip(&kept).any(|(branch, &keep)| {
+                            !keep && outcomes.contains(branch.levels.as_slice())
+                        }) {
+                            return None;
+                        }
+                    }
                     let rows = records.iter().zip(true_records);
                     if self.callback_iq.is_some() || self.iq.is_some() {
                         let mut indices = (0..branches.len()).peekable();
@@ -375,6 +406,7 @@ impl SimulationResult {
                     })
                 });
         let (records, true_records) = selected_shots.unzip();
+        let has_records = records.is_some();
         Ok(Self {
             density: DensityResult { dimension, density },
             dims: self.dims.clone(),
@@ -390,12 +422,12 @@ impl SimulationResult {
                     .collect()
             }),
             true_records: true_records.filter(|_| self.true_records.is_some()),
-            callback_iq: callback_iq.filter(|_| self.records.is_some()),
+            callback_iq: callback_iq.filter(|_| has_records),
             iq: self
                 .iq
                 .as_ref()
                 .zip(iq_selection.as_ref())
-                .filter(|_| self.records.is_some())
+                .filter(|_| has_records)
                 .map(|(iq, rows)| iq.select(rows)),
             times_ns: self.times_ns,
             acceptance: self.acceptance * accepted,
