@@ -11,57 +11,48 @@ permissions:
 
 jobs:
   compare:
-    name: Attribute surface recorder capacity costs
+    name: Group remaining Rust instruction targets by native path
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Compare existing surface-d5 recording and compile profiles
+      - name: Summarize native paths for the fixed workload oracles
         shell: bash
         run: |
-          profile_root="$RUNNER_TEMP/surface-d5-capacity"
-          gh run download 52170758009 --name rust-callgrind-linux-x86_64 --dir "$profile_root/paired"
-          gh run download 52179476909 --name rust-callgrind-linux-x86_64 --dir "$profile_root/capacity"
+          profile_root="$RUNNER_TEMP/e12-native-paths"
+          gh run download 52177318158 --name rust-callgrind-linux-x86_64 --dir "$profile_root"
           python3 - "$profile_root" <<'PY'
           from collections import Counter
           from pathlib import Path
+          import re
           import sys
 
           root = Path(sys.argv[1])
-          expected = {
-              "paired": "1eee28e8c0e10a026a2e29cb41e9008805136f03",
-              "capacity": "03e5ab761e2b278ba7bf05b239b2141b6665fe83",
-          }
-          for label, commit in expected.items():
-              assert (root / label / "environment.txt").read_text().splitlines()[0] == commit
+          commit = "79ee0c6a4d434ded252706adc5a3f3cc170cfbed"
+          assert (root / "environment.txt").read_text().splitlines()[0] == commit
+          profiles = root / "callgrind/cudaq-pulse-bench/instructions"
 
-          def profile(artifact, case):
-              path, = (root / artifact / "callgrind").rglob(f"callgrind.*.{case}.out")
+          def profile(case):
+              path, = profiles.rglob(f"callgrind.*.{case}.out")
               executable = caller_object = target_object = caller = target = ""
-              self_cost = Counter()
-              outbound = Counter()
-              edges = Counter()
-              pending_edge = None
-              summary = None
-
-              def object_name(path):
-                  return "benchmark" if path == executable else Path(path).name
-
+              native_self, boundary = Counter(), Counter()
+              pending_edge = False
+              total = None
               with path.open() as lines:
                   for raw in lines:
                       line = raw.rstrip()
-                      if pending_edge is not None:
+                      if pending_edge:
                           fields = line.split()
-                          if len(fields) > instruction_column:
-                              cost = int(fields[instruction_column])
-                              caller_name, target_name = map(object_name, (caller_object, target_object))
-                              if caller_name == "benchmark":
-                                  edges[(caller, target_name, target)] += cost
-                                  if target_name != "benchmark":
-                                      outbound[(target_name, target)] += cost
-                          pending_edge = None
+                          if (
+                              caller_object == executable
+                              and Path(target_object).name == "libcudaq_pulse_c.so"
+                              and re.fullmatch(r"cqp_[a-z0-9_]+(?:'\d+)?", target)
+                              and len(fields) > instruction_column
+                          ):
+                              boundary[target] += int(fields[instruction_column])
+                          pending_edge = False
                           continue
 
                       if line.startswith("cmd:"):
@@ -71,7 +62,7 @@ jobs:
                       elif line.startswith("events:"):
                           instruction_column = positions + line.split()[1:].index("Ir")
                       elif line.startswith("summary:"):
-                          summary = int(line.split()[1])
+                          total = int(line.split()[1])
                       elif line.startswith("ob="):
                           caller_object = line[3:]
                       elif line.startswith("fn="):
@@ -83,26 +74,25 @@ jobs:
                       elif line.startswith("cfn="):
                           target = line[4:]
                       elif line.startswith("calls="):
-                          pending_edge = int(line.split()[0].partition("=")[2])
+                          pending_edge = True
                       elif line and (line[0].isdigit() or line[0] in "*+-"):
                           fields = line.split()
-                          if len(fields) > instruction_column:
-                              self_cost[object_name(caller_object), caller] += int(fields[instruction_column])
+                          if Path(caller_object).name == "libcudaq_pulse_c.so" and len(fields) > instruction_column:
+                              native_self[caller] += int(fields[instruction_column])
 
-              assert summary is not None and outbound
-              return summary, self_cost, outbound, edges
+              assert total and boundary and native_self
+              return total, boundary, native_self
 
-          def compare(title, before, after, limit):
-              print(title)
-              for key in sorted(before.keys() | after.keys(), key=lambda key: abs(after[key] - before[key]), reverse=True)[:limit]:
-                  delta = after[key] - before[key]
-                  if delta:
-                      print(f"{delta:+,} Ir ({before[key]:,} -> {after[key]:,}): {key}")
-
-          for case in ("build_surface_d5", "compile_surface_d5"):
-              before, after = (profile(label, case) for label in expected)
-              print(f"### {case} ({before[0]:,} -> {after[0]:,} total Ir)")
-              compare("Largest self-cost deltas", before[1], after[1], 25)
-              compare("Largest external-call deltas from Rust", before[2], after[2], 15)
-              compare("Largest benchmark call deltas (inclusive edges)", before[3], after[3], 20)
+          for case in (
+              "load_bytecode", "load_calls_asap", "rebind_definitions_length",
+              "rebind_definitions_same_timing", "bind_new_value", "specialize_wait",
+              "compile_drifting_nest", "compile_kept_requests", "compile_kept_retunes",
+          ):
+              total, boundary, native = profile(case)
+              print(f"### {case} ({total:,} total Ir)")
+              for name, count in boundary.most_common(5):
+                  print(f"  {count / total:5.1%} {name} ({count:,} Ir)")
+              print("Native function self cost")
+              for name, count in native.most_common(5):
+                  print(f"  {count / total:5.1%} {name} ({count:,} Ir)")
           PY
