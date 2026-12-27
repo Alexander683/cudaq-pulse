@@ -130,7 +130,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.ScheduledKernel.program_starts" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.programs" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.rebind" = { status = "pending", milestone = "M4", options = { "values" = { status = "pending" } } }
-"cudaq_pulse.ScheduledKernel.rebind_definitions" = { status = "pending", milestone = "M4", options = { "definitions" = { status = "pending" } } }
+"cudaq_pulse.ScheduledKernel.rebind_definitions" = { status = "done", rust = "cudaq_pulse::Scheduled::rebind_definitions", rust_kind = "value", test = "rust/cudaq-pulse/tests/loader.rs::rebind_loaded_definitions_preserves_values_and_qudit_order; docs/rust/user_guide/compilation.rs::main", milestone = "M4", options = { "definitions" = { status = "done" } } }
 "cudaq_pulse.ScheduledKernel.rescheduled" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.schedule" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.segments" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::segments", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts", rust_kind = "value", milestone = "M4" }
@@ -857,7 +857,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.ScheduledKernel.program_starts" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.programs" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.rebind" = { status = "pending", options = { "values" = { status = "pending" } } }
-"cudaq_pulse.compiler.ScheduledKernel.rebind_definitions" = { status = "pending", options = { "definitions" = { status = "pending" } } }
+"cudaq_pulse.compiler.ScheduledKernel.rebind_definitions" = { status = "done", rust = "cudaq_pulse::Scheduled::rebind_definitions", rust_kind = "value", test = "rust/cudaq-pulse/tests/loader.rs::rebind_loaded_definitions_preserves_values_and_qudit_order; docs/rust/user_guide/compilation.rs::main", options = { "definitions" = { status = "done" } } }
 "cudaq_pulse.compiler.ScheduledKernel.rescheduled" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.rescheduled_for_line_delays" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.schedule" = { status = "pending" }

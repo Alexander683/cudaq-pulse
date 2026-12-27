@@ -583,6 +583,7 @@ impl Scheduled {
     }
 
     /// Reload with replacements for definitions invoked by the loaded program.
+    #[doc = include_str!("../python_links/Scheduled/rebind_definitions.md")]
     pub fn rebind_definitions(&self, definitions: &[(&str, &str)]) -> Result<Self, Error> {
         if definitions.is_empty() {
             return Ok(self.clone());
