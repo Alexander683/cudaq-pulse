@@ -135,7 +135,13 @@
     ]
   },
   "cudaq_pulse._errors._CoarseStepWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::CoarseStepWarning",
+        "test": "rust/cudaq-pulse/tests/coarse_step_warnings.rs::explicit_neutral_atom_coarse_step_warning_matches_python"
+      }
+    ]
   },
   "cudaq_pulse._errors._DressedLayoutWarning": {
     "status": "pending"

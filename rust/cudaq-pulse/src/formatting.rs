@@ -73,7 +73,7 @@ pub(crate) fn write_python_float(value: f64, out: &mut String) {
     }
 }
 
-/// A float printed with Python's default `g` format (six significant digits).
+/// A float printed with Python's `g` format, defaulting to six significant digits.
 pub(crate) struct PythonGeneral(pub f64);
 
 impl fmt::Display for PythonGeneral {
@@ -88,11 +88,17 @@ impl fmt::Display for PythonGeneral {
                 text
             }
         }
-        let scientific = format!("{:.5e}", self.0);
+        let precision = f.precision().unwrap_or(6).max(1);
+        let decimals = precision - 1;
+        let scientific = format!("{:.decimals$e}", self.0);
         let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
         let exponent: i32 = exponent.parse().expect("a decimal exponent");
-        if (-4..6).contains(&exponent) {
-            let decimals = (5 - exponent) as usize;
+        if exponent >= -4 && (exponent < 0 || (exponent as usize) < precision) {
+            let decimals = if exponent < 0 {
+                decimals + exponent.unsigned_abs() as usize
+            } else {
+                decimals - exponent as usize
+            };
             f.write_str(trim_fraction(&format!("{:.decimals$}", self.0)))
         } else {
             write!(f, "{}e{exponent:+03}", trim_fraction(mantissa))

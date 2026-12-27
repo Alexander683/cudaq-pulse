@@ -9,9 +9,9 @@ use std::{
 };
 
 use super::{
-    ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, Complex64, CpuProgramOptions,
-    DensityResult, ExpectationStop, IqCallbackModel, IqTrace, MAX_PROGRAM_DIMENSION,
-    MeasurementStop,
+    ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, CoarseStepWarning, Complex64,
+    CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
+    MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
@@ -245,9 +245,15 @@ pub struct SimulationResult {
     true_records: Option<Vec<Vec<i64>>>,
     callback_iq: Option<Vec<CallbackIqShot>>,
     iq: Option<IqResult>,
+    coarse_step_warning: Option<CoarseStepWarning>,
 }
 
 impl SimulationResult {
+    /// See whether an explicit step was too coarse for the neutral-atom pair terms.
+    pub fn coarse_step_warning(&self) -> Option<&CoarseStepWarning> {
+        self.coarse_step_warning.as_ref()
+    }
+
     /// Keep the branches accepted by a predicate, normalizing their probabilities
     /// and final density. The resulting acceptance is relative to the original
     /// ensemble, and each kept measurement record retains its original columns.
@@ -367,6 +373,7 @@ impl SimulationResult {
                 .map(|(iq, rows)| iq.select(rows)),
             times_ns: self.times_ns,
             acceptance: self.acceptance * accepted,
+            coarse_step_warning: self.coarse_step_warning.clone(),
         })
     }
 
@@ -1822,6 +1829,17 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
+        coarse_step_warning: options
+            .dt_ns
+            .filter(|_| program.is_neutral_atom_model())
+            .and_then(|step| {
+                CoarseStepWarning::neutral_atom(
+                    step,
+                    clock,
+                    options.program.modes,
+                    options.program.residual_zz,
+                )
+            }),
     })
 }
 

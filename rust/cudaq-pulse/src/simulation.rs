@@ -15,6 +15,7 @@ use crate::{
 
 mod cat;
 mod classical;
+mod coarse_step;
 mod code_state;
 mod crosstalk;
 mod ensemble;
@@ -26,6 +27,7 @@ pub(crate) use classical::ClassicalStop;
 pub use classical::{
     CallHandler, CallHandlerWithHistory, ClassicalHandler, ClassicalHandlerWithHistory,
 };
+pub use coarse_step::CoarseStepWarning;
 pub use code_state::CodeState;
 pub use crosstalk::ReadoutCrosstalk;
 pub(crate) use crosstalk::SystemReadoutCrosstalk;

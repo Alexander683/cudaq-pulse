@@ -547,6 +547,10 @@ impl Scheduled {
             .map_or(Ok(()), |model| Err(Error::CpuOnlySimulationModel(model)))
     }
 
+    pub(crate) fn is_neutral_atom_model(&self) -> bool {
+        self.cpu_only_model == Some("NeutralAtomModel")
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,
