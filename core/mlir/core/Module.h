@@ -12,6 +12,10 @@
 #include <string>
 #include <vector>
 
+namespace llvm {
+class raw_ostream;
+}
+
 namespace mlir {
 class Attribute;
 class ModuleOp;
@@ -32,6 +36,8 @@ enum class PrintVerification {
 std::string
 printModule(mlir::ModuleOp module,
             PrintVerification verification = PrintVerification::Automatic);
+void printModule(mlir::ModuleOp module, llvm::raw_ostream &output,
+                 PrintVerification verification);
 
 void addLowerSelectsPass(mlir::PassManager &pm,
                          llvm::ArrayRef<std::string> runtime);
