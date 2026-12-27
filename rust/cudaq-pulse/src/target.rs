@@ -172,7 +172,7 @@ struct NamedDriveData {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct NamedDriveLine {
+pub(crate) struct LineSpecification {
     pub(crate) number: i64,
     pub(crate) frequency_hz: Option<f64>,
     pub(crate) amplitude_scale_rad_per_ns: Option<f64>,
@@ -248,6 +248,7 @@ struct TargetData {
     grids: BTreeMap<(i64, LineRole), LineGrid>,
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
+    has_readout_choices: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
@@ -296,23 +297,15 @@ impl Target {
             .collect()
     }
 
-    fn single_controller_drive_lines(&self) -> Option<&[Value]> {
-        let [controller] = self.export_control_system()["controllers"]
-            .as_array()?
-            .as_slice()
-        else {
-            return None;
-        };
-        controller["limits"]["drive_lines"]
-            .as_array()
-            .map(Vec::as_slice)
-    }
-
-    fn drive_lines_on(&self, qudit: i64) -> impl Iterator<Item = &Value> {
-        self.single_controller_drive_lines()
+    fn controller_lines_on(&self, qudit: i64, field: &str) -> impl Iterator<Item = &Value> {
+        controller_lines(self.export_control_system(), field)
             .into_iter()
             .flatten()
             .filter(move |line| line_carriers(line).any(|carrier| carrier == qudit))
+    }
+
+    fn drive_lines_on(&self, qudit: i64) -> impl Iterator<Item = &Value> {
+        self.controller_lines_on(qudit, "drive_lines")
     }
 
     pub(crate) fn set_linear_drives(&mut self, drives: BTreeMap<i64, LinearDrive>) {
@@ -364,7 +357,7 @@ impl Target {
         qudit: i64,
         number: usize,
         line: &Value,
-    ) -> Option<NamedDriveLine> {
+    ) -> Option<LineSpecification> {
         line["name"].as_str()?;
         if line["qudit"].as_i64() != Some(qudit) || !line["calibrations"].is_null() {
             return None;
@@ -392,7 +385,7 @@ impl Target {
         {
             return None;
         }
-        Some(NamedDriveLine {
+        Some(LineSpecification {
             number,
             frequency_hz,
             amplitude_scale_rad_per_ns: data.amplitude_scale_rad_per_ns,
@@ -400,7 +393,7 @@ impl Target {
         })
     }
 
-    pub(crate) fn named_drive_line(&self, qudit: i64, name: &str) -> Option<NamedDriveLine> {
+    pub(crate) fn named_drive_line(&self, qudit: i64, name: &str) -> Option<LineSpecification> {
         let (number, line) = self
             .drive_lines_on(qudit)
             .enumerate()
@@ -408,11 +401,68 @@ impl Target {
         self.resolve_named_drive_line(qudit, number, line)
     }
 
+    pub(crate) fn readout_line_specification(
+        &self,
+        qudit: i64,
+        name: Option<&str>,
+    ) -> Result<Option<LineSpecification>, &'static str> {
+        if !self.data.has_readout_choices {
+            return Ok(None);
+        }
+        let mut lines = self
+            .controller_lines_on(qudit, "readout_lines")
+            .enumerate()
+            .peekable();
+        let selected =
+            if let Some(name) = name {
+                lines.find(|(_, line)| line["name"].as_str() == Some(name))
+            } else {
+                let Some(first) = lines.next() else {
+                    return Ok(None);
+                };
+                if first.1["name"].is_null() || lines.peek().is_none() {
+                    Some(first)
+                } else {
+                    Some(lines.find(|(_, line)| line["name"].is_null()).ok_or(
+                        "several named readout lines reach this carrier; choose one by name",
+                    )?)
+                }
+            };
+        let Some((number, line)) = selected else {
+            return Ok(None);
+        };
+        let number = i64::try_from(number).map_err(|_| "readout line index is too large")?;
+        let transition = line
+            .get("transition")
+            .filter(|value| !value.is_null())
+            .map(<[i64; 2]>::deserialize)
+            .transpose()
+            .map_err(|_| "a readout line transition needs two levels")?;
+        if let Some([lower, upper]) = transition {
+            let valid = (0..=0x3fff).contains(&lower)
+                && (lower + 1..=0xffff).contains(&upper)
+                && self
+                    .line_tones(qudit, LineRole::Drive)
+                    .is_some_and(|tones| tones.frequencies_hz.contains_key(&[lower, upper]));
+            if !valid {
+                return Err(
+                    "the readout line distinguishes a transition this carrier does not have",
+                );
+            }
+        }
+        Ok(Some(LineSpecification {
+            number,
+            frequency_hz: None,
+            amplitude_scale_rad_per_ns: None,
+            transition,
+        }))
+    }
+
     pub(crate) fn named_drive_specification(
         &self,
         qudit: i64,
         number: usize,
-    ) -> Option<NamedDriveLine> {
+    ) -> Option<LineSpecification> {
         let line = self.drive_lines_on(qudit).nth(number)?;
         self.resolve_named_drive_line(qudit, number, line)
     }
@@ -615,6 +665,10 @@ impl Target {
         // Keep the key for canonical serialization and share the rest of the
         // target when a caller replaces its definitions.
         document["calibration_definitions"] = Value::Null;
+        let has_readout_choices = controller_lines(&document["control_system"], "readout_lines")
+            .into_iter()
+            .flatten()
+            .any(|line| !line["name"].is_null() || !line["transition"].is_null());
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -642,6 +696,7 @@ impl Target {
                 grids,
                 schedule,
                 native_control: native,
+                has_readout_choices,
                 first_transition_gates,
                 gate_calibrations,
             }),
@@ -828,6 +883,13 @@ impl Target {
         };
         Some(GateCalibration::VirtualZ { phase_rad })
     }
+}
+
+fn controller_lines<'a>(control: &'a Value, field: &str) -> Option<&'a [Value]> {
+    let [controller] = control["controllers"].as_array()?.as_slice() else {
+        return None;
+    };
+    controller["limits"][field].as_array().map(Vec::as_slice)
 }
 
 pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
