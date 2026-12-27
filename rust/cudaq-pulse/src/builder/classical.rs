@@ -398,6 +398,41 @@ impl KernelBuilder<'_> {
         if function.fixed_dispatch_key.is_some() {
             qec::verify_arguments(function, arguments)?;
         }
+        let mut inline = [0; 8];
+        let mut heap = Vec::new();
+        let payload = if let ([ClassicalArgument::Numbers([value])], [descriptor]) =
+            (arguments, function.args.as_slice())
+            && descriptor.count() == 1
+            && let Some(dtype) = descriptor.input_type()
+        {
+            inline[3] = self.numeric(value, dtype)?;
+            &mut inline[..4]
+        } else {
+            self.call_operands(function, arguments, &mut inline, &mut heap)?
+        };
+        self.record_classical_function(function, declaration)?;
+        let id = self.reserve(1)?;
+        let operand_count = payload.len() - 3;
+        payload[..3].copy_from_slice(&[word(index)?, id, word(operand_count)?]);
+        self.op(packed::write_classical_submit, payload, 0)?;
+        let loop_scope = self.loops.last().map(|entry| entry.scope);
+        self.has_rolled_classical_calls |= loop_scope.is_some();
+        Ok(ClassicalCall {
+            value: self.value(id),
+            index,
+            loop_scope,
+            reply: None,
+        })
+    }
+
+    #[track_caller]
+    fn call_operands<'a>(
+        &mut self,
+        function: &ClassicalFunction,
+        arguments: &[ClassicalArgument<'_>],
+        inline: &'a mut [i64],
+        heap: &'a mut Vec<i64>,
+    ) -> BuildResult<&'a mut [i64]> {
         let mut operand_count = 0_usize;
         for (argument, descriptor) in arguments.iter().zip(&function.args) {
             let valid = match (argument, descriptor.input_type()) {
@@ -419,12 +454,10 @@ impl KernelBuilder<'_> {
                 .checked_add(descriptor.count())
                 .ok_or(BuildError::ValueOverflow)?;
         }
-        let mut inline = [0; 8];
-        let mut heap = Vec::new();
         let len = 3_usize
             .checked_add(operand_count)
             .ok_or(BuildError::ValueOverflow)?;
-        let payload = call_payload(&mut inline, &mut heap, len);
+        let payload = call_payload(inline, heap, len);
         let mut operands = payload[3..].iter_mut();
         for (argument, descriptor) in arguments.iter().zip(&function.args) {
             match argument {
@@ -442,18 +475,7 @@ impl KernelBuilder<'_> {
                 }
             }
         }
-        self.record_classical_function(function, declaration)?;
-        let id = self.reserve(1)?;
-        payload[..3].copy_from_slice(&[word(index)?, id, word(operand_count)?]);
-        self.op(packed::write_classical_submit, payload, 0)?;
-        let loop_scope = self.loops.last().map(|entry| entry.scope);
-        self.has_rolled_classical_calls |= loop_scope.is_some();
-        Ok(ClassicalCall {
-            value: self.value(id),
-            index,
-            loop_scope,
-            reply: None,
-        })
+        Ok(payload)
     }
 
     /// Record the wait in the loop iteration that submitted the call,
@@ -608,10 +630,10 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<(usize, Option<Vec<i64>>)> {
         self.ready()?;
         for (index, other) in self.classical_functions.iter().enumerate() {
-            if function == other {
-                return Ok((index, None));
-            }
             if function.name == other.name {
+                if function == other {
+                    return Ok((index, None));
+                }
                 return Err(BuildError::InvalidInput(
                     "two classical functions have the same name",
                 ));
