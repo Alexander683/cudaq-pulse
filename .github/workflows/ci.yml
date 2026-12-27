@@ -164,6 +164,13 @@ jobs:
           cargo test --locked --tests
           cargo test --locked --doc
           cargo test --locked -p cudaq-pulse-examples --examples
+      - name: Check the Rust API reference
+        if: runner.os == 'Linux'
+        working-directory: rust
+        env:
+          CUDAQ_PULSE_SYS_NO_LINK: "1"
+          RUSTDOCFLAGS: "-D warnings -D missing-docs"
+        run: cargo doc --locked --no-deps -p cudaq-pulse --all-features
       - name: Record packed opcode coverage
         working-directory: rust
         env:

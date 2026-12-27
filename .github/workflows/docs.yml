@@ -117,7 +117,7 @@ jobs:
         working-directory: rust
         env:
           CUDAQ_PULSE_SYS_NO_LINK: "1"
-          RUSTDOCFLAGS: "-D warnings"
+          RUSTDOCFLAGS: "-D warnings -D missing-docs"
         run: |
           cargo doc --locked --no-deps -p cudaq-pulse
           mkdir -p ../build/docs/docs/html/api/rust
