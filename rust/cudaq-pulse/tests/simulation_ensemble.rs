@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Scheduled, Target, compile, kernel,
+    BuildResult, CompileOptions, ErrorKind, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, Complex64, CpuProgramOptions, ReadoutAssignment, SimOptions,
         SimulationResult, qubit_gate_metrics, simulate,
@@ -388,6 +388,12 @@ struct Postselection {
     branches: Vec<(Vec<i64>, f64, Vec<f64>)>,
 }
 
+#[derive(Deserialize)]
+struct PostselectionFixture {
+    cases: std::collections::BTreeMap<String, Postselection>,
+    empty_message: String,
+}
+
 fn postselection_program(record_expectation: bool) -> Scheduled {
     let fixture: Fixture = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -440,10 +446,11 @@ fn check_postselection(actual: &SimulationResult, expected: &Postselection) {
 
 #[test]
 fn postselection_matches_python_conditional_states_and_acceptance() {
-    let expected: std::collections::BTreeMap<String, Postselection> = serde_json::from_str(
-        include_str!("../../../tests/parity/simulation_postselect.json"),
-    )
+    let fixture: PostselectionFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_postselect.json"
+    ))
     .unwrap();
+    let expected = &fixture.cases;
     let z = [
         Complex64::new(1.0, 0.0),
         Complex64::default(),
@@ -492,7 +499,9 @@ fn postselection_matches_python_conditional_states_and_acceptance() {
     assert_eq!(both.records, Some(records));
     assert_eq!(both.true_records(), both.records.as_deref());
     assert_eq!(result.acceptance, 1.0);
-    assert!(both.postselect(|_| false).is_err());
+    let empty = both.postselect(|_| false).unwrap_err();
+    assert_eq!(empty.kind(), ErrorKind::InvalidValue);
+    assert_eq!(empty.to_string(), fixture.empty_message);
 
     let exact = simulate(
         &program,

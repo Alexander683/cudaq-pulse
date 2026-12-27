@@ -291,9 +291,7 @@ impl SimulationResult {
             .filter_map(|(branch, &keep)| keep.then_some(branch));
         let accepted: f64 = selected.clone().map(|branch| branch.probability).sum();
         if !accepted.is_finite() || accepted <= 0.0 {
-            return Err(invalid(
-                "postselection keeps no positive branch probability",
-            ));
+            return Err(Error::EmptyPostselection(self.branches.len()));
         }
 
         let dimension = self.density.dimension;

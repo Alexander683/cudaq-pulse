@@ -518,6 +518,8 @@ pub enum Error {
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),
+    /// Postselection rejected all branches with positive probability.
+    EmptyPostselection(usize),
     /// A simulated crosstalk source has no usable dispersive resonator.
     UnsupportedReadoutCrosstalk {
         /// Index of the crosstalk entry in the model.
@@ -619,6 +621,10 @@ impl fmt::Display for Error {
             ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
+            Self::EmptyPostselection(branches) => write!(
+                f,
+                "the test keeps none of the {branches} branches, or only branches of probability 0; nothing is left to post-select"
+            ),
             Self::UnsupportedReadoutCrosstalk {
                 entry,
                 resonator_of,
@@ -691,6 +697,7 @@ impl Error {
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
             | Self::InvalidSimulationInput(_)
+            | Self::EmptyPostselection(_)
             | Self::InvalidExport(_) => ErrorKind::InvalidValue,
             Self::InvalidNativeOutput { .. } | Self::InvalidBuildStamp => ErrorKind::Internal,
             Self::AbiMismatch { .. } => ErrorKind::AbiMismatch,
