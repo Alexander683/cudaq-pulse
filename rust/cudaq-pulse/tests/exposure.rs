@@ -1,15 +1,186 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 
 use cudaq_pulse::{
     BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
-    IdleWindowStatus, Kernel, Module, ReadOptions, Scheduled, Target, compile,
+    IdleWindowStatus, Kernel, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target, compile,
     exposure::{CoherenceTimes, Exposure},
     kernel,
+    simulation::{CpuProgramOptions, SimOptions, simulate},
 };
 use serde::Deserialize;
+
+#[kernel]
+fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
+    let q = qudit(0)?;
+    let mut d = drive_line(&q)?;
+    let mut busy = drive_line(&qudit(1)?)?;
+    drive(&mut d, square(40, 0.1)?)?;
+    drive(&mut busy, square(40, 0.1)?)?;
+    if hold_readout {
+        let mut probe = readout_line(&q)?;
+        sync(&mut d, &mut busy, &mut probe)?;
+        drive(&mut busy, square(idle, 0.01)?)?;
+        sync(&mut d, &mut busy, &mut probe)?;
+        drive(&mut d, square(40, 0.05)?)?;
+        sync(&mut d, &mut probe)?;
+        readout(&mut probe, square(200, 0.05)?)?;
+    } else {
+        sync(&mut d, &mut busy)?;
+        drive(&mut busy, square(idle, 0.01)?)?;
+        sync(&mut d, &mut busy)?;
+        drive(&mut d, square(40, 0.05)?)?;
+    }
+    Ok(())
+}
+
+#[kernel]
+fn active_reset(carrier: i64, _duration: i64) -> BuildResult<()> {
+    let q = qudit(carrier)?;
+    let mut line = drive_line(&q)?;
+    let mut probe = readout_line(&q)?;
+    sync(&mut line, &mut probe)?;
+    let outcome = readout(&mut probe, square(200, 0.05)?)?;
+    sync(&mut line, &mut probe)?;
+    if outcome {
+        drive(&mut line, square(40, 0.2)?)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ActiveResetReference {
+    pulses: Vec<(String, i64, i64, i64)>,
+    branches: Vec<(Vec<i64>, f64)>,
+}
+
+#[test]
+fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
+    let expected: ActiveResetReference =
+        serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap();
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let kernel = reset_host(&target, 2000, true).unwrap();
+    let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+    let outcome = plain
+        .replace_idle(
+            &target,
+            &IdleReplacement {
+                threshold_cycles: 100,
+                qudits: Some(&[0]),
+                align: IdleAlign::Start,
+                fill: Some(&active_reset),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.windows[0].status, IdleWindowStatus::Filled);
+    assert_eq!(outcome.windows[0].fill_start_cycles, Some(40));
+    let filled = outcome.schedule;
+    assert_eq!(
+        filled.duration_cycles().unwrap(),
+        plain.duration_cycles().unwrap()
+    );
+    let mut pulses: Vec<_> = filled
+        .detail()
+        .unwrap()
+        .pulses
+        .iter()
+        .map(|pulse| {
+            let kind = match pulse.kind {
+                PulseKind::Drive => "drive",
+                PulseKind::Readout => "readout",
+                PulseKind::Probe => panic!("unexpected acquisition probe"),
+            };
+            let start = pulse.start_cycles.unwrap();
+            (
+                kind.to_owned(),
+                pulse.qudit.unwrap(),
+                start,
+                start + pulse.duration_cycles.unwrap(),
+            )
+        })
+        .collect();
+    pulses.sort();
+    assert_eq!(pulses, expected.pulses);
+
+    let result = simulate(
+        &filled,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0, 1],
+                level_counts: &[2, 2],
+                drive_scale_rad_per_ns: &[FRAC_PI_4; 2],
+                ..Default::default()
+            },
+            dt_ns: Some(0.25),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result
+            .measurements
+            .iter()
+            .map(|m| m.start_ns)
+            .collect::<Vec<_>>(),
+        [20.0, 1040.0]
+    );
+    let mut branches: Vec<_> = result
+        .branches
+        .iter()
+        .map(|b| (&b.levels, b.probability))
+        .collect();
+    branches.sort_by_key(|(levels, _)| *levels);
+    assert_eq!(branches.len(), expected.branches.len());
+    for ((levels, probability), (expected_levels, expected_probability)) in
+        branches.into_iter().zip(&expected.branches)
+    {
+        assert_eq!(levels, expected_levels);
+        assert!((probability - expected_probability).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    for (span, held, status) in [
+        (120, true, IdleWindowStatus::ReadoutDoesNotFit),
+        (2000, false, IdleWindowStatus::ReadoutUnavailable),
+    ] {
+        let kernel = reset_host(&target, span, held).unwrap();
+        let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let outcome = plain
+            .replace_idle(
+                &target,
+                &IdleReplacement {
+                    threshold_cycles: 100,
+                    qudits: Some(&[0]),
+                    align: IdleAlign::Start,
+                    fill: Some(&active_reset),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome.windows[0].status, status);
+        assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
+    }
+}
 
 #[derive(Deserialize)]
 struct Case {
