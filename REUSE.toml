@@ -34,6 +34,7 @@ path = [
   "tests/parity/calibration_record_display.json",
   "tests/parity/classical_calls_example_*.json",
   "tests/parity/controller_display.json",
+  "tests/parity/controller_function_cost.json",
   "tests/parity/controller_link_limits.json",
   "tests/parity/coupling_calibration_display.json",
   "tests/parity/drive_readout_display.json",

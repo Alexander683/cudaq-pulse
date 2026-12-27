@@ -612,7 +612,18 @@ impl Scheduled {
         &self,
         observations: &[crate::controller::OperationObservations<'_>],
     ) -> Result<crate::controller::ControllerUsage, Error> {
-        crate::controller::report_usage(self, self.target(), observations)
+        self.controller_usage_with_costs(observations, &[])
+    }
+
+    /// Evaluate static cost summaries for scheduled functions assigned to processors.
+    /// Names identify functions in the call manifest. Each summary states the costs
+    /// for a function's body as supplied by the language implementing that function.
+    pub fn controller_usage_with_costs(
+        &self,
+        observations: &[crate::controller::OperationObservations<'_>],
+        costs: &[crate::controller::FunctionCost],
+    ) -> Result<crate::controller::ControllerUsage, Error> {
+        crate::controller::report_usage(self, self.target(), observations, costs)
     }
 
     /// Read drive, readout, coupling and idle exposure without expanding loops.

@@ -5,7 +5,7 @@ use std::fmt;
 
 /// One class of operation used by controller-side classical functions.
 #[doc = include_str!("../python_links/controller/OpClass.md")]
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(usize)]
 pub enum OpClass {
     /// Addition or subtraction.

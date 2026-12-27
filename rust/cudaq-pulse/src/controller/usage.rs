@@ -5,12 +5,13 @@ use std::{collections::BTreeMap, fmt};
 
 use serde_json::Value;
 
-use super::{OpClass, OpCounts, OpCycles};
+use super::{FunctionCost, OpClass, OpCounts, OpCycles};
 use crate::{
     Error, Scheduled, Target,
     classical::emulation::{LinkSelector, read_metadata},
     export::ManifestFunction,
     formatting::{PythonOption, PythonString},
+    wire::HEADER_BYTES,
 };
 
 /// Executed operation paths for one function in the call manifest.
@@ -318,6 +319,8 @@ pub struct FunctionUsage {
     pub max_latency_ns: Option<f64>,
     /// Compute cost when a processor was resolved and at least one path was observed.
     pub observed: Option<ObservedFunctionCost>,
+    /// Resource costs evaluated from an explicitly provided static summary.
+    pub static_cost: Option<StaticFunctionCost>,
 }
 
 impl FunctionUsage {
@@ -328,6 +331,35 @@ impl FunctionUsage {
             .as_deref()
             .map_or(LinkSelector::Id(self.link), LinkSelector::Name)
     }
+
+    /// Time that the evaluated static compute cost leaves within the latency budget.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/static_slack_ns.md")]
+    pub fn static_slack_ns(&self) -> Option<f64> {
+        Some(self.max_latency_ns? - self.static_cost.as_ref()?.compute_ns)
+    }
+}
+
+/// A supplied function summary evaluated for its scheduled processor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticFunctionCost {
+    /// Static resource summary supplied by the frontend.
+    #[doc = include_str!("../python_links/controller/StaticFunctionCost/cost.md")]
+    pub cost: FunctionCost,
+    /// Operations stored on the processor, accounting for loop support.
+    #[doc = include_str!("../python_links/controller/StaticFunctionCost/op_count.md")]
+    pub op_count: u64,
+    /// Whether the processor requires the function's loops to be unrolled.
+    #[doc = include_str!("../python_links/controller/StaticFunctionCost/unrolled.md")]
+    pub unrolled: bool,
+    /// Bytes of argument and result payloads plus eight bytes per scalar local.
+    #[doc = include_str!("../python_links/controller/StaticFunctionCost/state_bytes.md")]
+    pub state_bytes: u128,
+    /// Processor cycles on the statically supplied longest path.
+    #[doc = include_str!("../python_links/controller/StaticFunctionCost/compute_cycles.md")]
+    pub compute_cycles: u128,
+    /// Duration of the static longest path at this processor's clock in nanoseconds.
+    #[doc = include_str!("../python_links/controller/StaticFunctionCost/compute_ns.md")]
+    pub compute_ns: f64,
 }
 
 /// The most expensive observed path using the assigned processor's cost table.
@@ -343,7 +375,7 @@ pub struct ObservedFunctionCost {
     pub compute_ns: f64,
 }
 
-const OVERFLOW: Error =
+pub(super) const OVERFLOW: Error =
     Error::UnsupportedControllerReport("classical usage counts exceed the supported range");
 
 fn invalid(reason: &'static str) -> Error {
@@ -395,17 +427,21 @@ fn processor_for<'a>(
     matches.next().is_none().then_some(first)
 }
 
-fn observed_cost(
-    processor: &Value,
-    clock_ghz: f64,
-    paths: &[OpCounts],
-) -> Result<Option<ObservedFunctionCost>, Error> {
+fn operation_cycles(processor: &Value) -> OpCycles {
     let mut costs = OpCycles::default();
     for class in OpClass::ALL {
         if let Some(cycles) = processor["cycles_per_op"][class.name()].as_u64() {
             costs = costs.replace(class, cycles);
         }
     }
+    costs
+}
+
+fn observed_cost(
+    costs: &OpCycles,
+    clock_ghz: f64,
+    paths: &[OpCounts],
+) -> Result<Option<ObservedFunctionCost>, Error> {
     let mut maximum: Option<(OpCounts, u128)> = None;
     for &operations in paths {
         let cycles = costs.cycles_for(&operations).ok_or(OVERFLOW)?;
@@ -423,10 +459,43 @@ fn observed_cost(
     )
 }
 
+fn static_cost(
+    profile: &FunctionCost,
+    function: &ManifestFunction,
+    costs: &OpCycles,
+    clock_ghz: f64,
+    loops: bool,
+) -> Result<StaticFunctionCost, Error> {
+    let payload = |bytes: usize| {
+        bytes
+            .checked_sub(HEADER_BYTES)
+            .ok_or_else(|| invalid("message is smaller than its wire header"))
+            .map(|size| size as u128)
+    };
+    let unrolled = !loops && profile.loop_count > 0;
+    let state_bytes = payload(function.request_bytes)?
+        + payload(function.answer_bytes)?
+        + 8 * u128::from(profile.local_count);
+    let compute_cycles = profile.processor_cycles(costs, loops)?;
+    Ok(StaticFunctionCost {
+        cost: profile.clone(),
+        op_count: if unrolled {
+            profile.unrolled_size
+        } else {
+            profile.size
+        },
+        unrolled,
+        state_bytes,
+        compute_cycles,
+        compute_ns: compute_cycles as f64 / clock_ghz,
+    })
+}
+
 pub(crate) fn report_usage(
     program: &Scheduled,
     target: &Target,
     observations: &[OperationObservations<'_>],
+    costs: &[FunctionCost],
 ) -> Result<ControllerUsage, Error> {
     let metadata = read_metadata(program)?;
     let functions: BTreeMap<_, _> = metadata
@@ -446,6 +515,19 @@ pub(crate) fn report_usage(
     {
         return Err(Error::UnsupportedControllerReport(
             "operation observations must uniquely identify a function in the program manifest",
+        ));
+    }
+    let costs_by_name: BTreeMap<_, _> = costs
+        .iter()
+        .map(|cost| (cost.name.as_str(), cost))
+        .collect();
+    if costs_by_name.len() != costs.len()
+        || costs_by_name
+            .keys()
+            .any(|name| !functions.contains_key(name))
+    {
+        return Err(Error::UnsupportedControllerReport(
+            "static function costs must uniquely identify a function in the program manifest",
         ));
     }
 
@@ -522,6 +604,7 @@ pub(crate) fn report_usage(
             answer_bytes: function.answer_bytes,
             max_latency_ns: function.latency_ns.map(|latency| latency.maximum),
             observed: None,
+            static_cost: None,
         };
         if let Some((index, processor, controller, settings)) =
             processor_for(control, function, instance)
@@ -530,8 +613,22 @@ pub(crate) fn report_usage(
                 .as_f64()
                 .or_else(|| controller["limits"]["clock_ghz"].as_f64())
                 .unwrap_or(target.clock_ghz());
-            if let Some(paths) = observations_by_name.get(name) {
-                usage.observed = observed_cost(settings, clock_ghz, paths)?;
+            let observations = observations_by_name.get(name);
+            let profile = costs_by_name.get(name);
+            if observations.is_some() || profile.is_some() {
+                let costs = operation_cycles(settings);
+                if let Some(paths) = observations {
+                    usage.observed = observed_cost(&costs, clock_ghz, paths)?;
+                }
+                if let Some(profile) = profile {
+                    let loops = settings["unsupported"].as_array().is_none_or(|classes| {
+                        classes
+                            .iter()
+                            .all(|class| class.as_str() != Some(OpClass::Loop.name()))
+                    });
+                    usage.static_cost =
+                        Some(static_cost(profile, function, &costs, clock_ghz, loops)?);
+                }
             }
             let (row, edges) = processors.entry((index, processor)).or_insert_with(|| {
                 (
