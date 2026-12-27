@@ -58,6 +58,7 @@
     cqp_module_place_qudits;
     cqp_module_print;
     cqp_module_read;
+    cqp_module_read_entry;
     cqp_module_readout_signals;
     cqp_module_rebind_amplitude;
     cqp_module_resolve_definitions;

@@ -198,6 +198,13 @@ counted_functions! {
         options: *const cqp_read_options,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_read_entry(
+        data: *const ::std::os::raw::c_void,
+        byte_count: usize,
+        read_options: *const cqp_read_options,
+        load_options: *const cqp_load_options,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_resolve_definitions(
         module: cqp_module,
         options: *const cqp_read_options,
