@@ -92,6 +92,7 @@ impl<'a> GateMetricsResult<'a> {
     }
 
     /// Mean gate infidelity against the ideal unitary, including population loss.
+    #[doc = include_str!("../python_links/simulation/GateMetricsResult/gate_error.md")]
     pub fn gate_error(&self, gate: impl Into<GateUnitary>) -> Result<f64, Error> {
         let map = self.process_map()?;
         match (map, gate.into().resolve()?) {
@@ -106,6 +107,7 @@ impl<'a> GateMetricsResult<'a> {
     }
 
     /// Mean population lost from levels 0 and 1 of every simulated carrier.
+    #[doc = include_str!("../python_links/simulation/GateMetricsResult/leakage.md")]
     pub fn leakage(&self) -> Result<f64, Error> {
         let survival = match self.process_map()? {
             GateMap::One(columns) => survival::<2, 4>(columns),
@@ -115,6 +117,7 @@ impl<'a> GateMetricsResult<'a> {
     }
 
     /// Nonidentity Pauli probabilities of the run after undoing the ideal unitary.
+    #[doc = include_str!("../python_links/simulation/GateMetricsResult/pauli_error.md")]
     pub fn pauli_error(
         &self,
         gate: impl Into<GateUnitary>,
@@ -219,6 +222,7 @@ impl<'a> GateMetricsSweep<'a> {
     }
 
     /// Each member's infidelity against the same ideal gate, in row-major order.
+    #[doc = include_str!("../python_links/simulation/GateMetricsSweep/gate_error.md")]
     pub fn gate_error(&self, gate: impl Into<GateUnitary>) -> Result<Vec<f64>, Error> {
         let gate = gate.into();
         self.members
@@ -228,6 +232,7 @@ impl<'a> GateMetricsSweep<'a> {
     }
 
     /// Each member's leakage in row-major order.
+    #[doc = include_str!("../python_links/simulation/GateMetricsSweep/leakage.md")]
     pub fn leakage(&self) -> Result<Vec<f64>, Error> {
         self.members
             .iter()
@@ -236,6 +241,7 @@ impl<'a> GateMetricsSweep<'a> {
     }
 
     /// Row-major vectors of error probabilities for each nonidentity Pauli label.
+    #[doc = include_str!("../python_links/simulation/GateMetricsSweep/pauli_error.md")]
     pub fn pauli_error(
         &self,
         gate: impl Into<GateUnitary>,
