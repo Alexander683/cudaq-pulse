@@ -12,9 +12,8 @@ This page covers the program that ``ScheduledKernel.export_to_controller()``
 gives a controller backend: every key, event and run-time expression of its
 two formats. It is for people who write the software that turns that
 program into a controller's own instructions.
-This page describes the program as plain data, which is how a backend reads
-it today; it will change when the scheduled program can be read through a
-typed walk.
+Use the typed schedule walk to inspect events and acquisition windows before
+serializing a program for a backend.
 
 On this page a tone's state is its frequency and phase, and a *tone change*
 is a phase or frequency change of a tone: ``shift_phase``, ``set_phase``,
@@ -92,7 +91,11 @@ another holds the same detector.
 .. lang-only:: rust
 
    Pass ``&program.detail()?`` to ``windows`` to read acquisition
-   windows from a Rust ``Scheduled`` program.
+   windows from a Rust ``Scheduled`` program. ``Detail::events()``
+   yields ``DetailEvent::Pulse``, ``DetailEvent::Wait``, and
+   ``DetailEvent::ToneChange`` in program order. Each record carries
+   its enclosing branch conditions. Use ``Detail::expression()`` to
+   resolve a tone change's value or a computed branch predicate.
    ``Scheduled::export_v1()`` and ``Scheduled::export_v2()`` write the
    controller formats described below.
 
