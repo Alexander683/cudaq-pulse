@@ -190,6 +190,7 @@ pub struct EmulationResult {
     #[doc = include_str!("../python_links/classical/emulation/EmulationResult/ends_ns.md")]
     pub ends_ns: Vec<f64>,
     /// Measured wall-clock time of the run, in seconds.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/wall_s.md")]
     pub wall_s: f64,
 }
 
