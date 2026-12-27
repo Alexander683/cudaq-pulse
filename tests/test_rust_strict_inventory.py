@@ -56,6 +56,26 @@ def test_language_waiver_requires_a_compiled_rust_alternative():
     assert "pub use cudaq_pulse::Kernel" in tools["render_rust_symbols"]({name: entry})
 
 
+def test_completion_requires_resolving_symbols_and_keyword_options():
+    tools = checker()
+    symbols = {
+        "cudaq_pulse.Reader": {"status": "pending"},
+        "cudaq_pulse.Reader.run": {
+            "status": "done",
+            "options": {"shots": {"status": "pending"}, "timing": {"status": "done"}},
+        },
+    }
+    assert tools["check_pending_entries"](symbols) == [
+        f"{tools['PARITY']}: 1 pending API entries and 1 pending keyword options"
+    ]
+    symbols["cudaq_pulse.Reader"]["status"] = "done"
+    assert tools["check_pending_entries"](symbols) == [
+        f"{tools['PARITY']}: 0 pending API entries and 1 pending keyword options"
+    ]
+    symbols["cudaq_pulse.Reader.run"]["options"]["shots"]["status"] = "waived"
+    assert tools["check_pending_entries"](symbols) == []
+
+
 def test_public_field_parity_compiles_the_field_access():
     tools = checker()
     name = "cudaq_pulse.Estimate.truth"
