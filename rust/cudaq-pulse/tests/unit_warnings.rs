@@ -136,6 +136,49 @@ fn warning_locations_follow_helpers_and_waveform_operands() {
 }
 
 #[test]
+fn literal_envelopes_preserve_packed_operands_and_warnings() {
+    let target = target(2.0);
+
+    #[kernel]
+    fn literals() -> BuildResult<()> {
+        enable_unit_warnings();
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let gaussian = gaussian(16, -0.25, 4.0)?;
+        drive(&mut output, gaussian)?;
+        let drag = drag(16, -0.25, 4.0, -0.0)?;
+        drive(&mut output, drag)
+    }
+
+    #[kernel]
+    fn expressions(amplitude: f64, sigma: f64, beta: f64) -> BuildResult<()> {
+        enable_unit_warnings();
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let gaussian = gaussian(16, amplitude, sigma)?;
+        drive(&mut output, gaussian)?;
+        let drag = drag(16, amplitude, sigma, beta)?;
+        drive(&mut output, drag)
+    }
+
+    let literal = literals(&target).unwrap();
+    let expression = expressions(&target, -0.25, 4.0, -0.0).unwrap();
+    assert_eq!(literal.packed_words(), expression.packed_words());
+    assert!(!literal.unit_warnings().is_empty());
+    assert!(
+        literal
+            .unit_warnings()
+            .iter()
+            .zip(expression.unit_warnings())
+            .all(|(literal, expression)| literal.message == expression.message)
+    );
+    assert_eq!(
+        literal.unit_warnings().len(),
+        expression.unit_warnings().len()
+    );
+}
+
+#[test]
 fn diagnostic_numbers_match_python_on_a_sub_ghz_clock() {
     let target = target(0.5);
     #[kernel]
