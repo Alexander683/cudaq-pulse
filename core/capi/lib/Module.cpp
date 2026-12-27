@@ -1350,6 +1350,7 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
     if (verifyOnly) {
       if (handle.cache)
         handle.cache->cpuProgram.reset();
+      handle.scheduledIrVerified = false;
     } else {
       handle.clearCachedModuleState();
     }
@@ -1372,7 +1373,10 @@ cqp_status cqp_module_print(cqp_module module, cqp_ir_level level,
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
     if (level == CQP_IR_PULSE) {
-      giveBuffer(printModule(ir), result);
+      auto verification = handle.scheduledIrVerified
+                              ? PrintVerification::Verified
+                              : PrintVerification::Automatic;
+      giveBuffer(printModule(ir, verification), result);
       return;
     }
     requireBoundLoweringInputs(ir);
@@ -1442,6 +1446,7 @@ static cqp_status scheduleModule(cqp_module module,
       addSchedulePasses(*passes, settings);
     }
     runPipelineVerifyingOnce(*passes, ir, "pulse scheduling failed", true);
+    handle.scheduledIrVerified = true;
     ContextStore::keep(handle.context.get(), std::move(settings),
                        std::move(passes));
   });
@@ -2134,6 +2139,117 @@ cqp_status cqp_module_specialize_placed(cqp_module module, cqp_span_f64 floats,
                                           {real.data(), real.size()},
                                           {integer.data(), integer.size()},
                                           !handle.decoded.kernelCalls, &slots));
+  });
+}
+
+static size_t realAmplitudeUseCount(mlir::Value value) {
+  size_t uses = 0;
+  for (mlir::OpOperand &use : value.getUses()) {
+    auto square = mlir::dyn_cast<pulse::SquarePulseOp>(use.getOwner());
+    auto gaussian = mlir::dyn_cast<pulse::GaussianPulseOp>(use.getOwner());
+    if (!(square && &square.getAmpRealMutable() == &use) &&
+        !(gaussian && &gaussian.getAmplitudeMutable() == &use))
+      return 0;
+    for (mlir::OpOperand &operand : use.getOwner()->getResult(0).getUses()) {
+      auto drive = mlir::dyn_cast<pulse::DriveOp>(operand.getOwner());
+      auto readout = mlir::dyn_cast<pulse::ReadoutOp>(operand.getOwner());
+      if (!(drive && &drive.getPulseMutable() == &operand) &&
+          !(readout && &readout.getPulseMutable() == &operand))
+        return 0;
+      ++uses;
+    }
+  }
+  return uses;
+}
+
+cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
+                                         size_t *out_uses) {
+  return capi::protect([&] {
+    auto &index = require(out_index, "out_index");
+    auto &uses = require(out_uses, "out_uses");
+    index = -1;
+    uses = 0;
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || !main.getBody().hasOneBlock() ||
+        !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
+        pulse::saysCouplingLines(ir))
+      return;
+    if (llvm::any_of(main.getBody().front(), [](mlir::Operation &op) {
+          return op.getNumRegions() || mlir::isa<pulse::CallOp>(&op);
+        }))
+      return;
+    for (mlir::BlockArgument argument : main.getArguments()) {
+      if (!argument.getType().isF64())
+        continue;
+      size_t count = realAmplitudeUseCount(argument);
+      if (!count)
+        continue;
+      if (index >= 0) {
+        index = -1;
+        uses = 0;
+        return;
+      }
+      index = argument.getArgNumber();
+      uses = count;
+    }
+  });
+}
+
+cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
+                                       double replacement, size_t expected_uses,
+                                       cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &handle = require(module, "module");
+    if (!expected_uses || !std::isfinite(previous) ||
+        !std::isfinite(replacement) || previous == 0.0 || replacement == 0.0)
+      return;
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!handle.scheduledIrVerified || !main || !main.getBody().hasOneBlock() ||
+        main.getNumArguments() ||
+        !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
+        pulse::saysCouplingLines(ir))
+      return;
+
+    const llvm::APFloat oldValue(previous);
+    const llvm::APFloat newValue(replacement);
+    mlir::arith::ConstantOp amplitude;
+    for (mlir::Operation &op : main.getBody().front()) {
+      if (op.getNumRegions() || mlir::isa<pulse::CallOp>(&op))
+        return;
+      auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(&op);
+      if (!constant || !constant.getType().isF64())
+        continue;
+      const auto &value =
+          mlir::cast<mlir::FloatAttr>(constant.getValue()).getValue();
+      if (value.bitwiseIsEqual(oldValue)) {
+        // This also detects an old amplitude that canonicalization merged
+        // with another source value of the same bits.
+        if (amplitude ||
+            realAmplitudeUseCount(constant.getResult()) != expected_uses)
+          return;
+        amplitude = constant;
+      } else if (value.bitwiseIsEqual(newValue)) {
+        // A complete specialization can merge the two constants.
+        return;
+      }
+    }
+    if (!amplitude)
+      return;
+    mlir::IRMapping mapping;
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(
+        mlir::cast<mlir::ModuleOp>(ir->clone(mapping)));
+    auto constant = mapping.lookup(amplitude.getResult())
+                        .getDefiningOp<mlir::arith::ConstantOp>();
+    constant.setValueAttr(mlir::FloatAttr::get(constant.getType(), newValue));
+    result = derivedModule(handle, std::move(copy));
+    result->scheduledIrVerified = true;
   });
 }
 

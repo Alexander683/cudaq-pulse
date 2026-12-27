@@ -13,10 +13,29 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::export::{Expression, Waveform, WaveformSamples};
+use crate::formatting::PythonString;
+use crate::system::QuantumSystem;
+
+#[cfg(feature = "macros")]
+mod corpus;
+mod validation;
+
+#[cfg(feature = "macros")]
+pub use corpus::{ValidationOptions, validate, validate_flat, validate_with_options};
+pub use validation::{
+    BackendValidator, ValidationEvent, ValidationReport, ValidationResult, ValidationStatus,
+};
 
 /// The flat controller format read by this interface.
 #[doc = include_str!("python_links/backends/FORMAT.md")]
 pub const FORMAT: &str = "cudaq-pulse.controller/1";
+
+/// The structured controller format with retained loops and physical lines.
+pub const STRUCTURED_FORMAT: &str = "cudaq-pulse.controller/2";
+
+/// Entry-point group used by Python packages that publish controller backends.
+#[doc = include_str!("python_links/backends/GROUP.md")]
+pub const GROUP: &str = "cudaq_pulse.backends";
 
 /// A caller-supplied backend with explicit artifact and run-result types.
 #[doc = include_str!("python_links/backends/Backend.md")]
@@ -43,6 +62,22 @@ pub trait Backend {
     /// an instruction or other feature used by the program.
     fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError>;
 
+    /// Controller export formats consumed by this backend.
+    fn formats(&self) -> &[&str] {
+        &[FORMAT]
+    }
+
+    /// Encode a structured controller document.
+    ///
+    /// A backend advertising the structured format implements this method.
+    /// The document retains unknown event kinds so the backend can explicitly
+    /// refuse them during validation.
+    fn emit_structured(&self, _program: &Value) -> Result<Self::Artifact, BackendError> {
+        Err(BackendError::Incompatible(
+            "the backend does not read structured controller exports".into(),
+        ))
+    }
+
     /// Execute an emitted artifact for `shots_count` shots.
     fn run(
         &self,
@@ -50,9 +85,34 @@ pub trait Backend {
         shots_count: usize,
     ) -> Result<Self::Output, BackendError>;
 
+    /// Read measurement outcomes from an optional offline emulator.
+    ///
+    /// Each row is one shot, with outcomes in measurement end-time order.
+    fn emulate(
+        &self,
+        _artifact: &Self::Artifact,
+        _shots_count: usize,
+    ) -> Result<Option<Vec<Vec<i64>>>, BackendError> {
+        Ok(None)
+    }
+
     /// Timed instructions read back from the artifact, grouped by program.
     fn events(&self, _artifact: &Self::Artifact) -> Option<Vec<Vec<TimedInstruction>>> {
         None
+    }
+
+    /// Timing readback for validation, including formats that omit durations.
+    /// The default uses the backend's ordinary event reader.
+    fn validation_events(
+        &self,
+        artifact: &Self::Artifact,
+    ) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError> {
+        Ok(self.events(artifact).map(|programs| {
+            programs
+                .into_iter()
+                .map(|events| events.into_iter().map(Into::into).collect())
+                .collect()
+        }))
     }
 }
 
@@ -61,20 +121,76 @@ struct RegisteredBackend<B> {
     cached: OnceLock<Arc<B>>,
 }
 
+impl<B> RegisteredBackend<B> {
+    fn new(factory: impl Fn() -> Result<B, BackendError> + Send + Sync + 'static) -> Self {
+        Self {
+            factory: Box::new(factory),
+            cached: OnceLock::new(),
+        }
+    }
+}
+
+/// A backend factory declared by a Rust crate linked into an application.
+///
+/// The application can collect declarations from several crates in a single
+/// registry. A declaration exposes the name without constructing a backend.
+#[cfg(feature = "linked-backends")]
+pub struct LinkedBackend<B> {
+    name: &'static str,
+    factory: fn() -> Result<B, BackendError>,
+}
+
+#[cfg(feature = "linked-backends")]
+impl<B> LinkedBackend<B> {
+    /// Declare a name and a factory in a constant or static declaration.
+    pub const fn new(name: &'static str, factory: fn() -> Result<B, BackendError>) -> Self {
+        Self { name, factory }
+    }
+}
+
 /// A typed registry of backend factories, with instances loaded on first use.
+#[doc = include_str!("python_links/backends/BackendRegistry.md")]
 pub struct BackendRegistry<B> {
     entries: RwLock<BTreeMap<String, Arc<RegisteredBackend<B>>>>,
+    #[cfg(feature = "linked-backends")]
+    linked: BTreeMap<&'static str, Arc<RegisteredBackend<B>>>,
 }
 
 impl<B> Default for BackendRegistry<B> {
     fn default() -> Self {
         Self {
             entries: RwLock::new(BTreeMap::new()),
+            #[cfg(feature = "linked-backends")]
+            linked: BTreeMap::new(),
         }
     }
 }
 
 impl<B: Backend> BackendRegistry<B> {
+    /// Create a registry from factories declared in crates linked into the application.
+    ///
+    /// The last declaration under a name takes precedence. Registering a
+    /// factory at runtime shadows the linked declaration until it is unregistered.
+    #[cfg(feature = "linked-backends")]
+    pub fn from_linked(declarations: &[LinkedBackend<B>]) -> Self
+    where
+        B: 'static,
+    {
+        let linked = declarations
+            .iter()
+            .map(|backend| {
+                (
+                    backend.name,
+                    Arc::new(RegisteredBackend::new(backend.factory)),
+                )
+            })
+            .collect();
+        Self {
+            entries: RwLock::new(BTreeMap::new()),
+            linked,
+        }
+    }
+
     /// Add or replace the factory for a backend name.
     pub fn register(
         &self,
@@ -96,13 +212,7 @@ impl<B: Backend> BackendRegistry<B> {
             .entries
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                name,
-                Arc::new(RegisteredBackend {
-                    factory: Box::new(factory),
-                    cached: OnceLock::new(),
-                }),
-            );
+            .insert(name, Arc::new(RegisteredBackend::new(factory)));
         drop(old);
         Ok(())
     }
@@ -116,26 +226,98 @@ impl<B: Backend> BackendRegistry<B> {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(name)
-            .cloned()
-            .ok_or_else(|| BackendError::NotFound(name.into()))?;
+            .cloned();
+        #[cfg(feature = "linked-backends")]
+        let entry = entry.or_else(|| self.linked.get(name).cloned());
+        let entry = entry.ok_or_else(|| BackendError::NotFound(name.into()))?;
         if let Some(cached) = entry.cached.get() {
             return Ok(Arc::clone(cached));
         }
         let backend = Arc::new((entry.factory)()?);
+        let formats = backend.formats();
+        if !formats
+            .iter()
+            .any(|&format| matches!(format, FORMAT | STRUCTURED_FORMAT))
+        {
+            let advertised = if formats.is_empty() {
+                "no format".into()
+            } else {
+                formats.join(", ")
+            };
+            return Err(BackendError::Incompatible(format!(
+                "backend {} reads {advertised}; this cudaq-pulse exports {FORMAT} and {STRUCTURED_FORMAT}",
+                PythonString(name),
+            )));
+        }
         Ok(Arc::clone(entry.cached.get_or_init(|| backend)))
+    }
+
+    /// Resolve the backend named by a controller in a quantum system.
+    ///
+    /// A system file that binds a backend instance records its stable ID.
+    /// The registered instance must have that ID before it can be used.
+    pub fn of(
+        &self,
+        system: &QuantumSystem,
+        controller: usize,
+    ) -> Result<Option<Arc<B>>, BackendError> {
+        let Some(record) = system
+            .control_system()
+            .and_then(|control| control["controllers"].get(controller))
+        else {
+            return Ok(None);
+        };
+        let binding = &record["backend"];
+        if let Some(name) = binding.as_str() {
+            return self.get(name).map(Some);
+        }
+        let (Some(name), Some(id)) = (binding["name"].as_str(), binding["id"].as_str()) else {
+            return Ok(None);
+        };
+        let backend = self.get(name)?;
+        if backend.name() != name || backend.backend_id() != Some(id) {
+            return Err(BackendError::Incompatible(format!(
+                "controller {controller} needs backend {name:?} with ID {id:?}"
+            )));
+        }
+        Ok(Some(backend))
     }
 
     /// Return registered names in sorted order without invoking any factory.
     pub fn available(&self) -> Vec<String> {
-        self.entries
+        let registered = self
+            .entries
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(feature = "linked-backends")]
+        {
+            let names = registered
+                .keys()
+                .map(String::as_str)
+                .chain(self.linked.keys().copied())
+                .collect::<std::collections::BTreeSet<_>>();
+            names.into_iter().map(str::to_owned).collect()
+        }
+        #[cfg(not(feature = "linked-backends"))]
+        {
+            registered.keys().cloned().collect()
+        }
+    }
+
+    /// Resolve a named backend and validate it with the supplied options.
+    #[cfg(feature = "macros")]
+    pub fn validate(
+        &self,
+        name: &str,
+        controller: Option<&Value>,
+        options: &ValidationOptions,
+    ) -> Result<ValidationReport, BackendError> {
+        let backend = self.get(name)?;
+        validate_with_options(backend.as_ref(), controller, options)
     }
 
     /// Remove a factory. Any instances already held by callers stay usable.
+    /// A linked backend of the same name becomes visible again.
     pub fn unregister(&self, name: &str) {
         let old = self
             .entries
@@ -252,6 +434,12 @@ pub struct FlatLimits {
     pub feedback_latency_cycles: i64,
     /// Delay for forwarding an outcome to peer controllers, when specified.
     pub peer_latency_cycles: Option<PeerLatency>,
+    /// Minimum spacing between pulse starts on a line.
+    pub instruction_cycles: Option<i64>,
+    /// Limit on the number of pulses resident on the controller.
+    pub max_pulses: Option<usize>,
+    /// Supported event kinds, when the controller enumerates them.
+    pub supports: Option<Vec<String>>,
 }
 
 /// Forwarding delay in the sending controller's own clock cycles.

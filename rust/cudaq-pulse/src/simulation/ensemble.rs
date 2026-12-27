@@ -393,6 +393,7 @@ impl SimulationResult {
     /// Lazily draw the IQ point of each measurement, in shot record order.
     /// A skipped measurement has no point. IQ arguments already used by a callback
     /// keep the pair delivered to its handler, using the last pair for a repeated source.
+    #[doc = include_str!("../python_links/SimulationResult/iq.md")]
     pub fn iq(&self) -> Result<&[Vec<Option<Complex64>>], Error> {
         self.iq
             .as_ref()
@@ -402,6 +403,7 @@ impl SimulationResult {
 
     /// Stream the shot traces of a measurement in record order.
     /// A skipped measurement has no trace. Each trace integrates to that shot's IQ point.
+    #[doc = include_str!("../python_links/SimulationResult/iq_trace.md")]
     pub fn iq_trace(
         &self,
         measurement: usize,
@@ -413,6 +415,7 @@ impl SimulationResult {
     }
 
     /// Populations of one physical carrier, ordered by level.
+    #[doc = include_str!("../python_links/SimulationResult/level_populations.md")]
     pub fn level_populations(&self, qudit: i64) -> Option<Vec<f64>> {
         let mode = self.qudits.iter().position(|&id| id == qudit)?;
         let levels = *self.dims.get(mode)?;
@@ -431,6 +434,7 @@ impl SimulationResult {
     }
 
     /// Population of one level of a physical carrier.
+    #[doc = include_str!("../python_links/SimulationResult/level_population.md")]
     pub fn level_population(&self, qudit: i64, level: usize) -> Option<f64> {
         self.level_populations(qudit)?.get(level).copied()
     }
@@ -473,9 +477,39 @@ impl SweepResult {
         &self.shape
     }
 
+    /// Total number of simulation results in the sweep.
+    #[doc = include_str!("../python_links/SweepResult/size.md")]
+    pub fn size(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Number of axes in the sweep.
+    #[doc = include_str!("../python_links/SweepResult/ndim.md")]
+    pub fn ndim(&self) -> usize {
+        self.shape.len()
+    }
+
+    /// Carriers simulated at each sweep point, or `None` for an empty sweep.
+    #[doc = include_str!("../python_links/SweepResult/qudits.md")]
+    pub fn qudits(&self) -> Option<&[i64]> {
+        self.members.first().map(|member| member.qudits.as_slice())
+    }
+
+    /// Dimensions of the simulated carriers, or `None` for an empty sweep.
+    #[doc = include_str!("../python_links/SweepResult/dims.md")]
+    pub fn dims(&self) -> Option<&[usize]> {
+        self.members.first().map(|member| member.dims.as_slice())
+    }
+
     /// Results in the order arguments were supplied.
     pub fn members(&self) -> &[SimulationResult] {
         &self.members
+    }
+
+    /// Borrow each density matrix in row-major sweep order.
+    #[doc = include_str!("../python_links/SweepResult/density_matrices.md")]
+    pub fn density_matrices(&self) -> impl ExactSizeIterator<Item = &DensityResult> {
+        self.members.iter().map(|member| &member.density)
     }
 
     /// One member by its index on each axis.
@@ -491,10 +525,20 @@ impl SweepResult {
     }
 
     /// Population of the selected carrier and level for all sweep points.
+    #[doc = include_str!("../python_links/SweepResult/level_population.md")]
     pub fn level_population(&self, qudit: i64, level: usize) -> Option<Vec<f64>> {
         self.members
             .iter()
             .map(|member| member.level_population(qudit, level))
+            .collect()
+    }
+
+    /// Populations of all levels of the selected carrier, in row-major sweep order.
+    #[doc = include_str!("../python_links/SweepResult/level_populations.md")]
+    pub fn level_populations(&self, qudit: i64) -> Option<Vec<Vec<f64>>> {
+        self.members
+            .iter()
+            .map(|member| member.level_populations(qudit))
             .collect()
     }
 }
@@ -1019,7 +1063,7 @@ fn call_answers(
         }
         let decoded = ClassicalStop::decode(&schema, &input)?;
         let answer = handler.call(&decoded.arguments, &path.calls)?;
-        let values = decoded.answer(&answer)?;
+        let values = decoded.answer(&call.function, &answer)?;
         let value_key: Vec<_> = values
             .iter()
             .map(|value| if *value == 0.0 { 0 } else { value.to_bits() })

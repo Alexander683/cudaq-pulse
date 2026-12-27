@@ -247,6 +247,11 @@ impl VisitMut for Operations<'_> {
         }
         let before = self.lowered;
         visit_mut::visit_expr_mut(self, expression);
+        if matches!(expression, Expr::If(branch) if super::lowers_value_branch(branch)) {
+            // The control-flow pass will borrow the recorder to choose the value.
+            self.lowered += 1;
+            return;
+        }
         let Expr::Call(call) = expression else {
             return;
         };
@@ -324,6 +329,8 @@ impl VisitMut for Operations<'_> {
             "acquire"
             | "acquire_with_level_expressions"
             | "area_pulse"
+            | "area_pulse_for_qudit"
+            | "area_pulse_with_tone"
             | "bound_qudit"
             | "broadcast_drive_line"
             | "call"
@@ -383,6 +390,7 @@ impl VisitMut for Operations<'_> {
             | "select_waveform"
             | "set_frequency"
             | "set_phase"
+            | "shaped_area_pulse"
             | "shift_frequency"
             | "shift_phase"
             | "square"

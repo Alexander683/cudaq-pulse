@@ -578,6 +578,11 @@ shape parameters on a dedicated physical drive with a linear response.
    width for a fixed duration. Use ``gaussian_area_with_sigma`` and
    ``tanh_ramp_area_with_sigma`` to set sigma for a fixed duration, or
    ``drag_area_with_shape`` to set both sigma and beta for a transition.
+   Use ``shaped_area_pulse`` with a Gaussian, tanh ramp, or DRAG
+   ``AreaShape`` to keep sigma fixed while solving the duration from a
+   known rotation. Choose a peak ceiling or the target's automatic limits.
+   With ``AreaShape::GaussianSquare(sigma)``, the flat top is inferred
+   and the rotation can be a runtime parameter.
    Use ``custom_area`` to sample a function on the drive's clock grid or
    ``custom_samples_area`` to scale existing samples. Both take a signed
    rotation in radians.
@@ -799,6 +804,28 @@ the same way. A waveform that holds more than area waveforms of one rate,
 scaled and summed (a sum with another waveform, say), or one of a drive
 whose response is not linear, cannot be solved again and is refused there;
 make it with ``tone=`` of the tone it is driven at.
+
+.. lang-only:: rust
+
+   Use ``area_pulse_with_tone`` to calibrate a waveform for a transition
+   selected by ``transition_tone``. Play it on the same physical carrier
+   with ``drive`` for the line's default tone or ``drive_with_tone`` for
+   another transition. The recorder uses the ratio of the calibration rates
+   and retains the original duration. An area pulse on a broadcast line
+   calibrates every qudit on that line when they share a Rabi rate. When
+   their rates differ, use ``area_pulse_for_qudit`` to choose whose rotation
+   to calibrate. The drive reaches every qudit on the shared line.
+
+   Register a nonlinear Rabi response with
+   ``QuantumSystem::set_rabi_response``. The callback takes the
+   amplitude, physical qudit, and transition, and returns radians per
+   nanosecond. Rust evaluates it during kernel recording to solve a literal
+   rotation. Play the waveform at the transition used to solve it, and
+   select its physical carrier when using a broadcast line.
+
+   A recorded loop can reuse a waveform from outside the loop. When each
+   round transforms the waveform from the previous round, use a Rust
+   ``for`` loop with an assignment to expand the rounds during recording.
 
 Waveform Arithmetic
 -------------------

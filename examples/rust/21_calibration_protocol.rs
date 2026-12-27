@@ -14,6 +14,7 @@ use cudaq_pulse::{
         binary_search_wait, count_ones, decay_time, pi_train_amplitude, ramsey_detuning,
         sparse_phase,
     },
+    classical::emulation::LinkSelector,
     compile,
     controller::{ControllerUsage, OpCounts, OperationObservations},
     kernel,
@@ -101,6 +102,9 @@ enum ReferenceInput {
 #[derive(Deserialize)]
 struct UsageReference {
     clock_ghz: f64,
+    processor_calls_per_shot: usize,
+    processor_bytes_per_shot: usize,
+    processor_peak_concurrent_calls: i64,
     cycles_per_op: BTreeMap<String, usize>,
     functions: Vec<FunctionUsage>,
     links: Vec<LinkReference>,
@@ -124,6 +128,7 @@ struct LinkReference {
 #[derive(Deserialize)]
 struct FunctionUsage {
     function: String,
+    link: Json,
     operations: BTreeMap<String, usize>,
     iterations: usize,
     op_count: usize,
@@ -794,6 +799,12 @@ fn verify_measured_usage(report: &ControllerUsage, oracle: &UsageReference) -> E
     };
     assert_eq!(processor.clock_ghz, oracle.clock_ghz);
     assert_eq!((processor.controller, processor.processor), (0, 0));
+    assert_eq!(processor.calls_per_shot()?, oracle.processor_calls_per_shot);
+    assert_eq!(processor.bytes_per_shot()?, oracle.processor_bytes_per_shot);
+    assert_eq!(
+        processor.peak_concurrent_calls,
+        oracle.processor_peak_concurrent_calls
+    );
     assert!(report.off_board.is_empty());
     for row in &processor.functions {
         let expected = oracle
@@ -801,6 +812,10 @@ fn verify_measured_usage(report: &ControllerUsage, oracle: &UsageReference) -> E
             .iter()
             .find(|expected| expected.function.split("__").next() == Some(row.function.as_str()))
             .ok_or_else(|| invalid("missing classical function reference"))?;
+        match row.link_selector() {
+            LinkSelector::Id(id) => assert_eq!(expected.link.as_i64(), Some(id)),
+            LinkSelector::Name(name) => assert_eq!(expected.link.as_str(), Some(name)),
+        }
         assert_eq!(
             (
                 row.calls_per_shot,
@@ -887,6 +902,10 @@ fn show_measured_t1_usage(
         measured.compute_cycles,
         measured.compute_ns,
         processor.clock_ghz
+    );
+    println!(
+        "Peak concurrent processor calls: {}",
+        processor.peak_concurrent_calls
     );
     println!(
         "{} link: {} calls, {} of {} slots, {} bytes per shot",

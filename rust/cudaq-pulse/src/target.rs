@@ -229,6 +229,7 @@ pub struct Target {
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     // The physical drive model is supplied by the system, outside the target document.
     linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
+    rabi_responses: crate::system::RabiResponses,
 }
 
 #[derive(Clone, Debug)]
@@ -318,8 +319,16 @@ impl Target {
         self.linear_drives = (!drives.is_empty()).then(|| Arc::new(drives));
     }
 
+    pub(crate) fn linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
+        self.linear_drives.as_ref()?.get(&carrier).copied()
+    }
+
+    pub(crate) fn rabi_response(&self, carrier: i64) -> Option<&crate::system::RabiResponse> {
+        self.rabi_responses.get(carrier)
+    }
+
     pub(crate) fn default_linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
-        let drive = *self.linear_drives.as_ref()?.get(&carrier)?;
+        let drive = self.linear_drive(carrier)?;
         let tones = self.line_tones(carrier, LineRole::Drive)?;
         let broadcast = self
             .drive_controller(carrier)
@@ -399,10 +408,40 @@ impl Target {
         self.resolve_named_drive_line(qudit, number, line)
     }
 
-    pub(crate) fn named_drive_frequency(&self, qudit: i64, number: usize) -> Option<f64> {
+    pub(crate) fn named_drive_specification(
+        &self,
+        qudit: i64,
+        number: usize,
+    ) -> Option<NamedDriveLine> {
         let line = self.drive_lines_on(qudit).nth(number)?;
-        self.resolve_named_drive_line(qudit, number, line)?
-            .frequency_hz
+        self.resolve_named_drive_line(qudit, number, line)
+    }
+
+    pub(crate) fn named_drive_frequency(&self, qudit: i64, number: usize) -> Option<f64> {
+        self.named_drive_specification(qudit, number)?.frequency_hz
+    }
+
+    pub(crate) fn broadcast_drive_calibration(
+        &self,
+        anchor: i64,
+        number: usize,
+    ) -> Option<Option<f64>> {
+        let line = self.drive_lines_on(anchor).nth(number)?;
+        if line["broadcast"] != true {
+            return None;
+        }
+        let data = NamedDriveData::deserialize(line).ok()?;
+        // The shared line is placed with its default transition.
+        if data
+            .transition
+            .is_some_and(|transition| transition != [0, 1])
+            || data
+                .amplitude_scale_rad_per_ns
+                .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
+        {
+            return None;
+        }
+        Some(data.amplitude_scale_rad_per_ns)
     }
 
     pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(i64, f64)> {
@@ -587,6 +626,7 @@ impl Target {
             .map(Arc::new),
             system_readout_crosstalk: None,
             linear_drives: None,
+            rabi_responses: Default::default(),
             data: Arc::new(TargetData {
                 document,
                 carrier_count,
@@ -637,6 +677,7 @@ impl Target {
                 &self.calibration_definitions,
                 &other.calibration_definitions,
             ) || self.calibration_definitions == other.calibration_definitions)
+            && self.rabi_responses.same_as(&other.rabi_responses)
     }
 
     /// The program clock in GHz.
@@ -695,6 +736,7 @@ impl Target {
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
         let hardware = self.shot_hardware.get_or_insert_with(Default::default);
         Arc::make_mut(hardware).set_system(system);
+        self.rabi_responses = system.rabi_responses().clone();
     }
 
     pub(crate) fn unit_warning_carrier_hz(&self) -> f64 {

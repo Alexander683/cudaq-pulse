@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    fmt,
     io::ErrorKind,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
@@ -11,12 +12,14 @@ use super::{CallTrace, Channel, ChannelReply};
 use crate::{
     Error,
     export::ManifestFunction,
+    formatting::{PythonFloat, PythonString},
     wire::{HEADER_BYTES, Response, Schema},
 };
 
 const TIMING_TAG: u32 = 0x4355_5154;
 
 /// Reach an already configured CUDA-Q Realtime service, one UDP packet per request.
+#[doc = include_str!("../../python_links/classical/emulation/UdpChannel.md")]
 pub struct UdpChannel {
     socket: UdpSocket,
     address: SocketAddr,
@@ -59,6 +62,20 @@ impl UdpChannel {
             timeout,
             slot: vec![0; slot_bytes],
         })
+    }
+}
+
+impl fmt::Display for UdpChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let host = self.address.ip().to_string();
+        write!(
+            f,
+            "UdpChannel(({}, {}), slot_bytes={}, timeout_s={})",
+            PythonString(&host),
+            self.address.port(),
+            self.slot.len(),
+            PythonFloat(self.timeout.as_secs_f64()),
+        )
     }
 }
 

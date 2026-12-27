@@ -61,6 +61,8 @@ pub enum EventLayout {
 }
 
 /// One node of the schedule in preorder.
+///
+/// A timed node displays as a `ScheduledEvent` record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Event.md")]
 pub struct Event {
@@ -72,6 +74,30 @@ pub struct Event {
     pub shifts: Vec<Option<i64>>,
     /// Index immediately after this node and its descendants.
     pub subtree_end: usize,
+}
+
+impl std::fmt::Display for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::formatting::{PythonOption, PythonString};
+
+        let EventKind::Timed {
+            kind,
+            line,
+            qudit,
+            duration_cycles,
+        } = &self.kind
+        else {
+            return std::fmt::Debug::fmt(self, f);
+        };
+        write!(
+            f,
+            "ScheduledEvent(kind={}, line={line}, qudit={}, start_cycles={}, duration_cycles={})",
+            PythonString(kind),
+            qudit.unwrap_or(-1),
+            PythonOption(self.start_cycles),
+            PythonOption(*duration_cycles)
+        )
+    }
 }
 
 /// Payload of a schedule node.
@@ -344,6 +370,37 @@ impl Module {
             sys::cqp_module_specialize(self.raw.as_ptr(), real, integer, &mut out)
         })?;
         Self::from_raw(out, "specialize module")
+    }
+
+    pub(crate) fn amplitude_argument(&self) -> Result<Option<(usize, usize)>, Error> {
+        let mut index = -1;
+        let mut uses = 0;
+        // SAFETY: The module and writable outputs live through the call.
+        check_status(unsafe {
+            sys::cqp_module_amplitude_argument(self.raw.as_ptr(), &mut index, &mut uses)
+        })?;
+        Ok(usize::try_from(index).ok().map(|index| (index, uses)))
+    }
+
+    pub(crate) fn rebind_amplitude(
+        &self,
+        previous: f64,
+        replacement: f64,
+        expected_uses: usize,
+    ) -> Result<Option<Self>, Error> {
+        let mut out = ptr::null_mut();
+        // SAFETY: The module and writable output slot live through the call.
+        // A non-null result is an independently owned module.
+        check_status(unsafe {
+            sys::cqp_module_rebind_amplitude(
+                self.raw.as_ptr(),
+                previous,
+                replacement,
+                expected_uses,
+                &mut out,
+            )
+        })?;
+        Ok(ptr::NonNull::new(out).map(|raw| Self { raw }))
     }
 
     /// Place the runtime qudits on a copy, retaining its numeric arguments.

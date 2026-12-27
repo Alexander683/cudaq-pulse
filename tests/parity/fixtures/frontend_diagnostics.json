@@ -1,5 +1,20 @@
 {
+  "calibration_gamma_prior": {
+    "kind": "InvalidValueError",
+    "code": null,
+    "message": "alpha and beta must be positive, got -0.0, 10.0"
+  },
+  "calibration_gaussian_prior": {
+    "kind": "InvalidValueError",
+    "code": null,
+    "message": "sigma_hz must be positive, got -1e-05"
+  },
   "compile_missing_value": {"kind": "TypeError", "code": null},
+  "compile_duplicate_qudit": {
+    "kind": "InvalidTypeError",
+    "code": null,
+    "message": "each argument needs a distinct qudit"
+  },
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",

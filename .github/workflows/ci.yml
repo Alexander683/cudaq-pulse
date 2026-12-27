@@ -161,7 +161,7 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked --tests
+          cargo test --locked --tests --features cudaq-pulse/linked-backends
           cargo test --locked --doc
           cargo test --locked -p cudaq-pulse-examples --examples
       - name: Check the Rust API reference

@@ -3,13 +3,59 @@
 
 use cudaq_pulse::{
     Argument, BuildInputs, BuildResult, CacheInfo, ClassicalAnswer, ClassicalFunction,
-    ClassicalType, CompileError, CompileOptions, Definition, DefinitionLines, EventKind, IrLevel,
-    LineRole, LoopMode, Module, NS, Param, ScheduleOptions, SiteMove, Target, Time, compile,
+    ClassicalType, CompileError, CompileOptions, Definition, DefinitionLines, ErrorKind, EventKind,
+    IrLevel, LineRole, LoopMode, Module, NS, Param, ScheduleOptions, SiteMove, Target, Time,
+    compile,
     export::{ControllerProgram, EventKind as ExportEvent, ExportOptions},
     kernel,
 };
 
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
+
+#[test]
+fn duplicate_runtime_qudits_match_python() {
+    #[kernel]
+    fn pair() -> BuildResult<()> {
+        let first = runtime_qudit(0)?;
+        let second = runtime_qudit(1)?;
+        let mut lhs = drive_line(&first)?;
+        let mut rhs = drive_line(&second)?;
+        drive(&mut lhs, square(40, 0.1)?)?;
+        drive(&mut rhs, square(40, 0.1)?)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let recorded = pair(&target).unwrap();
+    let compiled = compile(&recorded, &CompileOptions::default()).unwrap();
+    compiled.lower_placed(&[], &[1, 0]).unwrap();
+    let before = compiled.cache_info();
+    let error = compiled.lower_placed(&[], &[0, 0]).unwrap_err();
+    assert!(matches!(
+        error,
+        CompileError::DuplicateCarrier {
+            first: 0,
+            second: 1,
+            carrier: 0,
+        }
+    ));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &oracle["compile_duplicate_qudit"];
+    assert_eq!(expected["kind"].as_str(), Some("InvalidTypeError"));
+    assert_eq!(error.kind(), ErrorKind::InvalidType);
+    assert_eq!(
+        error.error_code().map(|code| code.as_str()),
+        expected["code"].as_str()
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(expected["message"].as_str().unwrap())
+    );
+    assert_eq!(compiled.cache_info(), before);
+}
 
 #[test]
 fn compile_and_lower_reuses_a_concrete_schedule() {
@@ -77,6 +123,88 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
             kind, qudit: Some(0), duration_cycles: Some(duration), ..
         } if kind == "drive" && *duration == cycles));
     }
+}
+
+#[test]
+fn specialization_fuses_two_drives_using_the_same_square() {
+    let target = Target::from_json(TARGET).unwrap();
+    #[kernel]
+    fn adjacent_drives() -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let pulse = square(40, amplitude.expr())?;
+        drive(&mut line, pulse)?;
+        drive(&mut line, pulse)
+    }
+    let kernel = adjacent_drives(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let scheduled = compiled.lower(&[Argument::Float(0.125)]).unwrap();
+    let events = scheduled.events(10).unwrap();
+    assert_eq!(events.root_events().len(), 1);
+    assert!(matches!(
+        &events.root_events()[0].kind,
+        EventKind::Timed { kind, duration_cycles: Some(80), .. } if kind == "drive"
+    ));
+}
+
+#[test]
+fn amplitude_specialization_preserves_a_colliding_literal() {
+    use cudaq_pulse::{DEFAULT_PASSES, Pass};
+
+    let target = Target::from_json(TARGET).unwrap();
+    #[kernel]
+    fn colliding_amplitude() -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let first = gaussian(40, amplitude.expr(), 10.0)?;
+        let second = gaussian(40, 0.125, 10.0)?;
+        drive(&mut line, first)?;
+        drive(&mut line, second)
+    }
+    let kernel = colliding_amplitude(&target).unwrap();
+    let reused = compile(&kernel, &CompileOptions::default()).unwrap();
+    let mut passes = vec![Pass::Verify];
+    passes.extend_from_slice(DEFAULT_PASSES);
+    let full = compile(
+        &kernel,
+        &CompileOptions {
+            passes: &passes,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap();
+    let text = |compiled: &cudaq_pulse::CompiledKernel, amplitude| {
+        compiled
+            .lower(&[Argument::Float(amplitude)])
+            .unwrap()
+            .mlir(IrLevel::Pulse)
+            .unwrap()
+    };
+    for amplitude in [0.125, 0.25, 0.375, 0.0, -0.0, 0.125] {
+        assert_eq!(text(&reused, amplitude), text(&full, amplitude));
+    }
+}
+
+#[test]
+fn line_allocations_reuse_out_of_order_carriers() {
+    let target = Target::from_json(TARGET).unwrap();
+    #[kernel]
+    fn drive_lines(reacquire: bool) -> BuildResult<()> {
+        let high = qudit(3)?;
+        let low = qudit(0)?;
+        drive_line(&high)?;
+        drive_line(&low)?;
+        if reacquire {
+            drive_line(&high)?;
+            drive_line(&low)?;
+        }
+        Ok(())
+    }
+    let first = drive_lines(&target, false).unwrap();
+    let repeated = drive_lines(&target, true).unwrap();
+    assert_eq!(repeated.packed_words(), first.packed_words());
 }
 
 #[test]

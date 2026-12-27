@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::{
     Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, MeasurementCalibration,
-    PhysicalQudit, Problem, QuantumSystem, ReadoutChi, ReadoutCrosstalk, Register, ResidualZZ,
+    PhysicalQudit, Problem, QuantumSystem, QuditHandle, ReadoutChi, ReadoutCrosstalk, Register,
+    ResidualZZ,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
 
@@ -35,6 +36,19 @@ impl Display for Register<'_> {
             write!(f, "{logical}")?;
         }
         f.write_str("])")
+    }
+}
+
+impl Display for QuditHandle<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "<Qudit {} -> {} {} of {}>",
+            self.logical(),
+            self.carrier_kind(),
+            self.carrier(),
+            self.system().name(),
+        )
     }
 }
 

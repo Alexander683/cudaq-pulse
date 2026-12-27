@@ -11,6 +11,7 @@ mod measurement;
 mod neutral_atom;
 mod register;
 pub(crate) mod stagger;
+pub mod tuning;
 
 #[path = "dressing.rs"]
 mod dressing;
@@ -135,12 +136,19 @@ impl fmt::Display for SystemError {
             Self::Target(error) => write!(f, "{error}"),
             Self::Native(error) => write!(f, "could not validate calibration definitions: {error}"),
             Self::Definition(problems) => {
-                write!(f, "{} quantum system problem(s)", problems.len())?;
-                for problem in problems {
-                    write!(f, "\n{}: {}", problem.path, problem.message)?;
-                    if let Some(fix) = &problem.fix {
-                        write!(f, " ({fix})")?;
-                    }
+                const SHOWN: usize = 10;
+                let count = problems.len();
+                let noun = if count == 1 { "problem" } else { "problems" };
+                write!(f, "{count} {noun} in the quantum system definition")?;
+                if count == 0 {
+                    return Ok(());
+                }
+                f.write_str(":")?;
+                for problem in problems.iter().take(SHOWN) {
+                    write!(f, "\n  {problem}")?;
+                }
+                if count > SHOWN {
+                    write!(f, "\n  ... and {} more", count - SHOWN)?;
                 }
                 Ok(())
             }
@@ -173,6 +181,45 @@ pub struct Drive {
     pub amplitude_scale_rad_per_ns: Option<f64>,
 }
 
+#[derive(Clone)]
+pub(crate) struct RabiResponse {
+    callback: Arc<dyn Fn(f64, [i64; 2]) -> f64 + Send + Sync>,
+    pub(crate) anharmonicity_rad_per_ns: Option<f64>,
+}
+
+impl RabiResponse {
+    pub(crate) fn rate(&self, amplitude: f64, transition: [i64; 2]) -> f64 {
+        (self.callback)(amplitude, transition)
+    }
+}
+
+impl fmt::Debug for RabiResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RabiResponse").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RabiResponses(Option<Arc<BTreeMap<i64, RabiResponse>>>);
+
+impl RabiResponses {
+    fn insert(&mut self, carrier: i64, response: RabiResponse) {
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).insert(carrier, response);
+    }
+
+    pub(crate) fn get(&self, carrier: i64) -> Option<&RabiResponse> {
+        self.0.as_ref()?.get(&carrier)
+    }
+
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
 /// One stage of a readout receiver's amplifier chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/Amplifier.md")]
@@ -202,12 +249,69 @@ pub struct DispersiveReadout {
     #[doc = include_str!("python_links/system/DispersiveReadout/frequency.md")]
     pub frequency: Option<Frequency>,
     fields: Map<String, Value>,
+    phase_rad: f64,
+    delay_ns: f64,
+    loss_db: f64,
 }
 
 impl DispersiveReadout {
     /// Read the validated component fields in their system-file form.
     pub fn fields(&self) -> &Map<String, Value> {
         &self.fields
+    }
+
+    /// Dispersive resonator shift in hertz, when specified.
+    #[doc = include_str!("python_links/system/DispersiveReadout/dispersive_shift_hz.md")]
+    pub fn dispersive_shift_hz(&self) -> Option<f64> {
+        self.number("dispersive_shift_hz")
+    }
+
+    /// Full-width resonator linewidth in hertz, when specified.
+    #[doc = include_str!("python_links/system/DispersiveReadout/linewidth_hz.md")]
+    pub fn linewidth_hz(&self) -> Option<f64> {
+        self.number("linewidth_hz")
+    }
+
+    /// Explicit measurement efficiency. A receiver can derive an effective efficiency.
+    #[doc = include_str!("python_links/system/DispersiveReadout/efficiency.md")]
+    pub fn efficiency(&self) -> Option<f64> {
+        self.number("efficiency")
+    }
+
+    /// Assignment probabilities by true level and then reported level.
+    #[doc = include_str!("python_links/system/DispersiveReadout/confusion.md")]
+    pub fn confusion(&self) -> Option<Vec<Vec<f64>>> {
+        reader::confusion_numbers(self.fields.get("confusion")?)
+    }
+
+    /// Explicit resonator depletion time in nanoseconds.
+    #[doc = include_str!("python_links/system/DispersiveReadout/depletion_ns.md")]
+    pub fn depletion_ns(&self) -> Option<f64> {
+        self.number("depletion_ns")
+    }
+
+    /// Phase shift through the readout receiver, in radians.
+    #[doc = include_str!("python_links/system/DispersiveReadout/phase_rad.md")]
+    pub fn phase_rad(&self) -> f64 {
+        self.phase_rad
+    }
+
+    /// Propagation delay through the readout receiver, in nanoseconds.
+    #[doc = include_str!("python_links/system/DispersiveReadout/delay_ns.md")]
+    pub fn delay_ns(&self) -> f64 {
+        self.delay_ns
+    }
+
+    /// Power loss before the first amplifier, in decibels.
+    #[doc = include_str!("python_links/system/DispersiveReadout/loss_db.md")]
+    pub fn loss_db(&self) -> f64 {
+        self.loss_db
+    }
+
+    /// Explicit steady-state resonator photon number at unit drive amplitude.
+    #[doc = include_str!("python_links/system/DispersiveReadout/photons_at_unit_amplitude.md")]
+    pub fn photons_at_unit_amplitude(&self) -> Option<f64> {
+        self.number("photons_at_unit_amplitude")
     }
 
     /// Amplifier stages, in the order the received signal passes through them.
@@ -224,6 +328,36 @@ impl DispersiveReadout {
                     stage["noise_temperature_k"].as_f64()?,
                 ))
             })
+    }
+
+    /// Revalidate a copy of this readout with the given system-file fields replaced.
+    #[doc = include_str!("python_links/system/DispersiveReadout/replace.md")]
+    pub fn replace(&self, fields: &Map<String, Value>) -> Result<Self, SystemError> {
+        let mut updated = self.input_fields();
+        updated.extend(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        reader::read_dispersive(&Value::Object(updated))
+    }
+
+    fn number(&self, field: &str) -> Option<f64> {
+        self.fields.get(field)?.as_f64()
+    }
+
+    fn input_fields(&self) -> Map<String, Value> {
+        let mut fields = self.fields.clone();
+        for (name, value) in [
+            ("phase_rad", self.phase_rad),
+            ("delay_ns", self.delay_ns),
+            ("loss_db", self.loss_db),
+        ] {
+            if value == 0.0 && value.is_sign_negative() {
+                fields.insert(name.into(), json!(value));
+            }
+        }
+        fields
     }
 }
 
@@ -305,6 +439,19 @@ impl PhysicalQudit {
             .iter()
             .rev()
             .find(|row| row.gate == gate && row.transition.unwrap_or([0, 1]) == transition)
+    }
+
+    pub(crate) fn readout_unit_photons(&self) -> Option<f64> {
+        let readout = self.readout.as_ref()?;
+        Some(readout.photons_at_unit_amplitude().unwrap_or_else(|| {
+            let amplitude = self
+                .gate("readout", [0, 1])
+                .and_then(|pulse| pulse.fields().get("amplitude"))
+                .and_then(Value::as_f64)
+                .filter(|amplitude| *amplitude != 0.0)
+                .unwrap_or(1.0);
+            4.0 / amplitude.powi(2)
+        }))
     }
 
     fn as_value(&self) -> Value {
@@ -484,6 +631,7 @@ pub struct QuantumSystem {
     link_order: Vec<String>,
     definitions: BTreeMap<String, String>,
     source_calibration: Option<Arc<SourceCalibration>>,
+    rabi_responses: RabiResponses,
     compile_data: CompileData,
 }
 
@@ -494,6 +642,46 @@ struct SiteGeometry {
 }
 
 impl QuantumSystem {
+    /// Register a physical carrier's nonlinear Rabi response for area pulses.
+    ///
+    /// The response maps amplitude and drive transition to radians per nanosecond.
+    /// Its positive branch must be finite and nondecreasing. The recorder uses
+    /// that branch during compilation for literal rotations and reverses the
+    /// amplitude for negative rotations. Register the callback after loading a
+    /// system definition.
+    pub fn set_rabi_response(
+        &mut self,
+        carrier: i64,
+        response: impl Fn(f64, &PhysicalQudit, [i64; 2]) -> f64 + Send + Sync + 'static,
+    ) -> Result<(), SystemError> {
+        let qudit = self.qudit(carrier).cloned().ok_or_else(|| {
+            SystemError::Definition(vec![Problem {
+                path: format!("qudits[{carrier}].drive"),
+                kind: ProblemKind::Invalid,
+                message: "cannot register a Rabi response for an unknown physical carrier".into(),
+                fix: None,
+            }])
+        })?;
+        let anharmonicity_rad_per_ns = qudit
+            .anharmonicity_hz
+            .filter(|&hz| hz != 0.0)
+            .map(|hz| std::f64::consts::TAU * hz * 1e-9);
+        self.rabi_responses.insert(
+            carrier,
+            RabiResponse {
+                callback: Arc::new(move |amplitude, transition| {
+                    response(amplitude, &qudit, transition)
+                }),
+                anharmonicity_rad_per_ns,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn rabi_responses(&self) -> &RabiResponses {
+        &self.rabi_responses
+    }
+
     #[doc = include_str!("python_links/system/QuantumSystem/from_dict.md")]
     pub fn from_dict(input: &Value) -> Result<Self, SystemError> {
         check_dict_type(input)?;
@@ -584,6 +772,7 @@ impl QuantumSystem {
     }
 
     /// The model and level counts attached to this system.
+    #[doc = include_str!("python_links/system/QuantumSystem/model.md")]
     pub fn model(&self) -> &SystemModel {
         &self.model
     }
@@ -687,11 +876,13 @@ impl QuantumSystem {
     }
 
     /// Site positions in micrometres, in site-index order.
+    #[doc = include_str!("python_links/system/QuantumSystem/sites.md")]
     pub fn sites(&self) -> &[Vec<f64>] {
         &self.geometry.sites
     }
 
     /// The sites belonging to each named zone.
+    #[doc = include_str!("python_links/system/QuantumSystem/zones.md")]
     pub fn zones(&self) -> &BTreeMap<String, BTreeSet<i64>> {
         &self.geometry.zones
     }
@@ -727,6 +918,7 @@ impl QuantumSystem {
     }
 
     /// Directed resonator shifts in system-file order.
+    #[doc = include_str!("python_links/system/QuantumSystem/readout_crosstalk.md")]
     pub fn readout_crosstalk(&self) -> &[ReadoutCrosstalk] {
         &self.readout_crosstalk
     }
@@ -777,7 +969,45 @@ impl QuantumSystem {
         let controller = self.control_system.as_ref()?["controllers"].get(index)?;
         controller
             .get("acquisition_stop_dead_cycles")
-            .map_or(Some(0), crate::controller::acquisition_stop_dead_cycles)
+            .map_or(Some(0), crate::controller::nonnegative_count)
+    }
+
+    /// Which lines share this controller's waveform storage.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_waveform_memory.md")]
+    pub fn controller_waveform_memory(
+        &self,
+        index: usize,
+    ) -> Option<crate::controller::WaveformMemoryScope> {
+        let controller = self.control_system.as_ref()?["controllers"].get(index)?;
+        controller.get("waveform_memory").map_or(
+            Some(crate::controller::WaveformMemoryScope::default()),
+            crate::controller::WaveformMemoryScope::from_value,
+        )
+    }
+
+    /// Maximum waveform samples per storage bank, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_waveform_memory_samples.md")]
+    pub fn controller_waveform_memory_samples(&self, index: usize) -> Option<i64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["waveform_memory_samples"].as_i64()
+    }
+
+    /// Maximum number of distinct tone frequencies on one line, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_max_frequencies_per_line.md")]
+    pub fn controller_max_frequencies_per_line(&self, index: usize) -> Option<i64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["max_frequencies_per_line"]
+            .as_i64()
+    }
+
+    /// Maximum drives and readouts per controller program, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_max_pulses.md")]
+    pub fn controller_max_pulses(&self, index: usize) -> Option<i64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["max_pulses"].as_i64()
+    }
+
+    /// Maximum waveform envelope magnitude on this controller, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_max_amplitude.md")]
+    pub fn controller_max_amplitude(&self, index: usize) -> Option<f64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["max_amplitude"].as_f64()
     }
 
     /// The return delay in nanoseconds for each qudit reached by a readout line.

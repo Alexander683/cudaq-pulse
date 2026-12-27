@@ -26,8 +26,9 @@ def fixture(name, frequency, drive, readout):
         ],
     }
     qudit = pulse.QuantumSystem.from_dict(data).physical_qudits[0]
+    receiver = qudit.readout
     amplifiers = []
-    for amplifier in qudit.readout.amplifiers:
+    for amplifier in receiver.amplifiers:
         gain_db = float(amplifier.gain_db)
         noise_temperature_k = float(amplifier.noise_temperature_k)
         amplifiers.append(
@@ -37,11 +38,29 @@ def fixture(name, frequency, drive, readout):
                 "text": str(Amplifier(gain_db=gain_db, noise_temperature_k=noise_temperature_k)),
             }
         )
+    properties = {}
+    for field in (
+        "dispersive_shift_hz",
+        "linewidth_hz",
+        "efficiency",
+        "depletion_ns",
+        "delay_ns",
+        "phase_rad",
+        "loss_db",
+        "photons_at_unit_amplitude",
+    ):
+        value = getattr(receiver, field)
+        properties[field] = None if value is None else float(value)
+    properties["confusion"] = receiver.confusion
     return {
         "case": name,
         "system": data,
         "drive": str(qudit.drive),
-        "readout": str(qudit.readout),
+        "readout": str(receiver),
+        "properties": properties,
+        "replacement": str(
+            receiver.replace(delay_ns=42.5, confusion=[[0.9, 0.1], [0.2, 0.8], [0.3, 0.7]])
+        ),
         "amplifiers": amplifiers,
     }
 

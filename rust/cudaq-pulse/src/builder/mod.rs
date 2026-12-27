@@ -29,6 +29,7 @@
 //! Use a builder region for recorded loops, and use `if_` to branch on a
 //! measurement or a classical answer bit.
 
+mod area_intent;
 mod chosen;
 mod classical;
 mod conditions;
@@ -68,7 +69,7 @@ pub use definitions::{Definition, DefinitionLines};
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
-pub use pulse::{AreaEnvelope, AreaLength};
+pub use pulse::{AreaEnvelope, AreaLength, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{Location, LoopState};
 pub use returns::{
@@ -92,6 +93,17 @@ pub type BuildResult<T> = Result<T, BuildError>;
 pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// A classical argument has a different element count than its declaration.
+    ClassicalArgumentLength {
+        /// Name of the compiled function.
+        function: String,
+        /// One-based argument position.
+        argument: usize,
+        /// Declared wire type and size.
+        expected: ClassicalType,
+        /// Supplied element count.
+        actual: usize,
+    },
     /// A pulse or wait duration cannot be recorded as requested.
     InvalidDuration(&'static str),
     /// A waveform has invalid shape parameters or composition.
@@ -141,6 +153,18 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::ClassicalArgumentLength {
+                function,
+                argument,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "{function} argument {argument} takes {} {} ({}), got {actual}",
+                expected.count(),
+                expected.element_name(),
+                expected.descriptor(),
+            ),
             Self::QuantumSystemMismatch { system, carrier } => {
                 write!(
                     f,
@@ -362,7 +386,16 @@ impl LineKind {
 struct ToneState {
     id: i64,
     scope: usize,
-    pump: Option<CouplingPump>,
+    origin: ToneOrigin,
+}
+
+#[derive(Clone, Copy)]
+enum ToneOrigin {
+    Explicit,
+    DriveLine(usize),
+    DriveTransition(i64, [i64; 2]),
+    Readout,
+    Coupling(CouplingPump),
 }
 
 struct CycleLimit {
@@ -424,6 +457,7 @@ impl From<Time> for ShapeTime {
 struct RecordingDiagnostics {
     unit: Option<UnitDiagnostics>,
     static_parameter_uses: Vec<StaticParameterUse>,
+    area_intents: BTreeMap<i64, area_intent::AreaIntent>,
 }
 
 /// Recording state shared by the kernel macro and internal parity tests.
@@ -443,6 +477,7 @@ pub struct KernelBuilder<'a> {
     has_rolled_classical_calls: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
     lines: Vec<LineState>,
+    highest_line_carrier: i64,
     broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
     tones: Vec<ToneState>,
@@ -497,6 +532,7 @@ impl<'a> KernelBuilder<'a> {
             has_rolled_classical_calls: false,
             qudits: BTreeMap::new(),
             lines: Vec::new(),
+            highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
             coupling_lines: BTreeMap::new(),
             tones: Vec::new(),
@@ -713,23 +749,28 @@ impl<'a> KernelBuilder<'a> {
         });
         let custom_drive = specification.is_some();
         let kind = LineKind::Qudit(qudit.index, role, number);
-        for (index, line) in self.lines.iter().enumerate() {
-            if line.kind == kind && self.scopes.contains(&line.scope) {
-                if line.custom_drive != custom_drive {
-                    return Err(BuildError::InvalidInput(
-                        "acquire this drive line consistently by name",
-                    ));
-                }
-                let key = LineKey {
-                    owner: self.owner,
-                    index,
-                };
-                let tone = Tone {
-                    owner: self.owner,
-                    index: line.tone.expect("qudit line tone"),
-                };
-                return Ok((key, tone));
+        // A carrier above this bound has never allocated a qudit line.
+        if qudit.index <= self.highest_line_carrier
+            && let Some((index, line)) = self
+                .lines
+                .iter()
+                .enumerate()
+                .find(|(_, line)| line.kind == kind && self.scopes.contains(&line.scope))
+        {
+            if line.custom_drive != custom_drive {
+                return Err(BuildError::InvalidInput(
+                    "acquire this drive line consistently by name",
+                ));
             }
+            let key = LineKey {
+                owner: self.owner,
+                index,
+            };
+            let tone = Tone {
+                owner: self.owner,
+                index: line.tone.expect("qudit line tone"),
+            };
+            return Ok((key, tone));
         }
         let line = self.reserve(2)?;
         let tone = Tone {
@@ -772,10 +813,14 @@ impl<'a> KernelBuilder<'a> {
             scope,
             custom_drive,
         });
+        self.highest_line_carrier = self.highest_line_carrier.max(qudit.index);
         self.tones.push(ToneState {
             id: line + 1,
             scope,
-            pump: None,
+            origin: match role {
+                LineRole::Drive => ToneOrigin::DriveLine(key.index),
+                LineRole::Readout => ToneOrigin::Readout,
+            },
         });
         self.update_cycle_limit();
         Ok((key, tone))
@@ -784,7 +829,7 @@ impl<'a> KernelBuilder<'a> {
     /// Allocate a separate, explicitly configured tone state.
     #[track_caller]
     pub fn tone(&mut self, frequency_hz: f64, phase_rad: f64) -> BuildResult<Tone> {
-        self.new_tone(frequency_hz, phase_rad, None)
+        self.new_tone(frequency_hz, phase_rad, None, ToneOrigin::Explicit)
     }
 
     /// Allocate a tone at a target's carrier for the given transition.
@@ -808,6 +853,10 @@ impl<'a> KernelBuilder<'a> {
             frequency,
             0.0,
             target.has_own_carrier().then_some(transition),
+            match role {
+                LineRole::Drive => ToneOrigin::DriveTransition(qudit.index, transition),
+                LineRole::Readout => ToneOrigin::Readout,
+            },
         )
     }
 
@@ -817,6 +866,7 @@ impl<'a> KernelBuilder<'a> {
         frequency: f64,
         phase: f64,
         transition: Option<[i64; 2]>,
+        origin: ToneOrigin,
     ) -> BuildResult<Tone> {
         let frequency = float_bits(frequency)?;
         let phase = float_bits(phase)?;
@@ -837,7 +887,7 @@ impl<'a> KernelBuilder<'a> {
         self.tones.push(ToneState {
             id,
             scope: self.scope(),
-            pump: None,
+            origin,
         });
         Ok(tone)
     }

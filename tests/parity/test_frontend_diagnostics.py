@@ -8,6 +8,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.classical import calibration
 from cudaq_pulse.ops import (
     custom,
     custom_samples,
@@ -26,12 +27,30 @@ FIXTURES = Path(__file__).with_name("fixtures")
 EXPECTED = json.loads((FIXTURES / "frontend_diagnostics.json").read_bytes())
 
 
+def calibration_gamma_prior(_system):
+    calibration.t1_update(-0.0, 10.0, True, 5.0)
+
+
+def calibration_gaussian_prior(_system):
+    calibration.frequency_update(0.0, -1e-5, 1, 5.0, 0.0)
+
+
 def compile_missing_value(system):
     @pulse.kernel
     def rabi(qudit: pulse.Qudit, amplitude: float):
         drive(get_drive_line(qudit), square(40, amplitude))
 
     pulse.compile(rabi).lower(system.qudits[0])
+
+
+def compile_duplicate_qudit(system):
+    @pulse.kernel
+    def pair(first: pulse.Qudit, second: pulse.Qudit):
+        drive(get_drive_line(first), square(40, 0.1))
+        drive(get_drive_line(second), square(40, 0.1))
+
+    qudit = system.qudits[0]
+    pulse.compile(pair).lower(qudit, qudit)
 
 
 def compile_minimum_pulse(system):
@@ -166,7 +185,10 @@ def record_incomplete_calibration(system):
 @pytest.mark.parametrize(
     "case",
     [
+        calibration_gamma_prior,
+        calibration_gaussian_prior,
         compile_missing_value,
+        compile_duplicate_qudit,
         compile_minimum_pulse,
         compile_duration_budget,
         resource_constrained_schedule_block,

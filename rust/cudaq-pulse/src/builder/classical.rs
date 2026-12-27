@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt};
 
 use super::{
     BuildError, BuildResult, Condition, ConditionKind, Expr, KernelBuilder, Measurement,
@@ -57,7 +57,7 @@ impl ClassicalType {
         }
     }
 
-    fn count(self) -> usize {
+    pub(super) fn count(self) -> usize {
         match self {
             Self::Bits(count)
             | Self::Levels(count)
@@ -67,6 +67,19 @@ impl ClassicalType {
             | Self::F32Array(count)
             | Self::F64Array(count) => count,
             _ => 1,
+        }
+    }
+
+    pub(super) fn element_name(self) -> &'static str {
+        match self {
+            Self::Bits(1) => "bit",
+            Self::Bits(_) => "bits",
+            Self::Levels(1) => "level",
+            Self::Levels(_) => "levels",
+            Self::Iq(1) => "IQ point",
+            Self::Iq(_) => "IQ points",
+            other if other.count() == 1 => "element",
+            _ => "elements",
         }
     }
 
@@ -130,6 +143,26 @@ pub struct ClassicalFunction {
     /// Dispatch key assigned explicitly by the service, when supplied.
     pub fixed_dispatch_key: Option<u32>,
     pub(crate) random_count: Option<i64>,
+}
+
+impl fmt::Display for ClassicalFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let descriptors = |types: &[ClassicalType]| {
+            types
+                .iter()
+                .map(|ty| ty.descriptor())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        write!(
+            f,
+            "<classical function {}({}) -> ({}) on link {}>",
+            self.name,
+            descriptors(&self.args),
+            descriptors(&self.results),
+            self.link,
+        )
+    }
 }
 
 impl ClassicalFunction {
@@ -366,21 +399,28 @@ impl KernelBuilder<'_> {
             qec::verify_arguments(function, arguments)?;
         }
         let mut operands = Vec::new();
-        for (argument, descriptor) in arguments.iter().zip(&function.args) {
-            let valid = match (argument, descriptor.input_type()) {
+        for (position, (argument, descriptor)) in arguments.iter().zip(&function.args).enumerate() {
+            let count = match (argument, descriptor.input_type()) {
                 (ClassicalArgument::Measurements(items), None) => {
                     for item in *items {
                         self.value_id(item.0)?;
                     }
-                    items.len() == descriptor.count()
+                    items.len()
                 }
-                (ClassicalArgument::Numbers(items), Some(_)) => items.len() == descriptor.count(),
-                _ => false,
+                (ClassicalArgument::Numbers(items), Some(_)) => items.len(),
+                _ => {
+                    return Err(BuildError::InvalidInput(
+                        "classical argument does not match its declaration",
+                    ));
+                }
             };
-            if !valid {
-                return Err(BuildError::InvalidInput(
-                    "classical argument does not match its declaration",
-                ));
+            if count != descriptor.count() {
+                return Err(BuildError::ClassicalArgumentLength {
+                    function: function.name.clone(),
+                    argument: position + 1,
+                    expected: *descriptor,
+                    actual: count,
+                });
             }
         }
         for (argument, descriptor) in arguments.iter().zip(&function.args) {

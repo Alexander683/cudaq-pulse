@@ -10,6 +10,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse.ops import cosine, gaussian_square, square, tanh_ramp
 from cudaq_pulse.ops import gaussian as gaussian_shape
+from cudaq_pulse.quantum_systems import Drive, PhysicalQudit, TransmonModel
 
 GOLDEN = Path(__file__).with_name("waveform_area.json")
 
@@ -156,6 +157,152 @@ def explicit_gaussian_square_shapes():
     return {"system": source, "cases": cases}
 
 
+def gaussian_square_sigma_solves():
+    @pulse.kernel
+    def shaped(q, area: float, sigma, duration, peak):
+        d = get_drive_line(q)
+        drive(d, gaussian_square(duration, amplitude=peak, sigma=sigma, area=area, tone=d.tone))
+
+    cases = []
+    areas = [-math.pi, 0.0, math.pi / 4, math.pi]
+    for alpha, controller_peak, sigma, duration, peak in (
+        (-2e8, None, 2.25, 11, None),
+        (-2e8, 0.075, 2.25, None, 0.025),
+        (-2e8, 0.075, 20.0, None, None),
+        (-2e8, None, 20.0, None, None),
+        (None, 0.075, 2.25, None, None),
+        (None, None, 2.25, None, 0.025),
+    ):
+        source = inline_system(1.03)
+        source["model"]["levels"] = {"0": 2}
+        source["qudits"][0]["anharmonicity_hz"] = alpha
+        if controller_peak is not None:
+            source["control_system"] = {
+                "controllers": [{"clock_ghz": 2.0, "max_amplitude": controller_peak}]
+            }
+        system = pulse.QuantumSystem.from_dict(source)
+        compiled = pulse.compile(shaped, quantum_system=system)
+        params = []
+        for area in areas:
+            (event,) = compiled.lower(
+                system.qudits[0], area, sigma, duration, peak
+            ).export_to_controller()["events"]
+            assert event["waveform"]["shape"] == "gaussian_square"
+            params.append(event["waveform"]["params"])
+        assert compiled.cache_info().compiled == 1
+        cases.append(
+            {
+                "system": source,
+                "sigma": sigma,
+                "duration": duration,
+                "peak": peak,
+                "params": params,
+            }
+        )
+    return {"areas": areas, "cases": cases}
+
+
+def nonlinear_area_solves():
+    class Saturating(Drive):
+        __slots__ = ()
+
+        def rabi_rate_rad_per_ns(self, amplitude, qudit, transition=(0, 1)):
+            assert qudit.index == 0
+            return math.tanh(amplitude) * (2.0 if transition == (1, 2) else 1.0)
+
+    controller = pulse.Controller(clock_ghz=2.0, max_amplitude=0.5)
+    system = pulse.quantum_system(
+        name="saturating_drive",
+        qudits={0: PhysicalQudit(0, 5e9, 0.0, 0.0, anharmonicity_hz=-2e8, drive=Saturating())},
+        model=TransmonModel(levels={0: 3}),
+    )
+    source = inline_system(1.03)
+    source["model"]["levels"] = {"0": 3}
+    source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "max_amplitude": 0.5}]}
+
+    def for_shape(shape):
+        @pulse.kernel
+        def shaped(q, area, duration, peak, sigma):
+            d = get_drive_line(q)
+            if sigma is None:
+                drive(d, shape(duration, amplitude=peak, area=area, tone=d.tone))
+            else:
+                drive(d, shape(duration, amplitude=peak, sigma=sigma, area=area, tone=d.tone))
+
+        return shaped
+
+    @pulse.kernel
+    def shaped_drag(q, area, duration, peak, sigma):
+        d = get_drive_line(q)
+        tone = d.tones[(1, 2)]
+        beta = -3.25 if sigma is not None else None
+        waveform = drag(duration, amplitude=peak, sigma=sigma, beta=beta, area=area, tone=tone)
+        drive(d, waveform, tone=tone)
+
+    @pulse.kernel
+    def runtime(q, area: float):
+        d = get_drive_line(q)
+        drive(d, gaussian(48, area=area, tone=d.tone))
+
+    @pulse.kernel
+    def retarget(q):
+        d = get_drive_line(q)
+        drive(d, gaussian(48, area=2.0, tone=d.tone), tone=d.tones[(1, 2)])
+
+    for kernel, args, message in (
+        (runtime, (2.0,), "the area is a runtime value"),
+        (retarget, (), "cannot be made again there"),
+    ):
+        compiled = pulse.compile(kernel, quantum_system=system, control_system=controller)
+        try:
+            compiled.lower(system.qudits[0], *args)
+        except pulse.CompilationError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError("a nonlinear area refusal unexpectedly compiled")
+
+    cases = []
+    for shape, duration, peak, sigma in (
+        ("square", 48, None, None),
+        ("square", None, 0.3, None),
+        ("cosine", None, None, None),
+        ("gaussian", 48, None, None),
+        ("gaussian", None, 0.4, 16.5),
+        ("tanh_ramp", 48, None, 12.0),
+        ("gaussian_square", None, 0.35, 4.0),
+        ("gaussian_square", None, None, 20.0),
+        ("drag", 48, None, 12.0),
+        ("drag", None, None, None),
+    ):
+        waveform_fn = {
+            "square": square,
+            "cosine": cosine,
+            "gaussian": gaussian_shape,
+            "tanh_ramp": tanh_ramp,
+            "gaussian_square": gaussian_square,
+        }.get(shape)
+        kernel = shaped_drag if waveform_fn is None else for_shape(waveform_fn)
+        compiled = pulse.compile(kernel, quantum_system=system, control_system=controller)
+        for area in (-2.0, 0.0, 2.0):
+            (event,) = compiled.lower(
+                system.qudits[0], area, duration, peak, sigma
+            ).export_to_controller()["events"]
+            assert event["waveform"]["shape"] == shape
+            cases.append(
+                {
+                    "shape": shape,
+                    "area": area,
+                    "duration": duration,
+                    "peak": peak,
+                    "sigma": sigma,
+                    "params": event["waveform"]["params"],
+                    "frequency_hz": event["frequency_hz"],
+                    "duration_cycles": event["duration_cycles"],
+                }
+            )
+    return {"system": source, "cases": cases}
+
+
 def explicit_area_shapes():
     system = pulse.quantum_system("transmon_surface17")
     carrier = system.qudits[0]
@@ -200,6 +347,53 @@ def explicit_area_shapes():
                     }
                 )
     return cases
+
+
+def explicit_sigma_solves():
+    source = inline_system(1.03)
+    source["model"]["levels"] = {"0": 3}
+    source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "max_amplitude": 0.075}]}
+    system = pulse.QuantumSystem.from_dict(source)
+    carrier = system.qudits[0]
+
+    def kernel_for(shape):
+        @pulse.kernel
+        def solved(q, area, peak, sigma):
+            d = get_drive_line(q)
+            drive(d, shape(amplitude=peak, sigma=sigma, area=area, tone=d.tone))
+
+        return solved
+
+    @pulse.kernel
+    def solved_drag(q, area, peak, sigma):
+        d = get_drive_line(q)
+        tone = d.tones[(1, 2)]
+        drive(d, drag(amplitude=peak, sigma=sigma, beta=-3.25, area=area, tone=tone), tone=tone)
+
+    cases = []
+    for name, kernel in (
+        ("gaussian", kernel_for(gaussian_shape)),
+        ("tanh_ramp", kernel_for(tanh_ramp)),
+        ("drag", solved_drag),
+    ):
+        compiled = pulse.compile(kernel, quantum_system=system)
+        for peak in (0.075, None):
+            for area in (-1.0, 0.0, 0.5):
+                (event,) = compiled.lower(carrier, area, peak, 16.5).export_to_controller()[
+                    "events"
+                ]
+                waveform = event["waveform"]
+                assert waveform["shape"] == name
+                cases.append(
+                    {
+                        "shape": name,
+                        "peak": peak,
+                        "area": area,
+                        "frequency_hz": event["frequency_hz"],
+                        "params": waveform["params"],
+                    }
+                )
+    return {"system": source, "cases": cases}
 
 
 def custom_area_sweeps():
@@ -291,6 +485,9 @@ def fixture():
         "linear_envelopes": linear_envelopes(),
         "explicit_gaussian_square_shapes": explicit_gaussian_square_shapes(),
         "explicit_area_shapes": explicit_area_shapes(),
+        "explicit_sigma_solves": explicit_sigma_solves(),
+        "gaussian_square_sigma_solves": gaussian_square_sigma_solves(),
+        "nonlinear_area_solves": nonlinear_area_solves(),
         "custom_area_sweeps": custom_area_sweeps(),
     }
 

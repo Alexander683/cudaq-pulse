@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::{
     BuildError, BuildResult, Duration, KernelBuilder, Line, LineKey, LineKind, LineState, Qudit,
-    Tone, ToneState, Waveform, float_bits, word,
+    Tone, ToneOrigin, ToneState, Waveform, float_bits, word,
 };
 use crate::packed_schema as packed;
 
@@ -210,7 +210,8 @@ impl KernelBuilder<'_> {
             .tone
             .filter(|index| self.scopes.contains(&self.tones[*index].scope))
         {
-            if self.tones[index].pump != Some(pump) {
+            if !matches!(self.tones[index].origin, ToneOrigin::Coupling(current) if current == pump)
+            {
                 return Err(BuildError::InvalidInput(
                     "a coupling tone already has a different pump",
                 ));
@@ -230,7 +231,7 @@ impl KernelBuilder<'_> {
         self.tones.push(ToneState {
             id,
             scope: self.scope(),
-            pump: Some(pump),
+            origin: ToneOrigin::Coupling(pump),
         });
         self.lines[line.key.index].tone = Some(index);
         Ok(Tone {
@@ -248,6 +249,7 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<()> {
         let source = self.line_state(line.key)?.id;
         let wave = self.value_id(waveform.value)?;
+        self.reject_area_on_non_drive(wave)?;
         if waveform.has_imaginary {
             return Err(BuildError::InvalidWaveform(
                 "a baseband coupling drive needs a real waveform",
@@ -279,6 +281,7 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<()> {
         let state = self.line_state(line.key)?;
         let wave = self.value_id(waveform.value)?;
+        self.reject_area_on_non_drive(wave)?;
         let tone_id = self.tone_id(tone)?;
         if state.tone != Some(tone.index) {
             return Err(BuildError::InvalidInput(

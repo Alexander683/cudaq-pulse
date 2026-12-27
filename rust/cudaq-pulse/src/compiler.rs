@@ -203,6 +203,16 @@ pub enum CompileError {
         /// Physical carrier ID supplied for that slot.
         carrier: i64,
     },
+    /// Two runtime qudit slots were bound to the same physical carrier.
+    #[doc = include_str!("python_links/CompileError/DuplicateCarrier.md")]
+    DuplicateCarrier {
+        /// Index of the first runtime qudit slot using this carrier.
+        first: usize,
+        /// Index of the second runtime qudit slot using this carrier.
+        second: usize,
+        /// Physical carrier ID supplied for both slots.
+        carrier: i64,
+    },
 }
 
 impl CompileError {
@@ -210,9 +220,10 @@ impl CompileError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native { error, .. } => error.kind(),
-            Self::ArgumentCount { .. } | Self::ArgumentType { .. } | Self::CarrierCount { .. } => {
-                ErrorKind::InvalidType
-            }
+            Self::ArgumentCount { .. }
+            | Self::ArgumentType { .. }
+            | Self::CarrierCount { .. }
+            | Self::DuplicateCarrier { .. } => ErrorKind::InvalidType,
             Self::InvalidCarrier { .. } => ErrorKind::InvalidValue,
         }
     }
@@ -256,6 +267,14 @@ impl fmt::Display for CompileError {
                     "carrier {carrier} for runtime qudit slot {slot} is not on the compile target"
                 )
             }
+            Self::DuplicateCarrier {
+                first,
+                second,
+                carrier,
+            } => write!(
+                f,
+                "kernel got carrier {carrier} for runtime qudit slots {first} and {second}; each argument needs a distinct qudit"
+            ),
         }
     }
 }
@@ -339,6 +358,8 @@ pub struct CacheInfo {
 struct SpecializationCache {
     calls: VecDeque<CachedCall>,
     placed_source: Option<(Vec<i64>, Module)>,
+    // None until the native source has been checked.
+    amplitude_argument: Option<Option<(usize, usize)>>,
     hits: usize,
     misses: usize,
     evictions: usize,
@@ -593,10 +614,22 @@ impl Scheduled {
         &self,
         observations: &[crate::controller::OperationObservations<'_>],
     ) -> Result<crate::controller::ControllerUsage, Error> {
-        crate::controller::report_usage(self, self.target(), observations)
+        self.controller_usage_with_costs(observations, &[])
+    }
+
+    /// Evaluate static cost summaries for scheduled functions assigned to processors.
+    /// Names identify functions in the call manifest. Each summary states the costs
+    /// for a function's body as supplied by the language implementing that function.
+    pub fn controller_usage_with_costs(
+        &self,
+        observations: &[crate::controller::OperationObservations<'_>],
+        costs: &[crate::controller::FunctionCost],
+    ) -> Result<crate::controller::ControllerUsage, Error> {
+        crate::controller::report_usage(self, self.target(), observations, costs)
     }
 
     /// Read drive, readout, coupling and idle exposure without expanding loops.
+    #[doc = include_str!("python_links/compiler/Scheduled/exposure.md")]
     pub fn exposure(
         &self,
         coherence: &BTreeMap<i64, crate::exposure::CoherenceTimes>,
@@ -741,6 +774,7 @@ pub struct CompiledKernel {
     shot_qudits: Option<Arc<[i64]>>,
     passes: Vec<&'static CStr>,
     bind_placed_values: bool,
+    reuse_amplitude: bool,
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
     warnings: Option<Arc<[SpecializationWarning]>>,
@@ -790,13 +824,25 @@ fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
     if !kernel.broadcast_drive_lines.is_empty() {
         return true;
     }
-    let mut saw_drive = false;
+    let mut drive_count = 0;
+    let mut square = None;
+    let mut square_drives = 0;
+    let mut multiple_squares = false;
     for &(start, _) in &kernel.sources {
         match kernel.words[start] & packed::OPCODE_MASK {
-            packed::OP_DRIVE if !saw_drive => saw_drive = true,
+            packed::OP_DRIVE => {
+                drive_count += 1;
+                // The drive's second payload word is the waveform ID.
+                if square == Some(kernel.words[start + 2]) {
+                    square_drives += 1;
+                }
+            }
+            packed::OP_WF_SQUARE => {
+                // The square's first payload word is its result ID.
+                multiple_squares |= square.replace(kernel.words[start + 1]).is_some();
+            }
             packed::OP_ALLOC_DRIVE
             | packed::OP_ALLOC_READOUT
-            | packed::OP_WF_SQUARE
             | packed::OP_WF_GAUSSIAN
             | packed::OP_READOUT
             | packed::OP_SYNC
@@ -807,6 +853,9 @@ fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
             | packed::OP_NUM_BINARY
             | packed::OP_NUM_CAST => {}
             _ => return true,
+        }
+        if square_drives > 1 || (multiple_squares && drive_count > 1) {
+            return true;
         }
     }
     false
@@ -875,8 +924,9 @@ pub fn compile(
     };
     let specialize = !parameters.is_empty() || kernel.slot_count > 0;
     // Specialization already folds and erases unused operations. A straight
-    // line program with no phase changes and at most one drive cannot match
-    // the remaining default Pulse rewrites after that canonicalization.
+    // line program with no phase changes and at most one square drive
+    // cannot match the remaining default Pulse rewrites after that
+    // canonicalization.
     let simple_binding =
         specialize && options.passes == DEFAULT_PASSES && !binding_needs_pulse_rewrites(kernel);
     let selected_passes = if simple_binding {
@@ -936,6 +986,7 @@ pub fn compile(
                 .parameters()
                 .iter()
                 .all(|parameter| parameter.dtype == NumericType::F64),
+        reuse_amplitude: simple_binding && kernel.slot_count == 0,
         parameters: kernel.parameters().to_vec(),
         unit_warnings: kernel.unit_warnings().to_vec(),
         warnings: kernel.warnings.clone(),
@@ -1044,6 +1095,45 @@ impl CompiledKernel {
         })
     }
 
+    fn lower_reused_amplitude(
+        &self,
+        key: &[ArgumentKey],
+        cache: &mut SpecializationCache,
+    ) -> Option<ConcreteSchedule> {
+        if !self.reuse_amplitude || cache.calls.is_empty() {
+            return None;
+        }
+        let (index, uses) = (*cache
+            .amplitude_argument
+            .get_or_insert_with(|| self.source.amplitude_argument().ok().flatten()))?;
+        let ArgumentKey::Float(replacement) = *key.get(index)? else {
+            return None;
+        };
+        let (previous_key, concrete) = cache.calls.iter().find(|(previous, _)| {
+            key[..index] == previous[..index] && key[index + 1..] == previous[index + 1..]
+        })?;
+        let ArgumentKey::Float(previous) = previous_key[index] else {
+            return None;
+        };
+        let module = concrete
+            .module
+            .rebind_amplitude(f64::from_bits(previous), f64::from_bits(replacement), uses)
+            .ok()
+            .flatten()?;
+        if self.check_program_limits {
+            check_schedule(
+                &module,
+                self.schedule.readout_latency,
+                self.controller_limits.as_ref(),
+            )
+            .ok()?;
+        }
+        Some(ConcreteSchedule {
+            module: Arc::new(module),
+            callback_source: None,
+        })
+    }
+
     /// Print the generic Pulse IR before binding numeric arguments.
     #[doc = include_str!("python_links/compiler/CompiledKernel/mlir.md")]
     pub fn mlir(&self) -> Result<String, Error> {
@@ -1057,7 +1147,8 @@ impl CompiledKernel {
     }
 
     /// Bind runtime qudits to physical carrier IDs in slot order, bind numeric
-    /// arguments and schedule the call. Repeated calls reuse the native module.
+    /// arguments and schedule the call. Each slot must use a distinct carrier.
+    /// Repeated calls reuse the native module.
     pub fn lower_placed(
         &self,
         arguments: &[Argument],
@@ -1118,6 +1209,18 @@ impl CompiledKernel {
                 concrete
             }
         } else {
+            for (second, &carrier) in carriers.iter().enumerate().skip(1) {
+                if let Some(first) = carriers[..second]
+                    .iter()
+                    .position(|&prior| prior == carrier)
+                {
+                    return Err(CompileError::DuplicateCarrier {
+                        first,
+                        second,
+                        carrier,
+                    });
+                }
+            }
             let mut key = Vec::with_capacity(arguments.len() + carriers.len());
             let mut floats = Vec::new();
             let mut integers = Vec::new();
@@ -1140,7 +1243,9 @@ impl CompiledKernel {
                 }
             }
             key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
-            let specialized = if self.bind_placed_values
+            let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
+                bound
+            } else if self.bind_placed_values
                 && floats.iter().all(|value| value.is_finite())
                 && let Some(slots) = &self.runtime_qudits
                 && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)

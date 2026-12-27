@@ -15,6 +15,7 @@ publish.workspace = true
 default = ["macros"]
 macros = ["dep:cudaq-pulse-macros"]
 count-ffi = ["cudaq-pulse-sys/count-ffi"]
+linked-backends = []
 
 [dependencies]
 blake2 = "0.10.6"

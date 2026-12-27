@@ -100,6 +100,7 @@ def function_usage(function):
         key: getattr(function, key)
         for key in (
             "function",
+            "link",
             "op_count",
             "state_bytes",
             "request_bytes",
@@ -198,6 +199,9 @@ def fixture():
         "search": cases,
         "usage": {
             "clock_ghz": processor.clock_ghz,
+            "processor_calls_per_shot": processor.calls_per_shot,
+            "processor_bytes_per_shot": processor.bytes_per_shot,
+            "processor_peak_concurrent_calls": processor.peak_concurrent_calls,
             "functions": [function_usage(function) for function in processor.functions],
             "links": link_usage(chain, usage),
             "cycles_per_op": {

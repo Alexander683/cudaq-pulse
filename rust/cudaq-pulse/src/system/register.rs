@@ -6,7 +6,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use super::{QuantumSystem, Register, SystemError};
+use super::{Frequency, QuantumSystem, Register, SystemError};
 use crate::{
     Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Kernel,
     Scheduled, Target, compile,
@@ -15,6 +15,7 @@ use crate::{
 /// A fixed physical carrier together with the quantum system that defines it.
 ///
 /// Equality compares the carrier and the immutable system definition.
+#[doc = include_str!("../python_links/system/QuditHandle.md")]
 #[derive(Clone, Copy)]
 pub struct QuditHandle<'a> {
     system: &'a QuantumSystem,
@@ -23,17 +24,53 @@ pub struct QuditHandle<'a> {
 
 impl<'a> QuditHandle<'a> {
     /// The quantum system that defines this carrier.
+    #[doc = include_str!("../python_links/system/QuditHandle/system.md")]
     pub const fn system(self) -> &'a QuantumSystem {
         self.system
     }
 
     /// The physical carrier ID.
+    #[doc = include_str!("../python_links/system/QuditHandle/carrier.md")]
     pub const fn carrier(self) -> i64 {
         self.carrier
     }
 
+    /// The position of this carrier in the system's logical layout.
+    #[doc = include_str!("../python_links/system/QuditHandle/logical.md")]
+    pub fn logical(self) -> usize {
+        self.system
+            .layout()
+            .iter()
+            .position(|&candidate| candidate == self.carrier)
+            .expect("a qudit handle is created from its system's layout")
+    }
+
+    /// The kind of carrier named by this handle.
+    #[doc = include_str!("../python_links/system/QuditHandle/carrier_kind.md")]
+    pub const fn carrier_kind(self) -> &'static str {
+        "qudit"
+    }
+
+    /// The 0–1 frequency used by the drive tone, in the system's frequency frame.
+    #[doc = include_str!("../python_links/system/QuditHandle/dressed_frequency.md")]
+    pub fn dressed_frequency(self) -> Frequency {
+        let Some(hz) = self.system.carrier_frequency(self.carrier) else {
+            return Frequency::OwnCarrier;
+        };
+        match self.system.qudits()[&self.carrier].frequency {
+            Frequency::Absolute(_) => Frequency::Absolute(hz),
+            Frequency::Offset(_) => Frequency::Offset(hz),
+            Frequency::OwnCarrier => Frequency::OwnCarrier,
+        }
+    }
+
     fn same_system(self, other: Self) -> bool {
-        std::ptr::eq(self.system, other.system) || self.system.as_dict() == other.system.as_dict()
+        std::ptr::eq(self.system, other.system)
+            || (self
+                .system
+                .rabi_responses()
+                .same_as(other.system.rabi_responses())
+                && self.system.as_dict() == other.system.as_dict())
     }
 }
 

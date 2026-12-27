@@ -101,6 +101,24 @@ pub struct FieldType {
     pub num_elements: u32,
 }
 
+pub(crate) fn answer_length_message(
+    function: &str,
+    result: usize,
+    field: FieldType,
+    actual: usize,
+) -> String {
+    let unit = match (u32::from(field.type_id) == sys::CQP_WIRE_BIT_PACKED, actual) {
+        (true, 1) => "bit",
+        (true, _) => "bits",
+        (false, 1) => "element",
+        (false, _) => "elements",
+    };
+    format!(
+        "{function} returned {actual} {unit} for result {result}. Its declared length is {}",
+        field.num_elements
+    )
+}
+
 impl Field<'_> {
     fn raw(self) -> (Scalar, sys::cqp_wire_value) {
         fn view<T>(values: &[T]) -> sys::cqp_wire_value {
@@ -247,6 +265,25 @@ impl Schema {
             Part::Arguments => &self.arguments,
             Part::Results => &self.results,
         }
+    }
+
+    pub(crate) fn answer_length_mismatch(
+        &self,
+        function: &str,
+        values: &[Value],
+    ) -> Option<String> {
+        if values.len() != self.results.len() {
+            return None;
+        }
+        values
+            .iter()
+            .zip(&self.results)
+            .enumerate()
+            .find_map(|(index, (value, field))| {
+                let (scalar, raw) = value.as_field().raw();
+                (scalar == field.scalar && raw.count != field.num_elements as usize)
+                    .then(|| answer_length_message(function, index + 1, *field, raw.count))
+            })
     }
 
     /// Encode fields using the native wire layout and bit packing.

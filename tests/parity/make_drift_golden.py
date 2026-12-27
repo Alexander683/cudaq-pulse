@@ -5,6 +5,7 @@
 
 import json
 import math
+from fractions import Fraction
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -15,6 +16,7 @@ from cudaq_pulse.quantum_systems.drift import (
     Drift,
     LogWalk,
     OrnsteinUhlenbeck,
+    ParameterDrift,
     RandomWalk,
     Telegraph,
     _key,
@@ -43,6 +45,42 @@ def named_samples(seed, name, calibrated, law, ages):
     return [[age, law._value(calibrated, age, path)] for age in ages]
 
 
+def parameter_defaults():
+    qudit = PhysicalQudit(
+        index=0,
+        frequency_hz=5e9,
+        anharmonicity_hz=-200e6,
+        t1_us=30.0,
+        t2_star_us=20.0,
+        drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.25),
+    )
+    system = pulse.quantum_system(name="parameter-drift-reference", qudits={0: qudit})
+    seed = 401
+    drift = Drift({0: ParameterDrift()}, seed=seed)
+    points = []
+    for age in [3600.0, 0.0, 7200.0, 600.0, 3600.0, 0.5]:
+        true = drift(system, age * pulse.s).true_qudits[0]
+        points.append([age, true.frequency_hz, true.t1_us, true.drive.amplitude_scale_rad_per_ns])
+    return {
+        "seed": seed,
+        "points": points,
+        "snapshot": str(drift(system, 1.25 * pulse.s)),
+    }
+
+
+def law_display():
+    fractional = pulse.Time(Fraction(1230001, 1000))
+    return [
+        repr(Telegraph(0.25, fractional)),
+        repr(OrnsteinUhlenbeck(20e3, fractional)),
+        repr(RandomWalk(12.5, fractional)),
+        repr(LogWalk(0.15, fractional)),
+        repr(ConstantRate(3e-5, fractional)),
+        repr(ParameterDrift()),
+        repr(ParameterDrift(frequency=None, t1=Telegraph(0.25, fractional), amplitude=None)),
+    ]
+
+
 def fixture():
     # Include reversals, window boundaries, and a short dwell read an hour later.
     telegraph_inputs = [
@@ -69,6 +107,8 @@ def fixture():
         ),
     ]
     return {
+        "law_display": law_display(),
+        "parameter_defaults": parameter_defaults(),
         "telegraphs": [
             {
                 "seed": seed,

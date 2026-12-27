@@ -17,7 +17,7 @@ fn main() -> ExampleResult {
     let backend = toy_isa::ToyBackend;
     let artifact = backend.emit(&bytes)?;
     println!("{artifact}");
-    println!("{}", backend.validate()?);
+    println!("{}", backend.validate()?.summary());
 
     let idle = backend.run(&artifact)?;
     assert_eq!(idle.iter().filter(|step| step.plays()).count(), 3);

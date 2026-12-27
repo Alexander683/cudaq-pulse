@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::{
     ClassicalIqCall, Error, Module, Scheduled,
     export::{CallManifest, ControllerCall, ExportOptions, ManifestFunction},
-    formatting::PythonGeneral,
+    formatting::{PythonFloat, PythonGeneral},
     simulation::{ClassicalHandler, ClassicalStop, Measurement, Sampler},
     wire::{Part, Request, Response, Schema, Value},
 };
@@ -40,6 +40,18 @@ pub struct Transport {
     /// Mean exponential jitter in nanoseconds, or zero for no jitter.
     #[doc = include_str!("../python_links/classical/emulation/Transport/jitter_ns.md")]
     pub jitter_ns: f64,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Transport(fixed_ns={}, bytes_per_ns={}, jitter_ns={})",
+            PythonFloat(self.fixed_ns),
+            PythonFloat(self.bytes_per_ns),
+            PythonFloat(self.jitter_ns)
+        )
+    }
 }
 
 impl Transport {
@@ -301,7 +313,14 @@ impl Channel for InProcess<'_> {
         let answer = handler(&inputs);
         let service_ns = start.elapsed().as_secs_f64() * 1e9;
         let (status, payload) = match answer {
-            Ok(answer) => (0, pack(schema, Part::Results, &answer)?),
+            Ok(answer) => {
+                let payload = pack(schema, Part::Results, &answer).map_err(|error| {
+                    schema
+                        .answer_length_mismatch(&function.name, &answer)
+                        .map_or(error, invalid)
+                })?;
+                (0, payload)
+            }
             Err(Error::ClassicalNotReady) => (NOT_READY, Vec::new()),
             Err(error) => return Err(error),
         };
@@ -676,7 +695,7 @@ impl Run<'_, '_> {
                     .sum::<usize>();
                 values.resize(1 + answer_count, 0.0);
             } else {
-                values.extend(stop.answer(&answer)?);
+                values.extend(stop.answer(&call.function, &answer)?);
             }
         }
         let bound =

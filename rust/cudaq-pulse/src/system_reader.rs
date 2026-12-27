@@ -665,6 +665,9 @@ impl Reader {
         Some(DispersiveReadout {
             frequency,
             fields: normalized.as_object().unwrap().clone(),
+            phase_rad: fields.get("phase_rad").and_then(finite).unwrap_or_default(),
+            delay_ns: fields.get("delay_ns").and_then(finite).unwrap_or_default(),
+            loss_db: fields.get("loss_db").and_then(finite).unwrap_or_default(),
         })
     }
 
@@ -1236,7 +1239,7 @@ fn pair_text(value: &str) -> Option<[i64; 2]> {
     (a != b && a >= 0 && b >= 0).then_some([a, b])
 }
 
-fn confusion_numbers(data: &Value) -> Option<Vec<Vec<f64>>> {
+pub(super) fn confusion_numbers(data: &Value) -> Option<Vec<Vec<f64>>> {
     data.as_array()?
         .iter()
         .map(|row| row.as_array()?.iter().map(Value::as_f64).collect())
@@ -1334,7 +1337,8 @@ impl Reader {
         qudits: &BTreeMap<i64, PhysicalQudit>,
         readout: bool,
     ) -> Vec<Value> {
-        let mut seen = BTreeSet::new();
+        let mut unnamed_carriers = BTreeSet::new();
+        let mut names = BTreeSet::new();
         let mut lines = self.list(input, path).to_vec();
         for (index, item) in lines.iter_mut().enumerate() {
             let location = format!("{path}[{index}]");
@@ -1343,6 +1347,14 @@ impl Reader {
                 self.invalid(&location, "invalid line record");
                 continue;
             }
+            let named = if let Some(name) = item["name"].as_str() {
+                if !names.insert(name.to_owned()) {
+                    self.invalid(&format!("{location}.name"), "line name is already used");
+                }
+                true
+            } else {
+                false
+            };
             if let Some(line) = item.as_object_mut() {
                 if let Some(delay) = line.get_mut("delay_ns") {
                     match finite(delay) {
@@ -1381,11 +1393,13 @@ impl Reader {
                     }
                 }
             }
-            for id in carriers {
+            for (position, &id) in carriers.iter().enumerate() {
                 if !qudits.contains_key(&id) && !self.rejected_qudits.contains(&id) {
                     self.invalid(&location, "line reaches a qudit outside the system");
                 }
-                if !seen.insert(id) {
+                if (!named && !unnamed_carriers.insert(id))
+                    || (named && carriers[..position].contains(&id))
+                {
                     self.invalid(&location, "qudit is already reached by this kind of line");
                 }
             }
@@ -1479,13 +1493,60 @@ impl Reader {
                 }
                 if controller
                     .get("acquisition_stop_dead_cycles")
-                    .is_some_and(|value| {
-                        crate::controller::acquisition_stop_dead_cycles(value).is_none()
-                    })
+                    .is_some_and(|value| crate::controller::nonnegative_count(value).is_none())
                 {
                     self.invalid(
                         &format!("{base}.acquisition_stop_dead_cycles"),
                         "must be a nonnegative whole number of cycles",
+                    );
+                }
+                if let Some(value) = controller.get("waveform_memory") {
+                    use crate::controller::WaveformMemoryScope;
+                    match WaveformMemoryScope::from_value(value) {
+                        Some(WaveformMemoryScope::PerLine) => {
+                            if let Some(fields) = normalized["controllers"][0].as_object_mut() {
+                                fields.remove("waveform_memory");
+                            }
+                        }
+                        Some(WaveformMemoryScope::Shared) => {}
+                        None => self.invalid(
+                            &format!("{base}.waveform_memory"),
+                            "must be 'per_line' or 'shared'",
+                        ),
+                    }
+                }
+                for (field, unit) in [
+                    ("waveform_memory_samples", "samples"),
+                    ("max_frequencies_per_line", "frequencies"),
+                    ("max_pulses", "pulses"),
+                ] {
+                    let Some(value) = controller.get(field).filter(|value| !value.is_null()) else {
+                        continue;
+                    };
+                    let count = crate::controller::nonnegative_count(value)
+                        .and_then(|count| i64::try_from(count).ok())
+                        .filter(|&count| count > 0);
+                    if let Some(count) = count {
+                        normalized["controllers"][0][field] = json!(count);
+                    } else {
+                        self.invalid(
+                            &format!("{base}.{field}"),
+                            &format!("must be a positive whole number of {unit} or null"),
+                        );
+                    }
+                }
+                if controller
+                    .get("max_amplitude")
+                    .filter(|value| !value.is_null())
+                    .is_some_and(|value| {
+                        !value
+                            .as_f64()
+                            .is_some_and(|bound| bound.is_finite() && bound > 0.0)
+                    })
+                {
+                    self.invalid(
+                        &format!("{base}.max_amplitude"),
+                        "must be a finite positive number or null",
                     );
                 }
                 for field in ["drive_lines", "readout_lines"] {
@@ -1855,6 +1916,27 @@ fn calibration_reference(
     None
 }
 
+pub(super) fn read_drifted_qudit(
+    input: &Value,
+    carrier: i64,
+) -> Result<PhysicalQudit, SystemError> {
+    let mut reader = Reader::default();
+    let qudit = reader.qudit(input, carrier as usize);
+    match qudit {
+        Some(qudit) if reader.problems.is_empty() => Ok(qudit),
+        _ => Err(SystemError::Definition(reader.problems)),
+    }
+}
+
+pub(super) fn read_dispersive(input: &Value) -> Result<DispersiveReadout, SystemError> {
+    let mut reader = Reader::default();
+    let readout = reader.readout(input, "readout");
+    match readout {
+        Some(readout) if reader.problems.is_empty() => Ok(readout),
+        _ => Err(SystemError::Definition(reader.problems)),
+    }
+}
+
 pub(super) fn read(input: &Value) -> Result<QuantumSystem, SystemError> {
     read_with_backends(input, &|_, _| false)
 }
@@ -2180,6 +2262,7 @@ fn read_definition(
         link_order,
         definitions,
         source_calibration,
+        rabi_responses: Default::default(),
         compile_data,
     };
     let calibrated = match &system.compile_data {

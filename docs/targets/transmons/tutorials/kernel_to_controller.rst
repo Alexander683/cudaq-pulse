@@ -381,8 +381,9 @@ Validate it
 
 .. lang-only:: rust
 
-   The example's ``validate_text`` runs the same corpus, checking that each
-   program emits the expected instructions or returns the expected refusal.
+   ``BackendRegistry::validate`` resolves the named backend and compiles the
+   corpus for its controller. The report records which programs the backend
+   emitted or refused and whether the validation succeeded.
 
 .. code-block:: python
 

@@ -54,7 +54,7 @@ implementation: simulation and emulation run it in place of the service.
 
 .. lang-only:: rust
 
-   The Rust builder declares the wire types and link index directly. A
+   The Rust example declares the wire types and link index directly. A
    declaration gives the scheduler the service's latency and result shape.
 
 A parameter is one of:
@@ -130,6 +130,13 @@ fixed-size signature ``pulse.Bits`` takes measurement outcomes and
 ``list[int]`` plain numbers. A length is a positive whole number; a list
 result without one takes its length from the body, per version. Functions
 whose lengths come from their calls need none of this.
+
+.. lang-only:: rust
+
+   Declare a ``ClassicalFunction`` for each compiled signature. A
+   mismatched argument length reports the function, argument position,
+   declared wire type, and supplied count. A callback list with the wrong
+   length identifies the compiled function and result field.
 
 **Dispatch keys.** Each request carries the key its service is registered
 under: the 32-bit FNV-1a hash of the compiled name
@@ -834,11 +841,10 @@ the age as a name of its own:
 
 .. lang-only:: rust
 
-   ``DriftParameter`` identifies an independent history. Read each history
-   with ``at(calibrated, &age)``. The Rust example plays the same compiled
-   Ramsey program each batch with the drifted frame frequency of qudit 0.
-   The readout and coupling values are available to programs that use those
-   carriers.
+   ``DriftParameter`` identifies an independent history. ``Drift::at``
+   returns the true qudit and coupling values for the batch. The Rust example
+   passes the drifted frequency of qudit 0 to the same compiled Ramsey program
+   each time. Its snapshot also exposes the readout and coupling values.
 
 Laws are keyed as ``replace`` names the values: a qudit by its index, then
 its fields (``"frequency_hz"``, ``"t1_us"``, ``"t2_star_us"``,
@@ -979,6 +985,7 @@ What it costs the controller
 
    50 calls, 65 request bytes and 48 answer bytes per call
    Most expensive of 50 observed paths: 86 operations, 182 cycles, 728 ns at 0.25 GHz
+   Peak concurrent processor calls: 2
    controller link: 57 calls, 2 of 4 slots, 6244 bytes per shot
 
 .. lang-only:: rust

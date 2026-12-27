@@ -155,8 +155,8 @@ One kernel under each policy
 The kernel plays one calibrated π pulse on D1, two on D2 and one long
 Gaussian pulse on D3. A ``sync`` then lines the three up, D3 is read out,
 and a π pulse flips it back if it read 1. The long pulse's values are
-kernel arguments in Python. The Rust builder takes the long pulse's width
-and sigma when it records the kernel, and binds the amplitude at lowering.
+kernel arguments in Python. The Rust kernel records the long pulse's width
+and sigma and binds the amplitude at lowering.
 
 .. lang-only:: rust
 

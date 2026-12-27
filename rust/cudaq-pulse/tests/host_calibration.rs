@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use cudaq_pulse::ErrorKind;
 use cudaq_pulse::classical::calibration::*;
 use cudaq_pulse::controller::{OpClass, OpCycles};
 use serde::Deserialize;
@@ -55,6 +56,28 @@ fn adaptive_t1_observation_preserves_early_return_and_short_circuiting() {
     );
 }
 
+#[test]
+fn calibration_prior_diagnostics_match_python() {
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    for (name, error) in [
+        (
+            "calibration_gamma_prior",
+            t1_update(-0.0, 10.0, true, 5.0).unwrap_err(),
+        ),
+        (
+            "calibration_gaussian_prior",
+            frequency_update(0.0, -1e-5, true, 5.0, 0.0).unwrap_err(),
+        ),
+    ] {
+        assert_eq!(oracle[name]["kind"], "InvalidValueError");
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert_eq!(error.to_string(), oracle[name]["message"].as_str().unwrap());
+    }
+}
+
 #[track_caller]
 fn equal(actual: f64, expected: f64) {
     let difference = (actual - expected).abs();
@@ -103,6 +126,36 @@ fn check_pack(values: &[f64], expected: &[Option<f64>]) {
     }
 }
 
+fn check_golden_state(state: &GoldenSection, expected: &[Option<f64>]) {
+    check_pack(&state.as_floats(), expected);
+    check_pack(
+        &[
+            state.lo(),
+            state.hi(),
+            state.c(),
+            state.d(),
+            state.fc(),
+            state.fd(),
+            state.tolerance(),
+        ],
+        expected,
+    );
+}
+
+fn check_simplex_state(state: &NelderMead, expected: &[Option<f64>]) {
+    check_pack(&state.as_floats(), expected);
+    let mut fields: Vec<_> = state.simplex().flatten().copied().collect();
+    fields.extend(state.costs());
+    fields.extend([
+        f64::from(state.stage()),
+        state.index() as f64,
+        state.tolerance(),
+    ]);
+    fields.extend_from_slice(state.trial());
+    fields.push(state.trial_cost());
+    check_pack(&fields, expected);
+}
+
 #[test]
 fn optimizer_states_and_steps_match_python() {
     let oracle: SearchOracle = serde_json::from_str(include_str!(
@@ -110,14 +163,23 @@ fn optimizer_states_and_steps_match_python() {
     ))
     .unwrap();
     let mut state = GoldenSection::start(0.0, 1.0, 1e-4).unwrap();
-    check_pack(&state.as_floats(), &oracle.golden.initial);
+    check_golden_state(&state, &oracle.golden.initial);
     let mut final_point = state.next_point();
     for step in oracle.golden.steps {
         let (updated, point, done) = golden_section_step(state, step.cost);
-        check_pack(&updated.as_floats(), &step.state);
         equal(point, step.next);
         assert_eq!(done, step.done);
+        assert_eq!(updated.converged(), step.done);
+        equal(
+            if done {
+                updated.best()
+            } else {
+                updated.next_point()
+            },
+            step.next,
+        );
         state = GoldenSection::from_floats(&updated.as_floats()).unwrap();
+        check_golden_state(&state, &step.state);
         final_point = point;
     }
     let (settled, point, done) = golden_section_step(state, 1000.0);
@@ -133,17 +195,28 @@ fn optimizer_states_and_steps_match_python() {
     for case in oracle.simplex {
         let dim = case.x0.len();
         let mut state = NelderMead::start(&case.x0, case.step, case.tolerance).unwrap();
-        check_pack(&state.as_floats(), &case.trajectory.initial);
+        assert_eq!(state.dim(), dim);
+        assert_eq!(NelderMead::size(dim), Some(case.trajectory.initial.len()));
+        check_simplex_state(&state, &case.trajectory.initial);
         for step in case.trajectory.steps {
             let (updated, next, done) = nelder_mead_step(state, step.cost);
             assert_eq!(next.len(), step.next.len());
-            for (actual, expected) in next.into_iter().zip(step.next) {
+            for (actual, &expected) in next.into_iter().zip(&step.next) {
                 equal(actual, expected);
             }
-            let packed = updated.as_floats();
-            check_pack(&packed, &step.state);
             assert_eq!(done, step.done);
-            state = NelderMead::from_floats(&packed, dim).unwrap();
+            assert_eq!(updated.converged(), step.done);
+            let selected = if done {
+                updated.best()
+            } else {
+                updated.next_point()
+            };
+            assert_eq!(selected.len(), step.next.len());
+            for (&actual, &expected) in selected.iter().zip(&step.next) {
+                equal(actual, expected);
+            }
+            state = NelderMead::from_floats(&updated.as_floats(), dim).unwrap();
+            check_simplex_state(&state, &step.state);
         }
         assert!(state.converged());
     }
