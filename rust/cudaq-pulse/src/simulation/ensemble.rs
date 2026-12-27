@@ -1434,13 +1434,88 @@ impl Sampler {
     }
 }
 
+pub(super) fn with_simulation_options<T>(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+    run: impl FnOnce(&SimOptions<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let infer_modes = options.program.modes.is_empty();
+    if !infer_modes && !options.program.level_counts.is_empty() {
+        return run(options);
+    }
+    let scheduled_carriers;
+    let modes = if infer_modes {
+        scheduled_carriers = program.simulation_carriers()?;
+        scheduled_carriers.as_slice()
+    } else {
+        options.program.modes
+    };
+    let target = program.target();
+    let carrier_slots = target.qudit_frequencies_hz().len();
+    let infer_thermal = infer_modes && options.program.thermal_populations.is_empty();
+    let mut levels = vec![0; carrier_slots];
+    let mut thermal = if infer_thermal {
+        vec![0.0; carrier_slots]
+    } else {
+        Vec::new()
+    };
+    for &carrier in modes {
+        let (default_levels, default_thermal) =
+            target.simulation_defaults(carrier).ok_or_else(|| {
+                invalid(format!(
+                    "physical carrier {carrier} has no simulation model"
+                ))
+            })?;
+        let slot = carrier as usize;
+        levels[slot] = match options.program.level_counts.get(slot) {
+            Some(&count) if count != 0 => count,
+            _ => i64::try_from(default_levels)
+                .map_err(|_| invalid("the simulation level count exceeds the supported range"))?,
+        };
+        if infer_thermal {
+            thermal[slot] = default_thermal;
+        }
+    }
+    run(&SimOptions {
+        program: CpuProgramOptions {
+            modes,
+            level_counts: &levels,
+            thermal_populations: if infer_thermal {
+                &thermal
+            } else {
+                options.program.thermal_populations
+            },
+            ..options.program
+        },
+        ..*options
+    })
+}
+
 /// Evolve a scheduled program, following measurements and evaluating its expectations.
 ///
 /// Rust-recorded loops with host callbacks use a separate schedule with a
 /// submit site for each iteration. Imported schedules and schedules edited
 /// with idle fills require a distinct submit site per callback execution.
+///
+/// Leave the modes empty to use the program's physical carriers in increasing
+/// order. With inferred modes, missing or zero level counts use the target's
+/// model, and an unspecified initial state uses its thermal populations.
+/// Targets loaded from compiler-only JSON supply two levels and zero thermal
+/// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
+    if options.shots_count == Some(0) {
+        return Err(invalid("shots_count must be a positive int, got 0"));
+    }
+    with_simulation_options(program, options, |options| {
+        simulate_resolved(program, options)
+    })
+}
+
+fn simulate_resolved(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
             "the ensemble determines measurement paths from the schedule",
@@ -1451,9 +1526,6 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         .is_some_and(|step| !(step.is_finite() && step > 0.0))
     {
         return Err(invalid("dt_ns must be finite and positive"));
-    }
-    if options.shots_count == Some(0) {
-        return Err(invalid("shots_count must be a positive int, got 0"));
     }
     if options.dt_ns.is_some() && options.program.steps != 0 {
         return Err(invalid("choose dt_ns or a fixed step count"));

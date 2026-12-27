@@ -444,6 +444,17 @@ impl Scheduled {
         &self.module
     }
 
+    pub(crate) fn simulation_carriers(&self) -> Result<Vec<i64>, Error> {
+        let mut carriers = self.module.events(-1)?.qudits_by_line;
+        carriers.retain(|carrier| *carrier >= 0);
+        if carriers.is_empty() {
+            carriers.extend_from_slice(self.shot_qudits.as_deref().unwrap_or_default());
+        }
+        carriers.sort_unstable();
+        carriers.dedup();
+        Ok(carriers)
+    }
+
     pub(crate) fn prepare_classical_loops(&self) -> Result<Option<Self>, Error> {
         let Some(source) = &self.callback_source else {
             return Ok(None);

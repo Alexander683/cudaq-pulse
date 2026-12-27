@@ -10,9 +10,11 @@ import numpy as np
 import pytest
 
 from .make_simulation_ensemble_goldens import (
+    DEFAULTS_GOLDEN,
     GOLDEN,
     OPTIONS_GOLDEN,
     SYSTEM,
+    default_options_oracle,
     delayed_readout,
     option_case,
     option_results,
@@ -60,6 +62,17 @@ def test_simulation_options_match_python():
     )
     for name in ("mixed", "cutoff", "near_limit"):
         assert results[name].records is None
+
+
+def test_simulation_defaults_match_python():
+    expected = json.loads(DEFAULTS_GOLDEN.read_text(encoding="utf-8"))
+    actual = default_options_oracle()
+    for name, case in expected["cases"].items():
+        observed = actual["cases"][name]
+        assert observed["qudits"] == case["qudits"]
+        assert observed["dims"] == case["dims"]
+        assert observed["times_ns"] == case["times_ns"]
+        np.testing.assert_allclose(observed["density"], case["density"], atol=1e-9, rtol=0)
 
 
 @pytest.mark.parametrize(

@@ -733,6 +733,16 @@ impl Target {
         self.system_readout_crosstalk = data;
     }
 
+    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<(usize, f64)> {
+        self.carrier_ids().binary_search(&carrier).ok()?;
+        Some(
+            self.shot_hardware
+                .as_ref()
+                .and_then(|hardware| hardware.simulation_defaults(carrier))
+                .unwrap_or((crate::system::ModelKind::Generic.default_levels(), 0.0)),
+        )
+    }
+
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
         let hardware = self.shot_hardware.get_or_insert_with(Default::default);
         Arc::make_mut(hardware).set_system(system);

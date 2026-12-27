@@ -74,6 +74,7 @@ struct RelaxationQudit {
     label: String,
     t1_us: f64,
     thermal_population: f64,
+    levels: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,10 +132,16 @@ impl ShotHardware {
                         label: qudit.label.clone(),
                         t1_us,
                         thermal_population: qudit.thermal_population,
+                        levels: system.model().levels_of(index),
                     },
                 )
             })
             .collect();
+    }
+
+    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<(usize, f64)> {
+        let qudit = self.relaxation.get(&carrier)?;
+        Some((qudit.levels, qudit.thermal_population))
     }
 
     pub(crate) fn has_relaxation(&self) -> bool {
