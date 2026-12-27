@@ -218,6 +218,7 @@ impl CompileError {
     }
 
     /// Return the stable diagnostic code, when one was assigned.
+    #[doc = include_str!("python_links/CompileError/error_code.md")]
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native { error, .. } => error.error_code(),

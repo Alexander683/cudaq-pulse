@@ -9,6 +9,7 @@ use crate::formatting::PythonString;
 
 /// Diagnostic for a float argument explicitly used during kernel recording.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[doc = include_str!("../python_links/SpecializationWarning.md")]
 pub struct SpecializationWarning {
     /// Name of the host argument whose value was needed.
     pub parameter: &'static str,

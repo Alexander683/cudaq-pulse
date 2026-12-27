@@ -68,8 +68,9 @@ test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::arithmetic_on_rust_times_ma
 [constructs.numeric_parameters]
 python = "A runtime float parameter through + - * / and negation; any other use makes it static, with a PulseWarning"
 source = "kernels.rst:841-853, :924-928"
-rust = "Param<f64>::expr records arithmetic, and a plain f64 kernel argument specializes explicitly. Both packed forms match Python. A specialization warning is pending."
-status = "pending"
+rust = "Param<f64>::expr records runtime arithmetic. Param::<f64>::static_value explicitly specializes a host float and makes a typed warning available with its kernel source line. Both packed forms and the explicit warning text match Python."
+status = "done"
+test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::numeric_runtime_and_host_parameters_match_python; rust/cudaq-pulse/src/kernel_macro_corpus.rs::explicit_specialization_warning_matches_python_text_and_reports_its_rust_location"
 
 [constructs.runtime_lengths]
 python = "Runtime wait and waveform lengths, with bounds="

@@ -366,8 +366,10 @@ pub enum ErrorKind {
     #[doc = include_str!("python_links/ErrorKind/ControllerLimit.md")]
     ControllerLimit,
     /// The requested operation does not support this configuration.
+    #[doc = include_str!("python_links/ErrorKind/Unsupported.md")]
     Unsupported,
     /// A scheduled operation or associated service failed during execution.
+    #[doc = include_str!("python_links/ErrorKind/Execution.md")]
     Execution,
     /// An internal error or invalid native-library output.
     Internal,

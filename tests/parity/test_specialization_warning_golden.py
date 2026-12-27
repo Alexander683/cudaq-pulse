@@ -8,6 +8,7 @@ import warnings
 from pathlib import Path
 
 import cudaq_pulse as pulse
+from cudaq_pulse._errors import _SpecializationWarning
 
 GOLDEN = Path(__file__).with_name("specialization_warning.json")
 SOURCE = """\
@@ -29,6 +30,7 @@ def fixture():
         compiled.lower(qudit, -0.25)
         compiled.lower(qudit, -0.375)
     (warning,) = [w for w in caught if issubclass(w.category, pulse.PulseWarning)]
+    assert warning.category is _SpecializationWarning
     assert issubclass(warning.category, RuntimeWarning)
     assert kernel.runtime_parameters == ()
     assert f"at line {line}," in str(warning.message)

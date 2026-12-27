@@ -57,12 +57,15 @@ pub enum ProblemKind {
 #[doc = include_str!("python_links/system/Problem.md")]
 pub struct Problem {
     /// Location of the entry in the system document.
+    #[doc = include_str!("python_links/system/Problem/path.md")]
     pub path: String,
     /// Category of the validation failure.
     pub kind: ProblemKind,
     /// Explanation of the problem at this path.
+    #[doc = include_str!("python_links/system/Problem/message.md")]
     pub message: String,
     /// A suggested correction, when one is available.
+    #[doc = include_str!("python_links/system/Problem/fix.md")]
     pub fix: Option<String>,
 }
 
@@ -86,6 +89,7 @@ pub enum SystemError {
 
 impl SystemError {
     /// Return the validation problems, or an empty slice for other errors.
+    #[doc = include_str!("python_links/system/SystemError/problems.md")]
     pub fn problems(&self) -> &[Problem] {
         match self {
             Self::Definition(problems) => problems,

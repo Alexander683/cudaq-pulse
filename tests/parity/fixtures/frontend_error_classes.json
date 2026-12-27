@@ -30,7 +30,13 @@
     ]
   },
   "cudaq_pulse._errors.ExecutionError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Execution",
+        "test": "rust/cudaq-pulse/tests/emulation.rs::decoder_not_ready_uses_timeout_and_requires_one_for_an_answer"
+      }
+    ]
   },
   "cudaq_pulse._errors.IndexOutOfRangeError": {
     "status": "pending"
@@ -78,7 +84,13 @@
     "status": "pending"
   },
   "cudaq_pulse._errors.UnsupportedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Unsupported",
+        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime"
+      }
+    ]
   },
   "cudaq_pulse._errors.UpgradeNotice": {
     "status": "pending"
@@ -93,7 +105,13 @@
     "status": "pending"
   },
   "cudaq_pulse._errors._SpecializationWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::SpecializationWarning",
+        "test": "rust/cudaq-pulse/src/kernel_macro_corpus.rs::explicit_specialization_warning_matches_python_text_and_reports_its_rust_location"
+      }
+    ]
   },
   "cudaq_pulse._idle._EmptyFillError": {
     "status": "pending"
