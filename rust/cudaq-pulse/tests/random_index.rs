@@ -278,3 +278,39 @@ fn a_loaded_random_source_keeps_its_range_after_rebind() -> Result<(), Box<dyn s
     }
     Ok(())
 }
+
+#[test]
+fn a_classical_override_loads_without_selecting_a_controller()
+-> Result<(), Box<dyn std::error::Error>> {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/parity/line_delays.json"))?;
+    let target = Target::from_json(cases["mixed"]["target"].to_string())?;
+    let mlir = include_str!("../../../tests/parity/fixtures/load_width.mlir").replacen(
+        "  func.func @shot",
+        r#"  classical.callable @random_index {args = [], device = 0 : i64,
+    dispatch_key = 2231547981 : i64, latency_max_ns = 0.0 : f64,
+    latency_min_ns = 0.0 : f64, latency_nominal_ns = 0.0 : f64,
+    mode = "bounded", results = ["i64"], submit = "eager"}
+  func.func @shot"#,
+        1,
+    );
+    let options = LoadOptions {
+        schedule: Some("asap"),
+        values: &[("width", LoadValue::Integer(16))],
+        ..LoadOptions::new("shot", target.clock_ghz(), 2)
+    };
+    let plain = load(mlir.as_bytes(), &target, &[0, 1], &options)?;
+    let program = load_with_classical(
+        mlir.as_bytes(),
+        &target,
+        &[0, 1],
+        &options,
+        &[random_index(4)?],
+    )?;
+    assert_eq!(plain.events(10)?, program.events(10)?);
+    let error = program
+        .export_emulator(&ExportOptions::new("transmon_surface17", &target), None)
+        .unwrap_err();
+    assert!(error.to_string().contains("pass controller="), "{error}");
+    Ok(())
+}

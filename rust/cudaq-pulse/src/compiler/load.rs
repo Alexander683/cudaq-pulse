@@ -4,14 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use super::{CompileMetrics, Schedule, ScheduleTarget, Scheduled};
 use crate::module::TargetControllerLimits;
 use crate::{
     ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, LatencyMode, LoadOptions,
     LoadValue, LoadedArgument, LoadedArgumentKind, Module, ReadOptions, ScheduleOptions, Target,
-    export::ExportOptions,
 };
 
 /// Load a Pulse MLIR entry on the target's physical carrier IDs, in qudit
@@ -31,7 +28,7 @@ pub fn load(
     carriers: &[i64],
     options: &LoadOptions<'_>,
 ) -> Result<Scheduled, Error> {
-    load_program(bytes, target, carriers, options, BTreeMap::new())
+    load_program(bytes, target, carriers, options, &[], BTreeMap::new())
 }
 
 /// Load an MLIR entry with typed overrides for named classical declarations.
@@ -81,45 +78,30 @@ pub fn load_with_classical(
         latencies: &latencies,
         ..*options
     };
-    let program = load_program(bytes, target, carriers, &options, random_indices)?;
-    validate_classical_overrides(&program, classical)?;
-    Ok(program)
+    load_program(bytes, target, carriers, &options, classical, random_indices)
 }
 
 fn validate_classical_overrides(
-    program: &Scheduled,
+    module: &Module,
     classical: &[ClassicalFunction],
 ) -> Result<(), Error> {
-    let options = ExportOptions {
-        target: None,
-        ..ExportOptions::new("", &program.target.target)
+    let declarations = module.classical_declarations()?;
+    let matches_signature = |stated: &[String], signature: &[ClassicalType]| {
+        stated.len() == signature.len()
+            && stated
+                .iter()
+                .zip(signature)
+                .all(|(field, ty)| *field == ty.descriptor())
     };
-    let bytes = program.module.export_emulator(&options, None)?;
-    let manifest: Value =
-        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidNativeOutput {
-            operation: "load classical declarations",
-            reason: "the native writer returned an invalid manifest",
-        })?;
-    let functions = manifest["manifest"]["functions"].as_array();
     for given in classical {
-        let stated = functions
-            .into_iter()
-            .flatten()
-            .find(|entry| entry["name"] == given.name.as_str())
+        let stated = declarations
+            .iter()
+            .find(|entry| entry.name == given.name)
             .ok_or(Error::InvalidLoadInput(
                 "the loaded program declares no classical function with this name",
             ))?;
-        let matches_signature = |key, signature: &[ClassicalType]| {
-            stated[key].as_array().is_some_and(|fields| {
-                fields.len() == signature.len()
-                    && fields
-                        .iter()
-                        .zip(signature)
-                        .all(|(field, ty)| field == ty.descriptor().as_str())
-            })
-        };
-        if !matches_signature("argument_types", &given.args)
-            || !matches_signature("result_types", &given.results)
+        if !matches_signature(&stated.arguments, &given.args)
+            || !matches_signature(&stated.results, &given.results)
         {
             return Err(Error::InvalidLoadInput(
                 "the classical override has a different wire signature",
@@ -131,7 +113,7 @@ fn validate_classical_overrides(
             LatencyMode::Blocking => "blocking",
         };
         let submit = if given.lazy_submit { "lazy" } else { "eager" };
-        if stated["latency_mode"] != mode || stated["submit"] != submit {
+        if stated.latency_mode != mode || stated.submission_policy != submit {
             return Err(Error::InvalidLoadInput(
                 "the classical override has a different latency mode or submission policy",
             ));
@@ -145,6 +127,7 @@ fn load_program(
     target: &Target,
     carriers: &[i64],
     options: &LoadOptions<'_>,
+    classical: &[ClassicalFunction],
     random_indices: BTreeMap<String, i64>,
 ) -> Result<Scheduled, Error> {
     if carriers.is_empty() {
@@ -182,6 +165,9 @@ fn load_program(
     };
     let parsed = Module::read(bytes, &read)
         .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+    if !classical.is_empty() {
+        validate_classical_overrides(&parsed, classical)?;
+    }
     let schedule_target = ScheduleTarget::new(target, random_indices);
     let (mut program, bindings) = load_entry(&parsed, schedule_target, carriers, options, policy)?;
     if !options.values.is_empty() || !target.calibration_definitions().is_empty() {

@@ -48,6 +48,14 @@ pub struct LoadedArgument {
     pub kind: LoadedArgumentKind,
 }
 
+pub(crate) struct ClassicalDeclaration {
+    pub(crate) name: String,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) results: Vec<String>,
+    pub(crate) latency_mode: String,
+    pub(crate) submission_policy: String,
+}
+
 /// Load one entry from a verified module and apply its overrides.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadOptions<'a> {
@@ -257,6 +265,51 @@ impl Module {
             sys::cqp_module_load_function(self.raw.as_ptr(), &options, &mut out, ptr::null_mut())
         })?;
         Self::from_raw(out, "load module function")
+    }
+
+    pub(crate) fn classical_declarations(&self) -> Result<Vec<ClassicalDeclaration>, Error> {
+        const OPERATION: &str = "read classical declarations";
+        let mut out = sys::cqp_classical_declaration_table {
+            size: mem::size_of::<sys::cqp_classical_declaration_table>(),
+            declarations: ptr::null(),
+            count: 0,
+            storage: sys::cqp_buffer {
+                data: ptr::null(),
+                size: 0,
+            },
+        };
+        // SAFETY: The source module is live and the output is a sized table record.
+        let status = unsafe { sys::cqp_module_classical_declarations(self.raw.as_ptr(), &mut out) };
+        let storage = Buffer(out.storage);
+        check_status(status)?;
+        // SAFETY: Successful calls return initialized rows in the owned storage.
+        let rows = unsafe { storage.column(out.declarations, out.count, OPERATION)? };
+        let spelling = |text: sys::cqp_load_text| -> Result<String, Error> {
+            // SAFETY: Each spelling is an initialized byte string in the buffer.
+            let bytes = unsafe { storage.column(text.data.cast::<u8>(), text.size, OPERATION)? };
+            str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| Error::InvalidNativeOutput {
+                    operation: OPERATION,
+                    reason: "a classical declaration contains non-UTF-8 text",
+                })
+        };
+        let descriptors = |span: sys::cqp_load_text_span| -> Result<Vec<String>, Error> {
+            // SAFETY: Each descriptor span contains initialized views in the buffer.
+            let fields = unsafe { storage.column(span.data, span.size, OPERATION)? };
+            fields.iter().copied().map(spelling).collect()
+        };
+        rows.iter()
+            .map(|row| {
+                Ok(ClassicalDeclaration {
+                    name: spelling(row.name)?,
+                    arguments: descriptors(row.arguments)?,
+                    results: descriptors(row.results)?,
+                    latency_mode: spelling(row.latency_mode)?,
+                    submission_policy: spelling(row.submission_policy)?,
+                })
+            })
+            .collect()
     }
 
     /// Copy the remaining named value arguments in function signature order.
