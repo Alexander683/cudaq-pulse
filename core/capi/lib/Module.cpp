@@ -424,22 +424,21 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
     auto allocated = line.getQudit().getDefiningOp<pulse::QuditAllocOp>();
     return allocated ? allocated.getQuditAttr().getInt() : -1;
   };
-  pulse::GetDriveLineOp root;
+  llvm::DenseMap<int64_t, pulse::GetDriveLineOp> roots;
   for (auto line : block.getOps<pulse::GetDriveLineOp>()) {
-    if (carrier(line) != fill.qudit)
-      continue;
-    if (root || !line.getOthers().empty())
-      throw Unsupported(
-          "an idle fill needs one ordinary drive line for its qudit");
-    root = line;
+    if (const auto id = carrier(line); id >= 0) {
+      auto [entry, unique] = roots.try_emplace(id, line);
+      if (!unique || !line.getOthers().empty())
+        entry->second = {};
+    }
   }
-  if (!root)
+  if (fill.qudit < 0 || !roots.lookup(fill.qudit))
     throw InvalidValue(
         "the idle fill's drive line is absent from the base schedule");
 
   llvm::DenseMap<mlir::Value, pulse::GetDriveLineOp> lines;
   llvm::DenseMap<mlir::Value, pulse::GetDriveLineOp> tones;
-  int64_t previous = fill.start_cycles;
+  llvm::DenseMap<int64_t, int64_t> previousEnds;
   for (auto &op : from.getBody().front()) {
     if (auto line = mlir::dyn_cast<pulse::GetDriveLineOp>(op)) {
       lines[line.getLine()] = line;
@@ -454,9 +453,14 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
       continue;
     }
     auto fetch = lines.lookup(wait ? wait.getLine() : drive.getLine());
-    if (!fetch || !fetch.getOthers().empty() || carrier(fetch) != fill.qudit)
+    if (!fetch || !fetch.getOthers().empty())
       throw Unsupported(
           "an idle fill must use its qudit's ordinary drive line");
+    const int64_t id = carrier(fetch);
+    auto root = id >= 0 ? roots.lookup(id) : pulse::GetDriveLineOp{};
+    if (!root)
+      throw InvalidValue(
+          "an idle fill uses a drive line absent from the base schedule");
     if (drive && (tones.lookup(drive.getTone()) != fetch ||
                   drive->hasAttr("phase_offset") ||
                   drive->hasAttr("frame_phase_offset")))
@@ -467,8 +471,9 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
         offset ? checkedAdd(fill.start_cycles, *offset) : std::nullopt;
     const auto end =
         start && duration ? checkedAdd(*start, *duration) : std::nullopt;
+    auto previous = previousEnds.try_emplace(id, fill.start_cycles).first;
     if (!offset || *offset < 0 || !start || !duration || *duration < 0 ||
-        (drive && *duration == 0) || !end || *start < previous ||
+        (drive && *duration == 0) || !end || *start < previous->second ||
         *end > fill.end_cycles)
       throw InvalidValue("an idle operation is outside its available window");
     if (wait) {
@@ -480,8 +485,11 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
       lines[drive.getUpdatedLine()] = fetch;
       tones[drive.getUpdatedTone()] = fetch;
     }
-    previous = *end;
+    previous->second = *end;
   }
+  if (!previousEnds.contains(fill.qudit))
+    throw Unsupported(
+        "an idle fill must use its selected carrier's drive line");
 }
 
 // A finite f64 value that feeds only the real amplitude of a square cannot

@@ -117,12 +117,22 @@ fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
 #[derive(Deserialize)]
 struct IdleFixture {
     rule_batches: Vec<IdleRuleBatch>,
+    shared_gap_cases: Vec<SharedGapCase>,
     sync_cases: Vec<IdleSyncCase>,
 }
 
 #[derive(Deserialize)]
 struct IdleRuleBatch {
     second_threshold: i64,
+    windows: Vec<(i64, i64, i64, bool)>,
+    pulses: Vec<(i64, i64, i64)>,
+    duration_cycles: i64,
+}
+
+#[derive(Deserialize)]
+struct SharedGapCase {
+    busy_neighbour: bool,
+    competing_fill: bool,
     windows: Vec<(i64, i64, i64, bool)>,
     pulses: Vec<(i64, i64, i64)>,
     duration_cycles: i64,
@@ -249,6 +259,101 @@ fn disjoint_idle_rules_match_python_in_one_schedule() {
         &[early, inspect],
     ] {
         assert!(scheduled.replace_idle_rules(&target, invalid).is_err());
+    }
+}
+
+#[test]
+fn idle_fill_on_a_second_drive_matches_python_and_preserves_busy_lines() {
+    let fixture: IdleFixture =
+        serde_json::from_str(include_str!("../../../tests/parity/idle_replacement.json")).unwrap();
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    #[kernel]
+    fn shared_gap(busy_neighbour: bool) -> BuildResult<()> {
+        let mut a = drive_line(&qudit(0)?)?;
+        let mut b = drive_line(&qudit(1)?)?;
+        let mut c = drive_line(&qudit(2)?)?;
+        let edge = square(40, 0.1)?;
+        drive(&mut a, edge)?;
+        drive(&mut b, edge)?;
+        drive(&mut c, edge)?;
+        sync(&mut a, &mut b, &mut c)?;
+        if busy_neighbour {
+            drive(&mut b, square(80, 0.1)?)?;
+        }
+        drive(&mut c, square(160, 0.1)?)?;
+        sync(&mut a, &mut b, &mut c)?;
+        drive(&mut a, edge)?;
+        drive(&mut b, edge)
+    }
+    #[kernel]
+    fn hold(carrier: i64, window: i64) -> BuildResult<()> {
+        let mut anchor = drive_line(&qudit(carrier)?)?;
+        let mut neighbour = drive_line(&qudit(1)?)?;
+        drive(&mut anchor, square(window, 0.05)?)?;
+        drive(&mut neighbour, square(window, 0.2)?)
+    }
+    #[kernel]
+    fn hold_one_line(carrier: i64, _window: i64) -> BuildResult<()> {
+        let mut line = drive_line(&qudit(carrier)?)?;
+        drive(&mut line, square(80, 0.3)?)
+    }
+
+    let rule = IdleReplacement {
+        threshold_cycles: 160,
+        qudits: Some(&[0]),
+        fill: Some(&hold),
+        ..Default::default()
+    };
+    for reference in fixture.shared_gap_cases {
+        let original = shared_gap(&target, reference.busy_neighbour).unwrap();
+        let original = compile(&original, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let filled = if reference.competing_fill {
+            let competing = IdleReplacement {
+                qudits: Some(&[1]),
+                fill: Some(&hold_one_line),
+                ..rule
+            };
+            original.replace_idle_rules(&target, &[rule, competing])
+        } else {
+            original.replace_idle(&target, &rule)
+        }
+        .unwrap();
+        let status = if reference.busy_neighbour {
+            IdleWindowStatus::OtherCarrierBusy(1)
+        } else {
+            IdleWindowStatus::Filled
+        };
+        assert_eq!(filled.windows[0].status, status);
+        if reference.competing_fill {
+            assert_eq!(
+                filled.windows[1].status,
+                IdleWindowStatus::ConflictingFill(1)
+            );
+        }
+        let windows: Vec<_> = filled
+            .windows
+            .iter()
+            .map(|window| {
+                (
+                    window.interval.qudit,
+                    window.interval.start_cycles,
+                    window.interval.end_cycles,
+                    window.status == IdleWindowStatus::Filled,
+                )
+            })
+            .collect();
+        assert_eq!(windows, reference.windows);
+        assert_eq!(drive_times(&filled.schedule), reference.pulses);
+        assert_eq!(
+            filled.schedule.duration_cycles().unwrap(),
+            reference.duration_cycles
+        );
     }
 }
 

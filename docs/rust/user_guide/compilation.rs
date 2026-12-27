@@ -263,6 +263,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let pair = compile(&idle_pair(&target)?, &CompileOptions::default())?.lower(&[])?;
 
+    // [docs:idle_other_carrier]
+    docs_snippets::region("idle_other_carrier"); // docs:hide
+    #[kernel]
+    fn hold(carrier: i64, window_cycles: i64) {
+        let mut anchor = drive_line(&qudit(carrier)?)?;
+        let mut neighbour = drive_line(&qudit(1)?)?;
+        drive(&mut anchor, square(window_cycles, 0.05)?)?;
+        drive(&mut neighbour, square(window_cycles, 0.2)?)?;
+    }
+
+    let held_pair = pair.replace_idle(
+        &target,
+        &IdleReplacement {
+            threshold_cycles: 40,
+            qudits: Some(&[0]),
+            fill: Some(&hold),
+            ..Default::default()
+        },
+    )?;
+    // [/docs:idle_other_carrier]
+    assert_eq!(held_pair.windows.len(), 1);
+    assert_eq!(held_pair.windows[0].status, IdleWindowStatus::Filled);
+    assert_eq!(
+        held_pair.schedule.duration_cycles()?,
+        pair.duration_cycles()?
+    );
+    let detail = held_pair.schedule.detail()?;
+    for carrier in [0, 1] {
+        assert!(detail.pulses.iter().any(|pulse| {
+            pulse.qudit == Some(carrier)
+                && pulse.start_cycles == Some(40)
+                && pulse.duration_cycles == Some(640)
+        }));
+    }
+
     // [docs:idle_rules]
     docs_snippets::region("idle_rules"); // docs:hide
     #[kernel]
