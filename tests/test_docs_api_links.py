@@ -354,7 +354,10 @@ def test_python_api_entries_link_to_the_rustdoc_counterpart():
     pending = addnodes.desc(domain="py")
     pending += addnodes.desc_signature(ids=["cudaq_pulse.ScheduledKernel"])
     pending += addnodes.desc_content()
-    doctree.extend((matched, pending))
+    operation = addnodes.desc(domain="py")
+    operation += addnodes.desc_signature(ids=["cudaq_pulse.ops.get_move_line"])
+    operation += addnodes.desc_content()
+    doctree.extend((matched, pending, operation))
     api_docs.add_rust_api_links(
         doctree,
         {
@@ -363,6 +366,12 @@ def test_python_api_entries_link_to_the_rustdoc_counterpart():
                 "rust": "cudaq_pulse::KernelBuilder",
             },
             "cudaq_pulse.ScheduledKernel": {"status": "pending"},
+            "cudaq_pulse.ops.get_move_line": {
+                "status": "done",
+                "rust": "cudaq_pulse::kernel",
+                "rust_kind": "operation",
+                "rust_operation": "move_line",
+            },
         },
         "rust/cudaq_pulse/index.html",
         {"cudaq_pulse.Kernel": {"cudaq_pulse.kernel._kernel.Kernel"}},
@@ -372,6 +381,9 @@ def test_python_api_entries_link_to_the_rustdoc_counterpart():
     assert rust[0]["refuri"] == "rust/cudaq_pulse/index.html?search=cudaq_pulse%3A%3AKernelBuilder"
     assert rust[0].astext() == "cudaq_pulse::KernelBuilder"
     assert list(pending.findall(nodes.reference)) == []
+    (link,) = operation.findall(nodes.reference)
+    assert link["refuri"] == "rust/cudaq_pulse/attr.kernel.html#operation-move_line"
+    assert link.astext() == "move_line"
 
 
 @pytest.fixture
