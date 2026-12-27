@@ -1,0 +1,171 @@
+{
+  "calibrated_drive_scale": 0.6910835013244174,
+  "forward_coupling": [
+    0,
+    1
+  ],
+  "isolated_coupling": "qudits 0 and 1 of inline_atom_array are not coupled; qudit 0 has no couplings",
+  "missing_coupling": "qudits 0 and 0 of oscillator are not coupled; qudit 0 couples to 1",
+  "missing_drive": "qudit 7 is not in quantum system 'oscillator'",
+  "neutral-atom.system.json": {
+    "anharmonicities": {
+      "0": null,
+      "1": null,
+      "2": null,
+      "3": null
+    },
+    "attribution": "",
+    "connectivity_graph": {
+      "0": [],
+      "1": [],
+      "2": [],
+      "3": []
+    },
+    "coupling_map": [],
+    "couplings": [],
+    "drive_scale": {
+      "0": 0.012566370614359173,
+      "1": 0.012566370614359173,
+      "2": 0.012566370614359173,
+      "3": 0.012566370614359173
+    },
+    "frequency_frame": "own_carrier",
+    "t1_times": {
+      "0": 150.0,
+      "1": 150.0,
+      "2": 150.0,
+      "3": 150.0
+    },
+    "t2_echo_times": {
+      "0": null,
+      "1": null,
+      "2": null,
+      "3": null
+    },
+    "t2_times": {
+      "0": 4.0,
+      "1": 4.0,
+      "2": 4.0,
+      "3": 4.0
+    },
+    "thermal_populations": {
+      "0": 0.0,
+      "1": 0.0,
+      "2": 0.0,
+      "3": 0.0
+    }
+  },
+  "offset.system.json": {
+    "anharmonicities": {
+      "0": -200000000.0,
+      "2": -200000000.0
+    },
+    "attribution": "",
+    "connectivity_graph": {
+      "0": [
+        2
+      ],
+      "2": [
+        0
+      ]
+    },
+    "coupling_map": [
+      [
+        0,
+        2
+      ]
+    ],
+    "couplings": [
+      [
+        [
+          0,
+          2
+        ],
+        17000000.0
+      ]
+    ],
+    "drive_scale": {
+      "0": 1.0,
+      "2": 1.0
+    },
+    "frequency_frame": "shared_reference",
+    "t1_times": {
+      "0": 0.0,
+      "2": 0.0
+    },
+    "t2_echo_times": {
+      "0": null,
+      "2": null
+    },
+    "t2_times": {
+      "0": 0.0,
+      "2": 0.0
+    },
+    "thermal_populations": {
+      "0": 0.0,
+      "2": 0.0
+    }
+  },
+  "oscillator.system.json": {
+    "anharmonicities": {
+      "0": -150000000.0,
+      "1": null
+    },
+    "attribution": "Inline system parity corpus",
+    "connectivity_graph": {
+      "0": [
+        1
+      ],
+      "1": [
+        0
+      ]
+    },
+    "coupling_map": [
+      [
+        0,
+        1
+      ]
+    ],
+    "couplings": [
+      [
+        [
+          0,
+          1
+        ],
+        13000000.0
+      ]
+    ],
+    "drive_scale": {
+      "0": 0.23,
+      "1": 1.0
+    },
+    "frequency_frame": "absolute",
+    "t1_times": {
+      "0": {
+        "(1, 0)": 24.0,
+        "(2, 1)": 12.0
+      },
+      "1": 0.0
+    },
+    "t2_echo_times": {
+      "0": {
+        "(0, 1)": 21.0
+      },
+      "1": null
+    },
+    "t2_times": {
+      "0": {
+        "(0, 1)": 13.0
+      },
+      "1": 0.0
+    },
+    "thermal_populations": {
+      "0": 0.0,
+      "1": 0.013
+    }
+  },
+  "reverse_coupling": [
+    0,
+    1
+  ]
+}
