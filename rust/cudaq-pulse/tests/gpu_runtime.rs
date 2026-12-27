@@ -72,7 +72,7 @@ fn missing_explicit_gpu_runtime_is_a_load_error() {
 #[test]
 fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
     use cudaq_pulse::{
-        Argument, CompileOptions, Error, ErrorKind, Kernel, Param, Target, compile,
+        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, Target, compile, kernel,
         simulation::CpuProgramOptions,
     };
 
@@ -80,15 +80,16 @@ fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
         "../../../tests/parity/targets/atom_array.json"
     ))
     .unwrap();
+    #[kernel]
+    fn target_model() -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut line = drive_line(&atom)?;
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let pulse = square(2, &amplitude)?;
+        drive(&mut line, pulse)
+    }
     let schedule = |target: &Target| {
-        let kernel = Kernel::new("target_model", target, |builder| {
-            let atom = builder.qudit(0)?;
-            let mut line = builder.drive_line(&atom)?;
-            let amplitude = Param::<f64>::new(0, "amplitude");
-            let pulse = builder.square(2, &amplitude)?;
-            builder.drive(&mut line, pulse)
-        })
-        .unwrap();
+        let kernel = target_model(target).unwrap();
         compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[Argument::Float(0.0)])
@@ -159,7 +160,9 @@ fn runtime_abi_and_device_checks_do_not_require_cuda() {
 #[test]
 #[ignore = "requires a working NVIDIA GPU and cuDensityMat runtime"]
 fn native_gpu_agrees_with_cpu_on_a_scheduled_program() {
-    use cudaq_pulse::{CompileOptions, Kernel, NS, Target, compile, simulation::CpuProgramOptions};
+    use cudaq_pulse::{
+        BuildResult, CompileOptions, NS, Target, compile, kernel, simulation::CpuProgramOptions,
+    };
 
     let gpu = GpuRuntime::load().unwrap();
     assert!(gpu.device_count() > 0 && gpu.cudensitymat_version() > 0);
@@ -167,15 +170,15 @@ fn native_gpu_agrees_with_cpu_on_a_scheduled_program() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let pi_over_two = std::f64::consts::FRAC_PI_2;
-    let kernel = Kernel::new("gpu_rabi", &target, |builder| {
-        let q = builder.qudit(0)?;
-        let mut line = builder.drive_line(&q)?;
-        let wave = builder.square(NS.checked_scale(20.0)?, pi_over_two / 20.0)?;
-        builder.drive(&mut line, wave)?;
-        builder.wait(&mut line, NS.checked_scale(5.0)?)
-    })
-    .unwrap();
+    #[kernel]
+    fn gpu_rabi() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        let wave = square(NS.checked_scale(20.0)?, std::f64::consts::FRAC_PI_2 / 20.0)?;
+        drive(&mut line, wave)?;
+        wait(&mut line, NS.checked_scale(5.0)?)
+    }
+    let kernel = gpu_rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let scheduled = compiled.lower(&[]).unwrap();
     let options = CpuProgramOptions {

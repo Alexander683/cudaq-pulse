@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Scheduled, Target, compile,
+    BuildResult, CompileOptions, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, Complex64, CpuProgramOptions, ReadoutAssignment, SimOptions,
         SimulationResult, qubit_gate_metrics, simulate,
@@ -21,7 +21,7 @@ struct Fixture {
 fn a_bare_kernel_pads_unreached_loop_readouts() -> Result<(), Box<dyn std::error::Error>> {
     use std::collections::BTreeMap;
 
-    use cudaq_pulse::{ExitWhen, LoopExit, LoopMode, kernel};
+    use cudaq_pulse::{ExitWhen, LoopExit, LoopMode};
 
     #[kernel]
     fn until_zero(exit: LoopExit) {
@@ -81,12 +81,13 @@ fn qubit_gate_metrics_rotate_the_output_into_the_requested_reference() {
     )))
     .unwrap();
     let target = Target::from_json(fixture.target.to_string()).unwrap();
-    let idle = Kernel::new("gate_reference", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        builder.wait(&mut line, 8)
-    })
-    .unwrap();
+    #[kernel]
+    fn gate_reference() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        wait(&mut line, 8)
+    }
+    let idle = gate_reference(&target).unwrap();
     let program = compile(&idle, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -125,22 +126,21 @@ fn active_reset_follows_either_readout_path() {
     )))
     .unwrap();
     let target = Target::from_json(fixture.target.to_string()).unwrap();
-    let kernel = Kernel::new("active_reset", &target, |builder| {
-        let q = builder.qudit(0)?;
-        let mut d = builder.drive_line(&q)?;
-        let mut r = builder.readout_line(&q)?;
-        let readout = builder.square(32, 0.05)?;
-        let measured = builder.readout(&mut r, readout)?;
-        builder.sync(&mut [(&mut d).into(), (&mut r).into()])?;
-        builder.if_(measured, |builder, excited| {
-            if excited {
-                let inversion = builder.square(40, std::f64::consts::PI / 20.0)?;
-                builder.drive(&mut d, inversion)?;
-            }
-            Ok(())
-        })
-    })
-    .unwrap();
+    #[kernel]
+    fn active_reset() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        let probe = square(32, 0.05)?;
+        let measured = readout(&mut r, probe)?;
+        sync(&mut d, &mut r)?;
+        if measured {
+            let inversion = square(40, std::f64::consts::PI / 20.0)?;
+            drive(&mut d, inversion)?;
+        }
+        Ok(())
+    }
+    let kernel = active_reset(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let scheduled = compiled.lower(&[]).unwrap();
     let settings = CpuProgramOptions {
@@ -265,12 +265,13 @@ fn relaxation_preserves_the_thermal_state() {
     )))
     .unwrap();
     let target = Target::from_json(fixture.target.to_string()).unwrap();
-    let kernel = Kernel::new("thermal_wait", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        builder.wait(&mut drive, 200)
-    })
-    .unwrap();
+    #[kernel]
+    fn thermal_wait() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        wait(&mut line, 200)
+    }
+    let kernel = thermal_wait(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let scheduled = compiled.lower(&[]).unwrap();
     let equilibrium = CpuProgramOptions {
@@ -318,21 +319,22 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
         Complex64::default(),
         Complex64::new(-1.0, 0.0),
     ];
+    #[kernel]
+    fn turn_and_read(angle: f64) -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        let wave = square(40, angle / 20.0)?;
+        drive(&mut d, wave)?;
+        expectation(&[q], "pauli_z")?;
+        sync(&mut d, &mut r)?;
+        let wave = square(32, 0.05)?;
+        readout(&mut r, wave)?;
+        expectation(&[q], "pauli_z")?;
+        Ok(())
+    }
     for case in fixture.cases {
-        let kernel = Kernel::new("turn_and_read", &target, |builder| {
-            let q = builder.qudit(0)?;
-            let mut d = builder.drive_line(&q)?;
-            let mut r = builder.readout_line(&q)?;
-            let wave = builder.square(40, case.angle / 20.0)?;
-            builder.drive(&mut d, wave)?;
-            builder.expectation(&[q], "pauli_z")?;
-            builder.sync(&mut [(&mut d).into(), (&mut r).into()])?;
-            let wave = builder.square(32, 0.05)?;
-            builder.readout(&mut r, wave)?;
-            builder.expectation(&[q], "pauli_z")?;
-            Ok(())
-        })
-        .unwrap();
+        let kernel = turn_and_read(&target, case.angle).unwrap();
         let scheduled = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])
@@ -385,32 +387,33 @@ struct Postselection {
     branches: Vec<(Vec<i64>, f64, Vec<f64>)>,
 }
 
-fn postselection_program(expectation: bool) -> Scheduled {
+fn postselection_program(record_expectation: bool) -> Scheduled {
     let fixture: Fixture = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/parity/simulation_ensemble.json"
     )))
     .unwrap();
     let target = Target::from_json(fixture.target.to_string()).unwrap();
-    let kernel = Kernel::new("measure_twice_and_turn", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut d = builder.drive_line(&qudit)?;
-        let mut r = builder.readout_line(&qudit)?;
+    #[kernel]
+    fn measure_twice_and_turn(record_expectation: bool) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut d = drive_line(&qudit)?;
+        let mut r = readout_line(&qudit)?;
         for angle in [std::f64::consts::FRAC_PI_3, std::f64::consts::FRAC_PI_2] {
-            let waveform = builder.square(40, angle / 20.0)?;
-            builder.drive(&mut d, waveform)?;
-            builder.sync(&mut [(&mut d).into(), (&mut r).into()])?;
-            let waveform = builder.square(32, 0.05)?;
-            builder.readout(&mut r, waveform)?;
-            builder.sync(&mut [(&mut d).into(), (&mut r).into()])?;
+            let waveform = square(40, angle / 20.0)?;
+            drive(&mut d, waveform)?;
+            sync(&mut d, &mut r)?;
+            let waveform = square(32, 0.05)?;
+            readout(&mut r, waveform)?;
+            sync(&mut d, &mut r)?;
         }
-        if expectation {
-            builder.expectation(&[qudit], "pauli_z")?;
+        if record_expectation {
+            expectation(&[qudit], "pauli_z")?;
         }
-        let waveform = builder.square(40, std::f64::consts::FRAC_PI_2 / 20.0)?;
-        builder.drive(&mut d, waveform)
-    })
-    .unwrap();
+        let waveform = square(40, std::f64::consts::FRAC_PI_2 / 20.0)?;
+        drive(&mut d, waveform)
+    }
+    let kernel = measure_twice_and_turn(&target, record_expectation).unwrap();
     compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
