@@ -126,7 +126,6 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::builder::KernelBuilder::custom_samples;
     let _ = cudaq_pulse::builder::KernelBuilder::derivative;
     let _: fn(_, i64, f64, f64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::drag;
-    let _ = cudaq_pulse::builder::KernelBuilder::drive;
     let _ = cudaq_pulse::builder::KernelBuilder::drive_line;
     let _ = cudaq_pulse::builder::KernelBuilder::expectation;
     let _: fn(_, i64, f64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::gaussian;
@@ -660,4 +659,14 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::system::ResidualZZ| {
         let _ = &record.rate_hz;
     };
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_0() {
+    let qubit = qudit(0)?;
+    let mut line = drive_line(&qubit)?;
+    let pulse = square(40, 0.25)?;
+    drive(&mut line, pulse)?;
 }

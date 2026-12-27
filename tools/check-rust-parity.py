@@ -30,6 +30,7 @@ RUST_DOCS = Path("rust/cudaq-pulse/src")
 PYTHON_LINKS = RUST_DOCS / "python_links"
 PYTHON_LINK_INDEX = RUST_DOCS / "python_links.rs"
 PYTHON_DOCS_URL = "https://nvidia.github.io/cudaq-pulse/"
+KERNEL_MACRO = "cudaq_pulse::kernel"
 
 _CORE_CLASSES = {
     "_device.py": ("QuantumSystem",),
@@ -43,6 +44,7 @@ _AUTODOC = re.compile(
     re.MULTILINE,
 )
 _RUST_PATH = re.compile(r"(?:[a-zA-Z_]\w*::)+[a-zA-Z_]\w*")
+_RUST_OPERATION = re.compile(r"[a-z][a-z0-9_]*")
 _RUST_TYPE_PATH = r"(?:[a-zA-Z_]\w*::)*[a-zA-Z_]\w*"
 _RUST_TYPE_TUPLE = rf"\({_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})+\)"
 _RUST_GENERIC_ARG = rf"(?:{_RUST_TYPE_PATH}|{_RUST_TYPE_TUPLE})"
@@ -578,8 +580,20 @@ def check_symbols(
                 errors.append(f"{PARITY}: {name} needs a qualified rust path")
             elif rust_kind == "field" and rust_path.count("::") < 2:
                 errors.append(f"{PARITY}: {name} needs a Rust type path followed by a field")
-            if rust_kind not in ("item", "value", "field"):
-                errors.append(f'{PARITY}: {name} rust_kind must be "item", "value", or "field"')
+            if rust_kind == "operation":
+                operation = entry.get("rust_operation")
+                if rust_path != KERNEL_MACRO or (
+                    not isinstance(operation, str) or _RUST_OPERATION.fullmatch(operation) is None
+                ):
+                    errors.append(f"{PARITY}: {name} needs a bare operation of {KERNEL_MACRO}")
+                if not isinstance(entry.get("rust_operation_args"), str):
+                    errors.append(f"{PARITY}: {name} needs Rust operation arguments for its proof")
+                if not isinstance(entry.get("rust_operation_setup", ""), str):
+                    errors.append(f"{PARITY}: {name} Rust operation setup must be a string")
+            if rust_kind not in ("item", "value", "field", "operation"):
+                errors.append(
+                    f'{PARITY}: {name} rust_kind must be "item", "value", "field", or "operation"'
+                )
             if not isinstance(entry.get("test"), str) or not entry["test"].strip():
                 errors.append(f"{PARITY}: {name} needs a parity test")
     return errors
@@ -596,6 +610,7 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
     imports = set()
     values = set()
     fields = set()
+    operations = set()
     for entry in data.values():
         for row in [entry, *entry.get("options", {}).values()]:
             if row.get("status") == "waived" and row.get("category") == "language":
@@ -613,6 +628,14 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
                 values.add((path, tuple(entry.get("rust_arg_types", ()))))
             elif kind == "field":
                 fields.add(path)
+            elif kind == "operation":
+                operations.add(
+                    (
+                        entry["rust_operation"],
+                        entry["rust_operation_args"],
+                        entry.get("rust_operation_setup", ""),
+                    )
+                )
             else:
                 imports.add(path)
     if imports:
@@ -643,6 +666,19 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
                     "    };",
                 ]
             )
+        lines.append("}")
+    for index, (operation, arguments, setup) in enumerate(sorted(operations)):
+        lines.extend(
+            [
+                "",
+                '#[cfg(feature = "macros")]',
+                f"#[{KERNEL_MACRO}]",
+                "#[allow(dead_code)]",
+                f"fn parity_operation_{index}() {{",
+            ]
+        )
+        body = f"{setup}\n{operation}({arguments})?;"
+        lines.extend(f"    {line}" if line else "" for line in body.strip().splitlines())
         lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -686,13 +722,17 @@ def render_rustdoc_links(root: Path, symbols: dict[str, Any]) -> dict[Path, str]
         "-->\n"
     )
     targets: dict[str, list[str]] = {}
+    operations: dict[str, list[str]] = {}
     for python, row in sorted(symbols.items()):
         if row["status"] == "done":
-            targets.setdefault(row["rust"], []).append(python)
-    pages = _api_pages(root) if targets else {}
+            if row.get("rust_kind") == "operation":
+                operations.setdefault(row["rust_operation"], []).append(python)
+            else:
+                targets.setdefault(row["rust"], []).append(python)
+    pages = _api_pages(root) if targets or operations else {}
     files = {}
     index = [preamble]
-    if targets:
+    if targets or operations:
         index += ["", "## Python API counterparts", ""]
     for rust, names in sorted(targets.items()):
         links = [f"[{name}]({_python_doc_url(name, pages)})" for name in names]
@@ -700,6 +740,16 @@ def render_rustdoc_links(root: Path, symbols: dict[str, Any]) -> dict[Path, str]
         segments = rust.split("::")[1:]
         fragment = PYTHON_LINKS.joinpath(*segments).with_suffix(".md")
         files[fragment] = preamble + "\nPython: " + ", ".join(links) + "\n"
+    if operations:
+        fragment = PYTHON_LINKS / "kernel.md"
+        operation_docs = ["", "## Bare operations with Python counterparts", ""]
+        for operation, names in sorted(operations.items()):
+            links = [f"[{name}]({_python_doc_url(name, pages)})" for name in names]
+            index.append(f"- `{operation}` in `{KERNEL_MACRO}`: " + ", ".join(links))
+            operation_docs.append(
+                f'- <a id="operation-{operation}"></a>`{operation}`: ' + ", ".join(links)
+            )
+        files[fragment] = files.get(fragment, preamble + "\n") + "\n".join(operation_docs) + "\n"
     files[PYTHON_LINK_INDEX] = "\n".join(index).rstrip() + "\n"
     return files
 
@@ -810,7 +860,15 @@ def check_rustdoc_pages(directory: Path, symbols: dict[str, Any]) -> list[str]:
             continue
         parts = row["rust"].split("::")
         module = directory.joinpath(*parts[:-1]).resolve()
-        if item_page(module, parts[-1], frozenset()):
+        page = item_page(module, parts[-1], frozenset())
+        if row.get("rust_kind") == "operation":
+            operation = row["rust_operation"]
+            if not page or f'id="operation-{operation}"' not in html(page):
+                unresolved.append(
+                    f"{name}: {KERNEL_MACRO} does not document the bare `{operation}` operation."
+                )
+            continue
+        if page:
             continue
         if len(parts) > 2:
             owner = item_page(directory.joinpath(*parts[:-2]).resolve(), parts[-2], frozenset())

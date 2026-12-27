@@ -902,7 +902,6 @@ impl KernelBuilder<'_> {
     }
 
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/drive.md")]
     pub fn drive(&mut self, line: &mut DriveLine, waveform: Waveform) -> BuildResult<()> {
         let tone = line.tone();
         self.drive_with_tone(line, waveform, tone)

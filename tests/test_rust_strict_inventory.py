@@ -78,6 +78,47 @@ def test_public_field_parity_compiles_the_field_access():
     )
 
 
+def test_kernel_operation_parity_requires_compile_and_rustdoc_evidence(tmp_path):
+    tools = checker()
+    name = "cudaq_pulse.ops.drive"
+    entry = {
+        "status": "done",
+        "rust": "cudaq_pulse::kernel",
+        "rust_kind": "operation",
+        "rust_operation": "drive",
+        "rust_operation_args": "&mut line, square(40, 0.25)?",
+        "rust_operation_setup": "let mut line = drive_line(&qudit(0)?)?;",
+        "test": "kernel_macro_corpus::drive_matches_python",
+    }
+    symbols = {name: entry}
+    assert tools["check_symbols"]({name}, symbols) == []
+    for key, message in [
+        ("rust_operation", "needs a bare operation"),
+        ("rust_operation_args", "needs Rust operation arguments"),
+        ("test", "needs a parity test"),
+    ]:
+        invalid = {field: value for field, value in entry.items() if field != key}
+        errors = tools["check_symbols"]({name}, {name: invalid})
+        assert any(message in error for error in errors)
+
+    proof = tools["render_rust_symbols"](symbols)
+    assert "#[cudaq_pulse::kernel]" in proof
+    assert "    let mut line = drive_line(&qudit(0)?)?;" in proof
+    assert "    drive(&mut line, square(40, 0.25)?)?;" in proof
+
+    crate = tmp_path / "cudaq_pulse"
+    crate.mkdir()
+    page = crate / "attr.kernel.html"
+    page.write_text("<h1>kernel</h1>")
+    assert tools["check_rustdoc_pages"](tmp_path, symbols) == [
+        f"{name}: cudaq_pulse::kernel does not document the bare `drive` operation."
+    ]
+    fragment = tools["render_rustdoc_links"](tmp_path, symbols)[tools["PYTHON_LINKS"] / "kernel.md"]
+    assert f"[{name}]" in fragment
+    page.write_text(fragment)
+    assert tools["check_rustdoc_pages"](tmp_path, symbols) == []
+
+
 def test_strict_inventory_records_generated_dataclass_api(tmp_path):
     tools = checker()
     package = tmp_path / tools["PACKAGE"]
