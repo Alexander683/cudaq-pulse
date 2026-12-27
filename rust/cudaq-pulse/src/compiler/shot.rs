@@ -14,7 +14,10 @@ use serde_json::Value;
 
 use super::Scheduled;
 use crate::{
-    Error, EventKind, EventTable, Time, TimingBreak, controller::Shot, system::QuantumSystem,
+    Error, EventKind, EventTable, Time, TimingBreak,
+    controller::Shot,
+    system::QuantumSystem,
+    target::{SimulationCarrierDefaults, SimulationInteractions},
     units::limit_denominator,
 };
 
@@ -73,8 +76,7 @@ pub struct ShotTiming {
 struct RelaxationQudit {
     label: String,
     t1_us: f64,
-    thermal_population: f64,
-    levels: usize,
+    simulation: SimulationCarrierDefaults,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,6 +85,7 @@ pub(crate) struct ShotHardware {
     owners: BTreeMap<i64, usize>,
     depletion_ns: Vec<f64>,
     relaxation: BTreeMap<i64, RelaxationQudit>,
+    pub(crate) simulation_interactions: Option<SimulationInteractions>,
 }
 
 impl ShotHardware {
@@ -106,6 +109,7 @@ impl ShotHardware {
             owners,
             depletion_ns: depletion_ns.to_vec(),
             relaxation: BTreeMap::new(),
+            simulation_interactions: None,
         })
     }
 
@@ -113,6 +117,7 @@ impl ShotHardware {
         for (index, shot) in self.shots.iter_mut().enumerate() {
             *shot = system.controller_shot(index);
         }
+        self.simulation_interactions = Some(system.simulation_interactions());
         self.relaxation = system
             .qudits()
             .iter()
@@ -131,17 +136,22 @@ impl ShotHardware {
                     RelaxationQudit {
                         label: qudit.label.clone(),
                         t1_us,
-                        thermal_population: qudit.thermal_population,
-                        levels: system.model().levels_of(index),
+                        simulation: SimulationCarrierDefaults {
+                            levels: system.model().levels_of(index),
+                            thermal_population: qudit.thermal_population,
+                            t1_ns: qudit.t1_us.as_f64().map(|time| time * 1.0e3),
+                            t2_ns: qudit.t2_star_us.as_f64().map(|time| time * 1.0e3),
+                            bare_frequency_hz: qudit.frequency.compiler_hz(),
+                            anharmonicity_hz: qudit.anharmonicity_hz.unwrap_or_default(),
+                        },
                     },
                 )
             })
             .collect();
     }
 
-    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<(usize, f64)> {
-        let qudit = self.relaxation.get(&carrier)?;
-        Some((qudit.levels, qudit.thermal_population))
+    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<SimulationCarrierDefaults> {
+        Some(self.relaxation.get(&carrier)?.simulation)
     }
 
     pub(crate) fn has_relaxation(&self) -> bool {
@@ -172,7 +182,7 @@ impl ShotHardware {
                         let name = label.map_or_else(|| format!("qudit {qudit}"), str::to_owned);
                         return Err(invalid(format!("{name} has no T1 for a relaxation reset")));
                     };
-                    let excited = 1.0 - model.thermal_population;
+                    let excited = 1.0 - model.simulation.thermal_population;
                     if excited > *residual {
                         longest = longest.max(model.t1_us * 1e3 * (excited / residual).ln());
                     }

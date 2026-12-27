@@ -13,6 +13,7 @@ use super::{
     CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
     MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
+    defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
 use crate::{
@@ -704,7 +705,7 @@ struct Operator<'a> {
     matrix: &'a [Complex64],
 }
 
-fn invalid(reason: impl Into<String>) -> Error {
+pub(super) fn invalid(reason: impl Into<String>) -> Error {
     Error::InvalidSimulationInput(reason.into())
 }
 
@@ -1439,63 +1440,6 @@ impl Sampler {
     }
 }
 
-pub(super) fn with_simulation_options<T>(
-    program: &Scheduled,
-    options: &SimOptions<'_>,
-    run: impl FnOnce(&SimOptions<'_>) -> Result<T, Error>,
-) -> Result<T, Error> {
-    let infer_modes = options.program.modes.is_empty();
-    if !infer_modes && !options.program.level_counts.is_empty() {
-        return run(options);
-    }
-    let scheduled_carriers;
-    let modes = if infer_modes {
-        scheduled_carriers = program.simulation_carriers()?;
-        scheduled_carriers.as_slice()
-    } else {
-        options.program.modes
-    };
-    let target = program.target();
-    let carrier_slots = target.qudit_frequencies_hz().len();
-    let infer_thermal = infer_modes && options.program.thermal_populations.is_empty();
-    let mut levels = vec![0; carrier_slots];
-    let mut thermal = if infer_thermal {
-        vec![0.0; carrier_slots]
-    } else {
-        Vec::new()
-    };
-    for &carrier in modes {
-        let (default_levels, default_thermal) =
-            target.simulation_defaults(carrier).ok_or_else(|| {
-                invalid(format!(
-                    "physical carrier {carrier} has no simulation model"
-                ))
-            })?;
-        let slot = carrier as usize;
-        levels[slot] = match options.program.level_counts.get(slot) {
-            Some(&count) if count != 0 => count,
-            _ => i64::try_from(default_levels)
-                .map_err(|_| invalid("the simulation level count exceeds the supported range"))?,
-        };
-        if infer_thermal {
-            thermal[slot] = default_thermal;
-        }
-    }
-    run(&SimOptions {
-        program: CpuProgramOptions {
-            modes,
-            level_counts: &levels,
-            thermal_populations: if infer_thermal {
-                &thermal
-            } else {
-                options.program.thermal_populations
-            },
-            ..options.program
-        },
-        ..*options
-    })
-}
-
 /// Evolve a scheduled program, following measurements and evaluating its expectations.
 ///
 /// Rust-recorded loops with host callbacks use a separate schedule with a
@@ -1505,6 +1449,8 @@ pub(super) fn with_simulation_options<T>(
 /// Leave the modes empty to use the program's physical carriers in increasing
 /// order. With inferred modes, missing or zero level counts use the target's
 /// model, and an unspecified initial state uses its thermal populations.
+/// Typed targets also supply scalar T1 and Ramsey T2*, measured exchange
+/// couplings and static ZZ terms when the corresponding options are empty.
 /// Targets loaded from compiler-only JSON supply two levels and zero thermal
 /// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]

@@ -160,7 +160,7 @@ impl<'a> GateMetricsResult<'a> {
             )
         })?;
         let program = program.as_ref();
-        let prepared = super::ensemble::with_simulation_options(program, options, |options| {
+        let prepared = super::defaults::with_simulation_options(program, options, |options| {
             GateMap::read(program, options, &self.result.dims)
         })?;
         let _ = self.map.set(prepared);

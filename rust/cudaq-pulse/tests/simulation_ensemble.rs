@@ -717,6 +717,154 @@ fn simulation_infers_carriers_levels_and_thermal_state_like_python() {
 }
 
 #[derive(Deserialize)]
+struct TargetDynamicsFixture {
+    systems: std::collections::BTreeMap<String, serde_json::Value>,
+    cases: std::collections::BTreeMap<String, DefaultsCase>,
+}
+
+#[test]
+fn bare_simulation_target_dynamics_matches_python() {
+    use cudaq_pulse::system::{Coupling, QuantumSystem, ResidualZZ};
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let bare = QuantumSystem::from_dict(&fixture.systems["bare"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let dressed = QuantumSystem::from_dict(&fixture.systems["dressed"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let dressed_complete = QuantumSystem::from_dict(&fixture.systems["dressed_complete"])
+        .unwrap()
+        .target()
+        .unwrap();
+    #[kernel]
+    fn wait_pair() -> BuildResult<()> {
+        let high = qudit(1)?;
+        let low = qudit(0)?;
+        let mut high_drive = drive_line(&high)?;
+        let mut low_drive = drive_line(&low)?;
+        wait(&mut high_drive, 32)?;
+        wait(&mut low_drive, 32)
+    }
+    #[kernel]
+    fn wait_single() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        wait(&mut line, 32)
+    }
+    #[kernel]
+    fn drive_single() -> BuildResult<()> {
+        let carrier = qudit(1)?;
+        let mut line = drive_line(&carrier)?;
+        let wave = square(32, 0.06)?;
+        drive(&mut line, wave)
+    }
+    let compile_options = CompileOptions::default();
+    let pair = compile(&wait_pair(&bare).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let single = compile(&wait_single(&bare).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let dressed_single = compile(&drive_single(&dressed).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+
+    let dressed_pair = compile(&wait_pair(&dressed_complete).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+
+    let single_state = [
+        Complex64::new(0.4_f64.sqrt(), 0.0),
+        Complex64::new(0.0, 0.6_f64.sqrt()),
+    ];
+    let pair_state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+    ];
+    let defaults = SimOptions {
+        dt_ns: Some(0.02),
+        ..SimOptions::default()
+    };
+    let overridden_exchange = [Coupling {
+        qudits: [0, 1],
+        strength_hz: Some(0.0),
+        calibrations: Vec::new(),
+    }];
+    let overridden_zz = [ResidualZZ {
+        qudits: [0, 1],
+        rate_hz: 0.0,
+        levels: None,
+    }];
+    for (name, scheduled, options) in [
+        (
+            "decay",
+            &single,
+            SimOptions {
+                initial_state_vector: Some(&single_state),
+                ..defaults
+            },
+        ),
+        (
+            "coupled",
+            &pair,
+            SimOptions {
+                initial_state_vector: Some(&pair_state),
+                ..defaults
+            },
+        ),
+        (
+            "overrides",
+            &pair,
+            SimOptions {
+                program: CpuProgramOptions {
+                    t1_ns: &[0.0, 120.0, 60.0],
+                    t2_ns: &[90.0, 25.0, 110.0],
+                    couplings: &overridden_exchange,
+                    residual_zz: &overridden_zz,
+                    ..CpuProgramOptions::default()
+                },
+                initial_state_vector: Some(&pair_state),
+                ..defaults
+            },
+        ),
+        (
+            "dressed_complete",
+            &dressed_pair,
+            SimOptions {
+                initial_state_vector: Some(&pair_state),
+                ..defaults
+            },
+        ),
+        (
+            "dressed_spectators",
+            &dressed_single,
+            SimOptions {
+                initial_state_vector: Some(&single_state),
+                ..defaults
+            },
+        ),
+    ] {
+        let result =
+            simulate(scheduled, &options).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let case = &fixture.cases[name];
+        assert_eq!(result.qudits, case.qudits, "{name}");
+        check_simulation_options(&result, &case.options);
+    }
+}
+
+#[derive(Deserialize)]
 struct Postselection {
     acceptance: f64,
     expectation: [f64; 3],
