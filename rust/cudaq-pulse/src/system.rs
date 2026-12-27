@@ -5,6 +5,7 @@
 
 mod cat;
 mod crosstalk;
+mod description;
 mod display;
 pub mod drift;
 mod file_diagnostics;
@@ -950,6 +951,7 @@ impl QuantumSystem {
         })
     }
 
+    /// Find the coupling of two carriers, in either order.
     #[doc = include_str!("python_links/system/QuantumSystem/coupling.md")]
     pub fn coupling(&self, a: i64, b: i64) -> Option<&Coupling> {
         self.couplings
