@@ -60,6 +60,7 @@ def fallback_system(control, amplitudes):
                 4.2e9,
                 50.0,
                 30.0,
+                anharmonicity_hz=-2.0e8,
                 calibrations={
                     pulse.gates.X: DragPulse(duration_ns=24.0, sigma_ns=6.0, amplitude=amplitude),
                 },

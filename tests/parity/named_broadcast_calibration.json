@@ -79,7 +79,7 @@
       {
         "index": 0,
         "frequency_hz": 4200000000.0,
-        "anharmonicity_hz": null,
+        "anharmonicity_hz": -200000000.0,
         "t1_us": 50.0,
         "t2_star_us": 30.0,
         "label": "",
@@ -101,7 +101,7 @@
       {
         "index": 1,
         "frequency_hz": 4200000000.0,
-        "anharmonicity_hz": null,
+        "anharmonicity_hz": -200000000.0,
         "t1_us": 50.0,
         "t2_star_us": 30.0,
         "label": "",
@@ -200,7 +200,7 @@
       {
         "index": 0,
         "frequency_hz": 4200000000.0,
-        "anharmonicity_hz": null,
+        "anharmonicity_hz": -200000000.0,
         "t1_us": 50.0,
         "t2_star_us": 30.0,
         "label": "",
@@ -222,7 +222,7 @@
       {
         "index": 1,
         "frequency_hz": 4200000000.0,
-        "anharmonicity_hz": null,
+        "anharmonicity_hz": -200000000.0,
         "t1_us": 50.0,
         "t2_star_us": 30.0,
         "label": "",
