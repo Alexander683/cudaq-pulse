@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileError, CompileOptions, Error, Kernel, KernelBuilder, Param,
-    Target, compile, system::QuantumSystem,
+    Argument, BuildResult, CompileError, CompileOptions, Error, Kernel, Param, Target, compile,
+    kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
@@ -36,17 +36,18 @@ fn target(controller: Value) -> Target {
 
 fn lower(controller: Value, carriers: &[i64], amplitude: f64) -> Result<(), CompileError> {
     let target = target(controller);
-    let kernel = Kernel::new("square", &target, |builder| {
+    #[kernel]
+    fn square(carriers: &[i64]) -> BuildResult<()> {
         let amplitude = Param::<f64>::new(0, "amplitude");
         for &carrier in carriers {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let pulse = builder.square(40, &amplitude)?;
-            builder.drive(&mut line, pulse)?;
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            let pulse = square(40, &amplitude)?;
+            drive(&mut line, pulse)?;
         }
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = square(&target, carriers).unwrap();
     compile(&kernel, &CompileOptions::default())?.lower(&[Argument::Float(amplitude)])?;
     Ok(())
 }
@@ -117,15 +118,16 @@ fn the_controller_sample_rate_sets_the_slew_and_reports_the_line_override() {
 #[test]
 fn adjacent_drives_check_the_change_in_the_played_phase() {
     let target = target(json!({"max_slew_per_ns": 0.05}));
-    let kernel = Kernel::new("phase_step", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let pulse = builder.square(40, 0.04)?;
-        builder.drive(&mut line, pulse)?;
-        builder.shift_phase(line.tone(), std::f64::consts::PI)?;
-        builder.drive(&mut line, pulse)
-    })
-    .unwrap();
+    #[kernel]
+    fn phase_step() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(40, 0.04)?;
+        drive(&mut line, pulse)?;
+        shift_phase(line.tone(), std::f64::consts::PI)?;
+        drive(&mut line, pulse)
+    }
+    let kernel = phase_step(&target).unwrap();
     let error = compile(&kernel, &CompileOptions::default()).unwrap_err();
     assert_eq!(
         violations(error),
@@ -138,13 +140,14 @@ fn adjacent_drives_check_the_change_in_the_played_phase() {
 #[test]
 fn the_largest_change_between_samples_is_checked() {
     let target = target(json!({"max_slew_per_ns": 0.05}));
-    let kernel = Kernel::new("sample_step", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let waveform = builder.custom_samples(&[0.02, 0.08, 0.04])?;
-        builder.drive(&mut line, waveform)
-    })
-    .unwrap();
+    #[kernel]
+    fn sample_step() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let waveform = custom_samples(&[0.02, 0.08, 0.04])?;
+        drive(&mut line, waveform)
+    }
+    let kernel = sample_step(&target).unwrap();
     let error = compile(&kernel, &CompileOptions::default()).unwrap_err();
     assert_eq!(
         violations(error),
@@ -156,18 +159,19 @@ fn the_largest_change_between_samples_is_checked() {
 
 fn lower_shifted(controller: Value, carriers: &[i64], shift_hz: f64) -> Result<(), CompileError> {
     let target = target(controller);
-    let kernel = Kernel::new("shifted_drive", &target, |builder| {
+    #[kernel]
+    fn shifted_drive(carriers: &[i64]) -> BuildResult<()> {
         let shift = Param::<f64>::new(0, "shift");
         for &carrier in carriers {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            builder.shift_frequency(line.tone(), &shift)?;
-            let pulse = builder.square(40, 0.01)?;
-            builder.drive(&mut line, pulse)?;
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            shift_frequency(line.tone(), &shift)?;
+            let pulse = square(40, 0.01)?;
+            drive(&mut line, pulse)?;
         }
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = shifted_drive(&target, carriers).unwrap();
     compile(&kernel, &CompileOptions::default())?.lower(&[Argument::Float(shift_hz)])?;
     Ok(())
 }
@@ -230,15 +234,16 @@ fn a_named_lines_offset_uses_its_own_transition_frequency() {
     document["control_system"]["controllers"][0]["limits"]["max_frequency_offset_hz"] =
         json!(5.0e7);
     let target = Target::from_json(document.to_string()).unwrap();
-    let kernel = Kernel::new("shift_ef", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line_named(&qudit, "ef")?;
+    #[kernel]
+    fn shift_ef() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line_named(&qudit, "ef")?;
         let shift = Param::<f64>::new(0, "shift");
-        builder.shift_frequency(line.tone(), &shift)?;
-        let pulse = builder.square(40, 0.01)?;
-        builder.drive(&mut line, pulse)
-    })
-    .unwrap();
+        shift_frequency(line.tone(), &shift)?;
+        let pulse = square(40, 0.01)?;
+        drive(&mut line, pulse)
+    }
+    let kernel = shift_ef(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     compiled.lower(&[Argument::Float(0.0)]).unwrap();
     assert_eq!(
@@ -253,23 +258,21 @@ fn a_named_lines_offset_uses_its_own_transition_frequency() {
 fn an_offset_limit_requires_the_drive_frequency_to_be_known_before_execution() {
     let run = |controller| {
         let target = target(controller);
-        let kernel = Kernel::new("runtime_shift", &target, |builder| {
-            let qudit = builder.qudit(0)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let mut readout = builder.readout_line(&qudit)?;
-            let pulse = builder.square(40, 0.01)?;
-            let measured = builder.readout(&mut readout, pulse)?;
-            builder.sync(&mut [(&mut readout).into(), (&mut line).into()])?;
+        #[kernel]
+        fn runtime_shift() -> BuildResult<()> {
+            let qudit = qudit(0)?;
+            let mut line = drive_line(&qudit)?;
+            let mut readout = readout_line(&qudit)?;
+            let pulse = square(40, 0.01)?;
+            let measured = readout(&mut readout, pulse)?;
+            sync(&mut [(&mut readout).into(), (&mut line).into()])?;
             let tone = line.tone();
-            builder.if_(measured, |builder, measured| {
-                if measured {
-                    builder.shift_frequency(tone, 1.0e6)?;
-                }
-                Ok(())
-            })?;
-            builder.drive(&mut line, pulse)
-        })
-        .unwrap();
+            if measured {
+                shift_frequency(tone, 1.0e6)?;
+            }
+            drive(&mut line, pulse)
+        }
+        let kernel = runtime_shift(&target).unwrap();
         compile(&kernel, &CompileOptions::default())?.lower(&[])?;
         Ok::<_, CompileError>(())
     };
@@ -300,10 +303,10 @@ fn shared_controller(limit: f64, qudits: &[i64]) -> Value {
 
 fn check_drives(
     controller: Value,
-    build: impl FnOnce(&mut KernelBuilder<'_>) -> BuildResult<()>,
+    record: impl for<'a> FnOnce(&'a Target) -> BuildResult<Kernel<'a>>,
 ) -> Result<(), CompileError> {
     let target = target(controller);
-    let kernel = Kernel::new("output_limits", &target, build).unwrap();
+    let kernel = record(&target).unwrap();
     compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     Ok(())
 }
@@ -315,24 +318,28 @@ fn shared_slew(change: &str, at: &str, others: &str, limit: &str) -> String {
 }
 
 fn shared_squares(limit: f64, first_amplitude: f64, gap: Option<i64>) -> Result<(), CompileError> {
-    check_drives(shared_controller(limit, &[0, 1]), |builder| {
-        let q0 = builder.qudit(0)?;
-        let q1 = builder.qudit(1)?;
-        let mut x = builder.drive_line(&q0)?;
-        let mut y = builder.drive_line(&q1)?;
-        let first = builder.square(40, first_amplitude)?;
-        let second = builder.square(40, 0.1)?;
+    #[kernel]
+    fn shared_pair(first_amplitude: f64, gap: Option<i64>) -> BuildResult<()> {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut x = drive_line(&q0)?;
+        let mut y = drive_line(&q1)?;
+        let first = square(40, first_amplitude)?;
+        let second = square(40, 0.1)?;
         if let Some(gap) = gap {
-            builder.drive(&mut x, first)?;
-            builder.sync(&mut [(&mut x).into(), (&mut y).into()])?;
+            drive(&mut x, first)?;
+            sync(&mut x, &mut y)?;
             if gap > 0 {
-                builder.wait(&mut y, gap)?;
+                wait(&mut y, gap)?;
             }
         } else {
-            builder.sync(&mut [(&mut x).into(), (&mut y).into()])?;
-            builder.drive(&mut x, first)?;
+            sync(&mut x, &mut y)?;
+            drive(&mut x, first)?;
         }
-        builder.drive(&mut y, second)
+        drive(&mut y, second)
+    }
+    check_drives(shared_controller(limit, &[0, 1]), |target| {
+        shared_pair(target, first_amplitude, gap)
     })
 }
 
@@ -364,35 +371,39 @@ fn squares_on_a_shared_output_add_at_coincident_edges_and_handovers() {
 
 #[test]
 fn shared_samples_and_three_tone_steps_match_the_python_diagnostics() {
-    let sampled = check_drives(shared_controller(0.1, &[0, 1]), |builder| {
-        let q0 = builder.qudit(0)?;
-        let q1 = builder.qudit(1)?;
-        let mut x = builder.drive_line(&q0)?;
-        let mut y = builder.drive_line(&q1)?;
-        builder.sync(&mut [(&mut x).into(), (&mut y).into()])?;
-        let wave = builder.custom_samples(&[0.02, 0.08, 0.04])?;
-        builder.drive(&mut x, wave)?;
-        builder.drive(&mut y, wave)
-    });
+    #[kernel]
+    fn sampled_tones() -> BuildResult<()> {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut x = drive_line(&q0)?;
+        let mut y = drive_line(&q1)?;
+        sync(&mut x, &mut y)?;
+        let wave = custom_samples(&[0.02, 0.08, 0.04])?;
+        drive(&mut x, wave)?;
+        drive(&mut y, wave)
+    }
+    let sampled = check_drives(shared_controller(0.1, &[0, 1]), sampled_tones);
     assert_eq!(
         violations(sampled.unwrap_err()),
         [shared_slew("0.12", "sample 1", "1", "0.1")],
     );
 
-    let three = check_drives(shared_controller(0.12, &[0, 1, 2]), |builder| {
-        let q0 = builder.qudit(0)?;
-        let q1 = builder.qudit(1)?;
-        let q2 = builder.qudit(2)?;
-        let mut x = builder.drive_line(&q0)?;
-        let mut y = builder.drive_line(&q1)?;
-        let mut z = builder.drive_line(&q2)?;
-        builder.sync(&mut [(&mut x).into(), (&mut y).into(), (&mut z).into()])?;
-        let long = builder.square(40, 0.05)?;
-        let short = builder.square(20, 0.05)?;
-        builder.drive(&mut x, long)?;
-        builder.drive(&mut y, long)?;
-        builder.drive(&mut z, short)
-    });
+    #[kernel]
+    fn three_tones() -> BuildResult<()> {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let q2 = qudit(2)?;
+        let mut x = drive_line(&q0)?;
+        let mut y = drive_line(&q1)?;
+        let mut z = drive_line(&q2)?;
+        sync(&mut x, &mut y, &mut z)?;
+        let long = square(40, 0.05)?;
+        let short = square(20, 0.05)?;
+        drive(&mut x, long)?;
+        drive(&mut y, long)?;
+        drive(&mut z, short)
+    }
+    let three = check_drives(shared_controller(0.12, &[0, 1, 2]), three_tones);
     assert_eq!(
         violations(three.unwrap_err()),
         [shared_slew("0.15", "end", "1, 2", "0.12")],
@@ -401,43 +412,43 @@ fn shared_samples_and_three_tone_steps_match_the_python_diagnostics() {
 
 #[test]
 fn steps_on_opposite_branch_arms_do_not_add_on_a_shared_output() {
-    check_drives(shared_controller(0.15, &[0, 1]), |builder| {
-        let q0 = builder.qudit(0)?;
-        let q1 = builder.qudit(1)?;
-        let mut x = builder.drive_line(&q0)?;
-        let mut y = builder.drive_line(&q1)?;
-        let mut readout = builder.readout_line(&q0)?;
-        let probe = builder.square(40, 0.01)?;
-        let measured = builder.readout(&mut readout, probe)?;
-        builder.sync(&mut [(&mut readout).into(), (&mut x).into(), (&mut y).into()])?;
-        let pulse = builder.square(40, 0.1)?;
-        builder.if_(measured, |builder, measured| {
-            if measured {
-                builder.drive(&mut x, pulse)
-            } else {
-                builder.drive(&mut y, pulse)
-            }
-        })
-    })
-    .unwrap();
+    #[kernel]
+    fn opposite_arms() -> BuildResult<()> {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut x = drive_line(&q0)?;
+        let mut y = drive_line(&q1)?;
+        let mut probe = readout_line(&q0)?;
+        let envelope = square(40, 0.01)?;
+        let measured = readout(&mut probe, envelope)?;
+        sync(&mut probe, &mut x, &mut y)?;
+        let pulse = square(40, 0.1)?;
+        if measured {
+            drive(&mut x, pulse)?;
+        } else {
+            drive(&mut y, pulse)?;
+        }
+        Ok(())
+    }
+    check_drives(shared_controller(0.15, &[0, 1]), opposite_arms).unwrap();
 }
 
 #[test]
 fn mixed_analog_violations_are_ordered_by_line_then_limit() {
-    let mixed = |controller| {
-        check_drives(controller, |builder| {
-            let q0 = builder.qudit(0)?;
-            let q1 = builder.qudit(1)?;
-            let mut x = builder.drive_line(&q0)?;
-            let mut y = builder.drive_line(&q1)?;
-            builder.shift_frequency(x.tone(), 5.0e8)?;
-            builder.shift_frequency(y.tone(), 5.0e8)?;
-            builder.sync(&mut [(&mut x).into(), (&mut y).into()])?;
-            let pulse = builder.square(40, 0.1)?;
-            builder.drive(&mut x, pulse)?;
-            builder.drive(&mut y, pulse)
-        })
-    };
+    #[kernel]
+    fn mixed_tones() -> BuildResult<()> {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut x = drive_line(&q0)?;
+        let mut y = drive_line(&q1)?;
+        shift_frequency(x.tone(), 5.0e8)?;
+        shift_frequency(y.tone(), 5.0e8)?;
+        sync(&mut x, &mut y)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut x, pulse)?;
+        drive(&mut y, pulse)
+    }
+    let mixed = |controller| check_drives(controller, mixed_tones);
     let offset0 = "line 0 (drive of qudit 0): the drive at 0 plays its tone at 5500000000 Hz, 5e+08 Hz from the line's 5000000000 Hz; the line plays at most 4e+08 Hz from it (Controller.max_frequency_offset_hz)";
     let offset1 = "line 1 (drive of qudit 1): the drive at 0 plays its tone at 5600000000 Hz, 5e+08 Hz from the line's 5100000000 Hz; the line plays at most 4e+08 Hz from it (Controller.max_frequency_offset_hz)";
     assert_eq!(
