@@ -132,7 +132,14 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Scheduled::latest_end_cycles;
     let _ = cudaq_pulse::Scheduled::shot_duration;
     let _ = cudaq_pulse::SimulationResult::true_records;
+    let _ = cudaq_pulse::SweepResult::density_matrices;
+    let _ = cudaq_pulse::SweepResult::dims;
+    let _ = cudaq_pulse::SweepResult::level_population;
+    let _ = cudaq_pulse::SweepResult::level_populations;
+    let _ = cudaq_pulse::SweepResult::ndim;
+    let _ = cudaq_pulse::SweepResult::qudits;
     let _ = cudaq_pulse::SweepResult::shape;
+    let _ = cudaq_pulse::SweepResult::size;
     let _ = cudaq_pulse::Timing::exact;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;

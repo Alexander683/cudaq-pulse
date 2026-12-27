@@ -61,17 +61,14 @@ impl fmt::Display for SimulationResult {
 
 impl fmt::Display for SweepResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let size = self.members.len();
-        let (qudits, dims) = self.members.first().map_or((&[][..], &[][..]), |first| {
-            (first.qudits.as_slice(), first.dims.as_slice())
-        });
+        let size = self.size();
         write!(
             f,
             "<SweepResult of {size} {}, shape {}, qudits {}, dims {}>",
             if size == 1 { "member" } else { "members" },
-            PythonTuple(&self.shape),
-            PythonTuple(qudits),
-            PythonTuple(dims),
+            PythonTuple(self.shape()),
+            PythonTuple(self.qudits().unwrap_or_default()),
+            PythonTuple(self.dims().unwrap_or_default()),
         )
     }
 }
@@ -79,6 +76,8 @@ impl fmt::Display for SweepResult {
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, sync::Arc};
+
+    use serde_json::{Value, json};
 
     use super::{Measurement, SimulationResult, SweepResult};
     use crate::simulation::{Complex64, DensityResult, ensemble::Branch};
@@ -158,9 +157,16 @@ mod tests {
             acceptance: 0.999_999_999,
             ..exact.clone()
         };
+        let mut coherent = tiny.clone();
+        coherent.density.density = vec![
+            Complex64::new(0.75, 0.0),
+            Complex64::new(0.0, 0.25),
+            Complex64::new(0.0, -0.25),
+            Complex64::new(0.25, 0.0),
+        ];
         let grid = SweepResult {
             shape: vec![1, 2],
-            members: vec![exact.clone(), tiny.clone()],
+            members: vec![exact.clone(), coherent],
         };
         let single = SweepResult {
             shape: vec![1],
@@ -183,16 +189,45 @@ mod tests {
             ("Scalar sweep", scalar.to_string()),
             ("Sweep with multiple axes", grid.to_string()),
         ]);
-        let expected: BTreeMap<&str, String> = serde_json::from_str(include_str!(
+        let oracle: Value = serde_json::from_str(include_str!(
             "../../../../../tests/parity/simulation_display.json"
         ))
         .unwrap();
+        let expected = oracle["display"].as_object().unwrap();
         assert_eq!(
-            actual.keys().collect::<Vec<_>>(),
-            expected.keys().collect::<Vec<_>>()
+            actual.keys().copied().collect::<Vec<_>>(),
+            expected.keys().map(String::as_str).collect::<Vec<_>>()
         );
         for (case, observed) in actual {
-            assert_eq!(observed, expected[case], "{case}");
+            assert_eq!(observed, expected[case].as_str().unwrap(), "{case}");
+        }
+
+        let empty = SweepResult {
+            shape: vec![0, 2],
+            members: vec![],
+        };
+        for (name, sweep) in [("grid", grid), ("scalar", scalar), ("empty", empty)] {
+            let matrices: Vec<_> = sweep
+                .density_matrices()
+                .map(|matrix| {
+                    matrix
+                        .density
+                        .iter()
+                        .map(|z| [z.real, z.imaginary])
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let actual = json!({
+                "size": sweep.size(),
+                "ndim": sweep.ndim(),
+                "shape": sweep.shape(),
+                "qudits": sweep.qudits(),
+                "dims": sweep.dims(),
+                "matrices": matrices,
+                "level_population": sweep.level_population(7, 1),
+                "level_populations": sweep.level_populations(7),
+            });
+            assert_eq!(actual, oracle["sweep accessors"][name], "{name}");
         }
     }
 }

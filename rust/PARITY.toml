@@ -580,17 +580,17 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.SimulationResult.returned" = { status = "pending" }
 "cudaq_pulse.SimulationResult.times_ns" = { status = "done", rust = "cudaq_pulse::SimulationResult::times_ns", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.true_records" = { status = "done", rust = "cudaq_pulse::SimulationResult::true_records", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::active_reset_follows_either_readout_path; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "value", milestone = "M6" }
-"cudaq_pulse.SweepResult.density_matrix" = { status = "pending" }
-"cudaq_pulse.SweepResult.dims" = { status = "pending" }
+"cudaq_pulse.SweepResult.density_matrix" = { status = "done", rust = "cudaq_pulse::SweepResult::density_matrices", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
+"cudaq_pulse.SweepResult.dims" = { status = "done", rust = "cudaq_pulse::SweepResult::dims", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.SweepResult.gate_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
 "cudaq_pulse.SweepResult.leakage" = { status = "pending" }
-"cudaq_pulse.SweepResult.level_population" = { status = "pending", options = { "level" = { status = "pending" }, "qudit" = { status = "pending" } } }
-"cudaq_pulse.SweepResult.level_populations" = { status = "pending", options = { "qudit" = { status = "pending" } } }
-"cudaq_pulse.SweepResult.ndim" = { status = "pending" }
+"cudaq_pulse.SweepResult.level_population" = { status = "done", rust = "cudaq_pulse::SweepResult::level_population", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6", options = { "level" = { status = "done", rust = "cudaq_pulse::SweepResult::level_population", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value" }, "qudit" = { status = "done", rust = "cudaq_pulse::SweepResult::level_population", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value" } } }
+"cudaq_pulse.SweepResult.level_populations" = { status = "done", rust = "cudaq_pulse::SweepResult::level_populations", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6", options = { "qudit" = { status = "done", rust = "cudaq_pulse::SweepResult::level_populations", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value" } } }
+"cudaq_pulse.SweepResult.ndim" = { status = "done", rust = "cudaq_pulse::SweepResult::ndim", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.SweepResult.pauli_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
-"cudaq_pulse.SweepResult.qudits" = { status = "pending" }
+"cudaq_pulse.SweepResult.qudits" = { status = "done", rust = "cudaq_pulse::SweepResult::qudits", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.SweepResult.shape" = { status = "done", rust = "cudaq_pulse::SweepResult::shape", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
-"cudaq_pulse.SweepResult.size" = { status = "pending" }
+"cudaq_pulse.SweepResult.size" = { status = "done", rust = "cudaq_pulse::SweepResult::size", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.Time.exact_ns" = { status = "pending" }
 "cudaq_pulse.TimingError.code" = { status = "done", rust = "cudaq_pulse::Error::error_code", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse.TimingError.location" = { status = "pending" }
