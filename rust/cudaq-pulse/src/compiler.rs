@@ -1307,13 +1307,6 @@ impl CompiledKernel {
                 found: carriers.len(),
             });
         }
-        if let Some(slots) = &self.runtime_qudits {
-            for (slot, carrier) in carriers.iter().copied().enumerate() {
-                if slots.carrier_ids.binary_search(&carrier).is_err() {
-                    return Err(CompileError::InvalidCarrier { slot, carrier });
-                }
-            }
-        }
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
@@ -1333,7 +1326,7 @@ impl CompiledKernel {
         }
 
         let mut cache = self.specialization_cache();
-        // Cached argument values have already been validated for this kernel.
+        // A cached call already validated these arguments and carriers.
         let cached_index = cache
             .calls
             .iter()
@@ -1349,6 +1342,13 @@ impl CompiledKernel {
                 concrete
             }
         } else {
+            if let Some(slots) = &self.runtime_qudits {
+                for (slot, carrier) in carriers.iter().copied().enumerate() {
+                    if slots.carrier_ids.binary_search(&carrier).is_err() {
+                        return Err(CompileError::InvalidCarrier { slot, carrier });
+                    }
+                }
+            }
             for (second, &carrier) in carriers.iter().enumerate().skip(1) {
                 if let Some(first) = carriers[..second]
                     .iter()
