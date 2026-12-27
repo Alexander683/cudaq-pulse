@@ -113,16 +113,51 @@ impl KernelBuilder<'_> {
         Ok(())
     }
 
+    fn area_broadcast_members(&self, line: LineState) -> Option<&[i64]> {
+        let LineKind::Qudit(anchor, LineRole::Drive, number) = line.kind else {
+            return None;
+        };
+        self.broadcast_drive_lines
+            .iter()
+            .find_map(|(members, &(placement, _))| {
+                (members[0] == anchor && placement == number).then_some(members.as_slice())
+            })
+    }
+
+    fn area_drive_reaches(&self, line: LineState, carrier: i64) -> bool {
+        match self.area_broadcast_members(line) {
+            Some(members) => members.binary_search(&carrier).is_ok(),
+            None => {
+                matches!(line.kind, LineKind::Qudit(qudit, LineRole::Drive, _) if qudit == carrier)
+            }
+        }
+    }
+
+    pub(super) fn dedicated_area_carrier(&self, line: LineState) -> BuildResult<i64> {
+        if self.area_broadcast_members(line).is_some() {
+            return Err(BuildError::InvalidInput(
+                "select a physical carrier with area_pulse_for_qudit for a broadcast drive line",
+            ));
+        }
+        match line.kind {
+            LineKind::Qudit(carrier, LineRole::Drive, _) => Ok(carrier),
+            _ => Err(BuildError::InvalidInput(
+                "an area waveform can only play on a drive line",
+            )),
+        }
+    }
+
     pub(super) fn area_drive_response(
         &self,
         line: LineState,
         tone: Tone,
-    ) -> BuildResult<(i64, LinearDrive, f64)> {
-        let LineKind::Qudit(carrier, LineRole::Drive, _) = line.kind else {
+        carrier: i64,
+    ) -> BuildResult<(LinearDrive, f64)> {
+        if !self.area_drive_reaches(line, carrier) {
             return Err(BuildError::InvalidInput(
-                "an area waveform can only play on a drive line",
+                "the drive line does not reach the selected physical carrier",
             ));
-        };
+        }
         let (source, transition) = match self.tones[tone.index].origin {
             ToneOrigin::DriveLine(index) => (self.lines[index], None),
             ToneOrigin::DriveTransition(qudit, transition) if qudit == carrier => {
@@ -135,23 +170,36 @@ impl KernelBuilder<'_> {
                 ));
             }
         };
-        let LineKind::Qudit(source_carrier, LineRole::Drive, number) = source.kind else {
-            unreachable!("drive tone's source is a drive line")
-        };
-        if carrier != source_carrier {
+        if !self.area_drive_reaches(source, carrier) {
             return Err(BuildError::InvalidInput(
                 "an area waveform needs a drive tone of its physical carrier",
             ));
         }
+        let LineKind::Qudit(anchor, LineRole::Drive, number) = source.kind else {
+            unreachable!("drive tone's source is a drive line")
+        };
         let target = self.target.ok_or(BuildError::Calibration(
             "an area waveform needs the quantum system's linear Rabi rate",
         ))?;
-        let drive = target
-            .default_linear_drive(carrier)
+        let drive = target.linear_drive(carrier).ok_or(BuildError::Calibration(
+            "an area waveform needs the selected physical carrier's linear Rabi rate",
+        ))?;
+        let default_transition = target
+            .line_tones(carrier, LineRole::Drive)
             .ok_or(BuildError::Calibration(
-                "an area waveform needs a dedicated physical carrier's linear Rabi rate",
-            ))?;
-        let (default_transition, scale) = if source.custom_drive {
+                "the target needs drive transition tones",
+            ))?
+            .default_transition;
+        let (default_transition, scale) = if self.area_broadcast_members(source).is_some() {
+            let scale = usize::try_from(number)
+                .ok()
+                .filter(|_| default_transition == [0, 1])
+                .and_then(|number| target.broadcast_drive_calibration(anchor, number))
+                .ok_or(BuildError::Calibration(
+                    "an area waveform needs a broadcast line calibrated for its default transition",
+                ))?;
+            ([0, 1], scale)
+        } else if source.custom_drive {
             let named = usize::try_from(number)
                 .ok()
                 .and_then(|number| target.named_drive_specification(carrier, number))
@@ -159,11 +207,13 @@ impl KernelBuilder<'_> {
                     "an area waveform needs a dedicated calibrated drive line",
                 ))?;
             (
-                named.transition.unwrap_or([0, 1]),
-                named.amplitude_scale_rad_per_ns,
+                named.transition.unwrap_or(default_transition),
+                named
+                    .amplitude_scale_rad_per_ns
+                    .filter(|_| named.transition.is_some() || default_transition == [0, 1]),
             )
         } else {
-            ([0, 1], None)
+            (default_transition, None)
         };
         let transition = transition.unwrap_or(default_transition);
         let rate = scale
@@ -174,7 +224,7 @@ impl KernelBuilder<'_> {
                 "an area waveform needs a finite nonzero linear Rabi rate",
             ));
         }
-        Ok((carrier, drive, rate))
+        Ok((drive, rate))
     }
 
     #[track_caller]
@@ -188,17 +238,13 @@ impl KernelBuilder<'_> {
         let Some(intent) = self.area_intent(id) else {
             return Ok(id);
         };
-        let LineKind::Qudit(carrier, LineRole::Drive, _) = line.kind else {
-            return Err(BuildError::InvalidInput(
-                "an area waveform can only play on a drive line",
-            ));
-        };
-        if intent.carrier != Some(carrier) {
-            return Err(BuildError::InvalidInput(
+        let carrier = intent
+            .carrier
+            .filter(|&carrier| self.area_drive_reaches(line, carrier))
+            .ok_or(BuildError::InvalidInput(
                 "an area waveform must play on the drive line of its physical carrier",
-            ));
-        }
-        let (_, _, rate) = self.area_drive_response(line, tone)?;
+            ))?;
+        let (_, rate) = self.area_drive_response(line, tone, carrier)?;
         if intent.rate == Some(rate) {
             return Ok(id);
         }

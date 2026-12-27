@@ -318,8 +318,12 @@ impl Target {
         self.linear_drives = (!drives.is_empty()).then(|| Arc::new(drives));
     }
 
+    pub(crate) fn linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
+        self.linear_drives.as_ref()?.get(&carrier).copied()
+    }
+
     pub(crate) fn default_linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
-        let drive = *self.linear_drives.as_ref()?.get(&carrier)?;
+        let drive = self.linear_drive(carrier)?;
         let tones = self.line_tones(carrier, LineRole::Drive)?;
         let broadcast = self
             .drive_controller(carrier)
@@ -410,6 +414,29 @@ impl Target {
 
     pub(crate) fn named_drive_frequency(&self, qudit: i64, number: usize) -> Option<f64> {
         self.named_drive_specification(qudit, number)?.frequency_hz
+    }
+
+    pub(crate) fn broadcast_drive_calibration(
+        &self,
+        anchor: i64,
+        number: usize,
+    ) -> Option<Option<f64>> {
+        let line = self.drive_lines_on(anchor).nth(number)?;
+        if line["broadcast"] != true {
+            return None;
+        }
+        let data = NamedDriveData::deserialize(line).ok()?;
+        // The shared line is placed with its default transition.
+        if data
+            .transition
+            .is_some_and(|transition| transition != [0, 1])
+            || data
+                .amplitude_scale_rad_per_ns
+                .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
+        {
+            return None;
+        }
+        Some(data.amplitude_scale_rad_per_ns)
     }
 
     pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(i64, f64)> {

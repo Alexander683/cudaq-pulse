@@ -324,6 +324,7 @@ impl VisitMut for Operations<'_> {
             "acquire"
             | "acquire_with_level_expressions"
             | "area_pulse"
+            | "area_pulse_for_qudit"
             | "area_pulse_with_tone"
             | "bound_qudit"
             | "broadcast_drive_line"

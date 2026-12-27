@@ -99,8 +99,30 @@ impl KernelBuilder<'_> {
                 "an area pulse needs a calibrated drive transition tone",
             ));
         }
-        let (carrier, drive, rate) = self.area_drive_response(self.line_state(line.0)?, tone)?;
+        let state = self.line_state(line.0)?;
+        let carrier = self.dedicated_area_carrier(state)?;
+        let (drive, rate) = self.area_drive_response(state, tone, carrier)?;
         self.record_linear_area_pulse(carrier, drive, rate, envelope, length, area.into())
+    }
+
+    /// Calibrate an area waveform for one physical carrier reached by a drive line.
+    ///
+    /// On a broadcast drive, the waveform uses the selected carrier's Rabi rate
+    /// and the shared line's default tone. Playing it on the broadcast line still
+    /// drives every carrier on that line.
+    #[track_caller]
+    pub fn area_pulse_for_qudit(
+        &mut self,
+        line: &DriveLine,
+        qudit: &Qudit,
+        envelope: AreaEnvelope,
+        length: AreaLength,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        self.check_scope(qudit.owner, qudit.scope)?;
+        let state = self.line_state(line.0)?;
+        let (drive, rate) = self.area_drive_response(state, line.tone(), qudit.index)?;
+        self.record_linear_area_pulse(qudit.index, drive, rate, envelope, length, area.into())
     }
 
     #[track_caller]
