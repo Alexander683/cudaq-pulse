@@ -420,6 +420,31 @@ struct SpecializationCache {
     evictions: usize,
 }
 
+impl SpecializationCache {
+    fn reuse(&mut self, arguments: &[Argument], carriers: &[i64]) -> Option<ConcreteSchedule> {
+        // Repeated calls usually match the most recent entry. Only build a
+        // deque iterator when looking for an older entry to promote.
+        let concrete = if let Some((key, concrete)) = self.calls.front()
+            && matches_call(key, arguments, carriers)
+        {
+            concrete.clone()
+        } else {
+            let index = self
+                .calls
+                .iter()
+                .skip(1)
+                .position(|(key, _)| matches_call(key, arguments, carriers))?
+                + 1;
+            let entry = self.calls.remove(index).expect("cached index in range");
+            let concrete = entry.1.clone();
+            self.calls.push_front(entry);
+            concrete
+        };
+        self.hits = self.hits.saturating_add(1);
+        Some(concrete)
+    }
+}
+
 /// An owned native module with concrete arguments and scheduling applied.
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
@@ -1428,20 +1453,8 @@ impl CompiledKernel {
 
         let mut cache = self.specialization_cache();
         // A cached call already validated these arguments and carriers.
-        let cached_index = cache
-            .calls
-            .iter()
-            .position(|(key, _)| matches_call(key, arguments, carriers));
-        let concrete = if let Some(index) = cached_index {
-            cache.hits = cache.hits.saturating_add(1);
-            if index == 0 {
-                cache.calls[0].1.clone()
-            } else {
-                let entry = cache.calls.remove(index).expect("cached index in range");
-                let concrete = entry.1.clone();
-                cache.calls.push_front(entry);
-                concrete
-            }
+        let concrete = if let Some(concrete) = cache.reuse(arguments, carriers) {
+            concrete
         } else {
             if let Some(slots) = &self.runtime_qudits {
                 for (slot, carrier) in carriers.iter().copied().enumerate() {
