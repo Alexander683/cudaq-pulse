@@ -179,7 +179,7 @@ jobs:
         run: |
           cargo test --locked -p cudaq-pulse --lib builder_corpus:: -- --nocapture |
             tee "$RUNNER_TEMP/rust-builder-opcodes.log"
-          cargo test --locked -p cudaq-pulse --test kernel_macro -- --nocapture |
+          cargo test --locked -p cudaq-pulse --lib kernel_macro_corpus:: -- --nocapture |
             tee "$RUNNER_TEMP/rust-macro-opcodes.log"
       - name: Install generator prerequisites
         if: runner.os == 'Linux'

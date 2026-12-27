@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(feature = "macros")]
+use crate::{self as pulse, BuildResult, Chosen, Cond, builder::KernelBuilder};
 
-use cudaq_pulse::{self as pulse, BuildResult, Chosen, Cond, KernelBuilder};
-
-#[path = "support/packed_opcodes.rs"]
+#[path = "../tests/support/packed_opcodes.rs"]
 mod packed_opcodes;
 
 fn words(record: impl FnOnce(&mut KernelBuilder<'_>) -> BuildResult<()>) -> BuildResult<Vec<i64>> {
@@ -15,7 +13,7 @@ fn words(record: impl FnOnce(&mut KernelBuilder<'_>) -> BuildResult<()>) -> Buil
 }
 
 fn python_oracle() -> serde_json::Value {
-    serde_json::from_str(include_str!("builder_oracle.json")).unwrap()
+    serde_json::from_str(include_str!("../tests/builder_oracle.json")).unwrap()
 }
 
 fn python_words(case: &str) -> Vec<i64> {
@@ -857,7 +855,7 @@ fn tracing_assertion(duration: i64, formatted: &mut bool) {
 #[test]
 fn tracing_assertions_preserve_the_python_diagnostic_and_success_words() -> BuildResult<()> {
     let oracle: serde_json::Value =
-        serde_json::from_str(include_str!("builder_oracle.json")).unwrap();
+        serde_json::from_str(include_str!("../tests/builder_oracle.json")).unwrap();
     let expected = oracle["tracing_assertion_passes"]["packed_words"]
         .as_array()
         .unwrap()

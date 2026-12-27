@@ -264,6 +264,8 @@ mod formatting;
 #[doc = include_str!("python_links/gates.md")]
 pub mod gates;
 pub mod gpu;
+#[cfg(all(test, feature = "macros"))]
+mod kernel_macro_corpus;
 pub mod simulation;
 pub mod system;
 mod target;
