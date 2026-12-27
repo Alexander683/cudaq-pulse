@@ -1,0 +1,160 @@
+[
+  {
+    "drive_lines": [
+      0,
+      {
+        "qudit": 0,
+        "name": "ef",
+        "transition": [
+          1,
+          2
+        ],
+        "calibrations": [
+          {
+            "gate": "x",
+            "transition": [
+              1,
+              2
+            ],
+            "duration_ns": 40.0,
+            "sigma_ns": 10.0,
+            "amplitude": 0.2,
+            "beta_ns": 0.0,
+            "phase_rad": 0.0
+          },
+          {
+            "gate": "z",
+            "transition": [
+              1,
+              2
+            ],
+            "phase_rad": 0.25
+          }
+        ]
+      }
+    ],
+    "pulses": [
+      {
+        "duration_cycles": 80,
+        "frequency_hz": 3700973468.558414,
+        "phase_rad": 0.0,
+        "center": [
+          6.123233995736766e-18,
+          0.1
+        ]
+      },
+      {
+        "duration_cycles": 80,
+        "frequency_hz": 3700973468.558414,
+        "phase_rad": 0.25,
+        "center": [
+          0.06565293262581964,
+          -0.0
+        ]
+      }
+    ]
+  },
+  {
+    "drive_lines": [
+      {
+        "qudit": 0,
+        "name": "ef",
+        "transition": [
+          1,
+          2
+        ],
+        "calibrations": [
+          {
+            "gate": "x",
+            "transition": [
+              1,
+              2
+            ],
+            "duration_ns": 40.0,
+            "sigma_ns": 10.0,
+            "amplitude": 0.2,
+            "beta_ns": 0.0,
+            "phase_rad": 0.0
+          },
+          {
+            "gate": "z",
+            "transition": [
+              1,
+              2
+            ],
+            "phase_rad": 0.25
+          }
+        ]
+      }
+    ],
+    "pulses": [
+      {
+        "duration_cycles": 80,
+        "frequency_hz": 3700973468.558414,
+        "phase_rad": 0.0,
+        "center": [
+          6.123233995736766e-18,
+          0.1
+        ]
+      },
+      {
+        "duration_cycles": 80,
+        "frequency_hz": 3700973468.558414,
+        "phase_rad": 0.25,
+        "center": [
+          0.06565293262581964,
+          -0.0
+        ]
+      }
+    ]
+  },
+  {
+    "drive_lines": [
+      0,
+      {
+        "qudit": 0,
+        "name": "ef",
+        "transition": [
+          0,
+          2
+        ],
+        "amplitude_scale_rad_per_ns": 0.08,
+        "calibrations": [
+          {
+            "gate": "x",
+            "transition": [
+              0,
+              2
+            ],
+            "duration_ns": 40.0,
+            "sigma_ns": 10.0,
+            "amplitude": null,
+            "beta_ns": 0.7,
+            "phase_rad": -0.2,
+            "area_rad": 0.35
+          }
+        ]
+      }
+    ],
+    "pulses": [
+      {
+        "duration_cycles": 80,
+        "frequency_hz": 7585942335.852263,
+        "phase_rad": 0.0,
+        "center": [
+          0.0181640690316354,
+          0.08960616570390907
+        ]
+      },
+      {
+        "duration_cycles": 80,
+        "frequency_hz": 7585942335.852263,
+        "phase_rad": 3.141592653589793,
+        "center": [
+          0.06565293262581964,
+          -0.0
+        ]
+      }
+    ]
+  }
+]

@@ -29,6 +29,17 @@ pub enum Gate {
     Z,
 }
 
+impl Gate {
+    pub(crate) fn default_virtual_phase(self) -> Option<f64> {
+        match self {
+            Self::Z => Some(std::f64::consts::PI),
+            Self::S => Some(std::f64::consts::FRAC_PI_2),
+            Self::T => Some(std::f64::consts::FRAC_PI_4),
+            _ => None,
+        }
+    }
+}
+
 /// Parameters of a calibrated DRAG drive waveform.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct DragCalibration {
