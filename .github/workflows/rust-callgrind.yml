@@ -11,49 +11,59 @@ permissions:
 
 jobs:
   compare:
-    name: Trace Rust recorder collection growth
+    name: Attribute surface recorder capacity costs
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Walk vector growth and qudit allocation edges
+      - name: Compare existing surface-d5 recording and compile profiles
         shell: bash
         run: |
-          profile_root="$RUNNER_TEMP/recorder-allocation-profiles"
-          gh run download 52170758009 --name rust-callgrind-linux-x86_64 --dir "$profile_root"
+          profile_root="$RUNNER_TEMP/surface-d5-capacity"
+          gh run download 52170758009 --name rust-callgrind-linux-x86_64 --dir "$profile_root/paired"
+          gh run download 52179476909 --name rust-callgrind-linux-x86_64 --dir "$profile_root/capacity"
           python3 - "$profile_root" <<'PY'
           from collections import Counter
-          import json
           from pathlib import Path
-          import re
           import sys
 
           root = Path(sys.argv[1])
-          source = "1eee28e8c0e10a026a2e29cb41e9008805136f03"
-          assert (root / "environment.txt").read_text().splitlines()[0] == source
-          for report in root.glob("*counts*.json"):
-              print(report.name)
-              print(json.loads(report.read_text()))
-          folder = root / "callgrind/cudaq-pulse-bench/budgets/budgets"
-          allocator = re.compile(r"(?:::|^)(__rust_alloc(?:_zeroed)?|__rust_realloc|__rdl_alloc(?:_zeroed)?|__rdl_realloc|exchange_malloc|malloc|calloc|realloc|aligned_alloc|memalign|posix_memalign)(?=['( :]|$)")
+          expected = {
+              "paired": "1eee28e8c0e10a026a2e29cb41e9008805136f03",
+              "capacity": "03e5ab761e2b278ba7bf05b239b2141b6665fe83",
+          }
+          for label, commit in expected.items():
+              assert (root / label / "environment.txt").read_text().splitlines()[0] == commit
 
-          container = re.compile(
-              r"RawVec[^>]*.*::(?P<grow>finish_grow|grow_one|grow_amortized|"
-              r"try_allocate_in|grow_exact|reserve_for_push|reserve)(?=['( :<]|$)|"
-              r"BTreeMap.*Qudit.*::(?P<qudit>insert|entry)(?=['( :<]|$)|"
-              r"::(?P<tree>insert_recursing)(?=['( :<]|$)"
-          )
-
-          def profile(case):
-              path = folder / f"record.{case}" / f"callgrind.record.{case}.out"
+          def profile(artifact, case):
+              path, = (root / artifact / "callgrind").rglob(f"callgrind.*.{case}.out")
               executable = caller_object = target_object = caller = target = ""
-              source_file = ''
+              self_cost = Counter()
+              outbound = Counter()
               edges = Counter()
+              pending_edge = None
+              summary = None
+
+              def object_name(path):
+                  return "benchmark" if path == executable else Path(path).name
+
               with path.open() as lines:
                   for raw in lines:
                       line = raw.rstrip()
+                      if pending_edge is not None:
+                          fields = line.split()
+                          if len(fields) > instruction_column:
+                              cost = int(fields[instruction_column])
+                              caller_name, target_name = map(object_name, (caller_object, target_object))
+                              if caller_name == "benchmark":
+                                  edges[(caller, target_name, target)] += cost
+                                  if target_name != "benchmark":
+                                      outbound[(target_name, target)] += cost
+                          pending_edge = None
+                          continue
+
                       if line.startswith("cmd:"):
                           executable = line.split()[1]
                       elif line.startswith("positions:"):
@@ -61,11 +71,9 @@ jobs:
                       elif line.startswith("events:"):
                           instruction_column = positions + line.split()[1:].index("Ir")
                       elif line.startswith("summary:"):
-                          print("Collected budget:", line)
+                          summary = int(line.split()[1])
                       elif line.startswith("ob="):
                           caller_object = line[3:]
-                      elif line.startswith(("fl=", "fi=", "fe=")):
-                          source_file = line[3:]
                       elif line.startswith("fn="):
                           caller = line[3:]
                           target_object = caller_object
@@ -74,20 +82,27 @@ jobs:
                           target_object = line[4:]
                       elif line.startswith("cfn="):
                           target = line[4:]
-                      elif line.startswith("calls=") and caller_object == executable:
-                          match = container.search(target)
-                          if match:
-                              cost = next(lines).split()
-                              if len(cost) <= instruction_column or not int(cost[instruction_column]):
-                                  continue
-                              count = int(line.split()[0].partition("=")[2])
-                              edges[match.lastgroup, caller, target] += count
-              assert edges
-              return edges
+                      elif line.startswith("calls="):
+                          pending_edge = int(line.split()[0].partition("=")[2])
+                      elif line and (line[0].isdigit() or line[0] in "*+-"):
+                          fields = line.split()
+                          if len(fields) > instruction_column:
+                              self_cost[object_name(caller_object), caller] += int(fields[instruction_column])
 
-          for case, recordings in (("build_syndrome", 65), ("build_surface_d5", 61)):
-              edges = profile(case)
-              print(f"### {case} ({recordings} total recordings)")
-              for (kind, caller, target), count in edges.most_common(32):
-                  print(f"{count / recordings:5.1f} per recording  {caller} -> {target}")
+              assert summary is not None and outbound
+              return summary, self_cost, outbound, edges
+
+          def compare(title, before, after, limit):
+              print(title)
+              for key in sorted(before.keys() | after.keys(), key=lambda key: abs(after[key] - before[key]), reverse=True)[:limit]:
+                  delta = after[key] - before[key]
+                  if delta:
+                      print(f"{delta:+,} Ir ({before[key]:,} -> {after[key]:,}): {key}")
+
+          for case in ("build_surface_d5", "compile_surface_d5"):
+              before, after = (profile(label, case) for label in expected)
+              print(f"### {case} ({before[0]:,} -> {after[0]:,} total Ir)")
+              compare("Largest self-cost deltas", before[1], after[1], 25)
+              compare("Largest external-call deltas from Rust", before[2], after[2], 15)
+              compare("Largest benchmark call deltas (inclusive edges)", before[3], after[3], 20)
           PY
