@@ -68,6 +68,7 @@ impl fmt::Display for OpClass {
 pub struct OpCounts([u64; OpClass::Loop as usize]);
 
 impl OpCounts {
+    #[cfg(feature = "macros")]
     pub(crate) fn record(&mut self, class: OpClass) {
         self.0[class as usize] += 1;
     }
