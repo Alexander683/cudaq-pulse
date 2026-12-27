@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    fmt,
     marker::PhantomData,
     ops::{Add, Div, Mul, Neg, Sub},
     sync::Arc,
@@ -48,11 +49,11 @@ pub struct Param<T> {
 impl<T> Param<T> {
     /// Make a recorded expression that reads this parameter.
     pub fn expr(&self) -> Expr {
-        Expr(Arc::new(Node::Parameter {
+        Expr::from_node(Node::Parameter {
             index: self.index,
             name: self.name.clone(),
             dtype: self.dtype,
-        }))
+        })
     }
 }
 
@@ -88,12 +89,29 @@ impl<T> From<&Param<T>> for Expr {
 
 /// Recorded numeric expression over constants, parameters, and runtime values.
 #[derive(Clone, Debug)]
-pub struct Expr(Arc<Node>);
+pub struct Expr(ExprValue);
+
+// Literal values are emitted at each use. Only shared expression nodes need
+// identity for the recorder's numeric cache.
+#[derive(Clone)]
+enum ExprValue {
+    Integer(i64),
+    Float(f64),
+    Shared(Arc<Node>),
+}
+
+impl fmt::Debug for ExprValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Integer(value) => formatter.debug_tuple("Integer").field(value).finish(),
+            Self::Float(value) => formatter.debug_tuple("Float").field(value).finish(),
+            Self::Shared(node) => fmt::Debug::fmt(node, formatter),
+        }
+    }
+}
 
 #[derive(Debug)]
 enum Node {
-    Integer(i64),
-    Float(f64),
     Parameter {
         index: usize,
         name: Arc<str>,
@@ -132,9 +150,13 @@ impl Operator {
 }
 
 impl Expr {
+    fn from_node(node: Node) -> Self {
+        Self(ExprValue::Shared(Arc::new(node)))
+    }
+
     pub(crate) fn literal_integer(&self) -> Option<i64> {
-        match self.0.as_ref() {
-            Node::Integer(value) => Some(*value),
+        match &self.0 {
+            ExprValue::Integer(value) => Some(*value),
             _ => None,
         }
     }
@@ -145,21 +167,20 @@ impl Expr {
         then: impl Into<Self>,
         other: impl Into<Self>,
     ) -> Self {
-        Self(Arc::new(Node::Select(
-            condition.into(),
-            then.into(),
-            other.into(),
-        )))
+        Self::from_node(Node::Select(condition.into(), then.into(), other.into()))
     }
 
     pub(super) fn answer(value: Value, dtype: NumericType) -> Self {
-        Self(Arc::new(Node::Answer(value, dtype)))
+        Self::from_node(Node::Answer(value, dtype))
     }
 
     pub(super) fn contains_runtime_choice(&self) -> bool {
         let mut pending = vec![self];
         while let Some(expression) = pending.pop() {
-            match expression.0.as_ref() {
+            let ExprValue::Shared(node) = &expression.0 else {
+                continue;
+            };
+            match node.as_ref() {
                 Node::Answer(..) | Node::Select(..) => return true,
                 Node::Binary(_, lhs, rhs) | Node::Max(lhs, rhs) => pending.extend([lhs, rhs]),
                 Node::Cast(value, _) | Node::Neg(value) | Node::Ceil(value) => pending.push(value),
@@ -171,7 +192,7 @@ impl Expr {
 
     /// Explicitly convert this expression to the requested numeric type.
     pub fn cast(self, dtype: NumericType) -> Self {
-        Self(Arc::new(Node::Cast(self, dtype)))
+        Self::from_node(Node::Cast(self, dtype))
     }
 
     /// Record integer division with the quotient rounded down.
@@ -186,43 +207,47 @@ impl Expr {
 
     /// Record the smallest integral floating-point value at or above the operand.
     pub fn ceil(self) -> Self {
-        Self(Arc::new(Node::Ceil(self)))
+        Self::from_node(Node::Ceil(self))
     }
 
     /// Record the larger of two operands after floating-point conversion.
     pub fn max(self, other: impl Into<Self>) -> Self {
-        Self(Arc::new(Node::Max(self, other.into())))
+        Self::from_node(Node::Max(self, other.into()))
     }
 
     fn binary(self, op: Operator, other: impl Into<Self>) -> Self {
-        Self(Arc::new(Node::Binary(op, self, other.into())))
+        Self::from_node(Node::Binary(op, self, other.into()))
     }
 
     fn intrinsic_type(&self) -> Option<NumericType> {
-        match self.0.as_ref() {
-            Node::Integer(_) => Some(NumericType::I64),
-            Node::Float(_) | Node::Ceil(_) | Node::Max(_, _) => Some(NumericType::F64),
-            Node::Parameter { dtype, .. } | Node::Cast(_, dtype) | Node::Answer(_, dtype) => {
-                Some(*dtype)
-            }
-            Node::Binary(Operator::Div, ..) => Some(NumericType::F64),
-            Node::Binary(Operator::FloorDiv | Operator::Mod, ..) => Some(NumericType::I64),
-            _ => None,
+        match &self.0 {
+            ExprValue::Integer(_) => Some(NumericType::I64),
+            ExprValue::Float(_) => Some(NumericType::F64),
+            ExprValue::Shared(node) => match node.as_ref() {
+                Node::Parameter { dtype, .. } | Node::Cast(_, dtype) | Node::Answer(_, dtype) => {
+                    Some(*dtype)
+                }
+                Node::Binary(Operator::Div, ..) | Node::Ceil(_) | Node::Max(_, _) => {
+                    Some(NumericType::F64)
+                }
+                Node::Binary(Operator::FloorDiv | Operator::Mod, ..) => Some(NumericType::I64),
+                _ => None,
+            },
         }
     }
 
     pub(super) fn literal_float(&self) -> BuildResult<Option<f64>> {
-        match self.0.as_ref() {
-            Node::Integer(value) => Ok(Some(*value as f64)),
-            Node::Float(value) => float_bits(*value).map(|_| Some(*value)),
-            _ => Ok(None),
+        match &self.0 {
+            ExprValue::Integer(value) => Ok(Some(*value as f64)),
+            ExprValue::Float(value) => float_bits(*value).map(|_| Some(*value)),
+            ExprValue::Shared(_) => Ok(None),
         }
     }
 }
 
 impl From<i64> for Expr {
     fn from(value: i64) -> Self {
-        Self(Arc::new(Node::Integer(value)))
+        Self(ExprValue::Integer(value))
     }
 }
 
@@ -234,7 +259,7 @@ impl From<i32> for Expr {
 
 impl From<f64> for Expr {
     fn from(value: f64) -> Self {
-        Self(Arc::new(Node::Float(value)))
+        Self(ExprValue::Float(value))
     }
 }
 
@@ -274,7 +299,7 @@ impl Neg for Expr {
     type Output = Self;
 
     fn neg(self) -> Self {
-        Self(Arc::new(Node::Neg(self)))
+        Self::from_node(Node::Neg(self))
     }
 }
 
@@ -322,32 +347,30 @@ impl KernelBuilder<'_> {
 
     #[track_caller]
     fn numeric_inner(&mut self, expr: &Expr, expected: NumericType) -> BuildResult<i64> {
-        let key = (Arc::as_ptr(&expr.0) as usize, expected);
-        if let Some((_, id)) = self.numeric_values.get(&key) {
-            return Ok(*id);
-        }
-
-        let (id, dtype) = match expr.0.as_ref() {
-            Node::Integer(value) => {
+        let node = match &expr.0 {
+            ExprValue::Integer(value) => {
                 let raw = match expected {
                     NumericType::I64 => *value,
                     NumericType::F64 => bits(*value as f64),
                 };
-                let result = self.reserve(1)?;
-                self.emit(packed::write_num_const, &[result, expected.word(), raw], 0)?;
-                return Ok(result);
+                return self.numeric_constant(expected, raw);
             }
-            Node::Float(value) => {
+            ExprValue::Float(value) => {
                 if expected != NumericType::F64 {
                     return Err(BuildError::InvalidInput(
                         "integer expression needs an explicit cast",
                     ));
                 }
-                let raw = float_bits(*value)?;
-                let result = self.reserve(1)?;
-                self.emit(packed::write_num_const, &[result, expected.word(), raw], 0)?;
-                return Ok(result);
+                return self.numeric_constant(expected, float_bits(*value)?);
             }
+            ExprValue::Shared(node) => node,
+        };
+        let key = (Arc::as_ptr(node) as usize, expected);
+        if let Some((_, id)) = self.numeric_values.get(&key) {
+            return Ok(*id);
+        }
+
+        let (id, dtype) = match node.as_ref() {
             Node::Parameter { index, name, dtype } => {
                 let id = if let Some((previous, id)) = self.parameters.get(index) {
                     if previous.dtype != *dtype || previous.name != *name {
@@ -435,6 +458,13 @@ impl KernelBuilder<'_> {
         };
         let result = self.numeric_cast(id, dtype, expected)?;
         self.cache_numeric(key, expr, result);
+        Ok(result)
+    }
+
+    #[track_caller]
+    fn numeric_constant(&mut self, dtype: NumericType, raw: i64) -> BuildResult<i64> {
+        let result = self.reserve(1)?;
+        self.emit(packed::write_num_const, &[result, dtype.word(), raw], 0)?;
         Ok(result)
     }
 
