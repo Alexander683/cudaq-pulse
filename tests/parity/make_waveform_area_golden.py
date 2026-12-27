@@ -202,6 +202,53 @@ def explicit_area_shapes():
     return cases
 
 
+def explicit_sigma_solves():
+    source = inline_system(1.03)
+    source["model"]["levels"] = {"0": 3}
+    source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "max_amplitude": 0.075}]}
+    system = pulse.QuantumSystem.from_dict(source)
+    carrier = system.qudits[0]
+
+    def kernel_for(shape):
+        @pulse.kernel
+        def solved(q, area, peak, sigma):
+            d = get_drive_line(q)
+            drive(d, shape(amplitude=peak, sigma=sigma, area=area, tone=d.tone))
+
+        return solved
+
+    @pulse.kernel
+    def solved_drag(q, area, peak, sigma):
+        d = get_drive_line(q)
+        tone = d.tones[(1, 2)]
+        drive(d, drag(amplitude=peak, sigma=sigma, beta=-3.25, area=area, tone=tone), tone=tone)
+
+    cases = []
+    for name, kernel in (
+        ("gaussian", kernel_for(gaussian_shape)),
+        ("tanh_ramp", kernel_for(tanh_ramp)),
+        ("drag", solved_drag),
+    ):
+        compiled = pulse.compile(kernel, quantum_system=system)
+        for peak in (0.075, None):
+            for area in (-1.0, 0.0, 0.5):
+                (event,) = compiled.lower(carrier, area, peak, 16.5).export_to_controller()[
+                    "events"
+                ]
+                waveform = event["waveform"]
+                assert waveform["shape"] == name
+                cases.append(
+                    {
+                        "shape": name,
+                        "peak": peak,
+                        "area": area,
+                        "frequency_hz": event["frequency_hz"],
+                        "params": waveform["params"],
+                    }
+                )
+    return {"system": source, "cases": cases}
+
+
 def custom_area_sweeps():
     def triangular(t):
         return 1.0 - abs(t - 2.0) / 2.0
@@ -291,6 +338,7 @@ def fixture():
         "linear_envelopes": linear_envelopes(),
         "explicit_gaussian_square_shapes": explicit_gaussian_square_shapes(),
         "explicit_area_shapes": explicit_area_shapes(),
+        "explicit_sigma_solves": explicit_sigma_solves(),
         "custom_area_sweeps": custom_area_sweeps(),
     }
 

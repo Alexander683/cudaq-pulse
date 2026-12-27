@@ -6,7 +6,7 @@
 use std::{collections::BTreeMap, f64::consts::PI};
 
 use cudaq_pulse::{
-    AreaEnvelope, AreaLength, Argument, BuildError, BuildResult, CompileOptions, Gate,
+    AreaEnvelope, AreaLength, AreaShape, Argument, BuildError, BuildResult, CompileOptions, Gate,
     GateCalibration, LineRole, NS, Param, Target, compile,
     export::{ExportOptions, Expression, Scalar, Waveform},
     kernel,
@@ -24,6 +24,7 @@ struct Fixture {
     linear_envelopes: LinearEnvelopes,
     explicit_gaussian_square_shapes: ExplicitSquares,
     explicit_area_shapes: Vec<ExplicitAreaShape>,
+    explicit_sigma_solves: ExplicitSigmaSolves,
     custom_area_sweeps: Vec<CustomAreaSystem>,
 }
 
@@ -110,6 +111,97 @@ struct ExplicitAreaShape {
     area: f64,
     frequency_hz: f64,
     params: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct ExplicitSigmaSolves {
+    system: serde_json::Value,
+    cases: Vec<ExplicitSigmaCase>,
+}
+
+#[derive(Deserialize)]
+struct ExplicitSigmaCase {
+    shape: String,
+    peak: Option<f64>,
+    area: f64,
+    frequency_hz: f64,
+    params: BTreeMap<String, f64>,
+}
+
+#[kernel]
+fn solved_shape(shape: AreaShape, length: AreaLength, area: f64) {
+    let qudit = qudit(0)?;
+    let mut output = drive_line(&qudit)?;
+    let tone = match &shape {
+        AreaShape::Drag { transition, .. } => {
+            transition_tone(&qudit, LineRole::Drive, *transition)?
+        }
+        _ => output.tone(),
+    };
+    let pulse = shaped_area_pulse(&output, shape, length, area)?;
+    drive_with_tone(&mut output, pulse, tone)?;
+}
+
+#[test]
+fn shaped_area_duration_solves_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let system = QuantumSystem::from_dict(&fixture.explicit_sigma_solves.system)?;
+    let target = system.target()?;
+    let export = ExportOptions::new(system.name(), &target);
+    for case in fixture.explicit_sigma_solves.cases {
+        let shape = match case.shape.as_str() {
+            "gaussian" => AreaShape::Gaussian(16.5.into()),
+            "tanh_ramp" => AreaShape::TanhRamp(16.5.into()),
+            "drag" => AreaShape::Drag {
+                transition: [1, 2],
+                sigma: 16.5.into(),
+                beta: (-3.25).into(),
+            },
+            shape => panic!("unexpected waveform {shape}"),
+        };
+        let length = case
+            .peak
+            .map_or(AreaLength::Automatic, AreaLength::PeakCeiling);
+        let kernel = solved_shape(&target, shape, length, case.area)?;
+        let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        let result: TutorialExport = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+        let [event] = result.events.as_slice() else {
+            panic!("one drive for each area");
+        };
+        assert!((event.frequency_hz - case.frequency_hz).abs() <= 1e-12 * case.frequency_hz);
+        assert_eq!(event.waveform.shape, case.shape);
+        assert_eq!(event.waveform.params.len(), case.params.len());
+        for (name, expected) in case.params {
+            let actual = event.waveform.params[&name];
+            assert!(
+                (actual - expected).abs() <= expected.abs().max(1.0) * 1e-13,
+                "{} {name} at {} rad and ceiling {:?} is {actual}, expected {expected}",
+                case.shape,
+                case.area,
+                case.peak,
+            );
+        }
+    }
+    assert!(matches!(
+        solved_shape(
+            &target,
+            AreaShape::Gaussian(16.5.into()),
+            AreaLength::PeakCeiling(0.075),
+            1000.0,
+        ),
+        Err(BuildError::LimitExceeded(_))
+    ));
+    assert!(matches!(
+        solved_shape(
+            &target,
+            AreaShape::Gaussian(0.25.into()),
+            AreaLength::Automatic,
+            0.5,
+        ),
+        Err(BuildError::InvalidWaveform(_))
+    ));
+    Ok(())
 }
 
 #[derive(Deserialize)]

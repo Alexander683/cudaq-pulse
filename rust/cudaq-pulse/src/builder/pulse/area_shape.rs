@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::f64::consts::PI;
+
+use super::{
+    AreaLength, BuildError, BuildResult, DriveLine, Expr, KernelBuilder, ShapeTime, Waveform,
+};
+use crate::units::gaussian_area_ns;
+
+const MAX_PEAK_CYCLES: i64 = 1 << 22;
+const MAX_BANDWIDTH_CYCLES: i64 = 1 << 14;
+const LEAKAGE: f64 = 0.01;
+
+/// Area pulse with a shape width independent of the solved duration.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum AreaShape {
+    /// A Gaussian with the given sigma.
+    Gaussian(ShapeTime),
+    /// A hyperbolic-tangent ramp with the given sigma.
+    TanhRamp(ShapeTime),
+    /// A DRAG envelope with explicit sigma and derivative coefficient.
+    Drag {
+        /// The drive transition used to calibrate the rotation.
+        transition: [i64; 2],
+        /// Width of the in-phase Gaussian.
+        sigma: ShapeTime,
+        /// Coefficient of the derivative quadrature.
+        beta: ShapeTime,
+    },
+}
+
+impl KernelBuilder<'_> {
+    /// Construct an area pulse with an explicit shape width.
+    ///
+    /// A fixed duration accepts a kernel expression for the rotation. Peak-ceiling
+    /// and automatic duration searches use a finite rotation known during recording.
+    /// Drive a DRAG envelope using the tone for its selected transition.
+    #[track_caller]
+    pub fn shaped_area_pulse(
+        &mut self,
+        line: &DriveLine,
+        shape: AreaShape,
+        length: AreaLength,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let area = area.into();
+        if let AreaLength::Fixed(duration) = length {
+            return match shape {
+                AreaShape::Gaussian(sigma) => {
+                    self.gaussian_area_with_sigma(line, duration, sigma, area)
+                }
+                AreaShape::TanhRamp(sigma) => {
+                    self.tanh_ramp_area_with_sigma(line, duration, sigma, area)
+                }
+                AreaShape::Drag {
+                    transition,
+                    sigma,
+                    beta,
+                } => self.drag_area_with_shape(line, transition, duration, sigma, beta, area),
+            };
+        }
+
+        let area = area.literal_float()?.ok_or(BuildError::InvalidInput(
+            "solving a pulse with explicit sigma needs an area known during recording",
+        ))?;
+        let (operation, sigma, beta) = match &shape {
+            AreaShape::Gaussian(sigma) => ("gaussian", sigma, None),
+            AreaShape::TanhRamp(sigma) => ("tanh_ramp", sigma, None),
+            AreaShape::Drag { sigma, beta, .. } => ("drag", sigma, Some(beta)),
+        };
+        self.warn_shape(operation, "sigma", sigma);
+        let sigma = self
+            .shape_time(sigma.clone())?
+            .literal_float()?
+            .filter(|&value| value > 0.0)
+            .ok_or(BuildError::InvalidWaveform(
+                "an area pulse needs positive finite sigma known during recording",
+            ))?;
+        let beta = beta
+            .map(|beta| {
+                self.warn_shape(operation, "beta", beta);
+                self.shape_time(beta.clone())?
+                    .literal_float()?
+                    .ok_or(BuildError::InvalidWaveform(
+                        "DRAG area needs finite beta known during recording",
+                    ))
+            })
+            .transpose()?;
+
+        let (carrier, drive, rate) = match shape {
+            AreaShape::Drag { transition, .. } => self.drag_area_drive(line, transition)?,
+            _ => {
+                let (carrier, drive) = self.linear_area_drive(line)?;
+                (carrier, drive, drive.scale)
+            }
+        };
+        let (ceiling, detuning, longest) = match length {
+            AreaLength::PeakCeiling(peak) if peak.is_finite() && peak > 0.0 => {
+                (Some(peak), None, MAX_PEAK_CYCLES)
+            }
+            AreaLength::PeakCeiling(_) => {
+                return Err(BuildError::InvalidWaveform(
+                    "an area pulse needs a positive finite amplitude ceiling",
+                ));
+            }
+            AreaLength::Automatic => {
+                let ceiling = self
+                    .target
+                    .and_then(|target| target.drive_amplitude_limit(carrier));
+                let detuning = drive.anharmonicity_rad_per_ns.map(f64::abs);
+                if ceiling.is_none() && detuning.is_none() {
+                    return Err(BuildError::Calibration(
+                        "automatic pulse area needs an anharmonicity or controller amplitude limit",
+                    ));
+                }
+                (ceiling, detuning, MAX_BANDWIDTH_CYCLES)
+            }
+            AreaLength::Fixed(_) => unreachable!("fixed duration handled above"),
+        };
+        let gaussian = !matches!(shape, AreaShape::TanhRamp(_));
+        let width_ns = sigma / self.clock_ghz;
+        if gaussian
+            && detuning
+                .is_some_and(|detuning| width_ns * detuning < (2.0 * LEAKAGE.recip().ln()).sqrt())
+        {
+            return Err(BuildError::InvalidWaveform(
+                "the specified Gaussian sigma cannot clear the neighbouring transition",
+            ));
+        }
+        let unit_area = |cycles| {
+            let length_ns = cycles as f64 / self.clock_ghz;
+            if gaussian {
+                gaussian_area_ns(length_ns, width_ns)
+            } else {
+                length_ns * 0.5
+            }
+        };
+        let cycles = shortest_shape(longest, |cycles| {
+            if ceiling.is_some_and(|peak| rate.abs() * peak * unit_area(cycles) < area.abs()) {
+                return false;
+            }
+            detuning.is_none_or(|detuning| {
+                spectrum_is_clear(cycles, self.clock_ghz, width_ns, detuning, gaussian)
+            })
+        })?;
+        let amplitude = area / (rate * unit_area(cycles));
+        let amplitude = ceiling.map_or(amplitude, |peak| amplitude.clamp(-peak, peak));
+        match shape {
+            AreaShape::Gaussian(_) => self.gaussian(cycles, amplitude, sigma),
+            AreaShape::TanhRamp(_) => self.tanh_ramp(cycles, amplitude, sigma),
+            AreaShape::Drag { .. } => self.drag(
+                cycles,
+                amplitude,
+                sigma,
+                beta.expect("DRAG coefficient was prepared"),
+            ),
+        }
+    }
+}
+
+fn shortest_shape(longest: i64, fits: impl Fn(i64) -> bool) -> BuildResult<i64> {
+    let mut too_short = 0;
+    let mut candidate = 1;
+    while !fits(candidate) {
+        if candidate == longest {
+            return Err(BuildError::LimitExceeded(
+                "no pulse makes the requested rotation within the duration limit",
+            ));
+        }
+        too_short = candidate;
+        candidate = (candidate * 2).min(longest);
+    }
+    while candidate - too_short > 1 {
+        let middle = (candidate + too_short) / 2;
+        if fits(middle) {
+            candidate = middle;
+        } else {
+            too_short = middle;
+        }
+    }
+    Ok(candidate)
+}
+
+fn spectrum_is_clear(
+    cycles: i64,
+    clock_ghz: f64,
+    sigma_ns: f64,
+    detuning: f64,
+    gaussian: bool,
+) -> bool {
+    let length_ns = cycles as f64 / clock_ghz;
+    let start = detuning * length_ns;
+    let span = 6.0 * PI;
+    let count = (32.0 * (start + span)).ceil().max(512.0) as usize;
+    let position = |index| (index as f64 + 0.5) / count as f64;
+    let weight = |index| {
+        let centered = (position(index) - 0.5) * length_ns / sigma_ns;
+        if gaussian {
+            (-0.5 * centered * centered).exp()
+        } else {
+            (1.0 + centered.tanh()) * 0.5
+        }
+    };
+    // Small envelopes reuse their weights across frequencies. Large ones
+    // stream weights so memory use stays bounded as detuning grows.
+    let held = (count <= 1 << 16).then(|| (0..count).map(weight).collect::<Vec<_>>());
+    let weight = |index| {
+        held.as_ref()
+            .map_or_else(|| weight(index), |values| values[index])
+    };
+    let ceiling = LEAKAGE * (0..count).map(weight).sum::<f64>();
+    for index in 0..=192 {
+        let frequency = start + span * f64::from(index) / 192.0;
+        let (mut real, mut imaginary) = (0.0_f64, 0.0_f64);
+        for sample in 0..count {
+            let (sin, cos) = (frequency * position(sample)).sin_cos();
+            let amplitude = weight(sample);
+            real += amplitude * cos;
+            imaginary += amplitude * sin;
+        }
+        if real.hypot(imaginary) > ceiling {
+            return false;
+        }
+    }
+    true
+}

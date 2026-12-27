@@ -383,6 +383,7 @@ impl VisitMut for Operations<'_> {
             | "select_waveform"
             | "set_frequency"
             | "set_phase"
+            | "shaped_area_pulse"
             | "shift_frequency"
             | "shift_phase"
             | "square"

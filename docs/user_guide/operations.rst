@@ -578,6 +578,9 @@ shape parameters on a dedicated physical drive with a linear response.
    width for a fixed duration. Use ``gaussian_area_with_sigma`` and
    ``tanh_ramp_area_with_sigma`` to set sigma for a fixed duration, or
    ``drag_area_with_shape`` to set both sigma and beta for a transition.
+   Use ``shaped_area_pulse`` with a Gaussian, tanh ramp, or DRAG
+   ``AreaShape`` to keep sigma fixed while solving the duration from a
+   known rotation. Choose a peak ceiling or the target's automatic limits.
    Use ``custom_area`` to sample a function on the drive's clock grid or
    ``custom_samples_area`` to scale existing samples. Both take a signed
    rotation in radians.

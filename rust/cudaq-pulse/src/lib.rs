@@ -280,14 +280,14 @@ pub mod viz;
 pub mod wire;
 
 pub use builder::{
-    AreaEnvelope, AreaLength, BlockPolicy, BuildError, BuildResult, Chosen, ClassicalAnswer,
-    ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction, ClassicalReply,
-    ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement, CouplingPump,
-    Definition, DefinitionLines, DriveLine, Duration, ExitWhen, Expr, Kernel, KernelReturn,
-    KernelRunError, LatencyMode, Line, LoopExit, Measurement, MoveLine, NumericType, Param,
-    ParameterInfo, Probe, Qudit, ReadoutLine, ReturnSources, ReturnedSimulation, ReturningKernel,
-    ShapeTime, ShotRecord, SiteMove, SpecializationWarning, StandInCondition, Tone, UnitWarning,
-    Waveform,
+    AreaEnvelope, AreaLength, AreaShape, BlockPolicy, BuildError, BuildResult, Chosen,
+    ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
+    ClassicalReply, ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement,
+    CouplingPump, Definition, DefinitionLines, DriveLine, Duration, ExitWhen, Expr, Kernel,
+    KernelReturn, KernelRunError, LatencyMode, Line, LoopExit, Measurement, MoveLine, NumericType,
+    Param, ParameterInfo, Probe, Qudit, ReadoutLine, ReturnSources, ReturnedSimulation,
+    ReturningKernel, ShapeTime, ShotRecord, SiteMove, SpecializationWarning, StandInCondition,
+    Tone, UnitWarning, Waveform,
 };
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,

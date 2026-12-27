@@ -1450,6 +1450,254 @@
       }
     }
   ],
+  "explicit_sigma_solves": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "measured_drive",
+      "clock_ghz": 2.0,
+      "model": {
+        "kind": "transmon",
+        "levels": {
+          "0": 3
+        }
+      },
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -200000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "drive": {
+            "kind": "microwave",
+            "amplitude_scale_rad_per_ns": 1.03
+          },
+          "calibrations": [
+            {
+              "gate": "x",
+              "duration_ns": 40.0,
+              "sigma_ns": 10.0,
+              "amplitude": 0.2
+            }
+          ]
+        }
+      ],
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ghz": 2.0,
+            "max_amplitude": 0.075
+          }
+        ]
+      }
+    },
+    "cases": [
+      {
+        "shape": "gaussian",
+        "peak": 0.075,
+        "area": -1.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 30.0,
+          "amplitude": -0.07373700657231005,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "gaussian",
+        "peak": 0.075,
+        "area": 0.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 1.0,
+          "amplitude": 0.0,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "gaussian",
+        "peak": 0.075,
+        "area": 0.5,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 14.0,
+          "amplitude": 0.07143430629596244,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "gaussian",
+        "peak": null,
+        "area": -1.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 67.0,
+          "amplitude": -0.04902313500148024,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "gaussian",
+        "peak": null,
+        "area": 0.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 67.0,
+          "amplitude": 0.0,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "gaussian",
+        "peak": null,
+        "area": 0.5,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 67.0,
+          "amplitude": 0.02451156750074012,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "tanh_ramp",
+        "peak": 0.075,
+        "area": -1.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 52.0,
+          "amplitude": -0.07468259895444361,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "tanh_ramp",
+        "peak": 0.075,
+        "area": 0.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 1.0,
+          "amplitude": 0.0,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "tanh_ramp",
+        "peak": 0.075,
+        "area": 0.5,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 26.0,
+          "amplitude": 0.07468259895444361,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "tanh_ramp",
+        "peak": null,
+        "area": -1.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 319.0,
+          "amplitude": -0.012173965973765103,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "tanh_ramp",
+        "peak": null,
+        "area": 0.0,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 319.0,
+          "amplitude": 0.0,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "tanh_ramp",
+        "peak": null,
+        "area": 0.5,
+        "frequency_hz": 5000000000.0,
+        "params": {
+          "duration": 319.0,
+          "amplitude": 0.006086982986882552,
+          "sigma": 16.5
+        }
+      },
+      {
+        "shape": "drag",
+        "peak": 0.075,
+        "area": -1.0,
+        "frequency_hz": 4800000000.0,
+        "params": {
+          "duration": 20.0,
+          "amplitude": -0.07287712137308824,
+          "sigma": 16.5,
+          "beta": -3.25
+        }
+      },
+      {
+        "shape": "drag",
+        "peak": 0.075,
+        "area": 0.0,
+        "frequency_hz": 4800000000.0,
+        "params": {
+          "duration": 1.0,
+          "amplitude": 0.0,
+          "sigma": 16.5,
+          "beta": -3.25
+        }
+      },
+      {
+        "shape": "drag",
+        "peak": 0.075,
+        "area": 0.5,
+        "frequency_hz": 4800000000.0,
+        "params": {
+          "duration": 10.0,
+          "amplitude": 0.06970338882622079,
+          "sigma": 16.5,
+          "beta": -3.25
+        }
+      },
+      {
+        "shape": "drag",
+        "peak": null,
+        "area": -1.0,
+        "frequency_hz": 4800000000.0,
+        "params": {
+          "duration": 67.0,
+          "amplitude": -0.03466459119457027,
+          "sigma": 16.5,
+          "beta": -3.25
+        }
+      },
+      {
+        "shape": "drag",
+        "peak": null,
+        "area": 0.0,
+        "frequency_hz": 4800000000.0,
+        "params": {
+          "duration": 67.0,
+          "amplitude": 0.0,
+          "sigma": 16.5,
+          "beta": -3.25
+        }
+      },
+      {
+        "shape": "drag",
+        "peak": null,
+        "area": 0.5,
+        "frequency_hz": 4800000000.0,
+        "params": {
+          "duration": 67.0,
+          "amplitude": 0.017332295597285136,
+          "sigma": 16.5,
+          "beta": -3.25
+        }
+      }
+    ]
+  },
   "custom_area_sweeps": [
     {
       "system": {

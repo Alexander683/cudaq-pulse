@@ -14,6 +14,9 @@ use crate::{
     units::{Time, gaussian_area_ns},
 };
 
+mod area_shape;
+pub use area_shape::AreaShape;
+
 const MAX_CUSTOM_SAMPLES: usize = packed::EXTENDED_PAYLOAD - 3;
 
 /// Built-in envelopes whose area at unit amplitude scales with duration.
