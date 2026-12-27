@@ -44,6 +44,10 @@ name = "targets--cat_qubits--cat_chain"
 path = "targets/cat_qubits/cat_chain.rs"
 
 [[example]]
+name = "targets--cat_qubits--memory_round"
+path = "targets/cat_qubits/memory_round.rs"
+
+[[example]]
 name = "targets--cat_qubits--target"
 path = "targets/cat_qubits/target.rs"
 
