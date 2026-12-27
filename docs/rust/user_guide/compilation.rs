@@ -549,18 +549,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:loaded_callback]
     docs_snippets::region("loaded_callback"); // docs:hide
     use cudaq_pulse::{
-        Error,
+        ClassicalFunction, ClassicalType, Error, load_with_classical,
         simulation::{ClassicalHandler, ReadoutAssignment},
         wire::Value,
     };
 
     let text = include_bytes!("compilation/decide.mlir");
     let options = LoadOptions {
-        latencies: &[("decide__1", [0.0, 400.0, 400.0])],
         link_ids: &[(0, 0)],
         ..LoadOptions::new("main", linked_target.clock_ghz(), 2)
     };
-    let program = load(text, &linked_target, &[0, 2], &options)?;
+    let mut declaration = ClassicalFunction::new("decide__1", 400.0);
+    declaration.args = vec![ClassicalType::Bits(1)];
+    declaration.results = vec![ClassicalType::Bits(1)];
+    let program = load_with_classical(text, &linked_target, &[0, 2], &options, &[declaration])?;
     let decide = |inputs: &[Value]| match inputs {
         [Value::U8(bits)] if bits.len() == 1 => Ok(inputs.to_vec()),
         _ => Err(Error::InvalidWireInput("decide expects one bit")),
