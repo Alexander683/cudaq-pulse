@@ -825,6 +825,9 @@ impl Module {
     }
 
     pub(crate) fn run_prepared_passes(&self, passes: &[&CStr]) -> Result<(), Error> {
+        if let [pass] = passes {
+            return self.run_pass_pointers(&[pass.as_ptr()]);
+        }
         let pointers: Vec<_> = passes.iter().map(|name| name.as_ptr()).collect();
         self.run_pass_pointers(&pointers)
     }

@@ -307,7 +307,7 @@ fn load_entry(
             target: schedule_target,
         },
         ArgumentBindings {
-            arguments,
+            arguments: arguments.into(),
             symbolic,
             placed: placed.map(|module| PlacedCalls {
                 module: Arc::new(module),
@@ -356,7 +356,7 @@ fn verify_bound(
         }
     }
     module
-        .run_passes(&["pulse-verify"])
+        .run_prepared_passes(&[c"pulse-verify"])
         .map_err(|error| load_compilation_error(error, ErrorCode::Other))?;
     match as_written_links {
         Some(links) if !links.is_empty() => module
@@ -438,7 +438,7 @@ struct PlacedCalls {
 
 #[derive(Clone, Debug)]
 struct ArgumentBindings {
-    arguments: Vec<LoadedArgument>,
+    arguments: Arc<[LoadedArgument]>,
     symbolic: Option<Arc<Module>>,
     placed: Option<PlacedCalls>,
 }
@@ -514,8 +514,9 @@ impl Scheduled {
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
         let mut changes_schedule = false;
+        let mut changed_value = false;
         for &(name, value) in values {
-            if !seen.insert(name) {
+            if values.len() > 1 && !seen.insert(name) {
                 return Err(Error::InvalidLoadInput("a rebind value was given twice"));
             }
             let old = updated.values.get_mut(name).ok_or(Error::InvalidLoadInput(
@@ -539,8 +540,9 @@ impl Scheduled {
                 }
             }
             *old = value;
+            changed_value = true;
         }
-        if original.values == updated.values {
+        if !changed_value && original.values == updated.values {
             return Ok(self.clone());
         }
         if !changes_schedule {
