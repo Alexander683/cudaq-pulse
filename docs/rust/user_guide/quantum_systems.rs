@@ -243,8 +243,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (frequency_hz, _anharmonicity_hz) = flux.at(-0.1)?;
     assert!((flux.amplitude_for(frequency_hz)? + 0.1).abs() < 1e-9);
 
-    let exchange = Table::new(vec![0.0, 0.2], vec![4.0e6, 2.4e7], "")?;
-    assert_eq!(exchange.at(0.1)?, 1.4e7);
+    let exchange_tuning = Table::new(vec![0.0, 0.2], vec![4.0e6, 2.4e7], "")?;
+    assert_eq!(exchange_tuning.at(0.1)?, 1.4e7);
     // [/docs:tuning_tables]
 
     // [docs:exchange_control]
@@ -255,7 +255,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exchange = [zero, one, one, zero];
     let initial = [one, zero, zero, zero]; // |01><01|
     let step_ns = 5.0;
-    let coefficients = [0.0, 0.1, 0.2].map(|sample| [TAU * exchange_hz(sample).unwrap() / 1e9]);
+    let frequencies_hz = [
+        exchange_tuning.at(0.0)?,
+        exchange_tuning.at(0.1)?,
+        exchange_tuning.at(0.2)?,
+    ];
+    let coefficients = frequencies_hz.map(|frequency| [TAU * frequency / 1e9]);
     let intervals = coefficients
         .each_ref()
         .map(|amplitudes| CpuInterval::Constant {

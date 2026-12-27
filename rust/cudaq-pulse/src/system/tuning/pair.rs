@@ -10,6 +10,8 @@ use crate::{
     system::dressing,
 };
 
+type CircuitEnergies = (f64, f64);
+
 /// Two transmon circuits coupled through charge, with level states ordered as `(a, b)`.
 #[doc = include_str!("../../python_links/system/tuning/ChargeCoupledPair.md")]
 #[derive(Clone, Debug, PartialEq)]
@@ -206,7 +208,11 @@ impl ChargeCoupledPair {
         Ok(0.5 * left.min(right))
     }
 
-    fn energies(&self, flux_a: f64, flux_b: f64) -> Result<((f64, f64), (f64, f64)), TuningError> {
+    fn energies(
+        &self,
+        flux_a: f64,
+        flux_b: f64,
+    ) -> Result<(CircuitEnergies, CircuitEnergies), TuningError> {
         Ok((
             (self.a.ec_hz(), self.a.ej_hz(flux_a)?),
             (self.b.ec_hz(), self.b.ej_hz(flux_b)?),
