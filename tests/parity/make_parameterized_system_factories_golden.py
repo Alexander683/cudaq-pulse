@@ -40,7 +40,10 @@ def main():
         "empty_array": invalid(systems.atom_array, 0),
         "empty_chain": invalid(systems.cat_chain, 0),
     }
-    result = {"systems": {system.name: without_writer(system) for system in examples}, "errors": errors}
+    result = {
+        "systems": {system.name: without_writer(system) for system in examples},
+        "errors": errors,
+    }
     Path(__file__).with_name("parameterized_system_factories.json").write_text(
         json.dumps(result, allow_nan=False, separators=(",", ":")) + "\n"
     )
