@@ -41,7 +41,7 @@ fn bound_waveforms_use_the_targets_memory_limit() {
     compiled.lower(&same_shape).unwrap();
     let error = compiled.lower(&distinct_shapes).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
+    assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
     assert!(error.to_string().contains("40 samples"));
 
     let unchecked = CompileOptions {

@@ -101,7 +101,20 @@ fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
     let error = compile(&kernel, &CompileOptions::default())
         .expect_err("the controller should refuse the short pulses");
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &oracle["compile_minimum_pulse"];
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains(expected["message"].as_str().unwrap()),
+        "{message}"
+    );
     let CompileError::Native {
         error: Error::ControllerLimit { violations },
         ..
@@ -131,7 +144,7 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let error = compiled.lower_placed(&[], &[0]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
+    assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
     let CompileError::Native {
         error: Error::SummarizedControllerLimit { minimum_pulses, .. },
         ..

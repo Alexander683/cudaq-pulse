@@ -99,6 +99,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol91;
 #[test]
 fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::Compilation;
+    let _ = cudaq_pulse::ErrorKind::ControllerLimit;
     let _ = cudaq_pulse::ErrorKind::InvalidValue;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;

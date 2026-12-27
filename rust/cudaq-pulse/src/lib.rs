@@ -325,6 +325,7 @@ pub enum ErrorKind {
     /// A timing operation could not produce a valid schedule.
     Timing,
     /// A program exceeds a limit declared by the controller.
+    #[doc = include_str!("python_links/ErrorKind/ControllerLimit.md")]
     ControllerLimit,
     /// The requested operation does not support this configuration.
     Unsupported,
@@ -509,7 +510,7 @@ impl Error {
             Self::Native(error) => error.error_code(),
             Self::Compilation { code, .. } => Some(*code),
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
-                Some(ErrorCode::LimitExceeded)
+                Some(ErrorCode::ControllerLimit)
             }
             _ => None,
         }

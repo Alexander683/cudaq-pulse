@@ -174,7 +174,13 @@
     "status": "pending"
   },
   "cudaq_pulse.controller.ControllerLimitError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::ControllerLimit",
+        "test": "rust/cudaq-pulse/tests/controller_pulse_length.rs::small_compilation_failures_keep_each_diagnostic_in_controller_cycles"
+      }
+    ]
   },
   "cudaq_pulse.kernel._bytecode_normalize.UnsupportedInterpreterError": {
     "status": "waived"

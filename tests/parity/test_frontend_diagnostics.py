@@ -7,7 +7,8 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse.ops import drive, get_drive_line, square
+from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.ops import drive, get_drive_line, square, wait
 
 from tests.test_load import MODULE
 
@@ -21,6 +22,18 @@ def compile_missing_value(system):
         drive(get_drive_line(qudit), square(40, amplitude))
 
     pulse.compile(rabi).lower(system.qudits[0])
+
+
+def compile_minimum_pulse(system):
+    @pulse.kernel
+    def short(qudit: pulse.Qudit):
+        line = get_drive_line(qudit)
+        drive(line, square(16, 0.1))
+        wait(line, 8)
+        drive(line, square(16, 0.1))
+
+    machine = ControlSystem(controllers=[Controller(clock_ghz=1.0, min_pulse_cycles=16)])
+    pulse.compile(short, control_system=machine).lower(system.qudits[0])
 
 
 def load_duplicate_carrier(system):
@@ -51,6 +64,7 @@ def load_unscheduled_entry(system):
     "case",
     [
         compile_missing_value,
+        compile_minimum_pulse,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,
