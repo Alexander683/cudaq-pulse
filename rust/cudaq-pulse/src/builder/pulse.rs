@@ -18,6 +18,10 @@ mod area_shape;
 pub use area_shape::AreaShape;
 
 const MAX_CUSTOM_SAMPLES: usize = packed::EXTENDED_PAYLOAD - 3;
+const MAX_SOLVED_GAUSSIAN_SQUARE: f64 = (1 << 22) as f64;
+const GAUSSIAN_SQUARE_TOO_LONG: BuildError = BuildError::InvalidDuration(
+    "no Gaussian-square pulse of up to 4194304 cycles makes this rotation",
+);
 
 /// Built-in envelopes whose area at unit amplitude scales with duration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -206,42 +210,66 @@ impl KernelBuilder<'_> {
         length: AreaLength,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
+        self.record_gaussian_square_area_with_length(line, length, None, area.into())
+    }
+
+    #[track_caller]
+    fn record_gaussian_square_area_with_length(
+        &mut self,
+        line: &DriveLine,
+        length: AreaLength,
+        sigma: Option<ShapeTime>,
+        area: Expr,
+    ) -> BuildResult<Waveform> {
         let (carrier, drive) = self.linear_area_drive(line)?;
-        let area = area.into();
-        let explicit_ceiling = match &length {
-            AreaLength::PeakCeiling(ceiling) => Some(*ceiling),
-            _ => None,
-        };
-        let (duration, sigma, edge, amplitude) = match length {
-            AreaLength::Fixed(duration) => {
-                self.warn_duration("gaussian_square_area", "duration", &duration);
-                let cycles = self.known_duration(duration, 2)?;
-                let sigma = cycles as f64 / 8.0;
-                let edge = gaussian_square_edge(sigma)?.min(cycles / 2);
-                let waveform =
-                    self.record_gaussian_square_area(cycles, sigma, edge, drive.scale, area)?;
-                return Ok(self.record_area_intent(waveform, carrier, drive.scale, None));
-            }
-            length @ (AreaLength::PeakCeiling(_) | AreaLength::Automatic) => {
-                let ceiling = if let AreaLength::PeakCeiling(peak) = length {
-                    Some(peak)
-                } else {
-                    self.target
-                        .and_then(|target| target.drive_amplitude_limit(carrier))
-                };
-                let alpha = drive
-                    .anharmonicity_rad_per_ns
-                    .ok_or(BuildError::Calibration(
-                        "solving Gaussian-square edges needs the drive's anharmonicity",
-                    ))?;
-                let sigma =
-                    AreaEnvelope::Gaussian.leakage_crossing() / alpha.abs() * self.clock_ghz / 4.0;
-                let edge = gaussian_square_edge(sigma)?;
-                let (duration, amplitude) =
-                    self.solve_gaussian_square(drive.scale, ceiling, sigma, edge, area)?;
-                (duration, sigma, edge, amplitude)
+        let sigma = sigma
+            .map(|sigma| self.gaussian_square_area_sigma(sigma))
+            .transpose()?;
+        if let AreaLength::Fixed(duration) = length {
+            self.warn_duration("gaussian_square_area", "duration", &duration);
+            let cycles = self.known_duration(duration, 2)?;
+            let sigma = sigma.unwrap_or(cycles as f64 / 8.0);
+            let edge = gaussian_square_edge(sigma)?.min(cycles / 2);
+            let waveform =
+                self.record_gaussian_square_area(cycles, sigma, edge, drive.scale, area)?;
+            return Ok(self.record_area_intent(waveform, carrier, drive.scale, None));
+        }
+
+        let detuning = drive.anharmonicity_rad_per_ns.map(f64::abs);
+        let sigma = match sigma {
+            Some(sigma) => sigma,
+            None => {
+                let detuning = detuning.ok_or(BuildError::Calibration(
+                    "solving Gaussian-square edges needs the drive's anharmonicity",
+                ))?;
+                AreaEnvelope::Gaussian.leakage_crossing() / detuning * self.clock_ghz / 4.0
             }
         };
+        let edge = gaussian_square_edge(sigma)?;
+        if 2.0 * edge as f64 > MAX_SOLVED_GAUSSIAN_SQUARE {
+            return Err(GAUSSIAN_SQUARE_TOO_LONG);
+        }
+
+        let (ceiling, explicit_ceiling) = match length {
+            AreaLength::PeakCeiling(peak) => (Some(peak), Some(peak)),
+            AreaLength::Automatic => {
+                let ceiling = self
+                    .target
+                    .and_then(|target| target.drive_amplitude_limit(carrier));
+                if ceiling.is_none() && detuning.is_none() {
+                    return Err(BuildError::Calibration(
+                        "automatic pulse area needs an anharmonicity or controller amplitude limit",
+                    ));
+                }
+                if let Some(detuning) = detuning {
+                    area_shape::check_gaussian_square_edges(self.clock_ghz, sigma, edge, detuning)?;
+                }
+                (ceiling, None)
+            }
+            AreaLength::Fixed(_) => unreachable!("fixed duration handled above"),
+        };
+        let (duration, amplitude) =
+            self.solve_gaussian_square(drive.scale, ceiling, sigma, edge, area)?;
         let peak = area_peak(&amplitude, explicit_ceiling)?;
         let waveform = self.waveform(
             packed::write_wf_gauss_square,
@@ -264,11 +292,10 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<Waveform> {
         let (carrier, drive) = self.linear_area_drive(line)?;
         let duration = duration.into();
-        let sigma = sigma.into();
         let width = width.into();
         self.warn_duration("gaussian_square", "duration", &duration);
-        self.warn_shape("gaussian_square", "sigma", &sigma);
         self.warn_duration("gaussian_square", "width", &width);
+        let sigma = self.gaussian_square_area_sigma(sigma.into())?;
         let cycles = self.known_duration(duration, 2)?;
         let width = self.known_duration(width, 0)?;
         if width >= cycles || (cycles - width) % 2 != 0 {
@@ -276,13 +303,6 @@ impl KernelBuilder<'_> {
                 "Gaussian square needs equal whole-cycle edges around its flat top",
             ));
         }
-        let sigma = self
-            .shape_time(sigma)?
-            .literal_float()?
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .ok_or(BuildError::InvalidWaveform(
-                "Gaussian-square area needs positive finite sigma known during recording",
-            ))?;
         let waveform = self.record_gaussian_square_area(
             cycles,
             sigma,
@@ -291,6 +311,17 @@ impl KernelBuilder<'_> {
             area.into(),
         )?;
         Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+    }
+
+    #[track_caller]
+    fn gaussian_square_area_sigma(&mut self, sigma: ShapeTime) -> BuildResult<f64> {
+        self.warn_shape("gaussian_square", "sigma", &sigma);
+        self.shape_time(sigma)?
+            .literal_float()?
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or(BuildError::InvalidWaveform(
+                "Gaussian-square area needs positive finite sigma known during recording",
+            ))
     }
 
     fn record_gaussian_square_area(
@@ -334,14 +365,7 @@ impl KernelBuilder<'_> {
         edge: i64,
         area: Expr,
     ) -> BuildResult<(Duration, Expr)> {
-        const MAX_SOLVED_LENGTH: f64 = (1 << 22) as f64;
-        const TOO_LONG: BuildError = BuildError::InvalidDuration(
-            "no Gaussian-square pulse of up to 4194304 cycles makes this rotation",
-        );
         let edges = 2.0 * edge as f64;
-        if edges > MAX_SOLVED_LENGTH {
-            return Err(TOO_LONG);
-        }
         let rise = self.gaussian_square_area_ns(edges, sigma, edge);
         let response = rise * rate;
         let cycles_per_radian = ceiling.map(|peak| self.clock_ghz / (rate.abs() * peak));
@@ -369,8 +393,8 @@ impl KernelBuilder<'_> {
                 (area.abs() * per_radian - rise_cycles).ceil().max(0.0)
             });
         let cycles = edges + top;
-        if cycles > MAX_SOLVED_LENGTH {
-            return Err(TOO_LONG);
+        if cycles > MAX_SOLVED_GAUSSIAN_SQUARE {
+            return Err(GAUSSIAN_SQUARE_TOO_LONG);
         }
         let response = rate * self.gaussian_square_area_ns(cycles, sigma, edge);
         let amplitude = match literal {

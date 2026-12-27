@@ -25,6 +25,7 @@ struct Fixture {
     explicit_gaussian_square_shapes: ExplicitSquares,
     explicit_area_shapes: Vec<ExplicitAreaShape>,
     explicit_sigma_solves: ExplicitSigmaSolves,
+    gaussian_square_sigma_solves: GaussianSquareSigmaSolves,
     custom_area_sweeps: Vec<CustomAreaSystem>,
 }
 
@@ -126,6 +127,21 @@ struct ExplicitSigmaCase {
     area: f64,
     frequency_hz: f64,
     params: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct GaussianSquareSigmaSolves {
+    areas: Vec<f64>,
+    cases: Vec<GaussianSquareSigmaCase>,
+}
+
+#[derive(Deserialize)]
+struct GaussianSquareSigmaCase {
+    system: serde_json::Value,
+    sigma: f64,
+    duration: Option<i64>,
+    peak: Option<f64>,
+    params: Vec<BTreeMap<String, f64>>,
 }
 
 #[kernel]
@@ -361,6 +377,77 @@ fn explicit_flat_top(duration: i64, sigma: f64, width: i64) {
     let area = Param::<f64>::new(0, "area");
     let waveform = gaussian_square_area_with_shape(&line, duration, sigma, width, area.expr())?;
     drive(&mut line, waveform)?;
+}
+
+#[kernel]
+fn inferred_flat_top(sigma: f64, length: AreaLength) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let waveform = shaped_area_pulse(
+        &line,
+        AreaShape::GaussianSquare(sigma.into()),
+        length,
+        area.expr(),
+    )?;
+    drive(&mut line, waveform)?;
+}
+
+#[test]
+fn gaussian_square_explicit_sigma_solves_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let fixture = fixture.gaussian_square_sigma_solves;
+    for case in fixture.cases {
+        let system = QuantumSystem::from_dict(&case.system)?;
+        let target = system.target()?;
+        let length = match case.duration {
+            Some(cycles) => AreaLength::Fixed(cycles.into()),
+            None => case
+                .peak
+                .map_or(AreaLength::Automatic, AreaLength::PeakCeiling),
+        };
+        let shape = AreaShape::GaussianSquare(case.sigma.into());
+        let swept = compile(
+            &inferred_flat_top(&target, case.sigma, length.clone())?,
+            &CompileOptions::default(),
+        )?;
+        assert_eq!(swept.parameters()[0].name.as_ref(), "area");
+        assert_eq!(case.params.len(), fixture.areas.len());
+        for (&area, expected) in fixture.areas.iter().zip(case.params) {
+            let literal = compile(
+                &solved_shape(&target, shape.clone(), length.clone(), area)?,
+                &CompileOptions::default(),
+            )?;
+            for schedule in [swept.lower(&[Argument::Float(area)])?, literal.lower(&[])?] {
+                let detail = schedule.detail()?;
+                let [event] = detail.pulses.as_slice() else {
+                    panic!("one Gaussian-square drive");
+                };
+                let waveform = detail.waveform(event.waveform.unwrap()).unwrap();
+                assert_eq!(waveform.shape, "gaussian_square");
+                assert_eq!(waveform.params.as_ref().unwrap().len(), expected.len());
+                for (parameter, &value) in &expected {
+                    let actual = scalar(waveform, parameter);
+                    assert!(
+                        (actual - value).abs() <= value.abs().max(1.0) * 1e-13,
+                        "{parameter} at {area} rad with sigma {} is {actual}, expected {value}",
+                        case.sigma,
+                    );
+                }
+            }
+        }
+    }
+    let target = QuantumSystem::from_spec("transmon_surface17")?.target()?;
+    assert!(matches!(
+        inferred_flat_top(&target, 2.0, AreaLength::Automatic),
+        Err(BuildError::InvalidWaveform(_))
+    ));
+    assert!(matches!(
+        inferred_flat_top(&target, 2e6, AreaLength::Automatic),
+        Err(BuildError::InvalidDuration(_))
+    ));
+    Ok(())
 }
 
 #[test]

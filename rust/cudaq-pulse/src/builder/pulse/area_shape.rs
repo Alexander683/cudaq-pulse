@@ -11,6 +11,8 @@ use crate::units::gaussian_area_ns;
 const MAX_PEAK_CYCLES: i64 = 1 << 22;
 const MAX_BANDWIDTH_CYCLES: i64 = 1 << 14;
 const LEAKAGE: f64 = 0.01;
+const SPECTRUM_SPAN: f64 = 6.0 * PI;
+const HELD_SPECTRUM_SAMPLES: usize = 1 << 16;
 
 /// Area pulse with a shape width independent of the solved duration.
 #[derive(Clone, Debug)]
@@ -18,6 +20,8 @@ const LEAKAGE: f64 = 0.01;
 pub enum AreaShape {
     /// A Gaussian with the given sigma.
     Gaussian(ShapeTime),
+    /// A Gaussian square with the given edge sigma and an inferred flat top.
+    GaussianSquare(ShapeTime),
     /// A hyperbolic-tangent ramp with the given sigma.
     TanhRamp(ShapeTime),
     /// A DRAG envelope with explicit sigma and derivative coefficient.
@@ -34,8 +38,8 @@ pub enum AreaShape {
 impl KernelBuilder<'_> {
     /// Construct an area pulse with an explicit shape width.
     ///
-    /// A fixed duration accepts a kernel expression for the rotation. Peak-ceiling
-    /// and automatic duration searches use a finite rotation known during recording.
+    /// A fixed duration or a Gaussian square accepts a kernel expression for
+    /// the rotation. Other duration searches use a rotation known during recording.
     /// Drive a DRAG envelope using the tone for its selected transition.
     #[track_caller]
     pub fn shaped_area_pulse(
@@ -46,6 +50,9 @@ impl KernelBuilder<'_> {
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
         let area = area.into();
+        if let AreaShape::GaussianSquare(sigma) = shape {
+            return self.record_gaussian_square_area_with_length(line, length, Some(sigma), area);
+        }
         if let AreaLength::Fixed(duration) = length {
             return match shape {
                 AreaShape::Gaussian(sigma) => {
@@ -59,6 +66,7 @@ impl KernelBuilder<'_> {
                     sigma,
                     beta,
                 } => self.drag_area_with_shape(line, transition, duration, sigma, beta, area),
+                AreaShape::GaussianSquare(_) => unreachable!("Gaussian square handled above"),
             };
         }
 
@@ -69,6 +77,7 @@ impl KernelBuilder<'_> {
             AreaShape::Gaussian(sigma) => ("gaussian", sigma, None),
             AreaShape::TanhRamp(sigma) => ("tanh_ramp", sigma, None),
             AreaShape::Drag { sigma, beta, .. } => ("drag", sigma, Some(beta)),
+            AreaShape::GaussianSquare(_) => unreachable!("Gaussian square handled above"),
         };
         self.warn_shape(operation, "sigma", sigma);
         let sigma = self
@@ -157,6 +166,7 @@ impl KernelBuilder<'_> {
                 sigma,
                 beta.expect("DRAG coefficient was prepared"),
             ),
+            AreaShape::GaussianSquare(_) => unreachable!("Gaussian square handled above"),
         }?;
         let peak = ceiling
             .filter(|_| explicit_ceiling)
@@ -197,27 +207,74 @@ fn spectrum_is_clear(
 ) -> bool {
     let length_ns = cycles as f64 / clock_ghz;
     let start = detuning * length_ns;
-    let span = 6.0 * PI;
-    let count = (32.0 * (start + span)).ceil().max(512.0) as usize;
-    let position = |index| (index as f64 + 0.5) / count as f64;
-    let weight = |index| {
-        let centered = (position(index) - 0.5) * length_ns / sigma_ns;
+    sampled_spectrum_is_clear(start, spectrum_samples(start) as usize, |position| {
+        let centered = (position - 0.5) * length_ns / sigma_ns;
         if gaussian {
             (-0.5 * centered * centered).exp()
         } else {
             (1.0 + centered.tanh()) * 0.5
         }
-    };
+    })
+}
+
+pub(super) fn check_gaussian_square_edges(
+    clock_ghz: f64,
+    sigma: f64,
+    edge: i64,
+    detuning: f64,
+) -> BuildResult<()> {
+    let edge_ns = edge as f64 / clock_ghz;
+    let sigma_ns = sigma / clock_ghz;
+    for top in [0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64] {
+        let cycles = 2 * edge + top;
+        let length_ns = cycles as f64 / clock_ghz;
+        let start = detuning * length_ns;
+        let samples = spectrum_samples(start);
+        if samples > HELD_SPECTRUM_SAMPLES as f64 {
+            // Summation by parts bounds the spectrum of these unimodal samples
+            // by 1 / sin(frequency / (2 * samples)), at most 4 * samples / start
+            // on this frequency grid. The flat top and its adjacent sigmas supply
+            // a lower bound for the summed weights.
+            let central_fraction = (top as f64 + 2.0 * sigma.min(edge as f64)) / cycles as f64;
+            let mean_floor = (-0.5_f64).exp() * (central_fraction - samples.recip());
+            if 4.0 / start <= LEAKAGE * mean_floor {
+                continue;
+            }
+            return Err(BuildError::LimitExceeded(
+                "Gaussian-square edge spectrum exceeds the sample limit",
+            ));
+        }
+        if !sampled_spectrum_is_clear(start, samples as usize, |position| {
+            let time = position * length_ns;
+            let distance = (edge_ns - time).max(time - (length_ns - edge_ns)).max(0.0);
+            let width = distance / sigma_ns;
+            (-0.5 * width * width).exp()
+        }) {
+            return Err(BuildError::InvalidWaveform(
+                "the specified Gaussian-square edges cannot clear the neighbouring transition",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn spectrum_samples(start: f64) -> f64 {
+    (32.0 * (start + SPECTRUM_SPAN)).ceil().max(512.0)
+}
+
+fn sampled_spectrum_is_clear(start: f64, count: usize, envelope: impl Fn(f64) -> f64) -> bool {
+    let position = |index| (index as f64 + 0.5) / count as f64;
+    let weight = |index| envelope(position(index));
     // Small envelopes reuse their weights across frequencies. Large ones
     // stream weights so memory use stays bounded as detuning grows.
-    let held = (count <= 1 << 16).then(|| (0..count).map(weight).collect::<Vec<_>>());
+    let held = (count <= HELD_SPECTRUM_SAMPLES).then(|| (0..count).map(weight).collect::<Vec<_>>());
     let weight = |index| {
         held.as_ref()
             .map_or_else(|| weight(index), |values| values[index])
     };
     let ceiling = LEAKAGE * (0..count).map(weight).sum::<f64>();
     for index in 0..=192 {
-        let frequency = start + span * f64::from(index) / 192.0;
+        let frequency = start + SPECTRUM_SPAN * f64::from(index) / 192.0;
         let (mut real, mut imaginary) = (0.0_f64, 0.0_f64);
         for sample in 0..count {
             let (sin, cos) = (frequency * position(sample)).sin_cos();

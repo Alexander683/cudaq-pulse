@@ -156,6 +156,51 @@ def explicit_gaussian_square_shapes():
     return {"system": source, "cases": cases}
 
 
+def gaussian_square_sigma_solves():
+    @pulse.kernel
+    def shaped(q, area: float, sigma, duration, peak):
+        d = get_drive_line(q)
+        drive(d, gaussian_square(duration, amplitude=peak, sigma=sigma, area=area, tone=d.tone))
+
+    cases = []
+    areas = [-math.pi, 0.0, math.pi / 4, math.pi]
+    for alpha, controller_peak, sigma, duration, peak in (
+        (-2e8, None, 2.25, 11, None),
+        (-2e8, 0.075, 2.25, None, 0.025),
+        (-2e8, 0.075, 20.0, None, None),
+        (-2e8, None, 20.0, None, None),
+        (None, 0.075, 2.25, None, None),
+        (None, None, 2.25, None, 0.025),
+    ):
+        source = inline_system(1.03)
+        source["model"]["levels"] = {"0": 2}
+        source["qudits"][0]["anharmonicity_hz"] = alpha
+        if controller_peak is not None:
+            source["control_system"] = {
+                "controllers": [{"clock_ghz": 2.0, "max_amplitude": controller_peak}]
+            }
+        system = pulse.QuantumSystem.from_dict(source)
+        compiled = pulse.compile(shaped, quantum_system=system)
+        params = []
+        for area in areas:
+            (event,) = compiled.lower(
+                system.qudits[0], area, sigma, duration, peak
+            ).export_to_controller()["events"]
+            assert event["waveform"]["shape"] == "gaussian_square"
+            params.append(event["waveform"]["params"])
+        assert compiled.cache_info().compiled == 1
+        cases.append(
+            {
+                "system": source,
+                "sigma": sigma,
+                "duration": duration,
+                "peak": peak,
+                "params": params,
+            }
+        )
+    return {"areas": areas, "cases": cases}
+
+
 def explicit_area_shapes():
     system = pulse.quantum_system("transmon_surface17")
     carrier = system.qudits[0]
@@ -339,6 +384,7 @@ def fixture():
         "explicit_gaussian_square_shapes": explicit_gaussian_square_shapes(),
         "explicit_area_shapes": explicit_area_shapes(),
         "explicit_sigma_solves": explicit_sigma_solves(),
+        "gaussian_square_sigma_solves": gaussian_square_sigma_solves(),
         "custom_area_sweeps": custom_area_sweeps(),
     }
 

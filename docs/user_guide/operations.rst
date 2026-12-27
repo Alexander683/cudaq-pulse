@@ -581,6 +581,8 @@ shape parameters on a dedicated physical drive with a linear response.
    Use ``shaped_area_pulse`` with a Gaussian, tanh ramp, or DRAG
    ``AreaShape`` to keep sigma fixed while solving the duration from a
    known rotation. Choose a peak ceiling or the target's automatic limits.
+   With ``AreaShape::GaussianSquare(sigma)``, the flat top is inferred
+   and the rotation can be a runtime parameter.
    Use ``custom_area`` to sample a function on the drive's clock grid or
    ``custom_samples_area`` to scale existing samples. Both take a signed
    rotation in radians.
