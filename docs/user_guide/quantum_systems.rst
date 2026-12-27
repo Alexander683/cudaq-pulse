@@ -477,9 +477,13 @@ Tuning and coupling controls
 
 A two-qudit gate made by a baseband control, such as a flux pulse that
 tunes a transmon into resonance with its neighbour, needs to know what the
-control does. A qudit says it with its ``tuning`` and a coupling with its
-``control``: each any callable of the amplitude of a pulse on its coupling
-line, an offset from the idle point.
+control does.
+
+.. lang-only:: python
+
+   A qudit says it with its ``tuning`` and a coupling with its
+   ``control``: each any callable of the amplitude of a pulse on its coupling
+   line, an offset from the idle point.
 
 .. code-block:: python
 
@@ -509,8 +513,16 @@ line, an offset from the idle point.
    assert control is not None
    control(0.1)                              # 1.4e7 Hz, linear between
 
-.. rust-code:: waived
-   :reason: The tuning and exchange-control model APIs stay in Python.
+.. rust-code:: user_guide/quantum_systems.rs
+   :region: tuning_tables
+
+.. lang-only:: rust
+
+   The Rust CPU simulator accepts measured frequency and anharmonicity
+   samples as a ``SampledFluxTuning``. Give samples in increasing amplitude
+   order that cover zero and every played amplitude. For a real exchange
+   control, interpolate the exchange in Hz between the measured amplitudes.
+   The example uses the same 4 MHz and 24 MHz endpoints as the Python table.
 
 A tuning gives the qudit's 0-1 frequency in Hz, or the frequency and the
 anharmonicity as a pair (a ``FluxTuning`` gives both); a control gives the
@@ -530,17 +542,28 @@ tabulated against the amplitude); each is checked when it is given, and
 ``FluxTuning.frequency_at``, ``anharmonicity_at``, ``amplitude_for`` and
 ``ExchangeControl.at`` read it point by point.
 
-By position, a qudit's tuning is its fifth argument and a coupling's
-control and charge coupling follow its operator; the arguments taken by
-position before keep their places:
+.. lang-only:: python
+
+   By position, a qudit's tuning is its fifth argument and a coupling's
+   control and charge coupling follow its operator; the arguments taken by
+   position before keep their places:
 
 .. code-block:: python
 
    PhysicalQudit(0, 5.0e9, 50.0, 30.0, flux)                             # tuning=flux
    Coupling((1, 2), 4.0e6, {}, None, Table((0.0, 0.2), (4.0e6, 2.4e7)))  # control=Table(...)
 
-.. rust-code:: waived
-   :reason: The tuning and exchange-control model APIs stay in Python.
+.. rust-code:: user_guide/quantum_systems.rs
+   :region: exchange_control
+
+.. lang-only:: rust
+
+   For an on-resonance pair, the exchange Hamiltonian swaps the two
+   single-excitation basis states. Evaluate the table for each interval of
+   the pulse, convert Hz to radians per nanosecond, and give those coefficients
+   to the CPU solver. The example includes the idle exchange and models
+   three constant-amplitude intervals. System-attached callable tuning and
+   exchange-control models are currently available through Python.
 
 A qudit or a coupling without them is built, compared, printed, pickled
 and written to a file as before, as is every program on its system.
@@ -613,8 +636,15 @@ however equal their other values are.
    assert math.isclose(d4.frequency_at(-0.3), d4.frequency_at(0.3))   # even about the sweet spot
    at = d4.amplitude_for(5.276e9)            # -0.3015 flux quanta to the CZ's frequency
 
-.. rust-code:: waived
-   :reason: The FluxTuning circuit model stays in Python.
+.. rust-code:: user_guide/quantum_systems.rs
+   :region: flux_operating_point
+
+.. lang-only:: rust
+
+   The shipped measurement calibration gives the detuning relative to the
+   idle frequency and finds the absolute flux for a requested detuning.
+   Subtract the idle flux to get the pulse amplitude. The sampled tuning
+   supplies the frequency and anharmonicity at idle.
 
 The outputs that play on these controls are a controller's coupling lines;
 see :ref:`coupling-lines` in the controller backends guide.
