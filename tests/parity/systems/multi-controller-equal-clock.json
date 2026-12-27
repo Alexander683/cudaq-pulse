@@ -1,0 +1,66 @@
+{
+  "format": "cudaq-pulse.system/1",
+  "name": "multi-controller-equal-clock",
+  "clock_ghz": 2.0,
+  "model": {
+    "kind": "generic"
+  },
+  "qudits": [
+    {
+      "index": 0,
+      "frequency_hz": 5000000000.0,
+      "anharmonicity_hz": -200000000.0,
+      "t1_us": 0,
+      "t2_star_us": 0
+    },
+    {
+      "index": 1,
+      "frequency_hz": 5100000000.0,
+      "anharmonicity_hz": -200000000.0,
+      "t1_us": 0,
+      "t2_star_us": 0
+    },
+    {
+      "index": 2,
+      "frequency_hz": 5200000000.0,
+      "anharmonicity_hz": -200000000.0,
+      "t1_us": 0,
+      "t2_star_us": 0
+    }
+  ],
+  "control_system": {
+    "controllers": [
+      {
+        "drive_lines": [
+          0
+        ],
+        "readout_lines": [
+          0
+        ],
+        "feedback_latency_cycles": 2,
+        "peer_latency_cycles": {
+          "1": 4
+        }
+      },
+      {
+        "drive_lines": [
+          1
+        ],
+        "readout_lines": [
+          1
+        ],
+        "feedback_latency_cycles": 3,
+        "clock_skew_cycles": 1
+      }
+    ],
+    "links": {
+      "decoder": {
+        "fixed_ns": 5,
+        "controllers": [
+          0,
+          1
+        ]
+      }
+    }
+  }
+}

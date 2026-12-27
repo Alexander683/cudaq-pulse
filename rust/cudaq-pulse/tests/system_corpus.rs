@@ -213,6 +213,40 @@ fn inline_systems_match_python() {
 }
 
 #[test]
+fn inline_mixed_controller_clocks_preserve_each_flat_export_part() {
+    #[kernel]
+    fn both() {
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut d0 = drive_line(&q0)?;
+        let mut d1 = drive_line(&q1)?;
+        drive(&mut d0, square(40, 0.2)?)?;
+        drive(&mut d1, square(60, 0.25)?)?;
+    }
+
+    let system =
+        QuantumSystem::load(Path::new(SYSTEMS).join("multi-controller-mixed-clock.json")).unwrap();
+    let target = system.target().unwrap();
+    let program = compile(&both(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let options = ExportOptions::new("multi-controller-mixed-clock", &target);
+    for (controller, clock, start, duration) in [(0, 2.0, 20, 40), (1, 1.0, 2, 30)] {
+        let bytes = program.export_v1(&options, Some(controller)).unwrap();
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        let [event] = doc["events"].as_array().unwrap().as_slice() else {
+            panic!("expected one local event for controller {controller}");
+        };
+        assert_eq!(doc["clock_ghz"], json!(clock));
+        assert_eq!(event["kind"], "drive");
+        assert_eq!(event["qudit"], json!(controller));
+        assert_eq!(event["start_cycles"], json!(start));
+        assert_eq!(event["duration_cycles"], json!(duration));
+    }
+}
+
+#[test]
 fn registered_calibration_references_match_python() {
     let calibrations: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/targets/registered_calibrations.json"

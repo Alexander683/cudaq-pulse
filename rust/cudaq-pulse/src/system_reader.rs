@@ -1480,12 +1480,10 @@ impl Reader {
         let controllers = fields
             .get("controllers")
             .map_or(&[][..], |v| self.list(v, "control_system.controllers"));
-        if controllers.len() > 1 {
-            self.unsupported("control_system.controllers", "several controllers");
-            return (None, clock);
-        }
-        if let Some(value) = controllers.first() {
-            let base = "control_system.controllers[0]";
+        let mut owners = BTreeMap::new();
+        for (index, value) in controllers.iter().enumerate() {
+            let path = format!("control_system.controllers[{index}]");
+            let base = path.as_str();
             if let Some(controller) = self.object(value, base) {
                 self.keys(controller, base, CONTROLLER);
                 if legacy_peer_latency
@@ -1494,10 +1492,55 @@ impl Reader {
                         .and_then(Value::as_i64)
                         == Some(0)
                 {
-                    normalized["controllers"][0]
+                    normalized["controllers"][index]
                         .as_object_mut()
                         .expect("the controller is an object")
                         .remove("peer_latency_cycles");
+                }
+                if let Some(peers) = controller
+                    .get("peer_latency_cycles")
+                    .filter(|value| !value.is_null())
+                {
+                    let path = format!("{base}.peer_latency_cycles");
+                    if let Some(peers) = peers.as_object() {
+                        for (peer, cycles) in peers {
+                            let member = peer
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|peer| *peer < controllers.len());
+                            if member.is_none() || member == Some(index) {
+                                self.record(
+                                    &path,
+                                    ProblemKind::Invalid,
+                                    &format!(
+                                        "names controller {peer}, which is {}",
+                                        if member == Some(index) {
+                                            "this controller"
+                                        } else {
+                                            "not in the system"
+                                        }
+                                    ),
+                                    Some(&format!(
+                                        "key it by the index of another controller (0..{})",
+                                        controllers.len() - 1
+                                    )),
+                                );
+                            } else if cycles
+                                .as_u64()
+                                .is_none_or(|cycles| cycles > i64::MAX as u64)
+                            {
+                                self.invalid(
+                                    &path,
+                                    "peer latency must be a nonnegative whole number of cycles",
+                                );
+                            }
+                        }
+                    } else if peers.as_u64().is_none_or(|cycles| cycles > i64::MAX as u64) {
+                        self.invalid(
+                            &path,
+                            "peer latency must be a nonnegative whole number of cycles",
+                        );
+                    }
                 }
                 if let Some(shot) = controller.get("shot").filter(|shot| !shot.is_null()) {
                     if let Err(error) = crate::controller::Shot::from_dict(shot) {
@@ -1569,7 +1612,7 @@ impl Reader {
                     use crate::controller::WaveformMemoryScope;
                     match WaveformMemoryScope::from_value(value) {
                         Some(WaveformMemoryScope::PerLine) => {
-                            if let Some(fields) = normalized["controllers"][0].as_object_mut() {
+                            if let Some(fields) = normalized["controllers"][index].as_object_mut() {
                                 fields.remove("waveform_memory");
                             }
                         }
@@ -1592,7 +1635,7 @@ impl Reader {
                         .and_then(|count| i64::try_from(count).ok())
                         .filter(|&count| count > 0);
                     if let Some(count) = count {
-                        normalized["controllers"][0][field] = json!(count);
+                        normalized["controllers"][index][field] = json!(count);
                     } else {
                         self.invalid(
                             &format!("{base}.{field}"),
@@ -1622,7 +1665,20 @@ impl Reader {
                             qudits,
                             field == "readout_lines",
                         );
-                        normalized["controllers"][0][field] = Value::Array(lines);
+                        for (position, line) in lines.iter().enumerate() {
+                            for carrier in line_carriers(line) {
+                                let owner = owners.entry((field, carrier)).or_insert(index);
+                                if *owner != index {
+                                    self.record(
+                                        &format!("{base}.{field}[{position}]"),
+                                        ProblemKind::Invalid,
+                                        &format!("qudit {carrier}'s {} line is also on controllers[{owner}]", field.trim_end_matches("_lines")),
+                                        Some("a line is on one controller"),
+                                    );
+                                }
+                            }
+                        }
+                        normalized["controllers"][index][field] = Value::Array(lines);
                     }
                 }
                 if controller
@@ -1633,14 +1689,16 @@ impl Reader {
                 }
                 if let Some(value) = controller.get("update_buses") {
                     match crate::controller::file::update_buses(value) {
-                        Ok(buses) => normalized["controllers"][0]["update_buses"] = buses,
+                        Ok(buses) => normalized["controllers"][index]["update_buses"] = buses,
                         Err((field, message)) => self.invalid(&format!("{base}.{field}"), message),
                     }
                 }
                 if let Some(value) = controller.get("processors") {
                     let links = fields.get("links").and_then(Value::as_object);
                     match crate::controller::file::processors(value, links) {
-                        Ok(processors) => normalized["controllers"][0]["processors"] = processors,
+                        Ok(processors) => {
+                            normalized["controllers"][index]["processors"] = processors
+                        }
                         Err((field, message)) => self.invalid(&format!("{base}.{field}"), message),
                     }
                 }
@@ -1655,7 +1713,7 @@ impl Reader {
                         }
                         Some(hz)
                     });
-                if declared.is_none() {
+                if declared.is_none() && controllers.len() == 1 {
                     clock = own.unwrap_or(clock);
                 } else if let Some(own) = own {
                     if super::target::controller_ratio(own, clock).is_none() {
@@ -1712,6 +1770,22 @@ impl Reader {
                         continue;
                     };
                     self.keys(row, &path, LINK);
+                    if let Some(members) = row.get("controllers").filter(|value| !value.is_null()) {
+                        let path = format!("{path}.controllers");
+                        for (position, member) in self.list(members, &path).iter().enumerate() {
+                            if member
+                                .as_u64()
+                                .is_none_or(|member| member >= controllers.len() as u64)
+                            {
+                                self.record(
+                                    &format!("{path}[{position}]"),
+                                    ProblemKind::Invalid,
+                                    "is not a controller of the system",
+                                    Some("list the system's own Controller objects"),
+                                );
+                            }
+                        }
+                    }
                     for field in ["fixed_ns", "bytes_per_ns", "feedback_ns"] {
                         if row
                             .get(field)
