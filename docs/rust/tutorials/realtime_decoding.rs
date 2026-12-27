@@ -106,6 +106,8 @@ fn server_example(target: &Target) -> ExampleResult {
 fn main() -> ExampleResult {
     let reference: Reference =
         serde_json::from_str(include_str!("../targets/realtime_decoding.json"))?;
+    docs_snippets::region("qec_udp_client");
+    docs_snippets::region("qec_decoder_config");
     docs_snippets::region("lookup");
     docs_snippets::region("declare");
     docs_snippets::region("chain");

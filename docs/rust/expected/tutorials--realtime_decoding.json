@@ -52,6 +52,14 @@
       "gpu": false,
       "print_comments": []
     },
+    "qec_decoder_config": {
+      "gpu": false,
+      "print_comments": []
+    },
+    "qec_udp_client": {
+      "gpu": false,
+      "print_comments": []
+    },
     "server_emulation": {
       "abridged": false,
       "gpu": false,

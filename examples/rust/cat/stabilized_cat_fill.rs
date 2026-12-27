@@ -1,22 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeSet, ops::Range};
-
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Detail, Error, NS, Param, Pulse, PulseKind, Schedule,
-    Scheduled, Target, compile,
-    export::{Expression, Scalar},
-    kernel,
-    simulation::{
-        CollapseOperator, CpuProgramOptions, SimOptions, SimulationResult, eliminated_cat_jump,
-        simulate,
-    },
+    BuildResult, CompileOptions, NS, Schedule, Scheduled, Target, compile, kernel,
+    simulation::CpuProgramOptions,
 };
 use cudaq_pulse_examples::ExampleResult;
 use serde::Deserialize;
 
-use super::{HOLD_NS, check_matrix, close, record_hold};
+use super::{
+    HOLD_NS, check_matrix, close, record_hold,
+    stabilized_cat_simulation::{evolve_storage, hold_window},
+};
 
 const PAIRS: [[i64; 2]; 2] = [[0, 1], [2, 3]];
 
@@ -137,153 +132,6 @@ fn schedule_in_turn(
     Ok(compile(&kernel, &options)?.lower(&[])?)
 }
 
-fn invalid(reason: &str) -> Error {
-    Error::InvalidSimulationInput(reason.into())
-}
-
-struct TimedPulse {
-    cycles: Range<i64>,
-    amplitude: f64,
-}
-
-fn timed_square(detail: &Detail, pulse: &Pulse) -> Result<TimedPulse, Error> {
-    let waveform = pulse
-        .waveform
-        .and_then(|index| detail.waveform(index))
-        .filter(|waveform| waveform.shape == "square")
-        .ok_or_else(|| invalid("the resonant Cat hold needs a square pulse"))?;
-    let parameters = waveform
-        .params
-        .as_ref()
-        .ok_or_else(|| invalid("missing square parameters"))?;
-    let scalar = |key| match parameters.get(key).and_then(Option::as_ref) {
-        Some(Expression::Scalar(Scalar::Float(value))) => Ok(*value),
-        Some(Expression::Scalar(Scalar::Int(value))) => Ok(*value as f64),
-        _ => Err(invalid("the resonant Cat hold needs numeric amplitudes")),
-    };
-    if scalar("amplitude_imag")? != 0.0 || pulse.phase_rad.is_none_or(|phase| phase.abs() > 1e-10) {
-        return Err(invalid(
-            "the resonant Cat hold needs a real pulse at zero phase",
-        ));
-    }
-    let start = pulse
-        .start_cycles
-        .ok_or_else(|| invalid("missing Cat pulse start"))?;
-    let duration = pulse
-        .duration_cycles
-        .ok_or_else(|| invalid("missing Cat pulse duration"))?;
-    Ok(TimedPulse {
-        cycles: start..start + duration,
-        amplitude: scalar("amplitude")?,
-    })
-}
-
-struct Interval {
-    cycles: Range<i64>,
-    pump: f64,
-    buffer: f64,
-}
-
-#[kernel]
-fn cat_interval(storage: i64) -> BuildResult<()> {
-    let q = qudit(storage)?;
-    let mut line = drive_line(&q)?;
-    wait(&mut line, Param::<i64>::new(0, "cycles").expr())
-}
-
-fn intervals(
-    program: &Scheduled,
-    reference: &Reference,
-    pair: [i64; 2],
-) -> ExampleResult<Vec<Interval>> {
-    let detail = program.detail()?;
-    let pump = detail
-        .pulses
-        .iter()
-        .filter(|pulse| {
-            pulse
-                .line
-                .is_some_and(|line| detail.lines[line].role == "coupling")
-                && pulse.frequency_hz == Some(reference.pump_hz(pair))
-        })
-        .map(|pulse| timed_square(&detail, pulse))
-        .collect::<Result<Vec<_>, _>>()?;
-    let buffer = detail
-        .pulses
-        .iter()
-        .filter(|pulse| pulse.kind == PulseKind::Drive && pulse.qudit == Some(pair[1]))
-        .map(|pulse| timed_square(&detail, pulse))
-        .collect::<Result<Vec<_>, _>>()?;
-    if pump.is_empty() || buffer.is_empty() {
-        return Err(invalid("the Cat schedule needs both a pump and a buffer drive").into());
-    }
-    let mut breaks = BTreeSet::from([0, program.duration_cycles()?]);
-    for pulse in pump.iter().chain(&buffer) {
-        breaks.extend([pulse.cycles.start, pulse.cycles.end]);
-    }
-    let points: Vec<_> = breaks.into_iter().collect();
-    let amplitude = |pulses: &[TimedPulse], cycle| {
-        pulses
-            .iter()
-            .filter(|pulse| pulse.cycles.contains(&cycle))
-            .map(|pulse| pulse.amplitude)
-            .sum()
-    };
-    Ok(points
-        .windows(2)
-        .map(|ends| Interval {
-            cycles: ends[0]..ends[1],
-            pump: amplitude(&pump, ends[0]),
-            buffer: amplitude(&buffer, ends[0]),
-        })
-        .collect())
-}
-
-fn evolve_storage(
-    target: &Target,
-    reference: &Reference,
-    [storage, buffer]: [i64; 2],
-    intervals: &[Interval],
-    gain_hz: f64,
-) -> ExampleResult<SimulationResult> {
-    // Each eliminated buffer supplies a local jump. The example has no
-    // operator joining its two storages and starts in a product of vacua.
-    assert_eq!(reference.thermal[storage as usize], 0.0);
-    let kernel = cat_interval(target, storage)?;
-    let compiled = compile(&kernel, &CompileOptions::default())?;
-    let mut state: Option<SimulationResult> = None;
-    for interval in intervals {
-        let duration = interval.cycles.end - interval.cycles.start;
-        let program = compiled.lower(&[Argument::Integer(duration)])?;
-        let jump = eliminated_cat_jump(
-            reference.levels[storage as usize] as usize,
-            interval.pump * gain_hz,
-            interval.buffer * reference.drive_scale[buffer as usize] / 2.0,
-            reference.t1_ns[buffer as usize],
-        )?;
-        let collapse = CollapseOperator {
-            carrier: storage,
-            entries: &jump,
-        };
-        state = Some(simulate(
-            &program,
-            &SimOptions {
-                program: CpuProgramOptions {
-                    modes: &[storage],
-                    initial_density: state
-                        .as_ref()
-                        .map_or(&[], |result| result.density.density()),
-                    collapse_operators: std::slice::from_ref(&collapse),
-                    ..reference.physics()
-                },
-                dt_ns: Some(0.25),
-                ..Default::default()
-            },
-        )?);
-    }
-    state.ok_or_else(|| invalid("there are no Cat intervals to simulate").into())
-}
-
 fn verify_product(
     program: &Scheduled,
     target: &Target,
@@ -298,8 +146,7 @@ fn verify_product(
     );
     let mut leakage = [0.0; 2];
     for (index, pair) in PAIRS.into_iter().enumerate() {
-        let intervals = intervals(program, reference, pair)?;
-        let result = evolve_storage(target, reference, pair, &intervals, gain_hz)?;
+        let result = evolve_storage(target, program, reference.physics(), pair, gain_hz)?;
         assert_eq!(result.dims, [expected.dims[index]]);
         check_matrix(
             result.density.density().iter().copied(),
@@ -327,32 +174,15 @@ pub(super) fn verify(
     let target = Target::from_json(reference.target.to_string())?;
     let left = schedule_in_turn(&target, reference, amplitude, None)?;
     let pair = PAIRS[0];
-    let [storage, buffer] = pair;
     let threshold = NS.checked_scale(100.0)?.to_cycles(target.clock_ghz())?;
-    let idle = left.flat_idle_intervals(threshold, Some(&pair))?;
-    // The storage intervals account for the pump line. Confirm that the
-    // buffer drive can also occupy the full interval before placing the hold.
-    let placed: Vec<_> = idle
-        .iter()
-        .filter(|window| {
-            window.qudit == storage
-                && idle.iter().any(|other| {
-                    other.qudit == buffer
-                        && other.start_cycles <= window.start_cycles
-                        && other.end_cycles >= window.end_cycles
-                })
-        })
-        .map(|window| PlacedWindow {
-            storage,
-            start: window.start_cycles,
-            end: window.end_cycles,
-        })
-        .collect();
-    let [placed] = placed.as_slice() else {
-        return Err(invalid("the waiting Cat needs one idle window across both carriers").into());
+    let window = hold_window(&left, pair, threshold)?;
+    let placed = PlacedWindow {
+        storage: pair[0],
+        start: window.start,
+        end: window.end,
     };
-    assert_eq!([*placed], reference.windows.as_slice());
-    let kept = schedule_in_turn(&target, reference, amplitude, Some(*placed))?;
+    assert_eq!([placed], reference.windows.as_slice());
+    let kept = schedule_in_turn(&target, reference, amplitude, Some(placed))?;
     let left_leakage =
         verify_product(&left, &target, reference, &reference.left, gain_hz, photons)?;
     let kept_leakage =

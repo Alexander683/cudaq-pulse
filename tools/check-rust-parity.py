@@ -41,8 +41,10 @@ _AUTODOC = re.compile(
 )
 _RUST_PATH = re.compile(r"(?:[a-zA-Z_]\w*::)+[a-zA-Z_]\w*")
 _RUST_TYPE_PATH = r"(?:[a-zA-Z_]\w*::)*[a-zA-Z_]\w*"
+_RUST_TYPE_TUPLE = rf"\({_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})+\)"
+_RUST_GENERIC_ARG = rf"(?:{_RUST_TYPE_PATH}|{_RUST_TYPE_TUPLE})"
 _RUST_ARG_TYPE = re.compile(
-    rf"(?:{_RUST_TYPE_PATH}(?:<'static>)?"
+    rf"(?:{_RUST_TYPE_PATH}(?:<(?:'static|{_RUST_GENERIC_ARG}(?:, {_RUST_GENERIC_ARG})*)>)?"
     rf"|fn\((?:{_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})*)?\) -> {_RUST_TYPE_PATH})"
 )
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)

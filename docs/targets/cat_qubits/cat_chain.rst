@@ -179,8 +179,8 @@ storage and the buffer, with its values passed in:
    print(f"leakage out of |+alpha>, |-alpha>: {cat.leakage:.4f}")
    print(f"<+alpha| rho |-alpha>: {cat.density_matrix[0, 1].real:.3f}")
 
-.. rust-code:: waived
-   :reason: The hold simulation uses CatModel and its two-photon exchange.
+.. rust-code:: targets/cat_qubits/cat_chain.rs
+   :region: hold
 
 .. code-block:: text
    :class: output
@@ -227,8 +227,8 @@ The register is then the storage alone:
            f"coherence {state.density_matrix[0, 1].real:.3f}"
        )
 
-.. rust-code:: waived
-   :reason: Buffer elimination uses the CatModel simulator.
+.. rust-code:: targets/cat_qubits/cat_chain.rs
+   :region: eliminated
 
 .. code-block:: text
    :class: output
@@ -236,6 +236,12 @@ The register is then the storage alone:
    kappa_b / g2: 9.95, 4 g2^2 / kappa_b^2: 0.040
    modeled: levels (20, 4), leakage 0.0014, coherence 0.470
    eliminated: levels (20,), leakage 0.0011, coherence 0.469
+
+.. lang-only:: rust
+
+   The Rust example reads the resonant pump and buffer drive from the
+   schedule. For each interval it builds the storage's effective collapse
+   operator with ``eliminated_cat_jump`` and evolves the storage alone.
 
 The two agree to the order of what the elimination leaves out, the
 buffer's own share of the photons. A slower buffer, which loses its
@@ -252,8 +258,8 @@ photons no faster than the pump moves them, cannot be left out:
    except pulse.UnsupportedError as error:
        print(textwrap.fill(str(error).split(";")[0], width=64))
 
-.. rust-code:: waived
-   :reason: The buffer-elimination diagnostic comes from CatModel.
+.. rust-code:: targets/cat_qubits/cat_chain.rs
+   :region: slow_buffer
 
 .. code-block:: text
    :class: output
@@ -262,6 +268,10 @@ photons no faster than the pump moves them, cannot be left out:
    reaches g2 / 2 pi = 1 MHz on a buffer of kappa_b / 2 pi = 0.9947
    MHz: 4 g2^2 / kappa_b^2 = 4.043, past 0.25, where leaving the
    buffer out is not a good approximation
+
+.. rust-output::
+
+   the buffer loses photons too slowly for this pump to eliminate it
 
 The register without the buffers is simulated as a density matrix only,
 up to the model's ``dense_up_to`` levels; with the buffers modeled, a larger register is simulated by
@@ -324,8 +334,8 @@ their two storages:
        coherence = state.density_matrix[0, 1].real
        print(f"{label}: leakage {state.leakage:.4f}, coherence {coherence:.3f}")
 
-.. rust-code:: waived
-   :reason: The multi-cat hold uses CatModel buffer elimination.
+.. rust-code:: targets/cat_qubits/cat_chain.rs
+   :region: hold_both
 
 .. code-block:: text
    :class: output
@@ -333,6 +343,12 @@ their two storages:
    levels (20, 20)
    C0: leakage 0.0011, coherence 0.469
    C1: leakage 0.0011, coherence 0.469
+
+.. lang-only:: rust
+
+   The two storages start in vacuum, and the program leaves the shared
+   ancilla unused. The state therefore factorizes, so Rust evolves each
+   storage locally and reads both results.
 
 With the buffers modeled, the same program is a register of each storage
 and its buffer, above ``dense_up_to``, and is simulated by trajectories,
@@ -375,8 +391,8 @@ for 2 us more while cat 0 waits:
        coherence = state.density_matrix[0, 1].real
        print(f"C0 {name}: leakage {state.leakage:.4f}, coherence {coherence:.3f}")
 
-.. rust-code:: waived
-   :reason: Idle replacement is outside Rust frontend parity v1.
+.. rust-code:: targets/cat_qubits/cat_chain.rs
+   :region: pump_fill
 
 .. code-block:: text
    :class: output
@@ -384,6 +400,19 @@ for 2 us more while cat 0 waits:
    1000 3000 filled by pump_on()
    C0 left alone: leakage 0.5326, coherence 0.410
    C0 pump_fill: leakage 0.0010, coherence 0.400
+
+.. rust-output::
+
+   1000 3000 filled by explicit pump and buffer drive
+   C0 left alone: leakage 0.5326, coherence 0.410
+   C0 pump_fill: leakage 0.0010, coherence 0.400
+
+.. lang-only:: rust
+
+   Rust reads the scheduled idle window, checks that the buffer drive is
+   free over the same interval, and places the pump and buffer drive in
+   the kernel. Automatic idle replacement with a fill spanning multiple
+   lines still requires Python.
 
 Held, the cat stays in its code states. The hold does not stop the
 parity flips of single-photon loss, at ``kappa_1 |alpha|^2``: a cat kept

@@ -448,7 +448,7 @@ answer of a classical call in a fill is a ``CompilationError``.
            drive(line, line.get_calibration(pulse.gates.X))
 
 .. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+   :reason: Rust idle fills support fixed pulses and waits on the selected drive line. An active reset also needs a readout and feedback within the fill.
 
 Such a fill's length is where its last operation ends on any line it plays
 on, which only the schedule knows, so the program is compiled once more to
@@ -524,7 +524,7 @@ qudit's window, the anchor's, and names the others as a kernel does:
    )
 
 .. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+   :reason: An extraction fill spans several carriers, reads out ancillas and submits classical requests. Rust idle fills use one drive line and fixed timing.
 
 It plays on another qudit's line only after a ``sync`` of its own drive line
 with that line, and ends with a sync of its own drive line with every such
@@ -550,7 +550,7 @@ is idle over the whole window:
    )
 
 .. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+   :reason: A fill that drives both the selected carrier and its neighbour needs multi-carrier idle replacement. Rust fills use the selected carrier's drive line.
 
 Every line the fill plays on starts the window where the qudit's own line
 does, and ends it there too (the lines meet in a ``sync`` at both ends). The
@@ -674,8 +674,14 @@ on the qudits of a state that waits and another fill on its neighbours:
        pulse.IdleReplacement(cpmg4, threshold=512, qudits=neighbours),
    )
 
-.. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_rules
+
+.. lang-only:: rust
+
+   Apply the rules to the same concrete schedule with
+   ``Scheduled::replace_idle_rules``. Each fill uses its selected carrier's
+   drive line.
 
 The windows are found once, on the program without fills; each qudit's
 windows take its own rule's threshold, fill, alignment and ``leading`` or
@@ -1304,8 +1310,16 @@ and implementation replace the module's:
    qudits = [system.qudits[0], system.qudits[2]]
    program = pulse.load(text, entry="main", qudits=qudits, classical=[decide])
 
-.. rust-code:: waived
-   :reason: Loading a host callback from a function is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: loaded_callback
+
+.. lang-only:: rust
+
+   Set the timing by callable name in ``LoadOptions::latencies`` and
+   register the function in ``SimOptions::handlers`` for the loaded
+   program. The MLIR fixture has a separate submit operation in each of
+   its two rounds. The readout assignments make both calls receive one
+   and return it.
 
 A function that is not scheduled is refused. ``schedule=`` names the policy
 to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,

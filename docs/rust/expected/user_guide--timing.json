@@ -9,6 +9,10 @@
       "gpu": false,
       "output": "0 start 0 0 Some(0)\n1 wait 1265 0 Some(160)"
     },
+    "shot_duration": {
+      "gpu": false,
+      "print_comments": []
+    },
     "timing": {
       "abridged": false,
       "gpu": false,

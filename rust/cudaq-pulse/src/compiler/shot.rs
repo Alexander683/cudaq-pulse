@@ -181,6 +181,7 @@ impl ShotHardware {
 
 impl Scheduled {
     /// Time of one bounded shot, with the requested reset and controller policy.
+    #[doc = include_str!("../python_links/Scheduled/shot_duration.md")]
     pub fn shot_duration(&self, options: &ShotTimingOptions<'_>) -> Result<Time, Error> {
         self.shot_timing(options).map(|timing| timing.total)
     }

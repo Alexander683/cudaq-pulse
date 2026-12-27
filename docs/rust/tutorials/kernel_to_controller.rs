@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Error, EventKind, Gate, NS, Schedule, Scheduled, Target, compile,
+    CompileOptions, Error, EventKind, Gate, NS, Schedule, Scheduled, Target,
+    backends::{Backend, BackendRegistry},
+    compile,
     export::{ControllerProgram, EventKind as ControllerEventKind, ExportOptions, Format},
     kernel,
     system::QuantumSystem,
 };
+use cudaq_pulse_examples::backend_examples::{demo, text::TextBackend, validate_text};
 use serde_json::json;
 
 // [docs:kernel]
@@ -130,5 +133,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("violations: {:?}", concurrent_drives(&program, 2)?);
     println!("pulse starts: {starts:?}");
     // [/docs:limited]
+
+    docs_snippets::region("imports"); // docs:hide
+    docs_snippets::region("describe"); // docs:hide
+    docs_snippets::region("backend_limits"); // docs:hide
+    docs_snippets::region("emit"); // docs:hide
+    docs_snippets::region("run"); // docs:hide
+
+    // [docs:register]
+    docs_snippets::region("register"); // docs:hide
+    let registry = BackendRegistry::default();
+    registry.register("text", || Ok(TextBackend))?;
+    let backend = registry.get("text")?;
+
+    let program = demo(backend.as_ref(), false)?;
+    let artifact = backend.emit(&program)?;
+    for line in &backend.run(&artifact, 1)?[0] {
+        println!("{line}");
+    }
+    // [/docs:register]
+
+    // [docs:validate]
+    docs_snippets::region("validate"); // docs:hide
+    let report = validate_text(backend.as_ref(), &artifact)?;
+    println!("ok: true");
+    println!("{report}");
+    registry.unregister("text");
+    // [/docs:validate]
     Ok(())
 }

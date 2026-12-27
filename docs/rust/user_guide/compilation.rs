@@ -245,6 +245,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(data_drives, [(0, 80), (240, 80), (480, 80)]);
 
+    #[kernel]
+    fn idle_pair() {
+        let [a, b, marker] = [qudit(0)?, qudit(1)?, qudit(2)?];
+        let mut a = drive_line(&a)?;
+        let mut b = drive_line(&b)?;
+        let mut marker = drive_line(&marker)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+        sync(&mut a, &mut b, &mut marker)?;
+        drive(&mut marker, square(640, 0.1)?)?;
+        sync(&mut a, &mut b, &mut marker)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+    }
+
+    let pair = compile(&idle_pair(&target)?, &CompileOptions::default())?.lower(&[])?;
+
+    // [docs:idle_rules]
+    docs_snippets::region("idle_rules"); // docs:hide
+    #[kernel]
+    fn four_echoes(carrier: i64, _window_cycles: i64) {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+        repeat(0..4, LoopMode::Expanded, {
+            wait(&mut line, 40)?;
+            drive_calibrated(&mut line, flip)?;
+            wait(&mut line, 40)?;
+        })?;
+    }
+
+    let held = [0];
+    let neighbours = [1];
+    let outcome = pair.replace_idle_rules(
+        &target,
+        &[
+            IdleReplacement {
+                threshold_cycles: 256,
+                qudits: Some(&held),
+                fill: Some(&echo),
+                ..Default::default()
+            },
+            IdleReplacement {
+                threshold_cycles: 512,
+                qudits: Some(&neighbours),
+                fill: Some(&four_echoes),
+                ..Default::default()
+            },
+        ],
+    )?;
+    // [/docs:idle_rules]
+    let windows: Vec<_> = outcome
+        .windows
+        .iter()
+        .map(|window| (window.interval.qudit, window.status))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            (held[0], IdleWindowStatus::Filled),
+            (neighbours[0], IdleWindowStatus::Filled)
+        ]
+    );
+    assert_eq!(outcome.schedule.duration_cycles()?, pair.duration_cycles()?);
+    let detail = outcome.schedule.detail()?;
+    for (carrier, expected) in [(held[0], 3), (neighbours[0], 6)] {
+        assert_eq!(
+            detail
+                .pulses
+                .iter()
+                .filter(|pulse| pulse.qudit == Some(carrier))
+                .count(),
+            expected
+        );
+    }
+
     // [docs:exposure]
     docs_snippets::region("exposure"); // docs:hide
     use cudaq_pulse::exposure::CoherenceTimes;
@@ -316,6 +393,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     // [/docs:loaded_calls]
+
+    // [docs:loaded_callback]
+    docs_snippets::region("loaded_callback"); // docs:hide
+    use cudaq_pulse::{
+        Error,
+        simulation::{ClassicalHandler, ReadoutAssignment},
+        wire::Value,
+    };
+
+    let text = include_bytes!("compilation/decide.mlir");
+    let options = LoadOptions {
+        latencies: &[("decide__1", [0.0, 400.0, 400.0])],
+        link_ids: &[(0, 0)],
+        ..LoadOptions::new("main", linked_target.clock_ghz(), 2)
+    };
+    let program = load(text, &linked_target, &[0, 2], &options)?;
+    let decide = |inputs: &[Value]| match inputs {
+        [Value::U8(bits)] if bits.len() == 1 => Ok(inputs.to_vec()),
+        _ => Err(Error::InvalidWireInput("decide expects one bit")),
+    };
+    let result = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0, 2],
+                level_counts: &[2, 0, 2], // Indexed by physical carrier.
+                ..Default::default()
+            },
+            handlers: &[ClassicalHandler {
+                function: "decide__1",
+                handle: &decide,
+            }],
+            readout_assignments: &[ReadoutAssignment {
+                qudit: 0,
+                probabilities: &[&[0.0, 1.0], &[0.0, 1.0]],
+            }],
+            ..Default::default()
+        },
+    )?;
+    // [/docs:loaded_callback]
+    assert!(!result.branches.is_empty());
+    for branch in result.branches {
+        assert_eq!(branch.levels, [1, 1]);
+        assert_eq!(branch.calls.len(), 2);
+        for (call, start_ns) in branch.calls.iter().zip([58.0, 108.0]) {
+            assert_eq!(call.function, "decide__1");
+            assert_eq!(call.start_ns, start_ns);
+            assert_eq!(call.timing.maximum_ns, 400.0);
+            assert_eq!(call.arguments, [Value::U8(vec![1])]);
+            assert_eq!(call.answer, call.arguments);
+            assert!(call.in_time);
+        }
+    }
 
     // [docs:loaded_values]
     docs_snippets::region("loaded_values"); // docs:hide

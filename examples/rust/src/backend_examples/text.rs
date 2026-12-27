@@ -1,12 +1,28 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::backends::{Backend, BackendError, FlatProgram};
+// [docs:imports]
+use cudaq_pulse::backends::{Backend, BackendError, FlatEvent, FlatProgram};
 use serde_json::{Value, json};
 
 use super::{general, needed};
+// [/docs:imports]
 
 // [docs:text_backend]
+// [docs:describe]
+fn describe(event: &FlatEvent) -> Result<String, BackendError> {
+    let start = needed(event.start_cycles, "a start cycle")?;
+    let line = needed(event.line, "a line index")?;
+    let waveform = needed(event.waveform.as_ref(), "a waveform")?;
+    let frequency = general(needed(event.frequency_hz, "a frequency")?);
+    Ok(format!(
+        "{start} {} line {line} {} at {frequency} Hz",
+        event.kind, waveform.shape
+    ))
+}
+// [/docs:describe]
+
+// [docs:backend_limits]
 pub struct TextBackend;
 
 impl Backend for TextBackend {
@@ -26,7 +42,9 @@ impl Backend for TextBackend {
             }],
         })
     }
+    // [/docs:backend_limits]
 
+    // [docs:emit]
     fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError> {
         FlatProgram::check_format(&program.format)?;
         let mut played = Vec::new();
@@ -41,18 +59,13 @@ impl Backend for TextBackend {
                     event.index
                 )));
             }
-            let start = needed(event.start_cycles, "a start cycle")?;
-            let line = needed(event.line, "a line index")?;
-            let waveform = needed(event.waveform.as_ref(), "a waveform")?;
-            let frequency = general(needed(event.frequency_hz, "a frequency")?);
-            played.push(format!(
-                "{start} {kind} line {line} {} at {frequency} Hz",
-                waveform.shape
-            ));
+            played.push(describe(event)?);
         }
         Ok(played)
     }
+    // [/docs:emit]
 
+    // [docs:run]
     fn run(
         &self,
         artifact: &Self::Artifact,
@@ -61,4 +74,5 @@ impl Backend for TextBackend {
         Ok(vec![artifact.clone(); shots_count])
     }
 }
+// [/docs:run]
 // [/docs:text_backend]

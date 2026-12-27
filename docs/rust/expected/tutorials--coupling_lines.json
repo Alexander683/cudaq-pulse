@@ -1,5 +1,10 @@
 {
   "regions": {
+    "cat_backend": {
+      "abridged": false,
+      "gpu": false,
+      "output": "[(0, 0, 200)]\nI/Q at cycle 100: (0.05, 0)\ntone: 1000000000.0 Hz, 0.0 rad\n[(Drive, 0)]"
+    },
     "cat_limits": {
       "abridged": true,
       "gpu": false,
@@ -19,6 +24,11 @@
       "abridged": false,
       "gpu": false,
       "output": "coupling 0 0.2 0.4"
+    },
+    "transmon_backend": {
+      "abridged": false,
+      "gpu": false,
+      "output": "[(0, 80, 160)]\n[(Drive, 0), (Drive, 240)]"
     },
     "transmon_limits": {
       "abridged": true,
