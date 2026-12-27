@@ -718,6 +718,7 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
     if (verifyOnly) {
       if (handle.cache)
         handle.cache->cpuProgram.reset();
+      handle.scheduledIrVerified = false;
     } else {
       handle.clearCachedModuleState();
     }
@@ -740,7 +741,10 @@ cqp_status cqp_module_print(cqp_module module, cqp_ir_level level,
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
     if (level == CQP_IR_PULSE) {
-      giveBuffer(printModule(ir), result);
+      auto verification = handle.scheduledIrVerified
+                              ? PrintVerification::Verified
+                              : PrintVerification::Automatic;
+      giveBuffer(printModule(ir, verification), result);
       return;
     }
     requireBoundLoweringInputs(ir);
@@ -810,6 +814,7 @@ static cqp_status scheduleModule(cqp_module module,
       addSchedulePasses(*passes, settings);
     }
     runPipelineVerifyingOnce(*passes, ir, "pulse scheduling failed", true);
+    handle.scheduledIrVerified = true;
     ContextStore::keep(handle.context.get(), std::move(settings),
                        std::move(passes));
   });
