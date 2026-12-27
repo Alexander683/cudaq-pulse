@@ -1294,6 +1294,28 @@ fn classical_feedback() -> BuildResult<()> {
 }
 
 #[test]
+fn explicit_probe_tone_matches_python() -> BuildResult<()> {
+    #[pulse::kernel]
+    fn explicit_probe_tone() {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut line = readout_line(&first)?;
+        let shared = readout_line(&second)?;
+        let signal = probe_with_tone(&mut line, square(60, 0.03)?, shared.tone())?;
+        let weights = square(40, 1.0)?;
+        acquire(signal, weights, 8, &[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])?;
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = explicit_probe_tone(&target)?;
+    assert_eq!(kernel.packed_words(), python_words("explicit_probe_tone"));
+    Ok(())
+}
+
+#[test]
 fn waveform_expectation_acquisition_and_classical_examples_match_python() -> BuildResult<()> {
     let target = pulse::Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"

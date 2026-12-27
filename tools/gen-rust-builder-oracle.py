@@ -551,6 +551,14 @@ def probe_block(q):
 
 
 @pulse.kernel
+def explicit_probe_tone(q0, q1):
+    line = get_readout_line(q0)
+    shared = get_readout_line(q1)
+    signal = probe(line, square(60, 0.03), tone=shared.tone)
+    acquire(signal, 8, square(40, 1.0), ((0.1, 0.2, 0.3), (0.4, 0.5, 0.6)))
+
+
+@pulse.kernel
 def alternate_transition(q):
     line = get_drive_line(q)
     drive(line, square(20, 0.2), tone=line.tones[(1, 2)])
@@ -767,6 +775,7 @@ def timed_period(q0, q1):
             target,
         ),
         "probe_block": oracle(probe_block, [target.qudits[0]], target),
+        "explicit_probe_tone": oracle(explicit_probe_tone, list(target.qudits[:2]), target),
         "alternate_transition": oracle(alternate_transition, [target.qudits[0]], target),
         "numbered_sites": oracle(numbered_sites, [target.qudits[0]], target, sites=True),
         "legacy_callback": legacy_callback_oracle(),

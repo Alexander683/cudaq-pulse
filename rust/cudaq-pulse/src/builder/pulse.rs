@@ -785,6 +785,17 @@ impl KernelBuilder<'_> {
     #[doc = include_str!("../python_links/builder/KernelBuilder/probe.md")]
     pub fn probe(&mut self, line: &mut ReadoutLine, waveform: Waveform) -> BuildResult<Probe> {
         let tone = line.tone();
+        self.probe_with_tone(line, waveform, tone)
+    }
+
+    /// Play a probe waveform with the selected tone and return its signal for acquisition.
+    #[track_caller]
+    pub fn probe_with_tone(
+        &mut self,
+        line: &mut ReadoutLine,
+        waveform: Waveform,
+        tone: Tone,
+    ) -> BuildResult<Probe> {
         self.measure_on_line(packed::write_probe, line.0, waveform, tone)
             .map(Probe)
     }

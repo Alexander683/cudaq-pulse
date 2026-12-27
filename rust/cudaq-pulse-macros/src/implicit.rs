@@ -304,6 +304,7 @@ impl VisitMut for Operations<'_> {
             | "name_tone"
             | "named_custom"
             | "probe"
+            | "probe_with_tone"
             | "qudit"
             | "readout"
             | "readout_calibrated"
