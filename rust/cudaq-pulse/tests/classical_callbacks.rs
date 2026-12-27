@@ -4,9 +4,11 @@
 use std::{cell::Cell, collections::BTreeMap, f64::consts::PI};
 
 use cudaq_pulse::{
-    Argument, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions,
-    Error, ExitWhen, Expr, Kernel, LoopExit, LoopMode, Param, Schedule, Scheduled, Target, compile,
+    Argument, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Error, ExitWhen, Expr, LoopExit, LoopMode, Param, Schedule, Scheduled, Target,
+    compile,
     export::{ControllerProgram, ExportOptions},
+    kernel,
     simulation::{ClassicalHandler, CpuProgramOptions, ReadoutAssignment, SimOptions, simulate},
     wire::Value,
 };
@@ -22,44 +24,41 @@ fn program() -> (Scheduled, Target) {
     .unwrap();
     target["control_system"] = reference["control_system"].clone();
     let target = Target::from_json(target.to_string()).unwrap();
-    let kernel = Kernel::new("host_feed_forward", &target, |builder| {
+    #[kernel]
+    fn host_feed_forward() -> BuildResult<()> {
         let mut negate = ClassicalFunction::new("negate", 60.0);
         negate.args = vec![ClassicalType::Bits(1)];
         negate.results = vec![ClassicalType::Bits(1)];
-        let q0 = builder.qudit(0)?;
-        let q1 = builder.qudit(1)?;
-        let mut d0 = builder.drive_line(&q0)?;
-        let mut d1 = builder.drive_line(&q1)?;
-        let mut r0 = builder.readout_line(&q0)?;
-        let mut r1 = builder.readout_line(&q1)?;
-        let half = builder.square(40, PI / 40.0)?;
-        let probe = builder.square(20, 0.05)?;
-        builder.drive(&mut d0, half)?;
-        builder.sync(&mut [(&mut d0).into(), (&mut r0).into()])?;
-        let first = builder.readout(&mut r0, probe)?;
-        let mut call =
-            builder.submit_classical(&negate, &[ClassicalArgument::Measurements(&[first])])?;
-        builder.drive(&mut d1, half)?;
-        builder.wait(&mut d1, 40)?;
-        builder.sync(&mut [(&mut d1).into(), (&mut r1).into()])?;
-        builder.readout(&mut r1, probe)?;
-        let reply = builder.wait_classical(&mut call, None)?;
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut d0 = drive_line(&q0)?;
+        let mut d1 = drive_line(&q1)?;
+        let mut r0 = readout_line(&q0)?;
+        let mut r1 = readout_line(&q1)?;
+        let half = square(40, PI / 40.0)?;
+        let probe = square(20, 0.05)?;
+        drive(&mut d0, half)?;
+        sync(&mut d0, &mut r0)?;
+        let first = readout(&mut r0, probe)?;
+        let mut call = submit_classical(&negate, &[ClassicalArgument::Measurements(&[first])])?;
+        drive(&mut d1, half)?;
+        wait(&mut d1, 40)?;
+        sync(&mut d1, &mut r1)?;
+        readout(&mut r1, probe)?;
+        let reply = wait_classical(&mut call, None)?;
         let [ClassicalAnswer::Bit(accepted)] = reply.answers.as_slice() else {
             unreachable!("one-bit callback")
         };
-        let flip = builder.square(40, PI / 20.0)?;
-        builder.sync(&mut [(&mut d0).into(), (&mut r0).into()])?;
-        builder.if_(*accepted, |builder, positive| {
-            if positive {
-                builder.drive(&mut d0, flip)?;
-            }
-            Ok(())
-        })?;
-        builder.sync(&mut [(&mut d0).into(), (&mut r0).into()])?;
-        builder.readout(&mut r0, probe)?;
+        let flip = square(40, PI / 20.0)?;
+        sync(&mut d0, &mut r0)?;
+        if *accepted {
+            drive(&mut d0, flip)?;
+        }
+        sync(&mut d0, &mut r0)?;
+        readout(&mut r0, probe)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = host_feed_forward(&target).unwrap();
     let compiled = compile(
         &kernel,
         &CompileOptions {

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions,
-    ErrorKind, Kernel, Module, ReadOptions, Target, compile, simulation::Complex64,
+    BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, ErrorKind, Module, ReadOptions, Target, compile, kernel, simulation::Complex64,
 };
 use serde::Deserialize;
 
@@ -77,7 +77,8 @@ fn classical_iq_stop_identifies_each_wire_pair_and_binds_iq_results() {
     .unwrap();
     data["control_system"] = reference["control_system"].clone();
     let target = Target::from_json(data.to_string()).unwrap();
-    let kernel = Kernel::new("iq_classical_stop", &target, |builder| {
+    #[kernel]
+    fn iq_classical_stop() -> BuildResult<()> {
         let mut receive = ClassicalFunction::new("receive", 70.0);
         receive.args = vec![
             ClassicalType::F64,
@@ -85,13 +86,13 @@ fn classical_iq_stop_identifies_each_wire_pair_and_binds_iq_results() {
             ClassicalType::Bits(1),
         ];
         receive.results = vec![ClassicalType::Iq(1)];
-        let q = builder.qudit(0)?;
-        let mut readout = builder.readout_line(&q)?;
-        let mut drive = builder.drive_line(&q)?;
-        let envelope = builder.square(20, 0.05)?;
-        let first = builder.readout(&mut readout, envelope)?;
-        let second = builder.readout(&mut readout, envelope)?;
-        let mut call = builder.submit_classical(
+        let q = qudit(0)?;
+        let mut probe = readout_line(&q)?;
+        let mut line = drive_line(&q)?;
+        let envelope = square(20, 0.05)?;
+        let first = readout(&mut probe, envelope)?;
+        let second = readout(&mut probe, envelope)?;
+        let mut call = submit_classical(
             &receive,
             &[
                 ClassicalArgument::Numbers(&[2.5.into()]),
@@ -99,16 +100,15 @@ fn classical_iq_stop_identifies_each_wire_pair_and_binds_iq_results() {
                 ClassicalArgument::Measurements(&[second]),
             ],
         )?;
-        let reply = builder.wait_classical(&mut call, None)?;
+        let reply = wait_classical(&mut call, None)?;
         let [ClassicalAnswer::Number(i), ClassicalAnswer::Number(q)] = reply.answers.as_slice()
         else {
             unreachable!("a single IQ result is two numbers")
         };
-        let pulse = builder.square_complex(20, i.clone(), q.clone())?;
-        builder.drive(&mut drive, pulse)?;
-        Ok(())
-    })
-    .unwrap();
+        let pulse = square_complex(20, i.clone(), q.clone())?;
+        drive(&mut line, pulse)
+    }
+    let kernel = iq_classical_stop(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
