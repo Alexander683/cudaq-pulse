@@ -6,8 +6,8 @@
 use std::f64::consts::{PI, TAU};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Param, PulseKind, SimOptions, Waveform, compile,
-    export::sample_waveform, kernel, simulate, simulation::CpuProgramOptions,
+    Acquisition, Argument, BuildResult, CompileOptions, Param, PulseKind, SimOptions, Waveform,
+    compile, export::sample_waveform, kernel, simulate, simulation::CpuProgramOptions,
     system::QuantumSystem,
 };
 use cudaq_pulse_examples::{ExampleResult, transmon_target};
@@ -141,13 +141,19 @@ fn main() -> ExampleResult {
     assert_eq!(probe.start_cycles, Some(40));
     assert_eq!(probe.duration_cycles, Some(400));
     assert_eq!(probe.qudit, Some(0));
-    assert_eq!(window.probe, 1);
-    assert_eq!(window.index, 0);
-    assert_eq!(window.detector, None);
-    assert_eq!(window.offset_cycles, Some(64));
-    assert_eq!(window.window_cycles, Some(320));
-    assert_eq!(window.window_start_cycles, Some(104));
-    assert_eq!(window.levels, [[0.0, 0.0, threshold], [1.0, 0.0, 0.0]]);
+    assert_eq!(
+        window,
+        &Acquisition {
+            probe: 1,
+            index: 0,
+            offset_cycles: Some(64),
+            window_start_cycles: Some(104),
+            window_cycles: Some(320),
+            detector: None,
+            weights: window.weights,
+            levels: vec![[0.0, 0.0, threshold], [1.0, 0.0, 0.0]],
+        }
+    );
     let weights = sample_waveform(detail.waveform(window.weights).unwrap(), 320, 1, 1)?;
     assert_eq!(weights.re, vec![1.0; 320]);
     assert_eq!(weights.im, vec![0.0; 320]);

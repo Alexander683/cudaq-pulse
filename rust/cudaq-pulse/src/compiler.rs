@@ -467,7 +467,7 @@ impl Scheduled {
         &self.target.random_indices
     }
 
-    fn target(&self) -> &Target {
+    pub(crate) fn target(&self) -> &Target {
         &self.target.target
     }
 
@@ -618,7 +618,7 @@ impl Scheduled {
             .transpose()
     }
 
-    /// Read the scheduled pulses, envelope trees and acquisition windows.
+    /// Read the scheduled pulses, waits, tone changes, and acquisition windows.
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
         let mut detail = self.module.detail()?;

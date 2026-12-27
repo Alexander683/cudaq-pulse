@@ -536,7 +536,11 @@ Value sampleWaveform(const Value &waveform, int64_t duration,
                      SampleRatio ratio) {
   const auto [count, rate] = sampleGrid(duration, ratio);
   const auto [re, im] = Sampler(duration, count, rate).evaluate(waveform);
-  return Value::Object{{"re", numbers(re)}, {"im", numbers(im)}};
+  Value::Object samples;
+  samples.reserve(2);
+  samples.emplace_back("re", numbers(re));
+  samples.emplace_back("im", numbers(im));
+  return samples;
 }
 
 std::optional<SlewEnvelope> waveformSlew(const Value &waveform,
@@ -714,7 +718,7 @@ Value::Array WaveformTable::identified() const {
 
 Value::Array WaveformTable::samples(const Value::Array &events,
                                     SampleRatio ratio) const {
-  std::vector<const Value *> latest(entries.size(), nullptr);
+  std::vector<Value *> latest(entries.size(), nullptr);
   std::map<std::pair<int64_t, int64_t>, Value> sampled;
   auto visit = [&](const Value &event) {
     const auto id = std::get<int64_t>(event.find("waveform")->data);
@@ -740,8 +744,9 @@ Value::Array WaveformTable::samples(const Value::Array &events,
   played(events, visit);
   Value::Array out;
   out.reserve(latest.size());
-  for (const auto *value : latest)
-    out.push_back(value ? *value : Value());
+  // Each output row consumes one waveform ID's selected sample value.
+  for (auto *value : latest)
+    out.push_back(value ? std::move(*value) : Value());
   return out;
 }
 

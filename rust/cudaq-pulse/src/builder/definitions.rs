@@ -144,8 +144,8 @@ impl KernelBuilder<'_> {
         self.op(packed::write_call_definition, &payload, 0)?;
         for (state, result) in states.into_iter().zip(start..) {
             match state {
-                State::Line(index) => self.lines[index].id = result,
-                State::Tone(index) => self.tones[index].id = result,
+                State::Line(index) => self.set_line_id(index, result),
+                State::Tone(index) => self.set_tone_id(index, result),
             }
         }
         self.has_definition_calls = true;

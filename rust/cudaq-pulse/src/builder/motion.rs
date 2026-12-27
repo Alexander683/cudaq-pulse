@@ -284,7 +284,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.lines[line.key.index].id = result;
+        self.set_line_id(line.key.index, result);
         Ok(())
     }
 
@@ -319,8 +319,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.lines[line.key.index].id = result;
-        self.tones[tone.index].id = result + 1;
+        self.set_line_and_tone_ids(line.key.index, tone.index, result);
         Ok(())
     }
 
@@ -387,7 +386,7 @@ impl KernelBuilder<'_> {
         payload.extend(moves.iter().map(|movement| movement.source.unwrap_or(-1)));
         payload.extend(moves.iter().map(|movement| movement.destination));
         self.op(packed::write_move, &payload, 0)?;
-        self.lines[line.0.index].id = result;
+        self.set_line_id(line.0.index, result);
         Ok(())
     }
 

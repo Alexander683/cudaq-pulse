@@ -6581,9 +6581,8 @@ public:
     return result;
   }
 
-  using DriveFrame =
-      std::tuple<int64_t, std::vector<int64_t>, int64_t, double, double>;
-  using FinalTone = std::tuple<int64_t, std::string, double, double, double>;
+  using DriveFrame = cudaq_pulse::SimulationDriveFrame;
+  using FinalTone = cudaq_pulse::SimulationFinalTone;
 
   /// Every drive on `path` as (drive index, iteration, start cycles, tone
   /// frequency in Hz, phase in radians it plays with: its tone's frame
@@ -6598,79 +6597,14 @@ public:
   drive_frames(const std::vector<std::vector<int64_t>> &path, int64_t outcome,
                bool unknownTones) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    auto readouts = readoutOps();
-    pulse::Path chosen = toPath(path, readouts);
-    llvm::DenseMap<mlir::Operation *, int64_t> indexOf;
-    module_->walk([&](pulse::DriveOp drive) {
-      indexOf.try_emplace(drive, static_cast<int64_t>(indexOf.size()));
-    });
-    double clockGHz = clock();
-    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    auto value = [&](const pulse::Affine &a) {
-      return a.isConstant() ? a.evaluate({}) : nan;
-    };
-    std::vector<DriveFrame> drives;
-    pulse::ExecutionWalker walker(clockGHz, chosen);
-    walker.unknownTones = unknownTones;
-    walker.onDrive = [&](const pulse::Occurrence &occurrence) {
-      const pulse::ToneState &tone = occurrence.tone;
-      double startNs = static_cast<double>(occurrence.startCycles) / clockGHz;
-      double offset = 0.0;
-      for (llvm::StringRef name : {"phase_offset", "frame_phase_offset"})
-        if (auto attr = occurrence.op->getAttrOfType<mlir::FloatAttr>(name))
-          offset += attr.getValueAsDouble();
-      pulse::Affine phase = tone.phase +
-                            (tone.frequencyHz - tone.frameFrequencyHz) *
-                                (2.0 * M_PI) * 1.0e-9 *
-                                (startNs - tone.timeNs) +
-                            pulse::Affine(offset);
-      drives.emplace_back(indexOf.lookup(occurrence.op), occurrence.iteration,
-                          occurrence.startCycles, value(tone.frequencyHz),
-                          value(phase));
-    };
-    if (outcome >= 0)
-      walker.onReadout = [&](const pulse::Occurrence &,
-                             const pulse::MeasurementKey &key) {
-        chosen.try_emplace(key, outcome);
-        return false;
-      };
-    auto function = getFuncOp();
-    if (!function)
-      throw std::runtime_error("no 'main' func in module");
-    if (!walker.run(function))
-      walkFailed(walker);
-    std::vector<FinalTone> finals;
-    for (auto &[root, tone] : walker.toneStates()) {
-      if (!mlir::isa_and_nonnull<pulse::GetDriveLineOp,
-                                 pulse::GetReadoutLineOp>(root))
-        continue;
-      int64_t qudit = pulse::quditOf(root);
-      if (qudit < 0)
-        continue;
-      finals.emplace_back(
-          qudit, mlir::isa<pulse::GetDriveLineOp>(root) ? "drive" : "readout",
-          value(tone.frequencyHz), value(tone.phase), tone.timeNs);
-    }
-    std::sort(finals.begin(), finals.end());
-    return {std::move(drives), std::move(finals)};
+    return cudaq_pulse::readSimulationDriveFrames(*module_, path, outcome,
+                                                  unknownTones);
   }
 
-  /// Whether a tone change, or a drive that takes one, lies in the arms of
-  /// a branch: then a tone may end one way on one path and another way on
-  /// another.
+  /// Whether a branch can change a tone.
   bool tones_on_branches() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    bool found = false;
-    module_->walk([&](mlir::scf::IfOp branch) {
-      branch->walk([&](mlir::Operation *inner) {
-        llvm::StringRef name = inner->getName().getStringRef();
-        if (name == "pulse.shift_phase" || name == "pulse.set_phase" ||
-            name == "pulse.shift_frequency" || name == "pulse.set_frequency" ||
-            inner->hasAttr("frame_phase_offset"))
-          found = true;
-      });
-    });
-    return found;
+    return cudaq_pulse::simulationTonesOnBranches(*module_);
   }
 
   using OperatorProgram = cudaq_pulse::simulation::OperatorProgram;

@@ -5,8 +5,11 @@
 
 #include "CheckedArithmetic.h"
 #include "Errors.h"
+#include "MainFunction.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 
 #include <algorithm>
 #include <cmath>
@@ -107,6 +110,83 @@ pulse::Path simulationPath(const SimulationPathEntries &entries,
 
 double simulationClockGHz(mlir::ModuleOp module) {
   return pulse::clockGHz(module);
+}
+
+std::pair<std::vector<SimulationDriveFrame>, std::vector<SimulationFinalTone>>
+readSimulationDriveFrames(mlir::ModuleOp module,
+                          const SimulationPathEntries &path, int64_t outcome,
+                          bool unknownTones, bool captureDrives) {
+  auto chosen = simulationPath(path, simulationReadoutOps(module));
+  const double clockGHz = simulationClockGHz(module);
+  constexpr double unknown = std::numeric_limits<double>::quiet_NaN();
+  auto number = [](const pulse::Affine &value) {
+    return value.isConstant() ? value.evaluate({}) : unknown;
+  };
+  std::vector<SimulationDriveFrame> drives;
+  llvm::DenseMap<mlir::Operation *, int64_t> driveIndices;
+  pulse::ExecutionWalker walker(clockGHz, chosen);
+  walker.unknownTones = unknownTones;
+  if (captureDrives) {
+    module->walk([&](pulse::DriveOp drive) {
+      driveIndices.try_emplace(drive,
+                               static_cast<int64_t>(driveIndices.size()));
+    });
+    walker.onDrive = [&](const pulse::Occurrence &occurrence) {
+      const pulse::ToneState &tone = occurrence.tone;
+      const double startNs =
+          static_cast<double>(occurrence.startCycles) / clockGHz;
+      double offset = 0.0;
+      for (llvm::StringRef name : {"phase_offset", "frame_phase_offset"})
+        if (auto attr = occurrence.op->getAttrOfType<mlir::FloatAttr>(name))
+          offset += attr.getValueAsDouble();
+      pulse::Affine phase = tone.phase +
+                            (tone.frequencyHz - tone.frameFrequencyHz) *
+                                (2.0 * M_PI) * 1.0e-9 *
+                                (startNs - tone.timeNs) +
+                            pulse::Affine(offset);
+      drives.emplace_back(driveIndices.lookup(occurrence.op),
+                          occurrence.iteration, occurrence.startCycles,
+                          number(tone.frequencyHz), number(phase));
+    };
+  }
+  if (outcome >= 0)
+    walker.onReadout = [&](const pulse::Occurrence &,
+                           const pulse::MeasurementKey &key) {
+      chosen.try_emplace(key, outcome);
+      return false;
+    };
+  auto function = mainFunction(module);
+  if (!function)
+    throw std::runtime_error("no 'main' func in module");
+  if (!walker.run(function))
+    throw WalkError(pulse::walkFailure(walker.error, walker.errorOp));
+  std::vector<SimulationFinalTone> finals;
+  for (auto &[root, tone] : walker.toneStates()) {
+    if (!mlir::isa_and_nonnull<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(
+            root))
+      continue;
+    const int64_t qudit = pulse::quditOf(root);
+    if (qudit >= 0)
+      finals.emplace_back(
+          qudit, mlir::isa<pulse::GetDriveLineOp>(root) ? "drive" : "readout",
+          number(tone.frequencyHz), number(tone.phase), tone.timeNs);
+  }
+  std::sort(finals.begin(), finals.end());
+  return {std::move(drives), std::move(finals)};
+}
+
+bool simulationTonesOnBranches(mlir::ModuleOp module) {
+  bool found = false;
+  module->walk([&](mlir::scf::IfOp branch) {
+    branch->walk([&](mlir::Operation *inner) {
+      const llvm::StringRef name = inner->getName().getStringRef();
+      if (name == "pulse.shift_phase" || name == "pulse.set_phase" ||
+          name == "pulse.shift_frequency" || name == "pulse.set_frequency" ||
+          inner->hasAttr("frame_phase_offset"))
+        found = true;
+    });
+  });
+  return found;
 }
 
 std::optional<SimulationMeasurement>
