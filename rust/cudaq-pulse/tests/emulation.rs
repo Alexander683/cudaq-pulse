@@ -1,19 +1,27 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{f64::consts::PI, slice::Iter};
+use std::{
+    f64::consts::PI,
+    slice::Iter,
+    thread,
+    time::{Duration, Instant},
+};
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
     CompileOptions, Error, ErrorKind, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
-        EmulationOptions, EmulationRandom, EmulationResult, InProcess, LinkSelector,
-        NumpyEmulationRandom, ServiceTime, Transport, emulate, emulate_with,
+        CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
+        InProcess, LinkSelector, NumpyEmulationRandom, ServiceTime, Transport, emulate,
+        emulate_with,
     },
     classical::qec::DecoderEndpoint,
-    compile, kernel,
+    compile,
+    export::ManifestFunction,
+    kernel,
     simulation::{ClassicalHandler, Measurement},
-    wire::Value,
+    wire::{Field, Part, Request, Response, Schema, Value},
 };
 use serde::Deserialize;
 
@@ -21,6 +29,7 @@ use serde::Deserialize;
 struct Reference {
     blocking: Vec<BlockingOracle>,
     decoder: Oracle,
+    service: ServiceOracle,
     wait: Oracle,
 }
 
@@ -31,6 +40,39 @@ struct BlockingOracle {
     calls: Vec<Trace>,
     end_ns: f64,
     late_fraction: f64,
+}
+
+#[derive(Deserialize)]
+struct ServiceOracle {
+    answer: f64,
+    service_ns: f64,
+    shots_count: usize,
+    seed: u128,
+    transport: ServiceTransport,
+    measured: ServiceRun,
+    none: ServiceRun,
+}
+
+#[derive(Deserialize)]
+struct ServiceTransport {
+    fixed_ns: f64,
+    bytes_per_ns: f64,
+}
+
+#[derive(Deserialize)]
+struct ServiceRun {
+    calls: Vec<Vec<Trace>>,
+    ends_ns: Vec<f64>,
+    exchanges: Vec<Exchange>,
+    late_fraction: f64,
+    outcomes: Vec<Vec<i64>>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct Exchange {
+    request_id: u32,
+    request_bytes: usize,
+    reply_bytes: usize,
 }
 
 #[derive(Deserialize)]
@@ -183,9 +225,13 @@ fn check_result(result: &EmulationResult, reference: &Oracle, answer: impl Fn(f6
     assert_eq!(result.outcomes, reference.outcomes);
     assert_eq!(result.ends_ns, reference.ends_ns);
     assert_eq!(result.late_fraction(), reference.late_fraction);
-    assert_eq!(result.calls.len(), reference.calls.len());
     assert!(result.calls_per_second().is_finite());
-    for (actual, expected) in result.calls.iter().zip(&reference.calls) {
+    check_calls(&result.calls, &reference.calls, answer);
+}
+
+fn check_calls(actual: &[Vec<CallTrace>], expected: &[Vec<Trace>], answer: impl Fn(f64) -> Value) {
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(expected) {
         assert_eq!(actual.len(), expected.len());
         for (actual, expected) in actual.iter().zip(expected) {
             assert_eq!(actual.function, expected.function);
@@ -205,6 +251,89 @@ fn check_result(result: &EmulationResult, reference: &Oracle, answer: impl Fn(f6
             assert_eq!(actual.answer, [answer(expected.answer)]);
             assert!(actual.waited);
         }
+    }
+}
+
+#[test]
+fn custom_channel_applies_service_time_and_measures_wall_time_like_python() {
+    struct TimedChannel {
+        answer: f64,
+        service_ns: f64,
+        elapsed: Duration,
+        exchanges: Vec<Exchange>,
+    }
+
+    impl Channel for TimedChannel {
+        fn call(
+            &mut self,
+            function: &ManifestFunction,
+            schema: &Schema,
+            request: &[u8],
+            _history: &[CallTrace],
+        ) -> Result<ChannelReply, Error> {
+            let packet = Request::decode(request, Some(function.dispatch_key))?;
+            let started = Instant::now();
+            thread::sleep(Duration::from_millis(2));
+            let payload = schema.pack(Part::Results, &[Field::F64(&[self.answer])])?;
+            let bytes = Response {
+                status: 0,
+                request_id: packet.request_id,
+                timestamp: packet.timestamp,
+                payload: &payload,
+            }
+            .encode()?;
+            self.elapsed += started.elapsed();
+            self.exchanges.push(Exchange {
+                request_id: packet.request_id,
+                request_bytes: request.len(),
+                reply_bytes: bytes.len(),
+            });
+            Ok(ChannelReply {
+                bytes,
+                service_ns: self.service_ns,
+            })
+        }
+    }
+
+    let reference = oracle();
+    let program = bounded_wait(&reference.wait);
+    let service = reference.service;
+    let options = EmulationOptions {
+        shots_count: service.shots_count,
+        transport: Transport {
+            fixed_ns: service.transport.fixed_ns,
+            bytes_per_ns: service.transport.bytes_per_ns,
+            ..Transport::default()
+        },
+        ..EmulationOptions::default()
+    };
+    let ignored_service_time = EmulationOptions {
+        service_time: ServiceTime::None,
+        ..options
+    };
+    for (options, expected) in [
+        (&options, &service.measured),
+        (&ignored_service_time, &service.none),
+    ] {
+        let mut channel = TimedChannel {
+            answer: service.answer,
+            service_ns: service.service_ns,
+            elapsed: Duration::ZERO,
+            exchanges: Vec::new(),
+        };
+        let mut random = NumpyEmulationRandom::from_seed(service.seed);
+        let started = Instant::now();
+        let result = emulate_with(&program, options, &mut channel, &mut random).unwrap();
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(channel.exchanges, expected.exchanges);
+        assert_eq!(result.outcomes, expected.outcomes);
+        assert_eq!(result.ends_ns, expected.ends_ns);
+        assert_eq!(result.late_fraction(), expected.late_fraction);
+        check_calls(&result.calls, &expected.calls, |answer| {
+            Value::F64(vec![answer])
+        });
+        assert!(channel.elapsed > Duration::ZERO);
+        assert!(channel.elapsed.as_secs_f64() <= result.wall_s && result.wall_s <= elapsed);
     }
 }
 
