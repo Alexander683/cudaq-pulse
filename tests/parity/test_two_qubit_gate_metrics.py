@@ -9,7 +9,15 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse.ops import drive, get_drive_line, shift_phase, square
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    shift_phase,
+    square,
+    sync,
+)
 from cudaq_pulse.quantum_systems import PhysicalQudit, ResidualZZ
 from cudaq_pulse.runtime._map import _reference_turns
 
@@ -30,6 +38,24 @@ def scheduled_pair(system, phase):
         shift_phase(d0.tone, phase)
 
     return pulse.compile(pair, quantum_system=system).lower()
+
+
+def scheduled_conditioned_tone(system, alternative):
+    q = system.qudits[0]
+
+    @pulse.kernel
+    def tone():
+        out, inp = get_drive_line(q), get_readout_line(q)
+        drive(out, square(16, 0.05))
+        sync(out, inp)
+        measured = readout(inp, square(16, 0.05))
+        sync(out, inp)
+        if measured:
+            shift_phase(out.tone, alternative)
+        else:
+            shift_phase(out.tone, 0.5)
+
+    return pulse.compile(tone, quantum_system=system).lower()
 
 
 def fixture():
@@ -68,13 +94,27 @@ def fixture():
     system_data = system.as_dict()
     # The package version does not affect the system or the numerical reference.
     system_data.pop("written_by", None)
-    return {"system": system_data, "level_counts": levels, "dt_ns": step, "cases": cases}
+    same = scheduled_conditioned_tone(system, 0.5)
+    different = scheduled_conditioned_tone(system, 0.75)
+    with pytest.raises(pulse.UnsupportedError) as caught:
+        _reference_turns(different, system, float(different.duration))
+    branched = {
+        "equal_turns_rad": _reference_turns(same, system, float(same.duration)),
+        "unequal_error": str(caught.value),
+    }
+    return {
+        "system": system_data,
+        "level_counts": levels,
+        "dt_ns": step,
+        "cases": cases,
+        "branched": branched,
+    }
 
 
 def test_two_qubit_gate_metrics_match_python_oracle():
     recorded = json.loads(GOLDEN.read_bytes())
     actual = fixture()
-    for key in ("system", "level_counts", "dt_ns"):
+    for key in ("system", "level_counts", "dt_ns", "branched"):
         assert actual[key] == recorded[key]
     for got, expected in zip(actual["cases"], recorded["cases"], strict=True):
         for key in ("phase_rad", "ideal", "reference_turns_rad"):
