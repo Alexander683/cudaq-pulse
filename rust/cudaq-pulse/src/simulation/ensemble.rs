@@ -282,6 +282,7 @@ impl SimulationResult {
     /// This returns an error if the selected branches have no probability.
     /// Records and their IQ data are omitted when a reported outcome occurs
     /// in both kept and rejected branches.
+    #[doc = include_str!("../python_links/SimulationResult/postselect.md")]
     pub fn postselect(&self, keep: impl FnMut(&Branch) -> bool) -> Result<Self, Error> {
         self.postselect_impl(keep, false)
     }
