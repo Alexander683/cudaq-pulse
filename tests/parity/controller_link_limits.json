@@ -95,5 +95,147 @@
     "most": 4.0,
     "unit": "ns",
     "over": 0.25
+  },
+  "shared_processor": {
+    "control_system": {
+      "drive_lanes": 4,
+      "readout_lanes": 2,
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "readout_latency_cycles": 0,
+      "line_switch_penalty_cycles": 0,
+      "reference_clock_ghz": null,
+      "controllers": [
+        {
+          "index": 0,
+          "name": "controllers[0]",
+          "grid_cycles": 1,
+          "clock_ratio": [
+            1,
+            1
+          ],
+          "sample_rate": [
+            1,
+            1
+          ],
+          "samples_per_controller_cycle": [
+            1,
+            1
+          ],
+          "min_spacing_cycles": 1,
+          "max_program_duration_cycles": null,
+          "persistent_tone_state": false,
+          "limits": {
+            "clock_ghz": null,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [],
+            "readout_lines": [],
+            "peer_latency_cycles": 0,
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "model": null,
+            "version": null,
+            "processors": [
+              {
+                "links": [
+                  "first",
+                  "second"
+                ],
+                "clock_ghz": null,
+                "cycles_per_op": {},
+                "unsupported": [],
+                "max_concurrent_calls": 2,
+                "max_ops_per_function": null,
+                "max_ops_total": null,
+                "max_state_bytes_per_function": null,
+                "max_state_bytes_total": null,
+                "max_calls_per_shot": null,
+                "max_bytes_per_shot": null,
+                "fixed_cost_only": false,
+                "dispatch_keys": {}
+              }
+            ],
+            "waveform_memory": "per_line",
+            "max_line_instructions": {},
+            "max_condition_readouts": null,
+            "max_slew_per_ns": null,
+            "max_frequency_offset_hz": null
+          }
+        }
+      ],
+      "line_owners": [],
+      "links": [
+        {
+          "id": 0,
+          "name": "first",
+          "controllers": null,
+          "fixed_ns": 0.0,
+          "bytes_per_ns": 0.0,
+          "feedback_ns": 0.0,
+          "slots": 1,
+          "slot_bytes": 1024,
+          "per_controller": false,
+          "dispatch_keys": {}
+        },
+        {
+          "id": 1,
+          "name": "second",
+          "controllers": null,
+          "fixed_ns": 0.0,
+          "bytes_per_ns": 0.0,
+          "feedback_ns": 0.0,
+          "slots": 1,
+          "slot_bytes": 1024,
+          "per_controller": false,
+          "dispatch_keys": {}
+        }
+      ],
+      "native": {
+        "lines": [],
+        "controllers": [],
+        "program_limits": [],
+        "links": [
+          [
+            0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1,
+            1024,
+            false,
+            ""
+          ],
+          [
+            1,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1,
+            1024,
+            false,
+            ""
+          ]
+        ]
+      }
+    },
+    "processor_peak": 2,
+    "link_peaks": [
+      1,
+      1
+    ]
   }
 }

@@ -985,6 +985,7 @@ What it costs the controller
 
    50 calls, 65 request bytes and 48 answer bytes per call
    Most expensive of 50 observed paths: 86 operations, 182 cycles, 728 ns at 0.25 GHz
+   Peak concurrent processor calls: 2
    controller link: 57 calls, 2 of 4 slots, 6244 bytes per shot
 
 .. lang-only:: rust

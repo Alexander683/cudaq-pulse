@@ -234,6 +234,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::Scheduled::segments;
     let _ = cudaq_pulse::compiler::Scheduled::timing;
     let _ = cudaq_pulse::compiler::load;
+    let _ = cudaq_pulse::controller::FunctionUsage::link_selector;
     let _ = cudaq_pulse::controller::LimitExceeded::over;
     let _ = cudaq_pulse::controller::LinkUsage::selector;
     let _ = cudaq_pulse::controller::OpCounts::get;
@@ -592,6 +593,9 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
         let _ = &record.functions;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
+        let _ = &record.peak_concurrent_calls;
     };
     let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
         let _ = &record.processor;

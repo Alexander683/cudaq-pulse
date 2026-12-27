@@ -4,19 +4,26 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
+    BuildResult, ClassicalAnswer, ClassicalFunction, ClassicalType, CompileOptions, Schedule,
+    Target, compile,
     controller::{
         ControllerUsage, LimitExceeded, LinkUsage, ProgramCut, Shot, ShotOptions, ShotTones,
     },
     exposure::QuditExposure,
+    kernel,
 };
 use serde_json::Value;
 
-#[test]
-fn controller_link_limits_match_python() {
-    let golden: Value = serde_json::from_str(include_str!(
+fn usage_golden() -> Value {
+    serde_json::from_str(include_str!(
         "../../../tests/parity/controller_link_limits.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn controller_link_limits_match_python() {
+    let golden = usage_golden();
     for (name, case) in golden["cases"].as_object().unwrap() {
         let row = &case["link"];
         let usage = ControllerUsage {
@@ -52,6 +59,78 @@ fn controller_link_limits_match_python() {
             unit: "ns".to_owned(),
         },
         &golden["fractional"],
+    );
+}
+
+#[test]
+fn controller_concurrency_spans_links_on_the_same_processor() {
+    let golden = usage_golden();
+    let shared = &golden["shared_processor"];
+    let mut target: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    target["control_system"] = shared["control_system"].clone();
+    let target = Target::from_json(target.to_string()).unwrap();
+
+    #[kernel]
+    fn two_links() -> BuildResult<()> {
+        let mut first = ClassicalFunction::new("first", 80.0);
+        first.link = 0;
+        first.results = vec![ClassicalType::Bits(1)];
+        let mut second = ClassicalFunction::new("second", 80.0);
+        second.link = 1;
+        second.results = vec![ClassicalType::Bits(1)];
+        let mut first_call = submit_classical(&first, &[])?;
+        let mut second_call = submit_classical(&second, &[])?;
+        let pulse = square(20, 0.1)?;
+        let q0 = qudit(0)?;
+        let q1 = qudit(1)?;
+        let mut drive0 = drive_line(&q0)?;
+        let mut drive1 = drive_line(&q1)?;
+        let reply = wait_classical(&mut first_call, None)?;
+        let [ClassicalAnswer::Bit(result)] = reply.answers.as_slice() else {
+            unreachable!("one-bit reply");
+        };
+        if *result {
+            drive(&mut drive0, pulse)?;
+        }
+        let reply = wait_classical(&mut second_call, None)?;
+        let [ClassicalAnswer::Bit(result)] = reply.answers.as_slice() else {
+            unreachable!("one-bit reply");
+        };
+        if *result {
+            drive(&mut drive1, pulse)?;
+        }
+        Ok(())
+    }
+
+    let kernel = two_links(&target).unwrap();
+    let program = compile(
+        &kernel,
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let usage = program.controller_usage(&[]).unwrap();
+    let [processor] = usage.processors.as_slice() else {
+        panic!("expected both calls on one processor");
+    };
+    assert_eq!(
+        processor.peak_concurrent_calls,
+        shared["processor_peak"].as_i64().unwrap()
+    );
+    assert_eq!(
+        usage
+            .links
+            .iter()
+            .map(|row| row.peak_slots_used)
+            .collect::<Vec<_>>(),
+        serde_json::from_value::<Vec<i64>>(shared["link_peaks"].clone()).unwrap()
     );
 }
 

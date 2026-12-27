@@ -190,6 +190,9 @@ pub struct ProcessorUsage {
     /// Classical functions with calls assigned to this processor.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/functions.md")]
     pub functions: Vec<FunctionUsage>,
+    /// Largest number of assigned calls in flight at the same cycle.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/peak_concurrent_calls.md")]
+    pub peak_concurrent_calls: i64,
 }
 
 impl ProcessorUsage {
@@ -224,6 +227,8 @@ pub struct FunctionUsage {
     pub function: String,
     /// Classical link ID used by the function.
     pub link: i64,
+    /// Configured name of the function's link, when available.
+    pub link_name: Option<String>,
     /// Controller instance for these calls, when recorded.
     pub controller: Option<usize>,
     /// Number of calls to this function on this link instance in one shot.
@@ -240,6 +245,16 @@ pub struct FunctionUsage {
     pub max_latency_ns: Option<f64>,
     /// Compute cost when a processor was resolved and at least one path was observed.
     pub observed: Option<ObservedFunctionCost>,
+}
+
+impl FunctionUsage {
+    /// Link used by the function, identified by its configured name or numeric ID.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/link_selector.md")]
+    pub fn link_selector(&self) -> LinkSelector<'_> {
+        self.link_name
+            .as_deref()
+            .map_or(LinkSelector::Id(self.link), LinkSelector::Name)
+    }
 }
 
 /// The most expensive observed path using the assigned processor's cost table.
@@ -265,7 +280,7 @@ fn invalid(reason: &'static str) -> Error {
     }
 }
 
-fn peak_slots(edges: BTreeMap<i64, i64>) -> i64 {
+fn peak_reservations(edges: BTreeMap<i64, i64>) -> i64 {
     let mut active = 0;
     let mut peak = 0;
     for delta in edges.into_values() {
@@ -362,7 +377,7 @@ pub(crate) fn report_usage(
     }
 
     let mut links = BTreeMap::new();
-    let mut counts = BTreeMap::<_, usize>::new();
+    let mut spans_by_function = BTreeMap::<_, Vec<_>>::new();
     for call in &metadata.calls {
         let function = functions
             .get(call.function.as_str())
@@ -413,21 +428,23 @@ pub(crate) fn report_usage(
         let end = due.max(start.checked_add(1).ok_or(OVERFLOW)?);
         *edges.entry(start).or_insert(0) += 1;
         *edges.entry(end).or_insert(0) -= 1;
-        *counts
+        spans_by_function
             .entry((call.function.as_str(), call.controller))
-            .or_insert(0) += 1;
+            .or_default()
+            .push((start, end));
     }
 
     let control = target.export_control_system();
     let mut processors = BTreeMap::new();
     let mut off_board = Vec::new();
-    for ((name, instance), calls_per_shot) in counts {
+    for ((name, instance), spans) in spans_by_function {
         let function = functions[name];
         let mut usage = FunctionUsage {
             function: name.to_owned(),
             link: function.link,
+            link_name: function.link_name.clone(),
             controller: instance,
-            calls_per_shot,
+            calls_per_shot: spans.len(),
             request_bytes: function.request_bytes,
             answer_bytes: function.answer_bytes,
             max_latency_ns: function.latency_ns.map(|latency| latency.maximum),
@@ -443,16 +460,23 @@ pub(crate) fn report_usage(
             if let Some(paths) = observations_by_name.get(name) {
                 usage.observed = observed_cost(settings, clock_ghz, paths)?;
             }
-            processors
-                .entry((index, processor))
-                .or_insert_with(|| ProcessorUsage {
-                    controller: index,
-                    processor,
-                    clock_ghz,
-                    functions: Vec::new(),
-                })
-                .functions
-                .push(usage);
+            let (row, edges) = processors.entry((index, processor)).or_insert_with(|| {
+                (
+                    ProcessorUsage {
+                        controller: index,
+                        processor,
+                        clock_ghz,
+                        functions: Vec::new(),
+                        peak_concurrent_calls: 0,
+                    },
+                    BTreeMap::new(),
+                )
+            });
+            row.functions.push(usage);
+            for (start, end) in spans {
+                *edges.entry(start).or_insert(0) += 1;
+                *edges.entry(end).or_insert(0) -= 1;
+            }
         } else {
             off_board.push(usage);
         }
@@ -461,11 +485,17 @@ pub(crate) fn report_usage(
         links: links
             .into_values()
             .map(|(mut row, edges)| {
-                row.peak_slots_used = peak_slots(edges);
+                row.peak_slots_used = peak_reservations(edges);
                 row
             })
             .collect(),
-        processors: processors.into_values().collect(),
+        processors: processors
+            .into_values()
+            .map(|(mut row, edges)| {
+                row.peak_concurrent_calls = peak_reservations(edges);
+                row
+            })
+            .collect(),
         off_board,
     })
 }
