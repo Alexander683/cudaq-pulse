@@ -397,3 +397,220 @@ fn named_drive_calibration_playback_matches_python() {
         }
     }
 }
+
+#[cudaq_pulse::kernel]
+fn calibrate_broadcast_placements() -> cudaq_pulse::BuildResult<()> {
+    use cudaq_pulse::Gate;
+
+    let carrier = qudit(1)?;
+    let mut red = broadcast_drive_line_named("red")?;
+    let mut blue = drive_line_named(&carrier, "blue")?;
+    let x = drive_calibration(&red, Gate::X)?;
+    let y90 = drive_calibration(&blue, Gate::Y90)?;
+    drive_calibrated(&mut red, x)?;
+    sync(&mut red, &mut blue)?;
+    drive_calibrated(&mut blue, y90)?;
+    Ok(())
+}
+
+#[cudaq_pulse::kernel]
+fn calibrate_broadcast_from_its_members() -> cudaq_pulse::BuildResult<()> {
+    use cudaq_pulse::Gate;
+
+    let mut beam = broadcast_drive_line_named("red")?;
+    let x = drive_calibration(&beam, Gate::X)?;
+    drive_calibrated(&mut beam, x)
+}
+
+#[test]
+fn named_broadcast_placements_and_calibrations_match_python() {
+    use cudaq_pulse::{
+        CompileOptions, Kernel, Target, compile,
+        export::{ExportOptions, Waveform, sample_waveform},
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_broadcast_calibration.json"
+    ))
+    .unwrap();
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    document["layout"] = json!([0, 1]);
+    document["control_system"]["line_owners"] = json!([
+        {"controller": 0, "qudit": 0, "role": "drive"},
+        {"controller": 0, "qudit": 1, "role": "drive"},
+        {"controller": 0, "qudit": 0, "role": "readout"},
+        {"controller": 0, "qudit": 1, "role": "readout"},
+    ]);
+    document["control_system"]["controllers"][0]["limits"]["drive_lines"] =
+        fixture["drive_lines"].clone();
+    document["control_system"]["controllers"][0]["limits"]["readout_lines"] = json!([0, 1]);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let check = |kernel: Kernel<'_>, target: &Target, expected: &Value| {
+        let program = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let export: Value = serde_json::from_slice(
+            &program
+                .export_v1(&ExportOptions::new("broadcast", target), None)
+                .unwrap(),
+        )
+        .unwrap();
+        let drives: Vec<_> = export["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "drive")
+            .collect();
+        let expected = expected.as_array().unwrap();
+        assert_eq!(drives.len(), expected.len());
+        for (actual, expected) in drives.into_iter().zip(expected) {
+            for field in ["line", "qudits", "duration_cycles", "frequency_hz"] {
+                assert_eq!(
+                    actual[field], expected[field],
+                    "broadcast event field {field}"
+                );
+            }
+            let duration = actual["duration_cycles"].as_i64().unwrap();
+            let waveform: Waveform = serde_json::from_value(actual["waveform"].clone()).unwrap();
+            let sampled = sample_waveform(&waveform, duration, 1, 1).unwrap();
+            let center = duration as usize / 2;
+            assert!((sampled.re[center] - expected["center"][0].as_f64().unwrap()).abs() < 1e-12);
+            assert!((sampled.im[center] - expected["center"][1].as_f64().unwrap()).abs() < 1e-12);
+        }
+    };
+    check(
+        calibrate_broadcast_placements(&target).unwrap(),
+        &target,
+        &fixture["events"],
+    );
+    let target = QuantumSystem::from_dict(&fixture["consistent_system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    check(
+        calibrate_broadcast_from_its_members(&target).unwrap(),
+        &target,
+        &fixture["consistent_events"],
+    );
+    let target = QuantumSystem::from_dict(&fixture["inconsistent_system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    assert!(matches!(
+        calibrate_broadcast_from_its_members(&target).err(),
+        Some(cudaq_pulse::BuildError::Calibration(message))
+            if message.contains("do not publish the same drive calibration")
+    ));
+}
+
+#[cudaq_pulse::kernel]
+fn expand_named_drives() -> cudaq_pulse::BuildResult<()> {
+    let mut shared = drive_lines_named("dual")?;
+    let mut solo = drive_lines_named("solo")?.remove(0);
+    let mut first = shared.remove(0);
+    let mut second = shared.remove(0);
+    drive(&mut first, square(40, 0.01)?)?;
+    drive(&mut second, square(60, 0.02)?)?;
+    drive(&mut solo, square(20, 0.03)?)
+}
+
+#[test]
+fn acquiring_named_dedicated_and_shared_drives_preserves_carrier_order() {
+    use cudaq_pulse::{CompileOptions, Target, compile};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_broadcast_calibration.json"
+    ))
+    .unwrap();
+    let mut target: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    target["layout"] = json!([0, 1, 2]);
+    target["control_system"]["controllers"][0]["limits"]["drive_lines"] =
+        fixture["whole_drive_lines"].clone();
+    target["control_system"]["controllers"][0]["limits"]["readout_lines"] = json!([0, 1, 2]);
+    target["control_system"]["line_owners"] = json!([
+        {"controller": 0, "qudit": 0, "role": "drive"},
+        {"controller": 0, "qudit": 1, "role": "drive"},
+        {"controller": 0, "qudit": 2, "role": "drive"},
+        {"controller": 0, "qudit": 0, "role": "readout"},
+        {"controller": 0, "qudit": 1, "role": "readout"},
+        {"controller": 0, "qudit": 2, "role": "readout"},
+    ]);
+    let target = Target::from_json(target.to_string()).unwrap();
+    let program = compile(
+        &expand_named_drives(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let pulses = program.detail().unwrap().pulses;
+    let durations: BTreeMap<_, _> = pulses
+        .iter()
+        .map(|pulse| (pulse.qudit.unwrap(), pulse.duration_cycles.unwrap()))
+        .collect();
+    let expected: BTreeMap<i64, i64> =
+        serde_json::from_value(fixture["whole_durations"].clone()).unwrap();
+    assert_eq!(durations, expected);
+}
+
+#[cudaq_pulse::kernel]
+fn run_named_lines_across_controllers() -> cudaq_pulse::BuildResult<()> {
+    let mut left = drive_lines_named("left")?.remove(0);
+    let mut right = drive_lines_named("right")?.remove(0);
+    let mut capture_left = readout_lines_named("capture_left")?.remove(0);
+    let mut capture_right = readout_lines_named("capture_right")?.remove(0);
+    drive(&mut left, square(40, 0.01)?)?;
+    drive(&mut right, square(60, 0.02)?)?;
+    readout(&mut capture_left, square(18, 0.03)?)?;
+    readout(&mut capture_right, square(22, 0.04)?)?;
+    Ok(())
+}
+
+#[test]
+fn named_lines_match_python_across_controller_clocks() {
+    use cudaq_pulse::{CompileOptions, Target, compile, export::ExportOptions};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_multicontroller_lines.json"
+    ))
+    .unwrap();
+    let target = Target::from_json(fixture["target"].to_string()).unwrap();
+    let program = compile(
+        &run_named_lines_across_controllers(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let mut details = Vec::new();
+    for controller in 0..2 {
+        let export = program
+            .export_v1(
+                &ExportOptions::new("named lines", &target),
+                Some(controller),
+            )
+            .unwrap();
+        let export: Value = serde_json::from_slice(&export).unwrap();
+        for event in export["events"].as_array().unwrap() {
+            let kind = event["kind"].as_str().unwrap();
+            if matches!(kind, "drive" | "readout") {
+                details.push((
+                    controller,
+                    kind.to_owned(),
+                    event["qudit"].as_i64().unwrap(),
+                    event["duration_cycles"].as_i64().unwrap(),
+                ));
+            }
+        }
+    }
+    details.sort_unstable();
+    let expected: Vec<(usize, String, i64, i64)> =
+        serde_json::from_value(fixture["details"].clone()).unwrap();
+    assert_eq!(details, expected);
+}

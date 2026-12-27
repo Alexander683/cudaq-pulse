@@ -231,9 +231,9 @@ impl KernelBuilder<'_> {
             return None;
         };
         self.broadcast_drive_lines
-            .iter()
-            .find_map(|(members, &(placement, _))| {
-                (members[0] == anchor && placement == number).then_some(members.as_slice())
+            .keys()
+            .find_map(|(members, placement)| {
+                (members[0] == anchor && *placement == number).then_some(members.as_slice())
             })
     }
 

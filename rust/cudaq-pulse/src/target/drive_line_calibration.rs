@@ -42,9 +42,6 @@ impl Target {
         let Some(line) = self.drive_lines_on(qudit).nth(number) else {
             return Ok(None);
         };
-        if line["qudit"].as_i64() != Some(qudit) {
-            return Ok(None);
-        }
         let raw = &line["calibrations"];
         if raw.is_null() {
             return Ok(None);
