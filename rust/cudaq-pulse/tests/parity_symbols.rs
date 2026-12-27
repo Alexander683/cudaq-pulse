@@ -116,13 +116,16 @@ pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol109;
 pub use cudaq_pulse::system::drift::ParameterDrift as Symbol110;
 pub use cudaq_pulse::system::drift::RandomWalk as Symbol111;
 pub use cudaq_pulse::system::drift::Telegraph as Symbol112;
-pub use cudaq_pulse::units::MS as Symbol113;
-pub use cudaq_pulse::units::NS as Symbol114;
-pub use cudaq_pulse::units::RoundDirection as Symbol115;
-pub use cudaq_pulse::units::S as Symbol116;
-pub use cudaq_pulse::units::Time as Symbol117;
-pub use cudaq_pulse::units::US as Symbol118;
-pub use cudaq_pulse::wire::dispatch_key as Symbol119;
+pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol113;
+pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol114;
+pub use cudaq_pulse::system::tuning::Table as Symbol115;
+pub use cudaq_pulse::units::MS as Symbol116;
+pub use cudaq_pulse::units::NS as Symbol117;
+pub use cudaq_pulse::units::RoundDirection as Symbol118;
+pub use cudaq_pulse::units::S as Symbol119;
+pub use cudaq_pulse::units::Time as Symbol120;
+pub use cudaq_pulse::units::US as Symbol121;
+pub use cudaq_pulse::wire::dispatch_key as Symbol122;
 
 #[test]
 fn parity_value_symbols() {
@@ -366,6 +369,14 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::drift::RandomWalk::sigma;
     let _ = cudaq_pulse::system::drift::Telegraph::dwell_time;
     let _ = cudaq_pulse::system::drift::Telegraph::low_fraction;
+    let _ = cudaq_pulse::system::tuning::ExchangeControl::amplitudes;
+    let _ = cudaq_pulse::system::tuning::ExchangeControl::at;
+    let _ = cudaq_pulse::system::tuning::ExchangeControl::exchange_hz;
+    let _ = cudaq_pulse::system::tuning::ExchangeControl::source;
+    let _ = cudaq_pulse::system::tuning::ExchangeControl::unit;
+    let _ = cudaq_pulse::system::tuning::Table::amplitudes;
+    let _ = cudaq_pulse::system::tuning::Table::source;
+    let _ = cudaq_pulse::system::tuning::Table::values;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
     let _ = cudaq_pulse::wire::Request::decode;
@@ -880,6 +891,18 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::system::ResidualZZ| {
         let _ = &record.rate_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::tuning::CouplingPoint| {
+        let _ = &record.anharmonicities_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::tuning::CouplingPoint| {
+        let _ = &record.exchange_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::tuning::CouplingPoint| {
+        let _ = &record.exchanges_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::tuning::CouplingPoint| {
+        let _ = &record.frequencies_hz;
     };
 }
 

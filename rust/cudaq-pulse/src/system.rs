@@ -11,6 +11,7 @@ mod measurement;
 mod neutral_atom;
 mod register;
 pub(crate) mod stagger;
+pub mod tuning;
 
 #[path = "dressing.rs"]
 mod dressing;

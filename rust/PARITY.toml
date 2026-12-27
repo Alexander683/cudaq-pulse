@@ -322,10 +322,10 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.transmon_model.ChargeCoupledPair" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "a" = { status = "pending" }, "b" = { status = "pending" }, "g_c_hz" = { status = "pending" }, "level_count" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.transmon_model.TransmonCircuit" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "asymmetry" = { status = "pending" }, "ec_hz" = { status = "pending" }, "ej_max_hz" = { status = "pending" }, "label" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.transmon_model.anchored_charge_coupling_hz" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", options = { "auxiliary" = { status = "pending" }, "data" = { status = "pending" }, "g_11_20_hz" = { status = "pending" }, "interaction_frequency_hz" = { status = "pending" }, "level_count" = { status = "pending" } } }
-"cudaq_pulse.quantum_systems.tuning.CouplingPoint" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "anharmonicities_hz" = { status = "pending" }, "exchange_hz" = { status = "pending" }, "exchanges_hz" = { status = "pending" }, "frequencies_hz" = { status = "pending" } } }
-"cudaq_pulse.quantum_systems.tuning.ExchangeControl" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "amplitudes" = { status = "pending" }, "exchange_hz" = { status = "pending" }, "source" = { status = "pending" }, "unit" = { status = "pending" } } }
+"cudaq_pulse.quantum_systems.tuning.CouplingPoint" = { status = "done", rust = "cudaq_pulse::system::tuning::CouplingPoint", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", display = "pending", options = { "anharmonicities_hz" = { status = "done" }, "exchange_hz" = { status = "done" }, "exchanges_hz" = { status = "done" }, "frequencies_hz" = { status = "done" } } }
+"cudaq_pulse.quantum_systems.tuning.ExchangeControl" = { status = "done", rust = "cudaq_pulse::system::tuning::ExchangeControl", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", display = "done", display_test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", options = { "amplitudes" = { status = "done" }, "exchange_hz" = { status = "done" }, "source" = { status = "done" }, "unit" = { status = "done" } } }
 "cudaq_pulse.quantum_systems.tuning.FluxTuning" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "asymmetry" = { status = "pending" }, "ec_hz" = { status = "pending" }, "ej_max_hz" = { status = "pending" }, "idle_flux" = { status = "pending" }, "source" = { status = "pending" } } }
-"cudaq_pulse.quantum_systems.tuning.Table" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "amplitudes" = { status = "pending" }, "source" = { status = "pending" }, "values" = { status = "pending" } } }
+"cudaq_pulse.quantum_systems.tuning.Table" = { status = "done", rust = "cudaq_pulse::system::tuning::Table", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", display = "done", display_test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", options = { "amplitudes" = { status = "done" }, "source" = { status = "done" }, "values" = { status = "done" } } }
 
 # M5
 "cudaq_pulse.CompiledKernel.replace_idle" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::replace_idle_rules", test = "rust/cudaq-pulse/tests/exposure.rs::disjoint_idle_rules_match_python_in_one_schedule", rust_kind = "value", milestone = "M5", options = { "rule" = { status = "done" } } }
@@ -1309,16 +1309,16 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.transmon_model.TransmonCircuit.flux_for_f01" = { status = "pending", options = { "f01_hz" = { status = "pending" }, "tol" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.transmon_model.TransmonCircuit.flux_for_f12" = { status = "pending", options = { "f12_hz" = { status = "pending" }, "tol" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.transmon_model.TransmonCircuit.label" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.CouplingPoint.anharmonicities_hz" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.CouplingPoint.exchange_hz" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.CouplingPoint.exchanges_hz" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.CouplingPoint.frequencies_hz" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.ExchangeControl.amplitudes" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.ExchangeControl.at" = { status = "pending", options = { "amplitude" = { status = "pending" } } }
-"cudaq_pulse.quantum_systems.tuning.ExchangeControl.exchange_hz" = { status = "pending" }
+"cudaq_pulse.quantum_systems.tuning.CouplingPoint.anharmonicities_hz" = { status = "done", rust = "cudaq_pulse::system::tuning::CouplingPoint::anharmonicities_hz", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.quantum_systems.tuning.CouplingPoint.exchange_hz" = { status = "done", rust = "cudaq_pulse::system::tuning::CouplingPoint::exchange_hz", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.quantum_systems.tuning.CouplingPoint.exchanges_hz" = { status = "done", rust = "cudaq_pulse::system::tuning::CouplingPoint::exchanges_hz", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.quantum_systems.tuning.CouplingPoint.frequencies_hz" = { status = "done", rust = "cudaq_pulse::system::tuning::CouplingPoint::frequencies_hz", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "field" }
+"cudaq_pulse.quantum_systems.tuning.ExchangeControl.amplitudes" = { status = "done", rust = "cudaq_pulse::system::tuning::ExchangeControl::amplitudes", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
+"cudaq_pulse.quantum_systems.tuning.ExchangeControl.at" = { status = "done", rust = "cudaq_pulse::system::tuning::ExchangeControl::at", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value", options = { "amplitude" = { status = "done" } } }
+"cudaq_pulse.quantum_systems.tuning.ExchangeControl.exchange_hz" = { status = "done", rust = "cudaq_pulse::system::tuning::ExchangeControl::exchange_hz", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
 "cudaq_pulse.quantum_systems.tuning.ExchangeControl.replace" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.ExchangeControl.source" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.ExchangeControl.unit" = { status = "pending" }
+"cudaq_pulse.quantum_systems.tuning.ExchangeControl.source" = { status = "done", rust = "cudaq_pulse::system::tuning::ExchangeControl::source", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
+"cudaq_pulse.quantum_systems.tuning.ExchangeControl.unit" = { status = "done", rust = "cudaq_pulse::system::tuning::ExchangeControl::unit", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
 "cudaq_pulse.quantum_systems.tuning.FluxTuning.amplitude_for" = { status = "pending", options = { "frequency_hz" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.tuning.FluxTuning.anharmonicity_at" = { status = "pending", options = { "amplitude" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.tuning.FluxTuning.asymmetry" = { status = "pending" }
@@ -1328,10 +1328,10 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.tuning.FluxTuning.idle_flux" = { status = "pending" }
 "cudaq_pulse.quantum_systems.tuning.FluxTuning.replace" = { status = "pending" }
 "cudaq_pulse.quantum_systems.tuning.FluxTuning.source" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.Table.amplitudes" = { status = "pending" }
+"cudaq_pulse.quantum_systems.tuning.Table.amplitudes" = { status = "done", rust = "cudaq_pulse::system::tuning::Table::amplitudes", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
 "cudaq_pulse.quantum_systems.tuning.Table.replace" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.Table.source" = { status = "pending" }
-"cudaq_pulse.quantum_systems.tuning.Table.values" = { status = "pending" }
+"cudaq_pulse.quantum_systems.tuning.Table.source" = { status = "done", rust = "cudaq_pulse::system::tuning::Table::source", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
+"cudaq_pulse.quantum_systems.tuning.Table.values" = { status = "done", rust = "cudaq_pulse::system::tuning::Table::values", test = "rust/cudaq-pulse/tests/tuning_curves.rs::tuning_curves_match_python", milestone = "M12", rust_kind = "value" }
 "cudaq_pulse.runtime.GpuDeviceUnavailableError.location" = { status = "pending" }
 "cudaq_pulse.runtime.GpuDeviceUnavailableError.problems" = { status = "pending" }
 "cudaq_pulse.runtime.GpuRuntime.cuda_major" = { status = "pending" }
