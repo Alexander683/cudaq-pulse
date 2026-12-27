@@ -4,14 +4,14 @@
 use std::{f64::consts::PI, slice::Iter};
 
 use cudaq_pulse::{
-    BuildError, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Condition, Error, ErrorKind, Kernel, LatencyMode, NS, Scheduled, Target,
+    BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Error, ErrorKind, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
         EmulationOptions, EmulationRandom, InProcess, LinkSelector, ServiceTime, Transport,
         emulate, emulate_with,
     },
-    classical::qec::{self, DecoderEndpoint},
-    compile,
+    classical::qec::DecoderEndpoint,
+    compile, kernel,
     simulation::{ClassicalHandler, Measurement},
     wire::Value,
 };
@@ -89,15 +89,16 @@ fn decoded_feed_forward(reference: &Oracle) -> Scheduled {
         .unwrap() as u32;
     decode.args = vec![ClassicalType::Bits(1)];
     decode.results = vec![ClassicalType::Bits(1)];
-    let program = Kernel::new("decoded_feed_forward", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        let measurement = builder.readout(&mut readout, probe)?;
-        let mut submitted = builder
-            .submit_classical(&decode, &[ClassicalArgument::Measurements(&[measurement])])?;
-        let reply = builder.wait_classical(&mut submitted, Some(4000.0))?;
+    #[kernel]
+    fn decoded_feed_forward(decode: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+        let measurement = readout(&mut input, probe)?;
+        let mut submitted =
+            submit_classical(decode, &[ClassicalArgument::Measurements(&[measurement])])?;
+        let reply = wait_classical(&mut submitted, Some(4000.0))?;
         let (Some(in_time), [ClassicalAnswer::Bit(correction)]) =
             (reply.in_time, reply.answers.as_slice())
         else {
@@ -105,23 +106,18 @@ fn decoded_feed_forward(reference: &Oracle) -> Scheduled {
                 "expected a correction and a timeout flag",
             ));
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let flip = builder.square(NS.checked_scale(20.0)?, PI / 20.0)?;
-        builder.if_(in_time, |builder, arrived| {
-            let condition: Condition = if arrived {
-                (*correction).into()
-            } else {
-                measurement.into()
-            };
-            builder.if_(condition, |builder, correct| {
-                if correct {
-                    builder.drive(&mut drive, flip)?;
-                }
-                Ok(())
-            })
-        })
-    })
-    .unwrap();
+        sync(&mut output, &mut input)?;
+        let flip = square(NS.checked_scale(20.0)?, PI / 20.0)?;
+        if in_time {
+            if *correction {
+                drive(&mut output, flip)?;
+            }
+        } else if measurement {
+            drive(&mut output, flip)?;
+        }
+        Ok(())
+    }
+    let program = decoded_feed_forward(&target, &decode).unwrap();
     compile(&program, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -133,26 +129,27 @@ fn bounded_wait(reference: &Oracle) -> Scheduled {
     let mut gap = ClassicalFunction::new("gap__1", 20.0);
     gap.args = vec![ClassicalType::Bits(1)];
     gap.results = vec![ClassicalType::F64];
-    let program = Kernel::new("bounded_wait", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let readout_pulse = builder.square(40, 0.05)?;
-        let measurement = builder.readout(&mut readout, readout_pulse)?;
+    #[kernel]
+    fn bounded_wait(gap: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let readout_pulse = square(40, 0.05)?;
+        let measurement = readout(&mut input, readout_pulse)?;
         let mut submitted =
-            builder.submit_classical(&gap, &[ClassicalArgument::Measurements(&[measurement])])?;
-        let reply = builder.wait_classical(&mut submitted, None)?;
+            submit_classical(gap, &[ClassicalArgument::Measurements(&[measurement])])?;
+        let reply = wait_classical(&mut submitted, None)?;
         let [ClassicalAnswer::Number(cycles)] = reply.answers.as_slice() else {
             return Err(BuildError::InvalidInput("expected a wait length"));
         };
-        let wave = builder.square(20, 0.2)?;
-        builder.drive(&mut drive, wave)?;
-        builder.variable_wait(&mut drive, cycles.clone(), 0, Some(200))?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.readout(&mut readout, readout_pulse)?;
+        let wave = square(20, 0.2)?;
+        drive(&mut output, wave)?;
+        variable_wait(&mut output, cycles.clone(), 0, Some(200))?;
+        sync(&mut output, &mut input)?;
+        readout(&mut input, readout_pulse)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let program = bounded_wait(&target, &gap).unwrap();
     compile(&program, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -284,35 +281,32 @@ fn blocking_replies_and_discarded_answers_match_python() {
     log.link = 1;
     log.args.clone_from(&decide.args);
     log.results.clone_from(&decide.results);
-    let kernel = Kernel::new("blocking_reply", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(300, 0.05)?;
-        let measured = builder.readout(&mut readout, probe)?;
+    #[kernel]
+    fn blocking_reply(decide: &ClassicalFunction, log: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let probe = square(300, 0.05)?;
+        let measured = readout(&mut input, probe)?;
         let args = [ClassicalArgument::Measurements(&[measured])];
-        builder.submit_classical(&log, &args)?;
-        let mut pending = builder.submit_classical(&decide, &args)?;
-        let reply = builder.wait_classical(&mut pending, None)?;
+        submit_classical(log, &args)?;
+        let mut pending = submit_classical(decide, &args)?;
+        let reply = wait_classical(&mut pending, None)?;
         let [ClassicalAnswer::Bit(flip)] = reply.answers.as_slice() else {
             return Err(BuildError::InvalidInput("expected one answer bit"));
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let pulse = builder.square(40, 0.1)?;
-        builder.if_(*flip, |builder, apply| {
-            if apply {
-                builder.drive(&mut drive, pulse)?;
-            }
-            Ok(())
-        })?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let measured = builder.readout(&mut readout, probe)?;
-        let mut pending =
-            builder.submit_classical(&log, &[ClassicalArgument::Measurements(&[measured])])?;
-        builder.wait_classical(&mut pending, None)?;
+        sync(&mut output, &mut input)?;
+        let pulse = square(40, 0.1)?;
+        if *flip {
+            drive(&mut output, pulse)?;
+        }
+        sync(&mut output, &mut input)?;
+        let measured = readout(&mut input, probe)?;
+        let mut pending = submit_classical(log, &[ClassicalArgument::Measurements(&[measured])])?;
+        wait_classical(&mut pending, None)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = blocking_reply(&target, &decide, &log).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -370,35 +364,34 @@ fn blocking_replies_and_discarded_answers_match_python() {
 #[test]
 fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
     let target = Target::from_json(oracle().wait.target.to_string()).unwrap();
-    let not_ready = |_: &[Value]| Err(Error::ClassicalNotReady);
+    let return_not_ready = |_: &[Value]| Err(Error::ClassicalNotReady);
     let options = EmulationOptions {
         handlers: &[ClassicalHandler {
             function: "get_corrections__0_1",
-            handle: &not_ready,
+            handle: &return_not_ready,
         }],
         service_time: ServiceTime::None,
         seed: Some(1),
         ..EmulationOptions::default()
     };
+    #[kernel]
+    fn not_ready(timeout: Option<f64>) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut input = readout_line(&qudit)?;
+        let pulse = square(40, 0.05)?;
+        let endpoint = DecoderEndpoint::new(0, 0)?;
+        let mut call = qec_get_corrections(endpoint, 1, false, 100.0)?;
+        let reply = wait_classical(&mut call, timeout)?;
+        let Some(in_time) = reply.in_time else {
+            return Ok(());
+        };
+        if in_time {
+            readout(&mut input, pulse)?;
+        }
+        Ok(())
+    }
     for timeout in [Some(20.0), None] {
-        let kernel = Kernel::new("not_ready", &target, |builder| {
-            let qudit = builder.qudit(0)?;
-            let mut readout = builder.readout_line(&qudit)?;
-            let pulse = builder.square(40, 0.05)?;
-            let endpoint = DecoderEndpoint::new(0, 0)?;
-            let mut call = qec::get_corrections(builder, endpoint, 1, false, 100.0)?;
-            let reply = builder.wait_classical(&mut call, timeout)?;
-            if let Some(in_time) = reply.in_time {
-                builder.if_(in_time, |builder, ready| {
-                    if ready {
-                        builder.readout(&mut readout, pulse)?;
-                    }
-                    Ok(())
-                })?;
-            }
-            Ok(())
-        })
-        .unwrap();
+        let kernel = not_ready(&target, timeout).unwrap();
         let program = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])
