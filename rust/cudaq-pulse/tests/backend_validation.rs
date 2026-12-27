@@ -397,3 +397,197 @@ fn structured_validation_checks_retained_loops_and_shared_physical_lines() {
             .is_some_and(|detail| detail.contains("event 0"))
     );
 }
+
+#[cfg(feature = "macros")]
+#[test]
+fn emulator_validation_matches_the_cpu_ensemble_and_checks_shot_count() {
+    use cudaq_pulse::backends::{
+        Backend, BackendRegistry, ValidationOptions, validate_with_options,
+    };
+
+    struct Emulator {
+        level: i64,
+        omit_shot: bool,
+    }
+
+    impl Backend for Emulator {
+        type Artifact = usize;
+        type Output = ();
+
+        fn name(&self) -> &str {
+            "emulator"
+        }
+
+        fn control_system(&self) -> Value {
+            json!({"controllers": [{"clock_ghz": 1.0}]})
+        }
+
+        fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError> {
+            FlatProgram::check_format(&program.format)?;
+            let acquisitions = program
+                .events
+                .iter()
+                .filter(|event| event.kind == "readout")
+                .count();
+            if acquisitions == 0
+                || program
+                    .events
+                    .iter()
+                    .any(|event| !matches!(event.kind.as_str(), "readout" | "sync"))
+            {
+                return Err(BackendError::Incompatible(
+                    "only supports acquisition".into(),
+                ));
+            }
+            Ok(acquisitions)
+        }
+
+        fn run(&self, _artifact: &Self::Artifact, _shots_count: usize) -> Result<(), BackendError> {
+            panic!("validation should never run the backend on hardware")
+        }
+
+        fn emulate(
+            &self,
+            measurements: &Self::Artifact,
+            shots_count: usize,
+        ) -> Result<Option<Vec<Vec<i64>>>, BackendError> {
+            assert_eq!(*measurements, 2);
+            Ok(Some(vec![
+                vec![self.level; *measurements];
+                shots_count - usize::from(self.omit_shot)
+            ]))
+        }
+    }
+
+    let options = ValidationOptions {
+        shots_count: 17,
+        tolerance: 0.01,
+    };
+    let registry = BackendRegistry::default();
+    registry
+        .register("emulator", || {
+            Ok(Emulator {
+                level: 0,
+                omit_shot: false,
+            })
+        })
+        .unwrap();
+    let report = registry.validate("emulator", None, &options).unwrap();
+    assert!(report.ok(), "{report}");
+    assert!(
+        report
+            .rows()
+            .iter()
+            .any(|row| row.name == "shared_line" && row.status == ValidationStatus::Pass)
+    );
+
+    for (backend, message) in [
+        (
+            Emulator {
+                level: 1,
+                omit_shot: false,
+            },
+            "measurement 0: the emulator gives 1 in 1.000 of shots, the simulator 0.000 (tolerance 0.010)",
+        ),
+        (
+            Emulator {
+                level: 0,
+                omit_shot: true,
+            },
+            "the emulator returned 16 shots, expected 17",
+        ),
+    ] {
+        let report = validate_with_options(&backend, None, &options).unwrap();
+        let failure = report
+            .rows()
+            .iter()
+            .find(|row| row.name == "shared_line")
+            .unwrap();
+        assert_eq!(failure.status, ValidationStatus::Fail);
+        assert_eq!(failure.detail.as_deref(), Some(message));
+    }
+}
+
+#[cfg(feature = "macros")]
+#[test]
+fn cpu_emulator_reference_matches_python_runtime_frequency_and_timeouts() {
+    use cudaq_pulse::backends::{Backend, ValidationOptions, validate_with_options};
+
+    struct PythonReference;
+
+    impl Backend for PythonReference {
+        type Artifact = &'static [f64];
+        type Output = ();
+
+        fn name(&self) -> &str {
+            "python_reference"
+        }
+
+        fn control_system(&self) -> Value {
+            json!({"controllers": [{"clock_ghz": 1.0}]})
+        }
+
+        fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError> {
+            FlatProgram::check_format(&program.format)?;
+            if program
+                .events
+                .iter()
+                .any(|event| event.kind == "forward_outcome")
+            {
+                return Err(BackendError::Incompatible("unsupported forwarding".into()));
+            }
+            let service = program
+                .events
+                .iter()
+                .find_map(|event| event.function.as_deref());
+            let measurements = program
+                .events
+                .iter()
+                .filter(|event| event.kind == "readout")
+                .count();
+            // Exact probabilities from the Python validator's CPU reference corpus.
+            match (service, measurements) {
+                (Some("echo" | "timed_echo"), 3) => Ok(&[0.0, 0.0, 0.9929574]),
+                (Some("gain"), 1) => Ok(&[0.0]),
+                (Some("retune"), 1) => Ok(&[0.0370698]),
+                _ => Err(BackendError::Incompatible("no reference outcomes".into())),
+            }
+        }
+
+        fn run(&self, _artifact: &Self::Artifact, _shots_count: usize) -> Result<(), BackendError> {
+            panic!("validation should never run the backend on hardware")
+        }
+
+        fn emulate(
+            &self,
+            probabilities: &Self::Artifact,
+            shots_count: usize,
+        ) -> Result<Option<Vec<Vec<i64>>>, BackendError> {
+            Ok(Some(
+                (0..shots_count)
+                    .map(|shot| {
+                        probabilities
+                            .iter()
+                            .map(|p| i64::from((shot as f64) < p * shots_count as f64))
+                            .collect()
+                    })
+                    .collect(),
+            ))
+        }
+    }
+
+    let options = ValidationOptions {
+        shots_count: 20_000,
+        tolerance: 0.0001,
+    };
+    let report = validate_with_options(&PythonReference, None, &options).unwrap();
+    for name in [
+        "answer_timeout",
+        "timeout_function",
+        "runtime",
+        "runtime_frequency",
+    ] {
+        let result = report.rows().iter().find(|row| row.name == name).unwrap();
+        assert_eq!(result.status, ValidationStatus::Pass, "{result}");
+    }
+}

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 
 use super::{
     Backend, BackendError, BackendValidator, FORMAT, FlatProgram, STRUCTURED_FORMAT,
@@ -13,6 +14,7 @@ use crate::{
     export::ExportOptions, kernel,
 };
 
+mod emulation;
 mod target;
 
 use target::{make_target, stretch};
@@ -266,15 +268,44 @@ fn parallel_pulses(s: i64, align_drives: bool) {
     readout(&mut b, probe)?;
 }
 
+/// Options for comparing an offline emulator to the CPU simulator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValidationOptions {
+    /// Number of shots requested from the emulator.
+    pub shots_count: usize,
+    /// Allowed absolute probability difference before sampling error.
+    pub tolerance: f64,
+}
+
+impl Default for ValidationOptions {
+    fn default() -> Self {
+        Self {
+            shots_count: 1000,
+            tolerance: 0.05,
+        }
+    }
+}
+
 /// Generate the pulse conformance corpus and validate each export format
 /// that the backend advertises.
 ///
 /// With no override, use the backend's control system. The override is one
 /// controller record in the quantum-system JSON format. Controller-limit
 /// failures are reported as skips.
+#[doc = include_str!("../python_links/backends/validate.md")]
 pub fn validate(
     backend: &impl Backend,
     controller: Option<&Value>,
+) -> Result<ValidationReport, BackendError> {
+    validate_with_options(backend, controller, &ValidationOptions::default())
+}
+
+/// Validate the advertised formats with a caller-selected emulator shot
+/// count and probability tolerance.
+pub fn validate_with_options(
+    backend: &impl Backend,
+    controller: Option<&Value>,
+    options: &ValidationOptions,
 ) -> Result<ValidationReport, BackendError> {
     let formats = backend.formats();
     validate_formats(
@@ -282,6 +313,7 @@ pub fn validate(
         controller,
         formats.contains(&FORMAT),
         formats.contains(&STRUCTURED_FORMAT),
+        options,
     )
 }
 
@@ -290,7 +322,13 @@ pub fn validate_flat(
     backend: &impl Backend,
     controller: Option<&Value>,
 ) -> Result<ValidationReport, BackendError> {
-    validate_formats(backend, controller, true, false)
+    validate_formats(
+        backend,
+        controller,
+        true,
+        false,
+        &ValidationOptions::default(),
+    )
 }
 
 fn validate_formats(
@@ -298,7 +336,13 @@ fn validate_formats(
     controller: Option<&Value>,
     flat: bool,
     structured: bool,
+    options: &ValidationOptions,
 ) -> Result<ValidationReport, BackendError> {
+    if options.shots_count == 0 || !options.tolerance.is_finite() || options.tolerance < 0.0 {
+        return Err(execution_error(
+            "validation needs positive shots_count and a finite, nonnegative tolerance",
+        ));
+    }
     if !flat && !structured {
         return Err(BackendError::Incompatible(
             "the backend reads none of the supported controller formats".into(),
@@ -331,6 +375,8 @@ fn validate_formats(
         probe_source: None,
         flat,
         structured,
+        options,
+        stretch,
     };
     for (name, record) in CASES {
         check.check(name, &target, record(&target, stretch), split)?;
@@ -394,6 +440,8 @@ struct CorpusCheck<'a, B> {
     probe_source: Option<(bool, Value)>,
     flat: bool,
     structured: bool,
+    options: &'a ValidationOptions,
+    stretch: i64,
 }
 
 impl<B: Backend> CorpusCheck<'_, B> {
@@ -440,6 +488,29 @@ impl<B: Backend> CorpusCheck<'_, B> {
             return Ok(());
         }
         let export = ExportOptions::new(system, target);
+        let expected = OnceCell::new();
+        let stretch = self.stretch;
+        let compare =
+            |artifact: &B::Artifact, backend: &B, options: &ValidationOptions| match backend
+                .emulate(artifact, options.shots_count)
+            {
+                Ok(None) => None,
+                Ok(Some(shots)) => emulation::compare(
+                    &shots,
+                    || {
+                        expected
+                            .get_or_init(|| {
+                                emulation::probabilities(&scheduled, target, stretch)
+                                    .map_err(|error| error.to_string())
+                            })
+                            .as_ref()
+                            .map(Vec::as_slice)
+                            .map_err(String::as_str)
+                    },
+                    options,
+                ),
+                Err(error) => Some(format!("emulate() failed: {error}")),
+            };
         for index in 0..split.unwrap_or(1) {
             let bytes = scheduled
                 .export_v1(&export, split.map(|_| index))
@@ -453,8 +524,15 @@ impl<B: Backend> CorpusCheck<'_, B> {
             let name = split.map_or_else(|| name.to_owned(), |_| format!("{name}[{index}]"));
             if self.flat {
                 let name = self.tagged_name(&name, 1);
-                self.validator
+                let artifact = self
+                    .validator
                     .check_backend_program(self.backend, &name, &flat);
+                if split.is_none()
+                    && let Some(artifact) = artifact
+                {
+                    self.validator
+                        .check_outcomes(|| compare(&artifact, self.backend, self.options));
+                }
             }
             if self.structured && split.is_none() {
                 let bytes = scheduled.export_v2(&export).map_err(execution_error)?;
@@ -464,8 +542,13 @@ impl<B: Backend> CorpusCheck<'_, B> {
                     self.probe_source = Some((true, value.clone()));
                 }
                 let name = self.tagged_name(&name, 2);
-                self.validator
-                    .check_structured_program(self.backend, &name, &flat, &value);
+                let artifact =
+                    self.validator
+                        .check_structured_program(self.backend, &name, &flat, &value);
+                if let Some(artifact) = artifact {
+                    self.validator
+                        .check_outcomes(|| compare(&artifact, self.backend, self.options));
+                }
             }
         }
         Ok(())

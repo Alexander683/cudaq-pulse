@@ -215,7 +215,7 @@ impl BackendValidator {
         name: &str,
         flat: &FlatProgram,
         program: &Value,
-    ) {
+    ) -> Option<B::Artifact> {
         self.check_timing(
             name,
             backend.emit_structured(program),
@@ -258,7 +258,18 @@ impl BackendValidator {
                     .map_or(1, |programs| programs.len().max(1));
                 check_events(expected, flat.limits.as_ref(), &toned, count, readback)
             },
-        );
+        )
+    }
+
+    #[cfg(feature = "macros")]
+    pub(super) fn check_outcomes(&mut self, check: impl FnOnce() -> Option<String>) {
+        if let Some(row) = self.report.rows.last_mut()
+            && row.status == ValidationStatus::Pass
+            && let Some(detail) = check()
+        {
+            row.status = ValidationStatus::Fail;
+            row.detail = Some(detail);
+        }
     }
 
     fn check_timing<A>(

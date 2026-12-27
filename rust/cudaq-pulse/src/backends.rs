@@ -20,7 +20,7 @@ mod corpus;
 mod validation;
 
 #[cfg(feature = "macros")]
-pub use corpus::{validate, validate_flat};
+pub use corpus::{ValidationOptions, validate, validate_flat, validate_with_options};
 pub use validation::{
     BackendValidator, ValidationEvent, ValidationReport, ValidationResult, ValidationStatus,
 };
@@ -79,6 +79,17 @@ pub trait Backend {
         artifact: &Self::Artifact,
         shots_count: usize,
     ) -> Result<Self::Output, BackendError>;
+
+    /// Read measurement outcomes from an optional offline emulator.
+    ///
+    /// Each row is one shot, with outcomes in measurement end-time order.
+    fn emulate(
+        &self,
+        _artifact: &Self::Artifact,
+        _shots_count: usize,
+    ) -> Result<Option<Vec<Vec<i64>>>, BackendError> {
+        Ok(None)
+    }
 
     /// Timed instructions read back from the artifact, grouped by program.
     fn events(&self, _artifact: &Self::Artifact) -> Option<Vec<Vec<TimedInstruction>>> {
@@ -209,6 +220,18 @@ impl<B: Backend> BackendRegistry<B> {
             .keys()
             .cloned()
             .collect()
+    }
+
+    /// Resolve a named backend and validate it with the supplied options.
+    #[cfg(feature = "macros")]
+    pub fn validate(
+        &self,
+        name: &str,
+        controller: Option<&Value>,
+        options: &ValidationOptions,
+    ) -> Result<ValidationReport, BackendError> {
+        let backend = self.get(name)?;
+        validate_with_options(backend.as_ref(), controller, options)
     }
 
     /// Remove a factory. Any instances already held by callers stay usable.
