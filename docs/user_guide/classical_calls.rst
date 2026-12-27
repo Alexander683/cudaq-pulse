@@ -660,6 +660,11 @@ or id; a name the control system has no link for is an ``InvalidValueError``.
 
 .. lang-only:: rust
 
+   ``classical::emulation::serve_udp`` takes the exported manifest's functions
+   and named ``UdpHandler`` callbacks. Pass the returned server's
+   ``local_addr()`` to ``UdpChannel::connect``. The server's ``stop()`` joins
+   its worker after any active handler returns.
+
    ``NumpyEmulationRandom::from_seed`` uses the same measurement and
    exponential transport draws as Python. ``ServiceTime::None`` keeps the
    virtual-time comparison independent of the time the host handler spends

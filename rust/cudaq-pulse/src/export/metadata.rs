@@ -244,8 +244,40 @@ pub(crate) fn random_indices(
             operation: "export classical manifest",
             reason: "the native writer returned invalid JSON",
         })?;
-    let Some(functions) = program["manifest"]["functions"].as_array_mut() else {
+    if !apply_random_indices(&mut program, counts) {
         return Ok(bytes);
+    }
+    let mut text = String::with_capacity(bytes.len());
+    write_json(&program, &mut text);
+    Ok(text.into_bytes())
+}
+
+pub(crate) fn classical_manifest(
+    bytes: &[u8],
+    target: &Target,
+    counts: &BTreeMap<String, i64>,
+) -> Result<Value, Error> {
+    let invalid = |reason| Error::InvalidNativeOutput {
+        operation: "read classical manifest",
+        reason,
+    };
+    let mut program: Value = serde_json::from_slice(bytes)
+        .map_err(|_| invalid("the native reader returned invalid JSON"))?;
+    if !program["manifest"].is_object() {
+        return Err(invalid("the native reader returned no manifest"));
+    }
+    annotate_links(
+        &mut program,
+        items(&target.export_control_system()["links"]),
+        false,
+    );
+    apply_random_indices(&mut program, counts);
+    Ok(program["manifest"].take())
+}
+
+fn apply_random_indices(program: &mut Value, counts: &BTreeMap<String, i64>) -> bool {
+    let Some(functions) = program["manifest"]["functions"].as_array_mut() else {
+        return false;
     };
     let mut changed = false;
     for function in functions {
@@ -254,12 +286,7 @@ pub(crate) fn random_indices(
             changed = true;
         }
     }
-    if !changed {
-        return Ok(bytes);
-    }
-    let mut text = String::with_capacity(bytes.len());
-    write_json(&program, &mut text);
-    Ok(text.into_bytes())
+    changed
 }
 
 fn read_program<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Error> {

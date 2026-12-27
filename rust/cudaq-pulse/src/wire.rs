@@ -14,6 +14,14 @@ use crate::{
 
 pub(crate) const HEADER_BYTES: usize = 24;
 
+/// Read the correlation fields needed to answer a malformed request.
+pub(crate) fn request_correlation(slot: &[u8]) -> Option<(u32, u64)> {
+    let header = slot.get(..HEADER_BYTES)?;
+    let id = u32::from_le_bytes(header[12..16].try_into().ok()?);
+    let timestamp = u64::from_le_bytes(header[16..24].try_into().ok()?);
+    Some((id, timestamp))
+}
+
 /// Compute the dispatch key of a compiled classical function name.
 #[doc = include_str!("python_links/wire/dispatch_key.md")]
 pub fn dispatch_key(name: &str) -> Result<u32, Error> {
