@@ -1334,7 +1334,8 @@ impl Reader {
         qudits: &BTreeMap<i64, PhysicalQudit>,
         readout: bool,
     ) -> Vec<Value> {
-        let mut seen = BTreeSet::new();
+        let mut unnamed_carriers = BTreeSet::new();
+        let mut names = BTreeSet::new();
         let mut lines = self.list(input, path).to_vec();
         for (index, item) in lines.iter_mut().enumerate() {
             let location = format!("{path}[{index}]");
@@ -1343,6 +1344,14 @@ impl Reader {
                 self.invalid(&location, "invalid line record");
                 continue;
             }
+            let named = if let Some(name) = item["name"].as_str() {
+                if !names.insert(name.to_owned()) {
+                    self.invalid(&format!("{location}.name"), "line name is already used");
+                }
+                true
+            } else {
+                false
+            };
             if let Some(line) = item.as_object_mut() {
                 if let Some(delay) = line.get_mut("delay_ns") {
                     match finite(delay) {
@@ -1381,11 +1390,13 @@ impl Reader {
                     }
                 }
             }
-            for id in carriers {
+            for (position, &id) in carriers.iter().enumerate() {
                 if !qudits.contains_key(&id) && !self.rejected_qudits.contains(&id) {
                     self.invalid(&location, "line reaches a qudit outside the system");
                 }
-                if !seen.insert(id) {
+                if (!named && !unnamed_carriers.insert(id))
+                    || (named && carriers[..position].contains(&id))
+                {
                     self.invalid(&location, "qudit is already reached by this kind of line");
                 }
             }
