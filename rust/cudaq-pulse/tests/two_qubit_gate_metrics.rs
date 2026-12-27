@@ -4,7 +4,7 @@
 use std::array;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, Gate, compile, kernel,
+    Argument, BuildResult, CompileOptions, Gate, Param, compile, kernel,
     simulation::{
         Complex64, CpuProgramOptions, GateUnitary, SimOptions, TwoQubitGateMetrics,
         gate_reference_turns, simulate_for_gate_metrics, simulate_sweep_for_gate_metrics,
@@ -208,11 +208,12 @@ fn single_qubit_result_metrics_match_python_and_refuse_postselection() {
 #[test]
 fn gate_metric_sweep_shape_and_values_match_python() {
     #[kernel]
-    fn swept(phase: f64) -> BuildResult<()> {
+    fn swept() -> BuildResult<()> {
         let q = qudit(0)?;
         let mut output = drive_line(&q)?;
+        let phase = Param::<f64>::new(0, "phase");
         drive(&mut output, square(16, 1e-8)?)?;
-        shift_phase(output.tone(), phase)
+        shift_phase(output.tone(), &phase)
     }
 
     let fixture: Fixture = serde_json::from_str(include_str!(
@@ -231,7 +232,7 @@ fn gate_metric_sweep_shape_and_values_match_python() {
         ..Default::default()
     };
     let sweep = {
-        let program = compile(&swept(&target, 0.0).unwrap(), &CompileOptions::default()).unwrap();
+        let program = compile(&swept(&target).unwrap(), &CompileOptions::default()).unwrap();
         simulate_sweep_for_gate_metrics(
             &program,
             &[2, 2],
