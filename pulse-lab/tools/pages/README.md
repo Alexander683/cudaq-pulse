@@ -1,14 +1,14 @@
 # Build and serve the Pulse Lab preview
 
-In `NVIDIA/cudaq-pulse`, pushes to `pulse-lab-preview` build the browser Lab on Ubuntu, exercise it in Chrome, and upload the `pulse-lab-preview` Actions artifact. The artifact contains a static site at `cudaq-pulse/lab/` and a root `README.txt` with local serving instructions. The preview workflow has read-only repository permissions. Its artifact has the same base path as the project Pages site.
+In `NVIDIA/cudaq-pulse`, pushes to `pulse-lab-preview` build the browser Lab on Ubuntu, exercise it in Chrome, and upload the `pulse-lab-preview` Actions artifact. The artifact contains a static site at `cudaq-pulse/pulse-lab/` and a root `README.txt` with local serving instructions. The preview workflow has read-only repository permissions. Its artifact has the same base path as the project Pages site.
 
 GitHub Pages provides one deployment per repository. A separate public Pages URL needs a separate Pages project. The branch artifact can be tested without a Pages deployment.
 
-For Docs-hosted deployments, the browser app belongs in `lab/` inside a Pages artifact. Vite builds its URLs for `/cudaq-pulse/lab/`.
+For Docs-hosted deployments, the browser app belongs in `pulse-lab/` inside a Pages artifact. Vite builds its URLs for `/cudaq-pulse/pulse-lab/`.
 
 ## Build and check the lab
 
-Use Python 3.12, Node 22, CMake 3.30 or later, Ninja, Git, curl, tar with xz support, a C/C++ toolchain, and Chrome. On Linux, the workflow uses Ubuntu 24.04, CMake 4.2.3, and the runner’s preinstalled Ninja and Google Chrome. The engine script checks out CUDA-Q Pulse at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`, applies `cudaq-pulse-browser-observations.patch`, and verifies the pinned LLVM/MLIR 22.1.8 and Emscripten SDK 4.0.21 source archives. It builds the native TableGen tools and the Pulse C ABI for WebAssembly, installs the engine and its license notices, and runs the C ABI smoke test. A fresh LLVM build takes substantially longer than building the React application.
+Use Python 3.12, Node 22, CMake 3.30 or later, Ninja, Git, curl, tar with xz support, a C/C++ toolchain, and Chrome. On Linux, the workflow uses Ubuntu 24.04 and the runner’s preinstalled CMake, Ninja, and Google Chrome. The engine script checks out CUDA-Q Pulse at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`, applies `cudaq-pulse-browser-observations.patch`, and verifies the pinned LLVM/MLIR 22.1.8 and Emscripten SDK 4.0.21 source archives. It builds the native TableGen tools and the Pulse C ABI for WebAssembly, installs the engine and its license notices, and runs the C ABI smoke test. A fresh LLVM build takes substantially longer than building the React application.
 
 From the Pulse Lab source directory:
 
@@ -19,7 +19,7 @@ bash tools/pages/build-browser-engine.sh "$PULSE_RELEASE_WORK/engine"
 python3 tools/pages/stage-browser-lab.py \
   --engine-install "$PULSE_RELEASE_WORK/engine/install" \
   --docs-html "$PULSE_RELEASE_WORK/site"
-node tools/pages/smoke-browser-lab.mjs "$PULSE_RELEASE_WORK/site/lab"
+node tools/pages/smoke-browser-lab.mjs "$PULSE_RELEASE_WORK/site/pulse-lab"
 ```
 
 If the observations engine is already built, pass its CMake install prefix to `--engine-install`. The verified development prefix is `work/pulse-wasm/installed-observations` from the project workspace root. It needs `lib/pulse_engine.mjs`, `lib/pulse_engine.wasm`, and `share/licenses/cudaq-pulse-c/` from the CMake install. Use `--notices` if the notices were saved separately. For the browser release, `release.json` records engine checksums and paths to the engine, npm, and font notices under `licenses/`. Set `CHROME_BIN` if Chrome is installed outside its standard macOS or Linux location.
@@ -36,7 +36,7 @@ git apply --check pulse-lab/tools/pages/docs-pages-integration.patch
 git apply pulse-lab/tools/pages/docs-pages-integration.patch
 ```
 
-The integration patch was checked against `main` at `2208e06da3904cef9be2690ef1946e89eead06c9`. It adds a read-only browser build and places its `pulse-browser-lab` artifact under `build/docs/docs/html/lab` before the existing docs upload. If the docs workflow changes, adapt the patch to its current HTML directory and preserve its change-classification and deployment gates.
+The integration patch was checked against `main` at `2208e06da3904cef9be2690ef1946e89eead06c9`. It adds a read-only browser build and places its `pulse-browser-lab` artifact under `build/docs/docs/html/pulse-lab` before the existing docs upload. If the docs workflow changes, adapt the patch to its current HTML directory and preserve its change-classification and deployment gates.
 
 The combined-site patch is a reference for testing an integration in a disposable checkout. The branch preview uses the dedicated push workflow.
 

@@ -1,4 +1,4 @@
-"""Package Pulse Lab into a fresh lab/ directory under a Pages HTML root."""
+"""Package Pulse Lab into a fresh pulse-lab/ directory under a Pages HTML root."""
 
 import argparse
 from pathlib import Path
@@ -25,15 +25,15 @@ def main():
 
     html = args.docs_html.resolve()
     html.mkdir(parents=True, exist_ok=True)
-    lab = html / "lab"
+    lab = html / "pulse-lab"
     if lab.exists() or lab.is_symlink():
-        parser.error(f"The build requires an unused lab/ directory under {html}")
+        parser.error(f"The build requires an unused pulse-lab/ directory under {html}")
     with TemporaryDirectory(prefix=".pulse-lab-", dir=html.parent) as scratch:
-        site = Path(scratch) / "lab"
+        site = Path(scratch) / "pulse-lab"
         subprocess.run([
             sys.executable, str(APP / "tools" / "package-browser-lab.py"),
             "--engine", str(installed / "lib"), "--output", str(site),
-            "--base", "/cudaq-pulse/lab/", "--console", str(args.console), "--notices", str(notices),
+            "--base", "/cudaq-pulse/pulse-lab/", "--console", str(args.console), "--notices", str(notices),
         ], check=True)
         # Builds are staged outside the existing documentation's file tree.
         site.rename(lab)

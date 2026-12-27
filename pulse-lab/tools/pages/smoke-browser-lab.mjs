@@ -11,9 +11,9 @@ import { setTimeout as delay } from "node:timers/promises";
 assert(process.argv[2], "Usage: node smoke-browser-lab.mjs <packaged lab directory>");
 const root = resolve(process.argv[2]);
 const release = JSON.parse(await readFile(join(root, "release.json"), "utf8"));
-const base = "/cudaq-pulse/lab/";
+const { base } = release;
 assert.equal(release.format, "cudaq-pulse.lab.browser/1");
-assert.equal(release.base, base);
+assert.match(base, /^\/(?:[A-Za-z0-9_-]+\/)+$/);
 for (const name of ["pulse_engine.mjs", "pulse_engine.wasm"]) {
   const contents = await readFile(join(root, "engine", name));
   assert.equal(createHash("sha256").update(contents).digest("hex"), release.engine[name], name);

@@ -65,7 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True, help="Directory containing the linked browser Pulse ABI")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the static application")
-    parser.add_argument("--base", default="/cudaq-pulse/lab/", help="Absolute URL subpath with a trailing slash")
+    parser.add_argument("--base", default="/cudaq-pulse/pulse-lab/", help="Absolute URL subpath with a trailing slash")
     parser.add_argument("--console", type=Path, default=APP / "console", help="Console source directory with npm dependencies installed")
     parser.add_argument("--notices", type=Path, help="Engine notices directory if it is outside the standard install tree")
     args = parser.parse_args()
