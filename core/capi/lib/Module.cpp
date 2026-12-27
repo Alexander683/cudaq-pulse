@@ -2216,10 +2216,15 @@ cqp_definition_from_kernel(cqp_module module,
         *timed, schedule.policy, schedule.max_drives, schedule.max_readouts,
         schedule.readout_latency, schedule.switch_penalty, true);
     auto scheduleKernel = [&](mlir::ModuleOp candidate) {
-      mlir::PassManager passes(source.context.get());
-      addSchedulePasses(passes, settings);
-      runPipelineVerifyingOnce(passes, candidate,
+      auto *context = source.context.get();
+      auto passes = ContextStore::take(context, settings);
+      if (!passes) {
+        passes = std::make_unique<mlir::PassManager>(context);
+        addSchedulePasses(*passes, settings);
+      }
+      runPipelineVerifyingOnce(*passes, candidate,
                                "calibration scheduling failed", true);
+      ContextStore::keep(context, settings, std::move(passes));
     };
     scheduleKernel(*timed);
     // Imported modules and extended contexts keep the parser's acceptance
