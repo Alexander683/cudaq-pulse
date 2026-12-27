@@ -187,6 +187,14 @@ impl DriveLine {
         })
     }
 
+    /// Return the sole carrier of a dedicated line.
+    pub fn qudit(&self) -> Option<i64> {
+        match self.qudits() {
+            [qudit] => Some(*qudit),
+            _ => None,
+        }
+    }
+
     /// The carriers the line reaches.
     pub fn qudits(&self) -> &[i64] {
         &self.qudits
@@ -252,6 +260,14 @@ impl ReadoutLine {
                 record.get("return_delay_ns"),
             )
         })
+    }
+
+    /// Return the sole carrier of a dedicated line.
+    pub fn qudit(&self) -> Option<i64> {
+        match self.qudits() {
+            [qudit] => Some(*qudit),
+            _ => None,
+        }
     }
 
     /// The carriers the line reaches.

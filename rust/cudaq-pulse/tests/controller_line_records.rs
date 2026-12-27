@@ -33,6 +33,13 @@ fn drive_and_readout_records_match_python_system_files() {
                 max_slew_per_ns: Some(f64::INFINITY),
                 max_frequency_offset_hz: Some(0.0),
                 reaches_moving: true,
+                calibrations: vec![
+                    json!({
+                        "gate": "x90", "transition": [1, 2], "duration_ns": 40.0,
+                        "sigma_ns": 10.0, "amplitude": 0.2, "beta_ns": 0.0, "phase_rad": 0.0,
+                    }),
+                    json!({"gate": "z", "transition": [1, 2], "phase_rad": std::f64::consts::PI}),
+                ],
                 feedback_from: Some(vec![
                     ReadoutSource::Name("feed".into()),
                     ReadoutSource::Qudit(1),
@@ -57,7 +64,7 @@ fn drive_and_readout_records_match_python_system_files() {
             [4, 5],
             DriveLineOptions {
                 line: LineOptions {
-                    name: Some("global".into()),
+                    name: Some("lab's global".into()),
                     ..LineOptions::default()
                 },
                 broadcast: true,
@@ -75,7 +82,7 @@ fn drive_and_readout_records_match_python_system_files() {
         )
         .unwrap(),
         ReadoutLine::new(
-            [2, 3],
+            [3, 2],
             LineOptions {
                 delay_ns: 2.5,
                 max_concurrent_tones: 2,
@@ -100,7 +107,13 @@ fn drive_and_readout_records_match_python_system_files() {
         "drive_lines": drive.iter().map(DriveLine::as_dict).collect::<Vec<_>>(),
         "readout_lines": readout.iter().map(ReadoutLine::as_dict).collect::<Vec<_>>(),
     });
-    assert_eq!(lines, python);
+    assert_eq!(lines["drive_lines"], python["drive_lines"]);
+    assert_eq!(lines["readout_lines"], python["readout_lines"]);
+    assert_eq!(drive[0].qudit(), Some(0));
+    assert_eq!(readout[0].qudit(), Some(1));
+    assert_eq!(drive[2].qudit(), None);
+    assert_eq!(readout[1].qudits(), &[3, 2]);
+    assert_eq!(readout[1].qudit(), None);
     assert_eq!(
         readout[1].return_delay_ns(),
         &BTreeMap::from([(2, 15.0), (3, 0.0)])
@@ -160,5 +173,31 @@ fn malformed_physical_lines_are_refused() {
         json!({"qudit": 1, "return_delay_ns": -1}),
     ] {
         assert!(ReadoutLine::from_dict(&record).is_err(), "{record}");
+    }
+}
+
+#[test]
+fn physical_lines_display_like_python() {
+    let python: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))
+    .unwrap();
+    for (record, expected) in python["drive_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(python["display"]["drive_lines"].as_array().unwrap())
+    {
+        let line = DriveLine::from_dict(record).unwrap();
+        assert_eq!(line.to_string(), expected.as_str().unwrap());
+    }
+    for (record, expected) in python["readout_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(python["display"]["readout_lines"].as_array().unwrap())
+    {
+        let line = ReadoutLine::from_dict(record).unwrap();
+        assert_eq!(line.to_string(), expected.as_str().unwrap());
     }
 }

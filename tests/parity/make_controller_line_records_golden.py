@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cudaq_pulse import Controller, ns
 from cudaq_pulse.controller import DriveLine, ReadoutLine
+from cudaq_pulse.quantum_systems.base import DragPulse, VirtualZ
 
 
 def main():
@@ -27,14 +28,18 @@ def main():
                 max_instructions=12,
                 reaches_moving=True,
                 feedback_from=["feed", 1, "feed"],
+                calibrations={
+                    "x90": DragPulse(duration_ns=40.0, sigma_ns=10.0, amplitude=0.2),
+                    "z": VirtualZ(phase_rad=math.pi),
+                },
             ),
             DriveLine([2, 3], max_concurrent_tones=2),
-            DriveLine([4, 5], broadcast=True, frequency_hz=5.1e9, name="global"),
+            DriveLine([4, 5], broadcast=True, frequency_hz=5.1e9, name="lab's global"),
         ],
         readout_lines=[
             ReadoutLine(1, return_delay_ns=9 * ns),
             ReadoutLine(
-                [2, 3],
+                [3, 2],
                 delay_ns=2.5 * ns,
                 name="feed",
                 max_concurrent_tones=2,
@@ -47,6 +52,10 @@ def main():
     )
     data = controller.as_dict()
     records = {key: data[key] for key in ("drive_lines", "readout_lines")}
+    records["display"] = {
+        "drive_lines": [repr(line) for line in controller.drive_lines],
+        "readout_lines": [repr(line) for line in controller.readout_lines],
+    }
     Path(__file__).with_name("controller_line_records.json").write_text(
         json.dumps(records, indent=2) + "\n", encoding="utf-8"
     )

@@ -6,6 +6,7 @@
 pub(crate) mod acquisition;
 pub(crate) mod file;
 mod function_cost;
+mod line_display;
 mod lines;
 mod operation_cost;
 mod usage;
