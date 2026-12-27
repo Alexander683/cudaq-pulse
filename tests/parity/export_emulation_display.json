@@ -1,0 +1,27 @@
+{
+  "IR levels": {
+    "CUDM": "cudm",
+    "LLVM": "llvm",
+    "PULSE": "pulse",
+    "QOP": "qop"
+  },
+  "controller events": {
+    "ANSWER": "answer",
+    "CALL": "call",
+    "FRAME_UPDATE": "frame_update",
+    "LOOP": "loop",
+    "PLAY": "play",
+    "READOUT": "readout",
+    "SYNC": "sync",
+    "WAIT": "wait"
+  },
+  "reports and channels": {
+    "empty channel": "<InProcess serving nothing>",
+    "empty emulation": "<EmulationResult 0 shots, 0 calls, 0 late, 0 s wall>",
+    "named handlers": "<InProcess serving Alpha, zeta, \u00e9cho's>",
+    "named link": "LinkUsage(link='log \"\u00e9cho\\'s\"\\\\\\t', calls_per_shot=2, peak_slots_used=1, slots=4, largest_message_bytes=64, slot_bytes=128, bytes_per_shot=110, controller=1)",
+    "numbered link": "LinkUsage(link=3, calls_per_shot=0, peak_slots_used=0, slots=4, largest_message_bytes=0, slot_bytes=64, bytes_per_shot=0, controller=None)",
+    "several calls": "<EmulationResult 2 shots, 3 calls, 1 late, 1.23457e-05 s wall>",
+    "single call": "<EmulationResult 1 shot, 1 call, 1 late, 0.125 s wall>"
+  }
+}

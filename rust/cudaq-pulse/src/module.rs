@@ -331,6 +331,17 @@ pub enum IrLevel {
     Llvm,
 }
 
+impl fmt::Display for IrLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pulse => "pulse",
+            Self::Qop => "qop",
+            Self::Cudm => "cudm",
+            Self::Llvm => "llvm",
+        })
+    }
+}
+
 impl IrLevel {
     fn as_raw(self) -> sys::cqp_ir_level {
         match self {

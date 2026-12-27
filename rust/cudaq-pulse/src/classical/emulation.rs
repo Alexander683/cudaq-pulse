@@ -7,6 +7,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,6 +16,7 @@ use serde::Deserialize;
 use crate::{
     ClassicalIqCall, Error, Module, Scheduled,
     export::{CallManifest, ControllerCall, ExportOptions, ManifestFunction},
+    formatting::PythonGeneral,
     simulation::{ClassicalHandler, ClassicalStop, Measurement, Sampler},
     wire::{Part, Request, Response, Schema, Value},
 };
@@ -166,6 +168,26 @@ pub struct EmulationResult {
     pub wall_s: f64,
 }
 
+impl fmt::Display for EmulationResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shots = self.calls.len();
+        let calls: usize = self.calls.iter().map(Vec::len).sum();
+        let late = self
+            .calls
+            .iter()
+            .flatten()
+            .filter(|call| call.waited && !call.in_time)
+            .count();
+        let shot_label = if shots == 1 { "shot" } else { "shots" };
+        let call_label = if calls == 1 { "call" } else { "calls" };
+        write!(
+            f,
+            "<EmulationResult {shots} {shot_label}, {calls} {call_label}, {late} late, {} s wall>",
+            PythonGeneral(self.wall_s),
+        )
+    }
+}
+
 impl EmulationResult {
     /// Fraction of calls waited on by the program whose answers missed their budget.
     #[doc = include_str!("../python_links/classical/emulation/EmulationResult/late_fraction.md")]
@@ -220,6 +242,16 @@ pub trait Channel {
 #[doc = include_str!("../python_links/classical/emulation/InProcess.md")]
 pub struct InProcess<'a> {
     handlers: BTreeMap<&'a str, &'a crate::simulation::CallHandler<'a>>,
+}
+
+impl fmt::Display for InProcess<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.handlers.is_empty() {
+            return f.write_str("<InProcess serving nothing>");
+        }
+        let names = self.handlers.keys().copied().collect::<Vec<_>>().join(", ");
+        write!(f, "<InProcess serving {names}>")
+    }
 }
 
 impl<'a> InProcess<'a> {

@@ -3,7 +3,7 @@
 
 //! Controller exports, with typed readers for compact programs and runtime values.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde::Deserialize;
 
@@ -206,6 +206,7 @@ pub struct ControllerLine {
 /// Operation kind encoded in a compact controller event.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
+#[doc = include_str!("python_links/export/EventKind.md")]
 pub enum EventKind {
     /// Play a drive waveform.
     #[serde(rename = "play")]
@@ -227,8 +228,23 @@ pub enum EventKind {
     Answer,
 }
 
+impl fmt::Display for EventKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Drive => "play",
+            Self::Readout => "readout",
+            Self::Wait => "wait",
+            Self::Sync => "sync",
+            Self::Loop => "loop",
+            Self::ToneUpdate => "frame_update",
+            Self::Call => "call",
+            Self::Answer => "answer",
+        })
+    }
+}
+
+/// One scheduled event in a compact controller program.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[doc = include_str!("python_links/export/ControllerEvent.md")]
 pub struct ControllerEvent {
     /// Operation performed by the event.
     pub kind: EventKind,

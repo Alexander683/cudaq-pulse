@@ -60,7 +60,7 @@ pub use cudaq_pulse::electronics::Stage as Symbol53;
 pub use cudaq_pulse::electronics::System as Symbol54;
 pub use cudaq_pulse::electronics::Tones as Symbol55;
 pub use cudaq_pulse::electronics::Wire as Symbol56;
-pub use cudaq_pulse::export::ControllerEvent as Symbol57;
+pub use cudaq_pulse::export::EventKind as Symbol57;
 pub use cudaq_pulse::export::ExpressionTerm as Symbol58;
 pub use cudaq_pulse::export::evaluate_expression as Symbol59;
 pub use cudaq_pulse::export::sample_waveform as Symbol60;

@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde_json::Value;
 
 use super::{OpClass, OpCounts, OpCycles};
 use crate::{
-    Error, Scheduled, Target, classical::emulation::read_metadata, export::ManifestFunction,
+    Error, Scheduled, Target,
+    classical::emulation::read_metadata,
+    export::ManifestFunction,
+    formatting::{PythonOption, PythonString},
 };
 
 /// Executed operation paths for one function in the call manifest.
@@ -64,6 +67,28 @@ pub struct LinkUsage {
     /// Smallest difference between an answer's first use and its due cycle,
     /// when at least one call has a known first-use cycle.
     pub min_slack_cycles: Option<i64>,
+}
+
+impl fmt::Display for LinkUsage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LinkUsage(link=")?;
+        match self.name.as_deref() {
+            Some(name) => write!(f, "{}", PythonString(name))?,
+            None => write!(f, "{}", self.link)?,
+        }
+        write!(
+            f,
+            ", calls_per_shot={}, peak_slots_used={}, slots={}, largest_message_bytes={}, \
+             slot_bytes={}, bytes_per_shot={}, controller={})",
+            self.calls_per_shot,
+            self.peak_slots_used,
+            self.slots,
+            self.largest_message_bytes,
+            self.slot_bytes,
+            self.bytes_per_shot,
+            PythonOption(self.controller),
+        )
+    }
 }
 
 /// Functions scheduled on a processor, with observed compute costs when supplied.
