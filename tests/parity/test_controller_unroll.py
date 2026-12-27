@@ -44,7 +44,16 @@ def test_standalone_unroll_oracle():
     assert unroll(structured) == expected["flat"]
 
 
-@pytest.mark.parametrize("name", ["controller_unroll", "controller_unroll_classical"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "controller_unroll",
+        "controller_unroll_classical",
+        "controller_unroll_sampled",
+        "controller_unroll_segments",
+        "controller_unroll_symbols",
+    ],
+)
 def test_native_standalone_unroll_matches_the_python_reference(name):
     from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
 

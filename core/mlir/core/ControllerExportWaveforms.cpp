@@ -12,6 +12,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -478,6 +479,31 @@ std::string waveformParameterName(std::string_view name, size_t count,
       static_cast<size_t>(operand) < count)
     return std::string(info->parameters.begin()[operand]);
   return std::to_string(operand);
+}
+
+std::optional<SampleRatio> controllerSampleRatio(double sample, double clock) {
+  if (!(sample > 0 && clock > 0) || !std::isfinite(sample) ||
+      !std::isfinite(clock))
+    return std::nullopt;
+  const double ratio = sample / clock;
+  double error = std::numeric_limits<double>::infinity();
+  SampleRatio best{};
+  for (int64_t den = 1; den <= 10000; ++den) {
+    const double num = std::round(ratio * static_cast<double>(den));
+    if (!(num > 0 && num < 0x1p63))
+      continue;
+    const double difference =
+        std::abs((num / static_cast<double>(den)) * clock - sample);
+    if (difference < error) {
+      error = difference;
+      best = {static_cast<int64_t>(num), den};
+      if (difference == 0)
+        break;
+    }
+  }
+  if (error > 1e-9 * sample)
+    return std::nullopt;
+  return best;
 }
 
 static std::pair<int64_t, double> sampleGrid(int64_t duration,

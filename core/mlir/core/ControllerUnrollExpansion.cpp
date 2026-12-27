@@ -130,7 +130,22 @@ Lines flatLines(const Value &document) {
 struct Waveform {
   Value tree;
   Value amplitude;
+  const Value *samples;
 };
+
+Value flatSampleRate(const Value &document) {
+  if (!document.find("samples"))
+    return {};
+  const auto &rate = field(document, "sample_rate_ghz");
+  if (!isNull(rate)) {
+    const auto ratio = controllerSampleRatio(
+        number(rate), number(field(document, "clock_ghz")));
+    if (!ratio || ratio->denominator != 1)
+      throw std::invalid_argument(
+          "format /1 samples at a whole multiple of the program clock");
+  }
+  return rate;
+}
 
 void requireStaticWaveform(const Value &tree) {
   if (isNull(tree))
@@ -148,8 +163,15 @@ void requireStaticWaveform(const Value &tree) {
 }
 
 std::vector<Waveform> flatWaveforms(const Value &document) {
+  const auto &wires = array(field(document, "waveforms"));
+  const auto &samples = field(document, "samples");
+  const auto *table = isNull(samples) ? nullptr : &array(samples);
+  if (table && table->size() != wires.size())
+    throw std::invalid_argument(
+        "unroll() sample table does not match the waveform table");
   std::vector<Waveform> result;
-  for (const auto &wire : array(field(document, "waveforms"))) {
+  result.reserve(wires.size());
+  for (const auto &wire : wires) {
     requireStaticWaveform(wire);
     Value tree;
     if (!isNull(wire)) {
@@ -160,7 +182,8 @@ std::vector<Waveform> flatWaveforms(const Value &document) {
       tree = std::move(fields);
     }
     auto amplitude = waveformAmplitude(tree);
-    result.push_back({std::move(tree), std::move(amplitude)});
+    const auto *sample = table ? &(*table)[result.size()] : nullptr;
+    result.push_back({std::move(tree), std::move(amplitude), sample});
   }
   return result;
 }
@@ -426,6 +449,9 @@ private:
                                     "unroll() refers to an unknown waveform");
         flat.set("waveform", waveforms[waveform].tree);
         flat.set("amplitude", waveforms[waveform].amplitude);
+        if (const auto *samples = waveforms[waveform].samples;
+            samples && !isNull(*samples))
+          flat.set("samples", *samples);
       } else {
         flat.set("op", field(source, "op"));
         flat.set("value", expression(field(source, "value")));
@@ -478,9 +504,8 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
   const auto plan = planUnroll(document, maxEvents);
   if (plan.passthrough)
     return document;
-  if (document.find("samples") || document.find("runtime_tones"))
-    throw UnrollUnsupported(
-        "unroll() does not yet handle samples or runtime tones");
+  if (document.find("runtime_tones"))
+    throw UnrollUnsupported("unroll() does not yet handle runtime tones");
   for (const char *key : {"programs", "bindings"})
     if (const auto *value = document.find(key);
         value && !object(*value).empty())
@@ -491,6 +516,7 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
           "unroll() does not yet handle tracked final frames");
 
   auto lines = flatLines(document);
+  auto rate = flatSampleRate(document);
   const auto waveforms = flatWaveforms(document);
   auto events =
       Expansion(plan, lines, waveforms,
@@ -508,12 +534,12 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
       fields.emplace_back(name, std::move(events));
     } else if (name == "format") {
       fields.emplace_back(name, "cudaq-pulse.controller/1");
-    } else if (name != "programs" && name != "bindings" &&
+    } else if (name != "programs" && name != "bindings" && name != "samples" &&
                name != "parameters" && name != "waveforms" &&
                name != "sample_rate_ghz") {
       fields.emplace_back(name, value);
       if (name == "schedule")
-        fields.emplace_back("sample_rate_ghz", Value());
+        fields.emplace_back("sample_rate_ghz", std::move(rate));
     }
   }
   return fields;

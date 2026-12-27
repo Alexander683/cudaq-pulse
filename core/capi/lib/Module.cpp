@@ -118,25 +118,11 @@ std::optional<controller_export::SampleRatio> exportSampleRatio(double sample,
                                                                 double clock) {
   if (!(sample > 0) || !std::isfinite(sample))
     throw InvalidValue("sample_rate_ghz must be positive and finite");
-  double error = std::numeric_limits<double>::infinity();
-  controller_export::SampleRatio best{};
-  for (int64_t den = 1; den <= 10000; ++den) {
-    double num = std::round((sample / clock) * static_cast<double>(den));
-    if (!(num > 0 && num < 0x1p63))
-      continue;
-    double difference =
-        std::abs((num / static_cast<double>(den)) * clock - sample);
-    if (difference < error) {
-      error = difference;
-      best = {static_cast<int64_t>(num), den};
-      if (difference == 0)
-        break;
-    }
-  }
-  if (error > 1e-9 * sample)
+  auto ratio = controller_export::controllerSampleRatio(sample, clock);
+  if (!ratio)
     throw InvalidValue(
         "sample rate has no whole-cycle ratio to the program clock");
-  return best;
+  return ratio;
 }
 
 controller_export::Value::Array exportSegments(mlir::ModuleOp module) {
