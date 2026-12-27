@@ -292,13 +292,12 @@ struct SpecializationCache {
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
 pub struct Scheduled {
     module: Arc<Module>,
-    target: Target,
     callback_source: Option<Arc<Module>>,
     metrics: CompileMetrics,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
     detectors: Option<Arc<BTreeMap<i64, i64>>>,
-    link_names: Arc<BTreeMap<i64, String>>,
+    target: Arc<ScheduleTarget>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     acquisition_timing: AcquisitionTiming,
@@ -326,7 +325,11 @@ impl Scheduled {
     }
 
     pub(crate) fn link_names(&self) -> &BTreeMap<i64, String> {
-        &self.link_names
+        &self.target.link_names
+    }
+
+    fn target(&self) -> &Target {
+        &self.target.target
     }
 
     pub(crate) fn simulation_schedule(&self) -> &ScheduleOptions<'static> {
@@ -509,7 +512,7 @@ impl Scheduled {
         &self,
         observations: &[crate::controller::OperationObservations<'_>],
     ) -> Result<crate::controller::ControllerUsage, Error> {
-        crate::controller::report_usage(self, &self.target, observations)
+        crate::controller::report_usage(self, self.target(), observations)
     }
 
     /// Read drive, readout, coupling and idle exposure without expanding loops.
@@ -606,15 +609,25 @@ impl Scheduled {
     }
 }
 
-fn link_names(target: &Target) -> Arc<BTreeMap<i64, String>> {
-    Arc::new(
-        target.export_control_system()["links"]
+#[derive(Debug)]
+struct ScheduleTarget {
+    target: Target,
+    link_names: BTreeMap<i64, String>,
+}
+
+impl ScheduleTarget {
+    fn new(target: &Target) -> Arc<Self> {
+        let link_names = target.export_control_system()["links"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|link| Some((link["id"].as_i64()?, link["name"].as_str()?.to_owned())))
-            .collect(),
-    )
+            .collect();
+        Arc::new(Self {
+            target: target.clone(),
+            link_names,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -630,13 +643,12 @@ struct RuntimeQudits {
 #[doc = include_str!("python_links/compiler/CompiledKernel.md")]
 pub struct CompiledKernel {
     source: Arc<Module>,
-    target: Target,
     callback_source: Option<Arc<Module>>,
     has_rolled_classical_calls: bool,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
     detectors: Option<Arc<BTreeMap<i64, i64>>>,
-    link_names: Arc<BTreeMap<i64, String>>,
+    target: Arc<ScheduleTarget>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     acquisition_timing: AcquisitionTiming,
@@ -818,13 +830,12 @@ pub fn compile(
     };
     Ok(CompiledKernel {
         source: Arc::new(module),
-        target: kernel.target.clone(),
         callback_source,
         has_rolled_classical_calls: kernel.has_rolled_classical_calls,
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
-        link_names: link_names(kernel.target),
+        target: ScheduleTarget::new(kernel.target),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
         acquisition_timing: kernel.target.acquisition_timing.clone(),
@@ -982,13 +993,12 @@ impl CompiledKernel {
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
-                target: self.target.clone(),
                 callback_source: self.callback_source.clone(),
                 metrics: self.metrics,
                 schedule: self.schedule,
                 clock_ghz: self.clock_ghz,
                 detectors: self.detectors.clone(),
-                link_names: Arc::clone(&self.link_names),
+                target: Arc::clone(&self.target),
                 cpu_only_model: self.cpu_only_model,
                 system_readout_crosstalk: self.system_readout_crosstalk.clone(),
                 acquisition_timing: self.acquisition_timing.clone(),
@@ -1072,13 +1082,12 @@ impl CompiledKernel {
         cache.calls.push_front((key, concrete.clone()));
         Ok(Scheduled {
             module: concrete.module,
-            target: self.target.clone(),
             callback_source: concrete.callback_source,
             metrics: self.metrics,
             schedule: self.schedule,
             clock_ghz: self.clock_ghz,
             detectors: self.detectors.clone(),
-            link_names: Arc::clone(&self.link_names),
+            target: Arc::clone(&self.target),
             cpu_only_model: self.cpu_only_model,
             system_readout_crosstalk: self.system_readout_crosstalk.clone(),
             acquisition_timing: self.acquisition_timing.clone(),
