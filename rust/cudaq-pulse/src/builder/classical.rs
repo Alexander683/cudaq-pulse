@@ -280,7 +280,7 @@ pub struct ClassicalCall {
     value: Value,
     index: usize,
     loop_scope: Option<usize>,
-    reply: Option<(Option<f64>, ClassicalReply)>,
+    reply: Option<(Option<f64>, CachedReply)>,
 }
 
 /// Boolean value recorded from a measurement, comparison, or classical answer.
@@ -309,6 +309,39 @@ pub struct ClassicalReply {
     pub in_time: Option<ClassicalBit>,
     /// The flattened answer values. Each IQ point is two numbers in I, Q order.
     pub answers: Vec<ClassicalAnswer>,
+}
+
+enum CachedReply {
+    Single(Option<ClassicalBit>, ClassicalAnswer),
+    Multiple(ClassicalReply),
+}
+
+impl CachedReply {
+    fn save(reply: &ClassicalReply) -> Self {
+        match reply.answers.as_slice() {
+            [answer] => Self::Single(reply.in_time, answer.clone()),
+            _ => Self::Multiple(reply.clone()),
+        }
+    }
+
+    fn reply(&self) -> ClassicalReply {
+        match self {
+            Self::Single(in_time, answer) => ClassicalReply {
+                in_time: *in_time,
+                answers: vec![answer.clone()],
+            },
+            Self::Multiple(reply) => reply.clone(),
+        }
+    }
+}
+
+fn call_payload<'a>(inline: &'a mut [i64], heap: &'a mut Vec<i64>, len: usize) -> &'a mut [i64] {
+    if len <= inline.len() {
+        &mut inline[..len]
+    } else {
+        heap.resize(len, 0);
+        heap
+    }
 }
 
 /// Predicate to record when comparing two classical numeric expressions.
@@ -365,7 +398,7 @@ impl KernelBuilder<'_> {
         if function.fixed_dispatch_key.is_some() {
             qec::verify_arguments(function, arguments)?;
         }
-        let mut operands = Vec::new();
+        let mut operand_count = 0_usize;
         for (argument, descriptor) in arguments.iter().zip(&function.args) {
             let valid = match (argument, descriptor.input_type()) {
                 (ClassicalArgument::Measurements(items), None) => {
@@ -382,25 +415,37 @@ impl KernelBuilder<'_> {
                     "classical argument does not match its declaration",
                 ));
             }
+            operand_count = operand_count
+                .checked_add(descriptor.count())
+                .ok_or(BuildError::ValueOverflow)?;
         }
+        let mut inline = [0; 8];
+        let mut heap = Vec::new();
+        let len = 3_usize
+            .checked_add(operand_count)
+            .ok_or(BuildError::ValueOverflow)?;
+        let payload = call_payload(&mut inline, &mut heap, len);
+        let mut operands = payload[3..].iter_mut();
         for (argument, descriptor) in arguments.iter().zip(&function.args) {
             match argument {
                 ClassicalArgument::Measurements(items) => {
-                    operands.extend(items.iter().map(|item| item.0.id))
+                    for item in *items {
+                        *operands.next().expect("validated operand count") = item.0.id;
+                    }
                 }
                 ClassicalArgument::Numbers(items) => {
                     let dtype = descriptor.input_type().expect("validated numeric argument");
                     for item in *items {
-                        operands.push(self.numeric(item, dtype)?);
+                        *operands.next().expect("validated operand count") =
+                            self.numeric(item, dtype)?;
                     }
                 }
             }
         }
         self.record_classical_function(function, declaration)?;
         let id = self.reserve(1)?;
-        let mut payload = vec![word(index)?, id, word(operands.len())?];
-        payload.extend(operands);
-        self.op(packed::write_classical_submit, &payload, 0)?;
+        payload[..3].copy_from_slice(&[word(index)?, id, word(operand_count)?]);
+        self.op(packed::write_classical_submit, payload, 0)?;
         let loop_scope = self.loops.last().map(|entry| entry.scope);
         self.has_rolled_classical_calls |= loop_scope.is_some();
         Ok(ClassicalCall {
@@ -444,7 +489,7 @@ impl KernelBuilder<'_> {
                     "a classical call is waited on with one timeout",
                 ));
             }
-            return Ok(reply.clone());
+            return Ok(reply.reply());
         }
         let has_time = timeout_ns.is_some() || matches!(function.mode, LatencyMode::Timeout(_));
         let mut answer_count = usize::from(has_time);
@@ -460,13 +505,13 @@ impl KernelBuilder<'_> {
                 .and_then(|count| answer_count.checked_add(count))
                 .ok_or(BuildError::ValueOverflow)?;
         }
-        let types = function.results.clone();
         let start = self.reserve(answer_count)?;
-        let mut ids = start..start + word(answer_count)?;
+        let end = start + word(answer_count)?;
+        let mut ids = start..end;
         let in_time =
             has_time.then(|| ClassicalBit(self.value(ids.next().expect("timeout result"))));
-        let mut answers = Vec::new();
-        for ty in types {
+        let mut answers = Vec::with_capacity(answer_count - usize::from(has_time));
+        for &ty in &self.classical_functions[call.index].results {
             let count = if matches!(ty, ClassicalType::Iq(_)) {
                 ty.count() * 2
             } else {
@@ -481,17 +526,25 @@ impl KernelBuilder<'_> {
                 answers.push(answer);
             }
         }
-        let mut payload = vec![
+        let mut inline = [0; 8];
+        let mut heap = Vec::new();
+        let len = 5_usize
+            .checked_add(answer_count)
+            .ok_or(BuildError::ValueOverflow)?;
+        let payload = call_payload(&mut inline, &mut heap, len);
+        payload[..5].copy_from_slice(&[
             word(call.index)?,
             call_id,
             i64::from(timeout_ns.is_some()),
             bits(timeout_ns.unwrap_or(0.0)),
             word(answer_count)?,
-        ];
-        payload.extend(start..start + word(answer_count)?);
-        self.op(packed::write_classical_wait, &payload, 0)?;
+        ]);
+        for (slot, id) in payload[5..].iter_mut().zip(start..end) {
+            *slot = id;
+        }
+        self.op(packed::write_classical_wait, payload, 0)?;
         let reply = ClassicalReply { in_time, answers };
-        call.reply = Some((timeout_ns, reply.clone()));
+        call.reply = Some((timeout_ns, CachedReply::save(&reply)));
         Ok(reply)
     }
 

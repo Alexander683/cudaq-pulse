@@ -433,7 +433,10 @@ fn classical_submission_and_numeric_answer_match_python_words() -> BuildResult<(
             ClassicalArgument::Numbers(&[0.5.into()]),
         ],
     )?;
+    k.wait_classical(&mut call, None)?;
+    let after_wait = k.op_count();
     let reply = k.wait_classical(&mut call, None)?;
+    assert_eq!(k.op_count(), after_wait);
     assert!(reply.in_time.is_none());
     let [ClassicalAnswer::Number(answer)] = reply.answers.as_slice() else {
         panic!("score returns one number");
