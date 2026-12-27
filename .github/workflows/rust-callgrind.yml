@@ -11,14 +11,14 @@ permissions:
 
 jobs:
   compare:
-    name: Trace existing Rust recorder allocations
+    name: Trace Rust recorder collection growth
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Walk allocation edges in the verified recorder profiles
+      - name: Walk vector growth and qudit allocation edges
         shell: bash
         run: |
           profile_root="$RUNNER_TEMP/recorder-allocation-profiles"
@@ -38,6 +38,13 @@ jobs:
               print(json.loads(report.read_text()))
           folder = root / "callgrind/cudaq-pulse-bench/budgets/budgets"
           allocator = re.compile(r"(?:::|^)(__rust_alloc(?:_zeroed)?|__rust_realloc|__rdl_alloc(?:_zeroed)?|__rdl_realloc|exchange_malloc|malloc|calloc|realloc|aligned_alloc|memalign|posix_memalign)(?=['( :]|$)")
+
+          container = re.compile(
+              r"RawVec[^>]*.*::(?P<grow>finish_grow|grow_one|grow_amortized|"
+              r"try_allocate_in|grow_exact|reserve_for_push|reserve)(?=['( :<]|$)|"
+              r"BTreeMap.*Qudit.*::(?P<qudit>insert|entry)(?=['( :<]|$)|"
+              r"::(?P<tree>insert_recursing)(?=['( :<]|$)"
+          )
 
           def profile(case):
               path = folder / f"record.{case}" / f"callgrind.record.{case}.out"
@@ -68,25 +75,19 @@ jobs:
                       elif line.startswith("cfn="):
                           target = line[4:]
                       elif line.startswith("calls=") and caller_object == executable:
-                          match = allocator.search(target)
+                          match = container.search(target)
                           if match:
                               cost = next(lines).split()
                               if len(cost) <= instruction_column or not int(cost[instruction_column]):
                                   continue
                               count = int(line.split()[0].partition("=")[2])
-                              edges[match[1], caller, Path(source_file).name, Path(target_object).name] += count
+                              edges[match.lastgroup, caller, target] += count
               assert edges
               return edges
 
-          for case, repetitions in (("build_syndrome", 5), ("build_surface_d5", 1)):
+          for case, recordings in (("build_syndrome", 65), ("build_surface_d5", 61)):
               edges = profile(case)
-              print(f"### {case} ({repetitions} recordings)")
-              print("Allocation edges by target:", Counter(
-                  {target: sum(v for key, v in edges.items() if key[0] == target)
-                   for target, *_ in edges}
-              ))
-              for (target, caller, file, obj), count in sorted(
-                  edges.items(), key=lambda item: (not item[0][0].startswith("__rust_"), -item[1])
-              )[:32]:
-                  print(f"{count / repetitions:5.1f} per recording  {file}  {caller} -> {target} [{obj}]")
+              print(f"### {case} ({recordings} total recordings)")
+              for (kind, caller, target), count in edges.most_common(32):
+                  print(f"{count / recordings:5.1f} per recording  {caller} -> {target}")
           PY
