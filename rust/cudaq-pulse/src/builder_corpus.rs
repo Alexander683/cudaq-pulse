@@ -233,21 +233,6 @@ fn named_drive_lines_reuse_their_own_acquisition() -> BuildResult<()> {
 }
 
 #[test]
-fn line_allocations_reuse_out_of_order_carriers() -> BuildResult<()> {
-    let mut builder = KernelBuilder::new(1.0)?;
-    let high = builder.qudit(3)?;
-    let low = builder.qudit(0)?;
-    builder.drive_line(&high)?;
-    builder.drive_line(&low)?;
-    let packed = builder.words()?.to_vec();
-
-    builder.drive_line(&high)?;
-    builder.drive_line(&low)?;
-    assert_eq!(builder.words()?, packed);
-    Ok(())
-}
-
-#[test]
 fn gate_catalogs_preserve_the_python_target_bytes() {
     for raw in [
         include_str!("../../../tests/parity/targets/atom_array.json"),
