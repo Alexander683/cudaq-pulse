@@ -13,7 +13,7 @@ from cudaq_pulse.quantum_systems.transmon_model import (
     TransmonCircuit,
     anchored_charge_coupling_hz,
 )
-from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
+from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 
 FLUX = {"ec_hz": 1.65e8, "ej_max_hz": 2.6e10, "asymmetry": 0.47, "idle_flux": 0.5}
 
@@ -153,6 +153,25 @@ def capture():
     for offset in [-0.5, -0.35, -0.15, 0.0, 0.15, 0.35, 0.5, 0.9]:
         frequency, anharmonicity = flux(offset)
         flux_points.append([offset, frequency, anharmonicity, flux.amplitude_for(frequency)])
+    coupling_point_display = {
+        "interpolated": repr(exchange.at(0.5)),
+        "scalar": repr(
+            CouplingPoint(
+                {0: 5e9, 2: 5.2e9},
+                {0: -200e6, 2: -0.0},
+                0.25,
+                {((0, 1), (1, 0)): 0.25, ((1, 1), (2, 0)): -1e-5},
+            )
+        ),
+        "complex": repr(
+            CouplingPoint(
+                {0: complex(-0.0, -0.0), 2: 1e-5 - 2e-5j},
+                {2: 2j},
+                2e6 - 3e6j,
+                {((0, 1), (1, 0)): 2e6 - 3e6j, ((1, 1), (2, 0)): complex(1e16, -float("nan"))},
+            )
+        ),
+    }
     return {
         "amplitudes": amplitudes,
         "samples": samples,
@@ -163,6 +182,7 @@ def capture():
             repr(table.replace(source="")),
             repr(exchange.replace(source="")),
         ],
+        "coupling_point_display": coupling_point_display,
         "real": real,
         "phased": phased,
         "system": system_case(),
