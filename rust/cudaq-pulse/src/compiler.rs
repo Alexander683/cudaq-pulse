@@ -36,14 +36,19 @@ pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
 /// The native scheduling policy used to place the program's operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Schedule {
+    /// Place operations as early as their dependencies allow.
     Asap,
+    /// Place operations as late as their successors allow.
     #[default]
     Alap,
+    /// Place operations as early as dependencies and lane availability allow.
     Rcp,
+    /// Place operations as late as dependencies and lane availability allow.
     AlapRcp,
 }
 
 impl Schedule {
+    /// Policy name accepted by the native scheduler.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Asap => "asap",
@@ -57,17 +62,26 @@ impl Schedule {
 /// A pass in the Pulse optimization pipeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Pass {
+    /// Verify Pulse operations and their constraints.
     Verify,
+    /// Evaluate constant expressions and merge equal constants.
     FoldConstants,
+    /// Remove dead operations, unreachable blocks, and unused block arguments.
     RemoveUnused,
+    /// Combine consecutive constant waits on the same line.
     MergeWaits,
+    /// Simplify redundant syncs, blocks, branches, and loops.
     SimplifyControlFlow,
+    /// Fold constant frame changes into the next drive's phase attributes.
     FoldPhases,
+    /// Combine adjacent square drives with matching amplitude when they can fuse.
     FusePulses,
+    /// Move loop-invariant operations out of the loop body.
     HoistLoopInvariants,
 }
 
 impl Pass {
+    /// Pass name accepted by the native optimization pipeline.
     pub const fn as_str(self) -> &'static str {
         match std::str::from_utf8(self.as_c_str().to_bytes()) {
             Ok(name) => name,
@@ -89,6 +103,7 @@ impl Pass {
     }
 }
 
+/// Optimization passes selected by the default [`CompileOptions`].
 pub const DEFAULT_PASSES: &[Pass] = &[
     Pass::Verify,
     Pass::FoldConstants,
@@ -100,7 +115,9 @@ pub const DEFAULT_PASSES: &[Pass] = &[
 /// Scheduling and optimization for a Rust kernel's compile target.
 #[derive(Clone, Copy, Debug)]
 pub struct CompileOptions<'a> {
+    /// Policy the native scheduler uses to place operations.
     pub schedule: Schedule,
+    /// Passes to apply, in pipeline order.
     pub passes: &'a [Pass],
     /// Select kinds to hold for the controller when the target can evaluate them.
     pub runtime_selects: &'a [&'a str],
@@ -122,31 +139,49 @@ impl Default for CompileOptions<'_> {
 /// Numeric arguments supplied in the kernel's parameter order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Argument {
+    /// A floating-point parameter value.
     Float(f64),
+    /// A signed integer parameter value.
     Integer(i64),
 }
 
+/// A failure during compilation or when binding arguments to a compiled kernel.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum CompileError {
+    /// An underlying Pulse error, with a source location when available.
     Native {
+        /// Diagnostic returned by the underlying operation.
         error: Error,
+        /// Recorded Rust source location associated with the diagnostic.
         location: Option<&'static Location<'static>>,
     },
+    /// The number of numeric arguments differs from the kernel signature.
     ArgumentCount {
+        /// Number of numeric arguments required by the kernel.
         expected: usize,
+        /// Number of arguments supplied by the caller.
         found: usize,
     },
+    /// A numeric argument has the wrong scalar type for its parameter.
     ArgumentType {
+        /// Name of the parameter receiving the argument.
         name: String,
+        /// Numeric type declared for that parameter.
         expected: NumericType,
     },
+    /// The number of physical carriers differs from the runtime slot count.
     CarrierCount {
+        /// Number of runtime qudit slots to bind.
         expected: usize,
+        /// Number of physical carrier IDs supplied by the caller.
         found: usize,
     },
+    /// A runtime qudit slot was bound to a carrier outside the compile target.
     InvalidCarrier {
+        /// Index of the runtime qudit slot.
         slot: usize,
+        /// Physical carrier ID supplied for that slot.
         carrier: i64,
     },
 }
@@ -227,7 +262,9 @@ impl From<Error> for CompileError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[doc = include_str!("python_links/compiler/CompileMetrics.md")]
 pub struct CompileMetrics {
+    /// Operation count from the recorded kernel or the loaded program.
     pub op_count: usize,
+    /// Number of numeric parameters tracked for the program.
     pub parameter_count: usize,
 }
 
@@ -376,6 +413,8 @@ impl Scheduled {
         self.module.print(level)
     }
 
+    /// Read the scheduled event table. A negative limit retains loops, and a
+    /// nonnegative limit bounds loop expansion.
     pub fn events(&self, inline_limit: i64) -> Result<EventTable, Error> {
         self.module.events(inline_limit)
     }
@@ -444,6 +483,7 @@ impl Scheduled {
         Ok(detail)
     }
 
+    /// Serialize the scheduled module as native Pulse MLIR bytecode.
     pub fn serialize(&self) -> Result<Vec<u8>, Error> {
         self.module.serialize()
     }
@@ -601,6 +641,7 @@ impl Scheduled {
         })
     }
 
+    /// Return the operation and parameter counts inherited from the compiled kernel.
     pub const fn metrics(&self) -> CompileMetrics {
         self.metrics
     }
@@ -860,6 +901,7 @@ impl CompiledKernel {
         &self.parameters
     }
 
+    /// Return the operation and parameter counts captured during compilation.
     pub const fn metrics(&self) -> CompileMetrics {
         self.metrics
     }

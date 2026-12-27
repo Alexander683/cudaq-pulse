@@ -14,9 +14,13 @@ mod display;
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Timing.md")]
 pub struct Timing {
+    /// Control lines in native event-table order.
     pub lines: Vec<TimingLine>,
+    /// Points where a runtime wait can change the schedule, in program order.
     pub breaks: Vec<TimingBreak>,
+    /// Timing for each counted loop retained in the module.
     pub loops: Vec<LoopTiming>,
+    /// Answer reservations grouped by classical function, in first-call order.
     pub reserved: Vec<ReservedAnswer>,
 }
 
@@ -67,8 +71,11 @@ impl Timing {
 /// One control line in the native event-table order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TimingLine {
+    /// Role of the line, such as `"drive"` or `"readout"`.
     pub role: String,
+    /// Qudit bound to the line, when available.
     pub qudit: Option<i64>,
+    /// Last scheduled end cycle of a timed operation on the line, when present.
     pub end_cycles: Option<i64>,
 }
 
@@ -76,18 +83,27 @@ pub struct TimingLine {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/TimingBreak.md")]
 pub struct TimingBreak {
+    /// Break kind. A variable wait uses `"wait"` and a blocking answer uses `"answer"`.
     pub cause: String,
     /// Source site recorded by the kernel, when supplied.
     pub site: Option<i64>,
     /// A control line for a wait or a controller link for an answer.
     pub line_or_link: Option<i64>,
+    /// Classical function that supplies the answer, when identified.
     pub function: String,
+    /// Minimum duration of the wait in cycles.
     pub min_duration_cycles: i64,
+    /// Maximum duration of the wait in cycles, or `None` when unbounded.
     pub max_duration_cycles: Option<i64>,
+    /// Number of executions of this point, including repetitions in surrounding loops.
     pub trips: i64,
+    /// First scheduled start of the point in cycles, when available.
     pub first_start_cycles: Option<i64>,
+    /// Control-line indices on the timeline that waits at this point.
     pub held_lines: Vec<i64>,
+    /// Control-line indices whose subsequent timed operations retain their placement.
     pub free_lines: Vec<i64>,
+    /// Held line indices whose scheduled ends move if the wait takes longer.
     pub moved_lines: Vec<i64>,
 }
 
@@ -95,9 +111,11 @@ pub struct TimingBreak {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/LoopTiming.md")]
 pub struct LoopTiming {
+    /// Number of rounds, when known.
     pub trips: Option<i64>,
     /// Period stated by the kernel.
     pub period_cycles: Option<i64>,
+    /// Scheduled start of the first round in cycles, when available.
     pub first_start_cycles: Option<i64>,
     /// Period between successive rounds in the scheduled program.
     pub repeated_period_cycles: Option<i64>,
@@ -105,7 +123,9 @@ pub struct LoopTiming {
     pub held_cycles: i64,
     /// Index of the enclosing loop in `Timing::loops`.
     pub parent: Option<usize>,
+    /// Source file recorded for the loop, when available.
     pub source_file: Option<String>,
+    /// One-based source line recorded for the loop, when available.
     pub source_line: Option<u32>,
 }
 
@@ -113,8 +133,11 @@ pub struct LoopTiming {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/ReservedAnswer.md")]
 pub struct ReservedAnswer {
+    /// Name of the classical function.
     pub function: String,
+    /// Number of scheduled calls to the function, including loop repetitions.
     pub calls: i64,
+    /// Longest reservation from the submission start to the answer due cycle.
     pub cycles: i64,
 }
 
@@ -122,12 +145,19 @@ pub struct ReservedAnswer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Segment.md")]
 pub struct Segment {
+    /// Index in the schedule's segment table, starting with the initial segment.
     pub index: usize,
+    /// Boundary kind, one of `"start"`, `"wait"`, or `"answer"`.
     pub opened_by: String,
+    /// Control-line or link index associated with the segment boundary.
     pub line_or_link: Option<i64>,
+    /// Start cycle with all preceding waits at their shortest durations.
     pub start_cycles: i64,
+    /// Minimum shift from the scheduled start in cycles.
     pub min_shift_cycles: i64,
+    /// Maximum cumulative shift from the scheduled start in cycles, when bounded.
     pub max_shift_cycles: Option<i64>,
+    /// Index of the preceding segment on this timeline, when present.
     pub previous: Option<usize>,
 }
 
