@@ -131,6 +131,13 @@ fixed-size signature ``pulse.Bits`` takes measurement outcomes and
 result without one takes its length from the body, per version. Functions
 whose lengths come from their calls need none of this.
 
+.. lang-only:: rust
+
+   Declare a ``ClassicalFunction`` for each compiled signature. A
+   mismatched argument length reports the function, argument position,
+   declared wire type, and supplied count. A callback list with the wrong
+   length identifies the compiled function and result field.
+
 **Dispatch keys.** Each request carries the key its service is registered
 under: the 32-bit FNV-1a hash of the compiled name
 (``classical.dispatch_key("flip__3")``), the hash CUDA-Q Realtime registers

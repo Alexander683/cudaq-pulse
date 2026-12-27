@@ -1492,9 +1492,12 @@ fn classical_list_and_fixed_external_signatures_match_python() -> BuildResult<()
     );
     assert_eq!(
         error,
-        Some(BuildError::InvalidInput(
-            "classical argument does not match its declaration"
-        ))
+        Some(BuildError::ClassicalArgumentLength {
+            function: "external_pair".into(),
+            argument: 1,
+            expected: ClassicalType::Bits(1),
+            actual: 2,
+        })
     );
     Ok(())
 }

@@ -93,6 +93,17 @@ pub type BuildResult<T> = Result<T, BuildError>;
 pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// A classical argument has a different element count than its declaration.
+    ClassicalArgumentLength {
+        /// Name of the compiled function.
+        function: String,
+        /// One-based argument position.
+        argument: usize,
+        /// Declared wire type and size.
+        expected: ClassicalType,
+        /// Supplied element count.
+        actual: usize,
+    },
     /// A pulse or wait duration cannot be recorded as requested.
     InvalidDuration(&'static str),
     /// A waveform has invalid shape parameters or composition.
@@ -142,6 +153,18 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::ClassicalArgumentLength {
+                function,
+                argument,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "{function} argument {argument} takes {} {} ({}), got {actual}",
+                expected.count(),
+                expected.element_name(),
+                expected.descriptor(),
+            ),
             Self::QuantumSystemMismatch { system, carrier } => {
                 write!(
                     f,

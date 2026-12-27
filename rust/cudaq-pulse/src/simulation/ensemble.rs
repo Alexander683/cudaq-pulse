@@ -1063,7 +1063,7 @@ fn call_answers(
         }
         let decoded = ClassicalStop::decode(&schema, &input)?;
         let answer = handler.call(&decoded.arguments, &path.calls)?;
-        let values = decoded.answer(&answer)?;
+        let values = decoded.answer(&call.function, &answer)?;
         let value_key: Vec<_> = values
             .iter()
             .map(|value| if *value == 0.0 { 0 } else { value.to_bits() })

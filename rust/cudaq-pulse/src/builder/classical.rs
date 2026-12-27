@@ -57,7 +57,7 @@ impl ClassicalType {
         }
     }
 
-    fn count(self) -> usize {
+    pub(super) fn count(self) -> usize {
         match self {
             Self::Bits(count)
             | Self::Levels(count)
@@ -67,6 +67,19 @@ impl ClassicalType {
             | Self::F32Array(count)
             | Self::F64Array(count) => count,
             _ => 1,
+        }
+    }
+
+    pub(super) fn element_name(self) -> &'static str {
+        match self {
+            Self::Bits(1) => "bit",
+            Self::Bits(_) => "bits",
+            Self::Levels(1) => "level",
+            Self::Levels(_) => "levels",
+            Self::Iq(1) => "IQ point",
+            Self::Iq(_) => "IQ points",
+            other if other.count() == 1 => "element",
+            _ => "elements",
         }
     }
 
@@ -366,21 +379,28 @@ impl KernelBuilder<'_> {
             qec::verify_arguments(function, arguments)?;
         }
         let mut operands = Vec::new();
-        for (argument, descriptor) in arguments.iter().zip(&function.args) {
-            let valid = match (argument, descriptor.input_type()) {
+        for (position, (argument, descriptor)) in arguments.iter().zip(&function.args).enumerate() {
+            let count = match (argument, descriptor.input_type()) {
                 (ClassicalArgument::Measurements(items), None) => {
                     for item in *items {
                         self.value_id(item.0)?;
                     }
-                    items.len() == descriptor.count()
+                    items.len()
                 }
-                (ClassicalArgument::Numbers(items), Some(_)) => items.len() == descriptor.count(),
-                _ => false,
+                (ClassicalArgument::Numbers(items), Some(_)) => items.len(),
+                _ => {
+                    return Err(BuildError::InvalidInput(
+                        "classical argument does not match its declaration",
+                    ));
+                }
             };
-            if !valid {
-                return Err(BuildError::InvalidInput(
-                    "classical argument does not match its declaration",
-                ));
+            if count != descriptor.count() {
+                return Err(BuildError::ClassicalArgumentLength {
+                    function: function.name.clone(),
+                    argument: position + 1,
+                    expected: *descriptor,
+                    actual: count,
+                });
             }
         }
         for (argument, descriptor) in arguments.iter().zip(&function.args) {
