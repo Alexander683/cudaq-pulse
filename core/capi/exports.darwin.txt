@@ -40,6 +40,7 @@ _cqp_module_detail
 _cqp_module_duration_cycles
 _cqp_module_events
 _cqp_module_expectation_stops
+_cqp_module_final_drive_tones
 _cqp_module_free
 _cqp_module_held_calls
 _cqp_module_insert_idle_fills

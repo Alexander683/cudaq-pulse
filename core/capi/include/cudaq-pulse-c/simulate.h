@@ -329,6 +329,30 @@ CQP_API cqp_status cqp_module_readout_signals(cqp_module module,
                                               cqp_readout_signal_table *out);
 
 typedef struct {
+  int64_t qudit;
+  double frequency_hz;
+  double phase_rad;
+  double at_ns;
+} cqp_final_drive_tone;
+
+typedef struct {
+  size_t size;
+  /* All views point into storage. Free it with cqp_buffer_free. */
+  cqp_buffer storage;
+  const cqp_final_drive_tone *tones;
+  size_t count;
+  /* Set on an empty path when a branch may change the final tone. */
+  uint8_t tones_on_branches;
+} cqp_final_drive_tone_table;
+
+/* Read the last tone of each drive line on the scheduled path. A missing
+ * readout outcome is zero. Runtime-only tone values are NaN. Initialize
+ * out->size before calling. */
+CQP_API cqp_status cqp_module_final_drive_tones(
+    cqp_module module, const cqp_span_i64 *path, size_t path_count,
+    cqp_final_drive_tone_table *out);
+
+typedef struct {
   int64_t number;
   const char *operator_name;
   /* The size excludes the terminating NUL. */

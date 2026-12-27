@@ -917,6 +917,31 @@ cqp_status cqp_module_readout_signals(cqp_module module,
   });
 }
 
+cqp_status cqp_module_final_drive_tones(cqp_module module,
+                                        const cqp_span_i64 *path,
+                                        size_t path_count,
+                                        cqp_final_drive_tone_table *out) {
+  return capi::protect([&] {
+    cqp_final_drive_tone_table view{};
+    view.size = prepare(module, out);
+    const auto entries = simulationPathEntries(path, path_count);
+    auto frames = readModule(module, [&](mlir::ModuleOp ir) {
+      view.tones_on_branches = entries.empty() && simulationTonesOnBranches(ir);
+      return readSimulationDriveFrames(ir, entries, 0, /*unknownTones=*/true,
+                                       /*captureDrives=*/false);
+    });
+    std::vector<cqp_final_drive_tone> tones;
+    for (const auto &[qudit, role, frequency, phase, at] : frames.second)
+      if (role == "drive")
+        tones.push_back({qudit, frequency, phase, at});
+    view.count = tones.size();
+    TableStorage storage;
+    storage.add(view.tones, tones);
+    storage.finish(view.storage);
+    *out = view;
+  });
+}
+
 cqp_status cqp_module_expectation_stops(cqp_module module,
                                         cqp_expectation_stop_table *out) {
   return capi::protect([&] {

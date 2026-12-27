@@ -156,6 +156,12 @@ counted_functions! {
         path_count: usize,
         out: *mut cqp_readout_signal_table,
     ) -> cqp_status;
+    pub fn cqp_module_final_drive_tones(
+        module: cqp_module,
+        path: *const cqp_span_i64,
+        path_count: usize,
+        out: *mut cqp_final_drive_tone_table,
+    ) -> cqp_status;
     pub fn cqp_module_expectation_stops(
         module: cqp_module,
         out: *mut cqp_expectation_stop_table,

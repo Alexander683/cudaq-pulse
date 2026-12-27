@@ -1,4 +1,10 @@
 {
+  "branched": {
+    "equal_turns_rad": [
+      -0.5
+    ],
+    "unequal_error": "the program changes the tone of qudit 0's drive line on a branch of a measurement, so its tone at the end depends on the outcomes; gate_error, leakage and pauli_error read programs whose tones end one way"
+  },
   "cases": [
     {
       "error": 6.217248937900877e-15,

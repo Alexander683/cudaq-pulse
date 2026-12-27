@@ -46,6 +46,21 @@ simulationPath(const SimulationPathEntries &entries,
 
 double simulationClockGHz(mlir::ModuleOp module);
 
+using SimulationDriveFrame =
+    std::tuple<int64_t, std::vector<int64_t>, int64_t, double, double>;
+using SimulationFinalTone =
+    std::tuple<int64_t, std::string, double, double, double>;
+
+/// Drives in path order and final line tones. Missing outcomes use `outcome`
+/// when nonnegative. When requested, runtime-only changes leave unknown tones.
+std::pair<std::vector<SimulationDriveFrame>, std::vector<SimulationFinalTone>>
+readSimulationDriveFrames(mlir::ModuleOp module,
+                          const SimulationPathEntries &path, int64_t outcome,
+                          bool unknownTones, bool captureDrives = true);
+
+/// Whether a measurement or runtime branch can change a tone.
+bool simulationTonesOnBranches(mlir::ModuleOp module);
+
 /// Find the earliest measurement completion without an outcome. Expectation
 /// statements do not stop the walk. If requested, return the kernel identity
 /// of the selected readout after reversing any scheduling-time copies.

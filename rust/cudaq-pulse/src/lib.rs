@@ -527,6 +527,8 @@ pub enum Error {
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),
+    /// A gate analysis requires a single, known output tone for every drive line.
+    UnsupportedGateMetrics(String),
     /// Postselection rejected all branches with positive probability.
     EmptyPostselection(usize),
     /// A simulated crosstalk source has no usable dispersive resonator.
@@ -632,6 +634,7 @@ impl fmt::Display for Error {
             ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
+            Self::UnsupportedGateMetrics(reason) => f.write_str(reason),
             Self::EmptyPostselection(branches) => write!(
                 f,
                 "the test keeps none of the {branches} branches, or only branches of probability 0; nothing is left to post-select"
@@ -701,6 +704,7 @@ impl Error {
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
             Self::CpuOnlySimulationModel(_)
+            | Self::UnsupportedGateMetrics(_)
             | Self::UnsupportedReadoutCrosstalk { .. }
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
