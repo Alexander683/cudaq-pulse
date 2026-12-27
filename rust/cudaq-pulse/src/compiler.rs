@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     ffi::CStr,
     fmt,
     panic::Location,
@@ -413,7 +413,8 @@ pub struct CacheInfo {
 
 #[derive(Debug, Default)]
 struct SpecializationCache {
-    calls: VecDeque<CachedCall>,
+    // Least recently used first so a hit on the newest call reads the tail.
+    calls: Vec<CachedCall>,
     placed_source: Option<(Vec<i64>, Module)>,
     // None until the native source has been checked.
     amplitude_argument: Option<Option<(usize, usize)>>,
@@ -1298,7 +1299,7 @@ impl CompiledKernel {
         let ArgumentKey::Float(replacement) = *key.get(index)? else {
             return None;
         };
-        let (previous_key, concrete) = cache.calls.iter().find(|(previous, _)| {
+        let (previous_key, concrete) = cache.calls.iter().rev().find(|(previous, _)| {
             key[..index] == previous[..index] && key[index + 1..] == previous[index + 1..]
         })?;
         let ArgumentKey::Float(previous) = previous_key[index] else {
@@ -1475,14 +1476,15 @@ impl CompiledKernel {
         let cached_index = cache
             .calls
             .iter()
-            .position(|(key, _)| matches_call(key, arguments, carriers));
+            .rposition(|(key, _)| matches_call(key, arguments, carriers));
         let (binding_arguments, concrete) = if let Some(index) = cached_index {
             cache.hits = cache.hits.saturating_add(1);
-            if index != 0 {
-                let entry = cache.calls.remove(index).expect("cached index in range");
-                cache.calls.push_front(entry);
+            let last = cache.calls.len() - 1;
+            if index != last {
+                let entry = cache.calls.remove(index);
+                cache.calls.push(entry);
             }
-            let (key, concrete) = &cache.calls[0];
+            let (key, concrete) = &cache.calls[last];
             let arguments = carriers.is_empty().then(|| Arc::clone(key));
             (arguments, concrete.clone())
         } else {
@@ -1563,12 +1565,12 @@ impl CompiledKernel {
             };
             cache.misses = cache.misses.saturating_add(1);
             if cache.calls.len() == CACHE_CAPACITY {
-                cache.calls.pop_back();
+                cache.calls.remove(0);
                 cache.evictions = cache.evictions.saturating_add(1);
             }
             let key: Arc<[ArgumentKey]> = key.into();
             let arguments = carriers.is_empty().then(|| Arc::clone(&key));
-            cache.calls.push_front((key, specialized.clone()));
+            cache.calls.push((key, specialized.clone()));
             (arguments, specialized)
         };
         Ok(Scheduled {
