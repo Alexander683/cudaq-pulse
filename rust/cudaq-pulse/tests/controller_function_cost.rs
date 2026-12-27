@@ -160,6 +160,7 @@ fn mixed_controller_diagnostics_match_python_report_order() {
     link.slot_bytes = serde_json::from_value(case["slot_bytes"].clone()).unwrap();
 
     assert_eq!(json!(usage.violations().unwrap()), case["violations"]);
+    assert!(!usage.within_limits().unwrap());
     assert_limit_records(
         &usage.limits_exceeded().unwrap(),
         &case["exceeded"],

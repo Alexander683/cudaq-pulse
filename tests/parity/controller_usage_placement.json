@@ -1,6 +1,7 @@
 {
   "cases": {
     "off_board": {
+      "controllers": [],
       "links": [
         {
           "bytes": 178,
@@ -12,9 +13,22 @@
         "_decode",
         "unread"
       ],
-      "processors": []
+      "processors": [],
+      "within_limits": true
     },
     "resolved": {
+      "controllers": [
+        {
+          "controller": 0,
+          "model": null,
+          "processors": 1
+        },
+        {
+          "controller": 1,
+          "model": null,
+          "processors": 1
+        }
+      ],
       "links": [
         {
           "bytes": 57,
@@ -36,8 +50,10 @@
           "functions": {
             "_decode": 1
           },
+          "ops": 2,
           "peak": 1,
-          "processor": 0
+          "processor": 0,
+          "state": 9
         },
         {
           "bytes": 57,
@@ -46,12 +62,27 @@
           "functions": {
             "_decode": 1
           },
+          "ops": 2,
           "peak": 1,
-          "processor": 0
+          "processor": 0,
+          "state": 9
         }
-      ]
+      ],
+      "within_limits": true
     },
     "unknown": {
+      "controllers": [
+        {
+          "controller": 0,
+          "model": null,
+          "processors": 1
+        },
+        {
+          "controller": 1,
+          "model": null,
+          "processors": 1
+        }
+      ],
       "links": [
         {
           "bytes": 178,
@@ -69,8 +100,10 @@
             "_decode": 2,
             "unread": 1
           },
+          "ops": 2,
           "peak": 1,
-          "processor": 0
+          "processor": 0,
+          "state": 25
         },
         {
           "bytes": 178,
@@ -80,10 +113,62 @@
             "_decode": 2,
             "unread": 1
           },
+          "ops": 2,
           "peak": 1,
-          "processor": 0
+          "processor": 0,
+          "state": 25
         }
-      ]
+      ],
+      "within_limits": true
+    },
+    "zero_calls_on_second": {
+      "controllers": [
+        {
+          "controller": 0,
+          "model": null,
+          "processors": 1
+        },
+        {
+          "controller": 1,
+          "model": null,
+          "processors": 1
+        }
+      ],
+      "links": [
+        {
+          "bytes": 57,
+          "calls": 1,
+          "controller": 0
+        }
+      ],
+      "off_board": [],
+      "processors": [
+        {
+          "bytes": 57,
+          "calls": 1,
+          "controller": 0,
+          "functions": {
+            "_decode": 1
+          },
+          "ops": 2,
+          "peak": 1,
+          "processor": 0,
+          "state": 9
+        },
+        {
+          "bytes": 0,
+          "calls": 0,
+          "controller": 1,
+          "functions": {
+            "_decode": 0
+          },
+          "ops": 2,
+          "peak": 0,
+          "processor": 0,
+          "state": 9
+        }
+      ],
+      "within_limits": true
     }
   },
   "target": {

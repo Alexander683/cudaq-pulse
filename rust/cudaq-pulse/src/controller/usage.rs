@@ -40,6 +40,17 @@ pub struct ControllerUsage {
 }
 
 impl ControllerUsage {
+    /// Processor reports grouped by controller in target order.
+    pub fn controllers(&self) -> impl Iterator<Item = ControllerProcessors<'_>> {
+        self.processors
+            .chunk_by(|left, right| left.controller == right.controller)
+            .map(|processors| ControllerProcessors {
+                controller: processors[0].controller,
+                model: processors[0].controller_model.as_deref(),
+                processors,
+            })
+    }
+
     /// Numeric link and processor limits exceeded by the schedule and supplied summaries.
     /// Link slots precede link bytes. Each processor then reports every function's
     /// operation, state, and latency limits, followed by processor operation and
@@ -98,6 +109,22 @@ impl ControllerUsage {
         }
         Ok(violations)
     }
+
+    /// Whether the available schedule and static summaries fit the reported limits.
+    pub fn within_limits(&self) -> Result<bool, Error> {
+        Ok(self.violations()?.is_empty())
+    }
+}
+
+/// Processor reports for a controller of the target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControllerProcessors<'a> {
+    /// Index of the controller in the target.
+    pub controller: usize,
+    /// Model name configured for the controller.
+    pub model: Option<&'a str>,
+    /// Processors configured on this controller, in target order.
+    pub processors: &'a [ProcessorUsage],
 }
 
 /// A numeric controller or link limit exceeded by a program.
@@ -355,6 +382,44 @@ pub struct ProcessorUsage {
 }
 
 impl ProcessorUsage {
+    fn from_config(
+        controller_index: usize,
+        processor: usize,
+        controller: &Value,
+        settings: &Value,
+        program_clock_ghz: f64,
+    ) -> Self {
+        Self {
+            controller: controller_index,
+            controller_model: controller["limits"]["model"].as_str().map(str::to_owned),
+            processor,
+            clock_ghz: settings["clock_ghz"]
+                .as_f64()
+                .or_else(|| controller["limits"]["clock_ghz"].as_f64())
+                .unwrap_or(program_clock_ghz),
+            functions: Vec::new(),
+            peak_concurrent_calls: 0,
+            traffic_limits: ProcessorTrafficLimits {
+                max_calls_per_shot: settings["max_calls_per_shot"].as_u64(),
+                max_bytes_per_shot: settings["max_bytes_per_shot"].as_u64(),
+                max_concurrent_calls: settings["max_concurrent_calls"].as_u64().unwrap_or(1),
+            },
+            static_limits: ProcessorStaticLimits {
+                max_ops_per_function: settings["max_ops_per_function"].as_u64(),
+                max_ops_total: settings["max_ops_total"].as_u64(),
+                max_state_bytes_per_function: settings["max_state_bytes_per_function"].as_u64(),
+                max_state_bytes_total: settings["max_state_bytes_total"].as_u64(),
+            },
+            unsupported_operations: settings["unsupported"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| OpClass::from_name(value.as_str()?))
+                .collect(),
+            fixed_cost_only: settings["fixed_cost_only"].as_bool().unwrap_or_default(),
+        }
+    }
+
     /// Total calls to functions assigned to this processor in one shot.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/calls_per_shot.md")]
     pub fn calls_per_shot(&self) -> Result<usize, Error> {
@@ -667,6 +732,25 @@ pub struct FunctionUsage {
 }
 
 impl FunctionUsage {
+    fn from_manifest(
+        function: &ManifestFunction,
+        controller: Option<usize>,
+        calls_per_shot: usize,
+    ) -> Self {
+        Self {
+            function: function.name.clone(),
+            link: function.link,
+            link_name: function.link_name.clone(),
+            controller,
+            calls_per_shot,
+            request_bytes: function.request_bytes,
+            answer_bytes: function.answer_bytes,
+            max_latency_ns: function.latency_ns.map(|latency| latency.maximum),
+            observed: None,
+            static_cost: None,
+        }
+    }
+
     /// Link used by the function, identified by its configured name or numeric ID.
     #[doc = include_str!("../python_links/controller/FunctionUsage/link_selector.md")]
     pub fn link_selector(&self) -> LinkSelector<'_> {
@@ -743,17 +827,12 @@ fn peak_reservations(edges: BTreeMap<i64, i64>) -> i64 {
     peak
 }
 
-fn processors_for<'a>(
-    control: &'a Value,
-    link: &ManifestFunction,
-    instance: Option<usize>,
-) -> Vec<(usize, usize, &'a Value, &'a Value)> {
-    let matches: Vec<_> = control["controllers"]
+fn configured_processors(control: &Value) -> impl Iterator<Item = (usize, usize, &Value, &Value)> {
+    control["controllers"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(index, _)| instance.is_none_or(|instance| instance == *index))
         .flat_map(|(index, controller)| {
             controller["limits"]["processors"]
                 .as_array()
@@ -762,6 +841,15 @@ fn processors_for<'a>(
                 .enumerate()
                 .map(move |(processor, row)| (index, processor, controller, row))
         })
+}
+
+fn processors_for<'a>(
+    control: &'a Value,
+    link: &ManifestFunction,
+    instance: Option<usize>,
+) -> Vec<(usize, usize, &'a Value, &'a Value)> {
+    let matches: Vec<_> = configured_processors(control)
+        .filter(|(index, _, _, _)| instance.is_none_or(|instance| instance == *index))
         .filter(|(_, _, _, row)| {
             row["links"].as_array().is_some_and(|ids| {
                 ids.iter().any(|id| {
@@ -968,64 +1056,38 @@ pub(crate) fn report_usage(
 
     let control = target.export_control_system();
     let mut processors = BTreeMap::new();
+    if configured_processors(control).any(|(_, _, _, settings)| {
+        settings["links"]
+            .as_array()
+            .is_some_and(|links| !links.is_empty())
+    }) {
+        for (index, processor, controller, settings) in configured_processors(control) {
+            let row = ProcessorUsage::from_config(
+                index,
+                processor,
+                controller,
+                settings,
+                target.clock_ghz(),
+            );
+            processors.insert((index, processor), (row, BTreeMap::new()));
+        }
+    }
+
     let mut off_board = Vec::new();
     for ((name, instance), spans) in spans_by_function {
         let function = functions[name];
-        let function_usage = || FunctionUsage {
-            function: name.to_owned(),
-            link: function.link,
-            link_name: function.link_name.clone(),
-            controller: instance,
-            calls_per_shot: spans.len(),
-            request_bytes: function.request_bytes,
-            answer_bytes: function.answer_bytes,
-            max_latency_ns: function.latency_ns.map(|latency| latency.maximum),
-            observed: None,
-            static_cost: None,
-        };
         let assignments = processors_for(control, function, instance);
         if assignments.is_empty() {
-            off_board.push(function_usage());
+            off_board.push(FunctionUsage::from_manifest(
+                function,
+                instance,
+                spans.len(),
+            ));
         }
-        for (index, processor, controller, settings) in assignments {
-            let clock_ghz = settings["clock_ghz"]
-                .as_f64()
-                .or_else(|| controller["limits"]["clock_ghz"].as_f64())
-                .unwrap_or(target.clock_ghz());
-            let (row, edges) = processors.entry((index, processor)).or_insert_with(|| {
-                (
-                    ProcessorUsage {
-                        controller: index,
-                        controller_model: controller["limits"]["model"].as_str().map(str::to_owned),
-                        processor,
-                        clock_ghz,
-                        functions: Vec::new(),
-                        peak_concurrent_calls: 0,
-                        traffic_limits: ProcessorTrafficLimits {
-                            max_calls_per_shot: settings["max_calls_per_shot"].as_u64(),
-                            max_bytes_per_shot: settings["max_bytes_per_shot"].as_u64(),
-                            max_concurrent_calls: settings["max_concurrent_calls"]
-                                .as_u64()
-                                .unwrap_or(1),
-                        },
-                        static_limits: ProcessorStaticLimits {
-                            max_ops_per_function: settings["max_ops_per_function"].as_u64(),
-                            max_ops_total: settings["max_ops_total"].as_u64(),
-                            max_state_bytes_per_function: settings["max_state_bytes_per_function"]
-                                .as_u64(),
-                            max_state_bytes_total: settings["max_state_bytes_total"].as_u64(),
-                        },
-                        unsupported_operations: settings["unsupported"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|value| OpClass::from_name(value.as_str()?))
-                            .collect(),
-                        fixed_cost_only: settings["fixed_cost_only"].as_bool().unwrap_or_default(),
-                    },
-                    BTreeMap::new(),
-                )
-            });
+        for (index, processor, _, settings) in assignments {
+            let (row, edges) = processors
+                .get_mut(&(index, processor))
+                .ok_or_else(|| invalid("assigned processor is absent from the control system"))?;
             if let Some(usage) = row
                 .functions
                 .last_mut()
@@ -1040,20 +1102,20 @@ pub(crate) fn report_usage(
                     usage.controller = None;
                 }
             } else {
-                let mut usage = function_usage();
+                let mut usage = FunctionUsage::from_manifest(function, instance, spans.len());
                 let observations = observations_by_name.get(name);
                 let profile = costs_by_name.get(name);
                 if observations.is_some() || profile.is_some() {
                     let costs = operation_cycles(settings);
                     if let Some(paths) = observations {
-                        usage.observed = observed_cost(&costs, clock_ghz, paths)?;
+                        usage.observed = observed_cost(&costs, row.clock_ghz, paths)?;
                     }
                     if let Some(profile) = profile {
                         usage.static_cost = Some(static_cost(
                             profile,
                             function,
                             &costs,
-                            clock_ghz,
+                            row.clock_ghz,
                             row.supports_loops(),
                         )?);
                     }
@@ -1064,6 +1126,29 @@ pub(crate) fn report_usage(
                 *edges.entry(start).or_insert(0) += 1;
                 *edges.entry(end).or_insert(0) -= 1;
             }
+        }
+    }
+
+    // An assigned function occupies storage even on a processor that never calls it in this shot.
+    for (&name, function) in &functions {
+        for (index, processor, _, settings) in processors_for(control, function, None) {
+            let (row, _) = processors
+                .get_mut(&(index, processor))
+                .ok_or_else(|| invalid("assigned processor is absent from the control system"))?;
+            if row.functions.iter().any(|usage| usage.function == name) {
+                continue;
+            }
+            let mut usage = FunctionUsage::from_manifest(function, None, 0);
+            if let Some(profile) = costs_by_name.get(name) {
+                usage.static_cost = Some(static_cost(
+                    profile,
+                    function,
+                    &operation_cycles(settings),
+                    row.clock_ghz,
+                    row.supports_loops(),
+                )?);
+            }
+            row.functions.push(usage);
         }
     }
     Ok(ControllerUsage {
@@ -1077,6 +1162,8 @@ pub(crate) fn report_usage(
         processors: processors
             .into_values()
             .map(|(mut row, edges)| {
+                row.functions
+                    .sort_by(|left, right| left.function.cmp(&right.function));
                 row.peak_concurrent_calls = peak_reservations(edges);
                 row
             })

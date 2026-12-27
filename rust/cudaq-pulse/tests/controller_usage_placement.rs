@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Schedule, Target, compile, kernel,
+    CompileOptions, Schedule, Target, compile,
+    controller::{FunctionCost, OpClass, OpCounts},
+    kernel,
 };
 use serde_json::{Value, json};
 
@@ -63,6 +65,47 @@ fn per_controller_processor_placement_matches_python() {
         Ok(())
     }
 
+    #[kernel]
+    fn single() -> BuildResult<()> {
+        let mut decode = ClassicalFunction::new("_decode", 200.0);
+        decode.args = vec![ClassicalType::Bits(1)];
+        decode.results = vec![ClassicalType::F64];
+        let q = qudit(0)?;
+        let mut input = readout_line(&q)?;
+        let mut output = drive_line(&q)?;
+        let bit = readout(&mut input, square(40, 0.1)?)?;
+        let mut call = submit_classical(&decode, &[ClassicalArgument::Measurements(&[bit])])?;
+        let answer = wait_classical(&mut call, None)?;
+        let [ClassicalAnswer::Number(amplitude)] = answer.answers.as_slice() else {
+            unreachable!("decoder returns one amplitude");
+        };
+        drive(&mut output, square(8, amplitude.clone())?)
+    }
+
+    let unread = FunctionCost {
+        name: "unread".to_owned(),
+        ops: OpCounts::default(),
+        size: 0,
+        local_count: 0,
+        loop_count: 0,
+        helpers: Vec::new(),
+        violations: Vec::new(),
+        iteration_count: 0,
+        unrolled_size: 0,
+        uses: BTreeMap::new(),
+    };
+    let decode = FunctionCost {
+        name: "_decode".to_owned(),
+        ops: OpCounts::default()
+            .replace(OpClass::Load, 1)
+            .unwrap()
+            .replace(OpClass::Branch, 1)
+            .unwrap(),
+        size: 2,
+        unrolled_size: 2,
+        ..unread.clone()
+    };
+
     for (name, case) in fixture["cases"].as_object().unwrap() {
         let mut document = fixture["target"].clone();
         if name == "off_board" {
@@ -77,10 +120,13 @@ fn per_controller_processor_placement_matches_python() {
             }
         }
         let target = Target::from_json(document.to_string()).unwrap();
-        let kernel = if name == "resolved" {
-            resolved(&target).unwrap()
-        } else {
-            unresolved(&target).unwrap()
+        let (kernel, costs) = match name.as_str() {
+            "zero_calls_on_second" => (single(&target).unwrap(), vec![decode.clone()]),
+            "resolved" => (resolved(&target).unwrap(), vec![decode.clone()]),
+            _ => (
+                unresolved(&target).unwrap(),
+                vec![decode.clone(), unread.clone()],
+            ),
         };
         let compiled = compile(
             &kernel,
@@ -90,7 +136,11 @@ fn per_controller_processor_placement_matches_python() {
             },
         )
         .unwrap();
-        let usage = compiled.lower(&[]).unwrap().controller_usage(&[]).unwrap();
+        let usage = compiled
+            .lower(&[])
+            .unwrap()
+            .controller_usage_with_costs(&[], &costs)
+            .unwrap();
         let processors: Vec<_> = usage
             .processors
             .iter()
@@ -100,12 +150,15 @@ fn per_controller_processor_placement_matches_python() {
                     .iter()
                     .map(|function| (&function.function, function.calls_per_shot))
                     .collect();
+                let total = row.static_cost().unwrap().unwrap();
                 json!({
                     "controller": row.controller,
                     "processor": row.processor,
                     "calls": row.calls_per_shot().unwrap(),
                     "bytes": row.bytes_per_shot().unwrap(),
                     "peak": row.peak_concurrent_calls,
+                    "ops": total.op_count,
+                    "state": total.state_bytes,
                     "functions": functions,
                 })
             })
@@ -114,8 +167,17 @@ fn per_controller_processor_placement_matches_python() {
         let links: Vec<_> = usage.links.iter().map(|row| {
             json!({"controller": row.controller, "calls": row.calls_per_shot, "bytes": row.bytes_per_shot})
         }).collect();
+        let controllers: Vec<_> = usage.controllers().map(|row| {
+            json!({"controller": row.controller, "model": row.model, "processors": row.processors.len()})
+        }).collect();
         assert_eq!(json!(processors), case["processors"], "{name}");
         assert_eq!(json!(off_board), case["off_board"], "{name}");
         assert_eq!(json!(links), case["links"], "{name}");
+        assert_eq!(json!(controllers), case["controllers"], "{name}");
+        assert_eq!(
+            json!(usage.within_limits().unwrap()),
+            case["within_limits"],
+            "{name}"
+        );
     }
 }

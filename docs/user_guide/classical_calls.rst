@@ -1002,6 +1002,8 @@ What it costs the controller
    limits from those summaries, as well as the link and processor traffic.
    ``violations`` includes those numeric diagnostics alongside unsupported
    operations and fixed-cost diagnostics from the supplied summaries.
+   ``controllers`` groups processors by controller. A function assigned to a
+   processor can use code and state storage even when its calls per shot are zero.
 
 .. :spellcheck-enable:
 
