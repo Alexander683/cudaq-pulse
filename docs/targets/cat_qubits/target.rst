@@ -264,10 +264,10 @@ A kernel reaches the device through the lines of
      - The parity measurement
      - Built
 
-.. admonition:: Planned: this code does not run today
+.. admonition:: Planned logical gates
    :class: note
 
-   The gate kernels, as they will read:
+   The pulse sequences for the planned logical gates:
 
    .. code-block:: python
       :class: fragment
@@ -284,8 +284,8 @@ A kernel reaches the device through the lines of
       def x(s, b):
           shift_phase(get_drive_line(s).tone, math.pi)
 
-   .. rust-code:: waived
-      :reason: The planned gate sketch requires a stabilized cat gate library.
+   .. rust-code:: targets/cat_qubits/target.rs
+      :region: planned_gates
 
 Built today
 -----------
