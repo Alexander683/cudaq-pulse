@@ -76,6 +76,9 @@ pub mod __rt;
 /// [Chosen] value. A `bool` condition uses the selected host branch.
 /// An unqualified `assert!` checks a host value during recording and returns
 /// an error with the assertion's source location if it fails.
+/// Returning `BuildResult<T>` records a [`ReturningKernel`] when `T` is a
+/// [`KernelReturn`] value. Its shot methods resolve root measurements and
+/// measured choices within the returned Rust value.
 ///
 /// ```compile_fail
 /// use cudaq_pulse::kernel;
@@ -122,6 +125,15 @@ pub mod __rt;
 ///         return Ok(());
 ///     }
 ///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use cudaq_pulse::{BuildResult, Expr, Param, kernel};
+///
+/// #[kernel]
+/// fn rejected() -> BuildResult<Expr> {
+///     Ok(Param::<f64>::new(0, "amplitude").expr())
 /// }
 /// ```
 pub use cudaq_pulse_macros::kernel;

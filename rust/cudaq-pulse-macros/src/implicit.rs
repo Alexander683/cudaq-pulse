@@ -4,8 +4,8 @@
 use proc_macro2::Span;
 use quote::format_ident;
 use syn::{
-    Attribute, Block, Expr, ExprCall, FnArg, Ident, Item, ItemFn, Lifetime, Macro, ReturnType,
-    Stmt, parse_quote, parse_quote_spanned,
+    Attribute, Block, Expr, ExprCall, FnArg, GenericArgument, Ident, Item, ItemFn, Lifetime, Macro,
+    PathArguments, ReturnType, Stmt, Type, parse_quote, parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -31,9 +31,19 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
         ),
         ReturnType::Type(_, ty) => (ty.as_ref().clone(), body.as_ref().clone()),
     };
+    let (record, kernel_type) = match returned_type(&function.sig.output) {
+        Some(value) => (
+            quote::quote!(::cudaq_pulse::__rt::record_returning),
+            quote::quote!(::cudaq_pulse::ReturningKernel<#lifetime, #value>),
+        ),
+        None => (
+            quote::quote!(::cudaq_pulse::__rt::record),
+            quote::quote!(::cudaq_pulse::Kernel<#lifetime>),
+        ),
+    };
     let span = name.span();
     function.block = parse_quote_spanned! {span=> {
-        ::cudaq_pulse::__rt::record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
+        #record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
     }};
     function
         .sig
@@ -42,8 +52,27 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
         .insert(0, parse_quote!(#lifetime));
     let target_argument: FnArg = parse_quote!(#target: &#lifetime ::cudaq_pulse::Target);
     function.sig.inputs.insert(0, target_argument);
-    function.sig.output =
-        parse_quote!(-> ::cudaq_pulse::BuildResult<::cudaq_pulse::Kernel<#lifetime>>);
+    function.sig.output = parse_quote!(-> ::cudaq_pulse::BuildResult<#kernel_type>);
+}
+
+fn returned_type(output: &ReturnType) -> Option<&Type> {
+    let ReturnType::Type(_, output) = output else {
+        return None;
+    };
+    let Type::Path(path) = output.as_ref() else {
+        return None;
+    };
+    let result = path.path.segments.last()?;
+    if result.ident != "BuildResult" && result.ident != "Result" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &result.arguments else {
+        return None;
+    };
+    let GenericArgument::Type(value) = arguments.args.first()? else {
+        return None;
+    };
+    (!matches!(value, Type::Tuple(tuple) if tuple.elems.is_empty())).then_some(value)
 }
 
 pub(super) fn lower_calls(body: &mut Block, builder: &Ident) {

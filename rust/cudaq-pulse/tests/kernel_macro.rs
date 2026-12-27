@@ -73,6 +73,97 @@ fn host_helpers_preserve_recorded_and_expanded_loop_semantics() -> BuildResult<(
     Ok(())
 }
 
+#[test]
+fn kernel_returns_follow_authored_readouts_with_out_of_order_measurements() -> BuildResult<()> {
+    use pulse::simulation::{Complex64, CpuProgramOptions};
+
+    type Readouts = ([pulse::Measurement; 2], Chosen<i64>, &'static str);
+
+    #[pulse::kernel]
+    fn measure() -> BuildResult<Readouts> {
+        let mut later = readout_line(&qudit(0)?)?;
+        let mut earlier = readout_line(&qudit(1)?)?;
+        wait(&mut later, 40)?;
+        let first = readout(&mut later, square(40, 0.05)?)?;
+        let second = readout(&mut earlier, square(20, 0.05)?)?;
+        let ones = ((if first { 1_i64 } else { 0 }) + (if second { 1_i64 } else { 0 }))?;
+        Ok(([first, second], ones, "two readouts"))
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = measure(&target)?;
+    let compiler = pulse::CompileOptions {
+        schedule: pulse::Schedule::Asap,
+        ..Default::default()
+    };
+    let mut initial = [Complex64::default(); 4];
+    initial[2].real = 1.0;
+    let simulation = pulse::SimOptions {
+        initial_state_vector: Some(&initial),
+        program: CpuProgramOptions {
+            modes: &[0, 1],
+            level_counts: &[2, 2],
+            qudit_frequency_hz: &target.qudit_frequencies_hz()[..2],
+            ..Default::default()
+        },
+        shots_count: Some(3),
+        seed: Some(7),
+        ..Default::default()
+    };
+    let result = kernel
+        .simulate_returned(&compiler, &[], &[], &simulation)
+        .unwrap();
+    assert_eq!(
+        result
+            .simulation
+            .measurements
+            .iter()
+            .map(|m| m.qudit)
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+    assert_eq!(result.returned, [([0, 1], 1, "two readouts"); 3]);
+    assert_eq!(
+        kernel.run_shot(&compiler, &[], &[], &simulation).unwrap(),
+        ([0, 1], 1, "two readouts")
+    );
+    #[pulse::kernel]
+    fn returns_nothing() {
+        let mut line = readout_line(&qudit(0)?)?;
+        readout(&mut line, square(40, 0.05)?)?;
+    }
+    returns_nothing(&target)?
+        .run_shot(&compiler, &[], &[], &simulation)
+        .unwrap();
+    Ok(())
+}
+
+#[test]
+fn a_recorded_loop_readout_cannot_escape_in_a_kernel_return() {
+    #[pulse::kernel]
+    fn nested_readout() -> BuildResult<pulse::Measurement> {
+        let mut line = readout_line(&qudit(0)?)?;
+        let mut result = None;
+        repeat(0..2, pulse::LoopMode::Recorded, {
+            result = Some(readout(&mut line, square(40, 0.05)?)?);
+        })?;
+        Ok(result.expect("the loop body recorded a measurement"))
+    }
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    assert!(matches!(
+        nested_readout(&target),
+        Err(pulse::BuildError::InvalidInput(
+            "a kernel can return only measurements made at its top level"
+        ))
+    ));
+}
+
 #[pulse::kernel]
 fn first_pulse(first: bool) {
     let qudit = qudit(0)?;

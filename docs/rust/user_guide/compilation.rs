@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BlockPolicy, CompileOptions, EventKind, Gate, IrLevel, LoadOptions, LoadValue,
-    LoopMode, Module, NS, Param, ReadOptions, Schedule, Scheduled, Target, compile,
+    Argument, BlockPolicy, BuildResult, CompileOptions, EventKind, Gate, IrLevel, LoadOptions,
+    LoadValue, LoopMode, Module, NS, Param, ReadOptions, Schedule, Scheduled, Target, compile,
     export::{ControllerProgram, ExportOptions},
     kernel, load,
     simulation::{CpuProgramOptions, SimOptions, simulate, simulate_sweep},
@@ -88,24 +88,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:shot_records]
     docs_snippets::region("shot_records"); // docs:hide
+    type ReadoutResult = ([cudaq_pulse::Measurement; 2], cudaq_pulse::Chosen<i64>);
+
     #[kernel]
-    fn two_readouts() {
+    fn two_readouts() -> BuildResult<ReadoutResult> {
         let qudit = qudit(0)?;
         let mut control = drive_line(&qudit)?;
         let mut acquisition = readout_line(&qudit)?;
         let half = drive_calibration(&control, Gate::X90, [0, 1])?;
         let ro = readout_calibration(&acquisition, [0, 1])?;
-        for _ in 0..2 {
-            drive_calibrated(&mut control, half)?;
-            sync(&mut control, &mut acquisition)?;
-            readout_calibrated(&mut acquisition, ro)?;
-            sync(&mut control, &mut acquisition)?;
-        }
+        drive_calibrated(&mut control, half)?;
+        sync(&mut control, &mut acquisition)?;
+        let first = readout_calibrated(&mut acquisition, ro)?;
+        sync(&mut control, &mut acquisition)?;
+        drive_calibrated(&mut control, half)?;
+        sync(&mut control, &mut acquisition)?;
+        let second = readout_calibrated(&mut acquisition, ro)?;
+        sync(&mut control, &mut acquisition)?;
+        let ones = ((if first { 1_i64 } else { 0 }) + (if second { 1_i64 } else { 0 }))?;
+        Ok(([first, second], ones))
     }
     let two_readouts = two_readouts(&target)?;
-    let program = compile(&two_readouts, &CompileOptions::default())?.lower(&[])?;
-    let shots = simulate(
-        &program,
+    let result = two_readouts.simulate_returned(
+        &CompileOptions::default(),
+        &[],
+        &[],
         &SimOptions {
             program: CpuProgramOptions {
                 modes: &[0],
@@ -122,24 +129,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     )?;
-    let records = shots
-        .records
-        .as_deref()
-        .ok_or("the simulation needs shot records")?;
+    let records: Vec<_> = result.returned.iter().map(|(levels, _)| *levels).collect();
     let mut counts = [0; 3];
-    let mut ones = Vec::with_capacity(records.len());
-    for row in records {
-        let [first, second] = row.as_slice() else {
-            return Err("a shot should hold two readouts".into());
-        };
-        let count = usize::from(*first == 1) + usize::from(*second == 1);
-        ones.push(count);
-        counts[count] += 1;
+    let ones: Vec<_> = result.returned.iter().map(|(_, ones)| *ones).collect();
+    for &count in &ones {
+        counts[usize::try_from(count)?] += 1;
     }
     println!(
         "{} shots, {} readouts per shot",
         records.len(),
-        shots.measurements.len()
+        result.simulation.measurements.len()
     );
     println!("first four shots: {:?}", &records[..4]);
     println!("ones in the first eight shots: {:?}", &ones[..8]);

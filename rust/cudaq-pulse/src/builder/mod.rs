@@ -47,6 +47,7 @@ mod motion;
 mod numeric;
 mod pulse;
 mod regions;
+mod returns;
 mod unit_warnings;
 
 use std::{
@@ -74,6 +75,9 @@ use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{Location, LoopState};
+pub use returns::{
+    KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
+};
 use unit_warnings::UnitDiagnostics;
 pub use unit_warnings::UnitWarning;
 

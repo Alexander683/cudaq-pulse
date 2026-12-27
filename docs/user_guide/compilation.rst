@@ -165,6 +165,12 @@ in place of each number:
 
 .. lang-only:: rust
 
+   The return type describes the value of one shot. ``run_shot`` returns that
+   value directly. ``simulate_returned`` collects one value per sampled shot
+   alongside the simulation records.
+
+.. lang-only:: rust
+
    Rust forms the result from each row of ``SimulationResult::records``.
    The Rust and Python samplers use different random streams, so their
    counts agree statistically for the same input program.
