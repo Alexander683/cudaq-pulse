@@ -45,6 +45,10 @@
       "gpu": false,
       "print_comments": []
     },
+    "random_index": {
+      "gpu": false,
+      "print_comments": []
+    },
     "simulate_timeout": {
       "abridged": false,
       "gpu": false,
