@@ -79,6 +79,13 @@ counted_functions! {
         out: *mut cqp_buffer,
         line_places: *mut cqp_buffer,
     ) -> cqp_status;
+    pub fn cqp_export_controller_v2_with_role(
+        module: cqp_module,
+        options: *const cqp_export_options,
+        role: *const cqp_export_role,
+        out: *mut cqp_buffer,
+        line_places: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_export_emulator(
         module: cqp_module,
         options: *const cqp_export_options,

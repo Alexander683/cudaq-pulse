@@ -478,7 +478,19 @@ impl Scheduled {
     pub fn export_v2(&self, options: &crate::export::ExportOptions<'_>) -> Result<Vec<u8>, Error> {
         let bytes = self
             .module
-            .export_with_schedule(options, self.schedule.policy)?;
+            .export_with_schedule(options, self.schedule.policy, None)?;
+        crate::export::metadata::random_indices(bytes, &self.target.random_indices)
+    }
+
+    /// Write controller /2 with the symbolic provenance of this specialization.
+    pub fn export_v2_with_role(
+        &self,
+        options: &crate::export::ExportOptions<'_>,
+        role: &crate::export::ExportRole<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        let bytes = self
+            .module
+            .export_with_schedule(options, self.schedule.policy, Some(role))?;
         crate::export::metadata::random_indices(bytes, &self.target.random_indices)
     }
 
