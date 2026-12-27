@@ -10,11 +10,13 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Condition, ControllerEvent, ControllerProgram, EventKind, waveform::export_gain};
+use super::{Condition, ControllerEvent, ControllerProgram, EventKind};
 use crate::backends::{FORMAT, STRUCTURED_FORMAT};
 
 mod lines;
+mod waveforms;
 use lines::FlatLines;
+use waveforms::FlatWaveform;
 
 /// A controller document could not be expanded into a flat program.
 #[derive(Debug)]
@@ -56,8 +58,8 @@ impl std::error::Error for UnrollError {
 /// Shared lines expand into separate flat handles for the carriers used by the
 /// program. Sample tables use whole samples per program cycle.
 /// Measurement and classical answer references are renumbered for each
-/// iteration, variable waits keep their segment placement, and phase steps
-/// are applied in program order.
+/// iteration in branches, waveforms, and frame changes. Variable waits keep
+/// their segment placement and phase steps are applied in program order.
 ///
 /// `max_events` bounds expansion. A /1 input is returned as a copy.
 pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
@@ -85,9 +87,14 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             "symbolic or parameter-bound programs",
         ));
     }
-    if !decoded.runtime_tones.is_empty() || !decoded.final_tones.is_empty() {
+    if (!decoded.runtime_tones.is_empty() || !decoded.final_tones.is_empty())
+        && decoded
+            .lines
+            .iter()
+            .any(|line| line.max_concurrent_tones.is_some())
+    {
         return Err(UnrollError::Unsupported(
-            "tracked runtime or end-of-shot frame state",
+            "tracked frame state on shared lines",
         ));
     }
     let sample_rate = if program.get("samples").is_some() {
@@ -135,23 +142,13 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         .zip(&decoded.waveforms)
         .enumerate()
         .map(|(index, (raw, waveform))| {
-            if has_runtime_waveform(waveform, raw) {
-                return Err(UnrollError::Unsupported("runtime waveform parameters"));
-            }
-            let mut raw = raw
-                .as_object()
-                .expect("typed waveform is a mapping")
-                .clone();
-            raw.remove("id");
-            raw.remove("shape_id");
-            let gain = export_gain(waveform).map(|[real, imag]| json!({"re": real, "im": imag}));
-            Ok(FlatWaveform {
-                tree: Value::Object(raw),
-                gain,
-                samples: samples
+            FlatWaveform::new(
+                raw,
+                waveform,
+                samples
                     .map(|table| &table[index])
-                    .filter(|samples| !samples.is_null()),
-            })
+                    .filter(|sample| !sample.is_null()),
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut state = Expansion {
@@ -216,6 +213,9 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             }
         }
     }
+    if let Some(frames) = source.get("frame_state") {
+        flat.insert("frame_state".into(), state.final_frames(frames)?);
+    }
     flat.insert("format".into(), json!(FORMAT));
     flat.insert("limits".into(), controller);
     flat.insert("sample_rate_ghz".into(), sample_rate);
@@ -229,22 +229,6 @@ fn array(value: &Value) -> Result<&[Value], UnrollError> {
         .as_array()
         .map(Vec::as_slice)
         .ok_or(UnrollError::Invalid("expected an array"))
-}
-
-fn has_runtime_waveform(waveform: &super::Waveform, raw: &Value) -> bool {
-    raw.get("runtime").is_some()
-        || waveform
-            .params
-            .iter()
-            .flat_map(|params| params.values())
-            .chain(&waveform.values)
-            .flatten()
-            .any(|value| !matches!(value, super::Expression::Scalar(_)))
-        || waveform
-            .of
-            .iter()
-            .zip(raw["of"].as_array().into_iter().flatten())
-            .any(|(child, raw)| has_runtime_waveform(child, raw))
 }
 
 struct Node<'a> {
@@ -311,12 +295,6 @@ struct Round<'a> {
     conditions: &'a [Condition],
 }
 
-struct FlatWaveform<'a> {
-    tree: Value,
-    gain: Option<Value>,
-    samples: Option<&'a Value>,
-}
-
 struct Expansion<'a> {
     waveforms: Vec<FlatWaveform<'a>>,
     lines: FlatLines,
@@ -362,12 +340,14 @@ impl<'a> Expansion<'a> {
         Ok(())
     }
 
-    fn conditions(&mut self, event: &Node<'_>) -> Result<Vec<Value>, UnrollError> {
-        event
-            .event
-            .conditions
+    fn conditions(
+        &mut self,
+        conditions: &[Condition],
+        wire: &Value,
+    ) -> Result<Vec<Value>, UnrollError> {
+        conditions
             .iter()
-            .zip(event.wire["conditions"].as_array().into_iter().flatten())
+            .zip(wire.as_array().into_iter().flatten())
             .map(|(condition, raw)| {
                 let readouts = condition
                     .readouts
@@ -408,6 +388,54 @@ impl<'a> Expansion<'a> {
                 Ok(flat)
             })
             .collect()
+    }
+
+    fn frame_updates(&mut self, wire: &Value, shift: i64) -> Result<Value, UnrollError> {
+        let updates = array(wire)?
+            .iter()
+            .map(|update| {
+                let raw_conditions = &update["conditions"];
+                let conditions = if raw_conditions.is_null() {
+                    Vec::new()
+                } else {
+                    Vec::<Condition>::deserialize(raw_conditions).map_err(UnrollError::Decode)?
+                };
+                let start = &update["start_cycles"];
+                let start = if start.is_null() {
+                    Value::Null
+                } else {
+                    let at = start
+                        .as_i64()
+                        .and_then(|start| start.checked_add(shift))
+                        .ok_or_else(invalid_time)?;
+                    json!(at)
+                };
+                let mut flat = json!({
+                    "id": update["id"], "op": update["op"], "start_cycles": start,
+                    "value": self.expression(&update["value"])?,
+                    "conditions": self.conditions(&conditions, raw_conditions)?,
+                });
+                if let Some(tone) = update.get("tone") {
+                    flat["tone"] = tone.clone();
+                }
+                Ok(flat)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Value::Array(updates))
+    }
+
+    fn final_frames(&mut self, wire: &Value) -> Result<Value, UnrollError> {
+        let frames = array(wire)?
+            .iter()
+            .map(|entry| {
+                let mut frame = entry.clone();
+                if let Some(updates) = entry.get("frame_updates") {
+                    frame["frame_updates"] = self.frame_updates(updates, 0)?;
+                }
+                Ok(frame)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Value::Array(frames))
     }
 
     fn reference(&self, id: usize, kind: EventKind) -> Result<usize, UnrollError> {
@@ -484,11 +512,8 @@ impl<'a> Expansion<'a> {
     fn event(&mut self, node: &Node<'_>, shift: i64) -> Result<(), UnrollError> {
         let event = node.event;
         let wire = node.wire;
-        if wire.get("tone").is_some()
-            || wire.get("frame_updates").is_some()
-            || wire.get("symbols").is_some()
-        {
-            return Err(UnrollError::Unsupported("runtime event metadata"));
+        if wire.get("symbols").is_some() {
+            return Err(UnrollError::Unsupported("symbolic event metadata"));
         }
         let kind = match event.kind {
             EventKind::Drive => "drive",
@@ -539,7 +564,7 @@ impl<'a> Expansion<'a> {
             "index": self.events.len(), "kind": kind, "line": line, "qudit": qudit,
             "start_cycles": start, "duration_cycles": event.duration_cycles,
             "end_cycles": end, "iteration": iteration, "segment": self.segment(node)?,
-            "conditions": self.conditions(node)?,
+            "conditions": self.conditions(&event.conditions, &wire["conditions"])?,
         });
         if let Some(length) = wire.get("length") {
             flat["length"] = self.expression(length)?;
@@ -578,6 +603,13 @@ impl<'a> Expansion<'a> {
                 flat["timeout_ns"] = json!(event.timeout_ns);
             }
         }
+        if let Some(tone) = wire.get("tone") {
+            flat["tone"] = tone.clone();
+            flat["frame_updates"] = self.frame_updates(&wire["frame_updates"], shift)?;
+            if let Some(offset) = wire.get("phase_offset_rad") {
+                flat["phase_offset_rad"] = offset.clone();
+            }
+        }
         if let Some(slot) = event.tone_slot {
             flat["tone_slot"] = json!(slot);
         }
@@ -611,7 +643,7 @@ impl<'a> Expansion<'a> {
                     .waveform
                     .and_then(|id| self.waveforms.get(id))
                     .ok_or(UnrollError::Invalid("event refers to an unknown waveform"))?;
-                flat["waveform"] = waveform.tree.clone();
+                flat["waveform"] = waveform.for_event(|expression| self.expression(expression))?;
                 flat["amplitude"] = waveform.gain.clone().unwrap_or(Value::Null);
                 if let Some(samples) = waveform.samples {
                     flat["samples"] = samples.clone();

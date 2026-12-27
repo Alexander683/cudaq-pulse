@@ -130,3 +130,48 @@ def test_classical_standalone_unroll_oracles():
         structured = scheduled.export_to_controller(version=2)
         assert structured == expected["structured"]
         assert unroll(structured) == expected["flat"] == scheduled.export_to_controller()
+
+
+@pulse.classical(max_latency_ns=5)
+def control(measurement: pulse.Bits) -> tuple[float, float]:
+    return 0.125 + measurement[0] * 0.125, -0.25
+
+
+@pulse.kernel(unroll_threshold=0)
+def runtime_waveform(qudit):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    for _ in range(4):
+        bit = readout(readout_line, square(16, 0.125))
+        amplitude, _phase = control.submit([bit]).result()
+        drive(drive_line, square(16, amplitude * 0.5))
+        sync(readout_line, drive_line)
+
+
+@pulse.kernel
+def persistent_frame(qudit):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    bit = readout(readout_line, square(16, 0.125))
+    amplitude, phase = control.submit([bit]).result()
+    drive(drive_line, square(16, amplitude))
+    shift_phase(drive_line.tone, phase)
+    drive(drive_line, square(16, 0.25))
+    shift_phase(drive_line.tone, phase * 2.0)
+
+
+def test_runtime_waveform_and_frame_standalone_unroll_oracles():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_runtime.json"
+    expected = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    persistent = pulse.Controller(persistent_frames=True)
+    for name, kernel, controller in [
+        ("waveform", runtime_waveform, None),
+        ("frame", persistent_frame, persistent),
+    ]:
+        lowered = pulse.compile(kernel, quantum_system=system, control_system=controller).lower(
+            system.qudits[0]
+        )
+        structured = lowered.export_to_controller(version=2)
+        assert structured == expected[name]["structured"]
+        assert unroll(structured) == expected[name]["flat"] == lowered.export_to_controller()

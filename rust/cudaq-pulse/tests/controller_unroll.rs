@@ -121,3 +121,28 @@ fn variable_waits_and_loop_segment_steps_match_python() {
         ))
     ));
 }
+
+#[test]
+fn runtime_waveform_operands_and_frame_state_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_runtime.json"
+    ))
+    .unwrap();
+    for (name, event_limit) in [("waveform", 20), ("frame", 5)] {
+        let case = &fixture[name];
+        assert_eq!(
+            unroll(&case["structured"], event_limit).unwrap(),
+            case["flat"],
+            "{name}"
+        );
+    }
+
+    let mut broken = fixture["waveform"]["structured"].clone();
+    broken["waveforms"][1]["params"]["amplitude"]["of"][0]["answer"] = json!(1);
+    assert!(matches!(
+        unroll(&broken, 20),
+        Err(UnrollError::Invalid(
+            "expression or branch references an unavailable classical answer"
+        ))
+    ));
+}
