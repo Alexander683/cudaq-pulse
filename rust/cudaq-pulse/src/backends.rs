@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::export::{Expression, Waveform, WaveformSamples};
+use crate::system::QuantumSystem;
 
 /// The flat controller format read by this interface.
 #[doc = include_str!("python_links/backends/FORMAT.md")]
@@ -62,6 +63,7 @@ struct RegisteredBackend<B> {
 }
 
 /// A typed registry of backend factories, with instances loaded on first use.
+#[doc = include_str!("python_links/backends/BackendRegistry.md")]
 pub struct BackendRegistry<B> {
     entries: RwLock<BTreeMap<String, Arc<RegisteredBackend<B>>>>,
 }
@@ -123,6 +125,37 @@ impl<B: Backend> BackendRegistry<B> {
         }
         let backend = Arc::new((entry.factory)()?);
         Ok(Arc::clone(entry.cached.get_or_init(|| backend)))
+    }
+
+    /// Resolve the backend named by a controller in a quantum system.
+    ///
+    /// A system file that binds a backend instance records its stable ID.
+    /// The registered instance must have that ID before it can be used.
+    pub fn of(
+        &self,
+        system: &QuantumSystem,
+        controller: usize,
+    ) -> Result<Option<Arc<B>>, BackendError> {
+        let Some(record) = system
+            .control_system()
+            .and_then(|control| control["controllers"].get(controller))
+        else {
+            return Ok(None);
+        };
+        let binding = &record["backend"];
+        if let Some(name) = binding.as_str() {
+            return self.get(name).map(Some);
+        }
+        let (Some(name), Some(id)) = (binding["name"].as_str(), binding["id"].as_str()) else {
+            return Ok(None);
+        };
+        let backend = self.get(name)?;
+        if backend.name() != name || backend.backend_id() != Some(id) {
+            return Err(BackendError::Incompatible(format!(
+                "controller {controller} needs backend {name:?} with ID {id:?}"
+            )));
+        }
+        Ok(Some(backend))
     }
 
     /// Return registered names in sorted order without invoking any factory.

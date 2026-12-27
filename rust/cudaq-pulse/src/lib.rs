@@ -250,6 +250,7 @@ pub enum LoopMode {
     Expanded,
 }
 
+#[doc = include_str!("python_links/backends.md")]
 pub mod backends;
 mod builder;
 #[cfg(all(doctest, feature = "macros"))]
