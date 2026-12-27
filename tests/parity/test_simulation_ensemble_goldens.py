@@ -5,12 +5,15 @@
 
 import json
 
+import cudaq_pulse as pulse
 import numpy as np
 import pytest
 
 from .make_simulation_ensemble_goldens import (
     GOLDEN,
     OPTIONS_GOLDEN,
+    SYSTEM,
+    delayed_readout,
     option_case,
     option_results,
     oracle,
@@ -55,5 +58,22 @@ def test_simulation_options_match_python():
     np.testing.assert_allclose(
         sampled.density_matrix, conditioned.density_matrix, atol=1e-9, rtol=0
     )
-    for name in ("mixed", "cutoff"):
+    for name in ("mixed", "cutoff", "near_limit"):
         assert results[name].records is None
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"shots_count": 0}, "shots_count must be a positive int"),
+        ({"branches": "sampled"}, "pass shots_count"),
+        ({"levels": 1}, "at least two"),
+        ({"initial_state": [1, 0, 0]}, "must have shape"),
+        ({"initial_state": [[1.002, 0], [0, -0.002]]}, "none below -0.001"),
+        ({"initial_state": [[0.5, 0.502j], [-0.502j, 0.5]]}, "none below -0.001"),
+    ],
+)
+def test_simulation_rejects_invalid_options(options, message):
+    program = delayed_readout.lower(SYSTEM.qudits[0])
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        pulse.simulate(program, **{"levels": 2, **options})

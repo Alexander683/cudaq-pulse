@@ -215,6 +215,9 @@ pub struct CpuProgramOptions<'a> {
     /// Number of integration steps. Zero uses the lowering's choice.
     pub steps: usize,
     /// Row-major density. Empty starts in the register's ground state.
+    ///
+    /// Ensemble simulation checks the density has unit trace and is Hermitian,
+    /// with no eigenvalue below `-0.001`.
     pub initial_density: &'a [Complex64],
     /// Explicit local Lindblad operators. These replace the program's explicit
     /// operators when provided and act alongside any scalar T1 and T2 decay.

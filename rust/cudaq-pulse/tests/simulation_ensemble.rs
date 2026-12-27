@@ -533,6 +533,100 @@ fn simulation_options_match_python() {
     .unwrap();
     check_simulation_options(&cutoff, &cases["cutoff"]);
     assert!(cutoff.records.is_none());
+
+    let near_limit = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5005),
+        Complex64::new(0.0, -0.5005),
+        Complex64::new(0.5, 0.0),
+    ];
+    let near_limit = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                window_ns: Some([0.0, 0.0]),
+                initial_density: &near_limit,
+                ..common.program
+            },
+            initial_state_vector: None,
+            ..common
+        },
+    )
+    .unwrap();
+    check_simulation_options(&near_limit, &cases["near_limit"]);
+    assert!(near_limit.records.is_none());
+
+    let diagonal = [
+        Complex64::new(1.002, 0.0),
+        Complex64::default(),
+        Complex64::default(),
+        Complex64::new(-0.002, 0.0),
+    ];
+    let coherent = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.502),
+        Complex64::new(0.0, -0.502),
+        Complex64::new(0.5, 0.0),
+    ];
+    let wrong_size = [
+        Complex64::new(1.0, 0.0),
+        Complex64::default(),
+        Complex64::default(),
+    ];
+    let invalid = [
+        (
+            SimOptions {
+                shots_count: Some(0),
+                ..common
+            },
+            "shots_count must be a positive int",
+        ),
+        (
+            SimOptions {
+                branches: BranchCoverage::Sampled,
+                ..common
+            },
+            "sampled branches require positive shots",
+        ),
+        (
+            SimOptions {
+                program: CpuProgramOptions {
+                    level_counts: &[1],
+                    ..common.program
+                },
+                initial_state_vector: None,
+                ..common
+            },
+            "needs at least two levels",
+        ),
+        (
+            SimOptions {
+                initial_state_vector: Some(&wrong_size),
+                ..common
+            },
+            "match the register",
+        ),
+    ];
+    for (options, message) in invalid
+        .into_iter()
+        .chain([&diagonal, &coherent].map(|density| {
+            (
+                SimOptions {
+                    program: CpuProgramOptions {
+                        initial_density: density,
+                        ..common.program
+                    },
+                    initial_state_vector: None,
+                    ..common
+                },
+                "no eigenvalue below -0.001",
+            )
+        }))
+    {
+        let error = simulate(&program, &options).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert!(error.to_string().contains(message), "{error}");
+    }
 }
 
 #[derive(Deserialize)]
