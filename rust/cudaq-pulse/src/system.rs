@@ -9,6 +9,7 @@ mod display;
 pub mod drift;
 mod measurement;
 mod neutral_atom;
+mod register;
 pub(crate) mod stagger;
 
 #[path = "dressing.rs"]
@@ -27,6 +28,7 @@ pub use dressing::{Frequency, ModelKind};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
+pub use register::{RegisterCompileError, RegisterKernel};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},

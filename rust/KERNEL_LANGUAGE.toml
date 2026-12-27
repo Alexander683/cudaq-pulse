@@ -42,7 +42,7 @@ test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::fixed_and_runtime_registers
 [constructs.target_inference]
 python = "The quantum system comes from passed handles, captured handles, or compile(quantum_system=); mismatch errors"
 source = "kernels.rst:111-176, kernel/_captured.py"
-rust = "Inferred from the first Qudit used; compile(.., quantum_system); Error::QuantumSystemMismatch. Captured HashMap<Qudit, Qudit> works like BUFFER."
+rust = "Register::compile derives the target from the register’s owning QuantumSystem and binds its physical carriers in register order. It rejects a recording made against a different target. Inference from captured or multiple handles remains pending."
 status = "pending"
 
 [constructs.capture_guards]
