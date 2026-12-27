@@ -1515,21 +1515,39 @@ impl Reader {
                         ),
                     }
                 }
-                if let Some(value) = controller
-                    .get("waveform_memory_samples")
-                    .filter(|value| !value.is_null())
-                {
-                    let samples = crate::controller::nonnegative_count(value)
+                for (field, unit) in [
+                    ("waveform_memory_samples", "samples"),
+                    ("max_frequencies_per_line", "frequencies"),
+                    ("max_pulses", "pulses"),
+                ] {
+                    let Some(value) = controller.get(field).filter(|value| !value.is_null()) else {
+                        continue;
+                    };
+                    let count = crate::controller::nonnegative_count(value)
                         .and_then(|count| i64::try_from(count).ok())
                         .filter(|&count| count > 0);
-                    if let Some(samples) = samples {
-                        normalized["controllers"][0]["waveform_memory_samples"] = json!(samples);
+                    if let Some(count) = count {
+                        normalized["controllers"][0][field] = json!(count);
                     } else {
                         self.invalid(
-                            &format!("{base}.waveform_memory_samples"),
-                            "must be a positive whole number of samples or null",
+                            &format!("{base}.{field}"),
+                            &format!("must be a positive whole number of {unit} or null"),
                         );
                     }
+                }
+                if controller
+                    .get("max_amplitude")
+                    .filter(|value| !value.is_null())
+                    .is_some_and(|value| {
+                        !value
+                            .as_f64()
+                            .is_some_and(|bound| bound.is_finite() && bound > 0.0)
+                    })
+                {
+                    self.invalid(
+                        &format!("{base}.max_amplitude"),
+                        "must be a finite positive number or null",
+                    );
                 }
                 for field in ["drive_lines", "readout_lines"] {
                     if let Some(value) = controller.get(field) {

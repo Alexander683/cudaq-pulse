@@ -991,6 +991,25 @@ impl QuantumSystem {
         self.control_system.as_ref()?["controllers"].get(index)?["waveform_memory_samples"].as_i64()
     }
 
+    /// Maximum number of distinct tone frequencies on one line, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_max_frequencies_per_line.md")]
+    pub fn controller_max_frequencies_per_line(&self, index: usize) -> Option<i64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["max_frequencies_per_line"]
+            .as_i64()
+    }
+
+    /// Maximum drives and readouts per controller program, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_max_pulses.md")]
+    pub fn controller_max_pulses(&self, index: usize) -> Option<i64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["max_pulses"].as_i64()
+    }
+
+    /// Maximum waveform envelope magnitude on this controller, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_max_amplitude.md")]
+    pub fn controller_max_amplitude(&self, index: usize) -> Option<f64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["max_amplitude"].as_f64()
+    }
+
     /// The return delay in nanoseconds for each qudit reached by a readout line.
     #[doc = include_str!("python_links/system/QuantumSystem/readout_return_delays_ns.md")]
     pub fn readout_return_delays_ns(

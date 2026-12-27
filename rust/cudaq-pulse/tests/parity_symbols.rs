@@ -328,6 +328,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::NeutralAtomModel::interaction_hz;
     let _ = cudaq_pulse::system::QuantumSystem::as_dict;
     let _ = cudaq_pulse::system::QuantumSystem::controller_acquisition_stop_dead_cycles;
+    let _ = cudaq_pulse::system::QuantumSystem::controller_max_amplitude;
+    let _ = cudaq_pulse::system::QuantumSystem::controller_max_frequencies_per_line;
+    let _ = cudaq_pulse::system::QuantumSystem::controller_max_pulses;
     let _ = cudaq_pulse::system::QuantumSystem::controller_shot;
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory;
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory_samples;

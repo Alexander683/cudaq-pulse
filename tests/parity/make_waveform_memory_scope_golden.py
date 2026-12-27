@@ -16,6 +16,24 @@ def two_shapes(a, b):
     drive(get_drive_line(b), gaussian(16, 0.25, 4))
 
 
+@pulse.kernel
+def two_tones(a):
+    line = get_drive_line(a)
+    drive(line, square(16, 0.25))
+    set_frequency(line.tone, 5.001e9)
+    drive(line, gaussian(16, 0.125, 4))
+
+
+def compile_violations(program, system, controller, qudits):
+    hardware = pulse.ControlSystem(controllers=[controller])
+    compiled = pulse.compile(program, quantum_system=system, control_system=hardware)
+    try:
+        compiled.lower(*qudits)
+    except ControllerLimitError as error:
+        return list(error.violations)
+    return []
+
+
 def main():
     source = {
         "format": "cudaq-pulse.system/1",
@@ -44,24 +62,38 @@ def main():
     cases = {}
     for name, raw in options.items():
         control = pulse.Controller(**raw)
-        hardware = pulse.ControlSystem(controllers=[control])
-        compiled = pulse.compile(two_shapes, quantum_system=system, control_system=hardware)
-        try:
-            compiled.lower(*system.qudits)
-        except ControllerLimitError as error:
-            violations = list(error.violations)
-        else:
-            violations = []
         cases[name] = {
             "input": raw,
             "scope": str(control.waveform_memory),
             "samples": control.waveform_memory_samples,
             "serialized_scope": control.as_dict().get("waveform_memory"),
-            "violations": violations,
+            "violations": compile_violations(two_shapes, system, control, system.qudits),
+        }
+    related_options = {
+        "no limits": {},
+        "exact bounds": {"max_pulses": 2.0, "max_frequencies_per_line": 2.0, "max_amplitude": 0.25},
+        "pulse count": {"max_pulses": 1},
+        "tone count": {"max_frequencies_per_line": 1},
+        "envelope amplitude": {"max_amplitude": 0.125},
+        "combined limits": {"max_pulses": 1, "max_frequencies_per_line": 1, "max_amplitude": 0.125},
+    }
+    related = {}
+    for name, raw in related_options.items():
+        control = pulse.Controller(**raw)
+        related[name] = {
+            "input": raw,
+            "limits": {
+                field: getattr(control, field)
+                for field in ("max_pulses", "max_frequencies_per_line", "max_amplitude")
+            },
+            "violations": compile_violations(two_tones, system, control, system.qudits[:1]),
         }
     rejected = {
         "waveform_memory": ["global", None, 1],
         "waveform_memory_samples": [False, 0, 0.5],
+        "max_pulses": [True, 0, 1.5],
+        "max_frequencies_per_line": [True, 0, 1.5],
+        "max_amplitude": [0.0, -0.1, "bad"],
     }
     for field, values in rejected.items():
         for value in values:
@@ -74,6 +106,7 @@ def main():
         "members": {member.name: str(member) for member in WaveformMemoryScope},
         "source": source,
         "cases": cases,
+        "related": related,
         "rejected": rejected,
     }
     Path(__file__).with_name("waveform_memory_scope.json").write_text(

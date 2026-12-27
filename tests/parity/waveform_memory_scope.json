@@ -60,6 +60,21 @@
     "SHARED": "shared"
   },
   "rejected": {
+    "max_amplitude": [
+      0.0,
+      -0.1,
+      "bad"
+    ],
+    "max_frequencies_per_line": [
+      true,
+      0,
+      1.5
+    ],
+    "max_pulses": [
+      true,
+      0,
+      1.5
+    ],
     "waveform_memory": [
       "global",
       null,
@@ -70,6 +85,86 @@
       0,
       0.5
     ]
+  },
+  "related": {
+    "combined limits": {
+      "input": {
+        "max_amplitude": 0.125,
+        "max_frequencies_per_line": 1,
+        "max_pulses": 1
+      },
+      "limits": {
+        "max_amplitude": 0.125,
+        "max_frequencies_per_line": 1,
+        "max_pulses": 1
+      },
+      "violations": [
+        "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1",
+        "line 0: 2 tone frequencies; the controller holds 1 per line",
+        "line 0 (drive of qudit 0): the drive at 0 peaks at amplitude 0.25; the controller plays at most 0.125 (Controller.max_amplitude)"
+      ]
+    },
+    "envelope amplitude": {
+      "input": {
+        "max_amplitude": 0.125
+      },
+      "limits": {
+        "max_amplitude": 0.125,
+        "max_frequencies_per_line": null,
+        "max_pulses": null
+      },
+      "violations": [
+        "line 0 (drive of qudit 0): the drive at 0 peaks at amplitude 0.25; the controller plays at most 0.125 (Controller.max_amplitude)"
+      ]
+    },
+    "exact bounds": {
+      "input": {
+        "max_amplitude": 0.25,
+        "max_frequencies_per_line": 2.0,
+        "max_pulses": 2.0
+      },
+      "limits": {
+        "max_amplitude": 0.25,
+        "max_frequencies_per_line": 2,
+        "max_pulses": 2
+      },
+      "violations": []
+    },
+    "no limits": {
+      "input": {},
+      "limits": {
+        "max_amplitude": null,
+        "max_frequencies_per_line": null,
+        "max_pulses": null
+      },
+      "violations": []
+    },
+    "pulse count": {
+      "input": {
+        "max_pulses": 1
+      },
+      "limits": {
+        "max_amplitude": null,
+        "max_frequencies_per_line": null,
+        "max_pulses": 1
+      },
+      "violations": [
+        "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1"
+      ]
+    },
+    "tone count": {
+      "input": {
+        "max_frequencies_per_line": 1
+      },
+      "limits": {
+        "max_amplitude": null,
+        "max_frequencies_per_line": 1,
+        "max_pulses": null
+      },
+      "violations": [
+        "line 0: 2 tone frequencies; the controller holds 1 per line"
+      ]
+    }
   },
   "source": {
     "clock_ghz": 1.0,

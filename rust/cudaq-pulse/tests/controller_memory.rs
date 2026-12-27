@@ -3,17 +3,21 @@
 
 use cudaq_pulse::{
     Argument, BuildResult, CompileError, CompileOptions, ControllerLimits, Error, ErrorCode,
-    ErrorKind, LoopMode, Param, Schedule, Target, compile, controller::WaveformMemoryScope, kernel,
-    system::QuantumSystem,
+    ErrorKind, LoopMode, Param, Schedule, Scheduled, Target, compile,
+    controller::WaveformMemoryScope, kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
-#[test]
-fn waveform_memory_scope_and_bounds_match_python() {
-    let fixture: Value = serde_json::from_str(include_str!(
+fn limit_fixture() -> Value {
+    serde_json::from_str(include_str!(
         "../../../tests/parity/waveform_memory_scope.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn waveform_memory_scope_and_bounds_match_python() {
+    let fixture = limit_fixture();
     for (name, variant) in [
         ("PER_LINE", WaveformMemoryScope::PerLine),
         ("SHARED", WaveformMemoryScope::Shared),
@@ -67,21 +71,7 @@ fn waveform_memory_scope_and_bounds_match_python() {
         let kernel = two_shapes(&target).unwrap();
         let result =
             compile(&kernel, &CompileOptions::default()).and_then(|compiled| compiled.lower(&[]));
-        let expected = case["violations"].as_array().unwrap();
-        match result {
-            Ok(_) => assert!(expected.is_empty(), "{name}: expected {expected:?}"),
-            Err(CompileError::Native {
-                error: Error::ControllerLimit { violations },
-                ..
-            }) => {
-                assert_eq!(violations.len(), expected.len(), "{name}");
-                for (actual, expected) in violations.iter().zip(expected) {
-                    let actual = actual.strip_prefix("controllers[0]: ").unwrap_or(actual);
-                    assert_eq!(actual, expected.as_str().unwrap(), "{name}");
-                }
-            }
-            Err(error) => panic!("{name}: unexpected {error}"),
-        }
+        assert_resource_diagnostics(result, &case["violations"], name);
     }
 
     for (field, values) in fixture["rejected"].as_object().unwrap() {
@@ -93,6 +83,67 @@ fn waveform_memory_scope_and_bounds_match_python() {
             };
             assert!(error.to_string().contains(field), "{error}");
         }
+    }
+}
+
+#[test]
+fn controller_circuit_limits_match_python() {
+    let fixture = limit_fixture();
+    let mut source = fixture["source"].clone();
+
+    #[kernel]
+    fn two_tones() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        drive(&mut line, square(16, 0.25)?)?;
+        set_frequency(line.tone(), 5.001e9)?;
+        drive(&mut line, gaussian(16, 0.125, 4)?)
+    }
+
+    for (name, case) in fixture["related"].as_object().unwrap() {
+        source["control_system"] = json!({"controllers": [case["input"]]});
+        let system = QuantumSystem::from_dict(&source).unwrap();
+        let wanted = &case["limits"];
+        assert_eq!(
+            system.controller_max_pulses(0),
+            wanted["max_pulses"].as_i64()
+        );
+        assert_eq!(
+            system.controller_max_frequencies_per_line(0),
+            wanted["max_frequencies_per_line"].as_i64()
+        );
+        assert_eq!(
+            system.controller_max_amplitude(0),
+            wanted["max_amplitude"].as_f64()
+        );
+
+        let target = system.target().unwrap();
+        let kernel = two_tones(&target).unwrap();
+        let result =
+            compile(&kernel, &CompileOptions::default()).and_then(|compiled| compiled.lower(&[]));
+        assert_resource_diagnostics(result, &case["violations"], name);
+    }
+}
+
+fn assert_resource_diagnostics(
+    result: Result<Scheduled, CompileError>,
+    expected: &Value,
+    name: &str,
+) {
+    let expected = expected.as_array().unwrap();
+    match result {
+        Ok(_) => assert!(expected.is_empty(), "{name}: expected {expected:?}"),
+        Err(CompileError::Native {
+            error: Error::ControllerLimit { violations },
+            ..
+        }) => {
+            assert_eq!(violations.len(), expected.len(), "{name}");
+            for (actual, expected) in violations.iter().zip(expected) {
+                let actual = actual.strip_prefix("controllers[0]: ").unwrap_or(actual);
+                assert_eq!(actual, expected.as_str().unwrap(), "{name}");
+            }
+        }
+        Err(error) => panic!("{name}: unexpected {error}"),
     }
 }
 
