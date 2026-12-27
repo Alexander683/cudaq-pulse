@@ -289,6 +289,10 @@ void checkControllerRestrictions(mlir::ModuleOp module) {
 } // namespace
 
 void checkProgramLimits(mlir::ModuleOp module, int64_t readoutLatency) {
+  if (!module->hasAttr("pulse.program_limits") &&
+      !module->hasAttr(kUnclockedAlignmentAttr) &&
+      !module->hasAttr(kOutcomeForwardingRefusalsAttr))
+    return;
   DiagnosticCollector diagnostics(module.getContext());
   if (mlir::succeeded(pulse::checkScheduledLimits(module, readoutLatency))) {
     checkControllerRestrictions(module);
