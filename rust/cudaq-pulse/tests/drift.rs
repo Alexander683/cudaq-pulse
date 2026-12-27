@@ -3,9 +3,12 @@
 
 use cudaq_pulse::{
     S,
-    system::drift::{
-        ConstantRate, DriftParameter, LogWalk, OrnsteinUhlenbeck, QuditParameter, RandomWalk,
-        ReadoutParameter, Telegraph,
+    system::{
+        QuantumSystem,
+        drift::{
+            ConstantRate, Drift, DriftLaw, DriftParameter, LogWalk, OrnsteinUhlenbeck,
+            QuditParameter, RandomWalk, ReadoutParameter, Telegraph,
+        },
     },
 };
 use serde::Deserialize;
@@ -166,6 +169,80 @@ fn named_readout_and_coupling_histories_match_python() {
         assert!((shift.at(chi, &age).unwrap() - true_chi).abs() < 1e-7);
         assert!((coupling.at(g, &age).unwrap() - true_g).abs() < 1e-7);
     }
+}
+
+#[test]
+fn drifted_truth_matches_the_python_system_without_changing_the_compile_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    let reference = nested_fixture().guide;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let drive = DriftParameter::Qudit(0, QuditParameter::FrequencyHz);
+    let receiver = DriftParameter::Readout(3, ReadoutParameter::DispersiveShiftHz);
+    // Python accepts either order and seeds the history from the calibrated pair.
+    let exchange = DriftParameter::CouplingStrength([4, 14]);
+    let history = Drift::new(
+        [
+            (
+                drive,
+                DriftLaw::OrnsteinUhlenbeck {
+                    sigma: 200e3,
+                    correlation_time: S.checked_scale(10.0)?,
+                },
+            ),
+            (
+                receiver,
+                DriftLaw::RandomWalk {
+                    sigma: 20e3,
+                    per: S.checked_scale(3600.0)?,
+                },
+            ),
+            (
+                exchange,
+                DriftLaw::OrnsteinUhlenbeck {
+                    sigma: 5e4,
+                    correlation_time: S.checked_scale(3600.0)?,
+                },
+            ),
+        ],
+        5,
+    )?;
+    assert_eq!(history.seed(), 5);
+    assert_eq!(
+        history.laws().map(|(field, _)| field).collect::<Vec<_>>(),
+        [drive, receiver, exchange]
+    );
+
+    let calibrated = system.target()?.canonical_json();
+    let before = system.as_dict();
+    for &[
+        seconds,
+        expected_frequency,
+        expected_readout,
+        expected_coupling,
+        _,
+    ] in reference.points.iter().rev()
+    {
+        let snapshot = history.at(&system, &S.checked_scale(seconds)?)?;
+        assert!(std::ptr::eq(snapshot.calibrated(), &system));
+        let qudits = snapshot.true_qudits();
+        let resonator = qudits[&3].readout.as_ref().unwrap();
+        let coupling = snapshot
+            .true_couplings()
+            .iter()
+            .find(|c| matches!(c.qudits, [4, 14] | [14, 4]))
+            .unwrap();
+        assert!((qudits[&0].frequency.compiler_hz() - expected_frequency).abs() < 2e-6);
+        assert!(
+            (resonator.fields()["dispersive_shift_hz"].as_f64().unwrap() - expected_readout).abs()
+                < 1e-7
+        );
+        assert!((coupling.strength_hz.unwrap() - expected_coupling).abs() < 1e-7);
+        assert_eq!(snapshot.true_qudits()[&1], system.qudits()[&1]);
+        assert_eq!(snapshot.target()?.canonical_json(), calibrated);
+    }
+    assert_eq!(system.as_dict(), before);
+    assert!(history.at(&system, &S.checked_scale(-1.0)?).is_err());
+    Ok(())
 }
 
 #[test]

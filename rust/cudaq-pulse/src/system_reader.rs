@@ -1866,6 +1866,15 @@ fn calibration_reference(
     None
 }
 
+pub(super) fn read_drifted_qudit(input: &Value, carrier: i64) -> Result<PhysicalQudit, SystemError> {
+    let mut reader = Reader::default();
+    let qudit = reader.qudit(input, carrier as usize);
+    match qudit {
+        Some(qudit) if reader.problems.is_empty() => Ok(qudit),
+        _ => Err(SystemError::Definition(reader.problems)),
+    }
+}
+
 pub(super) fn read(input: &Value) -> Result<QuantumSystem, SystemError> {
     read_with_backends(input, &|_, _| false)
 }

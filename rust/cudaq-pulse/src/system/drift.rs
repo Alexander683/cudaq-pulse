@@ -10,10 +10,12 @@ use blake2::{Blake2b, Digest, digest::consts::U16};
 use crate::Time;
 
 mod numpy_rng;
+mod snapshot;
 mod walk;
 mod ziggurat;
 
 use numpy_rng::Generator;
+pub use snapshot::{Drift, DriftLaw, DriftedSystem};
 pub use walk::{ConstantRate, LogWalk, RandomWalk};
 
 const GRID: u64 = 1;
@@ -29,7 +31,7 @@ const LEVELS: u32 = 3;
 const TOP_WINDOWS: u64 = WINDOWS.pow(LEVELS);
 
 /// The qudit field that names a drift history in the Python seed convention.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum QuditParameter {
     /// Qudit frequency in Hz.
     FrequencyHz,
@@ -45,8 +47,21 @@ pub enum QuditParameter {
     ThermalPopulation,
 }
 
+impl QuditParameter {
+    fn field(self) -> &'static str {
+        match self {
+            Self::FrequencyHz => "frequency_hz",
+            Self::T1Us => "t1_us",
+            Self::T2StarUs => "t2_star_us",
+            Self::T2EchoUs => "t2_echo_us",
+            Self::AnharmonicityHz => "anharmonicity_hz",
+            Self::ThermalPopulation => "thermal_population",
+        }
+    }
+}
+
 /// The field of a dispersive readout that names a drift history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ReadoutParameter {
     /// Resonator frequency in Hz.
     FrequencyHz,
@@ -68,8 +83,24 @@ pub enum ReadoutParameter {
     DepletionNs,
 }
 
+impl ReadoutParameter {
+    fn field(self) -> &'static str {
+        match self {
+            Self::FrequencyHz => "frequency_hz",
+            Self::DispersiveShiftHz => "dispersive_shift_hz",
+            Self::LinewidthHz => "linewidth_hz",
+            Self::Efficiency => "efficiency",
+            Self::DelayNs => "delay_ns",
+            Self::PhaseRad => "phase_rad",
+            Self::LossDb => "loss_db",
+            Self::PhotonsAtUnitAmplitude => "photons_at_unit_amplitude",
+            Self::DepletionNs => "depletion_ns",
+        }
+    }
+}
+
 /// A calibrated parameter that names an independent, reproducible drift history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DriftParameter {
     /// A qudit field.
     Qudit(i64, QuditParameter),
@@ -101,31 +132,14 @@ fn key(seed: u128, parameter: DriftParameter) -> [u64; 2] {
     // Match Python's repr of the argument pair that identifies each history.
     let named = match parameter {
         DriftParameter::Qudit(qudit, field) => {
-            let field = match field {
-                QuditParameter::FrequencyHz => "frequency_hz",
-                QuditParameter::T1Us => "t1_us",
-                QuditParameter::T2StarUs => "t2_star_us",
-                QuditParameter::T2EchoUs => "t2_echo_us",
-                QuditParameter::AnharmonicityHz => "anharmonicity_hz",
-                QuditParameter::ThermalPopulation => "thermal_population",
-            };
+            let field = field.field();
             format!("({seed}, ({qudit}, '{field}'))")
         }
         DriftParameter::DriveAmplitudeScale(qudit) => {
             format!("({seed}, ({qudit}, 'drive', 'amplitude_scale_rad_per_ns'))")
         }
         DriftParameter::Readout(qudit, field) => {
-            let field = match field {
-                ReadoutParameter::FrequencyHz => "frequency_hz",
-                ReadoutParameter::DispersiveShiftHz => "dispersive_shift_hz",
-                ReadoutParameter::LinewidthHz => "linewidth_hz",
-                ReadoutParameter::Efficiency => "efficiency",
-                ReadoutParameter::DelayNs => "delay_ns",
-                ReadoutParameter::PhaseRad => "phase_rad",
-                ReadoutParameter::LossDb => "loss_db",
-                ReadoutParameter::PhotonsAtUnitAmplitude => "photons_at_unit_amplitude",
-                ReadoutParameter::DepletionNs => "depletion_ns",
-            };
+            let field = field.field();
             format!("({seed}, ({qudit}, 'readout', '{field}'))")
         }
         DriftParameter::AmplifierGain(qudit, stage) => {

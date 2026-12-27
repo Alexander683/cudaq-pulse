@@ -320,6 +320,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::SystemError::NoProcessSystem;
     let _ = cudaq_pulse::system::SystemError::UnknownSystem;
     let _ = cudaq_pulse::system::SystemError::problems;
+    let _ = cudaq_pulse::system::drift::Drift::laws;
+    let _ = cudaq_pulse::system::drift::Drift::seed;
+    let _ = cudaq_pulse::system::drift::DriftedSystem::true_couplings;
+    let _ = cudaq_pulse::system::drift::DriftedSystem::true_qudits;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
     let _ = cudaq_pulse::wire::Request::decode;

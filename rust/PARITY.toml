@@ -250,8 +250,8 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.QuantumSystem.t2_times" = { status = "pending", milestone = "M4b" }
 "cudaq_pulse.QuantumSystem.thermal_populations" = { status = "pending", milestone = "M4b" }
 "cudaq_pulse.QuantumSystem.transition_freq" = { status = "pending", milestone = "M4b" }
-"cudaq_pulse.QuantumSystem.true_couplings" = { status = "waived", reason = "Drift is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b" }
-"cudaq_pulse.QuantumSystem.true_qudits" = { status = "waived", reason = "Drift is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b" }
+"cudaq_pulse.QuantumSystem.true_couplings" = { status = "done", rust = "cudaq_pulse::system::drift::DriftedSystem::true_couplings", rust_kind = "value", test = "rust/cudaq-pulse/tests/drift.rs::drifted_truth_matches_the_python_system_without_changing_the_compile_target", milestone = "M12" }
+"cudaq_pulse.QuantumSystem.true_qudits" = { status = "done", rust = "cudaq_pulse::system::drift::DriftedSystem::true_qudits", rust_kind = "value", test = "rust/cudaq-pulse/tests/drift.rs::drifted_truth_matches_the_python_system_without_changing_the_compile_target", milestone = "M12" }
 "cudaq_pulse.QuantumSystem.zones" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::zones", test = "rust/cudaq-pulse/tests/system_corpus.rs::inline_geometry_matches_python_target_bytes_and_preserves_controller_output", rust_kind = "value", milestone = "M4b" }
 "cudaq_pulse.QuantumSystemDefinitionError" = { status = "done", rust = "cudaq_pulse::system::SystemError::Definition", test = "rust/cudaq-pulse/tests/system_corpus.rs::inline_system_problem_paths_match_python", rust_kind = "value", milestone = "M4b", display = "done", display_test = "rust/cudaq-pulse/tests/quantum_system_display.rs::system_definition_diagnostic_display_matches_python", options = { "message" = { status = "pending" }, "problems" = { status = "done", rust = "cudaq_pulse::system::SystemError::problems", test = "rust/cudaq-pulse/tests/system_corpus.rs::inline_system_problem_paths_match_python" } } }
 "cudaq_pulse.QuantumSystemMismatchError" = { status = "done", rust = "cudaq_pulse::BuildError::QuantumSystemMismatch", test = "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets", milestone = "M4b", display = "pending", options = { "problems" = { status = "pending" } } }
@@ -305,7 +305,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.cat.pump_fill" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", options = { "pump" = { status = "pending" }, "quantum_system" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.cat.two_photon_exchange" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", options = { "a" = { status = "pending" }, "b" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.drift.ConstantRate" = { status = "done", rust = "cudaq_pulse::system::drift::ConstantRate", test = "rust/cudaq-pulse/tests/drift.rs::brownian_walks_and_constant_rate_match_python_in_any_order", milestone = "M12", display = "pending", options = { "per" = { status = "done" }, "sigma" = { status = "done" } } }
-"cudaq_pulse.quantum_systems.drift.Drift" = { status = "waived", reason = "The system-wide drift overlay is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "laws" = { status = "pending" }, "seed" = { status = "pending" } } }
+"cudaq_pulse.quantum_systems.drift.Drift" = { status = "pending", milestone = "M12", display = "pending", options = { "laws" = { status = "done" }, "seed" = { status = "done" } } }
 "cudaq_pulse.quantum_systems.drift.LogWalk" = { status = "done", rust = "cudaq_pulse::system::drift::LogWalk", test = "rust/cudaq-pulse/tests/drift.rs::brownian_walks_and_constant_rate_match_python_in_any_order", milestone = "M12", display = "pending", options = { "per" = { status = "done" }, "sigma" = { status = "done" } } }
 # M12 verifies these drift laws for seeded T1 and frequency histories.
 "cudaq_pulse.quantum_systems.drift.OrnsteinUhlenbeck" = { status = "done", rust = "cudaq_pulse::system::drift::OrnsteinUhlenbeck", test = "rust/cudaq-pulse/tests/drift.rs::mean_reverting_history_matches_python_across_bridge_and_grid_points", milestone = "M12", display = "pending", options = { "correlation_time" = { status = "done" }, "sigma" = { status = "done" } } }
@@ -1244,8 +1244,8 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.cat.CatModel.transitions_hz" = { status = "pending", options = { "levels" = { status = "pending" }, "qudit" = { status = "pending" } } }
 "cudaq_pulse.quantum_systems.drift.ConstantRate.per" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.ConstantRate.sigma" = { status = "pending" }
-"cudaq_pulse.quantum_systems.drift.Drift.laws" = { status = "pending" }
-"cudaq_pulse.quantum_systems.drift.Drift.seed" = { status = "pending" }
+"cudaq_pulse.quantum_systems.drift.Drift.laws" = { status = "done", rust = "cudaq_pulse::system::drift::Drift::laws", rust_kind = "value", test = "rust/cudaq-pulse/tests/drift.rs::drifted_truth_matches_the_python_system_without_changing_the_compile_target", milestone = "M12" }
+"cudaq_pulse.quantum_systems.drift.Drift.seed" = { status = "done", rust = "cudaq_pulse::system::drift::Drift::seed", rust_kind = "value", test = "rust/cudaq-pulse/tests/drift.rs::drifted_truth_matches_the_python_system_without_changing_the_compile_target", milestone = "M12" }
 "cudaq_pulse.quantum_systems.drift.LogWalk.per" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.LogWalk.sigma" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.OrnsteinUhlenbeck.correlation_time" = { status = "pending" }
