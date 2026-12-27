@@ -133,6 +133,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol125;
 #[test]
 fn parity_value_symbols() {
     let _ = cudaq_pulse::CompileError::error_code;
+    let _ = cudaq_pulse::CompileError::location;
     let _ = cudaq_pulse::Error::ClassicalNotReady;
     let _ = cudaq_pulse::Error::error_code;
     let _ = cudaq_pulse::ErrorKind::Compilation;

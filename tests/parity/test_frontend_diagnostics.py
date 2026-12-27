@@ -13,6 +13,7 @@ from cudaq_pulse.ops import (
     custom,
     custom_samples,
     drive,
+    gaussian,
     get_drive_line,
     get_readout_line,
     readout,
@@ -98,6 +99,27 @@ def classical_link_slot_overflow(system):
 
     machine = ControlSystem(links={"host": pulse.Link(slot_bytes=32)})
     pulse.compile(run, control_system=machine).lower(system.qudits[0])
+
+
+def record_assertion_location(system):
+    @pulse.kernel
+    def asserted_probe(q, rounds: int):
+        if rounds <= 0:
+            raise AssertionError("need a positive round count")
+        drive(get_drive_line(q), square(40, 0.1))
+
+    asserted_probe.lower(system.qudits[0], 0)
+
+
+def compile_waveform_location(system):
+    sigma = 0.0
+
+    @pulse.kernel
+    def gaussian_probe(q):
+        line = get_drive_line(q)
+        drive(line, gaussian(40, 0.1, sigma))
+
+    gaussian_probe.lower(system.qudits[0])
 
 
 def load_duplicate_carrier(system):
@@ -193,6 +215,8 @@ def record_incomplete_calibration(system):
         compile_duration_budget,
         resource_constrained_schedule_block,
         classical_link_slot_overflow,
+        record_assertion_location,
+        compile_waveform_location,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,
@@ -223,3 +247,10 @@ def test_frontend_diagnostic_oracle(case):
         assert [
             {"message": problem.message, "fix": problem.fix} for problem in error.problems
         ] == expected["problems"]
+    if "location" in expected:
+        location = error.location
+        assert Path(location.file).resolve() == Path(__file__).resolve()
+        assert location.path == expected["location"]["path"]
+        assert location.source == expected["location"]["source"]
+        source_lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+        assert source_lines[location.line - 1].strip() == location.source

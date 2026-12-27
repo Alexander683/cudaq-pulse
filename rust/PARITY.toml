@@ -431,7 +431,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 
 # M8 full API inventory
 "cudaq_pulse.CompilationError.code" = { status = "done", rust = "cudaq_pulse::CompileError::error_code", test = "rust/cudaq-pulse/tests/error_kinds.rs::load_diagnostic_kinds_and_codes_match_python", rust_kind = "value", milestone = "M2" }
-"cudaq_pulse.CompilationError.location" = { status = "pending" }
+"cudaq_pulse.CompilationError.location" = { status = "done", rust = "cudaq_pulse::CompileError::location", test = "rust/cudaq-pulse/tests/kernel_error_locations.rs::record_and_compile_error_locations_match_python", rust_kind = "value", milestone = "M16" }
 "cudaq_pulse.CompilationError.problems" = { status = "pending" }
 "cudaq_pulse.ControlSystem.as_dict" = { status = "pending" }
 "cudaq_pulse.ControlSystem.controllers" = { status = "pending" }

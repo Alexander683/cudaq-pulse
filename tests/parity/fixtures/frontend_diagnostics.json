@@ -41,6 +41,24 @@
     "code": "control_system",
     "message": "a request of 'f' takes 40 bytes, but a slot of link 0 holds 32"
   },
+  "record_assertion_location": {
+    "kind": "CompilationError",
+    "code": "kernel_raised",
+    "message": "assertion failed in kernel: need a positive round count",
+    "location": {
+      "path": "asserted_probe",
+      "source": "raise AssertionError(\"need a positive round count\")"
+    }
+  },
+  "compile_waveform_location": {
+    "kind": "CompilationError",
+    "code": "wrong_argument",
+    "message": "gaussian sigma must be positive",
+    "location": {
+      "path": "gaussian_probe",
+      "source": "drive(line, gaussian(40, 0.1, sigma))"
+    }
+  },
   "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
   "load_missing_entry": {
     "kind": "CompilationError",

@@ -192,6 +192,14 @@ impl fmt::Display for BuildError {
 impl std::error::Error for BuildError {}
 
 impl BuildError {
+    /// Location of the kernel assertion, when recording failed at one.
+    pub const fn location(&self) -> Option<&'static SourceLocation<'static>> {
+        match self {
+            Self::AssertionFailed { location, .. } => Some(*location),
+            _ => None,
+        }
+    }
+
     /// Return the stable diagnostic code, when one was assigned.
     pub fn error_code(&self) -> Option<crate::ErrorCode> {
         match self {

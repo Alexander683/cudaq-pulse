@@ -216,6 +216,15 @@ pub enum CompileError {
 }
 
 impl CompileError {
+    /// Location of the recorded Rust operation that triggered the diagnostic.
+    #[doc = include_str!("python_links/CompileError/location.md")]
+    pub const fn location(&self) -> Option<&'static Location<'static>> {
+        match self {
+            Self::Native { location, .. } => *location,
+            _ => None,
+        }
+    }
+
     /// Structured problems for declared kernel duration failures.
     pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
         match self {
@@ -893,9 +902,31 @@ pub fn compile(
     };
     let module = Module::from_recorded(kernel.packed_words(), &inputs, kernel.name.as_deref())
         .map_err(|error| {
-            let location = match &error {
-                Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
-                _ => None,
+            let Error::Native(native) = error else {
+                return CompileError::Native {
+                    error,
+                    location: None,
+                };
+            };
+            let location = native.packed_word.and_then(|word| kernel.source_at(word));
+            // Python reports a rejected sigma literal as a wrong argument to
+            // the kernel operation. Preserve the decoder's original code in
+            // the native diagnostic for callers that inspect the error chain.
+            let rejected_sigma = native.error_code() == Some(ErrorCode::InvalidWaveform)
+                && matches!(
+                    native
+                        .message
+                        .as_deref()
+                        .and_then(|message| message.split_once(" sigma must be positive, got ")),
+                    Some(("gaussian" | "drag" | "tanh_ramp" | "gaussian_square", _))
+                );
+            let error = if rejected_sigma {
+                Error::Compilation {
+                    error: native,
+                    code: ErrorCode::WrongArgument,
+                }
+            } else {
+                Error::Native(native)
             };
             CompileError::Native { error, location }
         })?;
