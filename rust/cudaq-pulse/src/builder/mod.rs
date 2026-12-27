@@ -81,6 +81,7 @@ use unit_warnings::UnitDiagnostics;
 pub use unit_warnings::UnitWarning;
 
 const MAX_CYCLES: i64 = 1 << 53;
+const BULK_QUDIT_BINDINGS: usize = 8;
 static NEXT_BUILDER: AtomicU64 = AtomicU64::new(1);
 
 type Writer = fn(&mut Vec<i64>, &[i64], u16) -> Result<(), packed::RecordError>;
@@ -484,6 +485,7 @@ pub struct KernelBuilder<'a> {
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
+    compact_root_qudits: u64,
     lines: Vec<LineState>,
     highest_line_carrier: i64,
     broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
@@ -540,6 +542,7 @@ impl<'a> KernelBuilder<'a> {
             has_definition_calls: false,
             has_rolled_classical_calls: false,
             qudits: BTreeMap::new(),
+            compact_root_qudits: 0,
             lines: Vec::new(),
             highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
@@ -653,16 +656,15 @@ impl<'a> KernelBuilder<'a> {
     /// beginning the kernel body, as the Python tracer does.
     #[track_caller]
     pub fn qudit(&mut self, index: i64) -> BuildResult<Qudit> {
-        if index < 0
-            || self
-                .target
-                .is_some_and(|target| target.carrier_ids().binary_search(&index).is_err())
-        {
+        let position = self
+            .target
+            .map(|target| target.carrier_ids().binary_search(&index));
+        if index < 0 || matches!(position, Some(Err(_))) {
             return Err(BuildError::InvalidInput(
                 "qudit index is not a physical carrier",
             ));
         }
-        self.bind_qudit(index)
+        self.bind_qudit(index, position.and_then(Result::ok))
     }
 
     /// Bind a captured or passed qudit after checking its system's target.
@@ -689,16 +691,26 @@ impl<'a> KernelBuilder<'a> {
         if slot < 0 {
             return Err(BuildError::InvalidInput("runtime slot cannot be negative"));
         }
-        self.bind_qudit(-slot.checked_add(1).ok_or(BuildError::ValueOverflow)?)
+        self.bind_qudit(-slot.checked_add(1).ok_or(BuildError::ValueOverflow)?, None)
     }
 
     #[track_caller]
-    fn bind_qudit(&mut self, index: i64) -> BuildResult<Qudit> {
+    fn bind_qudit(&mut self, index: i64, position: Option<usize>) -> BuildResult<Qudit> {
         self.ready()?;
         for scope in self.scopes.iter().rev() {
             if let Some(qudit) = self.qudits.get(&(*scope, index)) {
                 return Ok(*qudit);
             }
+        }
+        if self.compact_root_qudits != 0
+            && let Some(position) = position
+            && self.compact_root_qudits & (1_u64 << position) != 0
+        {
+            return Ok(Qudit {
+                owner: self.owner,
+                index,
+                scope: 0,
+            });
         }
         let count = index.checked_add(1).ok_or(BuildError::ValueOverflow)?;
         self.reserve(1)?; // Qudit binding consumes a value ID without a record.
@@ -709,8 +721,61 @@ impl<'a> KernelBuilder<'a> {
             index,
             scope,
         };
+        if scope == 0
+            && let Some(position) = position
+        {
+            if self.compact_root_qudits == 0 && self.qudits.len() >= BULK_QUDIT_BINDINGS {
+                self.compact_root_bindings();
+            }
+            if self.compact_root_qudits != 0 {
+                self.compact_root_qudits |= 1_u64 << position;
+                return Ok(qudit);
+            }
+        }
         self.qudits.insert((scope, index), qudit);
         Ok(qudit)
+    }
+
+    #[cold]
+    fn compact_root_bindings(&mut self) {
+        let Some(target) = self.target else { return };
+        let carriers = target.carrier_ids();
+        if carriers.len() > u64::BITS as usize {
+            return;
+        }
+        // Bound carriers use their position in the sorted target inventory, so
+        // sparse physical IDs also fit. Nested and runtime bindings keep their
+        // existing scope keys.
+        let bits = self
+            .qudits
+            .range((0, 0)..=(0, i64::MAX))
+            .fold(0, |bits, (&(_, carrier), _)| {
+                let position = carriers.binary_search(&carrier).expect("bound carrier");
+                bits | (1_u64 << position)
+            });
+        if (bits.count_ones() as usize) >= BULK_QUDIT_BINDINGS {
+            self.qudits
+                .retain(|&(scope, carrier), _| scope != 0 || carrier < 0);
+            self.compact_root_qudits = bits;
+        }
+    }
+
+    fn physical_qudits(&self) -> impl Iterator<Item = i64> + '_ {
+        let compact = self
+            .target
+            .filter(|_| self.compact_root_qudits != 0)
+            .map_or(&[][..], Target::carrier_ids);
+        compact
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &carrier)| {
+                (self.compact_root_qudits & (1_u64 << position) != 0).then_some(carrier)
+            })
+            .chain(
+                self.qudits
+                    .keys()
+                    .filter_map(|&(_, carrier)| (carrier >= 0).then_some(carrier)),
+            )
     }
 
     /// Acquire the default drive line for a carrier.
@@ -1139,13 +1204,7 @@ impl<'a> Kernel<'a> {
             .shot_hardware
             .as_ref()
             .filter(|hardware| hardware.has_relaxation())
-            .map(|_| {
-                builder
-                    .qudits
-                    .keys()
-                    .filter_map(|&(_, qudit)| (qudit >= 0).then_some(qudit))
-                    .collect()
-            })
+            .map(|_| builder.physical_qudits().collect())
             .unwrap_or_default();
         let has_selects = builder
             .sources
@@ -1258,4 +1317,44 @@ fn float_bits(number: f64) -> BuildResult<i64> {
         return Err(BuildError::InvalidInput("numeric operands must be finite"));
     }
     Ok(bits(number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_root_qudits_keep_identity_and_scoped_order() -> BuildResult<()> {
+        let target = Target::from_json(include_str!(
+            "../../../../tests/parity/targets/transmon_surface17.json"
+        ))
+        .unwrap();
+        let carriers = target.carrier_ids();
+        let mut builder = KernelBuilder::for_target(&target);
+        let expired = builder.in_scope(|builder| {
+            builder.runtime_qudit(2)?;
+            builder.qudit(carriers[7])
+        })?;
+        let positions = [10, 1, 4, 7, 3, 8, 2, 5, 6];
+        for position in positions {
+            builder.qudit(carriers[position])?;
+        }
+        assert_ne!(builder.compact_root_qudits, 0);
+        assert_eq!(
+            builder.check_scope(expired.owner, expired.scope),
+            Err(BuildError::OutOfScope),
+        );
+
+        let before = builder.next_id;
+        let root = builder.in_scope(|builder| builder.qudit(carriers[7]))?;
+        assert_eq!(root.scope, 0);
+        assert_eq!(builder.next_id, before);
+        assert_eq!(builder.runtime_qudit(2)?.scope, 0);
+
+        let mut expected = positions.map(|position| carriers[position]).to_vec();
+        expected.sort_unstable();
+        expected.push(carriers[7]);
+        assert_eq!(builder.physical_qudits().collect::<Vec<_>>(), expected);
+        Ok(())
+    }
 }
