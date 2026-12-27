@@ -102,6 +102,32 @@ def test_native_standalone_unroll_preserves_frame_updates_without_a_line():
     assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
 
 
+@pytest.mark.parametrize(
+    ("shape", "parameters", "amplitude"),
+    [
+        pytest.param("square", {}, {"re": 0.125, "im": 0.0}, id="real-only"),
+        pytest.param("square", {"amplitude_imag": None}, None, id="unknown-imaginary"),
+        pytest.param(
+            "gaussian",
+            {"sigma": 2.0, "amplitude_imag": -0.25},
+            {"re": 0.125, "im": -0.25},
+            id="complex-gain",
+        ),
+    ],
+)
+def test_native_standalone_unroll_preserves_saved_waveform_gain(shape, parameters, amplitude):
+    from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
+
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_symbols.json"
+    structured = json.loads(path.read_bytes())["structured"]
+    waveform = structured["waveforms"][0]
+    waveform["shape"] = shape
+    waveform["params"] = {"duration": 16.0, "amplitude": 0.125, **parameters}
+    flat = unroll(structured)
+    assert flat["events"][0]["amplitude"] == amplitude
+    assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
+
+
 @pulse.kernel(unroll_threshold=0)
 def sampled_probe(qudit):
     line = get_drive_line(qudit)

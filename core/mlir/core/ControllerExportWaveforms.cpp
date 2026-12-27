@@ -295,9 +295,13 @@ std::optional<std::pair<double, double>> amplitude(const Value &node) {
   const auto *info = findShape(shape);
   if (!info || info->envelope == 0)
     return std::nullopt;
-  auto re = parameter(node, "amplitude");
-  auto im = shape == "square" ? parameter(node, "amplitude_imag")
-                              : std::optional(0.0);
+  const auto *params = node.find("params");
+  if (!params)
+    return std::nullopt;
+  const auto *real = params->find("amplitude");
+  const auto *imaginary = params->find("amplitude_imag");
+  const auto re = real ? number(*real) : std::nullopt;
+  const auto im = imaginary ? number(*imaginary) : std::optional(0.0);
   if (!re || !im)
     return std::nullopt;
   return std::pair(*re, *im);
