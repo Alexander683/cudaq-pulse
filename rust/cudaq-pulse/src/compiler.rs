@@ -1476,13 +1476,15 @@ impl CompiledKernel {
             .calls
             .iter()
             .position(|(key, _)| matches_call(key, arguments, carriers));
-        let (key, concrete) = if let Some(index) = cached_index {
+        let (binding_arguments, concrete) = if let Some(index) = cached_index {
             cache.hits = cache.hits.saturating_add(1);
             if index != 0 {
                 let entry = cache.calls.remove(index).expect("cached index in range");
                 cache.calls.push_front(entry);
             }
-            cache.calls[0].clone()
+            let (key, concrete) = &cache.calls[0];
+            let arguments = carriers.is_empty().then(|| Arc::clone(key));
+            (arguments, concrete.clone())
         } else {
             if let Some(slots) = &self.state.runtime_qudits {
                 for (slot, carrier) in carriers.iter().copied().enumerate() {
@@ -1565,10 +1567,9 @@ impl CompiledKernel {
                 cache.evictions = cache.evictions.saturating_add(1);
             }
             let key: Arc<[ArgumentKey]> = key.into();
-            cache
-                .calls
-                .push_front((Arc::clone(&key), specialized.clone()));
-            (key, specialized)
+            let arguments = carriers.is_empty().then(|| Arc::clone(&key));
+            cache.calls.push_front((key, specialized.clone()));
+            (arguments, specialized)
         };
         Ok(Scheduled {
             module: concrete.module,
@@ -1595,9 +1596,9 @@ impl CompiledKernel {
                 Some([fixed, carriers].concat().into())
             },
             loaded: None,
-            compiled_binding: carriers.is_empty().then(|| CompiledBinding {
+            compiled_binding: binding_arguments.map(|arguments| CompiledBinding {
                 kernel: Arc::clone(&self.state),
-                arguments: key,
+                arguments,
             }),
         })
     }
