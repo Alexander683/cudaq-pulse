@@ -505,3 +505,56 @@ fn named_broadcast_placements_and_calibrations_match_python() {
             if message.contains("do not publish the same drive calibration")
     ));
 }
+
+#[cudaq_pulse::kernel]
+fn expand_named_drives() -> cudaq_pulse::BuildResult<()> {
+    let mut shared = drive_lines_named("dual")?;
+    let mut solo = drive_lines_named("solo")?.remove(0);
+    let mut first = shared.remove(0);
+    let mut second = shared.remove(0);
+    drive(&mut first, square(40, 0.01)?)?;
+    drive(&mut second, square(60, 0.02)?)?;
+    drive(&mut solo, square(20, 0.03)?)
+}
+
+#[test]
+fn acquiring_named_dedicated_and_shared_drives_preserves_carrier_order() {
+    use cudaq_pulse::{CompileOptions, Target, compile};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_broadcast_calibration.json"
+    ))
+    .unwrap();
+    let mut target: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    target["layout"] = json!([0, 1, 2]);
+    target["control_system"]["controllers"][0]["limits"]["drive_lines"] =
+        fixture["whole_drive_lines"].clone();
+    target["control_system"]["controllers"][0]["limits"]["readout_lines"] = json!([0, 1, 2]);
+    target["control_system"]["line_owners"] = json!([
+        {"controller": 0, "qudit": 0, "role": "drive"},
+        {"controller": 0, "qudit": 1, "role": "drive"},
+        {"controller": 0, "qudit": 2, "role": "drive"},
+        {"controller": 0, "qudit": 0, "role": "readout"},
+        {"controller": 0, "qudit": 1, "role": "readout"},
+        {"controller": 0, "qudit": 2, "role": "readout"},
+    ]);
+    let target = Target::from_json(target.to_string()).unwrap();
+    let program = compile(
+        &expand_named_drives(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let pulses = program.detail().unwrap().pulses;
+    let durations: BTreeMap<_, _> = pulses
+        .iter()
+        .map(|pulse| (pulse.qudit.unwrap(), pulse.duration_cycles.unwrap()))
+        .collect();
+    let expected: BTreeMap<i64, i64> =
+        serde_json::from_value(fixture["whole_durations"].clone()).unwrap();
+    assert_eq!(durations, expected);
+}

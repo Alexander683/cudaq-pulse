@@ -739,6 +739,31 @@ impl<'a> KernelBuilder<'a> {
         Err(BuildError::InvalidInput(missing))
     }
 
+    /// Acquire the named drive line's carrier handles in their declared order.
+    /// A broadcast line supplies one handle for the entire group.
+    #[track_caller]
+    pub fn drive_lines_named(&mut self, name: &str) -> BuildResult<Vec<DriveLine>> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "the target does not publish any named drive lines",
+        ))?;
+        if let Some((members, placement, frequency_hz)) = target.named_broadcast_drive_line(name) {
+            return self
+                .record_broadcast_drive_line(members, placement, frequency_hz)
+                .map(|line| vec![line]);
+        }
+        let members = target
+            .named_drive_members(name)
+            .map_err(BuildError::InvalidInput)?;
+        members
+            .into_iter()
+            .map(|(carrier, placement)| {
+                let qudit = self.qudit(carrier)?;
+                self.allocate_line(&qudit, LineRole::Drive, Some(placement))
+                    .map(|(key, tone)| DriveLine(key, tone))
+            })
+            .collect()
+    }
+
     /// Acquire the default readout line for a carrier.
     #[track_caller]
     pub fn readout_line(&mut self, qudit: &Qudit) -> BuildResult<ReadoutLine> {

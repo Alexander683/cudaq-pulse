@@ -360,6 +360,7 @@ impl VisitMut for Operations<'_> {
             | "drive_gaussian_area_with_ceiling"
             | "drive_line"
             | "drive_line_named"
+            | "drive_lines_named"
             | "drive_with_tone"
             | "enable_unit_warnings"
             | "expectation"

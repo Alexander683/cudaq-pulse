@@ -26,6 +26,15 @@ def require_shared_calibration():
     drive(beam, beam.get_calibration(pulse.gates.X))
 
 
+@pulse.kernel
+def expand_named_drives():
+    first, second = get_drive_line(line="dual")
+    solo = get_drive_line(line="solo")
+    drive(first, square(40, 0.01))
+    drive(second, square(60, 0.02))
+    drive(solo, square(20, 0.03))
+
+
 def control_system(lines):
     return pulse.ControlSystem(
         controllers=[pulse.Controller(drive_lines=lines, readout_lines=[0, 1])]
@@ -105,7 +114,23 @@ def main():
     else:
         raise AssertionError("expected inconsistent qudit calibrations to be rejected")
 
+    shared = pulse.Controller(
+        drive_lines=[DriveLine([1, 0], name="dual", max_concurrent_tones=2), DriveLine(2, name="solo")],
+        readout_lines=[0, 1, 2],
+    )
+    system = pulse.quantum_system(
+        "transmon_surface17",
+        layout=[0, 1, 2],
+        control_system=pulse.ControlSystem(controllers=[shared]),
+    )
+    expansion_result = pulse.compile(expand_named_drives, quantum_system=system).lower()
     reference = {
+        "whole_drive_lines": shared.as_dict()["drive_lines"],
+        "whole_durations": {
+            event.qudit: event.duration_cycles
+            for event in expansion_result.detail().events
+            if getattr(event, "kind", None) == "drive"
+        },
         "drive_lines": control.controllers[0].as_dict()["drive_lines"],
         "events": events,
         "consistent_system": consistent.as_dict(),
