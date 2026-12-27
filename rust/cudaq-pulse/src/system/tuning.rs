@@ -5,6 +5,9 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use serde_json::{Value, json};
+
+use super::Coupling;
 use crate::{
     formatting::{PythonFloat, PythonString, write_python_tuple},
     simulation::Complex64,
@@ -300,6 +303,76 @@ impl<T: Copy> CouplingPoint<T> {
             anharmonicities_hz: BTreeMap::new(),
             exchange_hz,
             exchanges_hz: BTreeMap::from([(([0, 1], [1, 0]), exchange_hz)]),
+        }
+    }
+}
+
+/// A coupling control in the form given by the quantum-system file.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CouplingControl {
+    /// An exchange curve with a named amplitude unit.
+    Exchange(ExchangeControl),
+    /// A table of coupling strengths in hertz.
+    Table(Table),
+}
+
+impl CouplingControl {
+    /// Exchange strength in hertz at a signed amplitude.
+    pub fn exchange_at(&self, amplitude: f64) -> Result<f64, TuningError> {
+        self.table().at(amplitude)
+    }
+
+    /// Exchange strength in hertz at an amplitude with a phase.
+    pub fn exchange_at_complex(&self, amplitude: Complex64) -> Result<Complex64, TuningError> {
+        self.table().at_complex(amplitude)
+    }
+
+    fn table(&self) -> &Table {
+        match self {
+            Self::Exchange(control) => &control.table,
+            Self::Table(table) => table,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct SystemCurves {
+    pub(super) qudits: BTreeMap<i64, Table>,
+    pub(super) controls: BTreeMap<[i64; 2], CouplingControl>,
+}
+
+impl SystemCurves {
+    pub(super) fn write(&self, fields: &mut Value, couplings: &[Coupling]) {
+        if !self.qudits.is_empty() {
+            fields["tunings"] = Value::Array(
+                self.qudits
+                    .iter()
+                    .map(|(&qudit, table)| {
+                        json!({
+                            "qudit": qudit, "kind": "table", "amplitudes": table.amplitudes,
+                            "values": table.values, "source": table.source,
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        if !self.controls.is_empty() {
+            fields["controls"] = Value::Array(couplings.iter().filter_map(|row| {
+                let mut key = row.qudits;
+                key.sort_unstable();
+                Some(match self.controls.get(&key)? {
+                    CouplingControl::Exchange(control) => json!({
+                        "qudits": row.qudits, "kind": "exchange", "unit": control.unit,
+                        "amplitudes": control.amplitudes(), "exchange_hz": control.exchange_hz(),
+                        "source": control.source(),
+                    }),
+                    CouplingControl::Table(table) => json!({
+                        "qudits": row.qudits, "kind": "table", "amplitudes": table.amplitudes,
+                        "values": table.values, "source": table.source,
+                    }),
+                })
+            }).collect());
         }
     }
 }

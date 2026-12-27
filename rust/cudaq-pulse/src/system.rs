@@ -622,6 +622,7 @@ pub struct QuantumSystem {
     layout: Vec<i64>,
     geometry: SiteGeometry,
     couplings: Vec<Coupling>,
+    tuning_curves: tuning::SystemCurves,
     residual_zz: Vec<ResidualZZ>,
     readout_crosstalk: Vec<ReadoutCrosstalk>,
     dress: bool,
@@ -910,6 +911,16 @@ impl QuantumSystem {
         self.couplings
             .iter()
             .find(|c| c.qudits == [a, b] || c.qudits == [b, a])
+    }
+
+    /// Measured frequency curve for a physical qudit.
+    pub fn qudit_tuning(&self, carrier: i64) -> Option<&tuning::Table> {
+        self.tuning_curves.qudits.get(&carrier)
+    }
+
+    /// Measured exchange control for a pair, in either order.
+    pub fn coupling_control(&self, a: i64, b: i64) -> Option<&tuning::CouplingControl> {
+        self.tuning_curves.controls.get(&[a.min(b), a.max(b)])
     }
 
     #[doc = include_str!("python_links/system/QuantumSystem/residual_zz.md")]
@@ -1253,6 +1264,7 @@ impl QuantumSystem {
         if let Some(control) = &self.control_system {
             fields["control_system"] = target::system_control(control);
         }
+        self.tuning_curves.write(&mut fields, couplings);
         if !self.definitions.is_empty() {
             let definitions: BTreeMap<_, _> = self
                 .definitions

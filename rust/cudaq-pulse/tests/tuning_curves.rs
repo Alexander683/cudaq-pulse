@@ -3,9 +3,13 @@
 
 use cudaq_pulse::{
     simulation::Complex64,
-    system::tuning::{ExchangeControl, Table, TuningError},
+    system::{
+        QuantumSystem, SystemError,
+        tuning::{CouplingControl, ExchangeControl, Table, TuningError},
+    },
 };
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 struct Oracle {
@@ -17,6 +21,67 @@ struct Oracle {
     without_source: [String; 2],
     real: Vec<[f64; 3]>,
     phased: Vec<[f64; 4]>,
+    system: SystemOracle,
+}
+
+#[derive(Deserialize)]
+struct SystemOracle {
+    definition: Value,
+    serialized: Value,
+    tuning_hz: f64,
+    control_hz: [f64; 2],
+    failures: Vec<InvalidSystemCase>,
+}
+
+#[derive(Deserialize)]
+struct InvalidSystemCase {
+    name: String,
+    input: Value,
+    problems: Vec<(String, String)>,
+}
+
+#[test]
+fn tuning_components_round_trip_python_system_files() -> Result<(), Box<dyn std::error::Error>> {
+    let oracle: Oracle =
+        serde_json::from_str(include_str!("../../../tests/parity/tuning_curves.json"))?;
+    let expected = oracle.system;
+    let system = QuantumSystem::from_dict(&expected.definition)?;
+    let table = system.qudit_tuning(0).unwrap();
+    assert_eq!(table.at(-0.25)?, expected.tuning_hz);
+    assert!(system.qudit_tuning(2).is_none());
+    let exchange = system.coupling_control(2, 0).unwrap();
+    assert!(matches!(exchange, CouplingControl::Exchange(_)));
+    assert_eq!(exchange, system.coupling_control(0, 2).unwrap());
+    assert_eq!(exchange.exchange_at(-0.25)?, expected.control_hz[0]);
+    let control = system.coupling_control(2, 3).unwrap();
+    assert!(matches!(control, CouplingControl::Table(_)));
+    assert_eq!(control.exchange_at(-0.25)?, expected.control_hz[1]);
+    assert!(system.coupling_control(0, 3).is_none());
+
+    let saved = system.as_dict();
+    assert_eq!(saved["tunings"], expected.serialized["tunings"]);
+    assert_eq!(saved["controls"], expected.serialized["controls"]);
+    let loaded = QuantumSystem::from_dict(&saved)?;
+    assert_eq!(loaded.as_dict(), saved);
+    assert_eq!(
+        loaded.target()?.canonical_json(),
+        system.target()?.canonical_json()
+    );
+
+    for InvalidSystemCase {
+        name,
+        input,
+        problems,
+    } in expected.failures
+    {
+        let SystemError::Definition(actual) = QuantumSystem::from_dict(&input).err().expect(&name)
+        else {
+            panic!("{name} must be a definition problem");
+        };
+        let observed: Vec<_> = actual.into_iter().map(|p| (p.path, p.message)).collect();
+        assert_eq!(observed, problems, "{name}");
+    }
+    Ok(())
 }
 
 #[test]

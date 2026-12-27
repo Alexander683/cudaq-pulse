@@ -19,6 +19,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "system/tuning/reader.rs"]
+mod tuning_curves;
+
 pub(super) const BUILD_IN_PYTHON: &str =
     "build this system in Python and export its target: `python -m cudaq_pulse._target …`";
 
@@ -46,7 +49,7 @@ const TOP: &[&str] = &[
     "interactions",
     "calibrated",
 ];
-const REFUSED: &[&str] = &["tunings", "controls", "interactions", "calibrated"];
+const REFUSED: &[&str] = &["interactions", "calibrated"];
 const QUDIT: &[&str] = &[
     "index",
     "frequency_hz",
@@ -2126,6 +2129,7 @@ fn read_definition(
         }
     }
     reader.check_cat_pairs(&model, &qudits, &couplings);
+    let tuning_curves = reader.tuning_curves(fields, &qudits, &couplings);
     let mut residual_zz = Vec::new();
     previous.clear();
     if let Some(values) = fields.get("residual_zz") {
@@ -2245,6 +2249,7 @@ fn read_definition(
         layout,
         geometry,
         couplings,
+        tuning_curves,
         residual_zz,
         readout_crosstalk,
         dress,

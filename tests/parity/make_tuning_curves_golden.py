@@ -4,9 +4,79 @@
 """Record Python interpolation and phased exchange for the Rust tuning tests."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
+from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, Table
+
+
+def system_case():
+    amplitudes = [-1.0, 0.0, 1.0]
+    definition = {
+        "name": "curves",
+        "qudits": [
+            {
+                "index": index,
+                "frequency_hz": frequency,
+                "anharmonicity_hz": -200e6,
+                "t1_us": 0.0,
+                "t2_star_us": 0.0,
+            }
+            for index, frequency in [(0, 5e9), (2, 5.2e9), (3, 5.35e9)]
+        ],
+        "couplings": [
+            {"qudits": [0, 2], "strength_hz": 200.0},
+            {"qudits": [2, 3], "strength_hz": -3000.0},
+        ],
+        "tunings": [
+            {"qudit": 0, "kind": "table", "amplitudes": amplitudes, "values": [4.9e9, 5e9, 5.1e9]}
+        ],
+        "controls": [
+            {
+                "qudits": [2, 0],
+                "kind": "exchange",
+                "unit": "volt",
+                "amplitudes": amplitudes,
+                "exchange_hz": [-500.0, 200.0, 800.0],
+            },
+            {
+                "qudits": [2, 3],
+                "kind": "table",
+                "amplitudes": amplitudes,
+                "values": [-5000.0, -3000.0, 3000.0],
+                "source": "scoped",
+            },
+        ],
+    }
+    system = QuantumSystem.from_dict(definition)
+    serialized = system.as_dict()
+    names = ["idle exchange mismatch", "duplicate control", "unknown qudit"]
+    cases = [deepcopy(definition) for name in names]
+    cases[0]["controls"][0]["exchange_hz"][1] = 1000.0
+    cases[1]["controls"].append(cases[1]["controls"][0] | {"qudits": [0, 2]})
+    cases[2]["tunings"][0]["qudit"] = 1
+    failures = []
+    for name, invalid in zip(names, cases, strict=True):
+        try:
+            QuantumSystem.from_dict(invalid)
+        except QuantumSystemDefinitionError as error:
+            failures.append(
+                {
+                    "name": name,
+                    "input": invalid,
+                    "problems": [[p.path, p.message] for p in error.problems],
+                }
+            )
+        else:
+            raise AssertionError(name)
+    return {
+        "definition": definition,
+        "serialized": {key: serialized[key] for key in ("tunings", "controls")},
+        "tuning_hz": system.physical_qudits[0].tuning(-0.25),
+        "control_hz": [coupling.control(-0.25) for coupling in system.couplings],
+        "failures": failures,
+    }
 
 
 def capture():
@@ -37,6 +107,7 @@ def capture():
         ],
         "real": real,
         "phased": phased,
+        "system": system_case(),
     }
 
 
