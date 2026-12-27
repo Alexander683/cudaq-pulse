@@ -831,8 +831,7 @@ fn kernel_waveform_diagnostics_point_to_the_operation() -> BuildResult<()> {
 
     let rejected = gaussian_probe(&target, 0.0)?;
     let error = pulse::compile(&rejected, &options)
-        .err()
-        .expect("the native decoder rejects a zero Gaussian sigma");
+        .expect_err("the native decoder rejects a zero Gaussian sigma");
     let pulse::CompileError::Native {
         location: Some(location),
         ..
