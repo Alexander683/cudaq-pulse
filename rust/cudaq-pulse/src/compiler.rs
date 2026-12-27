@@ -465,7 +465,7 @@ impl Scheduled {
         &self.target.random_indices
     }
 
-    fn target(&self) -> &Target {
+    pub(crate) fn target(&self) -> &Target {
         &self.target.target
     }
 
