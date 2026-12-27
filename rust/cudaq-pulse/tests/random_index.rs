@@ -65,7 +65,32 @@ fn controller_random_index_manifest_and_cpu_paths_match_python()
     assert!(random_index(1).is_err());
     let target = target();
     let source = random_index(4)?;
-    let program = compile(&choose(&target, &source)?, &CompileOptions::default())?.lower(&[])?;
+    let kernel = choose(&target, &source)?;
+    // Python's PackedIRBuilder.classical_function encodes this wire declaration.
+    let python_declaration = [
+        3_620,
+        0,
+        2_231_547_981,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        12,
+        0,
+        3,
+        7_592_907_821_963_698_546,
+        14_696_525_408_330_862,
+    ];
+    assert!(
+        kernel
+            .packed_words()
+            .windows(python_declaration.len())
+            .any(|words| words == python_declaration)
+    );
+    let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let options = ExportOptions::new("transmon_surface17", &target);
     for bytes in [
         program.export_v1(&options, None)?,
@@ -76,6 +101,7 @@ fn controller_random_index_manifest_and_cpu_paths_match_python()
         let entry = &document["manifest"]["functions"][0];
         assert_eq!(entry["name"], "random_index");
         assert_eq!(entry["random"], 4);
+        assert_eq!(entry["dispatch_key"], 2_231_547_981_u32);
         assert_eq!(entry["argument_types"], serde_json::json!([]));
         assert_eq!(entry["result_types"], serde_json::json!(["i64"]));
         assert_eq!(entry["request_bytes"], 24);
