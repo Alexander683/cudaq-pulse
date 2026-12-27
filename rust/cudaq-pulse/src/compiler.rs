@@ -22,12 +22,14 @@ use crate::{
 
 mod backend_limits;
 mod backend_readiness;
+mod clocks;
 mod idle;
 mod load;
 mod schedule_usage;
 mod shot;
 mod static_cache;
 
+pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
