@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pytest
 
+from . import make_iq_callback_golden
 from .make_simulation_postselect_golden import GOLDEN, oracle
 
 
@@ -23,3 +24,12 @@ def test_postselection_matches_python():
             assert got[0] == want[0]
             assert got[1] == pytest.approx(want[1], abs=1e-9)
             np.testing.assert_allclose(got[2], want[2], atol=1e-9, rtol=0)
+
+
+def test_iq_postselection_discards_ambiguous_records():
+    expected = json.loads(make_iq_callback_golden.GOLDEN.read_bytes())["postselection"]
+    actual = make_iq_callback_golden.fixture()["postselection"]
+    assert actual["acceptance"] == pytest.approx(expected["acceptance"], abs=1e-9)
+    assert not (
+        actual["records_retained"] or actual["true_records_retained"] or actual["iq_retained"]
+    )
