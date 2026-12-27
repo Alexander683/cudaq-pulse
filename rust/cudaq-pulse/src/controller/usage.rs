@@ -14,7 +14,7 @@ use crate::{
     Error, Scheduled, Target,
     classical::emulation::LinkSelector,
     export::{CallManifest, ControllerCall, ManifestFunction},
-    formatting::{PythonOption, PythonString},
+    formatting::{PythonGeneral, PythonOption, PythonString},
     wire::HEADER_BYTES,
 };
 
@@ -41,7 +41,9 @@ pub struct ControllerUsage {
 
 impl ControllerUsage {
     /// Numeric link and processor limits exceeded by the schedule and supplied summaries.
-    /// Each processor's static limits precede its traffic limits.
+    /// Link slots precede link bytes. Each processor then reports every function's
+    /// operation, state, and latency limits, followed by processor operation and
+    /// state totals, calls per shot, bytes per shot, and concurrency.
     #[doc = include_str!("../python_links/controller/ControllerUsage/limits_exceeded.md")]
     pub fn limits_exceeded(&self) -> Result<Vec<LimitExceeded>, Error> {
         let mut exceeded: Vec<_> = self.link_limits_exceeded().collect();
@@ -84,6 +86,18 @@ impl ControllerUsage {
         }
         violations
     }
+
+    /// Numeric and source diagnostics in controller usage report order.
+    pub fn violations(&self) -> Result<Vec<String>, Error> {
+        let mut violations = Vec::new();
+        for link in &self.links {
+            link.append_violations(&mut violations);
+        }
+        for processor in &self.processors {
+            processor.append_violations(&mut violations)?;
+        }
+        Ok(violations)
+    }
 }
 
 /// A numeric controller or link limit exceeded by a program.
@@ -113,27 +127,44 @@ impl LimitExceeded {
     pub fn over(&self) -> f64 {
         self.value - self.most
     }
+}
 
-    fn from_counts(location: String, limit: &str, value: u128, most: u128, unit: &str) -> Self {
-        Self {
+#[derive(Clone, Copy)]
+struct ExceededCount {
+    limit: &'static str,
+    value: u128,
+    most: u128,
+    unit: &'static str,
+}
+
+impl ExceededCount {
+    fn record(self, location: String) -> LimitExceeded {
+        LimitExceeded {
             location,
-            limit: limit.to_owned(),
-            value: value as f64,
-            most: most as f64,
-            unit: unit.to_owned(),
+            limit: self.limit.to_owned(),
+            value: self.value as f64,
+            most: self.most as f64,
+            unit: self.unit.to_owned(),
         }
     }
 
-    fn count_budget(
-        location: impl FnOnce() -> String,
-        limit: &str,
-        value: u128,
-        most: Option<u64>,
-        unit: &str,
-    ) -> Option<Self> {
-        let most = u128::from(most?);
-        (value > most).then(|| Self::from_counts(location(), limit, value, most, unit))
+    fn message(self, detail: String) -> String {
+        format!("{detail}: {} {} over", self.value - self.most, self.unit)
     }
+}
+
+fn over_budget<const N: usize>(
+    bounds: [(&'static str, u128, Option<u128>, &'static str); N],
+) -> impl Iterator<Item = ExceededCount> {
+    bounds.into_iter().filter_map(|(limit, value, most, unit)| {
+        let most = most?;
+        (value > most).then_some(ExceededCount {
+            limit,
+            value,
+            most,
+            unit,
+        })
+    })
 }
 
 /// Requests, replies, and reservations for one link or controller instance.
@@ -205,33 +236,49 @@ impl LinkUsage {
     }
 
     fn limits_exceeded(&self) -> impl Iterator<Item = LimitExceeded> + '_ {
-        [
+        self.exceeded_counts()
+            .map(move |count| count.record(self.label()))
+    }
+
+    fn label(&self) -> String {
+        let link = match self.selector() {
+            LinkSelector::Id(id) => id.to_string(),
+            LinkSelector::Name(name) => PythonString(name).to_string(),
+        };
+        match self.controller {
+            Some(index) => format!("link {link} on controllers[{index}]"),
+            None => format!("link {link}"),
+        }
+    }
+
+    fn exceeded_counts(&self) -> impl Iterator<Item = ExceededCount> {
+        over_budget([
             (
                 "slots",
                 self.peak_slots_used.max(0) as u128,
-                self.slots,
+                Some(self.slots as u128),
                 "requests",
             ),
             (
                 "slot_bytes",
                 self.largest_message_bytes as u128,
-                self.slot_bytes,
+                Some(self.slot_bytes as u128),
                 "bytes",
             ),
-        ]
-        .into_iter()
-        .filter(|&(_, value, most, _)| value > most as u128)
-        .map(|(limit, value, most, unit)| {
-            let link = match self.selector() {
-                LinkSelector::Id(id) => id.to_string(),
-                LinkSelector::Name(name) => PythonString(name).to_string(),
+        ])
+    }
+
+    fn append_violations(&self, violations: &mut Vec<String>) {
+        let label = self.label();
+        for count in self.exceeded_counts() {
+            let ExceededCount { value, most, .. } = count;
+            let detail = if count.limit == "slots" {
+                format!("{label} holds {value} requests at once; it has {most} slots")
+            } else {
+                format!("{label} carries a {value}-byte message; its slots hold {most}")
             };
-            let location = match self.controller {
-                Some(index) => format!("link {link} on controllers[{index}]"),
-                None => format!("link {link}"),
-            };
-            LimitExceeded::from_counts(location, limit, value, most as u128, unit)
-        })
+            violations.push(count.message(detail));
+        }
     }
 }
 
@@ -377,29 +424,72 @@ impl ProcessorUsage {
     }
 
     fn traffic_limits_exceeded(&self) -> Result<impl Iterator<Item = LimitExceeded> + '_, Error> {
-        Ok([
+        Ok(self
+            .traffic_exceeded_counts()?
+            .map(move |count| count.record(self.label())))
+    }
+
+    fn traffic_exceeded_counts(&self) -> Result<impl Iterator<Item = ExceededCount>, Error> {
+        Ok(over_budget([
             (
                 "max_calls_per_shot",
                 self.calls_per_shot()? as u128,
-                self.traffic_limits.max_calls_per_shot,
+                self.traffic_limits.max_calls_per_shot.map(u128::from),
                 "calls",
             ),
             (
                 "max_bytes_per_shot",
                 self.bytes_per_shot()? as u128,
-                self.traffic_limits.max_bytes_per_shot,
+                self.traffic_limits.max_bytes_per_shot.map(u128::from),
                 "bytes",
             ),
             (
                 "max_concurrent_calls",
                 self.peak_concurrent_calls.max(0) as u128,
-                Some(self.traffic_limits.max_concurrent_calls),
+                Some(u128::from(self.traffic_limits.max_concurrent_calls)),
                 "calls",
             ),
-        ]
-        .into_iter()
-        .filter_map(|(limit, value, most, unit)| {
-            LimitExceeded::count_budget(|| self.label(), limit, value, most, unit)
+        ]))
+    }
+
+    fn function_exceeded_counts(
+        &self,
+        cost: &StaticFunctionCost,
+    ) -> impl Iterator<Item = ExceededCount> {
+        over_budget([
+            (
+                "max_ops_per_function",
+                u128::from(cost.op_count),
+                self.static_limits.max_ops_per_function.map(u128::from),
+                "operations",
+            ),
+            (
+                "max_state_bytes_per_function",
+                cost.state_bytes,
+                self.static_limits
+                    .max_state_bytes_per_function
+                    .map(u128::from),
+                "bytes",
+            ),
+        ])
+    }
+
+    fn total_exceeded_counts(&self) -> Result<impl Iterator<Item = ExceededCount>, Error> {
+        Ok(self.static_cost()?.into_iter().flat_map(move |total| {
+            over_budget([
+                (
+                    "max_ops_total",
+                    total.op_count,
+                    self.static_limits.max_ops_total.map(u128::from),
+                    "operations",
+                ),
+                (
+                    "max_state_bytes_total",
+                    total.state_bytes,
+                    self.static_limits.max_state_bytes_total.map(u128::from),
+                    "bytes",
+                ),
+            ])
         }))
     }
 
@@ -407,34 +497,15 @@ impl ProcessorUsage {
         &self,
         exceeded: &mut Vec<LimitExceeded>,
     ) -> Result<(), Error> {
-        let limits = self.static_limits;
         for row in self.distinct_functions() {
             let Some(cost) = &row.static_cost else {
                 continue;
             };
             exceeded.extend(
-                [
-                    (
-                        "max_ops_per_function",
-                        u128::from(cost.op_count),
-                        limits.max_ops_per_function,
-                        "operations",
-                    ),
-                    (
-                        "max_state_bytes_per_function",
-                        cost.state_bytes,
-                        limits.max_state_bytes_per_function,
-                        "bytes",
-                    ),
-                ]
-                .into_iter()
-                .filter_map(|(limit, value, most, unit)| {
-                    LimitExceeded::count_budget(|| row.function.clone(), limit, value, most, unit)
-                }),
+                self.function_exceeded_counts(cost)
+                    .map(|count| count.record(row.function.clone())),
             );
-            if let Some(most) = row.max_latency_ns
-                && cost.compute_ns > most
-            {
+            if let Some(most) = row.exceeded_latency() {
                 exceeded.push(LimitExceeded {
                     location: row.function.clone(),
                     limit: "max_latency_ns".to_owned(),
@@ -444,62 +515,124 @@ impl ProcessorUsage {
                 });
             }
         }
-        if let Some(total) = self.static_cost()? {
-            exceeded.extend(
-                [
-                    (
-                        "max_ops_total",
-                        total.op_count,
-                        limits.max_ops_total,
-                        "operations",
-                    ),
-                    (
-                        "max_state_bytes_total",
-                        total.state_bytes,
-                        limits.max_state_bytes_total,
-                        "bytes",
-                    ),
-                ]
-                .into_iter()
-                .filter_map(|(limit, value, most, unit)| {
-                    LimitExceeded::count_budget(|| self.label(), limit, value, most, unit)
-                }),
-            );
-        }
+        exceeded.extend(
+            self.total_exceeded_counts()?
+                .map(|count| count.record(self.label())),
+        );
         Ok(())
     }
 
-    fn append_static_violations(&self, violations: &mut Vec<String>) {
-        let processor = self.label();
-        for row in self.distinct_functions() {
-            let Some(usage) = &row.static_cost else {
-                continue;
-            };
-            let name = &row.function;
-            for class in &self.unsupported_operations {
-                if *class != OpClass::Loop
-                    && let Some(source) = usage.cost.uses.get(class)
-                {
-                    violations.push(format!(
-                        "{name} uses {class} ({source}), which {processor} does not support"
-                    ));
-                }
-            }
-            let reasons = &usage.cost.violations;
-            if self.fixed_cost_only && !reasons.is_empty() {
-                let shown = reasons.len().min(4);
-                let remaining = reasons.len() - shown;
-                let suffix = if remaining > 0 {
-                    format!(" (and {remaining} more)")
-                } else {
-                    String::new()
-                };
+    fn append_function_feasibility(
+        &self,
+        name: &str,
+        cost: &FunctionCost,
+        processor: &str,
+        violations: &mut Vec<String>,
+    ) {
+        for class in &self.unsupported_operations {
+            if *class != OpClass::Loop
+                && let Some(source) = cost.uses.get(class)
+            {
                 violations.push(format!(
-                    "{name} is not fixed-cost, which {processor} runs only: {}{suffix}",
-                    reasons[..shown].join("; ")
+                    "{name} uses {class} ({source}), which {processor} does not support"
                 ));
             }
         }
+        let reasons = &cost.violations;
+        if self.fixed_cost_only && !reasons.is_empty() {
+            let shown = reasons.len().min(4);
+            let remaining = reasons.len() - shown;
+            let suffix = if remaining > 0 {
+                format!(" (and {remaining} more)")
+            } else {
+                String::new()
+            };
+            violations.push(format!(
+                "{name} is not fixed-cost, which {processor} runs only: {}{suffix}",
+                reasons[..shown].join("; ")
+            ));
+        }
+    }
+
+    fn append_static_violations(&self, violations: &mut Vec<String>) {
+        let label = self.label();
+        for row in self.distinct_functions() {
+            if let Some(usage) = &row.static_cost {
+                self.append_function_feasibility(&row.function, &usage.cost, &label, violations);
+            }
+        }
+    }
+
+    fn append_violations(&self, violations: &mut Vec<String>) -> Result<(), Error> {
+        let label = self.label();
+        for row in self.distinct_functions() {
+            let Some(cost) = &row.static_cost else {
+                continue;
+            };
+            let name = &row.function;
+            self.append_function_feasibility(name, &cost.cost, &label, violations);
+            for count in self.function_exceeded_counts(cost) {
+                let ExceededCount {
+                    limit, value, most, ..
+                } = count;
+                let detail = if limit == "max_ops_per_function" {
+                    let unrolling = if cost.unrolled {
+                        format!(" with its loops unrolled ({label} does not support 'loop')")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{name} holds {value} operations{unrolling}; {label} holds {most} per function ({limit})"
+                    )
+                } else {
+                    let locals = cost.cost.local_count;
+                    format!(
+                        "{name} needs {value} bytes of state (arguments, results and {locals} locals); {label} holds {most} per function ({limit})"
+                    )
+                };
+                violations.push(count.message(detail));
+            }
+            if let Some(most) = row.exceeded_latency() {
+                let ns = cost.compute_ns;
+                let cycles = cost.compute_cycles;
+                let over = ns - most;
+                violations.push(format!(
+                    "{name} computes for about {ns:.0} ns on {label} ({cycles} cycles on its longest path), beyond its max_latency_ns={}: {over:.0} ns over",
+                    PythonGeneral(most)
+                ));
+            }
+        }
+        for count in self.total_exceeded_counts()? {
+            let ExceededCount {
+                limit, value, most, ..
+            } = count;
+            let resource = if limit == "max_ops_total" {
+                "operations"
+            } else {
+                "bytes of state"
+            };
+            violations.push(count.message(format!(
+                "{label}: its classical functions hold {value} {resource}; it holds {most} in all ({limit})"
+            )));
+        }
+        for count in self.traffic_exceeded_counts()? {
+            let ExceededCount {
+                limit, value, most, ..
+            } = count;
+            let detail = match limit {
+                "max_calls_per_shot" => format!(
+                    "{label}: one shot makes {value} calls to it; it takes {most} ({limit})"
+                ),
+                "max_bytes_per_shot" => format!(
+                    "{label}: one shot's requests and answers to it take {value} bytes; it takes {most} ({limit})"
+                ),
+                _ => format!(
+                    "{label}: {value} calls compute on it at once; it computes {most} ({limit})"
+                ),
+            };
+            violations.push(count.message(detail));
+        }
+        Ok(())
     }
 }
 
@@ -546,6 +679,11 @@ impl FunctionUsage {
     #[doc = include_str!("../python_links/controller/FunctionUsage/static_slack_ns.md")]
     pub fn static_slack_ns(&self) -> Option<f64> {
         Some(self.max_latency_ns? - self.static_cost.as_ref()?.compute_ns)
+    }
+
+    fn exceeded_latency(&self) -> Option<f64> {
+        let most = self.max_latency_ns?;
+        (self.static_cost.as_ref()?.compute_ns > most).then_some(most)
     }
 }
 

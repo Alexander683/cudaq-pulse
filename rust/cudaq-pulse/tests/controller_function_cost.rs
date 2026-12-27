@@ -144,6 +144,30 @@ fn static_processor_feasibility_matches_python() {
 }
 
 #[test]
+fn mixed_controller_diagnostics_match_python_report_order() {
+    let reference = fixture();
+    let case = &reference["mixed_report"];
+    let profiles = [
+        profile(&reference["cases"]["rolled"]["profile"]),
+        profile(&reference["dynamic_profile"]),
+    ];
+    let program = scheduled_with(&case["control_system"], "dynamic");
+    let mut usage = program.controller_usage_with_costs(&[], &profiles).unwrap();
+    let [link] = usage.links.as_mut_slice() else {
+        panic!("expected one link for both calls");
+    };
+    link.slots = serde_json::from_value(case["slots"].clone()).unwrap();
+    link.slot_bytes = serde_json::from_value(case["slot_bytes"].clone()).unwrap();
+
+    assert_eq!(json!(usage.violations().unwrap()), case["violations"]);
+    assert_limit_records(
+        &usage.limits_exceeded().unwrap(),
+        &case["exceeded"],
+        "mixed report",
+    );
+}
+
+#[test]
 fn static_function_cost_matches_python_for_rolled_and_unrolled_processors() {
     let reference = fixture();
     let observed_path = OpCounts::default().replace(OpClass::Add, 1).unwrap();

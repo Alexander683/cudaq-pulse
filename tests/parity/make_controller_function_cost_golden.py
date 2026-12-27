@@ -4,13 +4,15 @@
 """Record Python's static resource summary and processor cost evaluation."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import cudaq_pulse as pulse
 from cudaq_pulse._op_tables import _COUNTED
 from cudaq_pulse._target import export
 from cudaq_pulse.controller import ControllerLimitError, OpCycles
+from cudaq_pulse.controller import usage as controller_usage
 
 
 def double(value):
@@ -113,6 +115,50 @@ def feasibility_cases(system):
     return cases
 
 
+def mixed_report(system):
+    open_link = pulse.Link(slots=2, slot_bytes=32)
+    loose = pulse.ControlSystem(
+        controllers=[pulse.Controller(processors=[pulse.Processor(max_concurrent_calls=2)])],
+        links={"controller": open_link},
+    )
+    lowered = pulse.compile(mixed_calls, quantum_system=system, control_system=loose).lower(
+        system.qudits[0]
+    )
+    processor = pulse.Processor(
+        clock_ghz=0.05,
+        cycles_per_op=OpCycles(add=2, branch=4),
+        unsupported=["loop", "mul", "compare"],
+        fixed_cost_only=True,
+        max_ops_per_function=7,
+        max_ops_total=9,
+        max_state_bytes_per_function=35,
+        max_state_bytes_total=39,
+        max_calls_per_shot=1,
+        max_bytes_per_shot=127,
+    )
+    controllers = [pulse.Controller(model="MixedBoard", processors=[processor])]
+    tight_link = pulse.Link(slots=1, slot_bytes=31)
+    tight = pulse.ControlSystem(controllers=controllers, links={"controller": tight_link})
+    calls = lowered.classical_report()
+    # Apply the tighter bounds to the same schedule so all violations are visible together.
+    snapshot = SimpleNamespace(
+        options=replace(lowered.options, machine=tight._machine),
+        classical=lowered.classical,
+        scheduled=True,
+        quantum_system=system,
+        classical_report=lambda: calls,
+    )
+    report = controller_usage(snapshot)
+    target = pulse.ControlSystem(controllers=controllers, links={"controller": open_link})
+    return {
+        "control_system": export(system, target)["control_system"],
+        "slots": tight_link.slots,
+        "slot_bytes": tight_link.slot_bytes,
+        "violations": report.violations,
+        "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+    }
+
+
 def main():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
@@ -178,6 +224,7 @@ def main():
         "cases": cases,
         "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost),
         "feasibility": feasibility_cases(system),
+        "mixed_report": mixed_report(system),
     }
     Path(__file__).with_name("controller_function_cost.json").write_text(
         json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
