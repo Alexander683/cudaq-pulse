@@ -118,16 +118,20 @@ pub struct Measurement {
 
 /// A classical call executed on one simulation path.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/simulation/CallRecord.md")]
 pub struct CallRecord {
     /// Name of the called function.
     pub function: String,
     /// Time at which this path submitted the call, in nanoseconds.
+    #[doc = include_str!("../python_links/simulation/CallRecord/start_ns.md")]
     pub start_ns: f64,
     /// Service latency bounds and scheduled answer timing.
     pub timing: ClassicalCallTiming,
     /// Whether the answer met the wait's timeout.
+    #[doc = include_str!("../python_links/simulation/CallRecord/in_time.md")]
     pub in_time: bool,
     /// Decoded request values.
+    #[doc = include_str!("../python_links/simulation/CallRecord/arguments.md")]
     pub arguments: Vec<crate::wire::Value>,
     /// Decoded response values, empty for a late answer.
     pub answer: Vec<crate::wire::Value>,
@@ -166,6 +170,7 @@ pub struct Branch {
     #[doc = include_str!("../python_links/simulation/Branch/probability.md")]
     pub probability: f64,
     /// Classical calls in execution order.
+    #[doc = include_str!("../python_links/simulation/Branch/calls.md")]
     pub calls: Vec<CallRecord>,
     /// The operator values evaluated on this path, by expectation number.
     #[doc = include_str!("../python_links/simulation/Branch/values.md")]

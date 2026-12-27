@@ -101,45 +101,46 @@ pub use cudaq_pulse::kernel as Symbol94;
 pub use cudaq_pulse::simulate as Symbol95;
 pub use cudaq_pulse::simulation::Branch as Symbol96;
 pub use cudaq_pulse::simulation::BranchCoverage as Symbol97;
-pub use cudaq_pulse::simulation::CoarseStepWarning as Symbol98;
-pub use cudaq_pulse::simulation::Measurement as Symbol99;
-pub use cudaq_pulse::system::Amplifier as Symbol100;
-pub use cudaq_pulse::system::CatModel as Symbol101;
-pub use cudaq_pulse::system::Coupling as Symbol102;
-pub use cudaq_pulse::system::DispersiveReadout as Symbol103;
-pub use cudaq_pulse::system::Drive as Symbol104;
-pub use cudaq_pulse::system::FluorescenceReadout as Symbol105;
-pub use cudaq_pulse::system::NeutralAtomModel as Symbol106;
-pub use cudaq_pulse::system::PhysicalQudit as Symbol107;
-pub use cudaq_pulse::system::Problem as Symbol108;
-pub use cudaq_pulse::system::QuantumSystem as Symbol109;
-pub use cudaq_pulse::system::QuditHandle as Symbol110;
-pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol111;
-pub use cudaq_pulse::system::Register as Symbol112;
-pub use cudaq_pulse::system::ResidualZZ as Symbol113;
-pub use cudaq_pulse::system::SystemModel as Symbol114;
-pub use cudaq_pulse::system::available_quantum_systems as Symbol115;
-pub use cudaq_pulse::system::drift::ConstantRate as Symbol116;
-pub use cudaq_pulse::system::drift::LogWalk as Symbol117;
-pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol118;
-pub use cudaq_pulse::system::drift::ParameterDrift as Symbol119;
-pub use cudaq_pulse::system::drift::RandomWalk as Symbol120;
-pub use cudaq_pulse::system::drift::Telegraph as Symbol121;
-pub use cudaq_pulse::system::register_quantum_system as Symbol122;
-pub use cudaq_pulse::system::tuning::ChargeCoupledPair as Symbol123;
-pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol124;
-pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol125;
-pub use cudaq_pulse::system::tuning::FluxTuning as Symbol126;
-pub use cudaq_pulse::system::tuning::Table as Symbol127;
-pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol128;
-pub use cudaq_pulse::system::tuning::anchored_charge_coupling_hz as Symbol129;
-pub use cudaq_pulse::units::MS as Symbol130;
-pub use cudaq_pulse::units::NS as Symbol131;
-pub use cudaq_pulse::units::RoundDirection as Symbol132;
-pub use cudaq_pulse::units::S as Symbol133;
-pub use cudaq_pulse::units::Time as Symbol134;
-pub use cudaq_pulse::units::US as Symbol135;
-pub use cudaq_pulse::wire::dispatch_key as Symbol136;
+pub use cudaq_pulse::simulation::CallRecord as Symbol98;
+pub use cudaq_pulse::simulation::CoarseStepWarning as Symbol99;
+pub use cudaq_pulse::simulation::Measurement as Symbol100;
+pub use cudaq_pulse::system::Amplifier as Symbol101;
+pub use cudaq_pulse::system::CatModel as Symbol102;
+pub use cudaq_pulse::system::Coupling as Symbol103;
+pub use cudaq_pulse::system::DispersiveReadout as Symbol104;
+pub use cudaq_pulse::system::Drive as Symbol105;
+pub use cudaq_pulse::system::FluorescenceReadout as Symbol106;
+pub use cudaq_pulse::system::NeutralAtomModel as Symbol107;
+pub use cudaq_pulse::system::PhysicalQudit as Symbol108;
+pub use cudaq_pulse::system::Problem as Symbol109;
+pub use cudaq_pulse::system::QuantumSystem as Symbol110;
+pub use cudaq_pulse::system::QuditHandle as Symbol111;
+pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol112;
+pub use cudaq_pulse::system::Register as Symbol113;
+pub use cudaq_pulse::system::ResidualZZ as Symbol114;
+pub use cudaq_pulse::system::SystemModel as Symbol115;
+pub use cudaq_pulse::system::available_quantum_systems as Symbol116;
+pub use cudaq_pulse::system::drift::ConstantRate as Symbol117;
+pub use cudaq_pulse::system::drift::LogWalk as Symbol118;
+pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol119;
+pub use cudaq_pulse::system::drift::ParameterDrift as Symbol120;
+pub use cudaq_pulse::system::drift::RandomWalk as Symbol121;
+pub use cudaq_pulse::system::drift::Telegraph as Symbol122;
+pub use cudaq_pulse::system::register_quantum_system as Symbol123;
+pub use cudaq_pulse::system::tuning::ChargeCoupledPair as Symbol124;
+pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol125;
+pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol126;
+pub use cudaq_pulse::system::tuning::FluxTuning as Symbol127;
+pub use cudaq_pulse::system::tuning::Table as Symbol128;
+pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol129;
+pub use cudaq_pulse::system::tuning::anchored_charge_coupling_hz as Symbol130;
+pub use cudaq_pulse::units::MS as Symbol131;
+pub use cudaq_pulse::units::NS as Symbol132;
+pub use cudaq_pulse::units::RoundDirection as Symbol133;
+pub use cudaq_pulse::units::S as Symbol134;
+pub use cudaq_pulse::units::Time as Symbol135;
+pub use cudaq_pulse::units::US as Symbol136;
+pub use cudaq_pulse::wire::dispatch_key as Symbol137;
 
 #[test]
 fn parity_value_symbols() {
@@ -1121,6 +1122,9 @@ fn parity_public_fields() {
         let _ = &record.rounds;
     };
     let _ = |record: &cudaq_pulse::simulation::Branch| {
+        let _ = &record.calls;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Branch| {
         let _ = &record.levels;
     };
     let _ = |record: &cudaq_pulse::simulation::Branch| {
@@ -1128,6 +1132,15 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::simulation::Branch| {
         let _ = &record.values;
+    };
+    let _ = |record: &cudaq_pulse::simulation::CallRecord| {
+        let _ = &record.arguments;
+    };
+    let _ = |record: &cudaq_pulse::simulation::CallRecord| {
+        let _ = &record.in_time;
+    };
+    let _ = |record: &cudaq_pulse::simulation::CallRecord| {
+        let _ = &record.start_ns;
     };
     let _ = |record: &cudaq_pulse::simulation::Measurement| {
         let _ = &record.end_ns;
