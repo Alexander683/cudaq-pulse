@@ -1377,8 +1377,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.lines[line.0.index].id = result;
-        self.tones[tone.index].id = result + 1;
+        self.set_line_and_tone_ids(line.0.index, tone.index, result);
         Ok(())
     }
 
@@ -1502,7 +1501,7 @@ impl KernelBuilder<'_> {
             Duration::Time(_) => unreachable!("resolved duration"),
         };
         self.op(packed::write_wait, &[input, result, value], mask)?;
-        self.lines[key.index].id = result;
+        self.set_line_id(key.index, result);
         Ok(())
     }
 
@@ -1536,7 +1535,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.lines[key.index].id = result;
+        self.set_line_id(key.index, result);
         Ok(())
     }
 
@@ -1568,8 +1567,7 @@ impl KernelBuilder<'_> {
                     second_state.kind.sync_code(),
                 ];
                 self.op(packed::write_sync, &payload, 0)?;
-                self.lines[first.index].id = result;
-                self.lines[second.index].id = result + 1;
+                self.set_line_pair_ids(first.index, second.index, result);
                 return Ok(());
             }
             _ => {}
@@ -1609,7 +1607,7 @@ impl KernelBuilder<'_> {
         }
         self.op(packed::write_sync, payload, 0)?;
         for (offset, line) in lines.iter().enumerate() {
-            self.lines[line.key().index].id = result + word(offset)?;
+            self.set_line_id(line.key().index, result + word(offset)?);
         }
         Ok(())
     }
@@ -1694,7 +1692,7 @@ impl KernelBuilder<'_> {
         }
         self.emit(packed::write_expectation, &payload, 0)?;
         for (offset, (index, _)) in lines.into_iter().enumerate() {
-            self.lines[index].id = result + word(offset)?;
+            self.set_line_id(index, result + word(offset)?);
         }
         self.expectation_count += 1;
         Ok(number)
@@ -1859,8 +1857,7 @@ impl KernelBuilder<'_> {
             &[line_id, waveform, tone_id, result, result + 1, result + 2],
             0,
         )?;
-        self.lines[line.index].id = result;
-        self.tones[tone.index].id = result + 1;
+        self.set_line_and_tone_ids(line.index, tone.index, result);
         Ok(self.value(result + 2))
     }
 
@@ -1872,7 +1869,7 @@ impl KernelBuilder<'_> {
         let mut mask = 0;
         let value = self.float_operand(&value, 2, &mut mask)?;
         self.op(writer, &[source, result, value], mask)?;
-        self.tones[tone.index].id = result;
+        self.set_tone_id(tone.index, result);
         Ok(())
     }
 }
