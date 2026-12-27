@@ -11,6 +11,7 @@ use std::{
 
 use cudaq_pulse_sys::packed_schema as packed;
 
+use crate::builder::ProgramQudits;
 use crate::controller::{ControllerUsage, FunctionCost, acquisition::AcquisitionTiming};
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
@@ -452,6 +453,31 @@ impl Scheduled {
         self.carriers.as_deref().unwrap_or_default()
     }
 
+    /// The physical qudits controlled by this program, in increasing order.
+    ///
+    /// Compiled kernels use the carriers they acquire a drive or readout line
+    /// on, or every allocation if they acquire no such lines. Loaded programs
+    /// report the carriers given to the loader.
+    pub fn qudits(&self) -> Vec<i64> {
+        let carriers = self.carriers();
+        let mut qudits = match &self.target.program_qudits {
+            ProgramQudits::Lines(lines) => lines
+                .iter()
+                .map(|&qudit| {
+                    if qudit < 0 {
+                        carriers[(-1 - qudit) as usize]
+                    } else {
+                        qudit
+                    }
+                })
+                .collect(),
+            ProgramQudits::Allocated(allocated) => [allocated.as_ref(), carriers].concat(),
+        };
+        qudits.sort_unstable();
+        qudits.dedup();
+        qudits
+    }
+
     pub(crate) fn simulation_module(&self) -> &Module {
         &self.module
     }
@@ -862,10 +888,15 @@ struct ScheduleTarget {
     target: Target,
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
+    program_qudits: ProgramQudits,
 }
 
 impl ScheduleTarget {
-    fn new(target: &Target, random_indices: BTreeMap<String, i64>) -> Arc<Self> {
+    fn new(
+        target: &Target,
+        random_indices: BTreeMap<String, i64>,
+        program_qudits: ProgramQudits,
+    ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
             .into_iter()
@@ -876,6 +907,7 @@ impl ScheduleTarget {
             target: target.clone(),
             link_names,
             random_indices,
+            program_qudits,
         })
     }
 }
@@ -1150,7 +1182,11 @@ pub fn compile(
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
-        target: ScheduleTarget::new(kernel.target, kernel.random_indices.clone()),
+        target: ScheduleTarget::new(
+            kernel.target,
+            kernel.random_indices.clone(),
+            kernel.program_qudits.clone(),
+        ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
         acquisition_timing: kernel.target.acquisition_timing.clone(),

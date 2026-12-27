@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CompileMetrics, Schedule, ScheduleTarget, Scheduled};
+use super::{CompileMetrics, ProgramQudits, Schedule, ScheduleTarget, Scheduled};
 use crate::module::TargetControllerLimits;
 use crate::{
     ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, LatencyMode, LoadOptions,
@@ -168,7 +168,11 @@ fn load_program(
     if !classical.is_empty() {
         validate_classical_overrides(&parsed, classical)?;
     }
-    let schedule_target = ScheduleTarget::new(target, random_indices);
+    let schedule_target = ScheduleTarget::new(
+        target,
+        random_indices,
+        ProgramQudits::Allocated(Arc::from(carriers)),
+    );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
     let (mut program, bindings) = load_entry(
         &parsed,

@@ -65,6 +65,34 @@ fn duplicate_runtime_qudits_match_python() {
 }
 
 #[test]
+fn scheduled_qudits_follow_line_use_and_allocation_fallback() {
+    #[kernel]
+    fn membership(with_lines: bool) -> BuildResult<()> {
+        let _unused_slot = runtime_qudit(0)?;
+        let slot = runtime_qudit(1)?;
+        let _unused_qudit = qudit(8)?;
+        let fixed = qudit(2)?;
+        if with_lines {
+            let mut fixed_line = drive_line(&fixed)?;
+            let mut slot_line = drive_line(&slot)?;
+            let shape = square(40, 0.1)?;
+            drive(&mut fixed_line, shape)?;
+            drive(&mut slot_line, shape)?;
+        }
+        Ok(())
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    for (with_lines, expected) in [(true, &[0, 2][..]), (false, &[0, 2, 3, 8][..])] {
+        let kernel = membership(&target, with_lines).unwrap();
+        let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+        let scheduled = compiled.lower_placed(&[], &[3, 0]).unwrap();
+        assert_eq!(scheduled.carriers(), &[3, 0]);
+        assert_eq!(scheduled.qudits(), expected);
+    }
+}
+
+#[test]
 fn compile_and_lower_reuses_a_concrete_schedule() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]
