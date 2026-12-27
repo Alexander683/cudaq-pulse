@@ -30,7 +30,9 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/raw_ostream.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -50,6 +52,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
@@ -107,8 +110,8 @@ std::vector<std::string> strings(const char *const *data, size_t count,
   return result;
 }
 
-void giveBuffer(const std::string &text, cqp_buffer &result) {
-  auto data = std::make_unique<char[]>(text.size() + 1);
+void giveBuffer(std::string_view text, cqp_buffer &result) {
+  auto data = std::make_unique_for_overwrite<char[]>(text.size() + 1);
   std::memcpy(data.get(), text.data(), text.size());
   data[text.size()] = '\0';
   result = {data.release(), text.size()};
@@ -1360,10 +1363,14 @@ cqp_status cqp_module_print(cqp_module module, cqp_ir_level level,
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
     if (level == CQP_IR_PULSE) {
-      auto verification = handle.scheduledIrVerified
-                              ? PrintVerification::Verified
-                              : PrintVerification::Automatic;
-      giveBuffer(printModule(ir, verification), result);
+      if (handle.scheduledIrVerified) {
+        llvm::SmallString<2048> text;
+        llvm::raw_svector_ostream stream(text);
+        printModule(ir, stream, PrintVerification::Verified);
+        giveBuffer({text.data(), text.size()}, result);
+      } else {
+        giveBuffer(printModule(ir), result);
+      }
       return;
     }
     requireBoundLoweringInputs(ir);
