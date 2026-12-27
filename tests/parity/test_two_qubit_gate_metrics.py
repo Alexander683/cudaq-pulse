@@ -58,6 +58,29 @@ def scheduled_conditioned_tone(system, alternative):
     return pulse.compile(tone, quantum_system=system).lower()
 
 
+def single_qubit_metrics(system):
+    q = system.qudits[0]
+
+    @pulse.kernel
+    def single():
+        out = get_drive_line(q)
+        drive(out, square(16, 1e-8))
+        shift_phase(out.tone, 0.7)
+
+    program = pulse.compile(single, quantum_system=system).lower()
+    result = pulse.simulate(program, levels=3, dt_ns=0.05, backend="cpu")
+    selected = result.postselect(lambda branch: True)
+    with pytest.raises(pulse.UnsupportedError):
+        selected.leakage()
+    return {
+        "error": result.gate_error(pulse.gates.Z),
+        "leakage": result.leakage(),
+        "pauli_errors": result.pauli_error(pulse.gates.Z),
+        "x90_error": result.gate_error(pulse.gates.X90),
+        "x90_pauli_errors": result.pauli_error(pulse.gates.X90),
+    }
+
+
 def fixture():
     system = pulse.quantum_system(
         name="isolated_cz",
@@ -108,6 +131,7 @@ def fixture():
         "dt_ns": step,
         "cases": cases,
         "branched": branched,
+        "single_qubit": single_qubit_metrics(system),
     }
 
 
@@ -121,6 +145,8 @@ def test_two_qubit_gate_metrics_match_python_oracle():
             assert got[key] == expected[key]
         for key in ("error", "leakage", "process_fidelity", "pauli_errors"):
             assert got[key] == pytest.approx(expected[key], abs=1e-9)
+    for key in ("error", "leakage", "pauli_errors", "x90_error", "x90_pauli_errors"):
+        assert actual["single_qubit"][key] == pytest.approx(recorded["single_qubit"][key], abs=1e-9)
 
 
 if __name__ == "__main__":

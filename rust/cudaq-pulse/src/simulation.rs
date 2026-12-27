@@ -20,6 +20,7 @@ mod code_state;
 mod crosstalk;
 mod ensemble;
 mod gate_frames;
+mod gate_result;
 mod iq;
 mod qubit_gate;
 mod two_qubit_gate;
@@ -42,6 +43,7 @@ pub use ensemble::{
     SimulationResult, SweepResult, simulate, simulate_sweep,
 };
 pub use gate_frames::gate_reference_turns;
+pub use gate_result::{GateMetricsResult, GateUnitary, simulate_for_gate_metrics};
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,

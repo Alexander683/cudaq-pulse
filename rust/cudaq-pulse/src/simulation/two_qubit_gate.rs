@@ -121,7 +121,7 @@ pub fn two_qubit_gate_metrics(
             )
         }))
     };
-    let map = computational_map(computational)?;
+    let map = computational_map::<COMPUTATIONAL_DIM, OPERATOR_SIZE>(computational)?;
     Ok(metrics(&map))
 }
 
@@ -129,30 +129,30 @@ fn invalid(reason: &str) -> Error {
     Error::InvalidSimulationInput(reason.into())
 }
 
-fn multiply(a: Complex64, b: Complex64) -> Complex64 {
+pub(super) fn multiply(a: Complex64, b: Complex64) -> Complex64 {
     Complex64::new(
         a.real * b.real - a.imaginary * b.imaginary,
         a.real * b.imaginary + a.imaginary * b.real,
     )
 }
 
-fn conjugate(value: Complex64) -> Complex64 {
+pub(super) fn conjugate(value: Complex64) -> Complex64 {
     Complex64::new(value.real, -value.imaginary)
 }
 
-fn computational_map(
-    mut evolve: impl FnMut(State) -> Result<Operator, Error>,
-) -> Result<[Operator; OPERATOR_SIZE], Error> {
-    let diagonal = |i| i * (COMPUTATIONAL_DIM + 1);
-    let mut columns = [[Complex64::default(); OPERATOR_SIZE]; OPERATOR_SIZE];
-    for i in 0..COMPUTATIONAL_DIM {
-        let mut basis = [Complex64::default(); COMPUTATIONAL_DIM];
+pub(super) fn computational_map<const D: usize, const E: usize>(
+    mut evolve: impl FnMut([Complex64; D]) -> Result<[Complex64; E], Error>,
+) -> Result<[[Complex64; E]; E], Error> {
+    let diagonal = |i| i * (D + 1);
+    let mut columns = [[Complex64::default(); E]; E];
+    for i in 0..D {
+        let mut basis = [Complex64::default(); D];
         basis[i].real = 1.0;
         columns[diagonal(i)] = evolve(basis)?;
     }
-    for i in 0..COMPUTATIONAL_DIM {
-        for j in i + 1..COMPUTATIONAL_DIM {
-            let mut superposition = [Complex64::default(); COMPUTATIONAL_DIM];
+    for i in 0..D {
+        for j in i + 1..D {
+            let mut superposition = [Complex64::default(); D];
             superposition[i].real = FRAC_1_SQRT_2;
             superposition[j].real = FRAC_1_SQRT_2;
             let real = evolve(superposition)?;
@@ -160,7 +160,7 @@ fn computational_map(
             let imaginary = evolve(superposition)?;
             // The two superpositions give the image of |i><j| after removing
             // the average of the diagonal images from each.
-            for k in 0..OPERATOR_SIZE {
+            for k in 0..E {
                 let a = columns[diagonal(i)][k];
                 let b = columns[diagonal(j)][k];
                 let avg_real = 0.5 * (a.real + b.real);
@@ -169,9 +169,9 @@ fn computational_map(
                     (real[k].real - avg_real) - (imaginary[k].imaginary - avg_imaginary),
                     (real[k].imaginary - avg_imaginary) + (imaginary[k].real - avg_real),
                 );
-                columns[i * COMPUTATIONAL_DIM + j][k] = value;
-                let transpose = (k % COMPUTATIONAL_DIM) * COMPUTATIONAL_DIM + k / COMPUTATIONAL_DIM;
-                columns[j * COMPUTATIONAL_DIM + i][transpose] = conjugate(value);
+                columns[i * D + j][k] = value;
+                let transpose = (k % D) * D + k / D;
+                columns[j * D + i][transpose] = conjugate(value);
             }
         }
     }
@@ -179,9 +179,11 @@ fn computational_map(
 }
 
 /// The basis index and phase obtained by applying one Pauli product to a basis vector.
-fn pauli_image(label: usize, mut basis: usize) -> (usize, Complex64) {
+fn pauli_image<const D: usize>(label: usize, mut basis: usize) -> (usize, Complex64) {
     let mut phase = Complex64::new(1.0, 0.0);
-    for (qubit, letter) in [label / 4, label % 4].into_iter().enumerate() {
+    let qubits = D.trailing_zeros();
+    for qubit in 0..qubits {
+        let letter = (label >> (2 * (qubits - qubit - 1))) & 3;
         let bit = 1 << qubit;
         let sign = if basis & bit == 0 { 1.0 } else { -1.0 };
         match letter {
@@ -197,34 +199,44 @@ fn pauli_image(label: usize, mut basis: usize) -> (usize, Complex64) {
     (basis, phase)
 }
 
-fn metrics(columns: &[Operator; OPERATOR_SIZE]) -> TwoQubitGateMetrics {
-    let transfer: [f64; OPERATOR_SIZE] = array::from_fn(|label| {
-        let images = [0, 1, 2, 3].map(|basis| pauli_image(label, basis));
+pub(super) fn pauli_transfer<const D: usize, const E: usize>(
+    columns: &[[Complex64; E]; E],
+) -> [f64; E] {
+    array::from_fn(|label| {
+        let images: [_; D] = array::from_fn(|basis| pauli_image::<D>(label, basis));
         let mut trace = 0.0;
         for (out_col, &(out_row, output)) in images.iter().enumerate() {
             for (in_col, &(in_row, input)) in images.iter().enumerate() {
-                let element = columns[in_row * COMPUTATIONAL_DIM + in_col]
-                    [out_row * COMPUTATIONAL_DIM + out_col];
+                let element = columns[in_row * D + in_col][out_row * D + out_col];
                 trace += multiply(multiply(conjugate(output), element), input).real;
             }
         }
-        trace / COMPUTATIONAL_DIM as f64
-    });
+        trace / D as f64
+    })
+}
+
+pub(super) fn pauli_probability<const E: usize>(transfer: &[f64; E], label: usize) -> f64 {
+    transfer
+        .iter()
+        .enumerate()
+        .map(|(other, &value)| {
+            let mut odd = false;
+            for shift in (0..E.trailing_zeros()).step_by(2) {
+                let a = (label >> shift) & 3;
+                let b = (other >> shift) & 3;
+                odd ^= a != 0 && b != 0 && a != b;
+            }
+            if odd { -value } else { value }
+        })
+        .sum::<f64>()
+        / E as f64
+}
+
+fn metrics(columns: &[Operator; OPERATOR_SIZE]) -> TwoQubitGateMetrics {
+    let transfer = pauli_transfer::<COMPUTATIONAL_DIM, OPERATOR_SIZE>(columns);
     let survival = transfer[0];
     let process_fidelity = transfer.iter().sum::<f64>() / OPERATOR_SIZE as f64;
-    let anticommutes = |x, y| x != 0 && y != 0 && x != y;
-    let pauli_errors = array::from_fn(|index| {
-        let a = index + 1;
-        transfer
-            .iter()
-            .enumerate()
-            .map(|(b, &value)| {
-                let odd = anticommutes(a / 4, b / 4) ^ anticommutes(a % 4, b % 4);
-                if odd { -value } else { value }
-            })
-            .sum::<f64>()
-            / OPERATOR_SIZE as f64
-    });
+    let pauli_errors = array::from_fn(|index| pauli_probability(&transfer, index + 1));
     let dim = COMPUTATIONAL_DIM as f64;
     TwoQubitGateMetrics {
         error: 1.0 - (dim * process_fidelity + survival) / (dim + 1.0),
