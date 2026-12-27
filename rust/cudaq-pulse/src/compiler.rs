@@ -1033,7 +1033,7 @@ pub fn compile(
         let lines: Vec<_> = kernel
             .broadcast_drive_lines
             .iter()
-            .map(|(qudits, (number, frequency))| {
+            .map(|((qudits, number), frequency)| {
                 format!("{{qudits = {qudits:?}, line = {number} : i64, frequency_hz = {frequency:?} : f64}}")
             })
             .collect();

@@ -14,14 +14,27 @@ impl DriveLine {
         gate: Gate,
         transition: [i64; 2],
     ) -> BuildResult<DriveCalibration> {
-        let LineKind::Qudit(carrier, _, number) = builder.line_state(self.0)?.kind else {
+        let state = builder.line_state(self.0)?;
+        let LineKind::Qudit(carrier, _, number) = state.kind else {
             unreachable!("drive line carrier");
         };
         let calibration = if let Some(target) = builder.target {
-            target
+            let local = target
                 .drive_line_gate_calibration(carrier, number, gate, transition)
-                .map_err(BuildError::Calibration)?
-                .or_else(|| target.gate_calibration(carrier, gate, transition))
+                .map_err(BuildError::Calibration)?;
+            let calibration = local.or_else(|| target.gate_calibration(carrier, gate, transition));
+            if local.is_none()
+                && let Some(members) = builder.area_broadcast_members(state)
+                && (calibration.is_none()
+                    || members.iter().any(|&member| {
+                        target.gate_calibration(member, gate, transition) != calibration
+                    }))
+            {
+                return Err(BuildError::Calibration(
+                    "the broadcast line's carriers do not publish the same drive calibration",
+                ));
+            }
+            calibration
         } else {
             None
         };
@@ -69,10 +82,7 @@ impl KernelBuilder<'_> {
         };
         let transition = self
             .target
-            .and_then(|target| {
-                target.named_drive_specification(carrier, usize::try_from(number).ok()?)
-            })
-            .and_then(|line| line.transition)
+            .and_then(|target| target.configured_drive_transition(carrier, number))
             .unwrap_or([0, 1]);
         line.calibration(self, gate, transition)
     }

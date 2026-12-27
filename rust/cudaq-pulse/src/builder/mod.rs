@@ -486,7 +486,7 @@ pub struct KernelBuilder<'a> {
     qudits: BTreeMap<(usize, i64), Qudit>,
     lines: Vec<LineState>,
     highest_line_carrier: i64,
-    broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
     tones: Vec<ToneState>,
     carried_names: BTreeMap<Location, String>,
@@ -718,19 +718,25 @@ impl<'a> KernelBuilder<'a> {
         Ok(DriveLine(key, tone))
     }
 
-    /// Acquire a named dedicated drive line from a single-controller target.
-    /// Bind the physical carrier before recording the acquisition.
+    /// Acquire the named drive line that reaches this carrier.
     #[track_caller]
     pub fn drive_line_named(&mut self, qudit: &Qudit, name: &str) -> BuildResult<DriveLine> {
         self.check_scope(qudit.owner, qudit.scope)?;
-        let line = self
-            .target
-            .and_then(|target| target.named_drive_line(qudit.index, name))
-            .ok_or(BuildError::InvalidInput(
-                "the target does not publish a supported named drive line for this carrier",
-            ))?;
-        let (key, tone) = self.allocate_line(qudit, LineRole::Drive, Some(line))?;
-        Ok(DriveLine(key, tone))
+        let missing = "the target does not publish a supported named drive line for this carrier";
+        let target = self.target.ok_or(BuildError::InvalidInput(missing))?;
+        if let Some(line) = target.named_drive_line(qudit.index, name) {
+            let (key, tone) = self.allocate_line(qudit, LineRole::Drive, Some(line))?;
+            return Ok(DriveLine(key, tone));
+        }
+        if let Some((members, placement, frequency_hz)) = target.named_broadcast_drive_line(name) {
+            if members.binary_search(&qudit.index).is_err() {
+                return Err(BuildError::InvalidInput(
+                    "the named broadcast drive line does not reach this carrier",
+                ));
+            }
+            return self.record_broadcast_drive_line(members, placement, frequency_hz);
+        }
+        Err(BuildError::InvalidInput(missing))
     }
 
     /// Acquire the default readout line for a carrier.
@@ -1098,7 +1104,7 @@ pub struct Kernel<'a> {
     pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
     pub(crate) random_indices: BTreeMap<String, i64>,
-    pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    pub(crate) broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     pub(crate) shot_qudits: Vec<i64>,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,

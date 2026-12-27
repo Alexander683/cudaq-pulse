@@ -397,3 +397,111 @@ fn named_drive_calibration_playback_matches_python() {
         }
     }
 }
+
+#[cudaq_pulse::kernel]
+fn calibrate_broadcast_placements() -> cudaq_pulse::BuildResult<()> {
+    use cudaq_pulse::Gate;
+
+    let carrier = qudit(1)?;
+    let mut red = broadcast_drive_line_named("red")?;
+    let mut blue = drive_line_named(&carrier, "blue")?;
+    let x = drive_calibration(&red, Gate::X)?;
+    let y90 = drive_calibration(&blue, Gate::Y90)?;
+    drive_calibrated(&mut red, x)?;
+    sync(&mut red, &mut blue)?;
+    drive_calibrated(&mut blue, y90)?;
+    Ok(())
+}
+
+#[cudaq_pulse::kernel]
+fn calibrate_broadcast_from_its_members() -> cudaq_pulse::BuildResult<()> {
+    use cudaq_pulse::Gate;
+
+    let mut beam = broadcast_drive_line_named("red")?;
+    let x = drive_calibration(&beam, Gate::X)?;
+    drive_calibrated(&mut beam, x)
+}
+
+#[test]
+fn named_broadcast_placements_and_calibrations_match_python() {
+    use cudaq_pulse::{
+        CompileOptions, Kernel, Target, compile,
+        export::{ExportOptions, Waveform, sample_waveform},
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_broadcast_calibration.json"
+    ))
+    .unwrap();
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    document["layout"] = json!([0, 1]);
+    document["control_system"]["line_owners"] = json!([
+        {"controller": 0, "qudit": 0, "role": "drive"},
+        {"controller": 0, "qudit": 1, "role": "drive"},
+        {"controller": 0, "qudit": 0, "role": "readout"},
+        {"controller": 0, "qudit": 1, "role": "readout"},
+    ]);
+    document["control_system"]["controllers"][0]["limits"]["drive_lines"] =
+        fixture["drive_lines"].clone();
+    document["control_system"]["controllers"][0]["limits"]["readout_lines"] = json!([0, 1]);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let check = |kernel: Kernel<'_>, target: &Target, expected: &Value| {
+        let program = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let export: Value = serde_json::from_slice(
+            &program
+                .export_v1(&ExportOptions::new("broadcast", target), None)
+                .unwrap(),
+        )
+        .unwrap();
+        let drives: Vec<_> = export["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "drive")
+            .collect();
+        let expected = expected.as_array().unwrap();
+        assert_eq!(drives.len(), expected.len());
+        for (actual, expected) in drives.into_iter().zip(expected) {
+            for field in ["line", "qudits", "duration_cycles", "frequency_hz"] {
+                assert_eq!(
+                    actual[field], expected[field],
+                    "broadcast event field {field}"
+                );
+            }
+            let duration = actual["duration_cycles"].as_i64().unwrap();
+            let waveform: Waveform = serde_json::from_value(actual["waveform"].clone()).unwrap();
+            let sampled = sample_waveform(&waveform, duration, 1, 1).unwrap();
+            let center = duration as usize / 2;
+            assert!((sampled.re[center] - expected["center"][0].as_f64().unwrap()).abs() < 1e-12);
+            assert!((sampled.im[center] - expected["center"][1].as_f64().unwrap()).abs() < 1e-12);
+        }
+    };
+    check(
+        calibrate_broadcast_placements(&target).unwrap(),
+        &target,
+        &fixture["events"],
+    );
+    let target = QuantumSystem::from_dict(&fixture["consistent_system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    check(
+        calibrate_broadcast_from_its_members(&target).unwrap(),
+        &target,
+        &fixture["consistent_events"],
+    );
+    let target = QuantumSystem::from_dict(&fixture["inconsistent_system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    assert!(matches!(
+        calibrate_broadcast_from_its_members(&target).err(),
+        Some(cudaq_pulse::BuildError::Calibration(message))
+            if message.contains("do not publish the same drive calibration")
+    ));
+}

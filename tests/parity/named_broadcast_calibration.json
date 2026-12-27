@@ -1,0 +1,297 @@
+{
+  "drive_lines": [
+    {
+      "qudits": [
+        0,
+        1
+      ],
+      "broadcast": true,
+      "frequency_hz": 4200000000.0,
+      "name": "red",
+      "calibrations": [
+        {
+          "gate": "x",
+          "duration_ns": 24.0,
+          "sigma_ns": 6.0,
+          "amplitude": 0.17,
+          "beta_ns": 0.0,
+          "phase_rad": 0.0
+        }
+      ]
+    },
+    {
+      "qudits": [
+        0,
+        1
+      ],
+      "broadcast": true,
+      "frequency_hz": 4400000000.0,
+      "name": "blue",
+      "calibrations": [
+        {
+          "gate": "x90",
+          "duration_ns": 40.0,
+          "sigma_ns": 10.0,
+          "amplitude": 0.23,
+          "beta_ns": 0.0,
+          "phase_rad": 0.0
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "line": 0,
+      "qudits": [
+        0,
+        1
+      ],
+      "duration_cycles": 48,
+      "frequency_hz": 4200000000.0,
+      "center": [
+        0.17,
+        -0.0
+      ]
+    },
+    {
+      "line": 1,
+      "qudits": [
+        0,
+        1
+      ],
+      "duration_cycles": 80,
+      "frequency_hz": 4400000000.0,
+      "center": [
+        1.408343819019456e-17,
+        0.23
+      ]
+    }
+  ],
+  "consistent_system": {
+    "format": "cudaq-pulse.system/1",
+    "written_by": "cudaq-pulse 0.1.dev4444",
+    "name": "Broadcast calibration consensus",
+    "model": {
+      "kind": "transmon"
+    },
+    "attribution": "",
+    "qudits": [
+      {
+        "index": 0,
+        "frequency_hz": 4200000000.0,
+        "anharmonicity_hz": null,
+        "t1_us": 50.0,
+        "t2_star_us": 30.0,
+        "label": "",
+        "drive": null,
+        "readout": null,
+        "t2_echo_us": null,
+        "thermal_population": 0.0,
+        "calibrations": [
+          {
+            "gate": "x",
+            "duration_ns": 24.0,
+            "sigma_ns": 6.0,
+            "amplitude": 0.12,
+            "beta_ns": 0.0,
+            "phase_rad": 0.0
+          }
+        ]
+      },
+      {
+        "index": 1,
+        "frequency_hz": 4200000000.0,
+        "anharmonicity_hz": null,
+        "t1_us": 50.0,
+        "t2_star_us": 30.0,
+        "label": "",
+        "drive": null,
+        "readout": null,
+        "t2_echo_us": null,
+        "thermal_population": 0.0,
+        "calibrations": [
+          {
+            "gate": "x",
+            "duration_ns": 24.0,
+            "sigma_ns": 6.0,
+            "amplitude": 0.12,
+            "beta_ns": 0.0,
+            "phase_rad": 0.0
+          }
+        ]
+      }
+    ],
+    "couplings": [],
+    "residual_zz": [],
+    "layout": [
+      0,
+      1
+    ],
+    "clock_ghz": 2.0,
+    "control_system": {
+      "controllers": [
+        {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": null,
+          "waveform_memory_samples": null,
+          "max_frequencies_per_line": null,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudits": [
+                0,
+                1
+              ],
+              "broadcast": true,
+              "frequency_hz": 4200000000.0,
+              "name": "red"
+            }
+          ],
+          "readout_lines": [
+            0,
+            1
+          ],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        }
+      ],
+      "links": {},
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "line_switch_penalty_cycles": 0
+    }
+  },
+  "consistent_events": [
+    {
+      "line": 0,
+      "qudits": [
+        0,
+        1
+      ],
+      "duration_cycles": 48,
+      "frequency_hz": 4200000000.0,
+      "center": [
+        0.12,
+        -0.0
+      ]
+    }
+  ],
+  "inconsistent_system": {
+    "format": "cudaq-pulse.system/1",
+    "written_by": "cudaq-pulse 0.1.dev4444",
+    "name": "Broadcast calibration consensus",
+    "model": {
+      "kind": "transmon"
+    },
+    "attribution": "",
+    "qudits": [
+      {
+        "index": 0,
+        "frequency_hz": 4200000000.0,
+        "anharmonicity_hz": null,
+        "t1_us": 50.0,
+        "t2_star_us": 30.0,
+        "label": "",
+        "drive": null,
+        "readout": null,
+        "t2_echo_us": null,
+        "thermal_population": 0.0,
+        "calibrations": [
+          {
+            "gate": "x",
+            "duration_ns": 24.0,
+            "sigma_ns": 6.0,
+            "amplitude": 0.12,
+            "beta_ns": 0.0,
+            "phase_rad": 0.0
+          }
+        ]
+      },
+      {
+        "index": 1,
+        "frequency_hz": 4200000000.0,
+        "anharmonicity_hz": null,
+        "t1_us": 50.0,
+        "t2_star_us": 30.0,
+        "label": "",
+        "drive": null,
+        "readout": null,
+        "t2_echo_us": null,
+        "thermal_population": 0.0,
+        "calibrations": [
+          {
+            "gate": "x",
+            "duration_ns": 24.0,
+            "sigma_ns": 6.0,
+            "amplitude": 0.16,
+            "beta_ns": 0.0,
+            "phase_rad": 0.0
+          }
+        ]
+      }
+    ],
+    "couplings": [],
+    "residual_zz": [],
+    "layout": [
+      0,
+      1
+    ],
+    "clock_ghz": 2.0,
+    "control_system": {
+      "controllers": [
+        {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": null,
+          "waveform_memory_samples": null,
+          "max_frequencies_per_line": null,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudits": [
+                0,
+                1
+              ],
+              "broadcast": true,
+              "frequency_hz": 4200000000.0,
+              "name": "red"
+            }
+          ],
+          "readout_lines": [
+            0,
+            1
+          ],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        }
+      ],
+      "links": {},
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "line_switch_penalty_cycles": 0
+    }
+  }
+}
