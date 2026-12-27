@@ -54,7 +54,7 @@ implementation: simulation and emulation run it in place of the service.
 
 .. lang-only:: rust
 
-   The Rust builder declares the wire types and link index directly. A
+   The Rust example declares the wire types and link index directly. A
    declaration gives the scheduler the service's latency and result shape.
 
 A parameter is one of:
