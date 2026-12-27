@@ -936,6 +936,7 @@ impl QuantumSystem {
 }
 
 /// A sequence of logical qudits from a system, retaining their carrier IDs.
+#[doc = include_str!("python_links/system/Register.md")]
 pub struct Register<'a> {
     system: &'a QuantumSystem,
     carriers: Vec<i64>,

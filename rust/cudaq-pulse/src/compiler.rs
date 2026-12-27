@@ -64,6 +64,7 @@ impl Schedule {
 
 /// A pass in the Pulse optimization pipeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[doc = include_str!("python_links/compiler/Pass.md")]
 pub enum Pass {
     /// Verify Pulse operations and their constraints.
     Verify,
