@@ -754,11 +754,14 @@ def timed_period(q0, q1):
         "line_containers": oracle(line_containers, list(target.qudits[:2]), target),
         "time_arithmetic": oracle(time_arithmetic, [target.qudits[0]], target),
         "chosen_numeric_outcomes": oracle(chosen_numeric_outcomes, [target.qudits[0]], target),
-        "definition_call": oracle(
-            definition_call,
-            [target_with_definition.qudits[0], Parameter("amplitude", 0, "f64")],
-            target_with_definition,
-        ),
+        "definition_call": {
+            **oracle(
+                definition_call,
+                [target_with_definition.qudits[0], Parameter("amplitude", 0, "f64")],
+                target_with_definition,
+            ),
+            "calibration_definitions": dict(target_with_definition.mlir_definitions),
+        },
         "loop_leave": oracle(loop_leave, [target.qudits[0]], target, loop_exit=True),
         "aliased_condition": oracle(aliased_condition, [target.qudits[0]], target),
         "settled_arms": oracle(settled_arms, [target.qudits[0]], target),

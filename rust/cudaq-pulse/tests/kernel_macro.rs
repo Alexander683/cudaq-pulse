@@ -14,15 +14,24 @@ fn words(record: impl FnOnce(&mut KernelBuilder<'_>) -> BuildResult<()>) -> Buil
     Ok(builder.words()?.to_vec())
 }
 
+fn python_oracle() -> serde_json::Value {
+    serde_json::from_str(include_str!("builder_oracle.json")).unwrap()
+}
+
 fn python_words(case: &str) -> Vec<i64> {
-    let oracle: serde_json::Value =
-        serde_json::from_str(include_str!("builder_oracle.json")).unwrap();
-    oracle[case]["packed_words"]
+    python_oracle()[case]["packed_words"]
         .as_array()
         .unwrap()
         .iter()
         .map(|word| word.as_i64().unwrap())
         .collect()
+}
+
+fn surface_target() -> pulse::Target {
+    pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -371,14 +380,14 @@ fn fixed_and_runtime_registers_match_python_in_carrier_order() -> BuildResult<()
 }
 
 #[pulse::kernel]
-fn measure_and_react(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let waveform = k.square(40, 0.05)?;
-    if k.readout(&mut readout, waveform)? {
-        let correction = k.square(20, 0.5)?;
-        k.drive(&mut drive, correction)?;
+fn measure_and_react() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let waveform = square(40, 0.05)?;
+    if readout(&mut acquisition, waveform)? {
+        let correction = square(20, 0.5)?;
+        drive(&mut control, correction)?;
     }
     Ok(())
 }
@@ -399,9 +408,11 @@ fn feedback_measurement_matches_builder() -> BuildResult<()> {
             Ok(())
         })
     })?;
-    let observed = words(measure_and_react)?;
+    let target = surface_target();
+    let program = measure_and_react(&target)?;
+    let observed = program.packed_words();
     assert_eq!(observed, expected);
-    packed_opcodes::report("measure_and_react", &observed);
+    packed_opcodes::report("measure_and_react", observed);
     Ok(())
 }
 
@@ -544,15 +555,10 @@ fn bare_repetition(order: &mut Vec<&'static str>, rounds: i64) -> BuildResult<()
 
 #[test]
 fn bare_kernel_records_branches_and_nested_operations() -> BuildResult<()> {
-    let target = pulse::Target::from_json(include_str!(
-        "../../../tests/parity/targets/transmon_surface17.json"
-    ))
-    .unwrap();
-    let mut legacy = KernelBuilder::for_target(&target);
-    measure_and_react(&mut legacy)?;
+    let target = surface_target();
     assert_eq!(
         bare_feedback(&target, 0, &[40])?.packed_words(),
-        legacy.words()?
+        measure_and_react(&target)?.packed_words()
     );
 
     let mut order = Vec::new();
@@ -574,23 +580,23 @@ fn bare_kernel_records_branches_and_nested_operations() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn conditional_calibration(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let probe = k.square(40, 0.05)?;
-    let first = k.readout(&mut readout, probe)?;
-    let second = k.readout(&mut readout, probe)?;
+fn conditional_calibration() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let probe = square(40, 0.05)?;
+    let first = readout(&mut acquisition, probe)?;
+    let second = readout(&mut acquisition, probe)?;
     let low = Chosen::select(first, Chosen::value(1), Chosen::value(0))?;
     let high = Chosen::select(second, Chosen::value(2), Chosen::value(0))?;
     let __pulse_taken = true;
     if (low + high)?.eq(2) {
         if __pulse_taken {
-            let correction = k.square(20, 0.5)?;
-            k.drive(&mut drive, correction)?;
+            let correction = square(20, 0.5)?;
+            drive(&mut control, correction)?;
         }
     } else if first {
-        k.wait(&mut drive, 20)?;
+        wait(&mut control, 20)?;
     }
     Ok(())
 }
@@ -620,96 +626,102 @@ fn chosen_calibration_matches_builder() -> BuildResult<()> {
             Ok(())
         })
     })?;
-    let observed = words(conditional_calibration)?;
+    let target = surface_target();
+    let program = conditional_calibration(&target)?;
+    let observed = program.packed_words();
     assert_eq!(observed, expected);
-    packed_opcodes::report("conditional_calibration", &observed);
+    packed_opcodes::report("conditional_calibration", observed);
     Ok(())
 }
 
 #[pulse::kernel]
-fn selected_amplitude(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let probe = k.square(40, 0.05)?;
-    let measured = k.readout(&mut readout, probe)?;
+fn selected_amplitude() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let probe = square(40, 0.05)?;
+    let measured = readout(&mut acquisition, probe)?;
     let amplitude = if measured { 0.3 } else { 0.1 };
-    let waveform = k.square(20, amplitude)?;
-    k.drive(&mut drive, waveform)
+    let waveform = square(20, amplitude)?;
+    drive(&mut control, waveform)
 }
 
 #[test]
 fn expression_choices_match_python() -> BuildResult<()> {
-    let observed = words(selected_amplitude)?;
+    let target = surface_target();
+    let program = selected_amplitude(&target)?;
+    let observed = program.packed_words();
     assert_eq!(observed, python_words("selected_amplitude"));
-    packed_opcodes::report("selected_amplitude", &observed);
+    packed_opcodes::report("selected_amplitude", observed);
     Ok(())
 }
 
 #[pulse::kernel]
-fn joined_amplitude(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let probe = k.square(40, 0.05)?;
-    let measured = k.readout(&mut readout, probe)?;
+fn joined_amplitude() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let probe = square(40, 0.05)?;
+    let measured = readout(&mut acquisition, probe)?;
     let amplitude;
     if measured {
         amplitude = 0.3;
     } else {
         amplitude = 0.1;
     }
-    let pulse = k.square(20, amplitude)?;
-    k.drive(&mut drive, pulse)
+    let pulse = square(20, amplitude)?;
+    drive(&mut control, pulse)
 }
 
 #[pulse::kernel]
-fn joined_amplitude_and_phase(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let probe = k.square(40, 0.05)?;
-    let measured = k.readout(&mut readout, probe)?;
+fn joined_amplitude_and_phase() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let probe = square(40, 0.05)?;
+    let measured = readout(&mut acquisition, probe)?;
     let values = if measured { (0.3, 0.25) } else { (0.1, 0.125) };
-    k.set_phase(drive.tone(), values.map(|value| value.1))?;
-    let pulse = k.square(20, values.map(|value| value.0))?;
-    k.drive(&mut drive, pulse)
+    set_phase(control.tone(), values.map(|value| value.1))?;
+    let pulse = square(20, values.map(|value| value.0))?;
+    drive(&mut control, pulse)
 }
 
 #[test]
 fn joins_a_local_assigned_in_both_recorded_arms() -> BuildResult<()> {
-    for (case, observed) in [
-        ("joined_amplitude", words(joined_amplitude)?),
+    let target = surface_target();
+    for (case, program) in [
+        ("joined_amplitude", joined_amplitude(&target)?),
         (
             "joined_amplitude_and_phase",
-            words(joined_amplitude_and_phase)?,
+            joined_amplitude_and_phase(&target)?,
         ),
     ] {
+        let observed = program.packed_words();
         assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        packed_opcodes::report(case, observed);
     }
     Ok(())
 }
 
 #[pulse::kernel]
-fn chosen_match(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let mut readout = k.readout_line(&qudit)?;
-    let probe = k.square(40, 0.05)?;
-    let first = k.readout(&mut readout, probe)?;
-    let second = k.readout(&mut readout, probe)?;
+fn chosen_match() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let mut acquisition = readout_line(&qudit)?;
+    let probe = square(40, 0.05)?;
+    let first = readout(&mut acquisition, probe)?;
+    let second = readout(&mut acquisition, probe)?;
     let low = if first { 1 } else { 0 };
     let high = if second { 2 } else { 0 };
     match (low + high)? {
         1 | 2 => {
-            let pulse = k.square(20, 0.25)?;
-            k.drive(&mut drive, pulse)?;
+            let pulse = square(20, 0.25)?;
+            drive(&mut control, pulse)?;
         }
-        2 | 3 => k.wait(&mut drive, 20)?,
+        2 | 3 => wait(&mut control, 20)?,
         _ => {
-            let pulse = k.square(20, 0.125)?;
-            k.drive(&mut drive, pulse)?;
+            let pulse = square(20, 0.125)?;
+            drive(&mut control, pulse)?;
         }
     }
     Ok(())
@@ -736,10 +748,12 @@ fn literal_match_uses_first_arm_and_matches_python() -> BuildResult<()> {
             k.drive(&mut drive, pulse)
         })
     })?;
-    let observed = words(chosen_match)?;
+    let target = surface_target();
+    let program = chosen_match(&target)?;
+    let observed = program.packed_words();
     assert_eq!(observed, expected);
     assert_eq!(observed, python_words("match_chosen"));
-    packed_opcodes::report("match_chosen", &observed);
+    packed_opcodes::report("match_chosen", observed);
     Ok(())
 }
 
@@ -1445,59 +1459,61 @@ fn waveform_expectation_acquisition_and_classical_examples_match_python() -> Bui
 }
 
 #[pulse::kernel]
-fn timed_rounds(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    k.limit_cycles(120)?;
-    let q0 = k.qudit(0)?;
-    let q1 = k.qudit(1)?;
-    let mut d0 = k.drive_line(&q0)?;
-    let mut d1 = k.drive_line(&q1)?;
-    let pulse = k.square(40, 0.1)?;
+fn timed_rounds() -> BuildResult<()> {
+    limit_cycles(120)?;
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut d0 = drive_line(&q0)?;
+    let mut d1 = drive_line(&q1)?;
+    let pulse = square(40, 0.1)?;
     for _ in 0..3 {
-        k.drive(&mut d0, pulse)?;
-        k.sync(&mut [(&mut d0).into(), (&mut d1).into()])?;
-        k.round_period_at(60, "m3_builder_oracle.py", 9)?;
+        drive(&mut d0, pulse)?;
+        sync(&mut d0, &mut d1)?;
+        round_period_at(60, "m3_builder_oracle.py", 9)?;
     }
     Ok(())
 }
 
 #[pulse::kernel]
-fn baseband_coupling(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(14)?;
-    k.limit_cycles(120)?;
-    let mut flux = k.coupling_line(&[qudit])?;
-    let mut drive = k.drive_line(&qudit)?;
-    k.name_line(&mut flux, "flux")?;
-    k.name_line(&mut drive, "d")?;
+fn baseband_coupling() -> BuildResult<()> {
+    let qudit = qudit(14)?;
+    limit_cycles(120)?;
+    let mut flux = coupling_line(&[qudit])?;
+    let mut control = drive_line(&qudit)?;
+    name_line(&mut flux, "flux")?;
+    name_line(&mut control, "d")?;
     for _ in 0..3 {
-        let pulse = k.square(20, 0.25)?;
-        k.drive_coupling(&mut flux, pulse)?;
-        k.wait(&mut drive, 4)?;
-        k.sync(&mut [(&mut flux).into(), (&mut drive).into()])?;
+        let pulse = square(20, 0.25)?;
+        drive_coupling(&mut flux, pulse)?;
+        wait(&mut control, 4)?;
+        sync(&mut flux, &mut control)?;
     }
     Ok(())
 }
 
 #[test]
 fn line_synchronization_keeps_fixed_rounds_rolled() -> BuildResult<()> {
-    for (case, observed) in [
-        ("timed_period", words(timed_rounds)?),
-        ("baseband_coupling", words(baseband_coupling)?),
+    let target = surface_target();
+    for (case, program) in [
+        ("timed_period", timed_rounds(&target)?),
+        ("baseband_coupling", baseband_coupling(&target)?),
     ] {
+        let observed = program.packed_words();
         assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        packed_opcodes::report(case, observed);
     }
     Ok(())
 }
 
 #[pulse::kernel]
-fn move_sites(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
+fn move_sites() -> BuildResult<()> {
     use pulse::SiteMove;
 
-    let q0 = k.qudit(0)?;
-    let q1 = k.qudit(1)?;
-    let mut mover = k.move_line(0)?;
-    let mut drive = k.drive_line(&q0)?;
-    k.move_qudits(
+    let q0 = qudit(0)?;
+    let q1 = qudit(1)?;
+    let mut mover = move_line(0)?;
+    let mut control = drive_line(&q0)?;
+    move_qudits(
         &mut mover,
         &[
             SiteMove {
@@ -1513,8 +1529,8 @@ fn move_sites(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
         ],
         6,
     )?;
-    k.sync(&mut pulse::lines![&mut mover, &mut drive])?;
-    k.move_qudits(
+    sync(&mut mover, &mut control)?;
+    move_qudits(
         &mut mover,
         &[
             SiteMove {
@@ -1533,90 +1549,94 @@ fn move_sites(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn numbered_sites(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let pulse = k.square(20, 0.25)?;
-    k.drive(&mut drive, pulse)?;
-    k.record_site(0)?;
-    k.wait(&mut drive, 4)?;
-    k.record_site(1)?;
-    k.shift_phase(drive.tone(), 0.5)?;
-    k.record_site(2)
+fn numbered_sites() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let pulse = square(20, 0.25)?;
+    drive(&mut control, pulse)?;
+    record_site(0)?;
+    wait(&mut control, 4)?;
+    record_site(1)?;
+    shift_phase(control.tone(), 0.5)?;
+    record_site(2)
 }
 
 #[pulse::kernel]
-fn named_envelope(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    k.named_custom(12, "legacy_envelope")?;
+fn named_envelope() -> BuildResult<()> {
+    named_custom(12, "legacy_envelope")?;
     Ok(())
 }
 
 #[test]
 fn motion_site_and_named_envelope_records_survive_macro_lowering() -> BuildResult<()> {
-    let mut moving = KernelBuilder::new(1.0)?;
-    move_sites(&mut moving)?;
-    for (case, observed) in [
-        ("motion", moving.words()?.to_vec()),
-        ("numbered_sites", words(numbered_sites)?),
-        ("legacy_callback", words(named_envelope)?),
+    let atoms = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/atom_array.json"
+    ))
+    .unwrap();
+    let transmons = surface_target();
+    for (case, program) in [
+        ("motion", move_sites(&atoms)?),
+        ("numbered_sites", numbered_sites(&transmons)?),
+        ("legacy_callback", named_envelope(&transmons)?),
     ] {
+        let observed = program.packed_words();
         assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        packed_opcodes::report(case, observed);
     }
     Ok(())
 }
 
 #[pulse::kernel]
-fn rounded_wait(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    k.set_phase(drive.tone(), 0.25)?;
-    k.set_frequency(drive.tone(), 5.05e9)?;
+fn rounded_wait() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    set_phase(control.tone(), 0.25)?;
+    set_frequency(control.tone(), 5.05e9)?;
     let gap = pulse::Param::<f64>::new(0, "gap");
-    k.variable_wait(&mut drive, gap.expr().ceil().max(1.0), 0, Some(40))?;
-    let pulse = k.square(20, 0.2)?;
-    k.drive(&mut drive, pulse)
+    variable_wait(&mut control, gap.expr().ceil().max(1.0), 0, Some(40))?;
+    let pulse = square(20, 0.2)?;
+    drive(&mut control, pulse)
 }
 
 #[pulse::kernel]
-fn alternate_tone(k: &mut KernelBuilder<'_>, frequency: f64) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut line = k.drive_line(&qudit)?;
-    let pulse = k.square(20, 0.2)?;
-    let tone = k.tone(frequency, 0.0)?;
-    k.drive_with_tone(&mut line, pulse, tone)
+fn alternate_tone(frequency: f64) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let pulse = square(20, 0.2)?;
+    let tone = tone(frequency, 0.0)?;
+    drive_with_tone(&mut line, pulse, tone)
 }
 
 #[pulse::kernel]
-fn cat_coupling(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let storage = k.qudit(0)?;
-    let buffer = k.qudit(1)?;
-    let mut line = k.coupling_line(&[buffer, storage])?;
-    let mut drive = k.drive_line(&buffer)?;
-    k.sync(&mut pulse::lines![&mut line, &mut drive])?;
+fn cat_coupling() -> BuildResult<()> {
+    let storage = qudit(0)?;
+    let buffer = qudit(1)?;
+    let mut line = coupling_line(&[buffer, storage])?;
+    let mut control = drive_line(&buffer)?;
+    sync(&mut line, &mut control)?;
     let pump = pulse::Param::<f64>::new(0, "pump");
-    let waveform = k.gaussian_square(
+    let waveform = gaussian_square(
         pulse::NS.checked_scale(200.0)?,
         &pump,
         pulse::NS.checked_scale(8.0)?,
         pulse::NS.checked_scale(160.0)?,
     )?;
-    let tone = k.coupling_tone(
+    let tone = coupling_tone(
         &line,
         pulse::CouplingPump {
             frequency_hz: 1e9,
             followers: [(0, 2), (1, -1)],
         },
     )?;
-    k.drive_coupling_with_tone(&mut line, waveform, tone)?;
-    let waveform = k.square(pulse::NS.checked_scale(200.0)?, 0.1)?;
-    k.drive(&mut drive, waveform)
+    drive_coupling_with_tone(&mut line, waveform, tone)?;
+    let waveform = square(pulse::NS.checked_scale(200.0)?, 0.1)?;
+    drive(&mut control, waveform)
 }
 
 #[pulse::kernel]
-fn call_definition(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
+fn call_definition() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
     let definition = pulse::Definition {
         name: "oracle_measure",
         value_types: &[pulse::NumericType::F64],
@@ -1629,33 +1649,38 @@ fn call_definition(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
         readouts: 1,
     };
     let amplitude = pulse::Param::<f64>::new(0, "amplitude");
-    let measurements = k.call(&definition, &[qudit], &[amplitude.expr()])?;
+    let measurements = call(&definition, &[qudit], &[amplitude.expr()])?;
     if measurements[0] {
-        let pulse = k.square(20, 0.25)?;
-        k.drive(&mut drive, pulse)?;
+        let pulse = square(20, 0.25)?;
+        drive(&mut control, pulse)?;
     }
     Ok(())
 }
 
 #[test]
 fn timed_tones_and_calibration_calls_match_python() -> BuildResult<()> {
-    let target = pulse::Target::from_json(include_str!(
-        "../../../tests/parity/targets/transmon_surface17.json"
-    ))
-    .unwrap();
-    let tones = target.line_tones(0, pulse::LineRole::Drive).unwrap();
-    let mut transmon = KernelBuilder::for_target(&target);
-    alternate_tone(&mut transmon, tones.frequencies_hz[&[1, 2]])?;
-    let mut cat = KernelBuilder::new(1.0)?;
-    cat_coupling(&mut cat)?;
-    for (case, observed) in [
-        ("retune_and_wait", words(rounded_wait)?),
-        ("alternate_transition", transmon.words()?.to_vec()),
-        ("coupling_lines_cat_qubits", cat.words()?.to_vec()),
-        ("definition_call", words(call_definition)?),
+    let transmons = surface_target();
+    let cats =
+        pulse::Target::from_json(include_str!("../../../tests/parity/targets/cat_chain.json"))
+            .unwrap();
+    let mut calibrated: serde_json::Value =
+        serde_json::from_str(&transmons.canonical_json()).unwrap();
+    calibrated["calibration_definitions"] =
+        python_oracle()["definition_call"]["calibration_definitions"].clone();
+    let calibrated = pulse::Target::from_json(calibrated.to_string()).unwrap();
+    let tones = transmons.line_tones(0, pulse::LineRole::Drive).unwrap();
+    for (case, program) in [
+        ("retune_and_wait", rounded_wait(&transmons)?),
+        (
+            "alternate_transition",
+            alternate_tone(&transmons, tones.frequencies_hz[&[1, 2]])?,
+        ),
+        ("coupling_lines_cat_qubits", cat_coupling(&cats)?),
+        ("definition_call", call_definition(&calibrated)?),
     ] {
+        let observed = program.packed_words();
         assert_eq!(observed, python_words(case), "{case}");
-        packed_opcodes::report(case, &observed);
+        packed_opcodes::report(case, observed);
     }
     Ok(())
 }
@@ -1755,14 +1780,14 @@ fn empty_condition_repeat_retains_its_initial_value() -> BuildResult<()> {
 }
 
 #[pulse::kernel]
-fn refocus(k: &mut KernelBuilder<'_>, rounds: usize) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
-    let waveform = k.square(40, 0.047)?;
-    k.wait(&mut drive, 100)?;
+fn refocus(rounds: usize) -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
+    let waveform = square(40, 0.047)?;
+    wait(&mut control, 100)?;
     for _ in 0..rounds {
-        k.drive(&mut drive, waveform)?;
-        k.wait(&mut drive, 200)?;
+        drive(&mut control, waveform)?;
+        wait(&mut control, 200)?;
     }
     Ok(())
 }
@@ -1889,9 +1914,10 @@ fn explicit_loop_modes_match_recorded_and_expanded_measured_bodies() -> BuildRes
 
 #[test]
 fn counted_loops_follow_the_python_trace_threshold() -> BuildResult<()> {
+    let target = surface_target();
     for rounds in [0, 4] {
         assert_eq!(
-            words(|k| refocus(k, rounds))?,
+            refocus(&target, rounds)?.packed_words(),
             words(|k| refocus_unrolled(k, rounds))?
         );
     }
@@ -1905,16 +1931,17 @@ fn counted_loops_follow_the_python_trace_threshold() -> BuildResult<()> {
         .iter()
         .map(|word| word.as_i64().unwrap())
         .collect::<Vec<_>>();
-    let observed = words(|k| refocus(k, 8))?;
+    let program = refocus(&target, 8)?;
+    let observed = program.packed_words();
     assert_eq!(observed, expected);
-    packed_opcodes::report("cpmg", &observed);
+    packed_opcodes::report("cpmg", observed);
     Ok(())
 }
 
 #[pulse::kernel]
-fn indexed_and_carried_loops(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
-    let qudit = k.qudit(0)?;
-    let mut drive = k.drive_line(&qudit)?;
+fn indexed_and_carried_loops() -> BuildResult<()> {
+    let qudit = qudit(0)?;
+    let mut control = drive_line(&qudit)?;
     for index in 0..9 {
         if index == 2 {
             continue;
@@ -1922,11 +1949,11 @@ fn indexed_and_carried_loops(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
         if index == 5 {
             break;
         }
-        k.wait(&mut drive, index + 1)?;
+        wait(&mut control, index + 1)?;
     }
     let mut duration = 30;
     for _ in 0..9 {
-        k.wait(&mut drive, duration)?;
+        wait(&mut control, duration)?;
         duration *= 2;
     }
     Ok(())
@@ -1934,7 +1961,9 @@ fn indexed_and_carried_loops(k: &mut KernelBuilder<'_>) -> BuildResult<()> {
 
 #[test]
 fn counted_loops_keep_index_and_carried_state_in_rust() -> BuildResult<()> {
-    let observed = words(indexed_and_carried_loops)?;
+    let target = surface_target();
+    let program = indexed_and_carried_loops(&target)?;
+    let observed = program.packed_words();
     let expected = words(|k| {
         let qudit = k.qudit(0)?;
         let mut drive = k.drive_line(&qudit)?;
