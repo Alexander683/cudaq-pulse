@@ -108,7 +108,7 @@ impl PreparedSpecialization {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cudaq_pulse::{Module, ReadOptions, export::ExportOptions};
+    use cudaq_pulse::{DEFAULT_PASSES, Module, Pass, ReadOptions, export::ExportOptions};
     use serde_json::Value;
 
     #[test]
@@ -127,9 +127,30 @@ mod tests {
             let row = &reference[name];
             assert_eq!(row["repetitions"], case.repetitions(), "{name}");
             let prepared = PreparedSpecialization::new(case);
+            let kernel = match case {
+                SpecializationCase::Amplitude => _amplitude(&target),
+                SpecializationCase::LengthAndAmplitude => {
+                    _length_and_amplitude(&target, target.clock_ghz())
+                }
+            }
+            .unwrap();
+            let mut passes = vec![Pass::Verify];
+            passes.extend_from_slice(DEFAULT_PASSES);
+            let full = PreparedSpecialization {
+                case,
+                compiled: compile(
+                    &kernel,
+                    &CompileOptions {
+                        passes: &passes,
+                        ..CompileOptions::default()
+                    },
+                )
+                .unwrap(),
+            };
             for (index, expected) in row["mlir"].as_array().unwrap().iter().enumerate() {
                 let expected = expected.as_str().unwrap();
                 let actual = prepared.print(index);
+                assert_eq!(actual, full.print(index), "{name} repetition {index}");
                 if index == 0 {
                     assert_eq!(row["sizes"]["mlir_bytes"], expected.len(), "{name}");
                 }

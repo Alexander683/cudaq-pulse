@@ -141,6 +141,27 @@ CQP_API cqp_status cqp_module_place_qudits(cqp_module module,
 CQP_API cqp_status cqp_module_specialize_placed(
     cqp_module module, cqp_span_f64 floats, cqp_span_i64 integers,
     const cqp_qudit_placement *placement, cqp_module *out);
+
+/* Find the single f64 main argument used only as a real amplitude of square
+ * or Gaussian pulses in a flat function. The index counts all main arguments
+ * and is -1 when no such candidate exists. The play count gives the number
+ * of drives and readouts using a waveform with that amplitude. */
+CQP_API cqp_status cqp_module_amplitude_argument(cqp_module module,
+                                                 int64_t *out_index,
+                                                 size_t *out_plays);
+
+/* Clone a verified concrete schedule and replace the unique f64 constant
+ * whose value matches previous and whose real-amplitude uses reach the
+ * expected count of drives and readouts. The schedule is retained. Return
+ * a null handle on a successful call when substitution is inapplicable.
+ * A non-null result is independently owned. Run any hardware-specific
+ * amplitude checks on the returned module. */
+CQP_API cqp_status cqp_module_rebind_amplitude(cqp_module module,
+                                               double previous,
+                                               double replacement,
+                                               size_t expected_plays,
+                                               cqp_module *out);
+
 typedef struct {
   const char *name;
   int64_t cycles;
