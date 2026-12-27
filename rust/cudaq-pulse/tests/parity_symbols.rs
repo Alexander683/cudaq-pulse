@@ -169,6 +169,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::SweepResult::shape;
     let _ = cudaq_pulse::SweepResult::size;
     let _ = cudaq_pulse::Timing::exact;
+    let _ = cudaq_pulse::TimingBreak::bounds_cycles;
+    let _ = cudaq_pulse::TimingBreak::shift_cycles;
+    let _ = cudaq_pulse::TimingBreak::wait_line;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
@@ -520,10 +523,16 @@ fn parity_public_fields() {
         let _ = &record.first_start_cycles;
     };
     let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.free_lines;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
         let _ = &record.function;
     };
     let _ = |record: &cudaq_pulse::TimingBreak| {
         let _ = &record.held_lines;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.trips;
     };
     let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
         let _ = &record.iteration;
