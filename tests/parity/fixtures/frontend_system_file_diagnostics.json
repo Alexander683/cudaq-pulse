@@ -144,7 +144,11 @@
         "path": "",
         "line": 2,
         "column": 28,
-        "message": "not valid JSON: Expecting property name enclosed in double quotes"
+        "message": "not valid JSON: Expecting property name enclosed in double quotes",
+        "python_3_13_or_later": {
+          "column": 26,
+          "message": "not valid JSON: Illegal trailing comma before end of object"
+        }
       }
     ]
   },
@@ -156,7 +160,11 @@
         "path": "",
         "line": 2,
         "column": 18,
-        "message": "not valid JSON: Expecting value"
+        "message": "not valid JSON: Expecting value",
+        "python_3_13_or_later": {
+          "column": 16,
+          "message": "not valid JSON: Illegal trailing comma before end of array"
+        }
       }
     ]
   },
