@@ -323,11 +323,15 @@ impl KernelBuilder<'_> {
     #[track_caller]
     fn numeric_inner(&mut self, expr: &Expr, expected: NumericType) -> BuildResult<i64> {
         let key = (Arc::as_ptr(&expr.0) as usize, expected);
-        if let Some((_, id)) = self.numeric_values.get(&key) {
+        let node = expr.0.as_ref();
+        // Direct values never enter the expression cache.
+        if !matches!(node, Node::Integer(_) | Node::Float(_) | Node::Answer(..))
+            && let Some((_, id)) = self.numeric_values.get(&key)
+        {
             return Ok(*id);
         }
 
-        let (id, dtype) = match expr.0.as_ref() {
+        let (id, dtype) = match node {
             Node::Integer(value) => {
                 let raw = match expected {
                     NumericType::I64 => *value,

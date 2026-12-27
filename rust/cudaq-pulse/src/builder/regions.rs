@@ -61,9 +61,9 @@ pub(super) enum Location {
     Tone(usize),
 }
 
-struct Snapshot {
-    lines: Vec<i64>,
-    tones: Vec<i64>,
+enum Snapshot {
+    Single { line: i64, tone: i64 },
+    Many { lines: Vec<i64>, tones: Vec<i64> },
 }
 
 #[derive(Clone, Copy)]
@@ -75,10 +75,24 @@ struct LoopCarry {
 }
 
 impl Snapshot {
+    fn lines(&self) -> &[i64] {
+        match self {
+            Self::Single { line, .. } => std::slice::from_ref(line),
+            Self::Many { lines, .. } => lines,
+        }
+    }
+
+    fn tones(&self) -> &[i64] {
+        match self {
+            Self::Single { tone, .. } => std::slice::from_ref(tone),
+            Self::Many { tones, .. } => tones,
+        }
+    }
+
     fn id(&self, location: Location) -> i64 {
         match location {
-            Location::Line(index) => self.lines[index],
-            Location::Tone(index) => self.tones[index],
+            Location::Line(index) => self.lines()[index],
+            Location::Tone(index) => self.tones()[index],
         }
     }
 }
@@ -496,7 +510,13 @@ impl KernelBuilder<'_> {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot {
+        if let ([line], [tone]) = (self.lines.as_slice(), self.tones.as_slice()) {
+            return Snapshot::Single {
+                line: line.id,
+                tone: tone.id,
+            };
+        }
+        Snapshot::Many {
             lines: self.lines.iter().map(|line| line.id).collect(),
             tones: self.tones.iter().map(|tone| tone.id).collect(),
         }
@@ -504,20 +524,20 @@ impl KernelBuilder<'_> {
 
     #[track_caller]
     fn restore(&mut self, snapshot: &Snapshot) {
-        for (line, id) in self.lines.iter_mut().zip(&snapshot.lines) {
+        for (line, id) in self.lines.iter_mut().zip(snapshot.lines()) {
             line.id = *id;
         }
-        for (tone, id) in self.tones.iter_mut().zip(&snapshot.tones) {
+        for (tone, id) in self.tones.iter_mut().zip(snapshot.tones()) {
             tone.id = *id;
         }
     }
 
     fn changed(&self, initial: &Snapshot, first: &Snapshot, second: &Snapshot) -> Vec<Location> {
         // Handles first fetched inside a region cannot be carried from its entry.
-        if first.lines.starts_with(&initial.lines)
-            && second.lines.starts_with(&initial.lines)
-            && first.tones.starts_with(&initial.tones)
-            && second.tones.starts_with(&initial.tones)
+        if first.lines().starts_with(initial.lines())
+            && second.lines().starts_with(initial.lines())
+            && first.tones().starts_with(initial.tones())
+            && second.tones().starts_with(initial.tones())
         {
             return Vec::new();
         }
@@ -527,7 +547,7 @@ impl KernelBuilder<'_> {
             initial.id(location) != first.id(location)
                 || initial.id(location) != second.id(location)
         };
-        for (index, line) in self.lines.iter().take(initial.lines.len()).enumerate() {
+        for (index, line) in self.lines.iter().take(initial.lines().len()).enumerate() {
             if !self.scopes.contains(&line.scope) {
                 continue;
             }
@@ -542,7 +562,7 @@ impl KernelBuilder<'_> {
                 }
             }
         }
-        for (index, tone) in self.tones.iter().take(initial.tones.len()).enumerate() {
+        for (index, tone) in self.tones.iter().take(initial.tones().len()).enumerate() {
             let location = Location::Tone(index);
             if self.scopes.contains(&tone.scope)
                 && differs(location)
