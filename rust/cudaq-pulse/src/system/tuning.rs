@@ -13,6 +13,9 @@ use crate::{
     simulation::Complex64,
 };
 
+mod flux;
+pub use flux::FluxTuning;
+
 /// A tuning curve could not be constructed or evaluated.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -32,6 +35,12 @@ pub enum TuningError {
     NonfiniteValues,
     /// An exchange control requires a unit name.
     MissingUnit,
+    /// A circuit parameter or flux offset is outside its physical range.
+    InvalidFluxParameter(&'static str),
+    /// A frequency falls outside the interval between the two sweet spots.
+    FrequencyOutsideRange(f64),
+    /// The circuit spectrum could not be computed.
+    Spectrum(String),
     /// A requested drive amplitude lies outside the measured curve.
     OutsideTable {
         /// The amplitude on the table's real axis.
@@ -55,6 +64,11 @@ impl fmt::Display for TuningError {
             }
             Self::NonfiniteValues => f.write_str("values must be finite (Hz)"),
             Self::MissingUnit => f.write_str("name the unit of an amplitude, as \"volt\""),
+            Self::InvalidFluxParameter(field) => write!(f, "invalid flux tuning parameter {field}"),
+            Self::FrequencyOutsideRange(hz) => {
+                write!(f, "{} Hz is outside the tuning range", PythonFloat(*hz))
+            }
+            Self::Spectrum(message) => f.write_str(message),
             Self::OutsideTable {
                 amplitude,
                 minimum,
@@ -338,8 +352,14 @@ impl CouplingControl {
 
 #[derive(Clone, Default)]
 pub(super) struct SystemCurves {
-    pub(super) qudits: BTreeMap<i64, Table>,
+    pub(super) qudits: BTreeMap<i64, QuditTuning>,
     pub(super) controls: BTreeMap<[i64; 2], CouplingControl>,
+}
+
+#[derive(Clone)]
+pub(super) enum QuditTuning {
+    Table(Table),
+    Flux(FluxTuning),
 }
 
 impl SystemCurves {
@@ -348,11 +368,16 @@ impl SystemCurves {
             fields["tunings"] = Value::Array(
                 self.qudits
                     .iter()
-                    .map(|(&qudit, table)| {
-                        json!({
+                    .map(|(&qudit, tuning)| match tuning {
+                        QuditTuning::Table(table) => json!({
                             "qudit": qudit, "kind": "table", "amplitudes": table.amplitudes,
                             "values": table.values, "source": table.source,
-                        })
+                        }),
+                        QuditTuning::Flux(flux) => json!({
+                            "qudit": qudit, "kind": "flux", "ec_hz": flux.ec_hz(),
+                            "ej_max_hz": flux.ej_max_hz(), "asymmetry": flux.asymmetry(),
+                            "idle_flux": flux.idle_flux(), "source": flux.source(),
+                        }),
                     })
                     .collect(),
             );

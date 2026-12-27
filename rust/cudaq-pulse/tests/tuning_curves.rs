@@ -5,7 +5,7 @@ use cudaq_pulse::{
     simulation::Complex64,
     system::{
         QuantumSystem, SystemError,
-        tuning::{CouplingControl, ExchangeControl, Table, TuningError},
+        tuning::{CouplingControl, ExchangeControl, FluxTuning, Table, TuningError},
     },
 };
 use serde::Deserialize;
@@ -22,6 +22,7 @@ struct Oracle {
     real: Vec<[f64; 3]>,
     phased: Vec<[f64; 4]>,
     system: SystemOracle,
+    flux: FluxOracle,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +30,7 @@ struct SystemOracle {
     definition: Value,
     serialized: Value,
     tuning_hz: f64,
+    flux_hz: f64,
     control_hz: [f64; 2],
     failures: Vec<InvalidSystemCase>,
 }
@@ -40,6 +42,69 @@ struct InvalidSystemCase {
     problems: Vec<(String, String)>,
 }
 
+#[derive(Deserialize)]
+struct FluxOracle {
+    fields: FluxFields,
+    display: String,
+    points: Vec<[f64; 4]>,
+}
+
+#[derive(Deserialize)]
+struct FluxFields {
+    ec_hz: f64,
+    ej_max_hz: f64,
+    asymmetry: f64,
+    idle_flux: f64,
+}
+
+#[test]
+fn circuit_flux_tuning_matches_python() -> Result<(), Box<dyn std::error::Error>> {
+    let oracle: Oracle =
+        serde_json::from_str(include_str!("../../../tests/parity/tuning_curves.json"))?;
+    let expected = oracle.flux;
+    let fields = expected.fields;
+    let flux = FluxTuning::new(
+        fields.ec_hz,
+        fields.ej_max_hz,
+        fields.asymmetry,
+        fields.idle_flux,
+        "fit",
+    )?;
+    assert_eq!(flux.ec_hz(), fields.ec_hz);
+    assert_eq!(flux.ej_max_hz(), fields.ej_max_hz);
+    assert_eq!(flux.asymmetry(), fields.asymmetry);
+    assert_eq!(flux.idle_flux(), fields.idle_flux);
+    assert_eq!(flux.source(), "fit");
+    assert_eq!(flux.to_string(), expected.display);
+    for [offset, frequency, anharmonicity, inverse] in expected.points {
+        let (observed, delta) = flux.at(offset)?;
+        assert!(
+            (observed - frequency).abs() < 0.01,
+            "{offset}: {observed} vs {frequency}"
+        );
+        assert!(
+            (delta - anharmonicity).abs() < 0.01,
+            "{offset}: {delta} vs {anharmonicity}"
+        );
+        assert_eq!(flux.frequency_at(offset)?, observed);
+        assert_eq!(flux.anharmonicity_at(offset)?, delta);
+        assert!((flux.amplitude_for(frequency)? - inverse).abs() < 1e-9);
+    }
+    assert!(matches!(
+        flux.amplitude_for(1e3),
+        Err(TuningError::FrequencyOutsideRange(_))
+    ));
+    assert_eq!(
+        FluxTuning::new(0.0, 2e10, 0.5, 0.5, ""),
+        Err(TuningError::InvalidFluxParameter("ec_hz"))
+    );
+    assert_eq!(
+        FluxTuning::new(1e8, 2e10, 1.2, 0.5, ""),
+        Err(TuningError::InvalidFluxParameter("asymmetry"))
+    );
+    Ok(())
+}
+
 #[test]
 fn tuning_components_round_trip_python_system_files() -> Result<(), Box<dyn std::error::Error>> {
     let oracle: Oracle =
@@ -49,6 +114,9 @@ fn tuning_components_round_trip_python_system_files() -> Result<(), Box<dyn std:
     let table = system.qudit_tuning(0).unwrap();
     assert_eq!(table.at(-0.25)?, expected.tuning_hz);
     assert!(system.qudit_tuning(2).is_none());
+    assert!(system.qudit_flux_tuning(0).is_none());
+    let flux = system.qudit_flux_tuning(2).unwrap();
+    assert!((flux.frequency_at(-0.25)? - expected.flux_hz).abs() < 0.01);
     let exchange = system.coupling_control(2, 0).unwrap();
     assert!(matches!(exchange, CouplingControl::Exchange(_)));
     assert_eq!(exchange, system.coupling_control(0, 2).unwrap());

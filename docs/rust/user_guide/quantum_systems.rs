@@ -237,14 +237,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert_eq!(flux_options.flux_tunings[0].carrier, 3);
 
-    let exchange_hz = |amplitude: f64| {
-        let [low, high] = [0.0, 0.2];
-        let [idle_hz, high_hz] = [4.0e6, 2.4e7];
-        (low..=high)
-            .contains(&amplitude)
-            .then_some(idle_hz + (high_hz - idle_hz) * (amplitude - low) / (high - low))
-    };
-    assert_eq!(exchange_hz(0.1), Some(1.4e7));
+    use cudaq_pulse::system::tuning::{FluxTuning, Table};
+
+    let flux = FluxTuning::new(1.65e8, 2.6e10, 0.47, 0.5, "")?;
+    let (frequency_hz, _anharmonicity_hz) = flux.at(-0.1)?;
+    assert!((flux.amplitude_for(frequency_hz)? + 0.1).abs() < 1e-9);
+
+    let exchange = Table::new(vec![0.0, 0.2], vec![4.0e6, 2.4e7], "")?;
+    assert_eq!(exchange.at(0.1)?, 1.4e7);
     // [/docs:tuning_tables]
 
     // [docs:exchange_control]

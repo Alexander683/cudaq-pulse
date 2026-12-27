@@ -959,7 +959,18 @@ impl QuantumSystem {
 
     /// Measured frequency curve for a physical qudit.
     pub fn qudit_tuning(&self, carrier: i64) -> Option<&tuning::Table> {
-        self.tuning_curves.qudits.get(&carrier)
+        match self.tuning_curves.qudits.get(&carrier)? {
+            tuning::QuditTuning::Table(table) => Some(table),
+            tuning::QuditTuning::Flux(_) => None,
+        }
+    }
+
+    /// Circuit model for a flux-tunable physical qudit.
+    pub fn qudit_flux_tuning(&self, carrier: i64) -> Option<&tuning::FluxTuning> {
+        match self.tuning_curves.qudits.get(&carrier)? {
+            tuning::QuditTuning::Flux(flux) => Some(flux),
+            tuning::QuditTuning::Table(_) => None,
+        }
     }
 
     /// Measured exchange control for a pair, in either order.

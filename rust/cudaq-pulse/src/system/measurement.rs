@@ -374,47 +374,63 @@ impl MeasurementCalibration {
     }
 }
 
-struct Circuit {
-    ec_hz: f64,
-    ej_max_hz: f64,
-    asymmetry: f64,
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Circuit {
+    pub(super) ec_hz: f64,
+    pub(super) ej_max_hz: f64,
+    pub(super) asymmetry: f64,
 }
 
 impl Circuit {
-    fn josephson_energy(&self, flux: f64) -> f64 {
+    pub(super) fn josephson_energy(&self, flux: f64) -> f64 {
         let x = std::f64::consts::PI * flux;
         self.ej_max_hz * (x.cos().powi(2) + self.asymmetry.powi(2) * x.sin().powi(2)).sqrt()
     }
 
     fn transition(&self, flux: f64) -> Result<(f64, f64), SystemError> {
-        dressing::transmon_transition(self.ec_hz, self.josephson_energy(flux))
+        self.raw_transition(flux)
             .map_err(|error| invalid("calibration", error.to_string()))
     }
 
     fn flux_for(&self, frequency_hz: f64) -> Result<f64, SystemError> {
+        self.invert_frequency(frequency_hz)
+            .map_err(|error| invalid("calibration", error.to_string()))?
+            .ok_or_else(|| {
+                invalid(
+                    "calibration",
+                    "the requested frequency is outside the calibrated tuning range",
+                )
+            })
+    }
+
+    pub(super) fn raw_transition(&self, flux: f64) -> Result<(f64, f64), dressing::SpectrumError> {
+        dressing::transmon_transition(self.ec_hz, self.josephson_energy(flux))
+    }
+
+    pub(super) fn invert_frequency(
+        &self,
+        frequency_hz: f64,
+    ) -> Result<Option<f64>, dressing::SpectrumError> {
         let (mut low, mut high) = (0.0, 0.5);
-        let f_low = self.transition(low)?.0;
-        let f_high = self.transition(high)?.0;
+        let f_low = self.raw_transition(low)?.0;
+        let f_high = self.raw_transition(high)?.0;
         for (flux, edge) in [(low, f_low), (high, f_high)] {
             if (frequency_hz - edge).abs() < 1.0 {
-                return Ok(flux);
+                return Ok(Some(flux));
             }
         }
         if !(f_low.min(f_high)..=f_low.max(f_high)).contains(&frequency_hz) {
-            return Err(invalid(
-                "calibration",
-                "the requested frequency is outside the calibrated tuning range",
-            ));
+            return Ok(None);
         }
         while high - low > 1e-9 {
             let mid = 0.5 * (low + high);
-            if (self.transition(mid)?.0 - frequency_hz) * (f_low - frequency_hz) > 0.0 {
+            if (self.raw_transition(mid)?.0 - frequency_hz) * (f_low - frequency_hz) > 0.0 {
                 low = mid;
             } else {
                 high = mid;
             }
         }
-        Ok(0.5 * (low + high))
+        Ok(Some(0.5 * (low + high)))
     }
 }
 

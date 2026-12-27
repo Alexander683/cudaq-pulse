@@ -518,11 +518,12 @@ control does.
 
 .. lang-only:: rust
 
-   The Rust CPU simulator accepts measured frequency and anharmonicity
-   samples as a ``SampledFluxTuning``. Give samples in increasing amplitude
-   order that cover zero and every played amplitude. For a real exchange
-   control, interpolate the exchange in Hz between the measured amplitudes.
-   The example uses the same 4 MHz and 24 MHz endpoints as the Python table.
+   Use ``FluxTuning`` to find the transition frequency and anharmonicity
+   from circuit parameters, or to solve for a flux offset. Supply frequency
+   and anharmonicity samples to the CPU simulator as a ``SampledFluxTuning``.
+   Give samples in increasing amplitude order that cover zero and every
+   played amplitude. For an exchange control, ``Table`` interpolates the
+   exchange in Hz between measured amplitudes.
 
 A tuning gives the qudit's 0-1 frequency in Hz, or the frequency and the
 anharmonicity as a pair (a ``FluxTuning`` gives both); a control gives the

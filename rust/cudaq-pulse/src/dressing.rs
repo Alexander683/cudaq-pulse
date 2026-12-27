@@ -336,6 +336,20 @@ pub(super) fn transmon_transition(ec_hz: f64, ej_hz: f64) -> Result<(f64, f64), 
     Ok((frequency, dipole))
 }
 
+/// The first transition and the anharmonicity in hertz.
+pub(super) fn transmon_tuning(ec_hz: f64, ej_hz: f64) -> Result<(f64, f64), SpectrumError> {
+    let spectrum = transmon_eigensystem(ec_hz, ej_hz)?;
+    let order = spectrum.sorted_columns();
+    let ground = spectrum.values[order[0]];
+    let first = spectrum.values[order[1]] - ground;
+    let second = spectrum.values[order[2]] - ground;
+    let anharmonicity = second - 2.0 * first;
+    if !first.is_finite() || !anharmonicity.is_finite() {
+        return Err(SpectrumError::NonFinite);
+    }
+    Ok((first, anharmonicity))
+}
+
 fn transmon_charge_basis(
     ec_hz: f64,
     ej_hz: f64,

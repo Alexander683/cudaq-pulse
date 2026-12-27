@@ -10,7 +10,10 @@ use crate::{
     formatting::PythonFloat,
     system::{
         Coupling, PhysicalQudit, ProblemKind,
-        tuning::{CouplingControl, ExchangeControl, SystemCurves, Table, TuningError},
+        tuning::{
+            CouplingControl, ExchangeControl, FluxTuning, QuditTuning, SystemCurves, Table,
+            TuningError,
+        },
     },
 };
 
@@ -48,13 +51,14 @@ impl Reader {
                         if let Some(CouplingControl::Table(table)) =
                             self.curve(row, &path, "qudit", false)
                         {
-                            curves.qudits.insert(carrier, table);
+                            curves.qudits.insert(carrier, QuditTuning::Table(table));
                         }
                     }
-                    Some("flux") => self.unsupported(
-                        &format!("{path}.kind"),
-                        "flux tuning requires Python target data",
-                    ),
+                    Some("flux") => {
+                        if let Some(flux) = self.flux_curve(row, &path) {
+                            curves.qudits.insert(carrier, QuditTuning::Flux(flux));
+                        }
+                    }
                     _ => self.invalid(
                         &format!("{path}.kind"),
                         "a system file holds tunings of kind 'flux', 'table'",
@@ -127,6 +131,52 @@ impl Reader {
         curves
     }
 
+    fn flux_curve(&mut self, row: &Map<String, Value>, path: &str) -> Option<FluxTuning> {
+        self.keys(
+            row,
+            path,
+            &[
+                "qudit",
+                "kind",
+                "ec_hz",
+                "ej_max_hz",
+                "asymmetry",
+                "idle_flux",
+                "source",
+            ],
+        );
+        let ec = self.curve_number(row, path, "ec_hz")?;
+        let ej_max = self.curve_number(row, path, "ej_max_hz")?;
+        let asymmetry = self.curve_number(row, path, "asymmetry")?;
+        let idle = self.curve_number(row, path, "idle_flux")?;
+        let source = self.curve_source(row, path)?;
+        match FluxTuning::new(ec, ej_max, asymmetry, idle, source) {
+            Ok(flux) => Some(flux),
+            Err(TuningError::InvalidFluxParameter(field)) => {
+                self.invalid(
+                    &format!("{path}.{field}"),
+                    &format!("invalid flux tuning parameter {field}"),
+                );
+                None
+            }
+            Err(error) => {
+                self.invalid(path, &error.to_string());
+                None
+            }
+        }
+    }
+
+    fn curve_number(&mut self, row: &Map<String, Value>, path: &str, field: &str) -> Option<f64> {
+        let path = format!("{path}.{field}");
+        match row.get(field) {
+            Some(value) => self.number(value, &path),
+            None => {
+                self.invalid(&path, "is missing");
+                None
+            }
+        }
+    }
+
     fn curve(
         &mut self,
         row: &Map<String, Value>,
@@ -147,14 +197,7 @@ impl Reader {
         );
         let amplitudes = self.curve_samples(row, path, "amplitudes")?;
         let values = self.curve_samples(row, path, values_field)?;
-        let source = match row.get("source") {
-            None => "",
-            Some(Value::String(source)) => source.as_str(),
-            Some(_) => {
-                self.invalid(&format!("{path}.source"), "must be a string");
-                return None;
-            }
-        };
+        let source = self.curve_source(row, path)?;
         let value = if exchange {
             let unit = row.get("unit").and_then(Value::as_str).unwrap_or("");
             ExchangeControl::new(unit, amplitudes, values, source).map(CouplingControl::Exchange)
@@ -176,6 +219,17 @@ impl Reader {
                     other => (values_field, other.to_string()),
                 };
                 self.invalid(&format!("{path}.{field}"), &message);
+                None
+            }
+        }
+    }
+
+    fn curve_source<'a>(&mut self, row: &'a Map<String, Value>, path: &str) -> Option<&'a str> {
+        match row.get("source") {
+            None => Some(""),
+            Some(Value::String(source)) => Some(source),
+            Some(_) => {
+                self.invalid(&format!("{path}.source"), "must be a string");
                 None
             }
         }

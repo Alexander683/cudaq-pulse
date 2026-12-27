@@ -8,7 +8,9 @@ from copy import deepcopy
 from pathlib import Path
 
 from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
-from cudaq_pulse.quantum_systems.tuning import ExchangeControl, Table
+from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
+
+FLUX = {"ec_hz": 1.65e8, "ej_max_hz": 2.6e10, "asymmetry": 0.47, "idle_flux": 0.5}
 
 
 def system_case():
@@ -30,7 +32,8 @@ def system_case():
             {"qudits": [2, 3], "strength_hz": -3000.0},
         ],
         "tunings": [
-            {"qudit": 0, "kind": "table", "amplitudes": amplitudes, "values": [4.9e9, 5e9, 5.1e9]}
+            {"qudit": 0, "kind": "table", "amplitudes": amplitudes, "values": [4.9e9, 5e9, 5.1e9]},
+            {"qudit": 2, "kind": "flux", **FLUX, "source": "fit"},
         ],
         "controls": [
             {
@@ -74,6 +77,7 @@ def system_case():
         "definition": definition,
         "serialized": {key: serialized[key] for key in ("tunings", "controls")},
         "tuning_hz": system.physical_qudits[0].tuning(-0.25),
+        "flux_hz": system.physical_qudits[2].tuning.frequency_at(-0.25),
         "control_hz": [coupling.control(-0.25) for coupling in system.couplings],
         "failures": failures,
     }
@@ -95,6 +99,11 @@ def capture():
         value = exchange.at(z).exchange_hz
         assert table(z) == value
         phased.append([z.real, z.imag, value.real, value.imag])
+    flux = FluxTuning(**FLUX, source="fit")
+    flux_points = []
+    for offset in [-0.5, -0.35, -0.15, 0.0, 0.15, 0.35, 0.5, 0.9]:
+        frequency, anharmonicity = flux(offset)
+        flux_points.append([offset, frequency, anharmonicity, flux.amplitude_for(frequency)])
     return {
         "amplitudes": amplitudes,
         "samples": samples,
@@ -108,6 +117,7 @@ def capture():
         "real": real,
         "phased": phased,
         "system": system_case(),
+        "flux": {"fields": FLUX, "display": repr(flux), "points": flux_points},
     }
 
 

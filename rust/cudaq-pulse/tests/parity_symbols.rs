@@ -121,14 +121,15 @@ pub use cudaq_pulse::system::drift::Telegraph as Symbol114;
 pub use cudaq_pulse::system::register_quantum_system as Symbol115;
 pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol116;
 pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol117;
-pub use cudaq_pulse::system::tuning::Table as Symbol118;
-pub use cudaq_pulse::units::MS as Symbol119;
-pub use cudaq_pulse::units::NS as Symbol120;
-pub use cudaq_pulse::units::RoundDirection as Symbol121;
-pub use cudaq_pulse::units::S as Symbol122;
-pub use cudaq_pulse::units::Time as Symbol123;
-pub use cudaq_pulse::units::US as Symbol124;
-pub use cudaq_pulse::wire::dispatch_key as Symbol125;
+pub use cudaq_pulse::system::tuning::FluxTuning as Symbol118;
+pub use cudaq_pulse::system::tuning::Table as Symbol119;
+pub use cudaq_pulse::units::MS as Symbol120;
+pub use cudaq_pulse::units::NS as Symbol121;
+pub use cudaq_pulse::units::RoundDirection as Symbol122;
+pub use cudaq_pulse::units::S as Symbol123;
+pub use cudaq_pulse::units::Time as Symbol124;
+pub use cudaq_pulse::units::US as Symbol125;
+pub use cudaq_pulse::wire::dispatch_key as Symbol126;
 
 #[test]
 fn parity_value_symbols() {
@@ -385,6 +386,14 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::ExchangeControl::exchange_hz;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::source;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::unit;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::amplitude_for;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::anharmonicity_at;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::asymmetry;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::ec_hz;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::ej_max_hz;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::frequency_at;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::idle_flux;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::source;
     let _ = cudaq_pulse::system::tuning::Table::amplitudes;
     let _ = cudaq_pulse::system::tuning::Table::source;
     let _ = cudaq_pulse::system::tuning::Table::values;
