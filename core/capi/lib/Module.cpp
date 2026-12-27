@@ -1481,12 +1481,13 @@ cqp_status cqp_module_with_result_waits(cqp_module module,
         throw InvalidValue("invalid readout result wait");
       auto &lineWaits = byReadout[wait.readout_operation];
       lineWaits.insert(lineWaits.end(), {static_cast<int64_t>(wait.line_kind),
-                                        wait.qudit, wait.cycles});
+                                         wait.qudit, wait.cycles});
     }
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
     auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
-    if (!main || pulse::scheduleStateOf(main) != pulse::ScheduleState::Unscheduled)
+    if (!main ||
+        pulse::scheduleStateOf(main) != pulse::ScheduleState::Unscheduled)
       throw InvalidValue("result waits need an unscheduled main function");
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(ir.clone());
     annotateResultWaits(*copy, byReadout, true);

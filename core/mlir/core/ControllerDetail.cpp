@@ -197,7 +197,7 @@ private:
 
 ControllerDetail readDetail(mlir::ModuleOp module,
                             const ControllerDetailOptions &options) {
-  const auto mode = options.rolledLoops ? ControllerWalk::Walk::Rolled
+  const auto mode = options.rolledLoops   ? ControllerWalk::Walk::Rolled
                     : options.sampleLoops ? ControllerWalk::Walk::Sampled
                                           : ControllerWalk::Walk::Every;
   ControllerWalk walk(module, mode);

@@ -113,9 +113,9 @@ typedef struct {
  * Pass zero waits to assign IDs for the first scheduled export.
  * The caller owns the returned unscheduled module. */
 CQP_API cqp_status cqp_module_with_result_waits(cqp_module module,
-                                                 const cqp_result_wait *waits,
-                                                 size_t wait_count,
-                                                 cqp_module *out);
+                                                const cqp_result_wait *waits,
+                                                size_t wait_count,
+                                                cqp_module *out);
 
 /* Apply named replacements to a placed snapshot with unchanged timing.
  * Success with *out == NULL means the replacement needs rescheduling.
