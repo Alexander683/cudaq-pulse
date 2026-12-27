@@ -156,7 +156,7 @@ fn syntax_error(path: &Path, text: &str, error: serde_json::Error) -> SystemErro
             offset_of(text, error.line(), error.column())
         };
         let reason = match detail {
-            "key must be a string" => "Expecting property name enclosed in double quotes",
+            "key must be a string" => EXPECTING_PROPERTY_NAME,
             "expected ident" => {
                 // Python locates an unrecognized literal at the start of its token.
                 while offset > 0 && text.as_bytes()[offset - 1].is_ascii_alphabetic() {
@@ -167,7 +167,22 @@ fn syntax_error(path: &Path, text: &str, error: serde_json::Error) -> SystemErro
             "expected value" => "Expecting value",
             "expected `:`" => "Expecting ':' delimiter",
             "expected `,` or `]`" | "expected `,` or `}`" => "Expecting ',' delimiter",
+            "trailing comma" => match text.as_bytes().get(offset) {
+                Some(b'}') => EXPECTING_PROPERTY_NAME,
+                Some(b']') => "Expecting value",
+                _ => detail,
+            },
             "trailing characters" => "Extra data",
+            "EOF while parsing a string"
+            | "invalid escape"
+            | "control character (\\u0000-\\u001F) found while parsing a string" => {
+                if let Some((reason, start)) = string_syntax_diagnostic(text) {
+                    offset = start;
+                    reason
+                } else {
+                    detail
+                }
+            }
             _ => detail,
         };
         let hint = if path
@@ -189,6 +204,45 @@ fn syntax_error(path: &Path, text: &str, error: serde_json::Error) -> SystemErro
         positions: vec![position],
         json: Some(error),
     }))
+}
+
+const EXPECTING_PROPERTY_NAME: &str = "Expecting property name enclosed in double quotes";
+
+fn string_syntax_diagnostic(text: &str) -> Option<(&'static str, usize)> {
+    // The parser may report a later byte than Python, which points to the
+    // opening quote or the escape introducer. Follow escapes to find that byte.
+    let mut bytes = text.bytes().enumerate();
+    let mut start = None;
+    while let Some((index, byte)) = bytes.next() {
+        match byte {
+            b'"' => {
+                start = if start.is_some() { None } else { Some(index) };
+            }
+            b'\\' if start.is_some() => {
+                let Some((escaped_at, escaped)) = bytes.next() else {
+                    break;
+                };
+                match escaped {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                    b'u' => {
+                        let end = escaped_at + 5;
+                        if end >= text.len()
+                            || !text.as_bytes()[escaped_at + 1..end]
+                                .iter()
+                                .all(u8::is_ascii_hexdigit)
+                        {
+                            return Some((r"Invalid \uXXXX escape", escaped_at));
+                        }
+                        bytes.nth(3);
+                    }
+                    _ => return Some((r"Invalid \escape", index)),
+                }
+            }
+            0..=0x1f if start.is_some() => return Some(("Invalid control character at", index)),
+            _ => {}
+        }
+    }
+    start.map(|offset| ("Unterminated string starting at", offset))
 }
 
 fn offset_of(text: &str, line: usize, column: usize) -> usize {
