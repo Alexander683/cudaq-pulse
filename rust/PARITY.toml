@@ -843,7 +843,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.ScheduledKernel.classical_report" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.clocks" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.controller_usage" = { status = "pending" }
-"cudaq_pulse.compiler.ScheduledKernel.detail" = { status = "pending", options = { "controller" = { status = "pending" } } }
+"cudaq_pulse.compiler.ScheduledKernel.detail" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::detail", test = "examples/rust/33_drag_and_custom_readout.rs::main", rust_kind = "value", milestone = "M4", options = { "controller" = { status = "pending" } } }
 "cudaq_pulse.compiler.ScheduledKernel.duration" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::duration", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4" }
 "cudaq_pulse.compiler.ScheduledKernel.export_to_controller" = { status = "done", rust = "cudaq_pulse::Scheduled::export_v2", test = "rust/cudaq-pulse/tests/compiler.rs::one_compiled_kernel_places_and_exports_runtime_qudits; rust/cudaq-pulse/tests/export.rs::target_controller_and_classical_metadata_match_python", rust_kind = "value", milestone = "M5", options = { "controller" = { status = "pending" }, "sample_rate_ghz" = { status = "done", rust = "cudaq_pulse::export::ExportOptions::sample_rate_ghz", test = "rust/cudaq-pulse/tests/export.rs::flat_validation_exports_match_python_with_original_roles; rust/cudaq-pulse/tests/export.rs::target_controller_and_classical_metadata_match_python" }, "version" = { status = "done", rust = "cudaq_pulse::Scheduled::export_v1; cudaq_pulse::Scheduled::export_v2", test = "rust/cudaq-pulse/tests/export.rs::flat_validation_exports_match_python_with_original_roles; rust/cudaq-pulse/tests/export.rs::target_controller_and_classical_metadata_match_python" } } }
 # M11 covers concrete schedules with rolled events, variable waits, probe
@@ -851,12 +851,12 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 # line delays at the program clock. Mixed-clock delayed targets, virtual-time
 # transport, and random-service manifest fields have separate parity work.
 "cudaq_pulse.compiler.ScheduledKernel.export_to_emulator" = { status = "done", rust = "cudaq_pulse::Scheduled::export_emulator", test = "rust/cudaq-pulse/tests/export.rs::emulator_artifacts_match_python_canonical_bytes", rust_kind = "value", milestone = "M11", options = { "controller" = { status = "done", rust = "controller", test = "rust/cudaq-pulse/tests/export.rs::emulator_artifacts_match_python_canonical_bytes" } } }
-"cudaq_pulse.compiler.ScheduledKernel.exposure" = { status = "pending" }
+"cudaq_pulse.compiler.ScheduledKernel.exposure" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::exposure", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_reads_the_current_compiled_module; rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "value", milestone = "M5" }
 "cudaq_pulse.compiler.ScheduledKernel.fine_delays" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.generic" = { status = "pending" }
-"cudaq_pulse.compiler.ScheduledKernel.idle_windows" = { status = "pending" }
+"cudaq_pulse.compiler.ScheduledKernel.idle_windows" = { status = "done", rust = "cudaq_pulse::compiler::IdleOutcome::windows", test = "rust/cudaq-pulse/tests/exposure.rs::disjoint_idle_rules_match_python_in_one_schedule; rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python", rust_kind = "field", milestone = "M5" }
 "cudaq_pulse.compiler.ScheduledKernel.lines" = { status = "pending" }
-"cudaq_pulse.compiler.ScheduledKernel.mlir" = { status = "pending", options = { "level" = { status = "pending" } } }
+"cudaq_pulse.compiler.ScheduledKernel.mlir" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::mlir", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4", options = { "level" = { status = "pending" } } }
 "cudaq_pulse.compiler.ScheduledKernel.program_starts" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.programs" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.rebind" = { status = "pending", options = { "values" = { status = "pending" } } }
@@ -865,8 +865,8 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.ScheduledKernel.rescheduled_for_line_delays" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.schedule" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.segments" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::segments", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts", rust_kind = "value", milestone = "M4" }
-"cudaq_pulse.compiler.ScheduledKernel.shot_duration" = { status = "pending", options = { "reset" = { status = "pending" }, "residual" = { status = "pending" } } }
-"cudaq_pulse.compiler.ScheduledKernel.timeline" = { status = "pending", options = { "figsize" = { status = "pending" }, "title" = { status = "pending" } } }
+"cudaq_pulse.compiler.ScheduledKernel.shot_duration" = { status = "done", rust = "cudaq_pulse::Scheduled::shot_duration", rust_kind = "value", test = "rust/cudaq-pulse/tests/shot.rs::bounded_shot_timing_matches_python_reset_and_depletion", milestone = "M12", options = { "reset" = { status = "done" }, "residual" = { status = "done" } } }
+"cudaq_pulse.compiler.ScheduledKernel.timeline" = { status = "done", rust = "cudaq_pulse::viz::Timeline::from_schedule", test = "rust/cudaq-pulse/tests/timeline.rs::compiled_and_event_only_timelines_match_python", rust_kind = "value", milestone = "M4", options = { "figsize" = { status = "pending" }, "title" = { status = "done" } } }
 "cudaq_pulse.compiler.ScheduledKernel.timing" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::timing", test = "rust/cudaq-pulse/tests/compiler.rs::timing_preserves_loop_periods_and_the_initial_segment; rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts", rust_kind = "value", milestone = "M4" }
 "cudaq_pulse.compiler.Segment.index" = { status = "done", rust = "cudaq_pulse::Segment::index", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
 "cudaq_pulse.compiler.Segment.line" = { status = "done", rust = "cudaq_pulse::Segment::line_or_link", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
