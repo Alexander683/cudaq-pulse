@@ -50,9 +50,10 @@ that follow it. The kernel here is the calibrated X of
 
 .. lang-only:: rust
 
-   ``qubit_gate_metrics`` evolves six input states on levels 0 and 1
-   of one carrier. Pass the ideal unitary on those levels and the output
-   reference turn. Use zero when the drive tone and simulation frames agree.
+   Call ``simulate_for_gate_metrics`` with a scheduled program and its
+   simulation options. The first metric reads the final drive tones and
+   derives the map on levels 0 and 1. The result reuses that map for
+   subsequent queries.
 
 .. code-block:: python
 
