@@ -6,7 +6,7 @@ use std::mem;
 use cudaq_pulse_sys as sys;
 
 use super::{Buffer, Module, check_status};
-use crate::Error;
+use crate::{Error, Scheduled};
 
 mod display;
 
@@ -118,6 +118,24 @@ pub struct TimingBreak {
 }
 
 impl TimingBreak {
+    /// The Rust file containing the wait in the program that produced this break.
+    ///
+    /// Blocking answers and programs loaded from MLIR have no recorded Rust file.
+    pub fn source_file(&self, program: &Scheduled) -> Option<&'static str> {
+        program
+            .timing_break_source(self.site?)
+            .map(|(file, _)| file)
+    }
+
+    /// The one-based Rust line of the wait in the program that produced this break.
+    ///
+    /// Blocking answers and programs loaded from MLIR have no recorded Rust line.
+    pub fn source_line(&self, program: &Scheduled) -> Option<u32> {
+        program
+            .timing_break_source(self.site?)
+            .map(|(_, line)| line)
+    }
+
     /// The control line of a variable wait.
     #[doc = include_str!("../python_links/TimingBreak/wait_line.md")]
     pub fn wait_line(&self) -> Option<i64> {
