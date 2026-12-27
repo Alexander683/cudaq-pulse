@@ -29,6 +29,7 @@
 //! Use a builder region for recorded loops, and use `if_` to branch on a
 //! measurement or a classical answer bit.
 
+mod area_intent;
 mod chosen;
 mod classical;
 mod conditions;
@@ -362,7 +363,16 @@ impl LineKind {
 struct ToneState {
     id: i64,
     scope: usize,
-    pump: Option<CouplingPump>,
+    origin: ToneOrigin,
+}
+
+#[derive(Clone, Copy)]
+enum ToneOrigin {
+    Explicit,
+    DriveLine(usize),
+    DriveTransition(i64, [i64; 2]),
+    Readout,
+    Coupling(CouplingPump),
 }
 
 struct CycleLimit {
@@ -424,6 +434,7 @@ impl From<Time> for ShapeTime {
 struct RecordingDiagnostics {
     unit: Option<UnitDiagnostics>,
     static_parameter_uses: Vec<StaticParameterUse>,
+    area_intents: BTreeMap<i64, area_intent::AreaIntent>,
 }
 
 /// Recording state shared by the kernel macro and internal parity tests.
@@ -775,7 +786,10 @@ impl<'a> KernelBuilder<'a> {
         self.tones.push(ToneState {
             id: line + 1,
             scope,
-            pump: None,
+            origin: match role {
+                LineRole::Drive => ToneOrigin::DriveLine(key.index),
+                LineRole::Readout => ToneOrigin::Readout,
+            },
         });
         self.update_cycle_limit();
         Ok((key, tone))
@@ -784,7 +798,7 @@ impl<'a> KernelBuilder<'a> {
     /// Allocate a separate, explicitly configured tone state.
     #[track_caller]
     pub fn tone(&mut self, frequency_hz: f64, phase_rad: f64) -> BuildResult<Tone> {
-        self.new_tone(frequency_hz, phase_rad, None)
+        self.new_tone(frequency_hz, phase_rad, None, ToneOrigin::Explicit)
     }
 
     /// Allocate a tone at a target's carrier for the given transition.
@@ -808,6 +822,10 @@ impl<'a> KernelBuilder<'a> {
             frequency,
             0.0,
             target.has_own_carrier().then_some(transition),
+            match role {
+                LineRole::Drive => ToneOrigin::DriveTransition(qudit.index, transition),
+                LineRole::Readout => ToneOrigin::Readout,
+            },
         )
     }
 
@@ -817,6 +835,7 @@ impl<'a> KernelBuilder<'a> {
         frequency: f64,
         phase: f64,
         transition: Option<[i64; 2]>,
+        origin: ToneOrigin,
     ) -> BuildResult<Tone> {
         let frequency = float_bits(frequency)?;
         let phase = float_bits(phase)?;
@@ -837,7 +856,7 @@ impl<'a> KernelBuilder<'a> {
         self.tones.push(ToneState {
             id,
             scope: self.scope(),
-            pump: None,
+            origin,
         });
         Ok(tone)
     }

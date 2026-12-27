@@ -399,10 +399,17 @@ impl Target {
         self.resolve_named_drive_line(qudit, number, line)
     }
 
-    pub(crate) fn named_drive_frequency(&self, qudit: i64, number: usize) -> Option<f64> {
+    pub(crate) fn named_drive_specification(
+        &self,
+        qudit: i64,
+        number: usize,
+    ) -> Option<NamedDriveLine> {
         let line = self.drive_lines_on(qudit).nth(number)?;
-        self.resolve_named_drive_line(qudit, number, line)?
-            .frequency_hz
+        self.resolve_named_drive_line(qudit, number, line)
+    }
+
+    pub(crate) fn named_drive_frequency(&self, qudit: i64, number: usize) -> Option<f64> {
+        self.named_drive_specification(qudit, number)?.frequency_hz
     }
 
     pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(i64, f64)> {

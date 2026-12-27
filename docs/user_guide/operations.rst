@@ -803,6 +803,14 @@ scaled and summed (a sum with another waveform, say), or one of a drive
 whose response is not linear, cannot be solved again and is refused there;
 make it with ``tone=`` of the tone it is driven at.
 
+.. lang-only:: rust
+
+   Use ``area_pulse_with_tone`` to calibrate a waveform for a transition
+   selected by ``transition_tone``. Play it on the same physical carrier
+   with ``drive`` for the line's default tone or ``drive_with_tone`` for
+   another transition. The recorder uses the ratio of the calibration rates
+   and retains the original duration.
+
 Waveform Arithmetic
 -------------------
 
