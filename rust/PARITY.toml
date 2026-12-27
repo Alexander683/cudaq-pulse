@@ -126,7 +126,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.ScheduledKernel.duration" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::duration", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.generic" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.lines" = { status = "pending", milestone = "M4" }
-"cudaq_pulse.ScheduledKernel.mlir" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::mlir", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4", options = { "level" = { status = "pending" } } }
+"cudaq_pulse.ScheduledKernel.mlir" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::mlir", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4", options = { "level" = { status = "done", rust = "cudaq_pulse::IrLevel", test = "rust/cudaq-pulse/tests/compiled_corpus.rs::python_packed_corpus_matches_rust_abi_outputs" } } }
 "cudaq_pulse.ScheduledKernel.program_starts" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.programs" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.ScheduledKernel.rebind" = { status = "pending", milestone = "M4", options = { "values" = { status = "pending" } } }
@@ -856,7 +856,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.ScheduledKernel.generic" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.idle_windows" = { status = "done", rust = "cudaq_pulse::compiler::IdleOutcome::windows", test = "rust/cudaq-pulse/tests/exposure.rs::disjoint_idle_rules_match_python_in_one_schedule; rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python", rust_kind = "field", milestone = "M5" }
 "cudaq_pulse.compiler.ScheduledKernel.lines" = { status = "pending" }
-"cudaq_pulse.compiler.ScheduledKernel.mlir" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::mlir", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4", options = { "level" = { status = "pending" } } }
+"cudaq_pulse.compiler.ScheduledKernel.mlir" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::mlir", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", rust_kind = "value", milestone = "M4", options = { "level" = { status = "done", rust = "cudaq_pulse::IrLevel", test = "rust/cudaq-pulse/tests/compiled_corpus.rs::python_packed_corpus_matches_rust_abi_outputs" } } }
 "cudaq_pulse.compiler.ScheduledKernel.program_starts" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.programs" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.rebind" = { status = "pending", options = { "values" = { status = "pending" } } }
