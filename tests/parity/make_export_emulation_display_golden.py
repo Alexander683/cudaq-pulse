@@ -4,6 +4,7 @@
 """Capture Python export names and emulation report text for the Rust P12 test."""
 
 import json
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -15,7 +16,7 @@ from cudaq_pulse.classical.emulation import (
     Transport,
     UdpChannel,
 )
-from cudaq_pulse.compiler import IRLevel
+from cudaq_pulse.compiler import ClassicalCall, IRLevel
 from cudaq_pulse.controller import Event, LinkUsage
 
 
@@ -41,6 +42,44 @@ def classical_declarations():
     }
 
 
+def classical_call_timing():
+    timed = ClassicalCall(
+        function="decode",
+        compiled_name="decode",
+        dispatch_key=7,
+        link=2,
+        iteration=(3, 0),
+        submit_cycles=24,
+        submit_duration_cycles=4,
+        due_cycles=64,
+        taken_cycles=65,
+        first_use_cycles=85,
+        deadline_cycles=63,
+        segment=1,
+        link_name="controller",
+        exposed_cycles=15,
+        controller=1,
+    )
+    rows = {
+        "reply with overlap and missed deadline": timed,
+        "reply with no known consumer or deadline": replace(
+            timed, taken_cycles=None, first_use_cycles=None, deadline_cycles=None, exposed_cycles=None
+        ),
+        "fully exposed reply": replace(
+            timed, first_use_cycles=64, deadline_cycles=70, exposed_cycles=43
+        ),
+    }
+    return {
+        name: {
+            "call": asdict(call),
+            "hidden_cycles": call.hidden_cycles,
+            "slack_cycles": call.slack_cycles,
+            "deadline_slack_cycles": call.deadline_slack_cycles,
+        }
+        for name, call in rows.items()
+    }
+
+
 def run():
     late = CallTrace("decode", 0.0, 4.0, 3.0, False, (), ())
     ready = CallTrace("decode", 6.0, 1.0, 3.0, True, (), ())
@@ -58,6 +97,7 @@ def run():
         udp_default.close()
         udp_custom.close()
     values = {
+        "classical call timing": classical_call_timing(),
         "classical declarations": classical_declarations(),
         "controller events": {event.name: str(event) for event in Event},
         "IR levels": {level.name: str(level) for level in IRLevel},

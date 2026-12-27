@@ -269,6 +269,9 @@ fn parity_value_symbols() {
     let _: fn(_, cudaq_pulse::electronics::Measurements) -> _ =
         cudaq_pulse::electronics::System::with_measured;
     let _: fn(_, _, cudaq_pulse::electronics::Part) -> _ = cudaq_pulse::electronics::replace;
+    let _ = cudaq_pulse::export::ControllerCall::deadline_slack_cycles;
+    let _ = cudaq_pulse::export::ControllerCall::hidden_cycles;
+    let _ = cudaq_pulse::export::ControllerCall::slack_cycles;
     let _ = cudaq_pulse::gates::Gate::Readout;
     let _ = cudaq_pulse::gates::Gate::S;
     let _ = cudaq_pulse::gates::Gate::T;

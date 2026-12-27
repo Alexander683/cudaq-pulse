@@ -427,6 +427,29 @@ pub struct ControllerCall {
     pub iteration: Vec<Option<i64>>,
 }
 
+impl ControllerCall {
+    /// Portion of the reply budget that overlaps other work.
+    #[doc = include_str!("python_links/export/ControllerCall/hidden_cycles.md")]
+    pub fn hidden_cycles(&self) -> Option<i64> {
+        let hidden = i128::from(self.due_cycles?)
+            - i128::from(self.submit_cycles?)
+            - i128::from(self.exposed_cycles?);
+        i64::try_from(hidden.max(0)).ok()
+    }
+
+    /// How much later the reply could arrive without delaying its first use.
+    #[doc = include_str!("python_links/export/ControllerCall/slack_cycles.md")]
+    pub fn slack_cycles(&self) -> Option<i64> {
+        self.first_use_cycles?.checked_sub(self.due_cycles?)
+    }
+
+    /// How far the reply is due inside the deadline, or negative when missed.
+    #[doc = include_str!("python_links/export/ControllerCall/deadline_slack_cycles.md")]
+    pub fn deadline_slack_cycles(&self) -> Option<i64> {
+        self.deadline_cycles?.checked_sub(self.due_cycles?)
+    }
+}
+
 /// Wire manifest for classical functions referenced by the program.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CallManifest {

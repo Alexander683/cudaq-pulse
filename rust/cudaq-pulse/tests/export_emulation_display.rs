@@ -9,16 +9,31 @@ use cudaq_pulse::{
         CallTrace, EmulationResult, InProcess, LinkSelector, Transport, UdpChannel,
     },
     controller::LinkUsage,
-    export::EventKind,
+    export::{ControllerCall, EventKind},
     simulation::ClassicalHandler,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn golden() -> Value {
     serde_json::from_str(include_str!(
         "../../../tests/parity/export_emulation_display.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn exported_classical_call_timing_matches_python() {
+    let expected = golden();
+    for (name, row) in expected["classical call timing"].as_object().unwrap() {
+        let call: ControllerCall = serde_json::from_value(row["call"].clone()).unwrap();
+        assert_eq!(json!(call.hidden_cycles()), row["hidden_cycles"], "{name}");
+        assert_eq!(json!(call.slack_cycles()), row["slack_cycles"], "{name}");
+        assert_eq!(
+            json!(call.deadline_slack_cycles()),
+            row["deadline_slack_cycles"],
+            "{name}"
+        );
+    }
 }
 
 #[test]
