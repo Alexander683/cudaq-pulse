@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Check the Rust installation, native compiler, and simulation runtime.
+//!
+//! Run `cudaq-pulse-doctor --help` for system, GPU, and editor checks and
+//! the option to emit JSON.
+
 use std::{env, ffi::OsString, process::ExitCode};
 
 use cudaq_pulse::{
