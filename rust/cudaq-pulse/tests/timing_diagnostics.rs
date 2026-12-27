@@ -3,9 +3,54 @@
 
 use std::error::Error as _;
 
-use cudaq_pulse::{ErrorCode, ErrorKind, Module, NativeError, ReadOptions, ScheduleOptions};
+use cudaq_pulse::{Error, ErrorCode, ErrorKind, Module, NativeError, ReadOptions, ScheduleOptions};
 
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
+
+#[test]
+fn classical_link_slot_overflow_matches_python() {
+    let program = r#"
+module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>,
+                   classical.links = {"0" = {slot_bytes = 32 : i64}}} {
+  classical.callable @f {dispatch_key = 3809224601 : i64, device = 0 : i64,
+      args = ["f64", "f64"], results = [], latency_min_ns = 0.0,
+      latency_nominal_ns = 0.0, latency_max_ns = 0.0, mode = "bounded", submit = "eager"}
+  func.func @main() {
+    return
+  }
+}
+"#;
+    let accepted = program.replace("slot_bytes = 32", "slot_bytes = 40");
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["classical_link_slot_overflow"];
+    let entry_points: [fn(&Module) -> Result<(), Error>; 2] = [
+        |module| module.schedule(&ScheduleOptions::default()),
+        |module| module.run_passes(&["pulse-classical-check"]),
+    ];
+    for check in entry_points {
+        let module = Module::read(accepted.as_bytes(), &ReadOptions::default()).unwrap();
+        check(&module).unwrap();
+
+        let module = Module::read(program.as_bytes(), &ReadOptions::default()).unwrap();
+        let error = check(&module).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Compilation);
+        assert_eq!(
+            error.error_code().map(ErrorCode::as_str),
+            expected["code"].as_str()
+        );
+        let raw = error
+            .source()
+            .unwrap()
+            .downcast_ref::<NativeError>()
+            .unwrap();
+        assert!(
+            raw.message
+                .as_deref()
+                .unwrap()
+                .contains(expected["message"].as_str().unwrap())
+        );
+    }
+}
 
 #[cfg(feature = "macros")]
 #[test]

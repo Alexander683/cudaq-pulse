@@ -68,6 +68,19 @@ def resource_constrained_schedule_block(system):
     pulse.compile(run, schedule="rcp").lower(system.qudits[0])
 
 
+def classical_link_slot_overflow(system):
+    @pulse.classical(max_latency_ns=1, name="f")
+    def f(a: float, b: float) -> None:
+        pass
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        f.submit(0.1, 0.2)
+
+    machine = ControlSystem(links={"host": pulse.Link(slot_bytes=32)})
+    pulse.compile(run, control_system=machine).lower(system.qudits[0])
+
+
 def load_duplicate_carrier(system):
     pulse.load(MODULE, entry="round", qudits=[system.qudits[0], system.qudits[0]])
 
@@ -157,6 +170,7 @@ def record_incomplete_calibration(system):
         compile_minimum_pulse,
         compile_duration_budget,
         resource_constrained_schedule_block,
+        classical_link_slot_overflow,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,

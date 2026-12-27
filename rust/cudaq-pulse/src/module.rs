@@ -85,7 +85,10 @@ impl NativeError {
     }
 
     pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, &str)> {
-        let diagnostic = self.single_scheduling_diagnostic()?;
+        Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
+    }
+
+    fn declared_duration_details(diagnostic: &str) -> Option<(&str, &str)> {
         let (kernel, reason) = diagnostic.strip_prefix("kernel '")?.split_once("' ")?;
         let (what, _) = reason.split_once("; ")?;
         // Controller max_program_duration uses a different diagnostic and code.
@@ -98,21 +101,45 @@ impl NativeError {
         const RESOURCE_CONSTRAINED_BLOCK: &str = "resource-constrained scheduling (rcp, alap_rcp) does not support kernels with \
              their own schedule yet; drop schedule= from the called kernels, or flatten them \
              with flatten_schedules=True";
-        if self.declared_duration_diagnostic().is_some() {
+        let diagnostic = self.single_diagnostic("pulse scheduling failed")?;
+        if Self::declared_duration_details(diagnostic).is_some() {
             Some(crate::ErrorCode::Timing)
-        } else if self.single_scheduling_diagnostic() == Some(RESOURCE_CONSTRAINED_BLOCK) {
+        } else if diagnostic == RESOURCE_CONSTRAINED_BLOCK {
             Some(crate::ErrorCode::ScheduleBlock)
+        } else if Self::is_link_slot_refusal(diagnostic) {
+            Some(crate::ErrorCode::ControlSystem)
         } else {
             None
         }
     }
 
-    fn single_scheduling_diagnostic(&self) -> Option<&str> {
-        let mut lines = self
-            .message
-            .as_deref()?
-            .strip_prefix("pulse scheduling failed\n")?
-            .lines();
+    fn classical_check_exceeds_link_slot(&self) -> bool {
+        self.single_diagnostic("MLIR pass pipeline failed")
+            .is_some_and(Self::is_link_slot_refusal)
+    }
+
+    fn is_link_slot_refusal(diagnostic: &str) -> bool {
+        let Some((bytes, limit)) = diagnostic
+            .strip_prefix("a request of '")
+            .or_else(|| diagnostic.strip_prefix("an answer of '"))
+            .and_then(|call| call.split_once("' takes "))
+            .and_then(|(_, detail)| detail.split_once(" bytes, but a slot of link "))
+        else {
+            return false;
+        };
+        let Some((link, capacity)) = limit.split_once(" holds ") else {
+            return false;
+        };
+        [bytes, link, capacity]
+            .iter()
+            .all(|value| value.parse::<i64>().is_ok())
+    }
+
+    fn single_diagnostic(&self, heading: &str) -> Option<&str> {
+        let mut lines = self.message.as_deref()?.lines();
+        if lines.next()? != heading {
+            return None;
+        }
         let (_, diagnostic) = lines.next()?.strip_prefix("  loc(")?.split_once("): ")?;
         (!lines.any(|line| line.starts_with("  loc("))).then_some(diagnostic)
     }
@@ -777,12 +804,24 @@ impl Module {
 
     /// Run the named native passes in order.
     pub fn run_passes(&self, passes: &[&str]) -> Result<(), Error> {
-        let passes = passes
+        let prepared = passes
             .iter()
             .map(|pass| c_string(pass, "pass name"))
             .collect::<Result<Vec<_>, _>>()?;
-        let pointers = string_pointers(&passes);
+        let pointers = string_pointers(&prepared);
         self.run_pass_pointers(&pointers)
+            .map_err(|error| match error {
+                Error::Native(error)
+                    if passes == ["pulse-classical-check"]
+                        && error.classical_check_exceeds_link_slot() =>
+                {
+                    Error::Compilation {
+                        error,
+                        code: crate::ErrorCode::ControlSystem,
+                    }
+                }
+                error => error,
+            })
     }
 
     pub(crate) fn run_prepared_passes(&self, passes: &[&CStr]) -> Result<(), Error> {
