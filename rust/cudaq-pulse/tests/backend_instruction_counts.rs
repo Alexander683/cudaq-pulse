@@ -7,10 +7,26 @@ use std::{cell::Cell, collections::BTreeMap};
 
 use cudaq_pulse::backends::{Backend, BackendError, FlatProgram};
 use cudaq_pulse::system::QuantumSystem;
-use cudaq_pulse::{Argument, CompileOptions, ErrorCode, ErrorKind, Param, compile, kernel};
+use cudaq_pulse::{Argument, CompileOptions, ErrorCode, ErrorKind, Param, Target, compile, kernel};
 use serde_json::{Value, json};
 
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/backend_instruction_counts.json");
+
+fn target(control_system: Value) -> Target {
+    QuantumSystem::from_dict(&json!({
+        "name": "backend_instruction_counts",
+        "model": {"kind": "transmon"},
+        "clock_ghz": 2.0,
+        "qudits": [{
+            "index": 0, "frequency_hz": 5.0e9, "anharmonicity_hz": -2.0e8,
+            "t1_us": 0.0, "t2_star_us": 0.0,
+        }],
+        "control_system": control_system,
+    }))
+    .unwrap()
+    .target()
+    .unwrap()
+}
 
 struct Station {
     instructions: u64,
@@ -64,12 +80,7 @@ fn backend_native_instruction_count_checks_match_python() {
         line: None,
         asked: Cell::default(),
     };
-    let system = QuantumSystem::from_dict(&json!({
-        "name": "transmon_surface17",
-        "control_system": backend.control_system(),
-    }))
-    .unwrap();
-    let target = system.target().unwrap();
+    let target = target(backend.control_system());
     let kernel = one_pulse(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     compiled
@@ -117,12 +128,7 @@ fn native_controller_limits_apply_before_backend_counting() {
     };
     let mut control = backend.control_system();
     control["controllers"][0]["min_pulse_cycles"] = json!(24);
-    let system = QuantumSystem::from_dict(&json!({
-        "name": "transmon_surface17",
-        "control_system": control,
-    }))
-    .unwrap();
-    let target = system.target().unwrap();
+    let target = target(control);
     let kernel = runtime_amplitude(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let error = compiled
