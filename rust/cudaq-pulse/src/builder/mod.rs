@@ -100,6 +100,13 @@ pub enum BuildError {
     LimitExceeded(&'static str),
     /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
+    /// A fixed qudit's system differs from the kernel's compile target.
+    QuantumSystemMismatch {
+        /// The qudit's system.
+        system: String,
+        /// The fixed physical carrier.
+        carrier: i64,
+    },
     /// A handle belongs to a different kernel recording.
     WrongBuilder,
     /// A recorded value is used outside its defining region.
@@ -133,6 +140,12 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::QuantumSystemMismatch { system, carrier } => {
+                write!(
+                    f,
+                    "qudit {carrier} of {system} differs from the kernel's compile target"
+                )
+            }
             Self::WrongBuilder => f.write_str("this value comes from another kernel builder"),
             Self::OutOfScope => f.write_str("this value is outside its kernel region"),
             Self::ValueOverflow => f.write_str("a packed value exceeds the native word size"),
@@ -599,6 +612,24 @@ impl<'a> KernelBuilder<'a> {
             ));
         }
         self.bind_qudit(index)
+    }
+
+    /// Bind a captured or passed qudit after checking its system's target.
+    #[track_caller]
+    pub fn bound_qudit(&mut self, qudit: crate::system::QuditHandle<'_>) -> BuildResult<Qudit> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "binding a quantum-system handle needs a compile target",
+        ))?;
+        let owner = qudit.system().target().map_err(|_| {
+            BuildError::Calibration("the qudit's quantum system could not supply a compile target")
+        })?;
+        if !target.same_recording_document(&owner) {
+            return Err(BuildError::QuantumSystemMismatch {
+                system: qudit.system().name().into(),
+                carrier: qudit.carrier(),
+            });
+        }
+        self.qudit(qudit.carrier())
     }
 
     /// Bind a runtime qudit slot. Its packed carrier is `-1 - slot`.

@@ -28,7 +28,7 @@ pub use dressing::{Frequency, ModelKind};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
-pub use register::{RegisterCompileError, RegisterKernel};
+pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -611,6 +611,10 @@ impl Target {
         result
     }
 
+    pub(crate) fn same_recording_document(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data) || self.data.document == other.data.document
+    }
+
     /// The program clock in GHz.
     pub fn clock_ghz(&self) -> f64 {
         self.data.clock_ghz

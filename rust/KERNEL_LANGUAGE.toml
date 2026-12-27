@@ -42,8 +42,9 @@ test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::fixed_and_runtime_registers
 [constructs.target_inference]
 python = "The quantum system comes from passed handles, captured handles, or compile(quantum_system=); mismatch errors"
 source = "kernels.rst:111-176, kernel/_captured.py"
-rust = "Register::compile derives the target from the register’s owning QuantumSystem and binds its physical carriers in register order. It rejects a recording made against a different target. Inference from captured or multiple handles remains pending."
-status = "pending"
+rust = "QuditHandle retains the owning quantum system for passed or captured handles, including keys and values in a host map. Register::from_qudits infers the shared target in carrier order. The bound_qudit operation checks captured handles against the inferred or explicitly supplied compile target."
+status = "done"
+test = "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets; rust/cudaq-pulse/tests/register_target_inference.rs::register_infers_its_target_and_preserves_carrier_order"
 
 [constructs.capture_guards]
 python = "A changed global is seen on the next call (guards re-specialize)"

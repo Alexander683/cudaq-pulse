@@ -170,6 +170,14 @@ system of the qudit handles it uses. It gets them in one of three ways:
 .. rust-code:: user_guide/kernels.rs
    :region: target
 
+.. lang-only:: rust
+
+   Use ``QuantumSystem::qudit_handle`` for a physical carrier that keeps
+   its owning system. ``Register::from_qudits`` takes the handles the
+   kernel uses and infers their shared target. In a bare kernel,
+   ``bound_qudit`` checks a captured or passed handle against the
+   compile target before recording its carrier.
+
 A global is read when the kernel is called, as Python reads it: bound to another
 quantum system (or a helper that reads another's handles), the next call runs
 there, compiled once for it, and bound back, the call finds the program compiled
