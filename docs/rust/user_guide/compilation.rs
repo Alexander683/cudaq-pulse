@@ -307,7 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:idle_patch_rounds]
     docs_snippets::region("idle_patch_rounds"); // docs:hide
-    use cudaq_pulse::{BuildResult, IdleFill};
+    use cudaq_pulse::IdleFill;
     use cudaq_pulse_examples::idle_patch;
 
     #[kernel]
