@@ -128,6 +128,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::builder::KernelBuilder::readout_line;
     let _: fn(_, i64) -> _ = cudaq_pulse::builder::KernelBuilder::round_period;
     let _: fn(_, _, cudaq_pulse::Expr) -> _ = cudaq_pulse::builder::KernelBuilder::set_frequency;
+    let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::set_phase;
     let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::shift_frequency;
     let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::shift_phase;
     let _: fn(_, i64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::square;

@@ -1049,6 +1049,7 @@ impl KernelBuilder<'_> {
     }
     /// Set the tone's absolute phase in radians for subsequent pulses.
     #[track_caller]
+    #[doc = include_str!("../python_links/builder/KernelBuilder/set_phase.md")]
     pub fn set_phase(&mut self, tone: Tone, radians: impl Into<Expr>) -> BuildResult<()> {
         self.update_tone(packed::write_set_phase, tone, radians.into())
     }
