@@ -147,8 +147,8 @@ fn target(control_system: Value) -> cudaq_pulse::Target {
         "name": "readout timing",
         "clock_ghz": 2.0,
         "qudits": [
-            {"index": 0, "frequency_hz": 5e9, "t1_us": 0.0, "t2_star_us": 0.0},
-            {"index": 1, "frequency_hz": 5.1e9, "t1_us": 0.0, "t2_star_us": 0.0},
+            {"index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2e8, "t1_us": 0.0, "t2_star_us": 0.0},
+            {"index": 1, "frequency_hz": 5.1e9, "anharmonicity_hz": -2e8, "t1_us": 0.0, "t2_star_us": 0.0},
         ],
         "control_system": control_system,
     }))
