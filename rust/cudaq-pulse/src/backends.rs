@@ -229,7 +229,8 @@ impl<B: Backend> BackendRegistry<B> {
             && characters.all(unicode_ident::is_xid_continue);
         if !identifier {
             return Err(BackendError::Incompatible(format!(
-                "a backend name is an identifier, got {name:?}"
+                "a backend name is an identifier, got {}",
+                PythonString(&name),
             )));
         }
         let old = self

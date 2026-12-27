@@ -1,0 +1,34 @@
+{
+  "invalid_names": [
+    {
+      "name": "",
+      "message": "a backend name is an identifier, got ''"
+    },
+    {
+      "name": "two words",
+      "message": "a backend name is an identifier, got 'two words'"
+    },
+    {
+      "name": "lab's Ω",
+      "message": "a backend name is an identifier, got \"lab's Ω\""
+    },
+    {
+      "name": "lab \"A\"\n",
+      "message": "a backend name is an identifier, got 'lab \"A\"\\n'"
+    }
+  ],
+  "formats": [
+    {
+      "name": "diagnostic_future",
+      "formats": [
+        "cudaq-pulse.controller/3"
+      ],
+      "message": "backend 'diagnostic_future' reads cudaq-pulse.controller/3; this cudaq-pulse exports cudaq-pulse.controller/1 and cudaq-pulse.controller/2"
+    },
+    {
+      "name": "無形式",
+      "formats": [],
+      "message": "backend '無形式' reads no format; this cudaq-pulse exports cudaq-pulse.controller/1 and cudaq-pulse.controller/2"
+    }
+  ]
+}
