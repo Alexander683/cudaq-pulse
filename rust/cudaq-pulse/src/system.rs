@@ -969,7 +969,26 @@ impl QuantumSystem {
         let controller = self.control_system.as_ref()?["controllers"].get(index)?;
         controller
             .get("acquisition_stop_dead_cycles")
-            .map_or(Some(0), crate::controller::acquisition_stop_dead_cycles)
+            .map_or(Some(0), crate::controller::nonnegative_count)
+    }
+
+    /// Which lines share this controller's waveform storage.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_waveform_memory.md")]
+    pub fn controller_waveform_memory(
+        &self,
+        index: usize,
+    ) -> Option<crate::controller::WaveformMemoryScope> {
+        let controller = self.control_system.as_ref()?["controllers"].get(index)?;
+        controller.get("waveform_memory").map_or(
+            Some(crate::controller::WaveformMemoryScope::default()),
+            crate::controller::WaveformMemoryScope::from_value,
+        )
+    }
+
+    /// Maximum waveform samples per storage bank, when bounded.
+    #[doc = include_str!("python_links/system/QuantumSystem/controller_waveform_memory_samples.md")]
+    pub fn controller_waveform_memory_samples(&self, index: usize) -> Option<i64> {
+        self.control_system.as_ref()?["controllers"].get(index)?["waveform_memory_samples"].as_i64()
     }
 
     /// The return delay in nanoseconds for each qudit reached by a readout line.

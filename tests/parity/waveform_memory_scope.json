@@ -1,0 +1,98 @@
+{
+  "cases": {
+    "default scope": {
+      "input": {
+        "waveform_memory_samples": 16.0
+      },
+      "samples": 16,
+      "scope": "per_line",
+      "serialized_scope": null,
+      "violations": []
+    },
+    "per-line shortage": {
+      "input": {
+        "waveform_memory": "per_line",
+        "waveform_memory_samples": 15
+      },
+      "samples": 15,
+      "scope": "per_line",
+      "serialized_scope": null,
+      "violations": [
+        "line 0: its waveforms take 16 samples; the controller's waveform memory holds 15",
+        "line 1: its waveforms take 16 samples; the controller's waveform memory holds 15"
+      ]
+    },
+    "shared fits": {
+      "input": {
+        "waveform_memory": "shared",
+        "waveform_memory_samples": 32
+      },
+      "samples": 32,
+      "scope": "shared",
+      "serialized_scope": "shared",
+      "violations": []
+    },
+    "shared shortage": {
+      "input": {
+        "waveform_memory": "shared",
+        "waveform_memory_samples": 31
+      },
+      "samples": 31,
+      "scope": "shared",
+      "serialized_scope": "shared",
+      "violations": [
+        "its waveforms take 32 samples; the controller's shared waveform memory holds 31"
+      ]
+    },
+    "unbounded": {
+      "input": {
+        "waveform_memory": "shared",
+        "waveform_memory_samples": null
+      },
+      "samples": null,
+      "scope": "shared",
+      "serialized_scope": "shared",
+      "violations": []
+    }
+  },
+  "members": {
+    "PER_LINE": "per_line",
+    "SHARED": "shared"
+  },
+  "rejected": {
+    "waveform_memory": [
+      "global",
+      null,
+      1
+    ],
+    "waveform_memory_samples": [
+      false,
+      0,
+      0.5
+    ]
+  },
+  "source": {
+    "clock_ghz": 1.0,
+    "format": "cudaq-pulse.system/1",
+    "model": {
+      "kind": "transmon"
+    },
+    "name": "waveform_scope",
+    "qudits": [
+      {
+        "anharmonicity_hz": -200000000.0,
+        "frequency_hz": 5000000000.0,
+        "index": 0,
+        "t1_us": 0.0,
+        "t2_star_us": 0.0
+      },
+      {
+        "anharmonicity_hz": -200000000.0,
+        "frequency_hz": 5100000000.0,
+        "index": 1,
+        "t1_us": 0.0,
+        "t2_star_us": 0.0
+      }
+    ]
+  }
+}

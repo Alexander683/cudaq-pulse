@@ -9,8 +9,8 @@ use super::{Buffer, Module, c_string, check_status, string_pointers};
 use crate::{
     Error, Target,
     controller::{
-        MinimumPulseLimit, acquisition::AcquisitionTiming, check_pulse_lengths,
-        minimum_pulse_events,
+        MinimumPulseLimit, WaveformMemoryScope, acquisition::AcquisitionTiming,
+        check_pulse_lengths, minimum_pulse_events,
     },
 };
 
@@ -89,6 +89,23 @@ impl Default for ControllerLimits<'_> {
     }
 }
 
+impl ControllerLimits<'_> {
+    /// Which lines share the configured waveform memory limit.
+    pub const fn waveform_memory_scope(&self) -> WaveformMemoryScope {
+        if self.shared_waveform_memory {
+            WaveformMemoryScope::Shared
+        } else {
+            WaveformMemoryScope::PerLine
+        }
+    }
+
+    /// Apply a typed waveform memory scope to these controller limits.
+    pub fn with_waveform_memory_scope(mut self, scope: WaveformMemoryScope) -> Self {
+        self.shared_waveform_memory = scope == WaveformMemoryScope::Shared;
+        self
+    }
+}
+
 /// Diagnostics from checking a scheduled program against a controller.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ControllerLimitReport {
@@ -160,13 +177,17 @@ impl TargetControllerLimits {
                     || max_frequencies_per_line.is_some()
                     || max_amplitude.is_some()
                 {
-                    ratio(&row["sample_rate"]).map(|samples_per_cycle| ControllerLimits {
-                        samples_per_cycle,
-                        waveform_samples,
-                        max_frequencies_per_line,
-                        max_amplitude,
-                        shared_waveform_memory: limits["waveform_memory"] == "shared",
-                        ..ControllerLimits::default()
+                    ratio(&row["sample_rate"]).map(|samples_per_cycle| {
+                        let scope = WaveformMemoryScope::from_value(&limits["waveform_memory"])
+                            .unwrap_or_default();
+                        ControllerLimits {
+                            samples_per_cycle,
+                            waveform_samples,
+                            max_frequencies_per_line,
+                            max_amplitude,
+                            ..ControllerLimits::default()
+                        }
+                        .with_waveform_memory_scope(scope)
                     })
                 } else {
                     None
@@ -430,7 +451,8 @@ impl Module {
             .collect::<Result<Vec<_>, _>>()?;
         let shapes = string_pointers(&shapes);
         let timeouts = string_pointers(&timeouts);
-        let shared = u32::from(limits.shared_waveform_memory) * sys::CQP_LIMIT_SHARED_MEMORY;
+        let shared = u32::from(limits.waveform_memory_scope() == WaveformMemoryScope::Shared)
+            * sys::CQP_LIMIT_SHARED_MEMORY;
         let scaling = u32::from(!limits.supports_scaling) * sys::CQP_LIMIT_NO_SCALING;
         let hold = u32::from(limits.synthesizes_hold) * sys::CQP_LIMIT_SYNTHESIZES_HOLD;
         let timeout =

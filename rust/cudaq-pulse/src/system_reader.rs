@@ -1493,14 +1493,43 @@ impl Reader {
                 }
                 if controller
                     .get("acquisition_stop_dead_cycles")
-                    .is_some_and(|value| {
-                        crate::controller::acquisition_stop_dead_cycles(value).is_none()
-                    })
+                    .is_some_and(|value| crate::controller::nonnegative_count(value).is_none())
                 {
                     self.invalid(
                         &format!("{base}.acquisition_stop_dead_cycles"),
                         "must be a nonnegative whole number of cycles",
                     );
+                }
+                if let Some(value) = controller.get("waveform_memory") {
+                    use crate::controller::WaveformMemoryScope;
+                    match WaveformMemoryScope::from_value(value) {
+                        Some(WaveformMemoryScope::PerLine) => {
+                            if let Some(fields) = normalized["controllers"][0].as_object_mut() {
+                                fields.remove("waveform_memory");
+                            }
+                        }
+                        Some(WaveformMemoryScope::Shared) => {}
+                        None => self.invalid(
+                            &format!("{base}.waveform_memory"),
+                            "must be 'per_line' or 'shared'",
+                        ),
+                    }
+                }
+                if let Some(value) = controller
+                    .get("waveform_memory_samples")
+                    .filter(|value| !value.is_null())
+                {
+                    let samples = crate::controller::nonnegative_count(value)
+                        .and_then(|count| i64::try_from(count).ok())
+                        .filter(|&count| count > 0);
+                    if let Some(samples) = samples {
+                        normalized["controllers"][0]["waveform_memory_samples"] = json!(samples);
+                    } else {
+                        self.invalid(
+                            &format!("{base}.waveform_memory_samples"),
+                            "must be a positive whole number of samples or null",
+                        );
+                    }
                 }
                 for field in ["drive_lines", "readout_lines"] {
                     if let Some(value) = controller.get(field) {

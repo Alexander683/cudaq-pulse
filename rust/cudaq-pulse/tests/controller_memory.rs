@@ -2,10 +2,99 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileError, CompileOptions, Error, ErrorCode, ErrorKind, LoopMode,
-    Param, Schedule, Target, compile, kernel, system::QuantumSystem,
+    Argument, BuildResult, CompileError, CompileOptions, ControllerLimits, Error, ErrorCode,
+    ErrorKind, LoopMode, Param, Schedule, Target, compile, controller::WaveformMemoryScope, kernel,
+    system::QuantumSystem,
 };
 use serde_json::{Value, json};
+
+#[test]
+fn waveform_memory_scope_and_bounds_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/waveform_memory_scope.json"
+    ))
+    .unwrap();
+    for (name, variant) in [
+        ("PER_LINE", WaveformMemoryScope::PerLine),
+        ("SHARED", WaveformMemoryScope::Shared),
+    ] {
+        assert_eq!(
+            variant.to_string(),
+            fixture["members"][name].as_str().unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(variant).unwrap(),
+            fixture["members"][name]
+        );
+        assert_eq!(
+            ControllerLimits::default()
+                .with_waveform_memory_scope(variant)
+                .waveform_memory_scope(),
+            variant
+        );
+    }
+
+    #[kernel]
+    fn two_shapes() -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut left = drive_line(&a)?;
+        let mut right = drive_line(&b)?;
+        drive(&mut left, square(16, 0.25)?)?;
+        drive(&mut right, gaussian(16, 0.25, 4)?)
+    }
+
+    let mut source = fixture["source"].clone();
+    for (name, case) in fixture["cases"].as_object().unwrap() {
+        source["control_system"] = json!({"controllers": [case["input"]]});
+        let system = QuantumSystem::from_dict(&source).unwrap();
+        let scope = system.controller_waveform_memory(0).unwrap();
+        assert_eq!(
+            scope,
+            serde_json::from_value(case["scope"].clone()).unwrap()
+        );
+        assert_eq!(
+            system.controller_waveform_memory_samples(0),
+            case["samples"].as_i64()
+        );
+        assert_eq!(system.controller_waveform_memory(1), None);
+        assert_eq!(
+            system.as_dict()["control_system"]["controllers"][0]["waveform_memory"],
+            case["serialized_scope"]
+        );
+
+        let target = system.target().unwrap();
+        let kernel = two_shapes(&target).unwrap();
+        let result =
+            compile(&kernel, &CompileOptions::default()).and_then(|compiled| compiled.lower(&[]));
+        let expected = case["violations"].as_array().unwrap();
+        match result {
+            Ok(_) => assert!(expected.is_empty(), "{name}: expected {expected:?}"),
+            Err(CompileError::Native {
+                error: Error::ControllerLimit { violations },
+                ..
+            }) => {
+                assert_eq!(violations.len(), expected.len(), "{name}");
+                for (actual, expected) in violations.iter().zip(expected) {
+                    let actual = actual.strip_prefix("controllers[0]: ").unwrap_or(actual);
+                    assert_eq!(actual, expected.as_str().unwrap(), "{name}");
+                }
+            }
+            Err(error) => panic!("{name}: unexpected {error}"),
+        }
+    }
+
+    for (field, values) in fixture["rejected"].as_object().unwrap() {
+        for value in values.as_array().unwrap() {
+            source["control_system"] = json!({"controllers": [{}]});
+            source["control_system"]["controllers"][0][field] = value.clone();
+            let Err(error) = QuantumSystem::from_dict(&source) else {
+                panic!("{field} accepted {value}");
+            };
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
+}
 
 #[test]
 fn bound_waveforms_use_the_targets_memory_limit() {

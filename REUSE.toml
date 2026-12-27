@@ -47,6 +47,7 @@ path = [
   "tests/parity/system_model_display.json",
   "tests/parity/timing_display.json",
   "tests/parity/tuning_curves.json",
+  "tests/parity/waveform_memory_scope.json",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved."
