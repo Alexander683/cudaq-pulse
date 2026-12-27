@@ -51,7 +51,8 @@ from typing import Any
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse.compiler import Leave, Pulse
+from cudaq_pulse.classical import Link
+from cudaq_pulse.compiler import Leave, Pulse, ToneChange
 
 QS = pulse.quantum_system("transmon_surface17")
 TRUTH = 100_000
@@ -1263,8 +1264,11 @@ def test_a_pulse_that_waits_for_a_loop_its_controller_is_not_told_of_is_refused(
     if " f:" in tail:
         tail = "    f = readout(r0, ro0)\n" + tail
     program = _program(head + _LEFT_LOOP + tail, _controllers("two", reference=True))
-    # The loop's own controller is told.
-    assert [e for e in program.detail(controller=0).events if isinstance(e, Leave)]
+    # The loop's own controller is told, and lists no change of the other's
+    # that waits for the loop.
+    told = program.detail(controller=0).events
+    assert [e for e in told if isinstance(e, Leave)]
+    assert not [e for e in told if isinstance(e, ToneChange)]
     with pytest.raises(
         pulse.PulseError,
         match=rf"cannot give the start of the {kind} on line \d+, placed at cycle \d+: it waits "
@@ -1382,3 +1386,79 @@ def test_generated_programs_with_a_coupling_line_end_as_written_out(seed):
     longest = max(lowered(k).timing.latest_end_cycles for k in range(rounds + 1))
     assert lowered(None).timing.latest_end_cycles == longest
     assert lowered(None, loop_exit="run_out").timing.latest_end_cycles == longest
+
+
+def test_a_tone_changed_between_loops_of_one_round_compiles():
+    """Loops of one round have no later round to count: the change is made
+    where its tone is free, before the second loop, on every way out."""
+    one = _LEFT_LOOP.replace("range(3)", "range(1)")
+    body = "    t12 = d0.tones[(1, 2)]\n    drive(d0, x0)\n    sync(d0, r0)\n" + one
+    tail = "    shift_phase(t12, 0.3)\n    drive(d0, x0, tone=t12)\n"
+    kept = _program(body + "    set_phase(t12, 0.4)\n" + one + tail, _controllers("plain"))
+    (last,) = _after(kept, 1)
+    assert last.phase_rad == pytest.approx(0.7)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_a_loop_of_one_round_stays_a_loop_however_it_is_scheduled(schedule):
+    """What follows these loops falls back to the forward schedule under
+    alap; the one-round loop keeps its leave point all the same."""
+    body = (
+        "    for _ in range(1):\n        m = readout(r0, ro0)\n        if not m:\n"
+        "            break\n    readout(r0, ro0)\n    drive(d1, h1)\n"
+        "    for _ in range(2):\n        m = readout(r0, ro0)\n        if m:\n"
+        "            break\n    drive(d0, x0)\n    shift_phase(d0.tones[(1, 2)], -0.7)\n"
+    )
+    kept = _program(body, _controllers("two", (40, 0), reference=True), schedule=schedule)
+    assert [point.cause for point in kept.timing.breaks] == ["loop_exit"] * 2
+    assert len([e for e in kept.detail(controller=0).events if isinstance(e, Leave)]) == 3
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("exit", [0, 40])
+@pytest.mark.parametrize("latency", [100, 400, 1000, 3000])
+def test_what_waits_for_an_answer_after_a_loop_starts_as_written_out(latency, exit, schedule):
+    """An answer asked for before the loop holds back what follows it by
+    more or less than the rounds the loop ran, or by none of them."""
+
+    @pulse.classical(max_latency_ns=latency, link="controller")
+    def slow(bits: pulse.Bits) -> bool:
+        return bool(bits[0])
+
+    stated = {"loop_exit_cycles": exit} if exit else {}
+    system = pulse.QuantumSystem.from_dict(
+        {
+            "name": "transmon_surface17",
+            "control_system": pulse.ControlSystem(
+                links={"controller": Link(fixed_ns=4, feedback_ns=8, slots=4)},
+                controllers=[pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], **stated)],
+            ),
+        }
+    )
+
+    def lowered(body: str, written: bool) -> Any:
+        scope: dict[str, Any] = {"slow": slow}
+        exec(_HEADER + "def k(a, b):\n" + _SETUP + body, scope)  # noqa: S102
+        options = {"unroll_threshold": TRUTH} if written else {}
+        kernel = pulse.kernel(scope["k"], **options)
+        compiled = pulse.compile(kernel, quantum_system=system, schedule=schedule)
+        return compiled.lower(system.qudits[0], system.qudits[1])
+
+    # The loop holds every line of its controller.
+    held = "    sync(d0, r0, d1, r1)\n"
+    head = "    f = readout(r1, ro1)\n    answer = slow.submit([f])\n    drive(d0, x0)\n" + held
+    tail = held + (
+        "    if answer.result():\n        drive(d1, h1)\n" + held + "    drive(d0, x0)\n"
+        "    sync(d0, r0)\n    readout(r0, ro0)\n"
+    )
+    leaving = "".join(f"    wait({line}, {exit})\n" for line in ("d0", "r0", "d1", "r1") if exit)
+    kept = lowered(head + _LEFT_LOOP + tail, False)
+    ways = [lowered(head + _ROUND * k + _READ + leaving + tail, True) for k in range(3)]
+    ways.append(lowered(head + _ROUND * 3 + tail, True))
+    loop = next(e for e in kept.detail().events if isinstance(e, Leave))
+    for k, way in enumerate(ways):
+        left = {loop.index: (k, 3, loop.round_cycles)}
+        starts = [e.start_cycles + later(e, left) for e in _after(kept, 3)]
+        assert starts == [e.start_cycles for e in _after(way, 3)], k
+    longest = max(way.timing.latest_end_cycles for way in ways)
+    assert kept.timing.latest_end_cycles == longest

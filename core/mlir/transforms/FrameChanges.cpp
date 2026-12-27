@@ -1107,6 +1107,7 @@ public:
                   next ? next->loops : 0, pulse::LaterCycles(change).loops()});
     if (loops == 0)
       return mlir::success();
+    llvm::ArrayRef<int64_t> last = lastRounds(change);
     FreeOnWays made{loops, {}};
     bool byLine = false;
     for (uint64_t out = 0; out < uint64_t(1) << loops; ++out) {
@@ -1117,12 +1118,12 @@ public:
         continue;
       }
       tone->appendOn(out, made.terms);
-      if (!reached || tone->covers(*reached, out))
+      if (!reached || tone->covers(*reached, out, last))
         continue;
-      if (!next || next->covers(*reached, out)) {
+      if (!next || next->covers(*reached, out, last)) {
         reached->appendOn(out, made.terms);
         byLine = true;
-      } else if (!reached->covers(*next, out)) {
+      } else if (!reached->covers(*next, out, last)) {
         return change->emitError(
             "this change of a tone after a loop that is left at run time is "
             "made where its line is free on one way out of the loop and "
@@ -1134,6 +1135,10 @@ public:
       return mlir::success();
     for (pulse::LaterTerm &term : made.terms)
       term.cycles -= *placed;
+    // One that is no later than placed in any round moves nothing.
+    llvm::erase_if(made.terms, [&](const pulse::LaterTerm &term) {
+      return pulse::addShift(term.cycles, roundsUntil(term.rounds, last)) <= 0;
+    });
     if (mlir::DenseI64ArrayAttr by =
             pulse::LaterCycles::get(change->getContext(), loops, made.terms))
       change->setAttr(pulse::kLaterCyclesAttr, by);
@@ -1145,6 +1150,40 @@ public:
   }
 
 private:
+  /// Of each loop left at run time in the function of `op`, by its number,
+  /// the cycles from its first round to its last: 0 for a loop of one round.
+  [[gnu::cold, gnu::noinline]] llvm::ArrayRef<int64_t>
+  lastRounds(mlir::Operation *op) {
+    if (lastOf)
+      return *lastOf;
+    lastOf.emplace(pulse::kMostRunOutLoops, 0);
+    op->getParentOfType<mlir::func::FuncOp>().walk([&](mlir::Operation *leave) {
+      if (!pulse::isLeaveIf(leave))
+        return;
+      auto number =
+          leave->getAttrOfType<mlir::IntegerAttr>(pulse::kLeftNumberAttr);
+      auto loop = mlir::dyn_cast<mlir::scf::ForOp>(leave->getParentOp());
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(leave);
+      if (number && loop && !periods.empty() && number.getInt() >= 0 &&
+          number.getInt() < pulse::kMostRunOutLoops)
+        (*lastOf)[number.getInt()] =
+            std::max<int64_t>(tripsOf(loop).value_or(1) - 1, 0) *
+            periods.front();
+    });
+    return *lastOf;
+  }
+  std::optional<llvm::SmallVector<int64_t, 8>> lastOf;
+
+  /// The cycles of the loops in `rounds` from their first rounds to their
+  /// last (`last`, lastRounds).
+  static int64_t roundsUntil(uint64_t rounds, llvm::ArrayRef<int64_t> last) {
+    int64_t cycles = 0;
+    for (size_t k = 0; k < last.size(); ++k)
+      if ((rounds >> k) & 1)
+        cycles += last[k];
+    return cycles;
+  }
+
   /// Where a value is free on each way out of the `loops` loops left at run
   /// time before it: the latest of the terms of the loops that run out there
   /// (pulse::LaterTerm, its cycles counted from cycle 0).
@@ -1164,14 +1203,17 @@ private:
         }
     }
     /// Whether it is no earlier than `other` on every way out where the
-    /// loops of `out` run out.
-    bool covers(const FreeOnWays &other, uint64_t out) const {
+    /// loops of `out` run out and each other is left in a round up to its
+    /// last (`last`, lastRounds).
+    bool covers(const FreeOnWays &other, uint64_t out,
+                llvm::ArrayRef<int64_t> last) const {
       llvm::SmallVector<pulse::LaterTerm, 2> own, others;
       appendOn(out, own);
       other.appendOn(out, others);
       return llvm::all_of(others, [&](const pulse::LaterTerm &term) {
         return llvm::any_of(own, [&](const pulse::LaterTerm &mine) {
-          return mine.covers(term);
+          return mine.cycles >=
+                 term.cycles + roundsUntil(term.rounds & ~mine.rounds, last);
         });
       });
     }

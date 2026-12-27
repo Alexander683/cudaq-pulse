@@ -18472,7 +18472,8 @@ static void writeOutOneRound(mlir::scf::ForOp loop, size_t level) {
 /// The smallest form of the loops of `region` once its schedule is
 /// written: rounds written out before a loop that repeat as its rounds do
 /// are taken back into it, and a loop of one round that reads an outcome
-/// (readsAnOutcome) is written out.
+/// (readsAnOutcome) is written out. A loop left at run time stays a loop,
+/// of one round too: its leave point is its own.
 static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
   llvm::SmallVector<mlir::scf::ForOp, 8> loops;
   region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
@@ -18491,6 +18492,7 @@ static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
     }
     if (pulse::constantTripCount(loop) == 1 &&
         loop->getDiscardableAttrDictionary().empty() && readsAnOutcome(loop) &&
+        !leaveOf(loop) &&
         llvm::all_of(loop.getBody()->without_terminator(),
                      [&](mlir::Operation &op) {
                        return !pulse::startCycles(&op) ||

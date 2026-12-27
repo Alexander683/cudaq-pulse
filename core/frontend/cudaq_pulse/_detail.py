@@ -278,6 +278,15 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
         conditions = tuple(event.get("conditions") or ())
         iteration = tuple(event.get("iteration") or ())
         if "waits_for" in event:
+            # The list holds the tone changes of every controller's lines: one
+            # on another's says nothing of this one, and has no one start.
+            if (
+                controller is not None
+                and kind == "frame_update"
+                and event.get("line") is not None
+                and all(line["line"] != event["line"] for line in program["lines"])
+            ):
+                continue
             untold.append(event)
         if kind == "wait":
             events.append(
@@ -517,11 +526,14 @@ def _rounds_looked_at(
         for ran, terms in later.items():
             left = tuple(n for n in sorted(before) if n not in ran)
             floor = max((by for counted, by in terms if not counted), default=0)
-            if len(terms) == 1 and terms[0][0] == left and terms[0][1] >= floor:
+            # A loop of one round is left in its first or runs out: no term
+            # counts rounds of it.
+            moves = [(tuple(n for n in counted if n in before), by) for counted, by in terms]
+            if len(moves) == 1 and moves[0][0] == left and moves[0][1] >= floor:
                 continue
             for n in left:
                 looked[n].add(rounds[n] - 1)
-            for counted, by in terms:
+            for counted, by in moves:
                 for n in counted:
                     for other in (0, *(each for _, each in terms)):
                         meets = (other - by) // period[n]
