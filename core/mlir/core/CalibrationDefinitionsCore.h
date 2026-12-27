@@ -70,10 +70,10 @@ std::string ofKernel(const std::string &text, const std::string &name,
                      const std::vector<int64_t> &lengths,
                      const std::map<std::string, int64_t> &defaults);
 
-/// Turn kernel modules in the same context into a definition in place. For
-/// length arguments, `module` is symbolic and `timed` was verified at the
-/// default lengths. Otherwise `module` was scheduled and verified and
-/// `timed` is empty.
+/// Turn `module` into a definition in place. For length arguments, `module`
+/// is symbolic and `timed` supplies read-only timing from the same context,
+/// verified at the default lengths. Otherwise `module` was scheduled and
+/// verified and `timed` is empty.
 std::string ofKernel(mlir::ModuleOp module, mlir::ModuleOp timed,
                      const std::string &name,
                      const std::vector<int64_t> &returned,

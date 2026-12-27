@@ -1404,10 +1404,9 @@ std::string ofKernel(mlir::ModuleOp module, mlir::ModuleOp timed,
                                 errors.taken());
   normalizeKernelSyncs(module);
   mlir::func::FuncOp definition = kernelFunction(module);
-  if (timed) {
-    normalizeKernelSyncs(timed);
+  // Timing is read from the scheduled operations, which do not include syncs.
+  if (timed)
     timeKernelLengths(definition, timed, lengths);
-  }
   makeKernelDefinition(module, definition, name, returned, defaults);
   if (mlir::failed(mlir::verify(module)))
     throw std::invalid_argument("the kernel's definition does not verify:" +

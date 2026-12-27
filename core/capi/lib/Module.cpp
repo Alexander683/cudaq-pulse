@@ -1684,8 +1684,7 @@ cqp_definition_from_kernel(cqp_module module,
         } else {
           auto definition =
               mlir::OwningOpRef<mlir::ModuleOp>(source.decoded.module->clone());
-          auto at = mlir::OwningOpRef<mlir::ModuleOp>(timed->clone());
-          giveBuffer(definitions::ofKernel(*definition, *at, name, returned,
+          giveBuffer(definitions::ofKernel(*definition, *timed, name, returned,
                                            lengths, defaults),
                      result);
         }
