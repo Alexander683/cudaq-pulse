@@ -665,6 +665,9 @@ impl Reader {
         Some(DispersiveReadout {
             frequency,
             fields: normalized.as_object().unwrap().clone(),
+            phase_rad: fields.get("phase_rad").and_then(finite).unwrap_or_default(),
+            delay_ns: fields.get("delay_ns").and_then(finite).unwrap_or_default(),
+            loss_db: fields.get("loss_db").and_then(finite).unwrap_or_default(),
         })
     }
 
@@ -1236,7 +1239,7 @@ fn pair_text(value: &str) -> Option<[i64; 2]> {
     (a != b && a >= 0 && b >= 0).then_some([a, b])
 }
 
-fn confusion_numbers(data: &Value) -> Option<Vec<Vec<f64>>> {
+pub(super) fn confusion_numbers(data: &Value) -> Option<Vec<Vec<f64>>> {
     data.as_array()?
         .iter()
         .map(|row| row.as_array()?.iter().map(Value::as_f64).collect())
@@ -1866,11 +1869,23 @@ fn calibration_reference(
     None
 }
 
-pub(super) fn read_drifted_qudit(input: &Value, carrier: i64) -> Result<PhysicalQudit, SystemError> {
+pub(super) fn read_drifted_qudit(
+    input: &Value,
+    carrier: i64,
+) -> Result<PhysicalQudit, SystemError> {
     let mut reader = Reader::default();
     let qudit = reader.qudit(input, carrier as usize);
     match qudit {
         Some(qudit) if reader.problems.is_empty() => Ok(qudit),
+        _ => Err(SystemError::Definition(reader.problems)),
+    }
+}
+
+pub(super) fn read_dispersive(input: &Value) -> Result<DispersiveReadout, SystemError> {
+    let mut reader = Reader::default();
+    let readout = reader.readout(input, "readout");
+    match readout {
+        Some(readout) if reader.problems.is_empty() => Ok(readout),
         _ => Err(SystemError::Definition(reader.problems)),
     }
 }

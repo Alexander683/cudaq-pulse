@@ -248,12 +248,69 @@ pub struct DispersiveReadout {
     #[doc = include_str!("python_links/system/DispersiveReadout/frequency.md")]
     pub frequency: Option<Frequency>,
     fields: Map<String, Value>,
+    phase_rad: f64,
+    delay_ns: f64,
+    loss_db: f64,
 }
 
 impl DispersiveReadout {
     /// Read the validated component fields in their system-file form.
     pub fn fields(&self) -> &Map<String, Value> {
         &self.fields
+    }
+
+    /// Dispersive resonator shift in hertz, when specified.
+    #[doc = include_str!("python_links/system/DispersiveReadout/dispersive_shift_hz.md")]
+    pub fn dispersive_shift_hz(&self) -> Option<f64> {
+        self.number("dispersive_shift_hz")
+    }
+
+    /// Full-width resonator linewidth in hertz, when specified.
+    #[doc = include_str!("python_links/system/DispersiveReadout/linewidth_hz.md")]
+    pub fn linewidth_hz(&self) -> Option<f64> {
+        self.number("linewidth_hz")
+    }
+
+    /// Explicit measurement efficiency. A receiver can derive an effective efficiency.
+    #[doc = include_str!("python_links/system/DispersiveReadout/efficiency.md")]
+    pub fn efficiency(&self) -> Option<f64> {
+        self.number("efficiency")
+    }
+
+    /// Assignment probabilities by true level and then reported level.
+    #[doc = include_str!("python_links/system/DispersiveReadout/confusion.md")]
+    pub fn confusion(&self) -> Option<Vec<Vec<f64>>> {
+        reader::confusion_numbers(self.fields.get("confusion")?)
+    }
+
+    /// Explicit resonator depletion time in nanoseconds.
+    #[doc = include_str!("python_links/system/DispersiveReadout/depletion_ns.md")]
+    pub fn depletion_ns(&self) -> Option<f64> {
+        self.number("depletion_ns")
+    }
+
+    /// Phase shift through the readout receiver, in radians.
+    #[doc = include_str!("python_links/system/DispersiveReadout/phase_rad.md")]
+    pub fn phase_rad(&self) -> f64 {
+        self.phase_rad
+    }
+
+    /// Propagation delay through the readout receiver, in nanoseconds.
+    #[doc = include_str!("python_links/system/DispersiveReadout/delay_ns.md")]
+    pub fn delay_ns(&self) -> f64 {
+        self.delay_ns
+    }
+
+    /// Power loss before the first amplifier, in decibels.
+    #[doc = include_str!("python_links/system/DispersiveReadout/loss_db.md")]
+    pub fn loss_db(&self) -> f64 {
+        self.loss_db
+    }
+
+    /// Explicit steady-state resonator photon number at unit drive amplitude.
+    #[doc = include_str!("python_links/system/DispersiveReadout/photons_at_unit_amplitude.md")]
+    pub fn photons_at_unit_amplitude(&self) -> Option<f64> {
+        self.number("photons_at_unit_amplitude")
     }
 
     /// Amplifier stages, in the order the received signal passes through them.
@@ -270,6 +327,36 @@ impl DispersiveReadout {
                     stage["noise_temperature_k"].as_f64()?,
                 ))
             })
+    }
+
+    /// Revalidate a copy of this readout with the given system-file fields replaced.
+    #[doc = include_str!("python_links/system/DispersiveReadout/replace.md")]
+    pub fn replace(&self, fields: &Map<String, Value>) -> Result<Self, SystemError> {
+        let mut updated = self.input_fields();
+        updated.extend(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        reader::read_dispersive(&Value::Object(updated))
+    }
+
+    fn number(&self, field: &str) -> Option<f64> {
+        self.fields.get(field)?.as_f64()
+    }
+
+    fn input_fields(&self) -> Map<String, Value> {
+        let mut fields = self.fields.clone();
+        for (name, value) in [
+            ("phase_rad", self.phase_rad),
+            ("delay_ns", self.delay_ns),
+            ("loss_db", self.loss_db),
+        ] {
+            if value == 0.0 && value.is_sign_negative() {
+                fields.insert(name.into(), json!(value));
+            }
+        }
+        fields
     }
 }
 
@@ -351,6 +438,19 @@ impl PhysicalQudit {
             .iter()
             .rev()
             .find(|row| row.gate == gate && row.transition.unwrap_or([0, 1]) == transition)
+    }
+
+    pub(crate) fn readout_unit_photons(&self) -> Option<f64> {
+        let readout = self.readout.as_ref()?;
+        Some(readout.photons_at_unit_amplitude().unwrap_or_else(|| {
+            let amplitude = self
+                .gate("readout", [0, 1])
+                .and_then(|pulse| pulse.fields().get("amplitude"))
+                .and_then(Value::as_f64)
+                .filter(|amplitude| *amplitude != 0.0)
+                .unwrap_or(1.0);
+            4.0 / amplitude.powi(2)
+        }))
     }
 
     fn as_value(&self) -> Value {

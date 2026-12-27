@@ -378,6 +378,102 @@ fn drifted_simulation_uses_true_frequencies_with_the_same_recorded_ramsey_pulses
     Ok(())
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn drifted_simulation_uses_true_iq_receivers_without_changing_compiled_readouts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{
+        CompileOptions, compile, kernel,
+        simulation::{
+            CpuProgramOptions, IqAmplifier, IqCallbackModel, IqReceiver, IqResonator, SimOptions,
+        },
+    };
+
+    #[kernel]
+    fn measure() {
+        let mut line = readout_line(&qudit(0)?)?;
+        let pulse = square(250, 0.05)?;
+        readout(&mut line, pulse)?;
+    }
+
+    let calibrated = QuantumSystem::from_dict(&serde_json::json!({
+        "name": "drift-receiver",
+        "model": {"kind": "transmon"},
+        "qudits": [{
+            "index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -184e6,
+            "t1_us": 0.0, "t2_star_us": 0.0,
+            "readout": {
+                "kind": "dispersive", "frequency_hz": 6.3e9,
+                "dispersive_shift_hz": -2e6, "linewidth_hz": 6.3e6,
+                "photons_at_unit_amplitude": 1600.0, "phase_rad": 0.05,
+                "delay_ns": 3.0, "loss_db": 0.5,
+                "amplifiers": [{"gain_db": 20.0, "noise_temperature_k": 0.5}]
+            }
+        }]
+    }))?;
+    let calibration = calibrated.target()?;
+    let program = compile(&measure(&calibration)?, &CompileOptions::default())?.lower(&[])?;
+    let phase = DriftParameter::Readout(0, ReadoutParameter::PhaseRad);
+    let gain = DriftParameter::AmplifierGain(0, 0);
+    let drift = Drift::new(
+        [phase, gain].map(|parameter| (parameter, DriftLaw::ConstantRate { sigma: 0.3, per: S })),
+        5,
+    )?;
+    let age = S.checked_scale(2.0)?;
+    let snapshot = drift.at(&calibrated, &age)?;
+    let phase_rad = ConstantRate::seeded(5, phase, 0.3, S)?.at(0.05, &age)?;
+    let gain_db = ConstantRate::seeded(5, gain, 0.3, S)?.at(20.0, &age)?;
+    assert_ne!(phase_rad, 0.05);
+    assert_ne!(gain_db, 20.0);
+
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            ..Default::default()
+        },
+        shots_count: Some(16),
+        seed: Some(19),
+        iq: true,
+        ..Default::default()
+    };
+    let inferred = snapshot.simulate(&program, &options)?;
+    let models = [IqCallbackModel {
+        qudit: 0,
+        resonator: IqResonator {
+            dispersive_shift_hz: -2e6,
+            linewidth_hz: 6.3e6,
+            photons_at_unit_amplitude: 1600.0,
+            efficiency: 0.5,
+        },
+        receiver: IqReceiver {
+            resonator_frequency_hz: Some(6.3e9),
+            phase_rad,
+            delay_ns: 3.0,
+            loss_db: 0.5,
+            amplifiers: &[IqAmplifier {
+                gain_db,
+                noise_temperature_k: 0.5,
+            }],
+            ..Default::default()
+        },
+    }];
+    let explicit = snapshot.simulate(
+        &program,
+        &SimOptions {
+            iq_callbacks: &models,
+            ..options
+        },
+    )?;
+    assert_eq!(inferred.iq()?, explicit.iq()?);
+    assert_eq!(inferred.iq()?.len(), 16);
+    assert_eq!(
+        snapshot.target()?.canonical_json(),
+        calibration.canonical_json()
+    );
+    Ok(())
+}
+
 #[test]
 fn brownian_walks_and_constant_rate_match_python_in_any_order() {
     let reference = nested_fixture();

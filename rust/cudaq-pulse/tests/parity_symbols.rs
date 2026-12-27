@@ -292,6 +292,16 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::CatModel::dense_up_to;
     let _ = cudaq_pulse::system::CatModel::photons;
     let _ = cudaq_pulse::system::DispersiveReadout::amplifiers;
+    let _ = cudaq_pulse::system::DispersiveReadout::confusion;
+    let _ = cudaq_pulse::system::DispersiveReadout::delay_ns;
+    let _ = cudaq_pulse::system::DispersiveReadout::depletion_ns;
+    let _ = cudaq_pulse::system::DispersiveReadout::dispersive_shift_hz;
+    let _ = cudaq_pulse::system::DispersiveReadout::efficiency;
+    let _ = cudaq_pulse::system::DispersiveReadout::linewidth_hz;
+    let _ = cudaq_pulse::system::DispersiveReadout::loss_db;
+    let _ = cudaq_pulse::system::DispersiveReadout::phase_rad;
+    let _ = cudaq_pulse::system::DispersiveReadout::photons_at_unit_amplitude;
+    let _ = cudaq_pulse::system::DispersiveReadout::replace;
     let _ = cudaq_pulse::system::Frequency::Offset;
     let _ = cudaq_pulse::system::MeasurementCalibration::detuning_for_flux;
     let _ = cudaq_pulse::system::MeasurementCalibration::entry;

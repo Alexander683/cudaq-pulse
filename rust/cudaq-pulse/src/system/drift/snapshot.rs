@@ -341,9 +341,13 @@ impl Drift {
                     "drift needs an absolute carrier frequency",
                 ));
             }
-            let current = qudits
-                .entry(carrier)
-                .or_insert_with(|| calibrated.as_value());
+            let current = qudits.entry(carrier).or_insert_with(|| {
+                let mut value = calibrated.as_value();
+                if let Some(readout) = &calibrated.readout {
+                    value["readout"] = Value::Object(readout.input_fields());
+                }
+                value
+            });
             move_qudit(current, calibrated, age, rule).map_err(|error| {
                 problem(
                     &format!("{path}.{}", field_path(rule.parameter)),
@@ -502,13 +506,7 @@ fn move_qudit(
                 ReadoutParameter::PhotonsAtUnitAmplitude
                     if target["photons_at_unit_amplitude"].is_null() =>
                 {
-                    let amplitude = calibrated
-                        .gate("readout", [0, 1])
-                        .and_then(|pulse| pulse.fields().get("amplitude"))
-                        .and_then(Value::as_f64)
-                        .filter(|amplitude| *amplitude != 0.0)
-                        .unwrap_or(1.0);
-                    Some(4.0 / amplitude.powi(2))
+                    calibrated.readout_unit_photons()
                 }
                 _ => None,
             };
