@@ -110,6 +110,21 @@ def train_with_stateful_helper():
     return train
 
 
+def captured_amplitude_oracles(target, qudit):
+    amplitude = 0.125
+
+    @pulse.kernel
+    def driven(q):
+        drive(get_drive_line(q), square(40, amplitude))
+
+    initial = oracle(driven, [qudit], target)
+    amplitude = 0.25
+    return {
+        "captured_amplitude_initial": initial,
+        "captured_amplitude_changed": oracle(driven, [qudit], target),
+    }
+
+
 @pulse.kernel
 def numeric_parameter_math(qudit, amplitude: float):
     control = get_drive_line(qudit)
@@ -686,6 +701,7 @@ def timed_period(q0, q1):
             numeric_parameter_math, [head, Parameter("amplitude", 0, "f64")], target
         ),
         "specialized_amplitude": oracle(specialized_amplitude, [head, -0.25], target),
+        **captured_amplitude_oracles(target, head),
         "register_physical": oracle(register_placement, [head, register], target),
         "register_runtime": oracle(register_placement, [slot_head, slot_register], target),
         "waveform_shapes": oracle(waveform_shapes, [target.qudits[0]], target),

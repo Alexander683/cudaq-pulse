@@ -1018,6 +1018,27 @@ impl<'a> Kernel<'a> {
         })
     }
 
+    /// Record a replacement kernel for the same target with current host inputs.
+    ///
+    /// Pass a closure that calls a bare kernel with its new arguments. Existing
+    /// recordings keep the values they captured at construction time.
+    ///
+    /// # Errors
+    ///
+    /// Returns recording errors or rejects a replacement built for another target.
+    pub fn rebuild(
+        &self,
+        record: impl FnOnce(&'a Target) -> BuildResult<Self>,
+    ) -> BuildResult<Self> {
+        let replacement = record(self.target)?;
+        if !std::ptr::eq(self.target, replacement.target) {
+            return Err(BuildError::InvalidInput(
+                "replacement kernel uses a different target",
+            ));
+        }
+        Ok(replacement)
+    }
+
     /// Packed words in the native compiler's shared record format.
     pub fn packed_words(&self) -> &[i64] {
         &self.words

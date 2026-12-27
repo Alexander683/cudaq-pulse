@@ -26,6 +26,43 @@ fn python_words(case: &str) -> Vec<i64> {
 }
 
 #[test]
+fn rebuilding_uses_current_host_values_and_preserves_the_existing_kernel() -> BuildResult<()> {
+    use std::cell::Cell;
+
+    #[pulse::kernel]
+    fn driven(amplitude: f64) {
+        let mut control = drive_line(&qudit(0)?)?;
+        drive(&mut control, square(40, amplitude)?)?;
+    }
+
+    let target_file = include_str!("../../../tests/parity/targets/transmon_surface17.json");
+    let target = pulse::Target::from_json(target_file).unwrap();
+    let another_target = pulse::Target::from_json(target_file).unwrap();
+    let amplitude = Cell::new(0.125);
+    let record = |target| driven(target, amplitude.get());
+    let initial = record(&target)?;
+    amplitude.set(0.25);
+    let replacement = initial.rebuild(record)?;
+
+    assert_eq!(
+        initial.packed_words(),
+        python_words("captured_amplitude_initial")
+    );
+    assert_eq!(
+        replacement.packed_words(),
+        python_words("captured_amplitude_changed")
+    );
+    let error = initial.rebuild(|_| record(&another_target));
+    assert_eq!(
+        error.err(),
+        Some(pulse::BuildError::InvalidInput(
+            "replacement kernel uses a different target"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
 fn host_helpers_preserve_recorded_and_expanded_loop_semantics() -> BuildResult<()> {
     use std::cell::Cell;
 
