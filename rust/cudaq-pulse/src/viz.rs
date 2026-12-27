@@ -84,7 +84,10 @@ pub enum TimelineError {
     /// A retained node needs expansion before it can be drawn.
     StructuredSchedule,
     /// Expanding this schedule exceeds the requested limit.
-    ExpansionLimit { limit: usize },
+    ExpansionLimit {
+        /// Maximum number of expanded events allowed by the caller.
+        limit: usize,
+    },
     /// An event is missing its concrete time.
     UnscheduledEvent,
     /// An event has a negative duration or its end overflows.

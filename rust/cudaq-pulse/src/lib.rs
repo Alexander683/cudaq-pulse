@@ -196,6 +196,7 @@ pub enum LoopMode {
 pub mod backends;
 pub mod builder;
 pub mod classical;
+/// Kernel compilation, scheduling, and inspection.
 pub mod compiler;
 pub mod controller;
 pub mod electronics;
@@ -252,7 +253,9 @@ use sys::packed_schema;
 /// Major and minor version of the C ABI.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AbiVersion {
+    /// Major version, which must match the bindings.
     pub major: u32,
+    /// Minor version, which identifies compatible additions after ABI 1.0.
     pub minor: u32,
 }
 
@@ -285,18 +288,29 @@ pub const EXPECTED_ABI: AbiVersion = AbiVersion {
 pub enum ErrorKind {
     #[doc = include_str!("python_links/ErrorKind/InvalidValue.md")]
     InvalidValue,
+    /// An argument has the wrong type.
     InvalidType,
+    /// The requested item could not be found.
     NotFound,
+    /// An index is outside the supported range.
     IndexOutOfRange,
     #[doc = include_str!("python_links/ErrorKind/Compilation.md")]
     Compilation,
+    /// A timing operation could not produce a valid schedule.
     Timing,
+    /// A program exceeds a limit declared by the controller.
     ControllerLimit,
+    /// The requested operation does not support this configuration.
     Unsupported,
+    /// A scheduled operation or associated service failed during execution.
     Execution,
+    /// An internal error or invalid native-library output.
     Internal,
+    /// The native library has an incompatible ABI version.
     AbiMismatch,
+    /// An input or output operation failed.
     Io,
+    /// The native library returned an unrecognized status value.
     UnknownNativeStatus,
 }
 
@@ -308,12 +322,22 @@ pub enum Error {
     /// Failure reported by the native C library.
     Native(NativeError),
     /// A native diagnostic reported at a frontend compilation boundary.
-    Compilation { error: NativeError, code: ErrorCode },
+    Compilation {
+        /// Native error at the compilation boundary.
+        error: NativeError,
+        /// Stable compilation diagnostic code.
+        code: ErrorCode,
+    },
     /// Limit violations reported while checking a scheduled program.
-    ControllerLimit { violations: Vec<String> },
+    ControllerLimit {
+        /// Diagnostics for the controller limits that were exceeded.
+        violations: Vec<String>,
+    },
     /// Other controller violations and a bounded report for a large minimum-pulse failure.
     SummarizedControllerLimit {
+        /// Controller violations other than the summarized minimum-pulse failures.
         violations: Vec<String>,
+        /// Counts and bounded diagnostics for minimum-pulse violations.
         minimum_pulses: controller::MinimumPulseReport,
     },
     /// The schedule or requested policy cannot describe a bounded shot.
@@ -322,12 +346,16 @@ pub enum Error {
     UnsupportedControllerReport(&'static str),
     /// A string passed to the C API contains an interior NUL byte.
     InteriorNul {
+        /// Name of the C API argument containing the NUL byte.
         argument: &'static str,
+        /// Byte offset of the first interior NUL.
         position: usize,
     },
     /// The native library returned an output outside its ABI contract.
     InvalidNativeOutput {
+        /// Operation that produced the invalid value.
         operation: &'static str,
+        /// Reason the returned value is invalid.
         reason: &'static str,
     },
     /// A classical wire value does not match its schema.
@@ -342,9 +370,13 @@ pub enum Error {
     InvalidSimulationInput(String),
     /// A simulated crosstalk source has no usable dispersive resonator.
     UnsupportedReadoutCrosstalk {
+        /// Index of the crosstalk entry in the model.
         entry: usize,
+        /// Physical ID of the qudit whose resonator is the crosstalk source.
         resonator_of: i64,
+        /// Physical ID of the qudit affected by the shift.
         qudit: i64,
+        /// Reason the source resonator cannot be simulated.
         reason: &'static str,
     },
     /// The target model requires CPU simulation.
@@ -353,7 +385,9 @@ pub enum Error {
     InvalidExport(&'static str),
     /// The linked library and the checked-in bindings disagree on the ABI version.
     AbiMismatch {
+        /// Version required by this crate's bindings.
         expected: AbiVersion,
+        /// Version reported by the linked library.
         found: AbiVersion,
     },
     /// The library returned a missing or invalid build stamp.

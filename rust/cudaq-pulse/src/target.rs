@@ -77,7 +77,9 @@ fn invalid(message: impl Into<String>) -> TargetError {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum LineRole {
+    /// Line used to drive a carrier transition.
     Drive,
+    /// Line used to measure a carrier.
     Readout,
 }
 
@@ -102,9 +104,13 @@ pub struct LineTones {
 /// Default scheduling scalars from a compile target.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 pub struct ScheduleSettings {
+    /// Number of concurrent drive lanes available for scheduling.
     pub drive_lanes: i64,
+    /// Number of concurrent readout lanes available for scheduling.
     pub readout_lanes: i64,
+    /// Readout latency in program clock cycles.
     pub readout_latency_cycles: i64,
+    /// Cost to switch lines, in program clock cycles.
     pub line_switch_penalty_cycles: i64,
 }
 

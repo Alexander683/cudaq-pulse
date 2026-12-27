@@ -28,12 +28,16 @@ pub enum ShotReset {
     Wait(Time),
     /// Wait for every used qudit's excited population to come within this
     /// fraction of its thermal population, starting fully excited.
-    Relax { residual: f64 },
+    Relax {
+        /// Allowed fraction of the initial excess excited population.
+        residual: f64,
+    },
 }
 
 /// Timing options for one shot of a concrete program.
 #[derive(Clone, Debug, Default)]
 pub struct ShotTimingOptions<'a> {
+    /// Reset policy applied between shots.
     pub reset: ShotReset,
     /// Supply policies in target controller order. By default the policies
     /// come from the system used to construct the target.
@@ -61,6 +65,7 @@ pub struct ShotTiming {
     pub readouts: u64,
     /// Common controller shot period, when declared.
     pub period: Option<Time>,
+    /// Shot duration including placement, reset, and controller timing.
     pub total: Time,
 }
 

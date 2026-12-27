@@ -32,6 +32,7 @@ pub enum GpuRuntimeError {
     /// The runtime reported no usable NVIDIA device.
     #[doc = include_str!("python_links/gpu/GpuRuntimeError/DeviceUnavailable.md")]
     DeviceUnavailable(Error),
+    /// Another error returned by the native GPU runtime interface.
     Native(Error),
 }
 
@@ -152,10 +153,12 @@ impl GpuRuntime {
         Ok(runtime)
     }
 
+    /// Number of NVIDIA devices detected when the runtime was loaded.
     pub fn device_count(&self) -> i32 {
         self.device_count
     }
 
+    /// Encoded version of the loaded cuDensityMat library.
     pub fn cudensitymat_version(&self) -> i64 {
         self.cudensitymat_version
     }

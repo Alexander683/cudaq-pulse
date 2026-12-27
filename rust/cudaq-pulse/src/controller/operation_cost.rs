@@ -8,17 +8,29 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(usize)]
 pub enum OpClass {
+    /// Addition or subtraction.
     Add,
+    /// Multiplication.
     Mul,
+    /// Division or remainder.
     Div,
+    /// Comparison.
     Compare,
+    /// Conditional branch.
     Branch,
+    /// Data load.
     Load,
+    /// Type conversion.
     Convert,
+    /// Population count.
     Popcount,
+    /// Square root.
     Sqrt,
+    /// Exponential function.
     Exp,
+    /// Logarithm.
     Log,
+    /// Trigonometric function.
     Trig,
     /// A recorded loop's counter and jump per iteration.
     Loop,

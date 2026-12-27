@@ -12,23 +12,33 @@ use crate::module::{Buffer, c_string, check_status};
 /// A decoded format /2 waveform tree.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Waveform {
+    /// Shape or composition operator in the controller format.
     pub shape: String,
+    /// Optional waveform name.
     pub name: Option<String>,
+    /// Named shape parameters, each with an optional expression value.
     pub params: Option<BTreeMap<String, Option<Expression>>>,
+    /// Child waveforms in operand order.
     #[serde(default)]
     pub of: Vec<Self>,
+    /// Literal samples for a custom sampled shape.
     #[serde(default)]
     pub samples: Vec<f64>,
+    /// Extra positional expression values for the composition operator.
     #[serde(default)]
     pub values: Vec<Option<Expression>>,
+    /// Optional waveform identifier.
     pub id: Option<String>,
+    /// Optional identifier for the shape shared by waveforms.
     pub shape_id: Option<String>,
 }
 
 /// The sampled real and imaginary envelopes of a waveform.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct WaveformSamples {
+    /// Real envelope samples in time order.
     pub re: Vec<f64>,
+    /// Imaginary envelope samples in time order.
     pub im: Vec<f64>,
 }
 
@@ -129,9 +139,12 @@ fn is_amplitude(shape: &str, name: &str) -> bool {
     )
 }
 
+/// Failure to prepare or sample an exported waveform.
 #[derive(Debug)]
 pub enum WaveformError {
+    /// The native sampler or ABI check returned an error.
     Native(crate::Error),
+    /// A required parameter or operand is only known at runtime.
     RuntimeValue,
 }
 

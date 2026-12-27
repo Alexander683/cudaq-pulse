@@ -14,10 +14,15 @@ use crate::{
 /// Resource usage on a concrete, fixed, flat drive and readout schedule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlatScheduleUsage {
+    /// Duration of the placed schedule in program clock cycles.
     pub duration_cycles: i64,
+    /// Program clock frequency in GHz.
     pub clock_ghz: f64,
+    /// Number of pulses in the schedule.
     pub pulses: usize,
+    /// Simultaneous drive use and the target's drive limit.
     pub drive: LaneUsage,
+    /// Simultaneous readout use and the target's readout limit.
     pub readout: LaneUsage,
     /// Lines in physical qudit and role order, with their original indices.
     pub lines: Vec<LineUsage>,
@@ -38,7 +43,9 @@ impl FlatScheduleUsage {
 /// Simultaneous use against the lane limit explicitly declared in the target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LaneUsage {
+    /// Peak number of simultaneous pulses for this role.
     pub peak: i64,
+    /// Declared concurrency limit, when specified.
     pub most: Option<i64>,
     /// First cycle that exceeds the declared limit, before line delays.
     pub first_violation_cycle: Option<i64>,
@@ -47,14 +54,23 @@ pub struct LaneUsage {
 /// Usage of one drive or readout line.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LineUsage {
+    /// Line index in the scheduled module.
     pub line: usize,
+    /// Drive or readout role.
     pub role: LineRole,
+    /// Physical carrier ID served by the line.
     pub qudit: i64,
+    /// Owner's index in target controller order, when resolved.
     pub controller: Option<usize>,
+    /// Number of pulses on the line.
     pub pulses: usize,
+    /// Sum of pulse durations in program cycles.
     pub busy_cycles: i64,
+    /// Schedule duration minus summed pulse durations, in program cycles.
     pub idle_cycles: i64,
+    /// Number of distinct pulse frequencies on the line.
     pub tones: usize,
+    /// Sample storage used by distinct waveform shapes and lengths.
     pub waveform_samples: u64,
 }
 
