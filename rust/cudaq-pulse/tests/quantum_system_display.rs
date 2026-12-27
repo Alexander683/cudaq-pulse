@@ -1,8 +1,73 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::system::{Frequency, QuantumSystem};
+use cudaq_pulse::system::{Frequency, Problem, ProblemKind, QuantumSystem, SystemError};
 use serde_json::{Value, json};
+
+#[test]
+fn system_definition_diagnostic_display_matches_python() {
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_model_display.json"
+    ))
+    .unwrap();
+    let single = Problem {
+        path: "controllers[0].drives".into(),
+        kind: ProblemKind::Invalid,
+        message: "no drives are assigned".into(),
+        fix: Some("assign a drive line".into()),
+    };
+    let many = (0..13)
+        .map(|index| Problem {
+            path: if index == 0 {
+                String::new()
+            } else {
+                format!("lines[{index}]")
+            },
+            kind: ProblemKind::Invalid,
+            message: format!("invalid line Ω{index}"),
+            fix: None,
+        })
+        .collect();
+    for (case, error) in [
+        ("empty definition report", SystemError::Definition(vec![])),
+        (
+            "one definition problem",
+            SystemError::Definition(vec![single]),
+        ),
+        ("truncated definition report", SystemError::Definition(many)),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            expected[case].as_str().unwrap(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn unknown_system_diagnostic_display_matches_python() {
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_model_display.json"
+    ))
+    .unwrap();
+    for (case, name) in [
+        ("unknown system with a suggestion", "transmon_17"),
+        (
+            "unknown system without a suggestion",
+            "unknown \"dev'ice\" Ω",
+        ),
+    ] {
+        let Err(error) = QuantumSystem::from_spec(name) else {
+            panic!("{name} unexpectedly resolved to a registered quantum system");
+        };
+        assert!(matches!(&error, SystemError::UnknownSystem(found) if found == name));
+        assert_eq!(
+            error.to_string(),
+            expected[case].as_str().unwrap(),
+            "{case}"
+        );
+    }
+}
 
 #[test]
 fn quantum_system_display_uses_the_logical_layout() {

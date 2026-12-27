@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use cudaq_pulse::{
-    IrLevel,
+    ClassicalFunction, ClassicalType, IrLevel,
     classical::emulation::{CallTrace, EmulationResult, InProcess, Transport, UdpChannel},
     controller::LinkUsage,
     export::EventKind,
@@ -17,6 +17,38 @@ fn golden() -> Value {
         "../../../tests/parity/export_emulation_display.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn resolved_classical_function_display_matches_python() {
+    let notify = ClassicalFunction::new("notify", 8.0);
+    let mut mixed = ClassicalFunction::new("mix_µ", 100.0);
+    mixed.link = 7;
+    mixed.args = vec![
+        ClassicalType::Bits(3),
+        ClassicalType::I32Array(2),
+        ClassicalType::Iq(1),
+        ClassicalType::F64,
+        ClassicalType::I64,
+        ClassicalType::F64Array(2),
+    ];
+    mixed.results = vec![
+        ClassicalType::F64,
+        ClassicalType::I64,
+        ClassicalType::Bits(1),
+    ];
+
+    let expected = golden();
+    for (name, function) in [
+        ("no request or response fields", notify),
+        ("mixed fixed wire fields", mixed),
+    ] {
+        assert_eq!(
+            function.to_string(),
+            expected["classical declarations"][name].as_str().unwrap(),
+            "{name}",
+        );
+    }
 }
 
 #[test]

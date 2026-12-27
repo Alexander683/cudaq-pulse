@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt};
 
 use super::{
     BuildError, BuildResult, Condition, ConditionKind, Expr, KernelBuilder, Measurement,
@@ -143,6 +143,26 @@ pub struct ClassicalFunction {
     /// Dispatch key assigned explicitly by the service, when supplied.
     pub fixed_dispatch_key: Option<u32>,
     pub(crate) random_count: Option<i64>,
+}
+
+impl fmt::Display for ClassicalFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let descriptors = |types: &[ClassicalType]| {
+            types
+                .iter()
+                .map(|ty| ty.descriptor())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        write!(
+            f,
+            "<classical function {}({}) -> ({}) on link {}>",
+            self.name,
+            descriptors(&self.args),
+            descriptors(&self.results),
+            self.link,
+        )
+    }
 }
 
 impl ClassicalFunction {

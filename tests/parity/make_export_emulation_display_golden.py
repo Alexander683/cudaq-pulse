@@ -6,6 +6,7 @@
 import json
 from pathlib import Path
 
+import cudaq_pulse as pulse
 from cudaq_pulse import ns
 from cudaq_pulse.classical.emulation import (
     CallTrace,
@@ -16,6 +17,28 @@ from cudaq_pulse.classical.emulation import (
 )
 from cudaq_pulse.compiler import IRLevel
 from cudaq_pulse.controller import Event, LinkUsage
+
+
+def classical_declarations():
+    @pulse.classical(max_latency_ns=8)
+    def notify() -> None:
+        pass
+
+    @pulse.classical(max_latency_ns=100, link=7, name="mix_µ")
+    def mixed(
+        bits: pulse.Length[pulse.Bits, 3],
+        levels: pulse.Length[list[int], 2],
+        point: complex,
+        gain: float,
+        count: int,
+        coefficients: pulse.Length[list[float], 2],
+    ) -> tuple[float, int, bool]:
+        return gain * point.real + sum(coefficients), count + levels[0], bool(bits[0])
+
+    return {
+        "no request or response fields": str(notify),
+        "mixed fixed wire fields": str(mixed),
+    }
 
 
 def run():
@@ -35,6 +58,7 @@ def run():
         udp_default.close()
         udp_custom.close()
     values = {
+        "classical declarations": classical_declarations(),
         "controller events": {event.name: str(event) for event in Event},
         "IR levels": {level.name: str(level) for level in IRLevel},
         "UDP channels": udp_channels,

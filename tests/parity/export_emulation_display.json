@@ -9,6 +9,10 @@
     "custom UDP settings": "UdpChannel(('127.0.0.1', 54001), slot_bytes=256, timeout_s=0.125)",
     "default UDP settings": "UdpChannel(('127.0.0.1', 53907), slot_bytes=65536, timeout_s=2.0)"
   },
+  "classical declarations": {
+    "mixed fixed wire fields": "<classical function mix_\u00b5(bits:3, i32[2], iq:1, f64, i64, f64[2]) -> (f64, i64, bits:1) on link 7>",
+    "no request or response fields": "<classical function notify() -> () on link 0>"
+  },
   "controller events": {
     "ANSWER": "answer",
     "CALL": "call",

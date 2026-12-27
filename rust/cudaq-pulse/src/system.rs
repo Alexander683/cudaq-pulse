@@ -135,12 +135,19 @@ impl fmt::Display for SystemError {
             Self::Target(error) => write!(f, "{error}"),
             Self::Native(error) => write!(f, "could not validate calibration definitions: {error}"),
             Self::Definition(problems) => {
-                write!(f, "{} quantum system problem(s)", problems.len())?;
-                for problem in problems {
-                    write!(f, "\n{}: {}", problem.path, problem.message)?;
-                    if let Some(fix) = &problem.fix {
-                        write!(f, " ({fix})")?;
-                    }
+                const SHOWN: usize = 10;
+                let count = problems.len();
+                let noun = if count == 1 { "problem" } else { "problems" };
+                write!(f, "{count} {noun} in the quantum system definition")?;
+                if count == 0 {
+                    return Ok(());
+                }
+                f.write_str(":")?;
+                for problem in problems.iter().take(SHOWN) {
+                    write!(f, "\n  {problem}")?;
+                }
+                if count > SHOWN {
+                    write!(f, "\n  ... and {} more", count - SHOWN)?;
                 }
                 Ok(())
             }

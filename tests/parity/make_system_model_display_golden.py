@@ -10,6 +10,7 @@ import cudaq_pulse as pulse
 from cudaq_pulse.quantum_systems import Offset, PhysicalQudit
 from cudaq_pulse.quantum_systems.cat import CatModel
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
+from cudaq_pulse.systems import UnknownQuantumSystemError
 
 
 def run():
@@ -52,6 +53,22 @@ def run():
         "physical qudit on a site": pulse.QuantumSystem.from_dict(atom).physical_qudits[0],
         "physical qudit with an offset": pulse.QuantumSystem.from_dict(offset).physical_qudits[0],
         "inline system with a subset of carriers": subset,
+        "empty definition report": pulse.QuantumSystemDefinitionError(),
+        "one definition problem": pulse.QuantumSystemDefinitionError(
+            problems=(
+                pulse.Problem(
+                    "no drives are assigned", "controllers[0].drives", fix="assign a drive line"
+                ),
+            )
+        ),
+        "truncated definition report": pulse.QuantumSystemDefinitionError(
+            problems=(
+                pulse.Problem(f"invalid line Ω{index}", "" if index == 0 else f"lines[{index}]")
+                for index in range(13)
+            )
+        ),
+        "unknown system with a suggestion": unknown_system("transmon_17"),
+        "unknown system without a suggestion": unknown_system("unknown \"dev'ice\" Ω"),
     }
     handle_cases = {
         "registered qudit handle": registered.qudits[3],
@@ -68,6 +85,14 @@ def run():
     Path(__file__).with_name("system_model_display.json").write_text(
         json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+
+
+def unknown_system(name):
+    try:
+        pulse.quantum_system(name)
+    except UnknownQuantumSystemError as error:
+        return error
+    raise AssertionError(f"{name!r} unexpectedly resolved to a registered quantum system")
 
 
 def handle_attributes(qudit):
