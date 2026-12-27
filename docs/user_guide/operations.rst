@@ -816,6 +816,13 @@ make it with ``tone=`` of the tone it is driven at.
    their rates differ, use ``area_pulse_for_qudit`` to choose whose rotation
    to calibrate. The drive reaches every qudit on the shared line.
 
+   Register a nonlinear Rabi response with
+   ``QuantumSystem::set_rabi_response``. The callback takes the
+   amplitude, physical qudit, and transition, and returns radians per
+   nanosecond. Rust evaluates it during kernel recording to solve a literal
+   rotation. Play the waveform at the transition used to solve it, and
+   select its physical carrier when using a broadcast line.
+
 Waveform Arithmetic
 -------------------
 

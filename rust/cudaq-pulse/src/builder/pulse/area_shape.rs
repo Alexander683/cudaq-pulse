@@ -4,7 +4,8 @@
 use std::f64::consts::PI;
 
 use super::{
-    AreaLength, BuildError, BuildResult, DriveLine, Expr, KernelBuilder, ShapeTime, Waveform,
+    AreaLength, AreaResponse, BuildError, BuildResult, DriveLine, Expr, KernelBuilder, ShapeTime,
+    Waveform, gaussian_sample,
 };
 use crate::units::gaussian_area_ns;
 
@@ -38,8 +39,9 @@ pub enum AreaShape {
 impl KernelBuilder<'_> {
     /// Construct an area pulse with an explicit shape width.
     ///
-    /// A fixed duration or a Gaussian square accepts a kernel expression for
-    /// the rotation. Other duration searches use a rotation known during recording.
+    /// A linear drive with a fixed duration or a Gaussian square accepts a
+    /// kernel expression for the rotation. Other solves use a rotation known
+    /// during recording.
     /// Drive a DRAG envelope using the tone for its selected transition.
     #[track_caller]
     pub fn shaped_area_pulse(
@@ -98,12 +100,9 @@ impl KernelBuilder<'_> {
             })
             .transpose()?;
 
-        let (carriers, drive, rate) = match shape {
+        let (carriers, drive) = match shape {
             AreaShape::Drag { transition, .. } => self.drag_area_drive(line, transition)?,
-            _ => {
-                let (carriers, drive) = self.linear_area_drive(line)?;
-                (carriers, drive, drive.scale)
-            }
+            _ => self.default_area_drive(line)?,
         };
         let explicit_ceiling = matches!(length, AreaLength::PeakCeiling(_));
         let (ceiling, detuning, longest) = match length {
@@ -145,16 +144,40 @@ impl KernelBuilder<'_> {
                 length_ns * 0.5
             }
         };
-        let cycles = shortest_shape(longest, |cycles| {
-            if ceiling.is_some_and(|peak| rate.abs() * peak * unit_area(cycles) < area.abs()) {
-                return false;
-            }
+        let clear = |cycles| {
             detuning.is_none_or(|detuning| {
                 spectrum_is_clear(cycles, self.clock_ghz, width_ns, detuning, gaussian)
             })
-        })?;
-        let amplitude = area / (rate * unit_area(cycles));
-        let amplitude = ceiling.map_or(amplitude, |peak| amplitude.clamp(-peak, peak));
+        };
+        let (cycles, amplitude) = match &drive.response {
+            AreaResponse::Linear(rate) => {
+                let cycles = shortest_shape(longest, |cycles| {
+                    let under_ceiling = ceiling
+                        .is_none_or(|peak| rate.abs() * peak * unit_area(cycles) >= area.abs());
+                    under_ceiling && clear(cycles)
+                })?;
+                let amplitude = area / (rate * unit_area(cycles));
+                (
+                    cycles,
+                    ceiling.map_or(amplitude, |peak| amplitude.clamp(-peak, peak)),
+                )
+            }
+            response => self.solved_nonlinear_area(
+                response,
+                1..=longest,
+                ceiling,
+                |cycles, time| {
+                    let centered = (time - cycles as f64 / 2.0) / sigma;
+                    if gaussian {
+                        gaussian_sample(centered)
+                    } else {
+                        (1.0 + centered.tanh()) / 2.0
+                    }
+                },
+                clear,
+                area.into(),
+            )?,
+        };
         let waveform = match shape {
             AreaShape::Gaussian(_) => self.gaussian(cycles, amplitude, sigma),
             AreaShape::TanhRamp(_) => self.tanh_ramp(cycles, amplitude, sigma),
@@ -169,7 +192,7 @@ impl KernelBuilder<'_> {
         let peak = ceiling
             .filter(|_| explicit_ceiling)
             .map(|ceiling| (amplitude.abs(), ceiling));
-        Ok(self.record_area_intent(waveform, carriers, rate, peak))
+        Ok(self.record_area_intent(waveform, carriers, drive.response.identity(), peak))
     }
 }
 

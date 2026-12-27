@@ -2191,6 +2191,7 @@ fn read_definition(
         link_order,
         definitions,
         source_calibration,
+        rabi_responses: Default::default(),
         compile_data,
     };
     let calibrated = match &system.compile_data {

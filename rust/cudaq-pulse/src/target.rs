@@ -228,6 +228,7 @@ pub struct Target {
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     // The physical drive model is supplied by the system, outside the target document.
     linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
+    rabi_responses: Arc<BTreeMap<i64, crate::system::RabiResponse>>,
 }
 
 #[derive(Clone, Debug)]
@@ -320,6 +321,10 @@ impl Target {
 
     pub(crate) fn linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
         self.linear_drives.as_ref()?.get(&carrier).copied()
+    }
+
+    pub(crate) fn rabi_response(&self, carrier: i64) -> Option<&crate::system::RabiResponse> {
+        self.rabi_responses.get(&carrier)
     }
 
     pub(crate) fn default_linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
@@ -616,6 +621,7 @@ impl Target {
             .map(Arc::new),
             system_readout_crosstalk: None,
             linear_drives: None,
+            rabi_responses: Default::default(),
             data: Arc::new(TargetData {
                 document,
                 carrier_count,
@@ -646,7 +652,9 @@ impl Target {
     }
 
     pub(crate) fn same_recording_document(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.data, &other.data) || self.data.document == other.data.document
+        (Arc::ptr_eq(&self.data, &other.data) || self.data.document == other.data.document)
+            && ((self.rabi_responses.is_empty() && other.rabi_responses.is_empty())
+                || Arc::ptr_eq(&self.rabi_responses, &other.rabi_responses))
     }
 
     /// The program clock in GHz.
@@ -705,6 +713,7 @@ impl Target {
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
         let hardware = self.shot_hardware.get_or_insert_with(Default::default);
         Arc::make_mut(hardware).set_system(system);
+        self.rabi_responses = system.rabi_responses().clone();
     }
 
     pub(crate) fn unit_warning_carrier_hz(&self) -> f64 {

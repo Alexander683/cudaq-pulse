@@ -173,6 +173,24 @@ pub struct Drive {
     pub amplitude_scale_rad_per_ns: Option<f64>,
 }
 
+#[derive(Clone)]
+pub(crate) struct RabiResponse {
+    callback: Arc<dyn Fn(f64, [i64; 2]) -> f64 + Send + Sync>,
+    pub(crate) anharmonicity_rad_per_ns: Option<f64>,
+}
+
+impl RabiResponse {
+    pub(crate) fn rate(&self, amplitude: f64, transition: [i64; 2]) -> f64 {
+        (self.callback)(amplitude, transition)
+    }
+}
+
+impl fmt::Debug for RabiResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RabiResponse").finish_non_exhaustive()
+    }
+}
+
 /// One stage of a readout receiver's amplifier chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/Amplifier.md")]
@@ -484,6 +502,7 @@ pub struct QuantumSystem {
     link_order: Vec<String>,
     definitions: BTreeMap<String, String>,
     source_calibration: Option<Arc<SourceCalibration>>,
+    rabi_responses: Arc<BTreeMap<i64, RabiResponse>>,
     compile_data: CompileData,
 }
 
@@ -494,6 +513,47 @@ struct SiteGeometry {
 }
 
 impl QuantumSystem {
+    /// Register a physical carrier's nonlinear Rabi response for area pulses.
+    ///
+    /// The response maps amplitude and drive transition to radians per nanosecond.
+    /// Its positive branch must be finite and nondecreasing. The recorder uses
+    /// that branch during compilation for literal rotations and reverses the
+    /// amplitude for negative rotations. Register the callback after loading a
+    /// system definition.
+    pub fn set_rabi_response(
+        &mut self,
+        carrier: i64,
+        response: impl Fn(f64, &PhysicalQudit, [i64; 2]) -> f64 + Send + Sync + 'static,
+    ) -> Result<(), SystemError> {
+        let qudit = self.qudit(carrier).cloned().ok_or_else(|| {
+            SystemError::Definition(vec![Problem {
+                path: format!("qudits[{carrier}].drive"),
+                kind: ProblemKind::Invalid,
+                explanation: "cannot register a Rabi response for an unknown physical carrier"
+                    .into(),
+                fix: None,
+            }])
+        })?;
+        let anharmonicity_rad_per_ns = qudit
+            .anharmonicity_hz
+            .filter(|&hz| hz != 0.0)
+            .map(|hz| std::f64::consts::TAU * hz * 1e-9);
+        Arc::make_mut(&mut self.rabi_responses).insert(
+            carrier,
+            RabiResponse {
+                callback: Arc::new(move |amplitude, transition| {
+                    response(amplitude, &qudit, transition)
+                }),
+                anharmonicity_rad_per_ns,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn rabi_responses(&self) -> &Arc<BTreeMap<i64, RabiResponse>> {
+        &self.rabi_responses
+    }
+
     #[doc = include_str!("python_links/system/QuantumSystem/from_dict.md")]
     pub fn from_dict(input: &Value) -> Result<Self, SystemError> {
         check_dict_type(input)?;

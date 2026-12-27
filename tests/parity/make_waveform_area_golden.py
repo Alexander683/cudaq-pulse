@@ -10,6 +10,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse.ops import cosine, gaussian_square, square, tanh_ramp
 from cudaq_pulse.ops import gaussian as gaussian_shape
+from cudaq_pulse.quantum_systems import Drive, PhysicalQudit, TransmonModel
 
 GOLDEN = Path(__file__).with_name("waveform_area.json")
 
@@ -201,6 +202,106 @@ def gaussian_square_sigma_solves():
     return {"areas": areas, "cases": cases}
 
 
+def nonlinear_area_solves():
+    class Saturating(Drive):
+        __slots__ = ()
+
+        def rabi_rate_rad_per_ns(self, amplitude, qudit, transition=(0, 1)):
+            assert qudit.index == 0
+            return math.tanh(amplitude) * (2.0 if transition == (1, 2) else 1.0)
+
+    controller = pulse.Controller(clock_ghz=2.0, max_amplitude=0.5)
+    system = pulse.quantum_system(
+        name="saturating_drive",
+        qudits={0: PhysicalQudit(0, 5e9, 0.0, 0.0, anharmonicity_hz=-2e8, drive=Saturating())},
+        model=TransmonModel(levels={0: 3}),
+    )
+    source = inline_system(1.03)
+    source["model"]["levels"] = {"0": 3}
+    source["control_system"] = {"controllers": [{"clock_ghz": 2.0, "max_amplitude": 0.5}]}
+
+    def for_shape(shape):
+        @pulse.kernel
+        def shaped(q, area, duration, peak, sigma):
+            d = get_drive_line(q)
+            if sigma is None:
+                drive(d, shape(duration, amplitude=peak, area=area, tone=d.tone))
+            else:
+                drive(d, shape(duration, amplitude=peak, sigma=sigma, area=area, tone=d.tone))
+
+        return shaped
+
+    @pulse.kernel
+    def shaped_drag(q, area, duration, peak, sigma):
+        d = get_drive_line(q)
+        tone = d.tones[(1, 2)]
+        beta = -3.25 if sigma is not None else None
+        waveform = drag(duration, amplitude=peak, sigma=sigma, beta=beta, area=area, tone=tone)
+        drive(d, waveform, tone=tone)
+
+    @pulse.kernel
+    def runtime(q, area: float):
+        d = get_drive_line(q)
+        drive(d, gaussian(48, area=area, tone=d.tone))
+
+    @pulse.kernel
+    def retarget(q):
+        d = get_drive_line(q)
+        drive(d, gaussian(48, area=2.0, tone=d.tone), tone=d.tones[(1, 2)])
+
+    for kernel, args, message in (
+        (runtime, (2.0,), "the area is a runtime value"),
+        (retarget, (), "cannot be made again there"),
+    ):
+        compiled = pulse.compile(kernel, quantum_system=system, control_system=controller)
+        try:
+            compiled.lower(system.qudits[0], *args)
+        except pulse.CompilationError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError("a nonlinear area refusal unexpectedly compiled")
+
+    cases = []
+    for shape, duration, peak, sigma in (
+        ("square", 48, None, None),
+        ("square", None, 0.3, None),
+        ("cosine", None, None, None),
+        ("gaussian", 48, None, None),
+        ("gaussian", None, 0.4, 16.5),
+        ("tanh_ramp", 48, None, 12.0),
+        ("gaussian_square", None, 0.35, 4.0),
+        ("gaussian_square", None, None, 20.0),
+        ("drag", 48, None, 12.0),
+        ("drag", None, None, None),
+    ):
+        waveform_fn = {
+            "square": square,
+            "cosine": cosine,
+            "gaussian": gaussian_shape,
+            "tanh_ramp": tanh_ramp,
+            "gaussian_square": gaussian_square,
+        }.get(shape)
+        kernel = shaped_drag if waveform_fn is None else for_shape(waveform_fn)
+        compiled = pulse.compile(kernel, quantum_system=system, control_system=controller)
+        for area in (-2.0, 0.0, 2.0):
+            (event,) = compiled.lower(
+                system.qudits[0], area, duration, peak, sigma
+            ).export_to_controller()["events"]
+            assert event["waveform"]["shape"] == shape
+            cases.append(
+                {
+                    "shape": shape,
+                    "area": area,
+                    "duration": duration,
+                    "peak": peak,
+                    "sigma": sigma,
+                    "params": event["waveform"]["params"],
+                    "frequency_hz": event["frequency_hz"],
+                }
+            )
+    return {"system": source, "cases": cases}
+
+
 def explicit_area_shapes():
     system = pulse.quantum_system("transmon_surface17")
     carrier = system.qudits[0]
@@ -385,6 +486,7 @@ def fixture():
         "explicit_area_shapes": explicit_area_shapes(),
         "explicit_sigma_solves": explicit_sigma_solves(),
         "gaussian_square_sigma_solves": gaussian_square_sigma_solves(),
+        "nonlinear_area_solves": nonlinear_area_solves(),
         "custom_area_sweeps": custom_area_sweeps(),
     }
 

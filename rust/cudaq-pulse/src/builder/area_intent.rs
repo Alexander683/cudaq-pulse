@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     BuildError, BuildResult, KernelBuilder, LineKind, LineState, Tone, ToneOrigin, Waveform,
 };
-use crate::{LineRole, target::LinearDrive};
+use crate::{LineRole, system::RabiResponse, target::LinearDrive};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AreaCarriers {
@@ -37,9 +37,44 @@ impl AreaCarriers {
 #[derive(Clone)]
 pub(super) struct AreaIntent {
     carriers: AreaCarriers,
-    rate: Option<f64>,
+    rate: Option<AreaRate>,
     scalable: bool,
     peak: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum AreaRate {
+    Linear(f64),
+    Nonlinear([i64; 2]),
+}
+
+impl From<f64> for AreaRate {
+    fn from(rate: f64) -> Self {
+        Self::Linear(rate)
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum AreaResponse {
+    Linear(f64),
+    Nonlinear {
+        response: RabiResponse,
+        transition: [i64; 2],
+    },
+}
+
+impl AreaResponse {
+    pub(super) fn identity(&self) -> AreaRate {
+        match self {
+            Self::Linear(rate) => AreaRate::Linear(*rate),
+            Self::Nonlinear { transition, .. } => AreaRate::Nonlinear(*transition),
+        }
+    }
+}
+
+pub(super) struct AreaCalibration {
+    pub(super) response: AreaResponse,
+    pub(super) anharmonicity_rad_per_ns: Option<f64>,
 }
 
 impl LinearDrive {
@@ -61,7 +96,7 @@ impl KernelBuilder<'_> {
         &mut self,
         waveform: Waveform,
         carriers: AreaCarriers,
-        rate: f64,
+        rate: impl Into<AreaRate>,
         peak: Option<(f64, f64)>,
     ) -> Waveform {
         self.diagnostics
@@ -71,7 +106,7 @@ impl KernelBuilder<'_> {
                 waveform.value.id,
                 AreaIntent {
                     carriers,
-                    rate: Some(rate),
+                    rate: Some(rate.into()),
                     scalable: true,
                     peak,
                 },
@@ -162,7 +197,7 @@ impl KernelBuilder<'_> {
         &self,
         line: LineState,
         tone: Tone,
-    ) -> BuildResult<(AreaCarriers, LinearDrive)> {
+    ) -> BuildResult<(AreaCarriers, AreaCalibration)> {
         let LineKind::Qudit(carrier, LineRole::Drive, _) = line.kind else {
             return Err(BuildError::InvalidInput(
                 "an area waveform can only play on a drive line",
@@ -176,8 +211,7 @@ impl KernelBuilder<'_> {
                 Ok((AreaCarriers::Several(members.into()), drive))
             }
             None => {
-                let (mut drive, rate) = self.area_drive_response(line, tone, carrier)?;
-                drive.scale = rate;
+                let drive = self.area_drive_response(line, tone, carrier)?;
                 Ok((AreaCarriers::One(carrier), drive))
             }
         }
@@ -197,7 +231,7 @@ impl KernelBuilder<'_> {
         line: LineState,
         tone: Tone,
         carrier: i64,
-    ) -> BuildResult<(LinearDrive, f64)> {
+    ) -> BuildResult<AreaCalibration> {
         if !self.area_drive_reaches(line, carrier) {
             return Err(BuildError::InvalidInput(
                 "the drive line does not reach the selected physical carrier",
@@ -230,16 +264,15 @@ impl KernelBuilder<'_> {
         source: LineState,
         transition: Option<[i64; 2]>,
         carrier: i64,
-    ) -> BuildResult<(LinearDrive, f64)> {
+    ) -> BuildResult<AreaCalibration> {
         let LineKind::Qudit(anchor, LineRole::Drive, number) = source.kind else {
             unreachable!("drive tone's source is a drive line")
         };
         let target = self.target.ok_or(BuildError::Calibration(
             "an area waveform needs the quantum system's linear Rabi rate",
         ))?;
-        let drive = target.linear_drive(carrier).ok_or(BuildError::Calibration(
-            "an area waveform needs the selected physical carrier's linear Rabi rate",
-        ))?;
+        let linear = target.linear_drive(carrier);
+        let nonlinear = target.rabi_response(carrier);
         let default_transition = target
             .line_tones(carrier, LineRole::Drive)
             .ok_or(BuildError::Calibration(
@@ -272,15 +305,32 @@ impl KernelBuilder<'_> {
             (default_transition, None)
         };
         let transition = transition.unwrap_or(default_transition);
-        let rate = scale
-            .filter(|_| transition == default_transition)
-            .unwrap_or_else(|| drive.rate(transition));
-        if !rate.is_finite() || rate == 0.0 {
-            return Err(BuildError::Calibration(
-                "an area waveform needs a finite nonzero linear Rabi rate",
-            ));
-        }
-        Ok((drive, rate))
+        let response = match (
+            scale.filter(|_| transition == default_transition),
+            nonlinear,
+        ) {
+            (Some(rate), _) => AreaResponse::Linear(rate),
+            (None, Some(response)) => AreaResponse::Nonlinear {
+                response: response.clone(),
+                transition,
+            },
+            (None, None) => {
+                let rate = linear.map(|drive| drive.rate(transition))
+                    .filter(|rate| rate.is_finite() && *rate != 0.0)
+                    .ok_or(BuildError::Calibration(
+                        "an area waveform needs the selected physical carrier's finite nonzero Rabi rate",
+                    ))?;
+                AreaResponse::Linear(rate)
+            }
+        };
+        let anharmonicity_rad_per_ns = match nonlinear {
+            Some(response) => response.anharmonicity_rad_per_ns,
+            None => linear.and_then(|drive| drive.anharmonicity_rad_per_ns),
+        };
+        Ok(AreaCalibration {
+            response,
+            anharmonicity_rad_per_ns,
+        })
     }
 
     #[track_caller]
@@ -303,19 +353,42 @@ impl KernelBuilder<'_> {
                 "an area waveform must play on a drive line reaching all its physical carriers",
             ));
         }
-        let rate = shared_area_calibration(carriers, |carrier| {
-            self.area_drive_response(line, tone, carrier)
-        })?
-        .scale;
+        let (&first, rest) = carriers
+            .split_first()
+            .expect("an area has physical carriers");
+        let rate = self
+            .area_drive_response(line, tone, first)?
+            .response
+            .identity();
+        for &carrier in rest {
+            if self
+                .area_drive_response(line, tone, carrier)?
+                .response
+                .identity()
+                != rate
+            {
+                return Err(BuildError::InvalidInput(
+                    "the drive line has different Rabi responses for the waveform's physical carriers",
+                ));
+            }
+        }
         if intent.rate == Some(rate) {
             return Ok(id);
         }
-        let prior = intent
-            .rate
-            .filter(|_| intent.scalable)
-            .ok_or(BuildError::InvalidInput(
+        if matches!(intent.rate, Some(AreaRate::Nonlinear(_)))
+            || matches!(rate, AreaRate::Nonlinear(_))
+        {
+            return Err(BuildError::InvalidInput(
+                "an area waveform cannot be retargeted across nonlinear drive responses",
+            ));
+        }
+        let (Some(AreaRate::Linear(prior)), AreaRate::Linear(rate), true) =
+            (intent.rate, rate, intent.scalable)
+        else {
+            return Err(BuildError::InvalidInput(
                 "an area waveform with mixed terms or rates cannot be moved to another Rabi rate",
-            ))?;
+            ));
+        };
         let factor = prior / rate;
         if !factor.is_finite() || factor == 0.0 {
             return Err(BuildError::Calibration(
@@ -340,15 +413,21 @@ impl KernelBuilder<'_> {
 
 pub(super) fn shared_area_calibration(
     carriers: &[i64],
-    response: impl Fn(i64) -> BuildResult<(LinearDrive, f64)>,
-) -> BuildResult<LinearDrive> {
+    response: impl Fn(i64) -> BuildResult<AreaCalibration>,
+) -> BuildResult<AreaCalibration> {
     let (&first, rest) = carriers
         .split_first()
         .expect("an area has physical carriers");
-    let (mut drive, rate) = response(first)?;
-    drive.scale = rate;
+    let mut drive = response(first)?;
     for &carrier in rest {
-        let (other, other_rate) = response(carrier)?;
+        let other = response(carrier)?;
+        let (AreaResponse::Linear(rate), AreaResponse::Linear(other_rate)) =
+            (&drive.response, &other.response)
+        else {
+            return Err(BuildError::InvalidInput(
+                "broadcast area needs one physical carrier when a drive response is nonlinear",
+            ));
+        };
         if rate != other_rate {
             return Err(BuildError::InvalidInput(
                 "the broadcast line's linear Rabi rates differ; select a physical carrier with area_pulse_for_qudit",

@@ -26,6 +26,7 @@ struct Fixture {
     explicit_area_shapes: Vec<ExplicitAreaShape>,
     explicit_sigma_solves: ExplicitSigmaSolves,
     gaussian_square_sigma_solves: GaussianSquareSigmaSolves,
+    nonlinear_area_solves: NonlinearAreaSolves,
     custom_area_sweeps: Vec<CustomAreaSystem>,
 }
 
@@ -142,6 +143,156 @@ struct GaussianSquareSigmaCase {
     duration: Option<i64>,
     peak: Option<f64>,
     params: Vec<BTreeMap<String, f64>>,
+}
+
+#[derive(Deserialize)]
+struct NonlinearAreaSolves {
+    system: serde_json::Value,
+    cases: Vec<NonlinearAreaCase>,
+}
+
+#[derive(Deserialize)]
+struct NonlinearAreaCase {
+    shape: String,
+    area: f64,
+    duration: Option<i64>,
+    peak: Option<f64>,
+    sigma: Option<f64>,
+    params: BTreeMap<String, f64>,
+    frequency_hz: f64,
+}
+
+#[kernel]
+fn solved_envelope(envelope: AreaEnvelope, length: AreaLength, area: f64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let pulse = area_pulse(&line, envelope, length, area)?;
+    drive(&mut line, pulse)?;
+}
+
+#[kernel]
+fn solved_drag_auto(area: f64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let transition = [1, 2];
+    let tone = transition_tone(&qudit, LineRole::Drive, transition)?;
+    let pulse = drag_area_auto(&line, transition, area)?;
+    drive_with_tone(&mut line, pulse, tone)?;
+}
+
+#[kernel]
+fn nonlinear_retarget() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let upper = transition_tone(&qudit, LineRole::Drive, [1, 2])?;
+    let pulse = area_pulse(
+        &line,
+        AreaEnvelope::Gaussian,
+        AreaLength::Fixed(48.into()),
+        2.0,
+    )?;
+    drive_with_tone(&mut line, pulse, upper)?;
+}
+
+#[kernel]
+fn nonlinear_custom() {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let pulse = custom_samples_area(&line, &[0.5, 1.0, 0.5], None, 1.0)?;
+    drive(&mut line, pulse)?;
+}
+
+#[test]
+fn nonlinear_area_solves_and_refusals_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let fixture = fixture.nonlinear_area_solves;
+    let mut system = QuantumSystem::from_dict(&fixture.system)?;
+    system.set_rabi_response(0, |amplitude, qudit, transition| {
+        assert_eq!(qudit.index, 0);
+        amplitude.tanh() * if transition == [1, 2] { 2.0 } else { 1.0 }
+    })?;
+    let target = system.target()?;
+    let export = ExportOptions::new(system.name(), &target);
+    for case in fixture.cases {
+        let length = match case.duration {
+            Some(cycles) => AreaLength::Fixed(cycles.into()),
+            None => case
+                .peak
+                .map_or(AreaLength::Automatic, AreaLength::PeakCeiling),
+        };
+        let kernel = match (case.shape.as_str(), case.sigma) {
+            ("square", _) => solved_envelope(&target, AreaEnvelope::Square, length, case.area)?,
+            ("cosine", _) => solved_envelope(&target, AreaEnvelope::Cosine, length, case.area)?,
+            ("gaussian", None) => {
+                solved_envelope(&target, AreaEnvelope::Gaussian, length, case.area)?
+            }
+            ("gaussian", Some(sigma)) => solved_shape(
+                &target,
+                AreaShape::Gaussian(sigma.into()),
+                length,
+                case.area,
+            )?,
+            ("tanh_ramp", Some(sigma)) => solved_shape(
+                &target,
+                AreaShape::TanhRamp(sigma.into()),
+                length,
+                case.area,
+            )?,
+            ("gaussian_square", Some(sigma)) => solved_shape(
+                &target,
+                AreaShape::GaussianSquare(sigma.into()),
+                length,
+                case.area,
+            )?,
+            ("drag", Some(sigma)) => solved_shape(
+                &target,
+                AreaShape::Drag {
+                    transition: [1, 2],
+                    sigma: sigma.into(),
+                    beta: (-3.25).into(),
+                },
+                length,
+                case.area,
+            )?,
+            ("drag", None) => solved_drag_auto(&target, case.area)?,
+            (shape, _) => panic!("unexpected nonlinear area shape {shape}"),
+        };
+        let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        let result: TutorialExport = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+        let [event] = result.events.as_slice() else {
+            panic!("one drive for each nonlinear area case");
+        };
+        assert!((event.frequency_hz - case.frequency_hz).abs() <= 1e-12 * case.frequency_hz);
+        assert_eq!(event.waveform.shape, case.shape);
+        assert_eq!(event.waveform.params.len(), case.params.len());
+        for (name, expected) in case.params {
+            let actual = event.waveform.params[&name];
+            assert!(
+                (actual - expected).abs() <= expected.abs().max(1.0) * 1e-12,
+                "{} {name} at {} rad is {actual}, expected {expected}",
+                case.shape,
+                case.area,
+            );
+        }
+    }
+    assert!(matches!(
+        linear_envelope(&target, AreaEnvelope::Gaussian, AreaLength::Fixed(48.into())),
+        Err(BuildError::InvalidInput(message)) if message.contains("area known during recording")
+    ));
+    assert!(matches!(
+        nonlinear_retarget(&target),
+        Err(BuildError::InvalidInput(message)) if message.contains("cannot be retargeted")
+    ));
+    assert!(matches!(
+        nonlinear_custom(&target),
+        Err(BuildError::Calibration(_))
+    ));
+    assert!(matches!(
+        solved_envelope(&target, AreaEnvelope::Square, AreaLength::Fixed(8.into()), 5.0),
+        Err(BuildError::InvalidWaveform(message)) if message.contains("cannot reach")
+    ));
+    Ok(())
 }
 
 #[kernel]
