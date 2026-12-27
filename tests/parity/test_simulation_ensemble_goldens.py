@@ -70,6 +70,7 @@ def test_simulation_defaults_match_python():
     for name, case in expected["cases"].items():
         observed = actual["cases"][name]
         assert observed["qudits"] == case["qudits"]
+        observed, case = observed["options"], case["options"]
         assert observed["dims"] == case["dims"]
         assert observed["times_ns"] == case["times_ns"]
         np.testing.assert_allclose(observed["density"], case["density"], atol=1e-9, rtol=0)

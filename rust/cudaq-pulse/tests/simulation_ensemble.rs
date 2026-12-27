@@ -643,7 +643,6 @@ struct DefaultsFixture {
 #[derive(Deserialize)]
 struct DefaultsCase {
     qudits: Vec<i64>,
-    #[serde(flatten)]
     options: OptionCase,
 }
 
