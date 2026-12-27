@@ -329,3 +329,71 @@ fn acquiring_a_shared_readout_by_name_keeps_carrier_order() {
         .collect();
     assert_eq!(durations, BTreeMap::from([(0, 60), (1, 40)]));
 }
+
+#[cudaq_pulse::kernel]
+fn calibrated_named_drive() -> cudaq_pulse::BuildResult<()> {
+    use cudaq_pulse::Gate;
+
+    let carrier = qudit(0)?;
+    let mut line = drive_line_named(&carrier, "ef")?;
+    let rotation = drive_calibration(&line, Gate::Y90)?;
+    drive_calibrated(&mut line, rotation)?;
+    let phase = drive_calibration(&line, Gate::Z)?;
+    drive_calibrated(&mut line, phase)?;
+    let fallback = drive_calibration_at(&line, Gate::X90, [0, 1])?;
+    drive_calibrated(&mut line, fallback)?;
+    Ok(())
+}
+
+#[test]
+fn named_drive_calibration_playback_matches_python() {
+    use cudaq_pulse::{CompileOptions, Target, compile, export::sample_waveform};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Case {
+        drive_lines: Value,
+        pulses: Vec<Pulse>,
+    }
+
+    #[derive(Deserialize)]
+    struct Pulse {
+        duration_cycles: i64,
+        frequency_hz: f64,
+        phase_rad: f64,
+        center: [f64; 2],
+    }
+
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_drive_calibration.json"
+    ))
+    .unwrap();
+    let target: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let mut document = target.clone();
+        document["control_system"]["controllers"][0]["limits"]["drive_lines"] = case.drive_lines;
+        let target = Target::from_json(document.to_string()).unwrap();
+        let program = compile(
+            &calibrated_named_drive(&target).unwrap(),
+            &CompileOptions::default(),
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let detail = program.detail().unwrap();
+        assert_eq!(detail.pulses.len(), case.pulses.len());
+        for (actual, expected) in detail.pulses.iter().zip(case.pulses) {
+            assert_eq!(actual.duration_cycles, Some(expected.duration_cycles));
+            assert!((actual.frequency_hz.unwrap() - expected.frequency_hz).abs() < 1e-6);
+            assert!((actual.phase_rad.unwrap() - expected.phase_rad).abs() < 1e-12);
+            let waveform = detail.waveform(actual.waveform.unwrap()).unwrap();
+            let sampled = sample_waveform(waveform, expected.duration_cycles, 1, 1).unwrap();
+            let center = expected.duration_cycles as usize / 2;
+            assert!((sampled.re[center] - expected.center[0]).abs() < 1e-12);
+            assert!((sampled.im[center] - expected.center[1]).abs() < 1e-12);
+        }
+    }
+}

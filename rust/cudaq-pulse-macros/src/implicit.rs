@@ -350,6 +350,8 @@ impl VisitMut for Operations<'_> {
             | "drag_area_auto"
             | "drag_area_with_shape"
             | "drive"
+            | "drive_calibration"
+            | "drive_calibration_at"
             | "drive_calibrated"
             | "drive_calibrated_with_tone"
             | "drive_coupling"

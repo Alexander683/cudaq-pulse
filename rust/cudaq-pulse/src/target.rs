@@ -18,6 +18,8 @@ use crate::gates::{Gate, GateCalibration};
 use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
 
+mod drive_line_calibration;
+
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
 
@@ -249,6 +251,7 @@ struct TargetData {
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
     has_readout_choices: bool,
+    has_drive_line_calibrations: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
@@ -359,7 +362,7 @@ impl Target {
         line: &Value,
     ) -> Option<LineSpecification> {
         line["name"].as_str()?;
-        if line["qudit"].as_i64() != Some(qudit) || !line["calibrations"].is_null() {
+        if line["qudit"].as_i64() != Some(qudit) {
             return None;
         }
         let data = NamedDriveData::deserialize(line).ok()?;
@@ -372,10 +375,6 @@ impl Target {
             let tones = self.line_tones(qudit, LineRole::Drive)?;
             let transition = [lower, upper];
             if transition != tones.default_transition {
-                // Placement zero shares the default acquisition and its carrier.
-                if number == 0 {
-                    return None;
-                }
                 frequency_hz = Some(*tones.frequencies_hz.get(&transition)?);
             }
         }
@@ -707,6 +706,11 @@ impl Target {
             .into_iter()
             .flatten()
             .any(|line| !line["name"].is_null() || !line["transition"].is_null());
+        let has_drive_line_calibrations =
+            controller_lines(&document["control_system"], "drive_lines")
+                .into_iter()
+                .flatten()
+                .any(|line| !line["calibrations"].is_null());
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -735,6 +739,7 @@ impl Target {
                 schedule,
                 native_control: native,
                 has_readout_choices,
+                has_drive_line_calibrations,
                 first_transition_gates,
                 gate_calibrations,
             }),
@@ -913,12 +918,7 @@ impl Target {
         if self.data.carrier_ids.binary_search(&qudit).is_err() || lower < 0 || upper <= lower {
             return None;
         }
-        let phase_rad = match gate {
-            Gate::Z => std::f64::consts::PI,
-            Gate::S => std::f64::consts::FRAC_PI_2,
-            Gate::T => std::f64::consts::FRAC_PI_4,
-            _ => return None,
-        };
+        let phase_rad = gate.default_virtual_phase()?;
         Some(GateCalibration::VirtualZ { phase_rad })
     }
 }
