@@ -402,6 +402,12 @@ impl From<Time> for ShapeTime {
     }
 }
 
+#[derive(Default)]
+struct RecordingDiagnostics {
+    unit: Option<UnitDiagnostics>,
+    static_parameter_uses: Vec<StaticParameterUse>,
+}
+
 /// Rust authoring state for a single packed pulse kernel.
 pub struct KernelBuilder<'a> {
     owner: u64,
@@ -409,8 +415,7 @@ pub struct KernelBuilder<'a> {
     clock_ghz: f64,
     words: Vec<i64>,
     sources: Vec<(usize, &'static SourceLocation<'static>)>,
-    unit_diagnostics: Option<Box<UnitDiagnostics>>,
-    static_parameter_uses: Vec<StaticParameterUse>,
+    diagnostics: Option<Box<RecordingDiagnostics>>,
     last_opcode: Option<i64>,
     next_id: i64,
     qudit_count: i64,
@@ -463,8 +468,7 @@ impl<'a> KernelBuilder<'a> {
             clock_ghz,
             words: Vec::new(),
             sources: Vec::new(),
-            unit_diagnostics: None,
-            static_parameter_uses: Vec::new(),
+            diagnostics: None,
             last_opcode: None,
             next_id: 0,
             qudit_count: 0,
@@ -826,7 +830,11 @@ impl<'a> KernelBuilder<'a> {
                 ));
             }
         };
-        if let Some(checks) = &self.unit_diagnostics {
+        if let Some(checks) = self
+            .diagnostics
+            .as_ref()
+            .and_then(|state| state.unit.as_ref())
+        {
             checks.remember_rounded(cycles);
         }
         Ok(cycles)
@@ -1002,7 +1010,13 @@ impl<'a> Kernel<'a> {
             .iter()
             .any(|&(start, _)| builder.words[start] & packed::OPCODE_MASK == packed::OP_SELECT);
         let name = name.into();
-        let warnings = specialization_warnings::warnings_for(&name, builder.static_parameter_uses);
+        let (unit_warnings, warnings) =
+            builder.diagnostics.map_or_else(Default::default, |state| {
+                (
+                    state.unit.map_or_else(Vec::new, |unit| unit.warnings),
+                    specialization_warnings::warnings_for(&name, state.static_parameter_uses),
+                )
+            });
         Ok(Self {
             target,
             name: std::ffi::CString::new(name),
@@ -1013,9 +1027,7 @@ impl<'a> Kernel<'a> {
                 .map(|(info, _)| info)
                 .collect(),
             sources: builder.sources,
-            unit_warnings: builder
-                .unit_diagnostics
-                .map_or_else(Vec::new, |state| state.warnings),
+            unit_warnings,
             warnings,
             used_links,
             broadcast_drive_lines: builder.broadcast_drive_lines,

@@ -1020,9 +1020,13 @@ fn explicit_specialization_warning_matches_python_text_and_reports_its_rust_loca
 -> BuildResult<()> {
     let expected_line = line!() + 3;
     #[pulse::kernel]
-    fn warned_amplitude(amplitude: f64) {
+    fn warned_amplitude(amplitude: f64, check_units: bool) {
         let value = pulse::Param::<f64>::static_value(amplitude, "abs()");
-        let _ = pulse::Param::<f64>::static_value(amplitude, "min()");
+        use pulse::Param;
+        let _ = Param::static_value(amplitude, "min()");
+        if check_units {
+            enable_unit_warnings();
+        }
         let qudit = qudit(0)?;
         let mut control = drive_line(&qudit)?;
         drive(&mut control, square(40, value.abs().min(0.5))?)?;
@@ -1032,13 +1036,13 @@ fn explicit_specialization_warning_matches_python_text_and_reports_its_rust_loca
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let recorded = warned_amplitude(&target, -0.25)?;
+    let recorded = warned_amplitude(&target, -0.25, false)?;
     assert!(recorded.parameters().is_empty());
     assert_eq!(
         recorded.packed_words(),
         python_words("specialized_amplitude")
     );
-    let variant = warned_amplitude(&target, -0.375)?;
+    let variant = warned_amplitude(&target, -0.375, false)?;
     assert_ne!(recorded.packed_words(), variant.packed_words());
 
     let expected: serde_json::Value = serde_json::from_str(include_str!(
@@ -1059,6 +1063,10 @@ fn explicit_specialization_warning_matches_python_text_and_reports_its_rust_loca
     );
     assert_eq!(warning.to_string(), expected_text);
     assert!(recorded.unit_warnings().is_empty());
+    let with_units = warned_amplitude(&target, -0.25, true)?;
+    assert_eq!(with_units.packed_words(), recorded.packed_words());
+    assert_eq!(with_units.warnings(), recorded.warnings());
+    assert_eq!(with_units.unit_warnings().len(), 1);
     let compiled = pulse::compile(&recorded, &pulse::CompileOptions::default()).unwrap();
     assert_eq!(compiled.warnings(), recorded.warnings());
     assert!(compiled.parameters().is_empty());

@@ -66,12 +66,12 @@ pub(super) fn warnings_for(
 impl KernelBuilder<'_> {
     #[track_caller]
     pub(crate) fn warn_specialization(&mut self, parameter: &'static str, operation: &'static str) {
-        if self
-            .static_parameter_uses
-            .iter()
-            .all(|entry| entry.parameter != parameter)
-        {
-            self.static_parameter_uses.push(StaticParameterUse {
+        let uses = &mut self
+            .diagnostics
+            .get_or_insert_with(Default::default)
+            .static_parameter_uses;
+        if uses.iter().all(|entry| entry.parameter != parameter) {
+            uses.push(StaticParameterUse {
                 parameter,
                 operation,
                 location: Location::caller(),

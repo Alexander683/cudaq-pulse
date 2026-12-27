@@ -138,12 +138,26 @@ impl Operations<'_> {
         };
 
         self.lowered += 1;
+        // Use Rust name resolution to verify the authored Param type.
+        let mut owner = path.path.clone();
+        owner.segments.pop();
+        owner.segments.pop_punct();
+        let arguments = &mut owner
+            .segments
+            .last_mut()
+            .expect("the Param segment")
+            .arguments;
+        if matches!(arguments, PathArguments::None) {
+            *arguments = PathArguments::AngleBracketed(parse_quote!(<::core::primitive::f64>));
+        }
         let parameter = LitStr::new(&name.unraw().to_string(), name.span());
         let recorder = self.builder;
         let attrs = &call.attrs;
-        Some(parse_quote_spanned! {method.ident.span()=> #(#attrs)*
+        Some(parse_quote_spanned! {method.ident.span()=> #(#attrs)* {
+            let _: ::core::marker::PhantomData<::cudaq_pulse::Param<::core::primitive::f64>> =
+                ::core::marker::PhantomData::<#owner>;
             ::cudaq_pulse::__rt::static_value(#value, #parameter, #operation, #recorder)
-        })
+        }})
     }
 
     fn lower_inline(&self, call: &ExprCall, before: usize) -> Expr {

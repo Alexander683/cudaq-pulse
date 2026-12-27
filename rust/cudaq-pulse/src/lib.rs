@@ -30,8 +30,7 @@ pub mod __rt;
 /// Call the resulting function with a [`Target`] followed by its declared
 /// arguments. It returns a [`Kernel`] for [`compile`]. Bare operation
 /// names such as `qudit`, `drive_line`, `square`, `drive` and `readout`
-/// are reserved inside this form. A qualified call remains an ordinary
-/// Rust call.
+/// are reserved inside this form. Use qualified calls for ordinary Rust functions.
 ///
 /// ```
 /// use cudaq_pulse::{BuildResult, kernel};
@@ -84,6 +83,32 @@ pub mod __rt;
 /// to record why the kernel specializes on its value. The operation returns
 /// the supplied float for recording-time computation. Read the resulting
 /// diagnostic from [`Kernel::warnings`] or [`CompiledKernel::warnings`].
+///
+/// ```compile_fail,E0308
+/// use cudaq_pulse::{Param, kernel};
+///
+/// #[kernel]
+/// fn invalid_static_value(amplitude: f64) {
+///     let _ = Param::<i64>::static_value(amplitude, "abs()");
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use cudaq_pulse::kernel;
+///
+/// mod unrelated {
+///     pub struct Param<T>(T);
+///
+///     impl Param<f64> {
+///         pub fn static_value(value: f64, _operation: &str) -> f64 { value }
+///     }
+/// }
+///
+/// #[kernel]
+/// fn unrelated_static_value(amplitude: f64) {
+///     let _ = unrelated::Param::<f64>::static_value(amplitude, "abs()");
+/// }
+/// ```
 ///
 /// Native packed-operation diagnostics point to the Rust source of the operation.
 /// Rust name resolution catches a misspelled operation before recording.
