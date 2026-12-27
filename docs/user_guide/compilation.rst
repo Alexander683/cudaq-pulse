@@ -542,8 +542,14 @@ qudit's window, the anchor's, and names the others as a kernel does:
        pulse.IdleReplacement(rounds, threshold=ROUND, qudits=[qs.qudits[0]], align="start")
    )
 
-.. rust-code:: waived
-   :reason: An extraction fill spans several carriers, reads out ancillas and submits classical requests. Rust idle fills use one drive line and fixed timing.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_patch_rounds
+
+.. lang-only:: rust
+
+   The fixture uses the Surface-17 extraction layers with reserved CZ slots.
+   The neighbouring carrier leaves room for two rounds. Each round submits
+   its eight syndrome bits on the decoder link.
 
 It plays on another qudit's line only after a ``sync`` of its own drive line
 with that line, and ends with a sync of its own drive line with every such

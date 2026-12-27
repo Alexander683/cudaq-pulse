@@ -305,6 +305,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(readouts, 2);
     assert_eq!(filled.schedule.duration_cycles()?, base.duration_cycles()?);
 
+    // [docs:idle_patch_rounds]
+    docs_snippets::region("idle_patch_rounds"); // docs:hide
+    use cudaq_pulse::{BuildResult, IdleFill};
+    use cudaq_pulse_examples::idle_patch;
+
+    #[kernel]
+    fn rounds(window: i64, enqueue: &cudaq_pulse::ClassicalFunction) -> BuildResult<()> {
+        let (mut drives, mut readouts) = inline(idle_patch::patch_lines())?;
+        inline(idle_patch::patch_barrier(&mut drives, &mut readouts))?;
+        for _ in 0..window / idle_patch::ROUND {
+            inline(idle_patch::enqueue_round(
+                &mut drives,
+                &mut readouts,
+                enqueue,
+            ))?;
+        }
+        Ok(())
+    }
+
+    let patch_target = idle_patch::target()?;
+    let enqueue = idle_patch::enqueue_function();
+    let wait = idle_patch::held_by_neighbour(&patch_target, &enqueue, 0)?;
+    let base = compile(&wait, &pinned)?.lower(&[])?;
+    let fill: &IdleFill<'_> = &|target, _, window| rounds(target, window, &enqueue);
+    let filled = base.replace_idle(
+        &patch_target,
+        &IdleReplacement {
+            threshold_cycles: idle_patch::ROUND,
+            qudits: Some(&[0]),
+            align: cudaq_pulse::IdleAlign::Start,
+            fill: Some(fill),
+            ..Default::default()
+        },
+    )?;
+    let [window] = filled.windows.as_slice() else {
+        return Err("expected one Surface-17 idle window".into());
+    };
+    assert_eq!(window.status, IdleWindowStatus::Filled);
+    let gap = window.interval;
+    let mut export = ExportOptions::new("ladder:18", &patch_target);
+    export.schedule = Schedule::Asap;
+    let controller = ControllerProgram::from_bytes(&filled.schedule.export_v2(&export)?)?;
+    let requests: Vec<_> = controller
+        .calls
+        .iter()
+        .filter_map(|call| call.submit_cycles)
+        .filter(|&cycle| gap.start_cycles < cycle && cycle <= gap.end_cycles)
+        .collect();
+    println!(
+        "Surface-17 idle from cycle {} to {}",
+        gap.start_cycles, gap.end_cycles
+    );
+    println!("extraction requests at cycles {requests:?}");
+    // [/docs:idle_patch_rounds]
+    assert_eq!(requests, [3648, 5472]);
+    assert_eq!(filled.schedule.duration_cycles()?, base.duration_cycles()?);
+
     #[kernel]
     fn idle_pair() {
         let [a, b, marker] = [qudit(0)?, qudit(1)?, qudit(2)?];
