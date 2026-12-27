@@ -1013,6 +1013,17 @@ impl QuantumSystem {
             .map_err(SystemError::Json)
     }
 
+    /// Read a named classical link from the configured control system.
+    pub fn classical_link(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::classical::Link>, crate::classical::LinkError> {
+        self.control_system()
+            .and_then(|control| control["links"].get(name))
+            .map(crate::classical::Link::from_dict)
+            .transpose()
+    }
+
     /// Select the backend this controller names from the supplied instances.
     pub fn controller_backend<'a, B: crate::backends::Backend>(
         &self,

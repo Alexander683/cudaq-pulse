@@ -1,0 +1,47 @@
+{
+  "default": {
+    "cost": {
+      "fixed_ns": 0.0,
+      "bytes_per_ns": 0.0,
+      "feedback_ns": 0.0,
+      "slots": 64,
+      "slot_bytes": 1024
+    },
+    "controllers": null,
+    "plain": "{fixed_ns = 0.0 : f64, bytes_per_ns = 0.0 : f64, feedback_ns = 0.0 : f64, slots = 64 : i64, slot_bytes = 1024 : i64}",
+    "with_uncertainty": "{fixed_ns = 0.0 : f64, bytes_per_ns = 0.0 : f64, feedback_ns = 0.0 : f64, start_uncertainty_ns = 0.625 : f64, slots = 64 : i64, slot_bytes = 1024 : i64}"
+  },
+  "explicit": {
+    "cost": {
+      "fixed_ns": 6.5,
+      "bytes_per_ns": 1.25,
+      "feedback_ns": 1.0,
+      "slots": 3,
+      "slot_bytes": 96,
+      "per_controller": true
+    },
+    "controllers": [
+      0
+    ],
+    "plain": "{fixed_ns = 6.5 : f64, bytes_per_ns = 1.25 : f64, feedback_ns = 1.0 : f64, slots = 3 : i64, slot_bytes = 96 : i64, per_controller, name = \"\"}",
+    "with_uncertainty": "{fixed_ns = 6.5 : f64, bytes_per_ns = 1.25 : f64, feedback_ns = 1.0 : f64, start_uncertainty_ns = 0.625 : f64, slots = 3 : i64, slot_bytes = 96 : i64, per_controller, name = \"readback\"}"
+  },
+  "record": {
+    "fixed_ns": 6.5,
+    "bytes_per_ns": 1.25,
+    "feedback_ns": 1.0,
+    "slots": 3,
+    "slot_bytes": 96,
+    "per_controller": true,
+    "controllers": [
+      0
+    ]
+  },
+  "errors": {
+    "fixed_ns": "Link.fixed_ns must be a finite number >= 0, got -0.5",
+    "bytes_per_ns": "Link.bytes_per_ns must be a finite number >= 0, got -1.0",
+    "feedback_ns": "Link.feedback_ns must be a finite number >= 0, got -0.25",
+    "slots": "Link.slots is how many requests the link holds at once, an int of 1 or more; got 0",
+    "slot_bytes": "Link.slot_bytes must exceed the 24-byte header, got 24"
+  }
+}
