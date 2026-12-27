@@ -58,7 +58,8 @@
       "fine_delay_step_ns": 0.25,
       "max_slew_per_ns": 0.5,
       "max_frequency_offset_hz": 80000000.0,
-      "max_condition_readouts": 2
+      "max_condition_readouts": 2,
+      "acquisition_stop_dead_cycles": 8
     }
   },
   "settings": {
