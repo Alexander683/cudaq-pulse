@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::classical::calibration::*;
+use cudaq_pulse::controller::{OpClass, OpCycles};
 use serde::Deserialize;
 
 type AdaptiveT1Row = (f64, f64, bool, f64, f64, f64, f64, f64);
@@ -27,6 +28,31 @@ struct Oracle {
 
 fn load() -> Oracle {
     serde_json::from_str(include_str!("../../../tests/parity/host_calibration.json")).unwrap()
+}
+
+#[test]
+fn adaptive_t1_observation_preserves_early_return_and_short_circuiting() {
+    let input = AdaptiveT1Step {
+        shape: 2.0,
+        rate: 100.0,
+        excited: true,
+        wait_ns: -1.0,
+        error_1to0: 0.1,
+        error_0to1: 0.1,
+    };
+    let bounds = [10.0, 100.0];
+    let (result, operations) = input.measure(0.5, bounds);
+    assert_eq!(result, input.evaluate(0.5, bounds));
+    assert_eq!(result, [2.0, 100.0, 25.0]);
+    assert_eq!(operations.get(OpClass::Compare), Some(4));
+    assert_eq!(operations.get(OpClass::Branch), Some(6));
+    assert_eq!(operations.total(), 12);
+    assert_eq!(
+        OpCycles::default()
+            .replace(OpClass::Div, 8)
+            .cycles_for(&operations),
+        Some(19)
+    );
 }
 
 #[track_caller]

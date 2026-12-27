@@ -503,6 +503,15 @@ impl Scheduled {
         self.module.timing()
     }
 
+    /// Report scheduled classical calls, link usage, and observed function costs.
+    /// Observation paths can come from an instrumented callback or replay.
+    pub fn controller_usage(
+        &self,
+        observations: &[crate::controller::OperationObservations<'_>],
+    ) -> Result<crate::controller::ControllerUsage, Error> {
+        crate::controller::report_usage(self, &self.target, observations)
+    }
+
     /// Read drive, readout, coupling and idle exposure without expanding loops.
     pub fn exposure(
         &self,

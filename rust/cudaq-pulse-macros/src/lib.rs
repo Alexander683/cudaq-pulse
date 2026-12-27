@@ -17,7 +17,20 @@ mod component;
 mod counted;
 mod implicit;
 mod joined;
+mod operation_profile;
 mod patterns;
+
+/// Generate a measured variant of a fixed arithmetic callback for the frontend.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn operation_profile(attribute: TokenStream, input: TokenStream) -> TokenStream {
+    let name = parse_macro_input!(attribute as Ident);
+    let function = parse_macro_input!(input as ItemFn);
+    match operation_profile::expand(name, function) {
+        Ok(output) => output.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
 
 /// Collect the named parts of a control-electronics instrument.
 #[proc_macro_derive(Component)]

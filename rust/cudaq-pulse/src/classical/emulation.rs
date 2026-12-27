@@ -255,11 +255,11 @@ impl Default for EmulationOptions<'_> {
 }
 
 #[derive(Deserialize)]
-struct EmulationMetadata {
+pub(crate) struct EmulationMetadata {
     clock_ghz: f64,
-    calls: Vec<ControllerCall>,
+    pub(crate) calls: Vec<ControllerCall>,
     links: BTreeMap<i64, EmulationLink>,
-    manifest: CallManifest,
+    pub(crate) manifest: CallManifest,
 }
 
 #[derive(Deserialize)]
@@ -314,30 +314,7 @@ pub fn emulate_with(
         return Err(invalid("shots_count must be positive"));
     }
     options.transport.validate()?;
-    let mut metadata: EmulationMetadata = serde_json::from_slice(&program.export_emulator(
-        &ExportOptions {
-            quantum_system: "",
-            drive_frequencies_hz: &[],
-            readout_frequencies_hz: &[],
-            readout_depletion_ns: &[],
-            target: None,
-            qudits: &[],
-            sample_rate_ghz: None,
-            schedule: crate::Schedule::default(),
-        },
-        None,
-    )?)
-    .map_err(|_| native("invalid native emulator metadata"))?;
-    for function in &mut metadata.manifest.functions {
-        if let Some(name) = program.link_names().get(&function.link) {
-            function.link_name = Some(name.clone());
-        }
-    }
-    for (id, link) in &mut metadata.links {
-        if let Some(name) = program.link_names().get(id) {
-            link.name = Some(name.clone());
-        }
-    }
+    let metadata = read_metadata(program)?;
     let mut transports = BTreeMap::new();
     for &(selector, transport) in options.link_transports {
         transport.validate()?;
@@ -375,6 +352,34 @@ pub fn emulate_with(
     }
     result.wall_s = start.elapsed().as_secs_f64();
     Ok(result)
+}
+
+pub(crate) fn read_metadata(program: &Scheduled) -> Result<EmulationMetadata, Error> {
+    let mut metadata: EmulationMetadata = serde_json::from_slice(&program.export_emulator(
+        &ExportOptions {
+            quantum_system: "",
+            drive_frequencies_hz: &[],
+            readout_frequencies_hz: &[],
+            readout_depletion_ns: &[],
+            target: None,
+            qudits: &[],
+            sample_rate_ghz: None,
+            schedule: crate::Schedule::default(),
+        },
+        None,
+    )?)
+    .map_err(|_| native("invalid native emulator metadata"))?;
+    for function in &mut metadata.manifest.functions {
+        if let Some(name) = program.link_names().get(&function.link) {
+            function.link_name = Some(name.clone());
+        }
+    }
+    for (id, link) in &mut metadata.links {
+        if let Some(name) = program.link_names().get(id) {
+            link.name = Some(name.clone());
+        }
+    }
+    Ok(metadata)
 }
 
 struct Run<'a, 'b> {

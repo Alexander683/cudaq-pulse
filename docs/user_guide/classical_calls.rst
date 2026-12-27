@@ -921,14 +921,16 @@ grows with the rounds before it.
 What it costs the controller
 ----------------------------
 
-``scheduled.controller_usage`` reads the body of each classical function a
-processor runs once and reports how many operations it holds, its state in
-bytes, its compute time against its ``max_latency_ns`` and its calls per
-shot, with each link's calls, slots and bytes per shot. An expression of
-constants costs nothing, as it folds when the program compiles, and
-dividing by a constant counts as a multiply. The costs and limits come
-from the ``Processor`` of a controller that runs the functions on its
-``links``:
+.. lang-only:: python
+
+   ``scheduled.controller_usage`` reads the body of each classical function a
+   processor runs once and reports how many operations it holds, its state in
+   bytes, its compute time against its ``max_latency_ns`` and its calls per
+   shot, with each link's calls, slots and bytes per shot. An expression of
+   constants costs nothing, as it folds when the program compiles, and
+   dividing by a constant counts as a multiply. The costs and limits come
+   from the ``Processor`` of a controller that runs the functions on its
+   ``links``:
 
 .. :spellcheck-disable:
 
@@ -950,27 +952,39 @@ from the ``Processor`` of a controller that runs the functions on its
    scheduled = pulse.compile(chain, quantum_system=qs, control_system=system).lower(q)
    print(scheduled.controller_usage)
 
-.. rust-code:: waived
-   :reason: This report uses Python’s controller-usage analysis.
+.. rust-code:: user_guide/classical_processor_usage.rs
+   :example-source: 21_calibration_protocol.rs
+   :region: measured_t1_usage
+
+.. rust-output::
+
+   50 calls, 65 request bytes and 48 answer bytes per call
+   Most expensive of 50 observed paths: 86 operations, 182 cycles, 728 ns at 0.25 GHz
+   controller link: 57 calls, 2 of 4 slots, 6244 bytes per shot
 
 .. lang-only:: rust
 
-   Inline system files carry processor declarations and their link
-   assignments. The Rust builder uses a declared dispatch key when it
-   records a classical call on that link.
+   ``AdaptiveT1Step::measure`` counts operations on one input to the Rust
+   callback. Here the calibration example replays its 50 adaptive T1 inputs.
+   ``Scheduled::controller_usage`` applies the target processor's clock and
+   operation costs and reads the calls and wire sizes from the placed program.
+   The compute figure describes the most expensive observed path. Static
+   worst-case analysis and state-byte estimates remain Python features.
 
 .. :spellcheck-enable:
 
-The report is a table: for the chain's adaptive T1 update, 96 operations,
-of which its longest path runs 91 (one ``exp``, two ``log``, nine divisions)
-in 0.7 us at these costs, called 50 times per shot. ``processor.usage(fn)`` is one function's cost on a
-processor on its own: its cycles always, its time only when the processor
-has a ``clock_ghz``, and no calls per shot, which come from a compiled
-program. A function that computes past its budget, holds too many
-operations or bytes, or (with ``fixed_cost_only=True``) uses a ``while``
-loop, a list or an exception fails to compile with ``ControllerLimitError``
-naming it, the limit and the line. Without processors, compiling does not
-read function bodies.
+.. lang-only:: python
+
+   The report is a table: for the chain's adaptive T1 update, 96 operations,
+   of which its longest path runs 91 (one ``exp``, two ``log``, nine divisions)
+   in 0.7 us at these costs, called 50 times per shot. ``processor.usage(fn)`` is one function's cost on a
+   processor on its own: its cycles always, its time only when the processor
+   has a ``clock_ghz``, and no calls per shot, which come from a compiled
+   program. A function that computes past its budget, holds too many
+   operations or bytes, or (with ``fixed_cost_only=True``) uses a ``while``
+   loop, a list or an exception fails to compile with ``ControllerLimitError``
+   naming it, the limit and the line. Without processors, compiling does not
+   read function bodies.
 
 Running on hardware
 -------------------

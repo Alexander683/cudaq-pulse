@@ -6,6 +6,7 @@
 pub(crate) mod acquisition;
 pub(crate) mod file;
 mod operation_cost;
+mod usage;
 
 use std::fmt;
 
@@ -13,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
+pub(crate) use usage::report_usage;
+pub use usage::{
+    ControllerUsage, FunctionUsage, LinkUsage, ObservedFunctionCost, OperationObservations,
+    ProcessorUsage,
+};
 mod pulse_length;
 mod shot_display;
 pub(crate) use pulse_length::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events};

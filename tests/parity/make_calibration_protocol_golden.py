@@ -114,6 +114,29 @@ def function_usage(function):
     }
 
 
+def link_usage(chain, usage):
+    calls = chain.classical_report()
+    rows = []
+    for row in usage.links:
+        matching = [
+            call
+            for call in calls
+            if (call.link_name if call.link_name is not None else call.link) == row.link
+            and call.controller == row.controller
+        ]
+        rows.append(
+            dataclasses.asdict(row)
+            | {
+                "busy_cycles": sum(call.submit_duration_cycles for call in matching),
+                "min_slack_cycles": min(
+                    (call.slack_cycles for call in matching if call.slack_cycles is not None),
+                    default=None,
+                ),
+            }
+        )
+    return rows
+
+
 def fixture():
     example = runpy.run_path(str(ROOT / "examples/21_calibration_protocol.py"))
     system = example["transmon_surface17"]()
@@ -176,6 +199,7 @@ def fixture():
         "usage": {
             "clock_ghz": processor.clock_ghz,
             "functions": [function_usage(function) for function in processor.functions],
+            "links": link_usage(chain, usage),
             "cycles_per_op": {
                 kind: processor.processor.cycles_per_op[kind] for kind in (*_COUNTED, "loop")
             },

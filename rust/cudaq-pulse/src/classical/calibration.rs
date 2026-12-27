@@ -8,6 +8,9 @@ use std::{
     fmt,
 };
 
+use crate::controller::OpCounts;
+use cudaq_pulse_macros::operation_profile;
+
 mod search;
 pub use search::{GoldenSection, NelderMead, SearchError, golden_section_step, nelder_mead_step};
 
@@ -186,6 +189,7 @@ pub fn three_point_phase(p_minus: f64, p_zero: f64, p_plus: f64, theta: f64, del
 
 /// Update a gamma inverse-T1 prior with a readout confusion model.
 #[doc = include_str!("../python_links/classical/calibration/adaptive_t1_update.md")]
+#[operation_profile(count_adaptive_t1_update)]
 pub fn adaptive_t1_update(
     shape: f64,
     rate: f64,
@@ -252,8 +256,79 @@ pub fn adaptive_t1_update(
 
 /// Set the next adaptive T1 wait from a prior and a dimensionless scale.
 #[doc = include_str!("../python_links/classical/calibration/adaptive_t1_wait.md")]
+#[operation_profile(count_adaptive_t1_wait)]
 pub fn adaptive_t1_wait(shape: f64, rate: f64, scale: f64) -> f64 {
     scale * rate / shape
+}
+
+#[operation_profile(count_bound_wait)]
+fn bound_wait(wait: f64, minimum: f64, maximum: f64) -> f64 {
+    if wait < minimum {
+        minimum
+    } else if wait > maximum {
+        maximum
+    } else {
+        wait
+    }
+}
+
+/// Inputs to one adaptive T1 update and the next wait setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveT1Step {
+    pub shape: f64,
+    pub rate: f64,
+    pub excited: bool,
+    pub wait_ns: f64,
+    pub error_1to0: f64,
+    pub error_0to1: f64,
+}
+
+impl AdaptiveT1Step {
+    /// Update the shape and rate and return them with the bounded next wait.
+    pub fn evaluate(self, scale: f64, bounds: [f64; 2]) -> [f64; 3] {
+        self.evaluate_with(scale, bounds, None)
+    }
+
+    /// Evaluate one input and count the arithmetic and branches it executes.
+    /// The counts describe this path through the Rust source.
+    pub fn measure(self, scale: f64, bounds: [f64; 2]) -> ([f64; 3], OpCounts) {
+        let mut operations = OpCounts::default();
+        let result = self.evaluate_with(scale, bounds, Some(&mut operations));
+        (result, operations)
+    }
+
+    fn evaluate_with(
+        self,
+        scale: f64,
+        [minimum, maximum]: [f64; 2],
+        operations: Option<&mut OpCounts>,
+    ) -> [f64; 3] {
+        assert!(minimum <= maximum, "invalid adaptive T1 wait bounds");
+        let Self {
+            shape,
+            rate,
+            excited,
+            wait_ns,
+            error_1to0,
+            error_0to1,
+        } = self;
+        if let Some(operations) = operations {
+            let (shape, rate) = count_adaptive_t1_update(
+                shape, rate, excited, wait_ns, error_1to0, error_0to1, operations,
+            );
+            let wait = count_adaptive_t1_wait(shape, rate, scale, operations);
+            [
+                shape,
+                rate,
+                count_bound_wait(wait, minimum, maximum, operations),
+            ]
+        } else {
+            let (shape, rate) =
+                adaptive_t1_update(shape, rate, excited, wait_ns, error_1to0, error_0to1);
+            let wait = adaptive_t1_wait(shape, rate, scale);
+            [shape, rate, bound_wait(wait, minimum, maximum)]
+        }
+    }
 }
 
 /// Update the detuning prior for a binary-search shot with signed outcome.

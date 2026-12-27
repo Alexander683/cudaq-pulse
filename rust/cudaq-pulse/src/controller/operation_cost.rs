@@ -68,6 +68,10 @@ impl fmt::Display for OpClass {
 pub struct OpCounts([u64; OpClass::Loop as usize]);
 
 impl OpCounts {
+    pub(crate) fn record(&mut self, class: OpClass) {
+        self.0[class as usize] += 1;
+    }
+
     /// Count of an operation class. Loop bookkeeping is costed separately.
     #[doc = include_str!("../python_links/controller/OpCounts/get.md")]
     pub fn get(&self, class: OpClass) -> Option<u64> {
@@ -106,6 +110,17 @@ impl Default for OpCycles {
 }
 
 impl OpCycles {
+    /// Convert an observed operation path into modeled processor cycles.
+    pub fn cycles_for(&self, operations: &OpCounts) -> Option<u128> {
+        operations
+            .0
+            .iter()
+            .zip(self.0)
+            .try_fold(0_u128, |total, (&count, cycles)| {
+                total.checked_add(u128::from(count) * u128::from(cycles))
+            })
+    }
+
     /// Cost of this operation in processor cycles.
     #[doc = include_str!("../python_links/controller/OpCycles/get.md")]
     pub fn get(&self, class: OpClass) -> u64 {

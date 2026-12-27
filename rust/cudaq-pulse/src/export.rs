@@ -261,6 +261,8 @@ pub struct ControllerCall {
     pub function: String,
     pub link: i64,
     pub link_name: Option<String>,
+    /// Instance of a link assigned to one controller.
+    pub controller: Option<usize>,
     pub segment: usize,
     pub submit_cycles: Option<i64>,
     pub submit_duration_cycles: Option<i64>,
@@ -287,8 +289,19 @@ pub struct ManifestFunction {
     pub link_name: Option<String>,
     pub argument_types: Vec<serde_json::Value>,
     pub result_types: Vec<serde_json::Value>,
+    pub latency_ns: Option<ManifestLatency>,
     pub request_bytes: usize,
     pub answer_bytes: usize,
     pub slot_bytes: usize,
     pub slots: usize,
+}
+
+/// Service-latency bounds stored in a classical function manifest.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct ManifestLatency {
+    #[serde(rename = "min")]
+    pub minimum: f64,
+    pub nominal: f64,
+    #[serde(rename = "max")]
+    pub maximum: f64,
 }
