@@ -486,6 +486,87 @@ fn replacing_a_component_endpoint_rewires_its_owned_sequencer() {
 }
 
 #[test]
+fn component_swaps_preserve_aliases_and_refuse_dangling_parts_like_python() {
+    use cudaq_pulse::electronics::{Part, Parts, replace, replace_many};
+
+    let rack = rack();
+    let baseline = rack.lines[0].output().unwrap();
+    let i = baseline.dacs[0].clone();
+    let q = Rc::new((*i).clone());
+    let first = Rc::new(Output {
+        dacs: vec![i, q.clone()],
+        ..(**baseline).clone()
+    });
+    let second = Rc::new(Output {
+        dacs: vec![q],
+        ..(*first).clone()
+    });
+    let mut parts = Parts::default();
+    parts.insert("first", first.clone());
+    parts.insert("second", second.clone());
+    let first_part: Part = first.clone().into();
+    let second_part: Part = second.clone().into();
+    let without_delay = |output: &Output| {
+        Rc::new(Output {
+            fine_delay: None,
+            ..output.clone()
+        })
+    };
+    let new_first = without_delay(&first);
+    let dropped = replace(&parts, &first_part, new_first.clone()).unwrap_err();
+    assert_eq!(
+        dropped.to_string(),
+        "replace: second.fine_delay uses first.fine_delay, which the swap of first takes away: the new part has no FineDelay at fine_delay; swap that use too, or keep the part it uses"
+    );
+
+    let changed = replace_many(
+        &parts,
+        [
+            (first_part.clone(), new_first.clone().into()),
+            (second_part, without_delay(&second).into()),
+        ],
+    )
+    .unwrap();
+    let output = |parts: &Parts, name| Rc::<Output>::try_from(parts.get(name).unwrap()).unwrap();
+    assert!(output(&changed, "first").fine_delay.is_none());
+    assert!(output(&changed, "second").fine_delay.is_none());
+    assert!(Rc::ptr_eq(
+        first.fine_delay.as_ref().unwrap(),
+        second.fine_delay.as_ref().unwrap()
+    ));
+
+    let dac = Rc::new(Dac {
+        rate_ghz: 4.0,
+        ..(*first.dacs[0]).clone()
+    });
+    let replacement = Rc::new(Output {
+        dacs: vec![dac.clone(), dac],
+        ..(*first).clone()
+    });
+    let changed = replace(&parts, &first_part, replacement).unwrap();
+    let changed_first = output(&changed, "first");
+    let changed_second = output(&changed, "second");
+    assert!(Rc::ptr_eq(&changed_first.dacs[0], &changed_first.dacs[1]));
+    assert!(Rc::ptr_eq(&changed_first.dacs[1], &changed_second.dacs[0]));
+    assert_eq!(changed_second.dacs[0].rate_ghz, 4.0);
+
+    let nested = parts.get("first.fine_delay").unwrap();
+    let replacement = Rc::new(FineDelay {
+        step_ns: 0.25,
+        ..(**first.fine_delay.as_ref().unwrap()).clone()
+    });
+    let outer = (first_part, new_first.into());
+    let inner = (nested, replacement.into());
+    for edits in [[outer.clone(), inner.clone()], [inner, outer]] {
+        let overlap = replace_many(&parts, edits).unwrap_err();
+        assert_eq!(
+            overlap.to_string(),
+            "the selector picked first and first.fine_delay, a part inside it; replace the one, or the other inside the part given for the one"
+        );
+    }
+}
+
+#[test]
 fn a_measured_wire_is_checked_even_when_its_input_reads_no_line() {
     use cudaq_pulse::electronics::Parts;
 

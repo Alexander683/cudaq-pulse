@@ -261,6 +261,7 @@ pub mod classical;
 /// Kernel compilation, scheduling, and inspection.
 pub mod compiler;
 pub mod controller;
+#[doc = include_str!("python_links/electronics.md")]
 pub mod electronics;
 pub mod export;
 pub mod exposure;
