@@ -18,6 +18,8 @@ from cudaq_pulse.ops import (
     wait,
 )
 
+from tests.export_v2.plugin import canonical
+
 
 @pulse.kernel(unroll_threshold=0)
 def probe(a, b):
@@ -68,15 +70,23 @@ def test_native_standalone_unroll_matches_the_python_reference(name, case):
         expected = expected[case]
     structured, flat = expected["structured"], expected["flat"]
     actual = _controller_unroll_canonical(structured, len(flat["events"]))
-    assert (
-        actual
-        == json.dumps(
-            unroll(structured), sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-    )
-    assert (
-        actual == json.dumps(flat, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    )
+    assert actual == canonical(unroll(structured)) == canonical(flat)
+
+
+@pytest.mark.parametrize("outer_delta,inner_delta", [(0.1, 0.25), (0.0, 0.25), (0.5, 0.0)])
+def test_native_standalone_unroll_preserves_fractional_periods(outer_delta, inner_delta):
+    from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
+
+    path = Path(__file__).parent / "fixtures" / "controller_unroll.json"
+    structured = json.loads(path.read_bytes())["structured"]
+    outer = structured["events"][0]
+    inner = outer["body"][0]
+    if outer_delta:
+        outer["period_cycles"] += outer_delta
+    if inner_delta:
+        inner["period_cycles"] += inner_delta
+    flat = unroll(structured)
+    assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
 
 
 @pulse.kernel(unroll_threshold=0)

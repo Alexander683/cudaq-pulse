@@ -46,9 +46,9 @@ public:
 /// materialized. Throw UnrollEventLimit if its expansion exceeds maxEvents.
 UnrollPlan planUnroll(const Value &document, std::size_t maxEvents);
 
-/// Flatten a standalone program with fixed-period loops and single-carrier
-/// drive and readout lines. Event IDs in the result refer to concrete
-/// occurrences. Unsupported export features report UnrollUnsupported.
+/// Flatten a standalone program with fixed-period loops on drive and readout
+/// lines, including shared lines. Event IDs refer to concrete occurrences.
+/// Unsupported export features report UnrollUnsupported.
 Value unrollController(const Value &document, std::size_t maxEvents);
 
 } // namespace cudaq_pulse::controller_export

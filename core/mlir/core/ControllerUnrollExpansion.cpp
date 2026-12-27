@@ -76,6 +76,29 @@ int64_t coordinate(std::optional<int64_t> result) {
   throw std::invalid_argument("unroll() placement overflows a coordinate");
 }
 
+Value addTime(const Value &left, const Value &right) {
+  if (std::holds_alternative<double>(left.data) ||
+      std::holds_alternative<double>(right.data))
+    return Value(number(left) + number(right));
+  return Value(coordinate(checkedAdd(integer(left), integer(right))));
+}
+
+// Python's sum keeps rounding error separately when adding float terms.
+struct FloatSum {
+  double high = 0.0, low = 0.0;
+
+  void add(double value) {
+    const auto total = high + value;
+    low += std::abs(high) >= std::abs(value) ? (high - total) + value
+                                             : (value - total) + high;
+    high = total;
+  }
+
+  double result() const {
+    return low != 0.0 && std::isfinite(low) ? high + low : high;
+  }
+};
+
 std::size_t index(const Value &value, std::size_t size, const char *message) {
   const int64_t number = integer(value);
   if (number < 0 || static_cast<uint64_t>(number) >= size)
@@ -350,6 +373,8 @@ struct Scope {
   int64_t shift = 0;
   int64_t first = 0, offset = 0, trips = 1, period = 0;
   std::size_t depth = 0;
+  const double *fractionalPeriod = nullptr;
+  bool whole = true;
 };
 
 class Expansion {
@@ -369,7 +394,8 @@ public:
           scopes.pop_back();
         } else {
           ++scope.offset;
-          scope.shift = coordinate(checkedAdd(scope.shift, scope.period));
+          if (scope.whole)
+            scope.shift = coordinate(checkedAdd(scope.shift, scope.period));
           scope.next = scope.begin;
         }
         continue;
@@ -382,14 +408,17 @@ public:
       const Value &source = *node.source;
       const auto kind = text(field(source, "kind"));
       if (kind == "loop") {
-        const auto *period =
-            std::get_if<int64_t>(&field(source, "period_cycles").data);
-        if (!period)
-          throw UnrollUnsupported("unroll() needs fixed integer loop periods");
+        const auto &period = field(source, "period_cycles");
+        const auto *fractional = std::get_if<double>(&period.data);
+        const auto *boolean = std::get_if<bool>(&period.data);
+        const auto whole = fractional ? 0
+                           : boolean  ? int64_t(*boolean)
+                                      : integer(period);
         scopes.push_back({&source, ordinal + 1, ordinal + 1, node.subtreeEnd,
                           scope.shift, integerOr(source, "first_iteration", 0),
-                          0, integer(field(source, "trips")), *period,
-                          items(source, "iteration").size()});
+                          0, integer(field(source, "trips")), whole,
+                          items(source, "iteration").size(), fractional,
+                          scope.whole && !fractional});
       } else {
         append(ordinal, source, kind);
       }
@@ -401,13 +430,37 @@ public:
     auto result = array(source);
     for (auto &frame : result)
       if (const auto *updates = frame.find("frame_updates"))
-        frame.set("frame_updates", frameUpdates(*updates, 0));
+        frame.set("frame_updates", frameUpdates(*updates, Value(int64_t(0))));
     return result;
   }
 
 private:
   std::span<const Scope> rounds() const {
     return std::span<const Scope>(scopes).subspan(scopes.empty() ? 0 : 1);
+  }
+
+  Value timeShift() const {
+    if (scopes.back().whole)
+      return Value(scopes.back().shift);
+    int64_t whole = 0;
+    bool fractional = false;
+    FloatSum sum;
+    for (const auto &round : rounds()) {
+      if (round.fractionalPeriod) {
+        if (!fractional) {
+          sum.high = static_cast<double>(whole);
+          fractional = true;
+        }
+        sum.add(static_cast<double>(round.offset) * *round.fractionalPeriod);
+      } else {
+        const auto cycles = coordinate(checkedMul(round.offset, round.period));
+        if (fractional)
+          sum.add(static_cast<double>(cycles));
+        else
+          whole = coordinate(checkedAdd(whole, cycles));
+      }
+    }
+    return Value(sum.result());
   }
 
   Value reference(const Value &id, std::string_view kind) const {
@@ -482,7 +535,7 @@ private:
     return result;
   }
 
-  Value::Array frameUpdates(const Value &source, int64_t shift) {
+  Value::Array frameUpdates(const Value &source, const Value &shift) {
     Value::Array result;
     for (const auto &update : array(source)) {
       Value flat = Value::Object{{"conditions", conditions(update)},
@@ -496,11 +549,11 @@ private:
     return result;
   }
 
-  static Value shiftedStart(const Value &source, int64_t shift) {
+  static Value shiftedStart(const Value &source, const Value &shift) {
     const auto &base = field(source, "start_cycles");
     if (isNull(base))
       return {};
-    return Value(coordinate(checkedAdd(integer(base), shift)));
+    return addTime(base, shift);
   }
 
   int64_t segment(const Value &event) const {
@@ -525,7 +578,7 @@ private:
     if (isNull(base))
       return base;
     const auto &steps = items(tone, "phase_step_rad");
-    double shift = 0.0;
+    FloatSum stepsSum;
     std::size_t at = 0;
     for (const auto &round : rounds()) {
       if (at == steps.size())
@@ -533,9 +586,10 @@ private:
       const auto &step = steps[at++];
       if (round.offset && !isNull(step)) {
         const double change = static_cast<double>(round.offset) * number(step);
-        shift += change;
+        stepsSum.add(change);
       }
     }
+    const auto shift = stepsSum.result();
     if (shift == 0.0)
       return base;
     const double total = number(base) + shift;
@@ -564,12 +618,12 @@ private:
       qudit = Value(carrier);
     }
 
-    const auto shift = scopes.back().shift;
+    const auto shift = timeShift();
     Value start = shiftedStart(source, shift);
     Value end;
     const auto &duration = field(source, "duration_cycles");
     if (!isNull(start) && !isNull(duration))
-      end = Value(coordinate(checkedAdd(integer(start), integer(duration))));
+      end = addTime(start, duration);
     Value::Array iteration = items(source, "iteration");
     for (const auto &round : rounds()) {
       if (round.depth >= iteration.size())
