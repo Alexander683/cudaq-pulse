@@ -658,6 +658,13 @@ or id; a name the control system has no link for is an ``InvalidValueError``.
 .. rust-code:: user_guide/classical_calls.rs
    :region: emulate_decoder
 
+.. lang-only:: rust
+
+   ``NumpyEmulationRandom::from_seed`` uses the same measurement and
+   exponential transport draws as Python. ``ServiceTime::None`` keeps the
+   virtual-time comparison independent of the time the host handler spends
+   executing.
+
 Calibrating while the QPU runs
 ------------------------------
 

@@ -9,7 +9,7 @@ use cudaq_pulse::{
     classical::{
         calibration::{GoldenSection, golden_section_step, t1_update, t1_wait},
         calibration_loop::ParameterStore,
-        emulation::{EmulationOptions, LinkSelector, ServiceTime, Transport, emulate},
+        emulation::{EmulationOptions, LinkSelector, ServiceTime, Transport},
         random_index,
     },
     compile, kernel,
@@ -377,6 +377,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:emulate_decoder]
     docs_snippets::region("emulate_decoder"); // docs:hide
+    use cudaq_pulse::classical::emulation::{InProcess, NumpyEmulationRandom, emulate_with};
+
     let transports = [(
         LinkSelector::Name("gpu"),
         Transport {
@@ -385,16 +387,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Transport::default()
         },
     )];
-    let run = emulate(
+    let mut channel = InProcess::new(&handlers)?;
+    let mut random = NumpyEmulationRandom::from_seed(1);
+    let run = emulate_with(
         &scheduled,
         &EmulationOptions {
             shots_count: 200,
-            handlers: &handlers,
             link_transports: &transports,
             service_time: ServiceTime::None,
-            seed: Some(1),
             ..EmulationOptions::default()
         },
+        &mut channel,
+        &mut random,
     )?;
     let late_fraction = run.late_fraction();
     let calls_per_second = run.calls_per_second();
