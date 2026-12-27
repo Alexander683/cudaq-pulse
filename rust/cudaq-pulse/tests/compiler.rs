@@ -584,7 +584,8 @@ fn timing_breaks_report_authored_wait_locations() {
     use cudaq_pulse::{LoadOptions, LoadValue, load};
 
     #[kernel]
-    fn waits(delay: &ClassicalFunction, amplitude: Param<f64>) -> BuildResult<()> {
+    fn waits(delay: &ClassicalFunction) -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
         let carrier = runtime_qudit(0)?;
         let mut line = drive_line(&carrier)?;
         let waveform = square(40, amplitude.expr())?;
