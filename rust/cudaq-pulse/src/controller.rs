@@ -19,7 +19,8 @@ pub use operation_cost::{OpClass, OpCounts, OpCycles};
 pub(crate) use usage::report_usage;
 pub use usage::{
     ControllerUsage, FunctionUsage, LimitExceeded, LinkUsage, ObservedFunctionCost,
-    OperationObservations, ProcessorTrafficLimits, ProcessorUsage, StaticFunctionCost,
+    OperationObservations, ProcessorStaticLimits, ProcessorTrafficLimits, ProcessorUsage,
+    StaticFunctionCost, StaticProcessorCost,
 };
 mod pulse_length;
 mod shot_display;

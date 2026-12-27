@@ -168,3 +168,71 @@ fn static_cost_rejects_ambiguous_names_and_inconsistent_loop_counts() {
         Err(Error::UnsupportedControllerReport(_))
     ));
 }
+
+#[test]
+fn numeric_static_processor_limits_match_python() {
+    let reference = fixture();
+    for (name, case) in reference["cases"].as_object().unwrap() {
+        let program = scheduled(&case["control_system"]);
+        let input = profile(&case["profile"]);
+        let mut usage = program.controller_usage_with_costs(&[], &[input]).unwrap();
+        let processor = &usage.processors[0];
+        let limits = &case["static_limits"];
+        assert_eq!(
+            processor.static_limits.max_ops_per_function,
+            limits["max_ops_per_function"].as_u64()
+        );
+        assert_eq!(
+            processor.static_limits.max_ops_total,
+            limits["max_ops_total"].as_u64()
+        );
+        assert_eq!(
+            processor.static_limits.max_state_bytes_per_function,
+            limits["max_state_bytes_per_function"].as_u64()
+        );
+        assert_eq!(
+            processor.static_limits.max_state_bytes_total,
+            limits["max_state_bytes_total"].as_u64()
+        );
+        let total = processor.static_cost().unwrap().unwrap();
+        let wanted = &case["total_cost"];
+        assert_eq!(
+            total.op_count,
+            u128::from(wanted["op_count"].as_u64().unwrap())
+        );
+        assert_eq!(
+            total.state_bytes,
+            u128::from(wanted["state_bytes"].as_u64().unwrap())
+        );
+
+        let exceeded = usage.processor_static_limits_exceeded().unwrap();
+        let expected = case["exceeded"].as_array().unwrap();
+        assert_eq!(exceeded.len(), expected.len(), "{name}");
+        for (limit, expected) in exceeded.iter().zip(expected) {
+            assert_eq!(limit.location, expected["where"].as_str().unwrap());
+            assert_eq!(limit.limit, expected["limit"].as_str().unwrap());
+            assert_eq!(limit.value, expected["value"].as_f64().unwrap());
+            assert_eq!(limit.most, expected["most"].as_f64().unwrap());
+            assert_eq!(limit.unit, expected["unit"].as_str().unwrap());
+            assert_eq!(limit.over(), expected["over"].as_f64().unwrap());
+        }
+
+        let processor = &mut usage.processors[0];
+        let mut second = processor.functions[0].clone();
+        processor.functions.push(second.clone());
+        assert_eq!(processor.static_cost().unwrap(), Some(total));
+        assert_eq!(usage.processor_static_limits_exceeded().unwrap(), exceeded);
+
+        second.function = "without_summary".to_owned();
+        second.static_cost = None;
+        let processor = &mut usage.processors[0];
+        processor.functions.push(second);
+        assert!(processor.static_cost().unwrap().is_none());
+        let partial = usage.processor_static_limits_exceeded().unwrap();
+        let per_function: Vec<_> = exceeded
+            .into_iter()
+            .filter(|limit| limit.location == "accumulate")
+            .collect();
+        assert_eq!(partial, per_function);
+    }
+}

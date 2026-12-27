@@ -650,6 +650,18 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::controller::LinkUsage| {
         let _ = &record.slots;
     };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_ops_per_function;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_ops_total;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_state_bytes_per_function;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_state_bytes_total;
+    };
     let _ = |record: &cudaq_pulse::controller::ProcessorTrafficLimits| {
         let _ = &record.max_bytes_per_shot;
     };
@@ -715,6 +727,12 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::controller::StaticFunctionCost| {
         let _ = &record.unrolled;
+    };
+    let _ = |record: &cudaq_pulse::controller::StaticProcessorCost| {
+        let _ = &record.op_count;
+    };
+    let _ = |record: &cudaq_pulse::controller::StaticProcessorCost| {
+        let _ = &record.state_bytes;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.due_cycles;

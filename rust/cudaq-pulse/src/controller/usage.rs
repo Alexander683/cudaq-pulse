@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde_json::Value;
 
@@ -49,6 +52,16 @@ impl ControllerUsage {
         }
         Ok(exceeded)
     }
+
+    /// Numeric processor limits exceeded by the supplied function summaries.
+    /// Processor totals are evaluated when every assigned function has a summary.
+    pub fn processor_static_limits_exceeded(&self) -> Result<Vec<LimitExceeded>, Error> {
+        let mut exceeded = Vec::new();
+        for processor in &self.processors {
+            processor.append_static_limits_exceeded(&mut exceeded)?;
+        }
+        Ok(exceeded)
+    }
 }
 
 /// A numeric controller or link limit exceeded by a program.
@@ -87,6 +100,17 @@ impl LimitExceeded {
             most: most as f64,
             unit: unit.to_owned(),
         }
+    }
+
+    fn count_budget(
+        location: impl FnOnce() -> String,
+        limit: &str,
+        value: u128,
+        most: Option<u64>,
+        unit: &str,
+    ) -> Option<Self> {
+        let most = u128::from(most?);
+        (value > most).then(|| Self::from_counts(location(), limit, value, most, unit))
     }
 }
 
@@ -203,6 +227,34 @@ pub struct ProcessorTrafficLimits {
     pub max_concurrent_calls: u64,
 }
 
+/// Limits on stored operations and state of classical functions assigned to a processor.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProcessorStaticLimits {
+    /// Allowed stored operations per function, or no bound when `None`.
+    #[doc = include_str!("../python_links/controller/ProcessorStaticLimits/max_ops_per_function.md")]
+    pub max_ops_per_function: Option<u64>,
+    /// Allowed stored operations across a processor's functions.
+    #[doc = include_str!("../python_links/controller/ProcessorStaticLimits/max_ops_total.md")]
+    pub max_ops_total: Option<u64>,
+    /// Allowed bytes of inputs, outputs, and scalar locals per function.
+    #[doc = include_str!("../python_links/controller/ProcessorStaticLimits/max_state_bytes_per_function.md")]
+    pub max_state_bytes_per_function: Option<u64>,
+    /// Allowed state bytes across a processor's functions.
+    #[doc = include_str!("../python_links/controller/ProcessorStaticLimits/max_state_bytes_total.md")]
+    pub max_state_bytes_total: Option<u64>,
+}
+
+/// Total static resource costs of the functions assigned to one processor.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StaticProcessorCost {
+    /// Operations stored across all distinct assigned functions.
+    #[doc = include_str!("../python_links/controller/StaticProcessorCost/op_count.md")]
+    pub op_count: u128,
+    /// Bytes held across the inputs, outputs, and locals of the assigned functions.
+    #[doc = include_str!("../python_links/controller/StaticProcessorCost/state_bytes.md")]
+    pub state_bytes: u128,
+}
+
 /// Functions scheduled on a processor, with observed compute costs when supplied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessorUsage {
@@ -225,6 +277,8 @@ pub struct ProcessorUsage {
     pub peak_concurrent_calls: i64,
     /// Bounds on the number of calls, bytes, and concurrent requests.
     pub traffic_limits: ProcessorTrafficLimits,
+    /// Bounds on the operations and state held by assigned functions.
+    pub static_limits: ProcessorStaticLimits,
 }
 
 impl ProcessorUsage {
@@ -250,6 +304,47 @@ impl ProcessorUsage {
             .ok_or(OVERFLOW)
     }
 
+    /// Total operations and state, when every assigned function has a static summary.
+    pub fn static_cost(&self) -> Result<Option<StaticProcessorCost>, Error> {
+        let mut total = StaticProcessorCost::default();
+        for function in self.distinct_functions() {
+            let Some(cost) = &function.static_cost else {
+                return Ok(None);
+            };
+            total.op_count = total
+                .op_count
+                .checked_add(u128::from(cost.op_count))
+                .ok_or(OVERFLOW)?;
+            total.state_bytes = total
+                .state_bytes
+                .checked_add(cost.state_bytes)
+                .ok_or(OVERFLOW)?;
+        }
+        Ok(Some(total))
+    }
+
+    fn distinct_functions(&self) -> impl Iterator<Item = &FunctionUsage> {
+        let mut seen = BTreeSet::new();
+        self.functions
+            .iter()
+            .filter(move |row| seen.insert(row.function.as_str()))
+    }
+
+    fn label(&self) -> String {
+        let processor = self.processor;
+        let controller = self.controller;
+        match self
+            .controller_model
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
+            Some(model) => {
+                format!("processors[{processor}] of controllers[{controller}] ({model})")
+            }
+            None => format!("processors[{processor}] of controllers[{controller}]"),
+        }
+    }
+
     fn traffic_limits_exceeded(&self) -> Result<impl Iterator<Item = LimitExceeded> + '_, Error> {
         Ok([
             (
@@ -273,23 +368,74 @@ impl ProcessorUsage {
         ]
         .into_iter()
         .filter_map(|(limit, value, most, unit)| {
-            let most = u128::from(most?);
-            (value > most).then(|| {
-                let processor = self.processor;
-                let controller = self.controller;
-                let location = match self
-                    .controller_model
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                {
-                    Some(model) => {
-                        format!("processors[{processor}] of controllers[{controller}] ({model})")
-                    }
-                    None => format!("processors[{processor}] of controllers[{controller}]"),
-                };
-                LimitExceeded::from_counts(location, limit, value, most, unit)
-            })
+            LimitExceeded::count_budget(|| self.label(), limit, value, most, unit)
         }))
+    }
+
+    fn append_static_limits_exceeded(
+        &self,
+        exceeded: &mut Vec<LimitExceeded>,
+    ) -> Result<(), Error> {
+        let limits = self.static_limits;
+        for row in self.distinct_functions() {
+            let Some(cost) = &row.static_cost else {
+                continue;
+            };
+            exceeded.extend(
+                [
+                    (
+                        "max_ops_per_function",
+                        u128::from(cost.op_count),
+                        limits.max_ops_per_function,
+                        "operations",
+                    ),
+                    (
+                        "max_state_bytes_per_function",
+                        cost.state_bytes,
+                        limits.max_state_bytes_per_function,
+                        "bytes",
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(limit, value, most, unit)| {
+                    LimitExceeded::count_budget(|| row.function.clone(), limit, value, most, unit)
+                }),
+            );
+            if let Some(most) = row.max_latency_ns
+                && cost.compute_ns > most
+            {
+                exceeded.push(LimitExceeded {
+                    location: row.function.clone(),
+                    limit: "max_latency_ns".to_owned(),
+                    value: cost.compute_ns,
+                    most,
+                    unit: "ns".to_owned(),
+                });
+            }
+        }
+        if let Some(total) = self.static_cost()? {
+            exceeded.extend(
+                [
+                    (
+                        "max_ops_total",
+                        total.op_count,
+                        limits.max_ops_total,
+                        "operations",
+                    ),
+                    (
+                        "max_state_bytes_total",
+                        total.state_bytes,
+                        limits.max_state_bytes_total,
+                        "bytes",
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(limit, value, most, unit)| {
+                    LimitExceeded::count_budget(|| self.label(), limit, value, most, unit)
+                }),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -645,6 +791,13 @@ pub(crate) fn report_usage(
                             max_concurrent_calls: settings["max_concurrent_calls"]
                                 .as_u64()
                                 .unwrap_or(1),
+                        },
+                        static_limits: ProcessorStaticLimits {
+                            max_ops_per_function: settings["max_ops_per_function"].as_u64(),
+                            max_ops_total: settings["max_ops_total"].as_u64(),
+                            max_state_bytes_per_function: settings["max_state_bytes_per_function"]
+                                .as_u64(),
+                            max_state_bytes_total: settings["max_state_bytes_total"].as_u64(),
                         },
                     },
                     BTreeMap::new(),

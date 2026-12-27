@@ -994,8 +994,12 @@ What it costs the controller
    callback. Here the calibration example replays its 50 adaptive T1 inputs.
    ``Scheduled::controller_usage`` applies the target processor's clock and
    operation costs and reads the calls and wire sizes from the placed program.
-   The compute figure describes the most expensive observed path. Static
-   worst-case analysis and state-byte estimates remain Python features.
+   The compute figure describes the most expensive observed path.
+   ``Scheduled::controller_usage_with_costs`` accepts a ``FunctionCost`` summary
+   from the language implementing each classical function. It reports stored
+   operations, state bytes, and the longest-path compute time on the configured
+   processor. ``processor_static_limits_exceeded`` lists numeric operation,
+   state, and latency limits that the supplied summaries exceed.
 
 .. :spellcheck-enable:
 

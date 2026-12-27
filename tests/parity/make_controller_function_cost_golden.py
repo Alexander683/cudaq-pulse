@@ -4,12 +4,13 @@
 """Record Python's static resource summary and processor cost evaluation."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import cudaq_pulse as pulse
 from cudaq_pulse._op_tables import _COUNTED
 from cudaq_pulse._target import export
-from cudaq_pulse.controller import OpCycles
+from cudaq_pulse.controller import ControllerLimitError, OpCycles
 
 
 def double(value):
@@ -35,6 +36,12 @@ def dynamic(value: int) -> int:
     return value
 
 
+@pulse.kernel
+def one_call(q):
+    accumulate.submit(5).result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
 def profile(cost):
     return {
         "name": cost.name,
@@ -58,16 +65,44 @@ def main():
     for mode, loops in (("rolled", True), ("unrolled", False)):
         table = OpCycles(add=2, mul=7, branch=4, compare=3, loop=9 if loops else 1)
         processor = pulse.Processor(
-            clock_ghz=0.25, cycles_per_op=table, unsupported=() if loops else ("loop",)
+            clock_ghz=0.25,
+            cycles_per_op=table,
+            unsupported=() if loops else ("loop",),
+            max_ops_per_function=7,
+            max_ops_total=9,
+            max_state_bytes_per_function=35,
+            max_state_bytes_total=39,
         )
         control = pulse.ControlSystem(
-            controllers=[pulse.Controller(processors=[processor])],
+            controllers=[pulse.Controller(processors=[processor], model="StaticBoard")],
             links={"controller": pulse.Link()},
         )
         usage = processor.usage(accumulate)
+        compiled = pulse.compile(one_call, quantum_system=system, control_system=control)
+        try:
+            compiled.lower(system.qudits[0])
+        except ControllerLimitError as error:
+            report = error.usage
+        else:
+            raise AssertionError("static processor budgets should be exceeded")
+        processor_usage = report.controllers[0].processors[0]
         cases[mode] = {
             "profile": profile(usage.cost),
             "control_system": export(system, control)["control_system"],
+            "static_limits": {
+                key: getattr(processor, key)
+                for key in (
+                    "max_ops_per_function",
+                    "max_ops_total",
+                    "max_state_bytes_per_function",
+                    "max_state_bytes_total",
+                )
+            },
+            "total_cost": {
+                "op_count": processor_usage.op_count,
+                "state_bytes": processor_usage.state_bytes,
+            },
+            "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
             "cost": {
                 key: getattr(usage, key)
                 for key in (
