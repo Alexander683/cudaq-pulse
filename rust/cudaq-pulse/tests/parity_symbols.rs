@@ -357,6 +357,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::SystemError::InvalidType;
     let _ = cudaq_pulse::system::SystemError::NoProcessSystem;
     let _ = cudaq_pulse::system::SystemError::UnknownSystem;
+    let _ = cudaq_pulse::system::SystemError::location;
     let _ = cudaq_pulse::system::SystemError::problems;
     let _ = cudaq_pulse::system::drift::ConstantRate::per;
     let _ = cudaq_pulse::system::drift::ConstantRate::sigma;
@@ -837,6 +838,15 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::system::FluorescenceReadout| {
         let _ = &record.error_1to0;
+    };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.column;
+    };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.file;
+    };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.line;
     };
     let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
         let _ = &record.anharmonicity_hz;
