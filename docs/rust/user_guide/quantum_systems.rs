@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let [idle_hz, high_hz] = [4.0e6, 2.4e7];
         (low..=high)
             .contains(&amplitude)
-            .then(|| idle_hz + (high_hz - idle_hz) * (amplitude - low) / (high - low))
+            .then_some(idle_hz + (high_hz - idle_hz) * (amplitude - low) / (high - low))
     };
     assert_eq!(exchange_hz(0.1), Some(1.4e7));
     // [/docs:tuning_tables]
