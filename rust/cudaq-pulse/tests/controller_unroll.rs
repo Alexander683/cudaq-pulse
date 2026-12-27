@@ -146,3 +146,28 @@ fn runtime_waveform_operands_and_frame_state_match_python() {
         ))
     ));
 }
+
+#[test]
+fn tracked_frames_and_wait_segments_use_shared_carrier_handles() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_shared_metadata.json"
+    ))
+    .unwrap();
+    for (kind, limit) in [("frame", 6), ("segment", 28)] {
+        let case = &fixture[kind];
+        assert_eq!(
+            unroll(&case["structured"], limit).unwrap(),
+            case["flat"],
+            "{kind}"
+        );
+    }
+
+    let mut broken = fixture["frame"]["structured"].clone();
+    broken["runtime_tones"]["0"]["qudits"][0] = json!(9);
+    assert!(matches!(
+        unroll(&broken, 6),
+        Err(UnrollError::Invalid(
+            "event carrier has no handle on its physical line"
+        ))
+    ));
+}

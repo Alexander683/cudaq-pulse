@@ -87,16 +87,6 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             "symbolic or parameter-bound programs",
         ));
     }
-    if (!decoded.runtime_tones.is_empty() || !decoded.final_tones.is_empty())
-        && decoded
-            .lines
-            .iter()
-            .any(|line| line.max_concurrent_tones.is_some())
-    {
-        return Err(UnrollError::Unsupported(
-            "tracked frame state on shared lines",
-        ));
-    }
     let sample_rate = if program.get("samples").is_some() {
         if !matches!(
             crate::system::controller_ratio(decoded.sample_rate_ghz, decoded.clock_ghz),
@@ -120,17 +110,6 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             "sample table does not match the waveform table",
         ));
     }
-    if decoded.segments.len() > 1
-        && decoded
-            .lines
-            .iter()
-            .any(|line| line.max_concurrent_tones.is_some())
-    {
-        return Err(UnrollError::Unsupported(
-            "variable schedule segments on shared lines",
-        ));
-    }
-
     let mut next_id = 0;
     let nodes = number(&decoded.events, array(&program["events"])?, &mut next_id)?;
     let count = count_events(&nodes);
@@ -214,7 +193,20 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         }
     }
     if let Some(frames) = source.get("frame_state") {
-        flat.insert("frame_state".into(), state.final_frames(frames)?);
+        let mut frames = state.final_frames(frames)?;
+        if state.lines.shared {
+            state.lines.remap_frames(&mut frames)?;
+        }
+        flat.insert("frame_state".into(), frames);
+    }
+    if state.lines.shared {
+        if let Some(tones) = flat.get_mut("runtime_tones") {
+            state.lines.remap_frames(tones)?;
+        }
+        flat.insert(
+            "segments".into(),
+            state.lines.segments(&program["segments"], &state.events)?,
+        );
     }
     flat.insert("format".into(), json!(FORMAT));
     flat.insert("limits".into(), controller);

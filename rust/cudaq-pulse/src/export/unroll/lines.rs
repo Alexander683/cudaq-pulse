@@ -10,6 +10,7 @@ use crate::export::{ControllerEvent, ControllerProgram, LineRole};
 
 pub(super) struct FlatLines {
     pub(super) rows: Vec<Value>,
+    pub(super) shared: bool,
     carriers: BTreeMap<usize, i64>,
     handles: BTreeMap<(usize, i64), usize>,
     sync_groups: BTreeMap<usize, Vec<usize>>,
@@ -30,10 +31,28 @@ impl FlatLines {
         let mut played = BTreeSet::new();
         if shared {
             collect_played(&decoded.events, &mut played);
+            for item in program["frame_state"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(
+                    program["runtime_tones"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|tones| tones.values()),
+                )
+            {
+                if let (Some(line), Some(qudit)) =
+                    (line_id(&item["line"]), item["qudits"][0].as_i64())
+                {
+                    played.insert((line, qudit));
+                }
+            }
         }
 
         let mut lines = Self {
             rows: Vec::new(),
+            shared,
             carriers: BTreeMap::new(),
             handles: BTreeMap::new(),
             sync_groups: BTreeMap::new(),
@@ -114,6 +133,77 @@ impl FlatLines {
         Ok((handle, qudit))
     }
 
+    pub(super) fn remap_frames(&self, frames: &mut Value) -> Result<(), UnrollError> {
+        match frames {
+            Value::Array(frames) => {
+                for frame in frames {
+                    self.remap_frame(frame)?;
+                }
+            }
+            Value::Object(tones) => {
+                for tone in tones.values_mut() {
+                    self.remap_frame(tone)?;
+                }
+            }
+            _ => return Err(UnrollError::Invalid("invalid frame or tone table")),
+        }
+        Ok(())
+    }
+
+    fn remap_frame(&self, item: &mut Value) -> Result<(), UnrollError> {
+        let Some(line) = line_id(&item["line"]) else {
+            return Ok(());
+        };
+        if let Some(carriers) = item.get("qudits") {
+            let carrier = carriers[0]
+                .as_i64()
+                .ok_or(UnrollError::Invalid("frame has no physical carrier"))?;
+            let (handle, _) = self.event(line, Some(carrier))?;
+            item["line"] = json!(handle);
+            item.as_object_mut()
+                .expect("frame with fields is a mapping")
+                .remove("qudits");
+        } else if let Some(first) = self.sync_groups.get(&line).and_then(|group| group.first()) {
+            item["line"] = json!(first);
+        }
+        Ok(())
+    }
+
+    pub(super) fn segments(
+        &self,
+        segments: &Value,
+        events: &[Value],
+    ) -> Result<Value, UnrollError> {
+        let barriers = events
+            .iter()
+            .filter(|event| {
+                (event["kind"] == "wait" && event.get("length").is_some())
+                    || (event["kind"] == "answer" && event["wait"] == "blocking")
+            })
+            .collect::<Vec<_>>();
+        let rows = array(segments)?
+            .iter()
+            .map(|segment| {
+                let mut row = segment.clone();
+                if segment["opened_by"] == "wait"
+                    && let Some(group) =
+                        line_id(&segment["line"]).and_then(|line| self.sync_groups.get(&line))
+                {
+                    let handle = line_id(&segment["index"])
+                        .and_then(|id| id.checked_sub(1))
+                        .and_then(|id| barriers.get(id))
+                        .and_then(|barrier| line_id(&barrier["line"]))
+                        .filter(|handle| group.contains(handle))
+                        .or_else(|| group.first().copied())
+                        .ok_or(UnrollError::Invalid("timing segment has no line handle"))?;
+                    row["line"] = json!(handle);
+                }
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Value::Array(rows))
+    }
+
     pub(super) fn sync(&self, lines: &[usize]) -> Result<Vec<usize>, UnrollError> {
         let mut handles = Vec::new();
         for line in lines {
@@ -136,4 +226,8 @@ fn collect_played(events: &[ControllerEvent], played: &mut BTreeSet<(usize, i64)
         }
         collect_played(&event.body, played);
     }
+}
+
+fn line_id(value: &Value) -> Option<usize> {
+    value.as_u64().and_then(|id| usize::try_from(id).ok())
 }

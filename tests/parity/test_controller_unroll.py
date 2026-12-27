@@ -175,3 +175,62 @@ def test_runtime_waveform_and_frame_standalone_unroll_oracles():
         structured = lowered.export_to_controller(version=2)
         assert structured == expected[name]["structured"]
         assert unroll(structured) == expected[name]["flat"] == lowered.export_to_controller()
+
+
+@pulse.classical(max_latency_ns=5)
+def frame_values(measurement: pulse.Bits) -> tuple[float, float]:
+    return 0.125 + measurement[0] * 0.125, -0.25
+
+
+@pulse.classical(max_latency_ns=5)
+def wait_cycles(measurement: pulse.Bits) -> float:
+    return 8.0 + measurement[0]
+
+
+@pulse.kernel
+def shared_frame(a, b):
+    first = get_drive_line(a)
+    second = get_drive_line(b)
+    acquire = get_readout_line(a)
+    drive(first, square(16, 0.25))
+    bit = readout(acquire, square(16, 0.125))
+    amplitude, phase = frame_values.submit([bit]).result()
+    drive(second, square(16, amplitude))
+    shift_phase(second.tone, phase)
+    drive(second, square(16, 0.25))
+    shift_phase(second.tone, phase * 2.0)
+
+
+@pulse.kernel(unroll_threshold=0)
+def shared_wait(a, b):
+    first = get_drive_line(a)
+    second = get_drive_line(b)
+    acquire = get_readout_line(a)
+    for _ in range(4):
+        drive(first, square(16, 0.25))
+        bit = readout(acquire, square(16, 0.125))
+        cycles = wait_cycles.submit([bit]).result()
+        wait(second, cycles, bounds=(4, 40))
+        drive(second, square(16, 0.25))
+        sync(first, second)
+
+
+def test_shared_frame_and_segment_standalone_unroll_oracles():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_shared_metadata.json"
+    expected = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    for name, kernel, persistent in [
+        ("frame", shared_frame, True),
+        ("segment", shared_wait, False),
+    ]:
+        controller = pulse.Controller(
+            drive_lines=[DriveLine([0, 1], max_concurrent_tones=2)],
+            readout_lines=[0],
+            persistent_frames=persistent,
+        )
+        lowered = pulse.compile(kernel, quantum_system=system, control_system=controller).lower(
+            *system.qudits[:2]
+        )
+        structured = lowered.export_to_controller(version=2)
+        assert structured == expected[name]["structured"]
+        assert unroll(structured) == expected[name]["flat"] == lowered.export_to_controller()
