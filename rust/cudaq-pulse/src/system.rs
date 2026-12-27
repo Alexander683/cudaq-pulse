@@ -983,6 +983,26 @@ impl QuantumSystem {
         &self.residual_zz
     }
 
+    pub(crate) fn simulation_interactions(&self) -> crate::target::SimulationInteractions {
+        let exchange = match self.model.kind {
+            Some(ModelKind::Oscillator | ModelKind::Transmon) => self
+                .couplings
+                .iter()
+                .map(|coupling| Coupling {
+                    qudits: coupling.qudits,
+                    strength_hz: coupling.strength_hz,
+                    calibrations: Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        crate::target::SimulationInteractions {
+            exchange,
+            residual_zz: self.residual_zz.clone(),
+            dressed_frames: self.dress,
+        }
+    }
+
     /// Directed resonator shifts in system-file order.
     #[doc = include_str!("python_links/system/QuantumSystem/readout_crosstalk.md")]
     pub fn readout_crosstalk(&self) -> &[ReadoutCrosstalk] {

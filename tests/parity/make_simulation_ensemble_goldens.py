@@ -11,11 +11,18 @@ import cudaq_pulse as pulse
 import numpy as np
 from cudaq_pulse import _target
 from cudaq_pulse.ops import expectation  # noqa: F401 - resolved by the kernel tracer
-from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit, TransmonModel
+from cudaq_pulse.quantum_systems import (
+    Coupling,
+    MicrowaveDrive,
+    PhysicalQudit,
+    ResidualZZ,
+    TransmonModel,
+)
 
 GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
 OPTIONS_GOLDEN = Path(__file__).with_name("simulation_options.json")
 DEFAULTS_GOLDEN = Path(__file__).with_name("simulation_defaults.json")
+DYNAMICS_GOLDEN = Path(__file__).with_name("simulation_target_dynamics.json")
 SYSTEM = pulse.quantum_system(
     name="simulation-ensemble",
     clock_ghz=2.0,
@@ -145,6 +152,85 @@ def default_options_oracle():
     }
 
 
+@pulse.kernel
+def wait_one(q):
+    wait(get_drive_line(q), 32)
+
+
+@pulse.kernel
+def drive_one(q):
+    drive(get_drive_line(q), square(32, 0.06))
+
+
+def target_dynamics_oracle():
+    def hardware(frames, override=False, spectator=True):
+        t1 = [0.0, 0.12, 0.06] if override else [0.08, 0.052, 0.06]
+        t2 = [0.09, 0.025, 0.11] if override else [0.043, 0.071, 0.11]
+        return pulse.quantum_system(
+            name="simulation-target-dynamics",
+            clock_ghz=2.0,
+            frames=frames,
+            qudits={
+                carrier: PhysicalQudit(
+                    carrier,
+                    frequency,
+                    t1[carrier],
+                    t2[carrier],
+                    anharmonicity_hz=-2.0e8,
+                    drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                    thermal_population=population,
+                )
+                for carrier, frequency, population in (
+                    (0, 4.0e9, 0.17),
+                    (1, 4.008e9, 0.09),
+                    (2, 4.032e9, 0.3),
+                )
+                if spectator or carrier != 2
+            },
+            model=TransmonModel(levels={0: 2, 1: 2, 2: 2}),
+            couplings=[
+                Coupling((0, 1), strength_hz=0.0 if override else 8.5e6),
+                *([Coupling((1, 2), strength_hz=11e6)] if spectator else []),
+            ],
+            residual_zz=[ResidualZZ((0, 1), rate_hz=0.0 if override else 1.7e6)],
+        )
+
+    bare = hardware("bare")
+    dressed = hardware("dressed")
+    dressed_complete = hardware("dressed", spectator=False)
+    pair = wait_on_two_carriers.lower(bare.qudits[1], bare.qudits[0])
+    single = wait_one.lower(bare.qudits[0])
+    dressed_single = drive_one.lower(dressed.qudits[1])
+    dressed_pair = wait_on_two_carriers.lower(
+        dressed_complete.qudits[1], dressed_complete.qudits[0]
+    )
+    qubit_state = [math.sqrt(0.4), 1j * math.sqrt(0.6)]
+    pair_state = [0.5, 0.5j, -0.5, 0.5j]
+    results = {
+        "decay": pulse.simulate(single, initial_state=qubit_state, dt_ns=0.02),
+        "coupled": pulse.simulate(pair, initial_state=pair_state, dt_ns=0.02),
+        "overrides": pulse.simulate(
+            pair,
+            quantum_system=hardware("bare", override=True),
+            initial_state=pair_state,
+            dt_ns=0.02,
+        ),
+        "dressed_spectators": pulse.simulate(dressed_single, initial_state=qubit_state, dt_ns=0.02),
+        "dressed_complete": pulse.simulate(dressed_pair, initial_state=pair_state, dt_ns=0.02),
+    }
+    return {
+        "systems": {
+            "bare": bare.as_dict(),
+            "dressed": dressed.as_dict(),
+            "dressed_complete": dressed_complete.as_dict(),
+        },
+        "cases": {
+            name: {"qudits": list(result.qudits), "options": option_case(result)}
+            for name, result in results.items()
+        },
+    }
+
+
 if __name__ == "__main__":
     fixture = {
         "target": _target.export(SYSTEM),
@@ -159,4 +245,7 @@ if __name__ == "__main__":
     )
     DEFAULTS_GOLDEN.write_text(
         json.dumps(default_options_oracle(), sort_keys=True, separators=(",", ":")) + "\n"
+    )
+    DYNAMICS_GOLDEN.write_text(
+        json.dumps(target_dynamics_oracle(), sort_keys=True, separators=(",", ":")) + "\n"
     )

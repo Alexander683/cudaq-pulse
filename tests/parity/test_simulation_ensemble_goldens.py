@@ -11,6 +11,7 @@ import pytest
 
 from .make_simulation_ensemble_goldens import (
     DEFAULTS_GOLDEN,
+    DYNAMICS_GOLDEN,
     GOLDEN,
     OPTIONS_GOLDEN,
     SYSTEM,
@@ -19,6 +20,7 @@ from .make_simulation_ensemble_goldens import (
     option_case,
     option_results,
     oracle,
+    target_dynamics_oracle,
 )
 
 CASES = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
@@ -74,6 +76,21 @@ def test_simulation_defaults_match_python():
         assert observed["dims"] == case["dims"]
         assert observed["times_ns"] == case["times_ns"]
         np.testing.assert_allclose(observed["density"], case["density"], atol=1e-9, rtol=0)
+
+
+def test_bare_simulation_target_dynamics_matches_python():
+    expected = json.loads(DYNAMICS_GOLDEN.read_text(encoding="utf-8"))["cases"]
+    actual = target_dynamics_oracle()["cases"]
+    assert actual.keys() == expected.keys()
+    for name, case in expected.items():
+        assert actual[name]["qudits"] == case["qudits"]
+        actual_options = actual[name]["options"]
+        expected_options = case["options"]
+        assert actual_options["dims"] == expected_options["dims"]
+        assert actual_options["times_ns"] == expected_options["times_ns"]
+        np.testing.assert_allclose(
+            actual_options["density"], expected_options["density"], atol=1e-9, rtol=0
+        )
 
 
 @pytest.mark.parametrize(

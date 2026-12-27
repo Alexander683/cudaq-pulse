@@ -18,6 +18,7 @@ mod classical;
 mod coarse_step;
 mod code_state;
 mod crosstalk;
+mod defaults;
 mod ensemble;
 mod gate_frames;
 mod gate_result;
@@ -201,8 +202,10 @@ pub struct CpuProgramOptions<'a> {
     /// Optional per-carrier anharmonicities indexed by physical ID.
     pub anharmonicity_hz: &'a [f64],
     /// Optional energy relaxation times in nanoseconds, indexed by physical ID.
+    /// Specify zero to disable a carrier's target relaxation.
     pub t1_ns: &'a [f64],
     /// Optional transverse coherence times in nanoseconds, indexed by physical ID.
+    /// Specify zero to disable a carrier's target pure dephasing.
     pub t2_ns: &'a [f64],
     /// Optional equilibrium excited-state probabilities indexed by physical ID.
     pub thermal_populations: &'a [f64],
