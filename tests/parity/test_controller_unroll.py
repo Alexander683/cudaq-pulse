@@ -252,3 +252,25 @@ def test_bound_symbol_standalone_unroll_oracle():
     structured = scheduled.export_to_controller(version=2)
     assert structured == expected["structured"]
     assert unroll(structured) == expected["flat"]
+
+
+def test_offset_iteration_standalone_unroll_oracle():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll.json"
+    program = json.loads(path.read_bytes())["structured"]
+    outer = program["events"][0]
+    outer["first_iteration"] = 7
+    outer["body"][0]["first_iteration"] = 11
+    events = unroll(program)["events"]
+    assert [(events[n]["iteration"], events[n]["start_cycles"]) for n in (0, 6, 18)] == [
+        ([7, 11], 0),
+        ([7, 12], 160),
+        ([8, 11], 480),
+    ]
+
+    outer.pop("period_cycles")
+    outer["trips"] = 0
+    assert unroll(program)["events"] == []
+    outer["trips"] = 1
+    outer["body"] = []
+    outer["period_cycles"] = None
+    assert unroll(program)["events"] == []

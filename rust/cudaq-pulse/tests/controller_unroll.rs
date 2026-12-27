@@ -200,3 +200,31 @@ fn bound_symbols_and_event_provenance_match_python() {
         Err(UnrollError::Decode(_))
     ));
 }
+
+#[test]
+fn offset_loop_coordinates_keep_the_first_placement() {
+    let mut structured = fixture()["structured"].clone();
+    structured["events"][0]["first_iteration"] = json!(7);
+    structured["events"][0]["body"][0]["first_iteration"] = json!(11);
+    let flat = unroll(&structured, 36).unwrap();
+    let events = flat["events"].as_array().unwrap();
+    for (index, iteration, start) in [(0, [7, 11], 0), (6, [7, 12], 160), (18, [8, 11], 480)] {
+        assert_eq!(events[index]["iteration"], json!(iteration));
+        assert_eq!(events[index]["start_cycles"], start);
+    }
+}
+
+#[test]
+fn loops_without_executions_need_no_period() {
+    let mut structured = fixture()["structured"].clone();
+    let outer = structured["events"][0].as_object_mut().unwrap();
+    outer.remove("period_cycles");
+    outer.insert("trips".into(), json!(0));
+    assert_eq!(unroll(&structured, 0).unwrap()["events"], json!([]));
+
+    let outer = structured["events"][0].as_object_mut().unwrap();
+    outer.insert("trips".into(), json!(i64::MAX));
+    outer.insert("period_cycles".into(), Value::Null);
+    outer.insert("body".into(), json!([]));
+    assert_eq!(unroll(&structured, 0).unwrap()["events"], json!([]));
+}
