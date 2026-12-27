@@ -79,9 +79,15 @@ fn rotate_all(area: f64, length: AreaLength, with_tone: bool) {
     let b = qudit(1)?;
     let mut line = broadcast_drive_line(&[a, b])?;
     let waveform = if with_tone {
-        area_pulse_with_tone(&line, line.tone(), AreaEnvelope::Gaussian, length, area)?
+        area_pulse_with_tone(
+            &line,
+            line.tone(),
+            AreaEnvelope::Gaussian,
+            length.clone(),
+            area,
+        )?
     } else {
-        area_pulse(&line, AreaEnvelope::Gaussian, length, area)?
+        area_pulse(&line, AreaEnvelope::Gaussian, length.clone(), area)?
     };
     drive(&mut line, waveform)?;
 }

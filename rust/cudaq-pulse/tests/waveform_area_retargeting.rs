@@ -200,13 +200,13 @@ fn invalid_area_retargeting_is_rejected_during_recording() -> Result<(), Box<dyn
         (
             "wrong_carrier",
             wrong_carrier(&target).err(),
-            "of its physical carrier",
+            "reaching all its physical carriers",
         ),
         ("mixed", mixed(&target).err(), "mixed terms or rates"),
         (
             "selected_wrong_carrier",
             selected_wrong_carrier(&target).err(),
-            "of its physical carrier",
+            "reaching all its physical carriers",
         ),
         (
             "wrong_readout",
