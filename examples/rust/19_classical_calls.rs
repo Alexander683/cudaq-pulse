@@ -245,6 +245,12 @@ fn main() -> ExampleResult {
     let tracker_artifact: EmulatorArtifact = serde_json::from_slice(&tracker_bytes)?;
     let decoded_report = decoded.classical_report()?;
     let tracker_report = tracker.classical_report()?;
+    assert!(decoded_report.iter().all(|row| row.function() == "decode"));
+    assert!(
+        tracker_report
+            .iter()
+            .all(|row| row.function() == "update_t1")
+    );
     #[cfg(test)]
     for (report, artifact) in [
         (&decoded_report, &decoded_artifact),
