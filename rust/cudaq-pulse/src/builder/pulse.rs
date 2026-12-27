@@ -1378,8 +1378,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.set_line_id(line.0.index, result);
-        self.set_tone_id(tone.index, result + 1);
+        self.set_line_and_tone_ids(line.0.index, tone.index, result);
         Ok(())
     }
 
@@ -1569,8 +1568,7 @@ impl KernelBuilder<'_> {
                     second_state.kind.sync_code(),
                 ];
                 self.op(packed::write_sync, &payload, 0)?;
-                self.set_line_id(first.index, result);
-                self.set_line_id(second.index, result + 1);
+                self.set_line_pair_ids(first.index, second.index, result);
                 return Ok(());
             }
             _ => {}
@@ -1860,8 +1858,7 @@ impl KernelBuilder<'_> {
             &[line_id, waveform, tone_id, result, result + 1, result + 2],
             0,
         )?;
-        self.set_line_id(line.index, result);
-        self.set_tone_id(tone.index, result + 1);
+        self.set_line_and_tone_ids(line.index, tone.index, result);
         Ok(self.value(result + 2))
     }
 

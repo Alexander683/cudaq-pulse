@@ -565,6 +565,26 @@ impl KernelBuilder<'_> {
         self.tones[index].id = id;
     }
 
+    #[inline]
+    pub(super) fn set_line_and_tone_ids(&mut self, line: usize, tone: usize, first_id: i64) {
+        if !self.branch_entries.is_empty() {
+            self.preserve_branch_entry(Location::Line(line));
+            self.preserve_branch_entry(Location::Tone(tone));
+        }
+        self.lines[line].id = first_id;
+        self.tones[tone].id = first_id + 1;
+    }
+
+    #[inline]
+    pub(super) fn set_line_pair_ids(&mut self, first: usize, second: usize, first_id: i64) {
+        if !self.branch_entries.is_empty() {
+            self.preserve_branch_entry(Location::Line(first));
+            self.preserve_branch_entry(Location::Line(second));
+        }
+        self.lines[first].id = first_id;
+        self.lines[second].id = first_id + 1;
+    }
+
     fn preserve_branch_entry(&mut self, location: Location) {
         // Handles acquired in an arm cannot be carried out of that branch.
         // Capture the entry of each enclosing branch before its first write

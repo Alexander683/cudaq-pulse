@@ -302,8 +302,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.set_line_id(line.key.index, result);
-        self.set_tone_id(tone.index, result + 1);
+        self.set_line_and_tone_ids(line.key.index, tone.index, result);
         Ok(())
     }
 
