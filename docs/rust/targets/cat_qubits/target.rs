@@ -4,10 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileError, CompileOptions, Error, EventKind, LoopMode, NS, Param,
-    Scheduled, Target, Time,
-    builder::{CouplingPlacement, CouplingPump},
-    compile, kernel,
+    Argument, BuildResult, CompileError, CompileOptions, CouplingPlacement, CouplingPump, Error,
+    EventKind, LoopMode, NS, Param, Scheduled, Target, Time, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, TwoPhotonCoupling, simulate},
 };
 use cudaq_pulse_examples::ExampleResult;
