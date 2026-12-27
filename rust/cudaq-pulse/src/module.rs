@@ -145,6 +145,7 @@ fn string_pointers(strings: &[CString]) -> Vec<*const c_char> {
 /// One argument of a packed program.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PackedParameter<'a> {
+    /// Argument name in the packed program.
     pub name: &'a str,
     /// The native type spelling, such as `f64` or `i64`.
     pub ty: &'a str,
@@ -153,19 +154,27 @@ pub struct PackedParameter<'a> {
 /// Inputs carried alongside the packed stream.
 #[derive(Clone, Copy, Debug)]
 pub struct BuildInputs<'a> {
+    /// Major version of the packed instruction schema.
     pub schema_major: u32,
+    /// Minor version of the packed instruction schema.
     pub schema_minor: u32,
+    /// Program clock rate in gigahertz.
     pub clock_ghz: f64,
+    /// Span of physical carrier IDs required by the program.
     pub qudit_count: i64,
     /// Qudit transition frequencies in Hz, indexed by physical carrier ID.
     pub qudit_frequencies_hz: &'a [f64],
     /// Optional readout frequencies in Hz, indexed by physical carrier ID.
     pub readout_frequencies_hz: Option<&'a [f64]>,
+    /// The program's declared value arguments, in packed argument order.
     pub parameters: &'a [PackedParameter<'a>],
     /// An absent name uses the native default `main`.
     pub name: Option<&'a str>,
+    /// Number of runtime carrier slots declared by the packed program.
     pub slot_count: i64,
+    /// Whether packed operations may call named calibration definitions.
     pub allow_definition_calls: bool,
+    /// Packed IDs of lines and tones passed to the operation where tracing failed.
     pub lost_lines: &'a [i64],
 }
 
@@ -312,9 +321,13 @@ impl Drop for Context {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[doc = include_str!("python_links/IrLevel.md")]
 pub enum IrLevel {
+    /// The Pulse dialect, with schedule timing when available.
     Pulse,
+    /// Quantum operators for the Hamiltonian and dissipators.
     Qop,
+    /// cuDensityMat operators and time evolution.
     Cudm,
+    /// The LLVM dialect for native code generation.
     Llvm,
 }
 

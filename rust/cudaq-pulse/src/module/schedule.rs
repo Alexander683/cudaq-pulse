@@ -64,6 +64,7 @@ pub enum EventLayout {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Event.md")]
 pub struct Event {
+    /// The operation or structural node represented by this event.
     pub kind: EventKind,
     /// Start in program cycles, if supplied by the compiler.
     pub start_cycles: Option<i64>,
@@ -76,19 +77,27 @@ pub struct Event {
 /// Payload of a schedule node.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EventKind {
+    /// A single scheduled operation.
     Timed {
         /// Native event name, such as `drive` or `readout`.
         kind: String,
         /// Native line index, or -1 if the event has no resolved line.
         line: i64,
+        /// Physical carrier ID, when known.
         qudit: Option<i64>,
+        /// Operation length in program cycles, when known.
         duration_cycles: Option<i64>,
     },
+    /// A loop retained as a node with nested events.
     Loop {
+        /// Number of iterations of the loop body.
         trips: i64,
     },
+    /// A call retained as a reference to a scheduled definition.
     Call {
+        /// Name of the scheduled definition.
         callee: String,
+        /// Native line indices passed to the call.
         lines: Vec<i64>,
     },
 }
@@ -96,16 +105,20 @@ pub enum EventKind {
 /// A scheduled definition and its preorder range in the event table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventDefinition {
+    /// Symbol name that retained call nodes use.
     pub name: String,
+    /// Range of this definition's entries in [`EventTable::events`].
     pub events: Range<usize>,
 }
 
 /// An owned schedule snapshot, including any retained loops and definitions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventTable {
+    /// How loops and calls are represented in this snapshot.
     pub layout: EventLayout,
     events: Vec<Event>,
     root_end: usize,
+    /// Scheduled definitions referenced by retained calls.
     pub definitions: Vec<EventDefinition>,
     /// Physical carrier per native line. A line may have the native -1 sentinel.
     pub qudits_by_line: Vec<i64>,
