@@ -575,7 +575,9 @@ shape parameters on a dedicated physical drive with a linear response.
    ``gaussian_square_area`` to solve a flat-topped Gaussian under the same
    duration choices.
    Use ``gaussian_square_area_with_shape`` to set sigma and the flat-top
-   width for a fixed duration.
+   width for a fixed duration. Use ``gaussian_area_with_sigma`` and
+   ``tanh_ramp_area_with_sigma`` to set sigma for a fixed duration, or
+   ``drag_area_with_shape`` to set both sigma and beta for a transition.
 
 The rotation of a pulse is the Rabi rate integrated over it, ``integral
 Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives

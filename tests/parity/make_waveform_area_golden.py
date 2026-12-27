@@ -9,6 +9,7 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 from cudaq_pulse.ops import cosine, gaussian_square, square, tanh_ramp
+from cudaq_pulse.ops import gaussian as gaussian_shape
 
 GOLDEN = Path(__file__).with_name("waveform_area.json")
 
@@ -155,6 +156,52 @@ def explicit_gaussian_square_shapes():
     return {"system": source, "cases": cases}
 
 
+def explicit_area_shapes():
+    system = pulse.quantum_system("transmon_surface17")
+    carrier = system.qudits[0]
+
+    def kernel_for(shape):
+        @pulse.kernel
+        def shaped(q, area: float, duration, sigma):
+            d = get_drive_line(q)
+            drive(d, shape(duration, sigma=sigma, area=area, tone=d.tone))
+
+        return shaped
+
+    @pulse.kernel
+    def shaped_drag(q, area: float, duration, sigma, beta):
+        d = get_drive_line(q)
+        tone = d.tones[(1, 2)]
+        drive(d, drag(duration, sigma=sigma, beta=beta, area=area, tone=tone), tone=tone)
+
+    cases = []
+    for name, kernel in (
+        ("gaussian", kernel_for(gaussian_shape)),
+        ("tanh_ramp", kernel_for(tanh_ramp)),
+        ("drag", shaped_drag),
+    ):
+        compiled = pulse.compile(kernel, quantum_system=system)
+        for duration, sigma, beta in ((80, 8.25, 0.0), (101, 16.5, -5.75)):
+            shape = (duration, sigma, beta) if name == "drag" else (duration, sigma)
+            for area in (-1.0, 0.0, 0.03125, 1.0):
+                result = compiled.lower(carrier, area, *shape).export_to_controller()
+                (event,) = result["events"]
+                waveform = event["waveform"]
+                assert waveform["shape"] == name
+                cases.append(
+                    {
+                        "shape": name,
+                        "duration": duration,
+                        "sigma": sigma,
+                        "beta": beta if name == "drag" else None,
+                        "area": area,
+                        "frequency_hz": event["frequency_hz"],
+                        "params": waveform["params"],
+                    }
+                )
+    return cases
+
+
 def fixture():
     """Sweep signed areas on the preset, an explicitly tuned drive, and a calibrated drive."""
     areas = [-math.pi + 2.0 * math.pi * k / 50.0 for k in range(51)]
@@ -201,6 +248,7 @@ def fixture():
         "automatic_limits": automatic_limits(),
         "linear_envelopes": linear_envelopes(),
         "explicit_gaussian_square_shapes": explicit_gaussian_square_shapes(),
+        "explicit_area_shapes": explicit_area_shapes(),
     }
 
 

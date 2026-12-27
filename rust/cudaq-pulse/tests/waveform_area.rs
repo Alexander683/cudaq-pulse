@@ -23,6 +23,7 @@ struct Fixture {
     automatic_limits: AutomaticLimits,
     linear_envelopes: LinearEnvelopes,
     explicit_gaussian_square_shapes: ExplicitSquares,
+    explicit_area_shapes: Vec<ExplicitAreaShape>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +98,88 @@ struct ExplicitSquare {
     width: i64,
     area: f64,
     params: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct ExplicitAreaShape {
+    shape: String,
+    duration: i64,
+    sigma: f64,
+    beta: Option<f64>,
+    area: f64,
+    frequency_hz: f64,
+    params: BTreeMap<String, f64>,
+}
+
+#[kernel]
+fn shaped_gaussian(duration: i64, sigma: f64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = gaussian_area_with_sigma(&line, duration, sigma, area.expr())?;
+    drive(&mut line, pulse)?;
+}
+
+#[kernel]
+fn shaped_tanh_ramp(duration: i64, sigma: f64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = tanh_ramp_area_with_sigma(&line, duration, sigma, area.expr())?;
+    drive(&mut line, pulse)?;
+}
+
+#[kernel]
+fn shaped_drag(duration: i64, sigma: f64, beta: f64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let transition = [1, 2];
+    let tone = transition_tone(&qudit, LineRole::Drive, transition)?;
+    let pulse = drag_area_with_shape(&line, transition, duration, sigma, beta, area.expr())?;
+    drive_with_tone(&mut line, pulse, tone)?;
+}
+
+#[test]
+fn explicit_gaussian_tanh_and_drag_shapes_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let export = ExportOptions::new(system.name(), &target);
+    for case in fixture.explicit_area_shapes {
+        let kernel = match case.shape.as_str() {
+            "gaussian" => shaped_gaussian(&target, case.duration, case.sigma)?,
+            "tanh_ramp" => shaped_tanh_ramp(&target, case.duration, case.sigma)?,
+            "drag" => shaped_drag(&target, case.duration, case.sigma, case.beta.unwrap())?,
+            shape => panic!("unexpected waveform {shape}"),
+        };
+        let compiled = compile(&kernel, &CompileOptions::default())?;
+        assert_eq!(compiled.parameters()[0].name.as_ref(), "area");
+        let program = compiled.lower(&[Argument::Float(case.area)])?;
+        let result: TutorialExport = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+        let [event] = result.events.as_slice() else {
+            panic!("one drive for each area");
+        };
+        assert_eq!(event.duration_cycles, case.duration);
+        assert!((event.frequency_hz - case.frequency_hz).abs() <= 1e-12 * case.frequency_hz);
+        assert_eq!(event.waveform.shape, case.shape);
+        assert_eq!(event.waveform.params.len(), case.params.len());
+        for (name, expected) in case.params {
+            let actual = event.waveform.params[&name];
+            assert!(
+                (actual - expected).abs() <= expected.abs().max(1.0) * 1e-13,
+                "{} {name} at {} rad is {actual}, expected {expected}",
+                case.shape,
+                case.area,
+            );
+        }
+    }
+    assert!(matches!(
+        shaped_gaussian(&target, 80, 0.0),
+        Err(BuildError::InvalidWaveform(_))
+    ));
+    Ok(())
 }
 
 #[kernel]

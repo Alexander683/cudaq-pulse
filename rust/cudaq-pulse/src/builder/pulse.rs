@@ -439,6 +439,87 @@ impl KernelBuilder<'_> {
         )
     }
 
+    /// Solve the amplitude for a fixed Gaussian with an explicit positive sigma.
+    #[track_caller]
+    pub fn gaussian_area_with_sigma(
+        &mut self,
+        line: &DriveLine,
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (_, drive) = self.linear_area_drive(line)?;
+        let (cycles, sigma) = self.fixed_area_shape("gaussian", duration.into(), sigma.into())?;
+        let response =
+            drive.scale * gaussian_area_ns(cycles as f64 / self.clock_ghz, sigma / self.clock_ghz);
+        let amplitude = fixed_area_amplitude(response, area.into())?;
+        self.waveform(
+            packed::write_wf_gaussian,
+            cycles.into(),
+            &[amplitude, sigma.into()],
+            &[],
+        )
+    }
+
+    /// Solve the amplitude for a fixed tanh ramp with an explicit positive sigma.
+    #[track_caller]
+    pub fn tanh_ramp_area_with_sigma(
+        &mut self,
+        line: &DriveLine,
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (_, drive) = self.linear_area_drive(line)?;
+        let (cycles, sigma) = self.fixed_area_shape("tanh_ramp", duration.into(), sigma.into())?;
+        let response = drive.scale * AreaEnvelope::TanhRamp.area_ns(cycles as f64, self.clock_ghz);
+        let amplitude = fixed_area_amplitude(response, area.into())?;
+        self.waveform(
+            packed::write_wf_tanh_ramp,
+            cycles.into(),
+            &[amplitude, sigma.into()],
+            &[],
+        )
+    }
+
+    /// Solve the amplitude for a fixed DRAG pulse with explicit sigma and beta.
+    ///
+    /// Apply the result with the tone for the specified transition. The in-phase
+    /// Gaussian sets the rotation, and beta sets the derivative quadrature.
+    #[track_caller]
+    pub fn drag_area_with_shape(
+        &mut self,
+        line: &DriveLine,
+        transition: [i64; 2],
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        beta: impl Into<ShapeTime>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (_, _, rate) = self.drag_area_drive(line, transition)?;
+        let (cycles, sigma) = self.fixed_area_shape("drag", duration.into(), sigma.into())?;
+        let beta = beta.into();
+        self.warn_shape("drag", "beta", &beta);
+        let beta = self
+            .shape_time(beta)?
+            .literal_float()?
+            .filter(|value| value.is_finite())
+            .ok_or(BuildError::InvalidWaveform(
+                "DRAG area needs finite beta known during recording",
+            ))?;
+        let response =
+            rate * gaussian_area_ns(cycles as f64 / self.clock_ghz, sigma / self.clock_ghz);
+        let amplitude = fixed_area_amplitude(response, area.into())?;
+        let mut envelope = self.waveform(
+            packed::write_wf_drag,
+            cycles.into(),
+            &[amplitude, sigma.into(), beta.into()],
+            &[],
+        )?;
+        envelope.has_imaginary = beta != 0.0;
+        Ok(envelope)
+    }
+
     /// Find a DRAG envelope for a published transition on a dedicated physical drive.
     ///
     /// Apply the result using the tone for that transition. The Gaussian part sets the
@@ -450,6 +531,27 @@ impl KernelBuilder<'_> {
         transition: [i64; 2],
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
+        let (carrier, drive, rate) = self.drag_area_drive(line, transition)?;
+        let (duration, amplitude, sigma) =
+            self.automatic_area(AreaEnvelope::Gaussian, carrier, drive, rate, area.into())?;
+        let beta = drive
+            .anharmonicity_rad_per_ns
+            .map_or(0.0, |alpha| -self.clock_ghz / alpha);
+        let mut envelope = self.waveform(
+            packed::write_wf_drag,
+            duration,
+            &[amplitude, sigma, beta.into()],
+            &[],
+        )?;
+        envelope.has_imaginary = beta != 0.0;
+        Ok(envelope)
+    }
+
+    fn drag_area_drive(
+        &self,
+        line: &DriveLine,
+        transition: [i64; 2],
+    ) -> BuildResult<(i64, LinearDrive, f64)> {
         let (carrier, drive) = self.linear_area_drive(line)?;
         let tones = self
             .target
@@ -468,19 +570,27 @@ impl KernelBuilder<'_> {
         } else {
             drive.scale
         };
-        let (duration, amplitude, sigma) =
-            self.automatic_area(AreaEnvelope::Gaussian, carrier, drive, rate, area.into())?;
-        let beta = drive
-            .anharmonicity_rad_per_ns
-            .map_or(0.0, |alpha| -self.clock_ghz / alpha);
-        let mut envelope = self.waveform(
-            packed::write_wf_drag,
-            duration,
-            &[amplitude, sigma, beta.into()],
-            &[],
-        )?;
-        envelope.has_imaginary = beta != 0.0;
-        Ok(envelope)
+        Ok((carrier, drive, rate))
+    }
+
+    #[track_caller]
+    fn fixed_area_shape(
+        &mut self,
+        operation: &'static str,
+        duration: Duration,
+        sigma: ShapeTime,
+    ) -> BuildResult<(i64, f64)> {
+        self.warn_duration(operation, "duration", &duration);
+        self.warn_shape(operation, "sigma", &sigma);
+        let cycles = self.known_duration(duration, 1)?;
+        let sigma = self
+            .shape_time(sigma)?
+            .literal_float()?
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or(BuildError::InvalidWaveform(
+                "an area pulse needs positive finite sigma known during recording",
+            ))?;
+        Ok((cycles, sigma))
     }
 
     fn automatic_area(
@@ -1398,6 +1508,19 @@ impl KernelBuilder<'_> {
         self.tones[tone.index].id = result;
         Ok(())
     }
+}
+
+fn fixed_area_amplitude(response: f64, area: Expr) -> BuildResult<Expr> {
+    let reciprocal = response.recip();
+    if !response.is_finite() || !reciprocal.is_finite() {
+        return Err(BuildError::InvalidWaveform(
+            "an area pulse needs a finite amplitude scale",
+        ));
+    }
+    Ok(match area.literal_float()? {
+        Some(value) => (value / response).into(),
+        None => area * reciprocal,
+    })
 }
 
 fn gaussian_square_edge(sigma: f64) -> BuildResult<i64> {
