@@ -320,6 +320,7 @@ mod kernel_macro_corpus;
 #[cfg(test)]
 #[path = "../tests/support/packed_opcodes.rs"]
 mod packed_opcodes;
+pub mod prelude;
 pub mod simulation;
 pub mod system;
 mod target;

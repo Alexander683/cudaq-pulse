@@ -213,7 +213,9 @@ fn run() -> Result<ExitCode, String> {
             if as_json {
                 return Err("--json does not apply to --setup-editor".into());
             }
-            println!("Open the Cargo workspace in rust-analyzer. Run cargo clippy to check it.");
+            println!("Open the Cargo workspace in an editor with rust-analyzer.");
+            println!("Import common pulse types and macros with use cudaq_pulse::prelude::*;");
+            println!("Run cargo clippy to check the workspace.");
             return Ok(ExitCode::SUCCESS);
         }
         Mode::System(spec) => {

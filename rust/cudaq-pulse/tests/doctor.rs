@@ -6,6 +6,29 @@ use std::{path::Path, process::Command};
 use serde_json::Value;
 
 #[test]
+fn doctor_editor_mode_prints_the_rust_setup() {
+    let doctor = env!("CARGO_BIN_EXE_cudaq-pulse-doctor");
+    let editor = Command::new(doctor).arg("--setup-editor").output().unwrap();
+    assert!(editor.status.success());
+    let output = String::from_utf8(editor.stdout).unwrap();
+    for instruction in ["rust-analyzer", "cudaq_pulse::prelude::*", "cargo clippy"] {
+        assert!(output.contains(instruction), "{output}");
+    }
+
+    let rejected = Command::new(doctor)
+        .args(["--setup-editor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(
+        String::from_utf8(rejected.stderr)
+            .unwrap()
+            .contains("--json does not apply to --setup-editor")
+    );
+}
+
+#[test]
 fn doctor_checks_compilation_cpu_and_the_process_system() {
     let output = Command::new(env!("CARGO_BIN_EXE_cudaq-pulse-doctor"))
         .args(["--allow-no-gpu", "--json"])
