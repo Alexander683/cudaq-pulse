@@ -139,7 +139,7 @@ def default_options_oracle():
     return {
         "system": system.as_dict(),
         "cases": {
-            name: {"qudits": list(result.qudits), **option_case(result)}
+            name: {"qudits": list(result.qudits), "options": option_case(result)}
             for name, result in results.items()
         },
     }
