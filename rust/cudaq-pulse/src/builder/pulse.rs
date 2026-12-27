@@ -489,6 +489,23 @@ impl KernelBuilder<'_> {
         )
     }
 
+    /// Record a Gaussian with scalar operands written directly by the kernel macro.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn __literal_gaussian(
+        &mut self,
+        duration: impl Into<Duration>,
+        amplitude: f64,
+        sigma: f64,
+    ) -> BuildResult<Waveform> {
+        let duration = duration.into();
+        self.warn_duration("gaussian", "duration", &duration);
+        self.warn_literal_shape("gaussian", "sigma", sigma);
+        let duration = self.duration(duration, 1)?;
+        let operands = [float_bits(amplitude)?, float_bits(sigma)?];
+        self.record_waveform(packed::write_wf_gaussian, duration, &[], &operands)
+    }
+
     /// Drive a Gaussian whose resonant rotation is `area` radians.
     ///
     /// The duration is fixed during recording and sigma is one quarter of it.
@@ -1004,6 +1021,28 @@ impl KernelBuilder<'_> {
             &[],
         )?;
         waveform.has_imaginary = has_imaginary;
+        Ok(waveform)
+    }
+
+    /// Record a DRAG envelope with scalar operands written directly by the kernel macro.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn __literal_drag(
+        &mut self,
+        duration: impl Into<Duration>,
+        amplitude: f64,
+        sigma: f64,
+        beta: f64,
+    ) -> BuildResult<Waveform> {
+        let duration = duration.into();
+        self.warn_duration("drag", "duration", &duration);
+        self.warn_literal_shape("drag", "sigma", sigma);
+        self.warn_literal_shape("drag", "beta", beta);
+        let quadrature = float_bits(beta)?;
+        let duration = self.duration(duration, 1)?;
+        let operands = [float_bits(amplitude)?, float_bits(sigma)?, quadrature];
+        let mut waveform = self.record_waveform(packed::write_wf_drag, duration, &[], &operands)?;
+        waveform.has_imaginary = beta != 0.0;
         Ok(waveform)
     }
 
@@ -1770,6 +1809,18 @@ impl KernelBuilder<'_> {
         tail: &[i64],
     ) -> BuildResult<Waveform> {
         let duration = self.duration(duration, 1)?;
+        self.record_waveform(writer, duration, floats, tail)
+    }
+
+    #[inline(always)]
+    #[track_caller]
+    fn record_waveform(
+        &mut self,
+        writer: Writer,
+        duration: Duration,
+        floats: &[Expr],
+        tail: &[i64],
+    ) -> BuildResult<Waveform> {
         // Primitive shapes have at most three operands after the duration.
         let mut payload = [0; 5];
         let end = 2 + floats.len();
