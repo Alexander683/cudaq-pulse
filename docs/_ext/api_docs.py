@@ -54,7 +54,7 @@ import tomllib
 from functools import cache, partial, reduce
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 from docutils import nodes
 from sphinx import addnodes
@@ -318,20 +318,25 @@ def add_rust_api_links(
         signatures = (node for node in entry if isinstance(node, addnodes.desc_signature))
         anchors = {anchor for signature in signatures for anchor in signature["ids"]}
         names = anchors | {name for anchor in anchors for name in (aliases or {}).get(anchor, ())}
-        rust_paths = set()
+        links = {}
         for name in names:
             row = symbols.get(name, {})
             rust = row.get("rust")
             if row.get("status") == "done" and isinstance(rust, str):
-                rust_paths.add(rust)
+                if row.get("rust_kind") == "operation":
+                    operation = row["rust_operation"]
+                    links[operation] = urljoin(
+                        rustdoc_index, f"attr.kernel.html#operation-{operation}"
+                    )
+                else:
+                    links[rust] = f"{rustdoc_index}?{urlencode({'search': rust})}"
         content = next((node for node in entry if isinstance(node, addnodes.desc_content)), None)
         if content is None:
             continue
-        for rust in sorted(rust_paths, reverse=True):
-            uri = f"{rustdoc_index}?{urlencode({'search': rust})}"
+        for label, uri in sorted(links.items(), reverse=True):
             line = nodes.paragraph("", "Rust: ", classes=["rust-api-counterpart"])
             reference = nodes.reference("", "", refuri=uri)
-            reference += nodes.literal("", rust)
+            reference += nodes.literal("", label)
             line += reference
             content.insert(0, line)
 
