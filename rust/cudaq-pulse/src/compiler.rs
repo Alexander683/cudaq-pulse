@@ -447,6 +447,7 @@ impl Scheduled {
     /// Physical carrier IDs in runtime qudit slot order.
     ///
     /// A program without runtime kernel qudits has an empty slice.
+    #[doc = include_str!("python_links/Scheduled/carriers.md")]
     pub fn carriers(&self) -> &[i64] {
         self.carriers.as_deref().unwrap_or_default()
     }
