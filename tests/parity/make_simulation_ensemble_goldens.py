@@ -84,6 +84,9 @@ def option_results():
             program, levels={SYSTEM.qudits[0]: 3}, initial_state=mixed, dt_ns=0.05
         ),
         "cutoff": pulse.simulate(program, levels=2, initial_state=state, t_end=4.0, dt_ns=0.05),
+        "near_limit": pulse.simulate(
+            program, levels=2, initial_state=[[0.5, 0.5005j], [-0.5005j, 0.5]], t_end=0.0
+        ),
     }
 
 

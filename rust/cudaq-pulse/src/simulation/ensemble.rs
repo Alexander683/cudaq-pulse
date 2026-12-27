@@ -703,6 +703,67 @@ fn initial_vector(
     Ok(())
 }
 
+// Test whether the Hermitian density shifted by the allowed negative
+// eigenvalue tolerance admits a Cholesky factorization. The factor is needed
+// only for validation and can overwrite the density's reserved output storage.
+fn check_density_eigenvalues(
+    initial: &[Complex64],
+    dimension: usize,
+    workspace: &mut Vec<Complex64>,
+) -> Result<(), Error> {
+    const EIGENVALUE_TOLERANCE: f64 = 1e-3;
+    let negative_eigenvalue = || invalid("initial density must have no eigenvalue below -0.001");
+
+    // The eigenvalues of a diagonal density are already available.
+    if initial
+        .chunks_exact(dimension)
+        .enumerate()
+        .all(|(row, entries)| {
+            entries
+                .iter()
+                .enumerate()
+                .all(|(column, value)| row == column || *value == Complex64::default())
+        })
+    {
+        if initial
+            .iter()
+            .step_by(dimension + 1)
+            .any(|entry| entry.real < -EIGENVALUE_TOLERANCE)
+        {
+            return Err(negative_eigenvalue());
+        }
+        return Ok(());
+    }
+
+    workspace.extend_from_slice(initial);
+    // Include a roundoff allowance so that a matrix whose lowest eigenvalue
+    // equals the bound can be factored with positive pivots.
+    let shift = EIGENVALUE_TOLERANCE + f64::EPSILON * dimension as f64;
+    for column in 0..dimension {
+        let pivot = workspace[column * dimension + column].real + shift;
+        if pivot <= 0.0 || !pivot.is_finite() {
+            return Err(negative_eigenvalue());
+        }
+        let scale = pivot.sqrt().recip();
+        for row in column + 1..dimension {
+            let entry = &mut workspace[row * dimension + column];
+            entry.real *= scale;
+            entry.imaginary *= scale;
+        }
+        for row in column + 1..dimension {
+            let left = workspace[row * dimension + column];
+            for other in column + 1..=row {
+                let right = workspace[other * dimension + column];
+                let entry = &mut workspace[row * dimension + other];
+                entry.real -= left.real * right.real + left.imaginary * right.imaginary;
+                entry.imaginary -= left.imaginary * right.real - left.real * right.imaginary;
+            }
+        }
+    }
+    workspace.clear();
+    Ok(())
+}
+
 fn mode(modes: &[i64], qudit: i64) -> Result<usize, Error> {
     modes.iter().position(|id| *id == qudit).ok_or_else(|| {
         invalid(format!(
@@ -721,10 +782,10 @@ pub(super) fn dimensions(program: &CpuProgramOptions<'_>) -> Result<Vec<usize>, 
             .ok()
             .and_then(|id| program.level_counts.get(id))
             .and_then(|count| usize::try_from(*count).ok())
-            .filter(|count| *count != 0)
+            .filter(|count| *count >= 2)
             .ok_or_else(|| {
                 invalid(format!(
-                    "no positive level count for physical carrier {qudit}"
+                    "physical carrier {qudit} needs at least two levels"
                 ))
             })?;
         dims.push(count);
@@ -1358,6 +1419,9 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     {
         return Err(invalid("dt_ns must be finite and positive"));
     }
+    if options.shots_count == Some(0) {
+        return Err(invalid("shots_count must be a positive int, got 0"));
+    }
     if options.dt_ns.is_some() && options.program.steps != 0 {
         return Err(invalid("choose dt_ns or a fixed step count"));
     }
@@ -1486,6 +1550,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
                 return Err(invalid("initial density must be Hermitian"));
             }
         }
+        check_density_eigenvalues(initial, dimension, &mut density)?;
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
