@@ -8,7 +8,7 @@ use std::{
 
 use cudaq_pulse_sys as sys;
 
-use crate::{Error, ErrorKind, Target, check_abi};
+use crate::{Error, ErrorKind, Target, TimingProblem, check_abi};
 
 mod control;
 mod detail;
@@ -84,17 +84,17 @@ impl NativeError {
         crate::ErrorCode::try_from(self.code).ok()
     }
 
-    pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, &str)> {
+    pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, TimingProblem<'_>)> {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
     }
 
-    fn declared_duration_details(diagnostic: &str) -> Option<(&str, &str)> {
-        let (kernel, reason) = diagnostic.strip_prefix("kernel '")?.split_once("' ")?;
-        let (what, _) = reason.split_once("; ")?;
+    fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
+        let (message, fix) = diagnostic.split_once("; ")?;
+        let (kernel, reason) = message.strip_prefix("kernel '")?.split_once("' ")?;
         // Controller max_program_duration uses a different diagnostic and code.
-        let declared_budget = what.starts_with("has max_duration_cycles=")
-            || (what.starts_with("takes ") && what.contains("max_duration_cycles="));
-        declared_budget.then_some((kernel, diagnostic))
+        let declared_budget = reason.starts_with("has max_duration_cycles=")
+            || (reason.starts_with("takes ") && reason.contains("max_duration_cycles="));
+        declared_budget.then_some((kernel, TimingProblem { message, fix }))
     }
 
     pub(crate) fn scheduling_error_code(&self) -> Option<crate::ErrorCode> {

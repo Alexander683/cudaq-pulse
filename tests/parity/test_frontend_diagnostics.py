@@ -219,3 +219,7 @@ def test_frontend_diagnostic_oracle(case):
     assert getattr(error, "code", None) == expected["code"]
     if "message" in expected:
         assert expected["message"] in str(error)
+    if "problems" in expected:
+        assert [
+            {"message": problem.message, "fix": problem.fix} for problem in error.problems
+        ] == expected["problems"]

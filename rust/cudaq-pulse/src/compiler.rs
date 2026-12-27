@@ -17,7 +17,7 @@ use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
     BuildInputs, Error, ErrorCode, ErrorKind, EventTable, IrLevel, Kernel, Module, NumericType,
     PackedParameter, ParameterInfo, ScheduleOptions, SpecializationWarning, Target, Time,
-    UnitWarning,
+    TimingProblem, UnitWarning,
 };
 
 mod idle;
@@ -216,6 +216,16 @@ pub enum CompileError {
 }
 
 impl CompileError {
+    /// Structured problems for declared kernel duration failures.
+    pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
+        match self {
+            Self::Native { error, .. } => Some(error),
+            _ => None,
+        }
+        .into_iter()
+        .flat_map(Error::timing_problems)
+    }
+
     /// Return the category of a compile or kernel argument failure.
     pub const fn kind(&self) -> ErrorKind {
         match self {

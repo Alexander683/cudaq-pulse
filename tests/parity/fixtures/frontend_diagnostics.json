@@ -23,7 +23,13 @@
   "compile_duration_budget": {
     "kind": "TimingError",
     "code": "timing",
-    "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles"
+    "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles",
+    "problems": [
+      {
+        "message": "kernel 'run' takes 160 cycles, more than max_duration_cycles=100",
+        "fix": "let its operations overlap, shorten them or raise max_duration_cycles"
+      }
+    ]
   },
   "resource_constrained_schedule_block": {
     "kind": "CompilationError",

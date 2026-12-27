@@ -493,6 +493,22 @@ pub enum Error {
     InvalidBuildStamp,
 }
 
+/// One declared duration that the program cannot satisfy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct TimingProblem<'a> {
+    /// The timing limit and the reason the schedule exceeds it.
+    pub message: &'a str,
+    /// A suggested change that can let the schedule fit.
+    pub fix: &'a str,
+}
+
+impl fmt::Display for TimingProblem<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; {}", self.message, self.fix)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -500,10 +516,10 @@ impl fmt::Display for Error {
                 error,
                 code: ErrorCode::Timing,
             } => {
-                if let Some((kernel, diagnostic)) = error.declared_duration_diagnostic() {
+                if let Some((kernel, problem)) = error.declared_duration_diagnostic() {
                     write!(
                         f,
-                        "kernel '{kernel}' cannot meet a timing it declares:\n  {diagnostic}"
+                        "kernel '{kernel}' cannot meet a timing it declares:\n  {problem}"
                     )
                 } else {
                     error.fmt(f)
@@ -578,6 +594,20 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// Structured problems for declared kernel duration failures.
+    pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
+        match self {
+            Self::Compilation {
+                error,
+                code: ErrorCode::Timing,
+            } => error
+                .declared_duration_diagnostic()
+                .map(|(_, problem)| problem),
+            _ => None,
+        }
+        .into_iter()
+    }
+
     /// Return the frontend diagnostic category.
     pub const fn kind(&self) -> ErrorKind {
         match self {
