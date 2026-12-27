@@ -605,6 +605,7 @@ pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f6
             if cost < state.simplex[0].cost {
                 state.trial = along(&worst.point, &state.centroid(), 3.0);
                 state.stage = Stage::Expand;
+                state.index = 0;
                 state.trial_cost = cost;
                 return state.answer(false);
             }
@@ -619,6 +620,7 @@ pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f6
                 };
                 state.trial = along(&state.centroid(), other, 0.5);
                 state.stage = Stage::Contract;
+                state.index = 0;
                 state.trial_cost = if worst.cost < cost { worst.cost } else { cost };
                 return state.answer(false);
             }

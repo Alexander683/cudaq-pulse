@@ -30,11 +30,14 @@ fn typed_calibration_search_constructors_match_python() {
         0.02,
     )
     .unwrap();
-    assert_floats(&nelder.as_floats(), &fixture["nelder"]["state"]);
-    let (next_state, point, done) = nelder_mead_step(nelder, 0.5);
-    assert_floats(&next_state.as_floats(), &fixture["nelder"]["next_state"]);
-    assert_floats(&point, &fixture["nelder"]["point"]);
-    assert_eq!(done, fixture["nelder"]["done"].as_bool().unwrap());
+    for (name, cost) in [("nelder_expansion", 0.5), ("nelder_contraction", 5.0)] {
+        let expected = &fixture[name];
+        assert_floats(&nelder.as_floats(), &expected["state"]);
+        let (next_state, point, done) = nelder_mead_step(nelder.clone(), cost);
+        assert_floats(&next_state.as_floats(), &expected["next_state"]);
+        assert_floats(&point, &expected["point"]);
+        assert_eq!(done, expected["done"].as_bool().unwrap());
+    }
 
     assert!(GoldenSection::new(-2.0, 4.0, -3.0, 2.0, 0.4, 3.0, 0.01).is_err());
     assert!(NelderMead::new(vec![vec![0.0]], vec![0.0], 0, 0, vec![0.0], 0.0, 0.01).is_err());

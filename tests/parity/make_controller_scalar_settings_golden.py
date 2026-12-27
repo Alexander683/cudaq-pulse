@@ -50,7 +50,9 @@ def main():
         "default_file": Controller().as_dict(),
         "configured": record,
     }
-    source = json.loads((Path(__file__).with_name("systems") / "oscillator.system.json").read_text())
+    source = json.loads(
+        (Path(__file__).with_name("systems") / "oscillator.system.json").read_text()
+    )
     decoded = {}
     for name, case in cases.items():
         source["control_system"] = {"controllers": [case]}
