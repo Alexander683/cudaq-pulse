@@ -959,6 +959,7 @@ pub struct Kernel<'a> {
     unit_warnings: Vec<UnitWarning>,
     pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
+    pub(crate) random_indices: BTreeMap<String, i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
     pub(crate) shot_qudits: Vec<i64>,
     pub(crate) qudit_count: i64,
@@ -1031,6 +1032,11 @@ impl<'a> Kernel<'a> {
             unit_warnings,
             warnings,
             used_links,
+            random_indices: builder
+                .classical_functions
+                .into_iter()
+                .filter_map(|function| Some((function.name, function.random_count?)))
+                .collect(),
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
             qudit_count: builder.qudit_count,

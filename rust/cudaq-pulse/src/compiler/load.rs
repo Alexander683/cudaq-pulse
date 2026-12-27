@@ -187,7 +187,7 @@ fn load_entry(
             schedule,
             clock_ghz: target.clock_ghz(),
             detectors: target.single_controller_detectors().map(Arc::new),
-            target: ScheduleTarget::new(target),
+            target: ScheduleTarget::new(target, BTreeMap::new()),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
             acquisition_timing: target.acquisition_timing.clone(),

@@ -103,13 +103,20 @@ pub enum ServiceTime {
     None,
 }
 
-/// The sources of measurement levels and transport jitter for a run.
+/// The sources of measurement levels, transport jitter, and controller randomness.
 pub trait EmulationRandom {
     /// Supply the level reported by a measurement on the current shot.
     fn outcome(&mut self, measurement: &Measurement) -> Result<i64, Error>;
 
     /// Draw an exponential delay with the given positive mean in nanoseconds.
     fn exponential(&mut self, mean_ns: f64) -> Result<f64, Error>;
+
+    /// Draw a value in `0..count` for a controller random source.
+    fn random_index(&mut self, _count: i64) -> Result<i64, Error> {
+        Err(invalid(
+            "this emulation source does not supply controller random indices",
+        ))
+    }
 }
 
 impl EmulationRandom for Sampler {
@@ -119,6 +126,10 @@ impl EmulationRandom for Sampler {
 
     fn exponential(&mut self, mean_ns: f64) -> Result<f64, Error> {
         Ok(-mean_ns * (-self.unit()).ln_1p())
+    }
+
+    fn random_index(&mut self, count: i64) -> Result<i64, Error> {
+        Ok(self.index(count))
     }
 }
 
@@ -317,7 +328,7 @@ pub struct EmulationOptions<'a> {
     pub link_transports: &'a [(LinkSelector<'a>, Transport)],
     /// Whether to include measured service time in the virtual schedule.
     pub service_time: ServiceTime,
-    /// Seed of the Rust measurement and jitter sampler.
+    /// Seed of the Rust measurement, jitter, and controller randomness sampler.
     pub seed: Option<u64>,
 }
 
@@ -395,6 +406,12 @@ pub fn emulate_with(
         return Err(invalid("shots_count must be positive"));
     }
     options.transport.validate()?;
+    let prepared = if program.random_indices().is_empty() {
+        None
+    } else {
+        program.prepare_classical_loops()?
+    };
+    let program = prepared.as_ref().unwrap_or(program);
     let metadata = read_metadata(program)?;
     let mut transports = BTreeMap::new();
     for &(selector, transport) in options.link_transports {
@@ -537,16 +554,6 @@ impl Run<'_, '_> {
             .links
             .get(&function.link)
             .ok_or_else(|| native("call link is absent from the manifest"))?;
-        let transport = self
-            .transports
-            .get(&LinkSelector::Id(function.link))
-            .or_else(|| {
-                link.name
-                    .as_deref()
-                    .and_then(|name| self.transports.get(&LinkSelector::Name(name)))
-            })
-            .copied()
-            .unwrap_or(self.options.transport);
         let baseline = usize::try_from(call.index)
             .ok()
             .and_then(|i| self.metadata.calls.get(i))
@@ -558,6 +565,45 @@ impl Run<'_, '_> {
             .map(|(due, start)| (due - start) as f64 / self.metadata.clock_ghz)
             .ok_or_else(|| native("call site has no original timing"))?;
         let budget_ns = relative_due - link.feedback_ns;
+        if let Some(count) = function.random {
+            let value = self.random.random_index(count)?;
+            if !(0..count).contains(&value) {
+                return Err(invalid(
+                    "controller random index is outside its declared range",
+                ));
+            }
+            let waited = call.timing.taken_ns.is_some();
+            let values = match (waited, call.timing.timeout_ns) {
+                (false, _) => Vec::new(),
+                (true, Some(_)) => vec![1.0, value as f64],
+                (true, None) => vec![value as f64],
+            };
+            let bound = module.bind_emulation_call(call.index, &values, 0.0)?;
+            if waited {
+                bound.schedule(self.program.simulation_schedule())?;
+            }
+            traces.push(CallTrace {
+                function: call.function,
+                submit_ns: call.start_ns,
+                latency_ns: call.timing.nominal_ns,
+                budget_ns,
+                in_time: true,
+                inputs: Vec::new(),
+                answer: vec![Value::I64(vec![value])],
+                waited,
+            });
+            return Ok(bound);
+        }
+        let transport = self
+            .transports
+            .get(&LinkSelector::Id(function.link))
+            .or_else(|| {
+                link.name
+                    .as_deref()
+                    .and_then(|name| self.transports.get(&LinkSelector::Name(name)))
+            })
+            .copied()
+            .unwrap_or(self.options.transport);
         let schema = ClassicalStop::schema(&call)?;
         let stop = ClassicalStop::decode(&schema, &call.input_values)?;
         let input_bytes = pack(&schema, Part::Arguments, &stop.arguments)?;

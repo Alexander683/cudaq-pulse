@@ -444,6 +444,8 @@ pub struct ManifestFunction {
     /// Numeric request opcode used to dispatch the function.
     #[doc = include_str!("python_links/export/ManifestFunction/dispatch_key.md")]
     pub dispatch_key: u32,
+    /// Number of equiprobable values for a controller random source.
+    pub random: Option<i64>,
     /// Classical link ID used by the function.
     pub link: i64,
     /// Configured name of the link, when present.
