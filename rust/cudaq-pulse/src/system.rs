@@ -135,6 +135,7 @@ pub struct Drive {
     /// Whether the named kind is a microwave drive.
     pub microwave: bool,
     /// The amplitude scale, if published, in radians per nanosecond.
+    #[doc = include_str!("python_links/system/Drive/amplitude_scale_rad_per_ns.md")]
     pub amplitude_scale_rad_per_ns: Option<f64>,
 }
 
@@ -164,6 +165,7 @@ impl Amplifier {
 #[doc = include_str!("python_links/system/DispersiveReadout.md")]
 pub struct DispersiveReadout {
     /// The resonator frequency when the system specifies it.
+    #[doc = include_str!("python_links/system/DispersiveReadout/frequency.md")]
     pub frequency: Option<Frequency>,
     fields: Map<String, Value>,
 }
@@ -221,14 +223,19 @@ impl Calibration {
 #[doc = include_str!("python_links/system/PhysicalQudit.md")]
 pub struct PhysicalQudit {
     /// The physical carrier ID in the system.
+    #[doc = include_str!("python_links/system/PhysicalQudit/index.md")]
     pub index: i64,
     /// Frequency of the transition from level zero to level one.
+    #[doc = include_str!("python_links/system/PhysicalQudit/frequency.md")]
     pub frequency: Frequency,
     /// Deviation from equally spaced levels, in hertz.
+    #[doc = include_str!("python_links/system/PhysicalQudit/anharmonicity_hz.md")]
     pub anharmonicity_hz: Option<f64>,
     /// The qudit's human-readable label.
+    #[doc = include_str!("python_links/system/PhysicalQudit/label.md")]
     pub label: String,
     /// The drive component, when the system provides one.
+    #[doc = include_str!("python_links/system/PhysicalQudit/drive.md")]
     pub drive: Option<Drive>,
     /// The dispersive readout component, when the system provides one.
     pub readout: Option<DispersiveReadout>,
@@ -237,16 +244,22 @@ pub struct PhysicalQudit {
     /// Pulse calibrations in system-file order.
     pub calibrations: Vec<Calibration>,
     /// The index of the site where this carrier starts, when stated.
+    #[doc = include_str!("python_links/system/PhysicalQudit/site.md")]
     pub site: Option<i64>,
     /// Energy relaxation time in microseconds, as a scalar or per-transition map.
+    #[doc = include_str!("python_links/system/PhysicalQudit/t1_us.md")]
     pub t1_us: Value,
     /// Ramsey coherence time in microseconds, as a scalar or per-transition map.
+    #[doc = include_str!("python_links/system/PhysicalQudit/t2_star_us.md")]
     pub t2_star_us: Value,
     /// Echo coherence time in microseconds, as a scalar or per-transition map.
+    #[doc = include_str!("python_links/system/PhysicalQudit/t2_echo_us.md")]
     pub t2_echo_us: Value,
     /// Equilibrium population of the first excited state for a two-level qudit.
+    #[doc = include_str!("python_links/system/PhysicalQudit/thermal_population.md")]
     pub thermal_population: f64,
     /// User-supplied JSON metadata for this qudit.
+    #[doc = include_str!("python_links/system/PhysicalQudit/metadata.md")]
     pub metadata: Map<String, Value>,
 }
 
@@ -305,8 +318,10 @@ impl PhysicalQudit {
 #[doc = include_str!("python_links/system/Coupling.md")]
 pub struct Coupling {
     /// The physical carrier IDs of the two coupled qudits.
+    #[doc = include_str!("python_links/system/Coupling/qudits.md")]
     pub qudits: [i64; 2],
     /// Coupling strength in hertz, when the system specifies it.
+    #[doc = include_str!("python_links/system/Coupling/strength_hz.md")]
     pub strength_hz: Option<f64>,
     /// Gate calibrations for this pair, in system-file order.
     pub calibrations: Vec<Calibration>,
@@ -331,11 +346,14 @@ impl Coupling {
 #[doc = include_str!("python_links/system/ResidualZZ.md")]
 pub struct ResidualZZ {
     /// The physical carrier IDs in the order used by `levels`.
+    #[doc = include_str!("python_links/system/ResidualZZ/qudits.md")]
     pub qudits: [i64; 2],
     /// The residual frequency shift in hertz.
+    #[doc = include_str!("python_links/system/ResidualZZ/rate_hz.md")]
     pub rate_hz: f64,
     /// Restrict the shift to this pair of levels. `None` applies the product
     /// of the two qudits' occupation numbers.
+    #[doc = include_str!("python_links/system/ResidualZZ/levels.md")]
     pub levels: Option<[usize; 2]>,
 }
 

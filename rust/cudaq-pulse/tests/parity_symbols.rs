@@ -451,4 +451,73 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::system::Amplifier| {
         let _ = &record.noise_temperature_k;
     };
+    let _ = |record: &cudaq_pulse::system::Coupling| {
+        let _ = &record.qudits;
+    };
+    let _ = |record: &cudaq_pulse::system::Coupling| {
+        let _ = &record.strength_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::DispersiveReadout| {
+        let _ = &record.frequency;
+    };
+    let _ = |record: &cudaq_pulse::system::Drive| {
+        let _ = &record.amplitude_scale_rad_per_ns;
+    };
+    let _ = |record: &cudaq_pulse::system::FluorescenceReadout| {
+        let _ = &record.error_0to1;
+    };
+    let _ = |record: &cudaq_pulse::system::FluorescenceReadout| {
+        let _ = &record.error_1to0;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.anharmonicity_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.drive;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.frequency;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.index;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.label;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.metadata;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.site;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.t1_us;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.t2_echo_us;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.t2_star_us;
+    };
+    let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
+        let _ = &record.thermal_population;
+    };
+    let _ = |record: &cudaq_pulse::system::ReadoutCrosstalk| {
+        let _ = &record.chi_hz;
+    };
+    let _ = |record: &cudaq_pulse::system::ReadoutCrosstalk| {
+        let _ = &record.qudit;
+    };
+    let _ = |record: &cudaq_pulse::system::ReadoutCrosstalk| {
+        let _ = &record.resonator_of;
+    };
+    let _ = |record: &cudaq_pulse::system::ResidualZZ| {
+        let _ = &record.levels;
+    };
+    let _ = |record: &cudaq_pulse::system::ResidualZZ| {
+        let _ = &record.qudits;
+    };
+    let _ = |record: &cudaq_pulse::system::ResidualZZ| {
+        let _ = &record.rate_hz;
+    };
 }
