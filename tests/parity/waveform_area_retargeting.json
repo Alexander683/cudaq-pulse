@@ -301,6 +301,10 @@
       ]
     }
   ],
+  "readout_tone_frequencies": [
+    6769000000.0,
+    6771000000.0
+  ],
   "expanded": [
     {
       "duration": 40,

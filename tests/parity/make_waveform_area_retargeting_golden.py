@@ -49,6 +49,14 @@ def retarget_shapes(q):
 
 
 @pulse.kernel
+def explicit_readout_tone(q):
+    line = get_readout_line(q)
+    readout(line, square(100, 0.1))
+    shift_frequency(line.tone, 2e6)
+    readout(line, square(100, 0.1), tone=line.tones[(0, 1)])
+
+
+@pulse.kernel
 def wrong_carrier(a, b):
     line = get_drive_line(a)
     drive(get_drive_line(b), gaussian(40, area=1.0, tone=line.tone))
@@ -183,6 +191,11 @@ def fixture():
         "named_system": named_source,
         "named": samples(named.lower(machine.qudits[0])),
         "retargeted_shapes": samples(retarget_shapes.lower(carrier)),
+        "readout_tone_frequencies": [
+            event["frequency_hz"]
+            for event in explicit_readout_tone.lower(carrier).export_to_controller()["events"]
+            if event["kind"] == "readout"
+        ],
         "expanded": samples(expanded_feedback.lower(carrier, system.qudits[1], False)),
         "rejected": rejected,
     }

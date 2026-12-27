@@ -21,6 +21,7 @@ struct Fixture {
     named_system: serde_json::Value,
     named: Vec<Pulse>,
     retargeted_shapes: Vec<Pulse>,
+    readout_tone_frequencies: Vec<f64>,
     expanded: Vec<Pulse>,
     rejected: BTreeMap<String, String>,
 }
@@ -98,6 +99,16 @@ fn retarget_shape(envelope: AreaEnvelope) {
     )?;
     drive(&mut line, waveform)?;
     drive_with_tone(&mut line, waveform, alternate)?;
+}
+
+#[kernel]
+fn explicit_readout_tone() {
+    let carrier = qudit(0)?;
+    let mut line = readout_line(&carrier)?;
+    readout(&mut line, square(100, 0.1)?)?;
+    shift_frequency(line.tone(), 2e6)?;
+    let tone = transition_tone(&carrier, LineRole::Readout, [0, 1])?;
+    readout_with_tone(&mut line, square(100, 0.1)?, tone)?;
 }
 
 #[kernel]
@@ -191,6 +202,25 @@ fn area_envelope_family_uses_the_selected_transition_tone() -> Result<(), Box<dy
         let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
         check_pulses(&program, &export, &fixture.sample_indices, expected)?;
     }
+    Ok(())
+}
+
+#[test]
+fn explicit_readout_tone_shares_the_resonator_frame() -> Result<(), Box<dyn Error>> {
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let kernel = explicit_readout_tone(&target)?;
+    let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    let export = ExportOptions::new(system.name(), &target);
+    let document: serde_json::Value = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+    let frequencies: Vec<_> = document["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "readout")
+        .map(|event| event["frequency_hz"].as_f64().unwrap())
+        .collect();
+    assert_eq!(frequencies, fixture()?.readout_tone_frequencies);
     Ok(())
 }
 
