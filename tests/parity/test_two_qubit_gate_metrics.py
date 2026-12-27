@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Python's gate-error and Pauli oracle for an isolated two-carrier CZ."""
+
+import json
+from pathlib import Path
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse.ops import drive, get_drive_line, shift_phase, square
+from cudaq_pulse.quantum_systems import PhysicalQudit, ResidualZZ
+from cudaq_pulse.runtime._map import _reference_turns
+
+GOLDEN = Path(__file__).with_name("two_qubit_gate_metrics.json")
+
+
+def scheduled_pair(system, phase):
+    q, r = system.qudits
+
+    @pulse.kernel
+    def pair():
+        d0 = get_drive_line(q)
+        d1 = get_drive_line(r)
+        # A weak tone keeps both carriers in the schedule without appreciably
+        # changing the CZ from the static ZZ phase over these 16 cycles.
+        drive(d0, square(16, 1e-8))
+        drive(d1, square(16, 1e-8))
+        shift_phase(d0.tone, phase)
+
+    return pulse.compile(pair, quantum_system=system).lower()
+
+
+def fixture():
+    system = pulse.quantum_system(
+        name="isolated_cz",
+        qudits={
+            0: PhysicalQudit(0, 5e9, 0.0, 0.0, anharmonicity_hz=-2e8),
+            1: PhysicalQudit(1, 5.2e9, 0.0, 0.0, anharmonicity_hz=-2.2e8),
+        },
+        clock_ghz=1.0,
+        residual_zz=[ResidualZZ((0, 1), rate_hz=31.25e6, levels=(1, 1))],
+    )
+    levels = [3, 2]
+    step = 0.05
+    cases = []
+    for phase, ideal_name, ideal in [
+        (0.0, "cz", pulse.gates.CZ),
+        (0.0, "identity", np.eye(4)),
+        (0.7, "cz", pulse.gates.CZ),
+    ]:
+        program = scheduled_pair(system, phase)
+        result = pulse.simulate(program, levels=dict(enumerate(levels)), dt_ns=step, backend="cpu")
+        error = result.gate_error(ideal)
+        leakage = result.leakage()
+        cases.append(
+            {
+                "phase_rad": phase,
+                "ideal": ideal_name,
+                "reference_turns_rad": _reference_turns(program, system, float(program.duration)),
+                "error": error,
+                "leakage": leakage,
+                "process_fidelity": (5 * (1 - error) - (1 - leakage)) / 4,
+                "pauli_errors": result.pauli_error(ideal),
+            }
+        )
+    return {"system": system.as_dict(), "level_counts": levels, "dt_ns": step, "cases": cases}
+
+
+def test_two_qubit_gate_metrics_match_python_oracle():
+    recorded = json.loads(GOLDEN.read_bytes())
+    actual = fixture()
+    for key in ("system", "level_counts", "dt_ns"):
+        assert actual[key] == recorded[key]
+    for got, expected in zip(actual["cases"], recorded["cases"], strict=True):
+        for key in ("phase_rad", "ideal", "reference_turns_rad"):
+            assert got[key] == expected[key]
+        for key in ("error", "leakage", "process_fidelity", "pauli_errors"):
+            assert got[key] == pytest.approx(expected[key], abs=1e-9)
+
+
+if __name__ == "__main__":
+    GOLDEN.write_text(json.dumps(fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
