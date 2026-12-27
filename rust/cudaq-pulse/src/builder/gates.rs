@@ -77,17 +77,6 @@ impl KernelBuilder<'_> {
         line.calibration(self, gate, transition)
     }
 
-    /// Look up a gate for an explicit transition on a drive line.
-    #[track_caller]
-    pub fn drive_calibration_at(
-        &self,
-        line: &DriveLine,
-        gate: Gate,
-        transition: [i64; 2],
-    ) -> BuildResult<DriveCalibration> {
-        line.calibration(self, gate, transition)
-    }
-
     /// Apply the drive calibration using the line's default tone.
     #[track_caller]
     pub fn drive_calibrated(
