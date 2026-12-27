@@ -314,8 +314,8 @@ impl KernelBuilder<'_> {
         Ok((Duration::Cycles(cycles as i64), amplitude))
     }
 
+    /// Construct a Gaussian envelope with the given width.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/gaussian.md")]
     pub fn gaussian(
         &mut self,
         duration: impl Into<Duration>,
@@ -589,8 +589,8 @@ impl KernelBuilder<'_> {
             ))
     }
 
+    /// Construct a constant envelope for the given duration.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/square.md")]
     pub fn square(
         &mut self,
         duration: impl Into<Duration>,
@@ -621,8 +621,8 @@ impl KernelBuilder<'_> {
         Ok(waveform)
     }
 
+    /// Construct a Gaussian envelope with a derivative quadrature.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/drag.md")]
     pub fn drag(
         &mut self,
         duration: impl Into<Duration>,
@@ -649,8 +649,8 @@ impl KernelBuilder<'_> {
         Ok(waveform)
     }
 
+    /// Construct a cosine envelope with the given duration and amplitude.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/cosine.md")]
     pub fn cosine(
         &mut self,
         duration: impl Into<Duration>,
@@ -661,8 +661,8 @@ impl KernelBuilder<'_> {
         self.waveform(packed::write_wf_cosine, duration, &[amplitude.into()], &[])
     }
 
+    /// Construct an envelope with hyperbolic tangent ramps.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/tanh_ramp.md")]
     pub fn tanh_ramp(
         &mut self,
         duration: impl Into<Duration>,
@@ -682,8 +682,8 @@ impl KernelBuilder<'_> {
         )
     }
 
+    /// Construct a flat-top envelope with Gaussian edges.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/gaussian_square.md")]
     pub fn gaussian_square(
         &mut self,
         duration: impl Into<Duration>,
@@ -713,8 +713,8 @@ impl KernelBuilder<'_> {
         )
     }
 
+    /// Construct a waveform by sampling an envelope function at each cycle.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/custom.md")]
     pub fn custom(
         &mut self,
         duration: impl Into<Duration>,
@@ -784,8 +784,8 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Construct a waveform from real envelope samples.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/custom_samples.md")]
     pub fn custom_samples(&mut self, samples: &[f64]) -> BuildResult<Waveform> {
         self.custom_samples_at_rate(samples, None)
     }
@@ -834,34 +834,34 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Add two waveform envelopes.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/wf_add.md")]
     pub fn wf_add(&mut self, lhs: Waveform, rhs: Waveform) -> BuildResult<Waveform> {
         self.combine_waveforms(packed::write_wf_add, lhs, rhs)
     }
+    /// Subtract the second waveform envelope from the first.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/wf_sub.md")]
     pub fn wf_sub(&mut self, lhs: Waveform, rhs: Waveform) -> BuildResult<Waveform> {
         self.combine_waveforms(packed::write_wf_sub, lhs, rhs)
     }
+    /// Multiply two waveform envelopes.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/wf_mul.md")]
     pub fn wf_mul(&mut self, lhs: Waveform, rhs: Waveform) -> BuildResult<Waveform> {
         self.combine_waveforms(packed::write_wf_mul, lhs, rhs)
     }
+    /// Negate a waveform envelope.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/wf_neg.md")]
     pub fn wf_neg(&mut self, waveform: Waveform) -> BuildResult<Waveform> {
         self.unary_waveform(packed::write_wf_neg, waveform)
     }
+    /// Construct the derivative of an envelope.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/derivative.md")]
     pub fn derivative(&mut self, waveform: Waveform) -> BuildResult<Waveform> {
         self.unary_waveform(packed::write_wf_derivative, waveform)
     }
 
+    /// Scale a waveform envelope by a real factor.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/wf_scale.md")]
     pub fn wf_scale(
         &mut self,
         waveform: Waveform,
@@ -901,6 +901,7 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Play a waveform using the drive line's default tone.
     #[track_caller]
     pub fn drive(&mut self, line: &mut DriveLine, waveform: Waveform) -> BuildResult<()> {
         let tone = line.tone();
@@ -937,8 +938,8 @@ impl KernelBuilder<'_> {
         Ok(())
     }
 
+    /// Apply a waveform on a readout line and record the measurement.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/readout.md")]
     pub fn readout(
         &mut self,
         line: &mut ReadoutLine,
@@ -960,8 +961,8 @@ impl KernelBuilder<'_> {
             .map(Measurement)
     }
 
+    /// Record a probe on the readout line's default tone.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/probe.md")]
     pub fn probe(&mut self, line: &mut ReadoutLine, waveform: Waveform) -> BuildResult<Probe> {
         let tone = line.tone();
         self.probe_with_tone(line, waveform, tone)
@@ -979,8 +980,8 @@ impl KernelBuilder<'_> {
             .map(Probe)
     }
 
+    /// Record an acquisition with sampling weights, a probe offset, and discrimination levels.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/acquire.md")]
     pub fn acquire(
         &mut self,
         probe: Probe,
@@ -1038,8 +1039,8 @@ impl KernelBuilder<'_> {
         Ok(Measurement(self.value(result)))
     }
 
+    /// Advance a line by the specified duration.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/wait.md")]
     pub fn wait<'line>(
         &mut self,
         line: impl Into<Line<'line>>,
@@ -1095,8 +1096,8 @@ impl KernelBuilder<'_> {
         Ok(())
     }
 
+    /// Align the lines before recording subsequent operations.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/sync.md")]
     pub fn sync(&mut self, lines: &mut [Line<'_>]) -> BuildResult<()> {
         if let [line] = lines {
             self.line_state(line.key())?;
@@ -1173,7 +1174,6 @@ impl KernelBuilder<'_> {
     /// Record an expectation of a named operator. Evaluation is performed by
     /// the simulation runtime.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/expectation.md")]
     pub fn expectation(&mut self, qudits: &[Qudit], operator: &str) -> BuildResult<usize> {
         if self.scopes.len() != 1 || qudits.is_empty() {
             return Err(BuildError::InvalidInput(
@@ -1232,26 +1232,25 @@ impl KernelBuilder<'_> {
         Ok(number)
     }
 
+    /// Add a phase offset in radians to the tone.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/shift_phase.md")]
     pub fn shift_phase(&mut self, tone: Tone, radians: impl Into<Expr>) -> BuildResult<()> {
         self.update_tone(packed::write_shift_phase, tone, radians.into())
     }
     /// Set the tone's absolute phase in radians for subsequent pulses.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/set_phase.md")]
     pub fn set_phase(&mut self, tone: Tone, radians: impl Into<Expr>) -> BuildResult<()> {
         self.update_tone(packed::write_set_phase, tone, radians.into())
     }
+    /// Add a frequency offset in hertz to the tone.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/shift_frequency.md")]
     pub fn shift_frequency(&mut self, tone: Tone, hertz: impl Into<Expr>) -> BuildResult<()> {
         let hertz = hertz.into();
         self.warn_frequency("shift_frequency", &hertz, 1e-6);
         self.update_tone(packed::write_shift_freq, tone, hertz)
     }
+    /// Set the tone's absolute frequency in hertz for subsequent pulses.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/set_frequency.md")]
     pub fn set_frequency(&mut self, tone: Tone, hertz: impl Into<Expr>) -> BuildResult<()> {
         let hertz = hertz.into();
         self.warn_frequency("set_frequency", &hertz, 1e-3);

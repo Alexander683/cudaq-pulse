@@ -102,8 +102,8 @@ impl KernelBuilder<'_> {
         Ok(super::DriveLine(key, tone))
     }
 
+    /// Acquire the coupling line for these carriers at its default placement.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/coupling_line.md")]
     pub fn coupling_line(&mut self, qudits: &[Qudit]) -> BuildResult<CouplingLine> {
         self.coupling_line_with_placement(qudits, CouplingPlacement::default())
     }
@@ -306,7 +306,6 @@ impl KernelBuilder<'_> {
 
     /// Fetch a move line by its resolved control-system index.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/move_line.md")]
     pub fn move_line(&mut self, index: i64) -> BuildResult<MoveLine> {
         self.ready()?;
         if index < 0 {
@@ -332,7 +331,6 @@ impl KernelBuilder<'_> {
 
     /// Record a move with its source sites and duration already resolved.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/move_qudits.md")]
     pub fn move_qudits(
         &mut self,
         line: &mut MoveLine,

@@ -40,8 +40,8 @@ impl KernelBuilder<'_> {
         self.has_definition_calls
     }
 
+    /// Record a named calibration call with its carrier and numeric arguments.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/call.md")]
     pub fn call(
         &mut self,
         definition: &Definition<'_>,

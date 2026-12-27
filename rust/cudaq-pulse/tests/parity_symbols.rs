@@ -118,37 +118,6 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
-    let _: fn(_, _, _, i64, _) -> _ = cudaq_pulse::builder::KernelBuilder::acquire;
-    let _ = cudaq_pulse::builder::KernelBuilder::call;
-    let _: fn(_, i64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::cosine;
-    let _ = cudaq_pulse::builder::KernelBuilder::coupling_line;
-    let _: fn(_, i64, fn(f64) -> f64) -> _ = cudaq_pulse::builder::KernelBuilder::custom;
-    let _ = cudaq_pulse::builder::KernelBuilder::custom_samples;
-    let _ = cudaq_pulse::builder::KernelBuilder::derivative;
-    let _: fn(_, i64, f64, f64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::drag;
-    let _ = cudaq_pulse::builder::KernelBuilder::drive_line;
-    let _ = cudaq_pulse::builder::KernelBuilder::expectation;
-    let _: fn(_, i64, f64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::gaussian;
-    let _: fn(_, i64, f64, f64, i64) -> _ = cudaq_pulse::builder::KernelBuilder::gaussian_square;
-    let _ = cudaq_pulse::builder::KernelBuilder::move_line;
-    let _: fn(_, _, _, i64) -> _ = cudaq_pulse::builder::KernelBuilder::move_qudits;
-    let _ = cudaq_pulse::builder::KernelBuilder::probe;
-    let _ = cudaq_pulse::builder::KernelBuilder::readout;
-    let _ = cudaq_pulse::builder::KernelBuilder::readout_line;
-    let _: fn(_, i64) -> _ = cudaq_pulse::builder::KernelBuilder::round_period;
-    let _: fn(_, _, cudaq_pulse::Expr) -> _ = cudaq_pulse::builder::KernelBuilder::set_frequency;
-    let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::set_phase;
-    let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::shift_frequency;
-    let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::shift_phase;
-    let _: fn(_, i64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::square;
-    let _ = cudaq_pulse::builder::KernelBuilder::sync;
-    let _: fn(_, i64, f64, f64) -> _ = cudaq_pulse::builder::KernelBuilder::tanh_ramp;
-    let _: fn(_, cudaq_pulse::Line<'static>, i64) -> _ = cudaq_pulse::builder::KernelBuilder::wait;
-    let _ = cudaq_pulse::builder::KernelBuilder::wf_add;
-    let _ = cudaq_pulse::builder::KernelBuilder::wf_mul;
-    let _ = cudaq_pulse::builder::KernelBuilder::wf_neg;
-    let _: fn(_, _, f64) -> _ = cudaq_pulse::builder::KernelBuilder::wf_scale;
-    let _ = cudaq_pulse::builder::KernelBuilder::wf_sub;
     let _ = cudaq_pulse::classical::calibration::adaptive_t1_update;
     let _ = cudaq_pulse::classical::calibration::adaptive_t1_wait;
     let _ = cudaq_pulse::classical::calibration::binary_search_phase;
@@ -665,8 +634,258 @@ fn parity_public_fields() {
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
 fn parity_operation_0() {
+    let mut line = readout_line(&qudit(0)?)?;
+    let pending = probe(&mut line, square(80, 0.05)?)?;
+    let weights = square(48, 1.0)?;
+    acquire(pending, weights, 12, &[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_1() {
+    let qubit = qudit(0)?;
+    let definition = cudaq_pulse::Definition {
+        name: "oracle_gate",
+        value_types: &[],
+        qudit_lines: &[cudaq_pulse::DefinitionLines {
+            drive: true,
+            readout: false,
+        }],
+        coupling_lines: &[],
+        measurements: 0,
+        readouts: 0,
+    };
+    call(&definition, &[qubit], &[])?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_2() {
+    cosine(40, 0.25)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_3() {
+    coupling_line(&[qudit(0)?, qudit(1)?])?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_4() {
+    custom(40, |_| 0.125)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_5() {
+    custom_samples(&[0.125, 0.25, 0.5, 0.25])?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_6() {
+    derivative(gaussian(40, 0.25, 8.0)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_7() {
+    drag(40, 0.25, 8.0, 0.5)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_8() {
     let qubit = qudit(0)?;
     let mut line = drive_line(&qubit)?;
     let pulse = square(40, 0.25)?;
     drive(&mut line, pulse)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_9() {
+    drive_line(&qudit(0)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_10() {
+    expectation(&[qudit(0)?], "photon_number")?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_11() {
+    gaussian(40, 0.25, 8.0)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_12() {
+    gaussian_square(40, 0.25, 4.0, 20)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_13() {
+    move_line(0)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_14() {
+    let qubit = qudit(0)?;
+    let mut line = move_line(0)?;
+    let motions = [cudaq_pulse::SiteMove {
+        qudit: qubit,
+        source: Some(0),
+        destination: 1,
+    }];
+    move_qudits(&mut line, &motions, 8)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_15() {
+    let mut line = readout_line(&qudit(0)?)?;
+    probe(&mut line, square(80, 0.05)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_16() {
+    let mut line = readout_line(&qudit(0)?)?;
+    readout(&mut line, square(40, 0.05)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_17() {
+    readout_line(&qudit(0)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_18() {
+    round_period(100)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_19() {
+    let line = drive_line(&qudit(0)?)?;
+    let frequency = cudaq_pulse::Param::<f64>::new(0, "frequency");
+    set_frequency(line.tone(), frequency.expr())?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_20() {
+    let line = drive_line(&qudit(0)?)?;
+    set_phase(line.tone(), 0.25)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_21() {
+    let line = drive_line(&qudit(0)?)?;
+    shift_frequency(line.tone(), 100_000.0)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_22() {
+    let line = drive_line(&qudit(0)?)?;
+    shift_phase(line.tone(), 0.25)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_23() {
+    square(40, 0.25)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_24() {
+    let qubit = qudit(0)?;
+    let mut control = drive_line(&qubit)?;
+    let mut acquisition = readout_line(&qubit)?;
+    sync(&mut control, &mut acquisition)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_25() {
+    tanh_ramp(40, 0.25, 8.0)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_26() {
+    let mut line = drive_line(&qudit(0)?)?;
+    wait(&mut line, 40)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_27() {
+    wf_add(square(40, 0.25)?, square(40, 0.125)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_28() {
+    wf_mul(square(40, 0.25)?, square(40, 0.125)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_29() {
+    wf_neg(square(40, 0.25)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_30() {
+    wf_scale(square(40, 0.25)?, 0.5)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_31() {
+    wf_sub(square(40, 0.25)?, square(40, 0.125)?)?;
 }

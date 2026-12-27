@@ -630,8 +630,8 @@ impl<'a> KernelBuilder<'a> {
         Ok(qudit)
     }
 
+    /// Acquire the default drive line for a carrier.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/drive_line.md")]
     pub fn drive_line(&mut self, qudit: &Qudit) -> BuildResult<DriveLine> {
         let (key, tone) = self.allocate_line(qudit, LineRole::Drive, None)?;
         Ok(DriveLine(key, tone))
@@ -652,8 +652,8 @@ impl<'a> KernelBuilder<'a> {
         Ok(DriveLine(key, tone))
     }
 
+    /// Acquire the default readout line for a carrier.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/readout_line.md")]
     pub fn readout_line(&mut self, qudit: &Qudit) -> BuildResult<ReadoutLine> {
         let (key, tone) = self.allocate_line(qudit, LineRole::Readout, None)?;
         Ok(ReadoutLine(key, tone))
