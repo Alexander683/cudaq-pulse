@@ -17,18 +17,23 @@ use super::acquisition::{return_delay_file_value, return_delays_ns};
 pub struct LineOptions {
     /// Output delay in nanoseconds.
     #[serde(skip_serializing_if = "super::is_zero")]
+    #[doc = include_str!("../python_links/controller/LineOptions/delay_ns.md")]
     pub delay_ns: f64,
     /// Maximum tones the physical line can play simultaneously, one by default.
     #[serde(skip_serializing_if = "is_one")]
+    #[doc = include_str!("../python_links/controller/LineOptions/max_concurrent_tones.md")]
     pub max_concurrent_tones: usize,
     /// Name used to select this line within the control system.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("../python_links/controller/LineOptions/name.md")]
     pub name: Option<String>,
     /// Levels addressed by this line, ordered from lower to upper.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("../python_links/controller/LineOptions/transition.md")]
     pub transition: Option<[usize; 2]>,
     /// The line's instruction capacity, overriding the controller default.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("../python_links/controller/LineOptions/max_instructions.md")]
     pub max_instructions: Option<u64>,
 }
 
@@ -67,24 +72,31 @@ pub struct DriveLineOptions {
     pub line: LineOptions,
     /// Play one tone that reaches every qudit assigned to the line.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/broadcast.md")]
     pub broadcast: bool,
     /// The initial frequency of a broadcast tone in hertz, if explicitly set.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/frequency_hz.md")]
     pub frequency_hz: Option<f64>,
     /// The transition's Rabi rate in radians per nanosecond at full amplitude.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/amplitude_scale_rad_per_ns.md")]
     pub amplitude_scale_rad_per_ns: Option<f64>,
     /// Override the controller's envelope slew limit. Positive infinity disables it.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "limit")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/max_slew_per_ns.md")]
     pub max_slew_per_ns: Option<f64>,
     /// Override the controller's frequency offset limit in hertz. Positive infinity disables it.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "limit")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/max_frequency_offset_hz.md")]
     pub max_frequency_offset_hz: Option<f64>,
     /// Reach qudits while a move line carries them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/reaches_moving.md")]
     pub reaches_moving: bool,
     /// Restrict which readouts measured branches may read. An empty list permits none.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("../python_links/controller/DriveLineOptions/feedback_from.md")]
     pub feedback_from: Option<Vec<ReadoutSource>>,
     /// Line-specific calibration entries in the quantum-system file format.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -121,6 +133,7 @@ impl From<serde_json::Error> for LineError {
 
 /// A physical drive output described by a controller configuration.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/controller/DriveLine.md")]
 pub struct DriveLine {
     qudits: Vec<i64>,
     options: DriveLineOptions,
@@ -188,6 +201,7 @@ impl DriveLine {
     }
 
     /// Return the sole carrier of a dedicated line.
+    #[doc = include_str!("../python_links/controller/DriveLine/qudit.md")]
     pub fn qudit(&self) -> Option<i64> {
         match self.qudits() {
             [qudit] => Some(*qudit),
@@ -196,6 +210,7 @@ impl DriveLine {
     }
 
     /// The carriers the line reaches.
+    #[doc = include_str!("../python_links/controller/DriveLine/qudits.md")]
     pub fn qudits(&self) -> &[i64] {
         &self.qudits
     }
@@ -216,6 +231,7 @@ impl DriveLine {
 
 /// A physical readout line described by a controller configuration.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/controller/ReadoutLine.md")]
 pub struct ReadoutLine {
     qudits: Vec<i64>,
     options: LineOptions,
@@ -263,6 +279,7 @@ impl ReadoutLine {
     }
 
     /// Return the sole carrier of a dedicated line.
+    #[doc = include_str!("../python_links/controller/ReadoutLine/qudit.md")]
     pub fn qudit(&self) -> Option<i64> {
         match self.qudits() {
             [qudit] => Some(*qudit),
@@ -271,6 +288,7 @@ impl ReadoutLine {
     }
 
     /// The carriers the line reaches.
+    #[doc = include_str!("../python_links/controller/ReadoutLine/qudits.md")]
     pub fn qudits(&self) -> &[i64] {
         &self.qudits
     }
