@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use cudaq_pulse::controller::UpdateBus;
+use cudaq_pulse::system::QuantumSystem;
+use serde_json::{Value, json};
+
+#[test]
+fn typed_control_configuration_matches_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/control_configuration.json"
+    ))
+    .unwrap();
+    let expected = &fixture["control"];
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))
+    .unwrap();
+    document["control_system"] = expected.clone();
+    let system = QuantumSystem::from_dict(&document).unwrap();
+    let control = system.control_configuration().unwrap();
+    assert_eq!(
+        json!(control.reference_clock_ghz()),
+        expected["reference_clock_ghz"]
+    );
+    assert_eq!(
+        json!(control.max_concurrent_drives()),
+        expected["max_concurrent_drives"]
+    );
+    assert_eq!(
+        json!(control.max_concurrent_readouts()),
+        expected["max_concurrent_readouts"]
+    );
+    assert_eq!(
+        json!(control.line_switch_penalty_cycles()),
+        expected["line_switch_penalty_cycles"]
+    );
+    assert!(control.controller(1).is_none());
+
+    let controllers: Vec<_> = control.controllers().collect();
+    assert_eq!(
+        controllers.len(),
+        expected["controllers"].as_array().unwrap().len()
+    );
+    let controller = controllers[0];
+    assert_eq!(controller.settings().unwrap().clock_ghz, Some(2.0));
+    let drives: Vec<_> = controller
+        .drive_lines()
+        .map(|line| line.unwrap().as_dict())
+        .collect();
+    let readouts: Vec<_> = controller
+        .readout_lines()
+        .map(|line| line.unwrap().as_dict())
+        .collect();
+    assert_eq!(json!(drives), expected["controllers"][0]["drive_lines"]);
+    assert_eq!(json!(readouts), expected["controllers"][0]["readout_lines"]);
+    let buses: Vec<_> = controller.update_buses().collect::<Result<_, _>>().unwrap();
+    let bus = UpdateBus::new(vec![1, 0], vec![1], 4).unwrap();
+    assert_eq!(buses, [bus.clone()]);
+    assert_eq!(bus.as_dict(), expected["controllers"][0]["update_buses"][0]);
+    assert_eq!(bus.drive_lines(), &[1, 0]);
+    assert_eq!(bus.readout_lines(), &[1]);
+    assert_eq!(bus.cycles_per_update(), 4);
+    assert_eq!(bus.to_string(), fixture["bus_repr"]);
+
+    let links: Vec<_> = control.links().collect::<Result<_, _>>().unwrap();
+    assert_eq!(
+        json!(links.iter().map(|(name, _)| name).collect::<Vec<_>>()),
+        fixture["link_order"]
+    );
+    for (name, link) in links {
+        let mut record = link.cost();
+        if let Some(controllers) = link.controllers() {
+            record["controllers"] = json!(controllers);
+        }
+        assert_eq!(record, expected["links"][name]);
+        assert_eq!(control.link(name).unwrap(), Some(link));
+    }
+
+    for (name, drive, readout, cycles) in [
+        ("no_lines", vec![], vec![], 1),
+        ("negative_carrier", vec![-1], vec![], 1),
+        ("repeated_carrier", vec![], vec![1, 1], 1),
+        ("zero_cycles", vec![], vec![0], 0),
+    ] {
+        let error = UpdateBus::new(drive, readout, cycles).unwrap_err();
+        assert_eq!(error.to_string(), fixture["failures"][name]);
+    }
+}

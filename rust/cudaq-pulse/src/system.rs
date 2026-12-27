@@ -4,6 +4,7 @@
 //! Inline quantum-system inputs and their compile-facing spectral data.
 
 mod cat;
+mod controls;
 mod crosstalk;
 mod description;
 mod display;
@@ -28,6 +29,7 @@ mod target;
 pub(crate) use target::controller_ratio;
 
 pub use cat::{CatBuffer, CatModel};
+pub use controls::{ControlSystem, ControllerConfiguration};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
@@ -38,7 +40,6 @@ use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1006,11 +1007,10 @@ impl QuantumSystem {
         &self,
         index: usize,
     ) -> Result<Option<crate::controller::ControllerSettings>, SystemError> {
-        self.control_system()
-            .and_then(|control| control["controllers"].get(index))
-            .map(crate::controller::ControllerSettings::deserialize)
+        self.control_configuration()
+            .and_then(|control| control.controller(index))
+            .map(|controller| controller.settings())
             .transpose()
-            .map_err(SystemError::Json)
     }
 
     /// Read a named classical link from the configured control system.
@@ -1018,10 +1018,8 @@ impl QuantumSystem {
         &self,
         name: &str,
     ) -> Result<Option<crate::classical::Link>, crate::classical::LinkError> {
-        self.control_system()
-            .and_then(|control| control["links"].get(name))
-            .map(crate::classical::Link::from_dict)
-            .transpose()
+        self.control_configuration()
+            .map_or(Ok(None), |control| control.link(name))
     }
 
     /// Select the backend this controller names from the supplied instances.
