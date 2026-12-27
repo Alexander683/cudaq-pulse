@@ -11,14 +11,14 @@ permissions:
 
 jobs:
   compare:
-    name: Compare existing kept-request profiles
+    name: Compare recorder compiler profiles
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Compare kept-request compilation
+      - name: Compare retained requests and CPMG compilation
         shell: bash
         run: |
           profile_root="$RUNNER_TEMP/kept-request-profiles"
@@ -95,7 +95,7 @@ jobs:
                   if delta:
                       print(f"  {delta:+,} Ir ({before[key]:,} -> {after[key]:,}) {key}")
 
-          for case in ("compile_kept_requests",):
+          for case in ("compile_kept_requests", "compile_dd_cpmg8"):
               stage, recorder, square = (profile(artifact, case) for artifact in expected)
               print(f"### {case}")
               for label, result in zip(expected, (stage, recorder, square), strict=True):
