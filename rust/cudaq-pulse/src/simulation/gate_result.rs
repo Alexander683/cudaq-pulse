@@ -193,7 +193,7 @@ fn read_map<const D: usize, const E: usize>(
         retain_callback_iq: false,
         ..*options
     };
-    computational_map(|input| {
+    computational_map::<D, E>(|input| {
         for (index, amplitude) in indices.into_iter().zip(input) {
             initial[index] = amplitude;
         }
