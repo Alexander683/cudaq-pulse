@@ -63,7 +63,11 @@ def classical_call_timing():
     rows = {
         "reply with overlap and missed deadline": timed,
         "reply with no known consumer or deadline": replace(
-            timed, taken_cycles=None, first_use_cycles=None, deadline_cycles=None, exposed_cycles=None
+            timed,
+            taken_cycles=None,
+            first_use_cycles=None,
+            deadline_cycles=None,
+            exposed_cycles=None,
         ),
         "fully exposed reply": replace(
             timed, first_use_cycles=64, deadline_cycles=70, exposed_cycles=43
