@@ -811,6 +811,44 @@ fn tracing_assertions_preserve_the_python_diagnostic_and_success_words() -> Buil
     Ok(())
 }
 
+#[test]
+fn kernel_waveform_diagnostics_point_to_the_operation() -> BuildResult<()> {
+    let gaussian_line = line!() + 4;
+    #[pulse::kernel]
+    fn gaussian_probe(sigma: f64) {
+        let mut control = drive_line(&qudit(0)?)?;
+        let pulse = gaussian(40, 0.1, sigma)?;
+        drive(&mut control, pulse)?;
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let options = pulse::CompileOptions::default();
+    let accepted = gaussian_probe(&target, 10.0)?;
+    pulse::compile(&accepted, &options).expect("a positive Gaussian sigma compiles");
+
+    let rejected = gaussian_probe(&target, 0.0)?;
+    let error = pulse::compile(&rejected, &options)
+        .err()
+        .expect("the native decoder rejects a zero Gaussian sigma");
+    let pulse::CompileError::Native {
+        location: Some(location),
+        ..
+    } = &error
+    else {
+        panic!("expected a diagnostic at the Gaussian operation, received {error}");
+    };
+    assert_eq!((location.file(), location.line()), (file!(), gaussian_line));
+    assert!(
+        error
+            .to_string()
+            .contains("gaussian sigma must be positive")
+    );
+    Ok(())
+}
+
 #[pulse::kernel]
 fn nested_sync() -> BuildResult<()> {
     let q0 = qudit(0)?;

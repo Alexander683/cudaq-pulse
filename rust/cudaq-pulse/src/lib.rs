@@ -80,6 +80,19 @@ pub mod __rt;
 /// [`KernelReturn`] value. Its shot methods resolve root measurements and
 /// measured choices within the returned Rust value.
 ///
+/// Native packed-operation diagnostics point to the Rust source of the operation.
+/// Rust name resolution catches a misspelled operation before recording.
+///
+/// ```compile_fail
+/// use cudaq_pulse::kernel;
+///
+/// #[kernel]
+/// fn misspelled_drive() {
+///     let mut control = drive_line(&qudit(0)?)?;
+///     drvie(&mut control, square(40, 0.1)?)?;
+/// }
+/// ```
+///
 /// ```compile_fail
 /// use cudaq_pulse::kernel;
 ///

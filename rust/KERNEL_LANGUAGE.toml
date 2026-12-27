@@ -212,8 +212,9 @@ status = "pending"
 [constructs.source_diagnostics]
 python = "Errors carry kernel source lines; misspelled ops get suggestions"
 source = "kernels.rst:1000-1006"
-rust = "#[track_caller] on every builder op gives the kernel line; misspellings are rustc errors"
-status = "pending"
+rust = "Native packed-operation errors carry their Rust file and line. Rust name resolution checks misspelled operations at compile time."
+status = "done"
+test = "rust/cudaq-pulse/tests/kernel_macro.rs::kernel_waveform_diagnostics_point_to_the_operation; rust/cudaq-pulse/src/lib.rs::kernel compile-fail doctest"
 
 [constructs.refused_patterns]
 python = "Unsupported: while, lambdas and inner def, generators, try/with, assignments to globals or attributes, async, eval/exec, ordering comparisons of results"
