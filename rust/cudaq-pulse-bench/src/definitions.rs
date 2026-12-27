@@ -237,6 +237,12 @@ mod tests {
         ] {
             let compiled = compile(&kernel, &options).unwrap();
             let mlir = compiled.mlir().unwrap();
+            if readouts.is_empty() && defaults.is_empty() {
+                let error = compiled
+                    .calibration_definition(name, &[0], defaults)
+                    .unwrap_err();
+                assert!(error.to_string().contains("the kernel returns readout 0"));
+            }
             let native = compiled
                 .calibration_definition(name, readouts, defaults)
                 .unwrap();
