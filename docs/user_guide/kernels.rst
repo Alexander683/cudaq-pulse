@@ -1248,3 +1248,8 @@ concrete values; if one of them calls a ``cudaq_pulse`` op, say through
    distinguishes two values. Runtime parameters still bind when you lower the
    compiled kernel. ``cache_info()`` reports activity and ``cache_clear()``
    releases the cached compilations while retaining the running totals.
+   Key an individual table lookup on the entry the kernel uses. If the
+   recording depends on a table's iteration order, include that order in its
+   key. Use ``Kernel::rebuild`` to record fresh captures for the same target,
+   and use a separate cache for each target when a captured qudit can come
+   from different systems.

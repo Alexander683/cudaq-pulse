@@ -47,10 +47,11 @@ status = "done"
 test = "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets; rust/cudaq-pulse/tests/register_target_inference.rs::register_infers_its_target_and_preserves_carrier_order"
 
 [constructs.capture_guards]
-python = "A changed global is seen on the next call (guards re-specialize)"
-source = "kernels.rst:1033-1035, kernel/_guard.py"
-rust = "Kernel::rebuild records refreshed host values. StaticKernelCache uses explicit keys and exposes cumulative compile and eviction counts. Nested amplitude changes and signed zero match the Python packed recordings, with runtime parameters still bound separately. The remaining Python guard cases need equivalent Rust tests."
+python = "A changed global or closure cell is seen on the next call (guards re-specialize)"
+source = "kernels.rst, kernel/_guard.py, tests/kernel/test_frontend_regressions.py, tests/test_kernel_call.py, tests/test_kernel_captured_qudits.py"
+rust = "Kernel::rebuild records refreshed captures while preserving the previous recording. StaticKernelCache uses explicit owned keys for relevant host fields, nested entries, ordered containers, and signed zero. Each target has its own cache. Rebinding a captured QuditHandle selects its target, and a pinned cache refuses a foreign handle. Runtime parameters still bind separately. Python's generated guard tiers, object deepcopy and weak reference tracking, and NumPy storage layout are implementation-specific."
 status = "pending"
+test = "rust/cudaq-pulse/tests/static_cache.rs::static_cache_distinguishes_python_capture_changes_and_keeps_totals; rust/cudaq-pulse/tests/static_cache.rs::explicit_static_keys_match_projected_and_whole_capture_changes; rust/cudaq-pulse/tests/static_cache.rs::explicit_static_keys_match_changed_methods_and_signed_zeros; rust/cudaq-pulse/tests/static_cache.rs::rebuilt_kernel_observes_rebound_closure_without_changing_previous_recordings; rust/cudaq-pulse/tests/static_cache.rs::rebound_captured_qudits_use_explicit_target_caches; rust/cudaq-pulse/src/kernel_macro_corpus.rs::rebuilding_uses_current_host_values_and_preserves_the_existing_kernel"
 
 [constructs.durations]
 python = "Durations in cycles (int) or Time; plain floats refused; unit warnings"
