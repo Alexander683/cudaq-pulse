@@ -922,24 +922,21 @@ fn static_cost(
         bytes
             .checked_sub(HEADER_BYTES)
             .ok_or_else(|| invalid("message is smaller than its wire header"))
-            .map(|size| size as u128)
+            .map(|size| size as u64)
     };
-    let unrolled = !loops && profile.loop_count > 0;
-    let state_bytes = payload(function.request_bytes)?
-        + payload(function.answer_bytes)?
-        + 8 * u128::from(profile.local_count);
-    let compute_cycles = profile.processor_cycles(costs, loops)?;
+    let metrics = profile.evaluate(
+        costs,
+        loops,
+        payload(function.request_bytes)?,
+        payload(function.answer_bytes)?,
+    )?;
     Ok(StaticFunctionCost {
         cost: profile.clone(),
-        op_count: if unrolled {
-            profile.unrolled_size
-        } else {
-            profile.size
-        },
-        unrolled,
-        state_bytes,
-        compute_cycles,
-        compute_ns: compute_cycles as f64 / clock_ghz,
+        op_count: metrics.operations,
+        unrolled: metrics.unrolled,
+        state_bytes: metrics.state_bytes,
+        compute_cycles: metrics.cycles,
+        compute_ns: metrics.cycles as f64 / clock_ghz,
     })
 }
 

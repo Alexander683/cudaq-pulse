@@ -1005,6 +1005,10 @@ What it costs the controller
    In Rust, ``#[classical_cost(estimate_cost)]`` generates an ``estimate_cost()``
    summary for a callback with scalar arithmetic, branches, and literal-range
    loops. Pass that summary to ``controller_usage_with_costs``.
+   Use ``CompiledKernel::lower_with_controller_costs`` to enforce those limits
+   as the kernel is lowered. With runtime qudits, use
+   ``lower_placed_with_controller_costs``. A limit error exposes the report
+   through ``CompileError::controller_usage``.
    ``controllers`` groups processors by controller. A function assigned to a
    processor can use code and state storage even when its calls per shot are zero.
 

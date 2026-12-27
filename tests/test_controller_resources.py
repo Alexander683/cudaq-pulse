@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 
 import cudaq_pulse as pulse
 import pytest
@@ -83,6 +84,36 @@ def test_a_loop_multiplies_its_body_by_its_trip_count():
     assert cost.ops["mul"] == N and cost.ops["load"] == N
     assert cost.ops["branch"] == N and cost.ops["add"] == 2 * N
     assert cost.loop_count == 1 and cost.runs_on_processor
+
+
+def test_native_static_cost_evaluates_rolled_and_unrolled_loops():
+    from cudaq_pulse._native import classical_cost_metrics
+
+    counts = OpCounts(add=10, branch=5)._values()
+    cycles = OpCycles(add=2, loop=9)._values()
+    profile = (5, 3, 5, 1, 8, 8, True)
+    assert classical_cost_metrics(counts, cycles, *profile, True) == (3, 24, 0, 55, 0, False)
+    assert classical_cost_metrics(counts, cycles, *profile, False) == (5, 24, 0, 10, 0, True)
+
+
+def test_processor_cycles_preserves_python_integer_range():
+    cost = _ALONE.usage(_arithmetic).cost
+    largest = (1 << 64) - 1
+    cycles = OpCycles(add=largest, mul=largest)
+    wide = replace(cost, ops=OpCounts(add=largest))
+    assert wide.processor_cycles(cycles, loops=True) == largest**2
+    beyond_wide = replace(cost, ops=OpCounts(add=largest, mul=largest))
+    assert beyond_wide.processor_cycles(cycles, loops=True) == 2 * largest**2
+    beyond_count = replace(cost, ops=OpCounts(add=1 << 130))
+    assert beyond_count.processor_cycles(cycles, loops=True) == largest << 130
+
+
+def test_processor_cycles_preserves_explicit_loop_counts():
+    cost = _ALONE.usage(_arithmetic).cost
+    explicit = replace(cost, ops=OpCounts(add=1), iteration_count=2, loop_count=1)
+    costs = OpCycles(add=2, branch=3, loop=5)
+    assert explicit.processor_cycles(costs, loops=True) == 2
+    assert explicit.processor_cycles(costs, loops=False) == -8
 
 
 @pulse.classical(max_latency_ns=100)

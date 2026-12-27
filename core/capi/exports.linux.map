@@ -16,6 +16,7 @@
     cqp_definition_from_kernel;
     cqp_dispatch_key;
     cqp_error_code_name;
+    cqp_evaluate_classical_cost;
     cqp_export_controller_v1;
     cqp_export_controller_v1_with_role;
     cqp_export_controller_v2;

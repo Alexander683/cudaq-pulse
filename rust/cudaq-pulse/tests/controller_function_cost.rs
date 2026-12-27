@@ -343,6 +343,26 @@ fn static_cost_rejects_ambiguous_names_and_inconsistent_loop_counts() {
 }
 
 #[test]
+fn static_processor_cycles_keeps_wide_totals_and_rejects_overflow() {
+    let reference = fixture();
+    let mut input = profile(&reference["cases"]["rolled"]["profile"]);
+    input.iteration_count = 0;
+    input.ops = OpCounts::default().replace(OpClass::Add, u64::MAX).unwrap();
+    let cycles = OpCycles::default()
+        .replace(OpClass::Add, u64::MAX)
+        .replace(OpClass::Mul, u64::MAX);
+    assert_eq!(
+        input.processor_cycles(&cycles, true).unwrap(),
+        u128::from(u64::MAX).pow(2)
+    );
+    input.ops = input.ops.replace(OpClass::Mul, u64::MAX).unwrap();
+    assert!(matches!(
+        input.processor_cycles(&cycles, true),
+        Err(Error::UnsupportedControllerReport(_))
+    ));
+}
+
+#[test]
 fn numeric_static_processor_limits_match_python() {
     let reference = fixture();
     for (name, case) in reference["cases"].as_object().unwrap() {

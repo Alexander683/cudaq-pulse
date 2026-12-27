@@ -117,6 +117,7 @@
 #include "BindingsCoupled.h"
 #include "CalibrationDefinitions.h"
 #include "CheckedArithmetic.h"
+#include "ClassicalCost.h"
 #include "Contexts.h"
 #include "ControlSystemAttributes.h"
 #include "ControllerDetail.h"
@@ -11073,6 +11074,31 @@ NB_MODULE(_cudaq_pulse_native, m) {
       nb::call_guard<nb::gil_scoped_release>(),
       "Evaluate a drive-envelope callback at the given times (ns)",
       nb::arg("kind"), nb::arg("params"), nb::arg("times"));
+
+  m.def(
+      "classical_cost_metrics",
+      [](const std::array<uint64_t, cudaq_pulse::classical_cost::numOperations>
+             &counts,
+         const std::array<uint64_t, cudaq_pulse::classical_cost::numOperations +
+                                        1> &cycles,
+         uint64_t iterations, uint64_t size, uint64_t unrolledSize,
+         uint64_t locals, uint64_t argumentBytes, uint64_t resultBytes,
+         bool hasLoops, bool supportsLoops) {
+        namespace cost = cudaq_pulse::classical_cost;
+        using Result = std::optional<
+            std::tuple<uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, bool>>;
+        cost::Metrics metrics{};
+        const auto status = cost::evaluate(
+            {counts, cycles, iterations, size, unrolledSize, locals,
+             argumentBytes, resultBytes, hasLoops, supportsLoops},
+            metrics);
+        if (status != cost::Status::Ok)
+          return Result{};
+        return Result{{metrics.operations, cost::low(metrics.stateBytes),
+                       cost::high(metrics.stateBytes),
+                       cost::low(metrics.cycles), cost::high(metrics.cycles),
+                       metrics.unrolled}};
+      });
 
   m.def("controller_export_v2_canonical", [](nb::dict program) {
     auto data = controller_export_objects::fromPython(program);

@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/classical.h"
 
+#include "ClassicalCost.h"
 #include "Status.h"
 #include "cudaq-pulse/Runtime/WireFormat.h"
 
@@ -17,11 +18,13 @@
 
 namespace wire = cudaq_pulse::wire;
 namespace capi = cudaq_pulse::capi;
+namespace cost = cudaq_pulse::classical_cost;
 
 namespace {
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(float) == 4 && sizeof(double) == 8);
+static_assert(CQP_CLASSICAL_OP_COUNT == cost::numOperations);
 static_assert(CQP_CLASSICAL_MAX_ARGS == wire::kMaxArgs);
 static_assert(CQP_CLASSICAL_MAX_RESULTS == wire::kMaxResults);
 static_assert(sizeof(cqp_wire_type) == sizeof(wire::TypeDesc));
@@ -228,6 +231,40 @@ const cqp_wire_packet &packetOf(const cqp_wire_packet *packet) {
 }
 
 } // namespace
+
+cqp_status cqp_evaluate_classical_cost(const cqp_classical_cost_input *input,
+                                       cqp_classical_cost_metrics *out) {
+  return capi::protect([&] {
+    const auto &source = require(input, "input");
+    if (source.size < sizeof(source))
+      throw capi::AbiError("cqp_classical_cost_input is too small");
+    if (source.has_loops > 1 || source.supports_loops > 1)
+      throw std::invalid_argument("classical cost loop flags must be 0 or 1");
+
+    cost::Metrics metrics{};
+    switch (
+        cost::evaluate({source.counts, source.cycles, source.iterations,
+                        source.stored_ops, source.unrolled_ops, source.locals,
+                        source.argument_bytes, source.result_bytes,
+                        source.has_loops != 0, source.supports_loops != 0},
+                       metrics)) {
+    case cost::Status::InconsistentLoopCounts:
+      throw std::invalid_argument("static function costs must include one add "
+                                  "and branch for every loop iteration");
+    case cost::Status::CycleOverflow:
+      throw cudaq_pulse::Unsupported("controller usage count overflow");
+    case cost::Status::Ok:
+      break;
+    }
+    *out = {prepare(out, "cqp_classical_cost_metrics"),
+            metrics.operations,
+            cost::low(metrics.stateBytes),
+            cost::high(metrics.stateBytes),
+            cost::low(metrics.cycles),
+            cost::high(metrics.cycles),
+            static_cast<uint8_t>(metrics.unrolled)};
+  });
+}
 
 cqp_status cqp_dispatch_key(const char *name, size_t name_size, uint32_t *out) {
   return capi::protect([&] {
