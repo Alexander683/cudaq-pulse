@@ -56,7 +56,7 @@ python = "Durations in cycles (int) or Time; plain floats refused; unit warnings
 source = "kernels.rst:183-268"
 rust = "Duration accepts i64 cycles and Time. Plain f64 fails type checking. Opt-in warnings are available through CompiledKernel::unit_warnings."
 status = "done"
-test = "rust/cudaq-pulse/tests/unit_warnings.rs::opt_in_diagnostics_survive_compilation_without_changing_the_program; rust/cudaq-pulse/src/builder/mod.rs compile-fail doctest"
+test = "rust/cudaq-pulse/tests/unit_warnings.rs::opt_in_diagnostics_survive_compilation_without_changing_the_program; rust/cudaq-pulse/src/lib.rs #[kernel] compile-fail doctest"
 
 [constructs.time_arithmetic]
 python = "Time arithmetic rules (time × time is an error; time + cycles is an error)"

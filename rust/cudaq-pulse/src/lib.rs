@@ -93,6 +93,19 @@ pub mod __rt;
 /// }
 /// ```
 ///
+/// Pulse lengths take integer cycles or an explicit [`Time`]. A bare floating-point
+/// duration is rejected during type checking.
+///
+/// ```compile_fail,E0277
+/// use cudaq_pulse::{BuildResult, kernel};
+///
+/// #[kernel]
+/// fn ambiguous_duration() -> BuildResult<()> {
+///     square(20.0_f64, 0.25)?;
+///     Ok(())
+/// }
+/// ```
+///
 /// ```compile_fail
 /// use cudaq_pulse::kernel;
 ///
