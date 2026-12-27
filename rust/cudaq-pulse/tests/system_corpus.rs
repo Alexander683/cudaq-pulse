@@ -4,8 +4,9 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Target, compile,
+    BuildResult, CompileOptions, Target, compile,
     export::ExportOptions,
+    kernel,
     system::{ProblemKind, QuantumSystem},
 };
 use serde_json::{Value, json};
@@ -378,12 +379,13 @@ fn controller_resources_match_python() {
     let target = system.target().unwrap();
     let mut update = cudaq_pulse::ClassicalFunction::new("update", 10.0);
     update.results = vec![cudaq_pulse::ClassicalType::I64];
-    let kernel = Kernel::new("fixed_route", &target, |builder| {
-        let mut call = builder.submit_classical(&update, &[])?;
-        builder.wait_classical(&mut call, None)?;
+    #[kernel]
+    fn fixed_route(update: &cudaq_pulse::ClassicalFunction) -> BuildResult<()> {
+        let mut call = submit_classical(update, &[])?;
+        wait_classical(&mut call, None)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = fixed_route(&target, &update).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -619,13 +621,14 @@ fn neutral_atom_model_and_imaging_match_python() {
 fn inline_geometry_matches_python_target_bytes_and_preserves_controller_output() {
     let fixtures = Path::new(SYSTEMS);
     let export = |target: &Target, carrier| {
-        let kernel = Kernel::new("hold", target, |builder| {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let waveform = builder.square(40, 0.1)?;
-            builder.drive(&mut line, waveform)
-        })
-        .unwrap();
+        #[kernel]
+        fn hold(carrier: i64) -> BuildResult<()> {
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            let waveform = square(40, 0.1)?;
+            drive(&mut line, waveform)
+        }
+        let kernel = hold(target, carrier).unwrap();
         compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])

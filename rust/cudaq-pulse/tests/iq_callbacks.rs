@@ -4,8 +4,8 @@
 use std::{cell::RefCell, collections::BTreeMap, f64::consts::FRAC_1_SQRT_2};
 
 use cudaq_pulse::{
-    ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Kernel,
-    Target, compile,
+    BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Target, compile, kernel,
     simulation::{
         BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, IqAmplifier,
         IqCallbackModel, IqResonator, ReadoutAssignment, SimOptions, simulate,
@@ -54,35 +54,35 @@ fn sampled_iq_callback_retimes_the_following_readout() {
     let reference: Reference =
         serde_json::from_str(include_str!("../../../tests/parity/iq_callback.json")).unwrap();
     let target = target();
-    let kernel = Kernel::new("track_with_iq", &target, |builder| {
+    #[kernel]
+    fn track_with_iq() -> BuildResult<()> {
         let mut choose_wait = ClassicalFunction::new("choose_wait", 50.0);
         choose_wait.args = vec![ClassicalType::Iq(1)];
         choose_wait.results = vec![ClassicalType::F64];
         let mut audit = ClassicalFunction::new("audit", 50.0);
         audit.args = vec![ClassicalType::Bits(1)];
         audit.results = vec![ClassicalType::F64];
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut receiver = builder.readout_line(&qudit)?;
-        let envelope = builder.square(400, 0.08)?;
-        let first = builder.readout(&mut receiver, envelope)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut receiver).into()])?;
+        let qudit = qudit(0)?;
+        let mut drive = drive_line(&qudit)?;
+        let mut receiver = readout_line(&qudit)?;
+        let envelope = square(400, 0.08)?;
+        let first = readout(&mut receiver, envelope)?;
+        sync(&mut drive, &mut receiver)?;
         let mut request =
-            builder.submit_classical(&choose_wait, &[ClassicalArgument::Measurements(&[first])])?;
-        let reply = builder.wait_classical(&mut request, None)?;
+            submit_classical(&choose_wait, &[ClassicalArgument::Measurements(&[first])])?;
+        let reply = wait_classical(&mut request, None)?;
         let [ClassicalAnswer::Number(wait)] = reply.answers.as_slice() else {
             unreachable!("one delay")
         };
-        builder.variable_wait(&mut drive, wait.clone(), 100, Some(240))?;
-        builder.sync(&mut [(&mut drive).into(), (&mut receiver).into()])?;
-        let envelope = builder.square(80, 0.02)?;
-        let second = builder.readout(&mut receiver, envelope)?;
-        let mut request =
-            builder.submit_classical(&audit, &[ClassicalArgument::Measurements(&[second])])?;
-        builder.wait_classical(&mut request, None)?;
+        variable_wait(&mut drive, wait.clone(), 100, Some(240))?;
+        sync(&mut drive, &mut receiver)?;
+        let envelope = square(80, 0.02)?;
+        let second = readout(&mut receiver, envelope)?;
+        let mut request = submit_classical(&audit, &[ClassicalArgument::Measurements(&[second])])?;
+        wait_classical(&mut request, None)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = track_with_iq(&target).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -284,21 +284,22 @@ fn sampled_iq_callback_retimes_the_following_readout() {
 #[test]
 fn timed_out_callbacks_keep_each_iq_argument() {
     let target = target();
-    let kernel = Kernel::new("two_iq_arguments", &target, |builder| {
+    #[kernel]
+    fn two_iq_arguments() -> BuildResult<()> {
         let mut check = ClassicalFunction::new("check", 50.0);
         check.nominal_ns = 25.0;
         check.args = vec![ClassicalType::Iq(2)];
         check.results = vec![ClassicalType::F64];
-        let qudit = builder.qudit(0)?;
-        let mut receiver = builder.readout_line(&qudit)?;
-        let envelope = builder.square(400, 0.08)?;
-        let first = builder.readout(&mut receiver, envelope)?;
-        let mut request = builder
-            .submit_classical(&check, &[ClassicalArgument::Measurements(&[first, first])])?;
-        builder.wait_classical(&mut request, Some(25.0))?;
+        let qudit = qudit(0)?;
+        let mut receiver = readout_line(&qudit)?;
+        let envelope = square(400, 0.08)?;
+        let first = readout(&mut receiver, envelope)?;
+        let mut request =
+            submit_classical(&check, &[ClassicalArgument::Measurements(&[first, first])])?;
+        wait_classical(&mut request, Some(25.0))?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = two_iq_arguments(&target).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
