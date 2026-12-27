@@ -169,7 +169,15 @@ fn load_program(
         validate_classical_overrides(&parsed, classical)?;
     }
     let schedule_target = ScheduleTarget::new(target, random_indices);
-    let (mut program, bindings) = load_entry(&parsed, schedule_target, carriers, options, policy)?;
+    let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
+    let (mut program, bindings) = load_entry(
+        &parsed,
+        schedule_target,
+        carriers,
+        options,
+        policy,
+        controller_limits.as_deref(),
+    )?;
     if !options.values.is_empty() || !target.calibration_definitions().is_empty() {
         let config = LoadConfig {
             entry: options.entry.to_owned(),
@@ -192,6 +200,7 @@ fn load_program(
             target: target.clone(),
             carriers: carriers.to_vec(),
             config,
+            controller_limits,
         };
         program.loaded = Some(Arc::new(LoadedRequest {
             source: Arc::new(source),
@@ -214,6 +223,7 @@ fn load_entry(
     carriers: &[i64],
     options: &LoadOptions<'_>,
     policy: Schedule,
+    controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(Scheduled, ArgumentBindings), Error> {
     let target = &schedule_target.target;
     let loaded = parsed
@@ -281,6 +291,7 @@ fn load_entry(
         &schedule,
         target,
         options.schedule.is_none().then_some(options.link_ids),
+        controller_limits,
     )?;
     let metrics = CompileMetrics {
         op_count: module.events(-1)?.root_operation_count(),
@@ -344,6 +355,7 @@ fn verify_bound(
     schedule: &ScheduleOptions<'_>,
     target: &Target,
     as_written_links: Option<&[(i64, i64)]>,
+    controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
     if as_written_links.is_some() {
         // The limits check accounts for line delays on a timed entry. Apply
@@ -365,7 +377,7 @@ fn verify_bound(
         None => module.check_program_limits(schedule.readout_latency)?,
         _ => {}
     }
-    if let Some(limits) = TargetControllerLimits::for_target(target) {
+    if let Some(limits) = controller_limits {
         limits.check(module)?;
     }
     Ok(())
@@ -428,6 +440,7 @@ struct ReadSource {
     target: Target,
     carriers: Vec<i64>,
     config: LoadConfig,
+    controller_limits: Option<Box<TargetControllerLimits>>,
 }
 
 #[derive(Clone, Debug)]
@@ -490,6 +503,7 @@ impl LoadedRequest {
             &source.carriers,
             &options,
             config.policy,
+            source.controller_limits.as_deref(),
         )?;
         self.bindings = bindings;
         if let Some(placed) = &mut self.bindings.placed {
@@ -557,6 +571,7 @@ impl Scheduled {
                     &self.schedule,
                     &source.target,
                     (!source.config.schedule).then_some(source.config.link_ids.as_slice()),
+                    source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
                 rebound.module = Arc::new(concrete);
@@ -648,7 +663,13 @@ impl Scheduled {
                 } else {
                     module
                 };
-                verify_bound(&concrete, &self.schedule, &source.target, None)?;
+                verify_bound(
+                    &concrete,
+                    &self.schedule,
+                    &source.target,
+                    None,
+                    source.controller_limits.as_deref(),
+                )?;
                 let mut rebound = self.clone();
                 rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
                 rebound.module = Arc::new(concrete);
