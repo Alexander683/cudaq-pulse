@@ -254,3 +254,17 @@ def test_frontend_diagnostic_oracle(case):
         assert location.source == expected["location"]["source"]
         source_lines = Path(__file__).read_text(encoding="utf-8").splitlines()
         assert source_lines[location.line - 1].strip() == location.source
+
+
+def test_unconfigured_process_system_diagnostic(monkeypatch):
+    monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
+    with pytest.raises(pulse.NoProcessQuantumSystemError) as caught:
+        pulse.quantum_system()
+
+    error = caught.value
+    expected = EXPECTED["no_process_system"]
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) == expected["code"]
+    assert expected["message"] in str(error)
+    assert error.location is expected["location"]
+    assert list(error.problems) == expected["problems"]

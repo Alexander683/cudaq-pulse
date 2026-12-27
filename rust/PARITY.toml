@@ -513,8 +513,8 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.Link.per_controller" = { status = "pending" }
 "cudaq_pulse.Link.slot_bytes" = { status = "pending" }
 "cudaq_pulse.Link.slots" = { status = "pending" }
-"cudaq_pulse.NoProcessQuantumSystemError.location" = { status = "pending" }
-"cudaq_pulse.NoProcessQuantumSystemError.problems" = { status = "pending" }
+"cudaq_pulse.NoProcessQuantumSystemError.location" = { status = "done", rust = "cudaq_pulse::system::SystemError::location", test = "rust/cudaq-pulse/tests/system_data_diagnostics.rs::unconfigured_process_system_diagnostic_matches_python", rust_kind = "value", milestone = "M16" }
+"cudaq_pulse.NoProcessQuantumSystemError.problems" = { status = "done", rust = "cudaq_pulse::system::SystemError::problems", test = "rust/cudaq-pulse/tests/system_data_diagnostics.rs::unconfigured_process_system_diagnostic_matches_python", rust_kind = "value", milestone = "M16" }
 "cudaq_pulse.NoQuantumSystemError.location" = { status = "pending" }
 "cudaq_pulse.NoQuantumSystemError.problems" = { status = "pending" }
 "cudaq_pulse.NotFoundError.location" = { status = "pending" }

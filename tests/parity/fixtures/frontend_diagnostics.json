@@ -95,6 +95,13 @@
     "code": null,
     "message": "quantum system data must be a mapping, got list"
   },
+  "no_process_system": {
+    "kind": "NoProcessQuantumSystemError",
+    "code": null,
+    "message": "CUDAQ_PULSE_QUANTUM_SYSTEM",
+    "location": null,
+    "problems": []
+  },
   "unknown_system_name": {
     "kind": "UnknownQuantumSystemError",
     "code": null,

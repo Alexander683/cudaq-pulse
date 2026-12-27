@@ -5,6 +5,7 @@ use std::{
     error::Error as _,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use cudaq_pulse::system::{ProblemKind, QuantumSystem, SystemError};
@@ -122,6 +123,46 @@ fn file_problem_locations_and_json_diagnostics_match_python() {
     assert!(matches!(error, SystemError::Definition(_)));
     assert!(error.location().is_none());
     assert_eq!(error.located_problems().count(), 0);
+}
+
+#[test]
+fn unconfigured_process_system_diagnostic_matches_python() {
+    const SYSTEM_ENV: &str = "CUDAQ_PULSE_QUANTUM_SYSTEM";
+    if std::env::var_os(SYSTEM_ENV).is_some_and(|spec| !spec.is_empty()) {
+        // Run in an isolated process so other tests keep their original environment.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "unconfigured_process_system_diagnostic_matches_python",
+            ])
+            .env_remove(SYSTEM_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["no_process_system"];
+    assert_eq!(expected["kind"], "NoProcessQuantumSystemError");
+    let error = QuantumSystem::from_env()
+        .err()
+        .expect("no environment setting");
+    assert!(matches!(error, SystemError::NoProcessSystem));
+    assert!(
+        error
+            .to_string()
+            .contains(expected["message"].as_str().unwrap())
+    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().len(),
+        expected["problems"].as_array().unwrap().len()
+    );
 }
 
 #[test]
