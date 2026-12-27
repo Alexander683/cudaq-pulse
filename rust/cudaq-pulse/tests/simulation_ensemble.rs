@@ -196,9 +196,14 @@ fn active_reset_follows_either_readout_path() {
         close(branch.probability, probability);
     }
     assert_eq!(exact.branches.len(), 4);
-    let correct = exact
-        .postselect(|branch| branch.levels == branch.true_levels())
-        .unwrap();
+    let keep_correct =
+        |branch: &cudaq_pulse::simulation::Branch| branch.levels == branch.true_levels();
+    let ambiguous = exact.postselect(keep_correct).unwrap();
+    assert!(ambiguous.records.is_none());
+    assert!(ambiguous.true_records().is_none());
+    let correct = exact.postselect_with_shot_identity(keep_correct).unwrap();
+    close(correct.acceptance, ambiguous.acceptance);
+    assert_eq!(correct.density, ambiguous.density);
     close(correct.acceptance, 0.75);
     close(correct.level_population(0, 0).unwrap(), 1.0);
     assert!(
