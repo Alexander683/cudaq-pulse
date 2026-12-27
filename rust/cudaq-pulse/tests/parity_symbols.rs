@@ -172,6 +172,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::SweepResult::shape;
     let _ = cudaq_pulse::SweepResult::size;
     let _ = cudaq_pulse::Timing::exact;
+    let _ = cudaq_pulse::TimingBreak::bounds_cycles;
+    let _ = cudaq_pulse::TimingBreak::shift_cycles;
+    let _ = cudaq_pulse::TimingBreak::wait_line;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
@@ -246,9 +249,11 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::CompiledKernel::lower;
     let _ = cudaq_pulse::compiler::CompiledKernel::mlir;
     let _ = cudaq_pulse::compiler::CompiledKernel::parameters;
+    let _ = cudaq_pulse::compiler::Scheduled::clocks;
     let _ = cudaq_pulse::compiler::Scheduled::detail;
     let _ = cudaq_pulse::compiler::Scheduled::duration;
     let _ = cudaq_pulse::compiler::Scheduled::exposure;
+    let _ = cudaq_pulse::compiler::Scheduled::fine_delays;
     let _ = cudaq_pulse::compiler::Scheduled::mlir;
     let _ = cudaq_pulse::compiler::Scheduled::replace_idle_rules;
     let _ = cudaq_pulse::compiler::Scheduled::segments;
@@ -584,10 +589,16 @@ fn parity_public_fields() {
         let _ = &record.first_start_cycles;
     };
     let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.free_lines;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
         let _ = &record.function;
     };
     let _ = |record: &cudaq_pulse::TimingBreak| {
         let _ = &record.held_lines;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.trips;
     };
     let _ = |record: &cudaq_pulse::ToneChange| {
         let _ = &record.change;

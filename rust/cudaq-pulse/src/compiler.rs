@@ -22,12 +22,14 @@ use crate::{
 
 mod backend_limits;
 mod backend_readiness;
+mod clocks;
 mod idle;
 mod load;
 mod schedule_usage;
 mod shot;
 mod static_cache;
 
+pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
@@ -467,6 +469,20 @@ impl Scheduled {
 
     pub(crate) fn target(&self) -> &Target {
         &self.target.target
+    }
+
+    /// The output fine delay in nanoseconds by line role and physical carrier.
+    ///
+    /// A declared delay that resolves to whole cycles has a zero entry. Returns
+    /// `None` when the target declares or applies no line delays.
+    #[doc = include_str!("python_links/compiler/Scheduled/fine_delays.md")]
+    pub fn fine_delays(&self) -> Option<BTreeMap<(crate::LineRole, i64), f64>> {
+        let target = self.target();
+        let mut delays: BTreeMap<_, _> = target.native_control().line_fine_delays().collect();
+        for line in target.declared_delay_lines() {
+            delays.entry(line).or_insert(0.0);
+        }
+        (!delays.is_empty()).then_some(delays)
     }
 
     pub(crate) fn simulation_schedule(&self) -> &ScheduleOptions<'static> {
