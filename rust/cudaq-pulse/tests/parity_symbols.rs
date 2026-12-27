@@ -171,6 +171,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Timing::exact;
     let _ = cudaq_pulse::TimingBreak::bounds_cycles;
     let _ = cudaq_pulse::TimingBreak::shift_cycles;
+    let _ = cudaq_pulse::TimingBreak::source_file;
+    let _ = cudaq_pulse::TimingBreak::source_line;
     let _ = cudaq_pulse::TimingBreak::wait_line;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
