@@ -411,27 +411,38 @@ impl Circuit {
         &self,
         frequency_hz: f64,
     ) -> Result<Option<f64>, dressing::SpectrumError> {
-        let (mut low, mut high) = (0.0, 0.5);
-        let f_low = self.raw_transition(low)?.0;
-        let f_high = self.raw_transition(high)?.0;
-        for (flux, edge) in [(low, f_low), (high, f_high)] {
-            if (frequency_hz - edge).abs() < 1.0 {
-                return Ok(Some(flux));
-            }
-        }
-        if !(f_low.min(f_high)..=f_low.max(f_high)).contains(&frequency_hz) {
-            return Ok(None);
-        }
-        while high - low > 1e-9 {
-            let mid = 0.5 * (low + high);
-            if (self.raw_transition(mid)?.0 - frequency_hz) * (f_low - frequency_hz) > 0.0 {
-                low = mid;
-            } else {
-                high = mid;
-            }
-        }
-        Ok(Some(0.5 * (low + high)))
+        invert_flux(|flux| Ok(self.raw_transition(flux)?.0), frequency_hz, 1e-9)
     }
+}
+
+pub(super) fn invert_flux<E>(
+    frequency: impl Fn(f64) -> Result<f64, E>,
+    frequency_hz: f64,
+    tolerance: f64,
+) -> Result<Option<f64>, E> {
+    let (mut low, mut high) = (0.0, 0.5);
+    let f_low = frequency(low)?;
+    let f_high = frequency(high)?;
+    for (flux, edge) in [(low, f_low), (high, f_high)] {
+        if (frequency_hz - edge).abs() < 1.0 {
+            return Ok(Some(flux));
+        }
+    }
+    if !(f_low.min(f_high)..=f_low.max(f_high)).contains(&frequency_hz) {
+        return Ok(None);
+    }
+    while high - low > tolerance {
+        let mid = 0.5 * (low + high);
+        if mid == low || mid == high {
+            break;
+        }
+        if (frequency(mid)? - frequency_hz) * (f_low - frequency_hz) > 0.0 {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Ok(Some(0.5 * (low + high)))
 }
 
 #[derive(Clone, Debug)]

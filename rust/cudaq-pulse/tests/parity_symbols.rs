@@ -123,13 +123,14 @@ pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol116;
 pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol117;
 pub use cudaq_pulse::system::tuning::FluxTuning as Symbol118;
 pub use cudaq_pulse::system::tuning::Table as Symbol119;
-pub use cudaq_pulse::units::MS as Symbol120;
-pub use cudaq_pulse::units::NS as Symbol121;
-pub use cudaq_pulse::units::RoundDirection as Symbol122;
-pub use cudaq_pulse::units::S as Symbol123;
-pub use cudaq_pulse::units::Time as Symbol124;
-pub use cudaq_pulse::units::US as Symbol125;
-pub use cudaq_pulse::wire::dispatch_key as Symbol126;
+pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol120;
+pub use cudaq_pulse::units::MS as Symbol121;
+pub use cudaq_pulse::units::NS as Symbol122;
+pub use cudaq_pulse::units::RoundDirection as Symbol123;
+pub use cudaq_pulse::units::S as Symbol124;
+pub use cudaq_pulse::units::Time as Symbol125;
+pub use cudaq_pulse::units::US as Symbol126;
+pub use cudaq_pulse::wire::dispatch_key as Symbol127;
 
 #[test]
 fn parity_value_symbols() {
@@ -397,6 +398,19 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::Table::amplitudes;
     let _ = cudaq_pulse::system::tuning::Table::source;
     let _ = cudaq_pulse::system::tuning::Table::values;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::anharmonicity_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::asymmetry;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::charge_matrix;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::ec_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::eigensystem;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::ej_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::ej_max_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::f01_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::f12_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::flux_curvature_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::flux_for_f01;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::flux_for_f12;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::label;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
     let _ = cudaq_pulse::wire::Request::decode;

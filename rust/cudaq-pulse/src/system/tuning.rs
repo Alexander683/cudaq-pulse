@@ -13,7 +13,9 @@ use crate::{
     simulation::Complex64,
 };
 
+mod circuit;
 mod flux;
+pub use circuit::TransmonCircuit;
 pub use flux::FluxTuning;
 
 /// A tuning curve could not be constructed or evaluated.
@@ -41,6 +43,8 @@ pub enum TuningError {
     FrequencyOutsideRange(f64),
     /// The circuit spectrum could not be computed.
     Spectrum(String),
+    /// A circuit eigensystem requested more or fewer charge-basis levels than available.
+    InvalidLevelCount(usize),
     /// A requested drive amplitude lies outside the measured curve.
     OutsideTable {
         /// The amplitude on the table's real axis.
@@ -69,6 +73,9 @@ impl fmt::Display for TuningError {
                 write!(f, "{} Hz is outside the tuning range", PythonFloat(*hz))
             }
             Self::Spectrum(message) => f.write_str(message),
+            Self::InvalidLevelCount(level_count) => {
+                write!(f, "invalid circuit level count {level_count}")
+            }
             Self::OutsideTable {
                 amplitude,
                 minimum,

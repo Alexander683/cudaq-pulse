@@ -5,7 +5,9 @@ use cudaq_pulse::{
     simulation::Complex64,
     system::{
         QuantumSystem, SystemError,
-        tuning::{CouplingControl, ExchangeControl, FluxTuning, Table, TuningError},
+        tuning::{
+            CouplingControl, ExchangeControl, FluxTuning, Table, TransmonCircuit, TuningError,
+        },
     },
 };
 use serde::Deserialize;
@@ -23,6 +25,7 @@ struct Oracle {
     phased: Vec<[f64; 4]>,
     system: SystemOracle,
     flux: FluxOracle,
+    circuit: CircuitOracle,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +58,70 @@ struct FluxFields {
     ej_max_hz: f64,
     asymmetry: f64,
     idle_flux: f64,
+}
+
+#[derive(Deserialize)]
+struct CircuitOracle {
+    display: String,
+    flux: f64,
+    energies: Vec<f64>,
+    charge: Vec<Vec<f64>>,
+    ej_hz: f64,
+    f01_hz: f64,
+    f12_hz: f64,
+    anharmonicity_hz: f64,
+    curvature: f64,
+    inverse: [f64; 2],
+}
+
+#[test]
+fn transmon_charge_basis_matches_python() -> Result<(), Box<dyn std::error::Error>> {
+    let oracle: Oracle =
+        serde_json::from_str(include_str!("../../../tests/parity/tuning_curves.json"))?;
+    let fields = oracle.flux.fields;
+    let expected = oracle.circuit;
+    let circuit = TransmonCircuit::new(fields.ec_hz, fields.ej_max_hz, fields.asymmetry, "D4")?;
+    assert_eq!(circuit.ec_hz(), fields.ec_hz);
+    assert_eq!(circuit.ej_max_hz(), fields.ej_max_hz);
+    assert_eq!(circuit.asymmetry(), fields.asymmetry);
+    assert_eq!(circuit.label(), "D4");
+    assert_eq!(circuit.to_string(), expected.display);
+    let flux = expected.flux;
+    let (energies, charge) = circuit.eigensystem(flux, 5)?;
+    assert_eq!(energies.len(), expected.energies.len());
+    assert_eq!(charge.len(), expected.charge.len());
+    for (observed, expected) in energies.into_iter().zip(expected.energies) {
+        assert!((observed - expected).abs() < 0.01);
+    }
+    for (observed, expected) in charge.iter().zip(expected.charge) {
+        assert_eq!(observed.len(), expected.len());
+        for (observed, expected) in observed.iter().zip(expected) {
+            assert!((observed - expected).abs() < 1e-9);
+        }
+    }
+    assert_eq!(circuit.charge_matrix(flux, 5)?, charge);
+    assert!((circuit.ej_hz(flux)? - expected.ej_hz).abs() < 0.01);
+    assert!((circuit.f01_hz(flux)? - expected.f01_hz).abs() < 0.01);
+    assert!((circuit.f12_hz(flux)? - expected.f12_hz).abs() < 0.01);
+    assert!((circuit.anharmonicity_hz(flux)? - expected.anharmonicity_hz).abs() < 0.01);
+    let curvature = circuit.flux_curvature_hz(flux, 1e-3)?;
+    // Taking the second difference magnifies eigensolver rounding by 1/step².
+    assert!(
+        (curvature - expected.curvature).abs() < expected.curvature.abs() * 1e-8,
+        "curvature {curvature} vs {}",
+        expected.curvature
+    );
+    assert!((circuit.flux_for_f01(expected.f01_hz, 1e-9)? - expected.inverse[0]).abs() < 1e-9);
+    assert!((circuit.flux_for_f12(expected.f12_hz, 1e-9)? - expected.inverse[1]).abs() < 1e-9);
+    assert_eq!(
+        circuit.eigensystem(flux, 0),
+        Err(TuningError::InvalidLevelCount(0))
+    );
+    assert_eq!(
+        circuit.flux_for_f01(5e9, 0.0),
+        Err(TuningError::InvalidFluxParameter("tol"))
+    );
+    Ok(())
 }
 
 #[test]

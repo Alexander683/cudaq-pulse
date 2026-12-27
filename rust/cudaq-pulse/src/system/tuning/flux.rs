@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::{TuningError, write_source};
+use super::{TuningError, circuit::validated_circuit, write_source};
 use crate::{
     formatting::PythonFloat,
     system::{dressing, measurement::Circuit},
@@ -27,22 +27,12 @@ impl FluxTuning {
         idle_flux: f64,
         source: impl Into<String>,
     ) -> Result<Self, TuningError> {
-        for (field, valid) in [
-            ("ec_hz", ec_hz.is_finite() && ec_hz > 0.0),
-            ("ej_max_hz", ej_max_hz.is_finite() && ej_max_hz > 0.0),
-            ("asymmetry", (0.0..=1.0).contains(&asymmetry)),
-            ("idle_flux", (0.0..=0.5).contains(&idle_flux)),
-        ] {
-            if !valid {
-                return Err(TuningError::InvalidFluxParameter(field));
-            }
+        let circuit = validated_circuit(ec_hz, ej_max_hz, asymmetry)?;
+        if !(0.0..=0.5).contains(&idle_flux) {
+            return Err(TuningError::InvalidFluxParameter("idle_flux"));
         }
         Ok(Self {
-            circuit: Circuit {
-                ec_hz,
-                ej_max_hz,
-                asymmetry,
-            },
+            circuit,
             idle_flux,
             source: source.into(),
         })

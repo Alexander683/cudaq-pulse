@@ -295,13 +295,14 @@ fn jacobi(mut matrix: Matrix) -> Result<Eigensystem, SpectrumError> {
 }
 
 const CHARGE_CUTOFF: usize = 25;
+pub(super) const TRANSMON_CHARGE_STATES: usize = 2 * CHARGE_CUTOFF + 1;
 
 fn charge(index: usize) -> f64 {
     index as f64 - CHARGE_CUTOFF as f64
 }
 
 fn transmon_eigensystem(ec_hz: f64, ej_hz: f64) -> Result<Eigensystem, SpectrumError> {
-    let dimension = 2 * CHARGE_CUTOFF + 1;
+    let dimension = TRANSMON_CHARGE_STATES;
     let mut matrix = Matrix::zeros(dimension)?;
     let link = -0.5 * ej_hz;
     for index in 0..dimension {
@@ -338,16 +339,24 @@ pub(super) fn transmon_transition(ec_hz: f64, ej_hz: f64) -> Result<(f64, f64), 
 
 /// The first transition and the anharmonicity in hertz.
 pub(super) fn transmon_tuning(ec_hz: f64, ej_hz: f64) -> Result<(f64, f64), SpectrumError> {
+    let [first, second] = transmon_energies(ec_hz, ej_hz)?;
+    let anharmonicity = second - 2.0 * first;
+    if !anharmonicity.is_finite() {
+        return Err(SpectrumError::NonFinite);
+    }
+    Ok((first, anharmonicity))
+}
+
+pub(super) fn transmon_energies(ec_hz: f64, ej_hz: f64) -> Result<[f64; 2], SpectrumError> {
     let spectrum = transmon_eigensystem(ec_hz, ej_hz)?;
     let order = spectrum.sorted_columns();
     let ground = spectrum.values[order[0]];
     let first = spectrum.values[order[1]] - ground;
     let second = spectrum.values[order[2]] - ground;
-    let anharmonicity = second - 2.0 * first;
-    if !first.is_finite() || !anharmonicity.is_finite() {
-        return Err(SpectrumError::NonFinite);
+    if first.is_finite() && second.is_finite() {
+        return Ok([first, second]);
     }
-    Ok((first, anharmonicity))
+    Err(SpectrumError::NonFinite)
 }
 
 fn transmon_charge_basis(
@@ -378,6 +387,20 @@ fn transmon_charge_basis(
         }
     }
     Ok((energies, elements))
+}
+
+pub(super) fn transmon_charge_data(
+    ec_hz: f64,
+    ej_hz: f64,
+    level_count: usize,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), SpectrumError> {
+    let (energies, matrix) = transmon_charge_basis(ec_hz, ej_hz, level_count)?;
+    let rows = matrix
+        .data
+        .chunks_exact(level_count)
+        .map(<[f64]>::to_vec)
+        .collect();
+    Ok((energies, rows))
 }
 
 /// The idle ZZ of a pair with five levels per transmon and charge coupling.

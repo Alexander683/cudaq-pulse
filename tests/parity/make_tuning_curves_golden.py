@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
+from cudaq_pulse.quantum_systems.transmon_model import TransmonCircuit
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
 
 FLUX = {"ec_hz": 1.65e8, "ej_max_hz": 2.6e10, "asymmetry": 0.47, "idle_flux": 0.5}
@@ -83,6 +84,26 @@ def system_case():
     }
 
 
+def circuit_case():
+    circuit = TransmonCircuit(FLUX["ec_hz"], FLUX["ej_max_hz"], FLUX["asymmetry"], "D4")
+    flux = 0.25
+    energies, charge = circuit.eigensystem(flux, 5)
+    f01 = circuit.f01_hz(flux)
+    f12 = circuit.f12_hz(flux)
+    return {
+        "display": repr(circuit),
+        "flux": flux,
+        "energies": energies.tolist(),
+        "charge": charge.tolist(),
+        "ej_hz": circuit.ej_hz(flux),
+        "f01_hz": f01,
+        "f12_hz": f12,
+        "anharmonicity_hz": circuit.anharmonicity_hz(flux),
+        "curvature": circuit.flux_curvature_hz(flux),
+        "inverse": [circuit.flux_for_f01(f01), circuit.flux_for_f12(f12)],
+    }
+
+
 def capture():
     amplitudes = [-1.0, 0.0, 0.5, 1.0]
     samples = [-2e6, 0.25, 2e6, 6e6]
@@ -118,6 +139,7 @@ def capture():
         "phased": phased,
         "system": system_case(),
         "flux": {"fields": FLUX, "display": repr(flux), "points": flux_points},
+        "circuit": circuit_case(),
     }
 
 
