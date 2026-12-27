@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{BuildError, BuildResult, Cond, Condition, Expr};
+use super::{
+    BuildError, BuildResult, Cond, Condition, ConditionKind, Expr, KernelReturn, Measurement,
+    ReturnSources, ShotRecord,
+};
 
 const MAX_OUTCOMES: usize = 64;
 
@@ -33,6 +36,40 @@ impl<T> Clone for Chosen<T> {
         Self {
             node: Arc::clone(&self.node),
             outcomes: self.outcomes,
+        }
+    }
+}
+
+impl<T: KernelReturn> KernelReturn for Chosen<T> {
+    type Shot = T::Shot;
+
+    fn validate(&self, sources: &ReturnSources) -> BuildResult<()> {
+        match self.node.as_ref() {
+            Choice::Value(value) => value.validate(sources),
+            Choice::Select { condition, yes, no } => {
+                if condition.kind != ConditionKind::Measurement || condition.stand_in {
+                    return Err(BuildError::InvalidInput(
+                        "a kernel return can choose values only from top-level measurements",
+                    ));
+                }
+                sources.measurement(Measurement(condition.value))?;
+                yes.validate(sources)?;
+                no.validate(sources)
+            }
+        }
+    }
+
+    fn resolve(&self, shot: &ShotRecord<'_>) -> Self::Shot {
+        match self.node.as_ref() {
+            Choice::Value(value) => value.resolve(shot),
+            Choice::Select { condition, yes, no } => {
+                let arm = if shot.measurement(Measurement(condition.value)) != 0 {
+                    yes
+                } else {
+                    no
+                };
+                arm.resolve(shot)
+            }
         }
     }
 }

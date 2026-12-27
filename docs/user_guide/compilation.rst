@@ -165,6 +165,12 @@ in place of each number:
 
 .. lang-only:: rust
 
+   The return type describes the value of one shot. ``run_shot`` returns that
+   value directly. ``simulate_returned`` collects one value per sampled shot
+   alongside the simulation records.
+
+.. lang-only:: rust
+
    Rust forms the result from each row of ``SimulationResult::records``.
    The Rust and Python samplers use different random streams, so their
    counts agree statistically for the same input program.
@@ -549,8 +555,14 @@ is idle over the whole window:
        pulse.IdleReplacement(hold, threshold=40, qudits=[qs.qudits[0]])
    )
 
-.. rust-code:: waived
-   :reason: A fill that drives both the selected carrier and its neighbour needs multi-carrier idle replacement. Rust fills use the selected carrier's drive line.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_other_carrier
+
+.. lang-only:: rust
+
+   This Rust example uses two ordinary drive lines already present in the
+   flat schedule. The fill runs when both carriers are idle over the anchor's
+   entire window.
 
 Every line the fill plays on starts the window where the qudit's own line
 does, and ends it there too (the lines meet in a ``sync`` at both ends). The
