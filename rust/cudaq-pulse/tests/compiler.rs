@@ -80,6 +80,28 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
 }
 
 #[test]
+fn specialization_fuses_two_drives_using_the_same_square() {
+    let target = Target::from_json(TARGET).unwrap();
+    let amplitude = Param::<f64>::new(0, "amplitude");
+    let kernel = Kernel::new("adjacent_drives", &target, |builder| {
+        let qudit = builder.qudit(0)?;
+        let mut line = builder.drive_line(&qudit)?;
+        let pulse = builder.square(40, amplitude.expr())?;
+        builder.drive(&mut line, pulse)?;
+        builder.drive(&mut line, pulse)
+    })
+    .unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let scheduled = compiled.lower(&[Argument::Float(0.125)]).unwrap();
+    let events = scheduled.events(10).unwrap();
+    assert_eq!(events.root_events().len(), 1);
+    assert!(matches!(
+        &events.root_events()[0].kind,
+        EventKind::Timed { kind, duration_cycles: Some(80), .. } if kind == "drive"
+    ));
+}
+
+#[test]
 fn specialization_cache_tracks_numeric_values_placements_and_evictions() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]
