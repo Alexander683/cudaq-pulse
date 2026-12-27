@@ -475,6 +475,7 @@ impl Scheduled {
     ///
     /// A declared delay that resolves to whole cycles has a zero entry. Returns
     /// `None` when the target declares or applies no line delays.
+    #[doc = include_str!("python_links/compiler/Scheduled/fine_delays.md")]
     pub fn fine_delays(&self) -> Option<BTreeMap<(crate::LineRole, i64), f64>> {
         let target = self.target();
         let mut delays: BTreeMap<_, _> = target.native_control().line_fine_delays().collect();

@@ -555,7 +555,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.Qudit.quantum_system" = { status = "done", rust = "cudaq_pulse::system::QuditHandle::system", test = "rust/cudaq-pulse/tests/quantum_system_display.rs::quantum_system_display_uses_the_logical_layout", rust_kind = "value", milestone = "M4b" }
 "cudaq_pulse.ScheduledKernel.carriers" = { status = "pending" }
 "cudaq_pulse.ScheduledKernel.clocks" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::clocks", test = "rust/cudaq-pulse/tests/scheduled_clocks.rs::scheduled_clock_plans_match_python_targets", rust_kind = "value" }
-"cudaq_pulse.ScheduledKernel.fine_delays" = { status = "pending" }
+"cudaq_pulse.ScheduledKernel.fine_delays" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::fine_delays", test = "rust/cudaq-pulse/tests/scheduled_fine_delays.rs::scheduled_fine_delays_match_python_for_drive_and_readout_lines", rust_kind = "value" }
 "cudaq_pulse.SimulationResult.acceptance" = { status = "done", rust = "cudaq_pulse::SimulationResult::acceptance", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.branches" = { status = "done", rust = "cudaq_pulse::SimulationResult::branches", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.code_state" = { status = "done", rust = "cudaq_pulse::simulation::SimulationResult::code_state", test = "examples/rust/cat/stabilized_cat.rs::main", rust_kind = "value", milestone = "M6", options = { "qudit" = { status = "pending" } } }
@@ -849,7 +849,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 # transport, and random-service manifest fields have separate parity work.
 "cudaq_pulse.compiler.ScheduledKernel.export_to_emulator" = { status = "done", rust = "cudaq_pulse::Scheduled::export_emulator", test = "rust/cudaq-pulse/tests/export.rs::emulator_artifacts_match_python_canonical_bytes", rust_kind = "value", milestone = "M11", options = { "controller" = { status = "done", rust = "controller", test = "rust/cudaq-pulse/tests/export.rs::emulator_artifacts_match_python_canonical_bytes" } } }
 "cudaq_pulse.compiler.ScheduledKernel.exposure" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::exposure", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_reads_the_current_compiled_module; rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "value", milestone = "M5" }
-"cudaq_pulse.compiler.ScheduledKernel.fine_delays" = { status = "pending" }
+"cudaq_pulse.compiler.ScheduledKernel.fine_delays" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::fine_delays", test = "rust/cudaq-pulse/tests/scheduled_fine_delays.rs::scheduled_fine_delays_match_python_for_drive_and_readout_lines", rust_kind = "value" }
 "cudaq_pulse.compiler.ScheduledKernel.generic" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.idle_windows" = { status = "done", rust = "cudaq_pulse::compiler::IdleOutcome::windows", test = "rust/cudaq-pulse/tests/exposure.rs::disjoint_idle_rules_match_python_in_one_schedule; rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python", rust_kind = "field", milestone = "M5" }
 "cudaq_pulse.compiler.ScheduledKernel.lines" = { status = "pending" }
