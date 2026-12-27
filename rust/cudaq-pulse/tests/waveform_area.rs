@@ -160,6 +160,7 @@ struct NonlinearAreaCase {
     sigma: Option<f64>,
     params: BTreeMap<String, f64>,
     frequency_hz: f64,
+    duration_cycles: i64,
 }
 
 #[kernel]
@@ -208,10 +209,16 @@ fn nonlinear_area_solves_and_refusals_match_python() -> Result<(), Box<dyn std::
         serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
     let fixture = fixture.nonlinear_area_solves;
     let mut system = QuantumSystem::from_dict(&fixture.system)?;
+    let uncalibrated = system.clone();
     system.set_rabi_response(0, |amplitude, qudit, transition| {
         assert_eq!(qudit.index, 0);
         amplitude.tanh() * if transition == [1, 2] { 2.0 } else { 1.0 }
     })?;
+    assert_ne!(system.qudit_handle(0)?, uncalibrated.qudit_handle(0)?);
+    let mut calibrated_clone = system.clone();
+    assert_eq!(system.qudit_handle(0)?, calibrated_clone.qudit_handle(0)?);
+    calibrated_clone.set_rabi_response(0, |amplitude, _, _| 2.0 * amplitude.tanh())?;
+    assert_ne!(system.qudit_handle(0)?, calibrated_clone.qudit_handle(0)?);
     let target = system.target()?;
     let export = ExportOptions::new(system.name(), &target);
     for case in fixture.cases {
@@ -263,6 +270,11 @@ fn nonlinear_area_solves_and_refusals_match_python() -> Result<(), Box<dyn std::
         let [event] = result.events.as_slice() else {
             panic!("one drive for each nonlinear area case");
         };
+        assert_eq!(
+            event.duration_cycles, case.duration_cycles,
+            "{}",
+            case.shape
+        );
         assert!((event.frequency_hz - case.frequency_hz).abs() <= 1e-12 * case.frequency_hz);
         assert_eq!(event.waveform.shape, case.shape);
         assert_eq!(event.waveform.params.len(), case.params.len());

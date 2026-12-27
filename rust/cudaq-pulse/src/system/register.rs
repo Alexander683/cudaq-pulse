@@ -65,7 +65,12 @@ impl<'a> QuditHandle<'a> {
     }
 
     fn same_system(self, other: Self) -> bool {
-        std::ptr::eq(self.system, other.system) || self.system.as_dict() == other.system.as_dict()
+        std::ptr::eq(self.system, other.system)
+            || (self
+                .system
+                .rabi_responses()
+                .same_as(other.system.rabi_responses())
+                && self.system.as_dict() == other.system.as_dict())
     }
 }
 

@@ -191,6 +191,27 @@ impl fmt::Debug for RabiResponse {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RabiResponses(Option<Arc<BTreeMap<i64, RabiResponse>>>);
+
+impl RabiResponses {
+    fn insert(&mut self, carrier: i64, response: RabiResponse) {
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).insert(carrier, response);
+    }
+
+    pub(crate) fn get(&self, carrier: i64) -> Option<&RabiResponse> {
+        self.0.as_ref()?.get(&carrier)
+    }
+
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
 /// One stage of a readout receiver's amplifier chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/Amplifier.md")]
@@ -502,7 +523,7 @@ pub struct QuantumSystem {
     link_order: Vec<String>,
     definitions: BTreeMap<String, String>,
     source_calibration: Option<Arc<SourceCalibration>>,
-    rabi_responses: Arc<BTreeMap<i64, RabiResponse>>,
+    rabi_responses: RabiResponses,
     compile_data: CompileData,
 }
 
@@ -529,8 +550,7 @@ impl QuantumSystem {
             SystemError::Definition(vec![Problem {
                 path: format!("qudits[{carrier}].drive"),
                 kind: ProblemKind::Invalid,
-                explanation: "cannot register a Rabi response for an unknown physical carrier"
-                    .into(),
+                message: "cannot register a Rabi response for an unknown physical carrier".into(),
                 fix: None,
             }])
         })?;
@@ -538,7 +558,7 @@ impl QuantumSystem {
             .anharmonicity_hz
             .filter(|&hz| hz != 0.0)
             .map(|hz| std::f64::consts::TAU * hz * 1e-9);
-        Arc::make_mut(&mut self.rabi_responses).insert(
+        self.rabi_responses.insert(
             carrier,
             RabiResponse {
                 callback: Arc::new(move |amplitude, transition| {
@@ -550,7 +570,7 @@ impl QuantumSystem {
         Ok(())
     }
 
-    pub(crate) fn rabi_responses(&self) -> &Arc<BTreeMap<i64, RabiResponse>> {
+    pub(crate) fn rabi_responses(&self) -> &RabiResponses {
         &self.rabi_responses
     }
 

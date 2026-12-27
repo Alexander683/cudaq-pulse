@@ -2163,7 +2163,8 @@
           "amplitude": -0.08352704233158306,
           "amplitude_imag": 0.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "square",
@@ -2176,7 +2177,8 @@
           "amplitude": 3.111507638930571e-61,
           "amplitude_imag": 0.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "square",
@@ -2189,7 +2191,8 @@
           "amplitude": 0.08352704233158306,
           "amplitude_imag": 0.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "square",
@@ -2202,7 +2205,8 @@
           "amplitude": -0.2938933324510594,
           "amplitude_imag": 0.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 14
       },
       {
         "shape": "square",
@@ -2215,7 +2219,8 @@
           "amplitude": 3.111507638930571e-61,
           "amplitude_imag": 0.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 1
       },
       {
         "shape": "square",
@@ -2228,7 +2233,8 @@
           "amplitude": 0.2938933324510594,
           "amplitude_imag": 0.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 14
       },
       {
         "shape": "cosine",
@@ -2240,7 +2246,8 @@
           "duration": 28.0,
           "amplitude": -0.2906998136648763
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 28
       },
       {
         "shape": "cosine",
@@ -2252,7 +2259,8 @@
           "duration": 28.0,
           "amplitude": 3.111507638930571e-61
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 28
       },
       {
         "shape": "cosine",
@@ -2264,7 +2272,8 @@
           "duration": 28.0,
           "amplitude": 0.2906998136648763
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 28
       },
       {
         "shape": "gaussian",
@@ -2277,7 +2286,8 @@
           "amplitude": -0.13986778212786616,
           "sigma": 12.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "gaussian",
@@ -2290,7 +2300,8 @@
           "amplitude": 3.111507638930571e-61,
           "sigma": 12.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "gaussian",
@@ -2303,7 +2314,8 @@
           "amplitude": 0.13986778212786616,
           "sigma": 12.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "gaussian",
@@ -2316,7 +2328,8 @@
           "amplitude": -0.3881532329639984,
           "sigma": 16.5
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 11
       },
       {
         "shape": "gaussian",
@@ -2329,7 +2342,8 @@
           "amplitude": 3.111507638930571e-61,
           "sigma": 16.5
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 1
       },
       {
         "shape": "gaussian",
@@ -2342,7 +2356,8 @@
           "amplitude": 0.3881532329639984,
           "sigma": 16.5
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 11
       },
       {
         "shape": "tanh_ramp",
@@ -2355,7 +2370,8 @@
           "amplitude": -0.16766095527754638,
           "sigma": 12.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "tanh_ramp",
@@ -2368,7 +2384,8 @@
           "amplitude": 3.111507638930571e-61,
           "sigma": 12.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "tanh_ramp",
@@ -2381,7 +2398,8 @@
           "amplitude": 0.16766095527754638,
           "sigma": 12.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "gaussian_square",
@@ -2395,7 +2413,8 @@
           "sigma": 4.0,
           "risefall": 8.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 19
       },
       {
         "shape": "gaussian_square",
@@ -2409,7 +2428,8 @@
           "sigma": 4.0,
           "risefall": 8.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 16
       },
       {
         "shape": "gaussian_square",
@@ -2423,7 +2443,8 @@
           "sigma": 4.0,
           "risefall": 8.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 19
       },
       {
         "shape": "gaussian_square",
@@ -2437,7 +2458,8 @@
           "sigma": 20.0,
           "risefall": 40.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 80
       },
       {
         "shape": "gaussian_square",
@@ -2451,7 +2473,8 @@
           "sigma": 20.0,
           "risefall": 40.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 80
       },
       {
         "shape": "gaussian_square",
@@ -2465,7 +2488,8 @@
           "sigma": 20.0,
           "risefall": 40.0
         },
-        "frequency_hz": 5000000000.0
+        "frequency_hz": 5000000000.0,
+        "duration_cycles": 80
       },
       {
         "shape": "drag",
@@ -2479,7 +2503,8 @@
           "sigma": 12.0,
           "beta": -3.25
         },
-        "frequency_hz": 4800000000.0
+        "frequency_hz": 4800000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "drag",
@@ -2493,7 +2518,8 @@
           "sigma": 12.0,
           "beta": -3.25
         },
-        "frequency_hz": 4800000000.0
+        "frequency_hz": 4800000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "drag",
@@ -2507,7 +2533,8 @@
           "sigma": 12.0,
           "beta": -3.25
         },
-        "frequency_hz": 4800000000.0
+        "frequency_hz": 4800000000.0,
+        "duration_cycles": 48
       },
       {
         "shape": "drag",
@@ -2521,7 +2548,8 @@
           "sigma": 16.75,
           "beta": 1.5915494309189535
         },
-        "frequency_hz": 4800000000.0
+        "frequency_hz": 4800000000.0,
+        "duration_cycles": 67
       },
       {
         "shape": "drag",
@@ -2535,7 +2563,8 @@
           "sigma": 16.75,
           "beta": 1.5915494309189535
         },
-        "frequency_hz": 4800000000.0
+        "frequency_hz": 4800000000.0,
+        "duration_cycles": 67
       },
       {
         "shape": "drag",
@@ -2549,7 +2578,8 @@
           "sigma": 16.75,
           "beta": 1.5915494309189535
         },
-        "frequency_hz": 4800000000.0
+        "frequency_hz": 4800000000.0,
+        "duration_cycles": 67
       }
     ]
   },

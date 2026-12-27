@@ -228,7 +228,7 @@ pub struct Target {
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     // The physical drive model is supplied by the system, outside the target document.
     linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
-    rabi_responses: Arc<BTreeMap<i64, crate::system::RabiResponse>>,
+    rabi_responses: crate::system::RabiResponses,
 }
 
 #[derive(Clone, Debug)]
@@ -324,7 +324,7 @@ impl Target {
     }
 
     pub(crate) fn rabi_response(&self, carrier: i64) -> Option<&crate::system::RabiResponse> {
-        self.rabi_responses.get(&carrier)
+        self.rabi_responses.get(carrier)
     }
 
     pub(crate) fn default_linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
@@ -653,8 +653,7 @@ impl Target {
 
     pub(crate) fn same_recording_document(&self, other: &Self) -> bool {
         (Arc::ptr_eq(&self.data, &other.data) || self.data.document == other.data.document)
-            && ((self.rabi_responses.is_empty() && other.rabi_responses.is_empty())
-                || Arc::ptr_eq(&self.rabi_responses, &other.rabi_responses))
+            && self.rabi_responses.same_as(&other.rabi_responses)
     }
 
     /// The program clock in GHz.

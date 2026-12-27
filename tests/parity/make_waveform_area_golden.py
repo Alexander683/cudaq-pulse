@@ -297,6 +297,7 @@ def nonlinear_area_solves():
                     "sigma": sigma,
                     "params": event["waveform"]["params"],
                     "frequency_hz": event["frequency_hz"],
+                    "duration_cycles": event["duration_cycles"],
                 }
             )
     return {"system": source, "cases": cases}
