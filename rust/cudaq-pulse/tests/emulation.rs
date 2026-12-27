@@ -7,8 +7,8 @@ use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
     CompileOptions, Error, ErrorKind, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
-        EmulationOptions, EmulationRandom, InProcess, LinkSelector, ServiceTime, Transport,
-        emulate, emulate_with,
+        EmulationOptions, EmulationRandom, EmulationResult, InProcess, LinkSelector,
+        NumpyEmulationRandom, ServiceTime, Transport, emulate, emulate_with,
     },
     classical::qec::DecoderEndpoint,
     compile, kernel,
@@ -160,6 +160,7 @@ fn check(
     reference: &Oracle,
     program: &Scheduled,
     options: &EmulationOptions<'_>,
+    python_seed: u128,
     answer: impl Fn(f64) -> Value,
 ) {
     let mut replay = Replay {
@@ -170,6 +171,15 @@ fn check(
     let result = emulate_with(program, options, &mut channel, &mut replay).unwrap();
     assert_eq!(replay.levels.len(), 0);
     assert_eq!(replay.jitters.len(), 0);
+    check_result(&result, reference, &answer);
+
+    let mut channel = InProcess::new(options.handlers).unwrap();
+    let mut seeded = NumpyEmulationRandom::from_seed(python_seed);
+    let result = emulate_with(program, options, &mut channel, &mut seeded).unwrap();
+    check_result(&result, reference, &answer);
+}
+
+fn check_result(result: &EmulationResult, reference: &Oracle, answer: impl Fn(f64) -> Value) {
     assert_eq!(result.outcomes, reference.outcomes);
     assert_eq!(result.ends_ns, reference.ends_ns);
     assert_eq!(result.late_fraction(), reference.late_fraction);
@@ -217,7 +227,7 @@ fn decoder_emulation_matches_two_hundred_python_shots() {
         service_time: ServiceTime::None,
         ..EmulationOptions::default()
     };
-    check(reference, &program, &options, |answer| {
+    check(reference, &program, &options, 1, |answer| {
         Value::U8(vec![answer as u8])
     });
     let options = EmulationOptions {
@@ -264,7 +274,7 @@ fn bounded_reply_moves_the_rest_of_the_shot_as_in_python() {
         service_time: ServiceTime::None,
         ..EmulationOptions::default()
     };
-    check(reference, &program, &options, |answer| {
+    check(reference, &program, &options, 17, |answer| {
         Value::F64(vec![answer])
     });
 }
