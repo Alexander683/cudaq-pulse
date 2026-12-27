@@ -381,6 +381,161 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
 }
 
 #[derive(Deserialize)]
+struct OptionCase {
+    dims: Vec<usize>,
+    times_ns: [f64; 2],
+    measurements: Vec<(i64, Vec<i64>, i64, f64, f64)>,
+    branches: Vec<(Vec<i64>, f64)>,
+    density: Vec<[f64; 2]>,
+}
+
+fn check_simulation_options(result: &SimulationResult, case: &OptionCase) {
+    assert_eq!(result.dims, case.dims);
+    assert_eq!(result.times_ns, case.times_ns);
+    assert_eq!(result.measurements.len(), case.measurements.len());
+    for (measurement, (readout, iteration, qudit, start, end)) in
+        result.measurements.iter().zip(&case.measurements)
+    {
+        assert_eq!(measurement.readout, *readout);
+        assert_eq!(measurement.iteration, *iteration);
+        assert_eq!(measurement.qudit, *qudit);
+        close(measurement.start_ns, *start);
+        close(measurement.end_ns, *end);
+    }
+    assert_eq!(result.branches.len(), case.branches.len());
+    for (branch, (levels, probability)) in result.branches.iter().zip(&case.branches) {
+        assert_eq!(branch.levels, *levels);
+        close(branch.probability, *probability);
+    }
+    assert_eq!(result.density.density().len(), case.density.len());
+    for (entry, [real, imaginary]) in result.density.density().iter().zip(&case.density) {
+        close(entry.real, *real);
+        close(entry.imaginary, *imaginary);
+    }
+}
+
+#[test]
+fn simulation_options_match_python() {
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_ensemble.json"
+    ))
+    .unwrap();
+    let cases: std::collections::BTreeMap<String, OptionCase> = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_options.json"
+    ))
+    .unwrap();
+    let target = Target::from_json(fixture.target.to_string()).unwrap();
+    #[kernel]
+    fn delayed_readout() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut r = readout_line(&q)?;
+        wait(&mut r, 32)?;
+        let probe = square(32, 0.05)?;
+        readout(&mut r, probe)?;
+        Ok(())
+    }
+    let program = compile(
+        &delayed_readout(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.75_f64.sqrt()),
+    ];
+    let common = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            ..CpuProgramOptions::default()
+        },
+        initial_state_vector: Some(&state),
+        dt_ns: Some(0.05),
+        ..SimOptions::default()
+    };
+    let exact_options = SimOptions {
+        branches: BranchCoverage::All,
+        shots_count: Some(1),
+        seed: Some(17),
+        ..common
+    };
+    let exact = simulate(&program, &exact_options).unwrap();
+    check_simulation_options(&exact, &cases["exact"]);
+    let exact_records = exact.records.as_ref().unwrap();
+    assert_eq!(exact_records.len(), 1);
+    assert!(
+        exact
+            .branches
+            .iter()
+            .any(|branch| branch.levels == exact_records[0]),
+        "{exact_records:?}"
+    );
+
+    let sampled = simulate(
+        &program,
+        &SimOptions {
+            branches: BranchCoverage::Sampled,
+            ..exact_options
+        },
+    )
+    .unwrap();
+    let [branch] = sampled.branches.as_slice() else {
+        panic!("one shot must produce exactly one branch");
+    };
+    close(branch.probability, 1.0);
+    assert_eq!(
+        sampled.records.as_deref(),
+        Some(std::slice::from_ref(&branch.levels))
+    );
+    let conditioned = exact
+        .postselect(|path| path.levels == branch.levels)
+        .unwrap();
+    let sampled_density = sampled.density.density();
+    let expected_density = conditioned.density.density();
+    assert_eq!(sampled_density.len(), expected_density.len());
+    for (actual, expected) in sampled_density.iter().zip(expected_density) {
+        close(actual.real, expected.real);
+        close(actual.imaginary, expected.imaginary);
+    }
+
+    let mut initial_density = [Complex64::default(); 9];
+    initial_density[0].real = 0.25;
+    initial_density[4].real = 0.5;
+    initial_density[8].real = 0.25;
+    let mixed = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                level_counts: &[3],
+                initial_density: &initial_density,
+                ..common.program
+            },
+            initial_state_vector: None,
+            ..common
+        },
+    )
+    .unwrap();
+    check_simulation_options(&mixed, &cases["mixed"]);
+    assert!(mixed.records.is_none());
+
+    let cutoff = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                window_ns: Some([0.0, 4.0]),
+                ..common.program
+            },
+            ..common
+        },
+    )
+    .unwrap();
+    check_simulation_options(&cutoff, &cases["cutoff"]);
+    assert!(cutoff.records.is_none());
+}
+
+#[derive(Deserialize)]
 struct Postselection {
     acceptance: f64,
     expectation: [f64; 3],

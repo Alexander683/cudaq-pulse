@@ -14,6 +14,7 @@ from cudaq_pulse.ops import expectation  # noqa: F401 - resolved by the kernel t
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
 GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
+OPTIONS_GOLDEN = Path(__file__).with_name("simulation_options.json")
 SYSTEM = pulse.quantum_system(
     name="simulation-ensemble",
     clock_ghz=2.0,
@@ -63,9 +64,51 @@ def oracle(angle):
     }
 
 
+@pulse.kernel
+def delayed_readout(q):
+    r = get_readout_line(q)
+    wait(r, 32)
+    readout(r, square(32, 0.05))
+
+
+def option_results():
+    """Exercise simulation options on a schedule with a delayed measurement."""
+    program = delayed_readout.lower(SYSTEM.qudits[0])
+    state = [math.sqrt(0.25), 1j * math.sqrt(0.75)]
+    mixed = [[0.25, 0, 0], [0, 0.5, 0], [0, 0, 0.25]]
+    common = dict(levels=2, initial_state=state, shots_count=1, seed=17, dt_ns=0.05)
+    return {
+        "exact": pulse.simulate(program, branches="all", **common),
+        "sampled": pulse.simulate(program, branches="sampled", **common),
+        "mixed": pulse.simulate(
+            program, levels={SYSTEM.qudits[0]: 3}, initial_state=mixed, dt_ns=0.05
+        ),
+        "cutoff": pulse.simulate(program, levels=2, initial_state=state, t_end=4.0, dt_ns=0.05),
+    }
+
+
+def option_case(result):
+    return {
+        "dims": list(result.dims),
+        "times_ns": list(result.times_ns),
+        "measurements": [
+            [m.readout, list(m.iteration), m.qudit, m.start_ns, m.end_ns]
+            for m in result.measurements
+        ],
+        "branches": [[list(branch.levels), branch.probability] for branch in result.branches],
+        "density": [[float(z.real), float(z.imag)] for z in result.density_matrix.flat],
+    }
+
+
 if __name__ == "__main__":
     fixture = {
         "target": _target.export(SYSTEM),
         "cases": [oracle(angle) for angle in (math.pi / 3, math.pi / 2, 2.0)],
     }
     GOLDEN.write_text(json.dumps(fixture, sort_keys=True, separators=(",", ":")) + "\n")
+    option_cases = {
+        name: option_case(result) for name, result in option_results().items() if name != "sampled"
+    }
+    OPTIONS_GOLDEN.write_text(
+        json.dumps(option_cases, sort_keys=True, separators=(",", ":")) + "\n"
+    )
