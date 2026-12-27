@@ -3,11 +3,14 @@
 
 use std::{collections::BTreeMap, fmt, ops::Deref};
 
-use super::{BuildError, BuildResult, Kernel, KernelBuilder, Measurement};
+#[cfg(feature = "macros")]
+use super::KernelBuilder;
+use super::{BuildError, BuildResult, Kernel, Measurement};
 use crate::{
-    Argument, CompileError, CompileOptions, Error, SimOptions, SimulationResult, Target, compile,
-    packed_schema as packed, simulate,
+    Argument, CompileError, CompileOptions, Error, SimOptions, SimulationResult, compile, simulate,
 };
+#[cfg(feature = "macros")]
+use crate::{Target, packed_schema as packed};
 
 /// A value a kernel can materialize from a shot's measured levels.
 pub trait KernelReturn {
@@ -28,6 +31,7 @@ pub struct ReturnSources {
 }
 
 impl ReturnSources {
+    #[cfg(feature = "macros")]
     fn from_recording(builder: &KernelBuilder<'_>) -> BuildResult<Self> {
         let mut readouts = BTreeMap::new();
         let mut number = 0_i64;
@@ -284,6 +288,7 @@ impl Kernel<'_> {
 }
 
 impl<'a, R: KernelReturn> ReturningKernel<'a, R> {
+    #[cfg(feature = "macros")]
     pub(crate) fn record(
         name: &str,
         target: &'a Target,
