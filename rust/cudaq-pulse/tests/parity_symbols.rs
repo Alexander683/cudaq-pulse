@@ -108,9 +108,11 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::InvalidValue;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
+    let _ = cudaq_pulse::Scheduled::latest_end_cycles;
     let _ = cudaq_pulse::Scheduled::shot_duration;
     let _ = cudaq_pulse::SimulationResult::true_records;
     let _ = cudaq_pulse::SweepResult::shape;
+    let _ = cudaq_pulse::Timing::exact;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
@@ -344,6 +346,18 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::SimulationResult| {
         let _ = &record.times_ns;
     };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.cause;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.first_start_cycles;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.function;
+    };
+    let _ = |record: &cudaq_pulse::TimingBreak| {
+        let _ = &record.held_lines;
+    };
     let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
         let _ = &record.iteration;
     };
@@ -413,6 +427,48 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::classical::emulation::Transport| {
         let _ = &record.jitter_ns;
     };
+    let _ = |record: &cudaq_pulse::controller::ControllerUsage| {
+        let _ = &record.links;
+    };
+    let _ = |record: &cudaq_pulse::controller::FunctionUsage| {
+        let _ = &record.answer_bytes;
+    };
+    let _ = |record: &cudaq_pulse::controller::FunctionUsage| {
+        let _ = &record.calls_per_shot;
+    };
+    let _ = |record: &cudaq_pulse::controller::FunctionUsage| {
+        let _ = &record.max_latency_ns;
+    };
+    let _ = |record: &cudaq_pulse::controller::FunctionUsage| {
+        let _ = &record.request_bytes;
+    };
+    let _ = |record: &cudaq_pulse::controller::LinkUsage| {
+        let _ = &record.bytes_per_shot;
+    };
+    let _ = |record: &cudaq_pulse::controller::LinkUsage| {
+        let _ = &record.calls_per_shot;
+    };
+    let _ = |record: &cudaq_pulse::controller::LinkUsage| {
+        let _ = &record.largest_message_bytes;
+    };
+    let _ = |record: &cudaq_pulse::controller::LinkUsage| {
+        let _ = &record.peak_slots_used;
+    };
+    let _ = |record: &cudaq_pulse::controller::LinkUsage| {
+        let _ = &record.slot_bytes;
+    };
+    let _ = |record: &cudaq_pulse::controller::LinkUsage| {
+        let _ = &record.slots;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
+        let _ = &record.clock_ghz;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
+        let _ = &record.controller;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorUsage| {
+        let _ = &record.processor;
+    };
     let _ = |record: &cudaq_pulse::controller::ShotOptions| {
         let _ = &record.cut_at;
     };
@@ -436,6 +492,39 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::controller::ShotOptions| {
         let _ = &record.tones_across_programs;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.due_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.exposed_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.first_use_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.function;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.link;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.link_name;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.segment;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.submit_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.submit_duration_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.taken_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ManifestFunction| {
+        let _ = &record.dispatch_key;
     };
     let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
         let _ = &record.coupling_cycles;

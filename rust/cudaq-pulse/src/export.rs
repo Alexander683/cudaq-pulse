@@ -373,28 +373,38 @@ pub struct ControllerLink {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ControllerCall {
     /// Name of the function submitted.
+    #[doc = include_str!("python_links/export/ControllerCall/function.md")]
     pub function: String,
     /// Classical link ID used by the call.
+    #[doc = include_str!("python_links/export/ControllerCall/link.md")]
     pub link: i64,
     /// Configured name of the link, when present.
+    #[doc = include_str!("python_links/export/ControllerCall/link_name.md")]
     pub link_name: Option<String>,
     /// Instance of a link assigned to one controller.
     pub controller: Option<usize>,
     /// Timing segment containing the call.
+    #[doc = include_str!("python_links/export/ControllerCall/segment.md")]
     pub segment: usize,
     /// Scheduled submit time in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/submit_cycles.md")]
     pub submit_cycles: Option<i64>,
     /// Submit duration in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/submit_duration_cycles.md")]
     pub submit_duration_cycles: Option<i64>,
     /// Time the reply is due in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/due_cycles.md")]
     pub due_cycles: Option<i64>,
     /// Time the reply is taken in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/taken_cycles.md")]
     pub taken_cycles: Option<i64>,
     /// Time the reply is first consumed in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/first_use_cycles.md")]
     pub first_use_cycles: Option<i64>,
     /// Latest time the reply may be used to meet the schedule, in program clock cycles.
     pub deadline_cycles: Option<i64>,
     /// Exposed wait in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/exposed_cycles.md")]
     pub exposed_cycles: Option<i64>,
     /// Enclosing loop iteration coordinates, with `None` for an unspecified index.
     #[serde(default)]
@@ -416,6 +426,7 @@ pub struct ManifestFunction {
     /// Name of the classical function.
     pub name: String,
     /// Numeric request opcode used to dispatch the function.
+    #[doc = include_str!("python_links/export/ManifestFunction/dispatch_key.md")]
     pub dispatch_key: u32,
     /// Classical link ID used by the function.
     pub link: i64,

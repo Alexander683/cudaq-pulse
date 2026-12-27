@@ -26,6 +26,7 @@ pub struct Timing {
 
 impl Timing {
     /// Whether timing stays fixed while the program runs.
+    #[doc = include_str!("../python_links/Timing/exact.md")]
     pub fn exact(&self) -> bool {
         self.breaks.is_empty()
     }
@@ -84,12 +85,14 @@ pub struct TimingLine {
 #[doc = include_str!("../python_links/TimingBreak.md")]
 pub struct TimingBreak {
     /// Break kind. A variable wait uses `"wait"` and a blocking answer uses `"answer"`.
+    #[doc = include_str!("../python_links/TimingBreak/cause.md")]
     pub cause: String,
     /// Source site recorded by the kernel, when supplied.
     pub site: Option<i64>,
     /// A control line for a wait or a controller link for an answer.
     pub line_or_link: Option<i64>,
     /// Classical function that supplies the answer, when identified.
+    #[doc = include_str!("../python_links/TimingBreak/function.md")]
     pub function: String,
     /// Minimum duration of the wait in cycles.
     pub min_duration_cycles: i64,
@@ -98,8 +101,10 @@ pub struct TimingBreak {
     /// Number of executions of this point, including repetitions in surrounding loops.
     pub trips: i64,
     /// First scheduled start of the point in cycles, when available.
+    #[doc = include_str!("../python_links/TimingBreak/first_start_cycles.md")]
     pub first_start_cycles: Option<i64>,
     /// Control-line indices on the timeline that waits at this point.
+    #[doc = include_str!("../python_links/TimingBreak/held_lines.md")]
     pub held_lines: Vec<i64>,
     /// Control-line indices whose subsequent timed operations retain their placement.
     pub free_lines: Vec<i64>,

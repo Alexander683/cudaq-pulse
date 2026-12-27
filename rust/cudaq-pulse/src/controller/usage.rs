@@ -23,6 +23,7 @@ pub struct OperationObservations<'a> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ControllerUsage {
     /// Traffic and slot usage for each link instance with scheduled calls.
+    #[doc = include_str!("../python_links/controller/ControllerUsage/links.md")]
     pub links: Vec<LinkUsage>,
     /// Function usage grouped by the assigned controller and processor.
     pub processors: Vec<ProcessorUsage>,
@@ -40,19 +41,25 @@ pub struct LinkUsage {
     /// Controller instance for calls on this link, when recorded.
     pub controller: Option<usize>,
     /// Number of scheduled calls on the link in one shot.
+    #[doc = include_str!("../python_links/controller/LinkUsage/calls_per_shot.md")]
     pub calls_per_shot: usize,
     /// Sum of the scheduled submit durations in controller clock cycles.
     pub busy_cycles: i64,
     /// Maximum concurrent slot reservations, from submit until the answer is due
     /// with a minimum reservation of one cycle.
+    #[doc = include_str!("../python_links/controller/LinkUsage/peak_slots_used.md")]
     pub peak_slots_used: i64,
     /// Number of slots configured for the link.
+    #[doc = include_str!("../python_links/controller/LinkUsage/slots.md")]
     pub slots: usize,
     /// Largest request or answer size in bytes among calls on this link.
+    #[doc = include_str!("../python_links/controller/LinkUsage/largest_message_bytes.md")]
     pub largest_message_bytes: usize,
     /// Capacity of one configured link slot in bytes.
+    #[doc = include_str!("../python_links/controller/LinkUsage/slot_bytes.md")]
     pub slot_bytes: usize,
     /// Sum of request and answer sizes for every scheduled call in one shot.
+    #[doc = include_str!("../python_links/controller/LinkUsage/bytes_per_shot.md")]
     pub bytes_per_shot: usize,
     /// Smallest difference between an answer's first use and its due cycle,
     /// when at least one call has a known first-use cycle.
@@ -63,10 +70,13 @@ pub struct LinkUsage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessorUsage {
     /// Index into the target's controllers.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/controller.md")]
     pub controller: usize,
     /// Index into the controller's processors.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/processor.md")]
     pub processor: usize,
     /// Processor clock frequency in GHz used to convert cycles to nanoseconds.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/clock_ghz.md")]
     pub clock_ghz: f64,
     /// Classical functions with calls assigned to this processor.
     pub functions: Vec<FunctionUsage>,
@@ -82,12 +92,16 @@ pub struct FunctionUsage {
     /// Controller instance for these calls, when recorded.
     pub controller: Option<usize>,
     /// Number of calls to this function on this link instance in one shot.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/calls_per_shot.md")]
     pub calls_per_shot: usize,
     /// Encoded request size in bytes recorded in the manifest.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/request_bytes.md")]
     pub request_bytes: usize,
     /// Encoded answer size in bytes recorded in the manifest.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/answer_bytes.md")]
     pub answer_bytes: usize,
     /// Maximum latency in nanoseconds from the manifest's latency budget.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/max_latency_ns.md")]
     pub max_latency_ns: Option<f64>,
     /// Compute cost when a processor was resolved and at least one path was observed.
     pub observed: Option<ObservedFunctionCost>,

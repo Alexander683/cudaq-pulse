@@ -614,6 +614,7 @@ impl Scheduled {
     }
 
     /// Return the longest run time in cycles, or `None` for an unbounded wait.
+    #[doc = include_str!("python_links/Scheduled/latest_end_cycles.md")]
     pub fn latest_end_cycles(&self) -> Result<Option<i64>, Error> {
         self.timing()?.latest_end_cycles(self.duration_cycles()?)
     }
