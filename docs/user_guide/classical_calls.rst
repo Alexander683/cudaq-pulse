@@ -841,11 +841,10 @@ the age as a name of its own:
 
 .. lang-only:: rust
 
-   ``DriftParameter`` identifies an independent history. Read each history
-   with ``at(calibrated, &age)``. The Rust example plays the same compiled
-   Ramsey program each batch with the drifted frame frequency of qudit 0.
-   The readout and coupling values are available to programs that use those
-   carriers.
+   ``DriftParameter`` identifies an independent history. ``Drift::at``
+   returns the true qudit and coupling values for the batch. The Rust example
+   passes the drifted frequency of qudit 0 to the same compiled Ramsey program
+   each time. Its snapshot also exposes the readout and coupling values.
 
 Laws are keyed as ``replace`` names the values: a qudit by its index, then
 its fields (``"frequency_hz"``, ``"t1_us"``, ``"t2_star_us"``,

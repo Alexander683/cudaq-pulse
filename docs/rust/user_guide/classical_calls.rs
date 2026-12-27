@@ -19,7 +19,7 @@ use cudaq_pulse::{
     },
     system::{
         QuantumSystem,
-        drift::{DriftParameter, OrnsteinUhlenbeck, QuditParameter, RandomWalk, ReadoutParameter},
+        drift::{Drift, DriftLaw, DriftParameter, QuditParameter, ReadoutParameter},
     },
     wire::Value,
 };
@@ -757,30 +757,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:nested_drift]
     docs_snippets::region("nested_drift"); // docs:hide
+    let chip = QuantumSystem::from_spec("transmon_surface17")?;
     let hour = S.checked_scale(3600.0)?;
-    let frequency = OrnsteinUhlenbeck::seeded(
+    let drift = Drift::new(
+        [
+            (
+                DriftParameter::Qudit(0, QuditParameter::FrequencyHz),
+                DriftLaw::OrnsteinUhlenbeck {
+                    sigma: 200e3,
+                    correlation_time: S.checked_scale(10.0)?,
+                },
+            ),
+            (
+                DriftParameter::Readout(3, ReadoutParameter::DispersiveShiftHz),
+                DriftLaw::RandomWalk {
+                    sigma: 20e3,
+                    per: hour.clone(),
+                },
+            ),
+            (
+                DriftParameter::CouplingStrength([14, 4]),
+                DriftLaw::OrnsteinUhlenbeck {
+                    sigma: 5e4,
+                    correlation_time: hour,
+                },
+            ),
+        ],
         5,
-        0,
-        QuditParameter::FrequencyHz,
-        200e3,
-        S.checked_scale(10.0)?,
     )?;
-    let shift = RandomWalk::seeded(
-        5,
-        DriftParameter::Readout(3, ReadoutParameter::DispersiveShiftHz),
-        20e3,
-        hour.clone(),
-    )?;
-    let coupling =
-        OrnsteinUhlenbeck::seeded_for(5, DriftParameter::CouplingStrength([14, 4]), 5e4, hour)?;
-    let bare_calibration = 3_885_000_000.0;
+    let bare_calibration = chip.qudits()[&0].frequency.compiler_hz();
     let calibrated_frame = target.qudit_frequencies_hz()[0];
     let mut age = S.checked_scale(0.0)?;
     let batch_time = MS.checked_scale(20.0)?;
     for batch in 0..100 {
-        let true_frequency = frequency.at(bare_calibration, &age)?;
-        let true_shift = shift.at(-1_600_000.0, &age)?;
-        let true_coupling = coupling.at(5_899_389.739_822_938, &age)?;
+        let qpu = drift.at(&chip, &age)?;
+        let true_frequency = qpu.true_qudits()[&0].frequency.compiler_hz();
+        let true_shift = qpu.true_qudits()[&3]
+            .readout
+            .as_ref()
+            .and_then(|readout| readout.fields()["dispersive_shift_hz"].as_f64())
+            .ok_or("missing dispersive shift")?;
+        let true_coupling = qpu
+            .true_couplings()
+            .iter()
+            .find(|edge| matches!(edge.qudits, [4, 14] | [14, 4]))
+            .and_then(|edge| edge.strength_hz)
+            .ok_or("missing coupling strength")?;
         let offset_hz = true_frequency - bare_calibration;
         let result = simulate(
             &scheduled,
