@@ -482,6 +482,17 @@ impl Scheduled {
         &self.module
     }
 
+    pub(crate) fn simulation_carriers(&self) -> Result<Vec<i64>, Error> {
+        let mut carriers = self.module.events(-1)?.qudits_by_line;
+        carriers.retain(|carrier| *carrier >= 0);
+        if carriers.is_empty() {
+            carriers.extend_from_slice(self.shot_qudits.as_deref().unwrap_or_default());
+        }
+        carriers.sort_unstable();
+        carriers.dedup();
+        Ok(carriers)
+    }
+
     pub(crate) fn prepare_classical_loops(&self) -> Result<Option<Self>, Error> {
         let Some(source) = &self.callback_source else {
             return Ok(None);
@@ -582,6 +593,22 @@ impl Scheduled {
             self.target(),
             &self.target.random_indices,
         )
+    }
+
+    /// Read the scheduled instances of classical calls in program order.
+    ///
+    /// Each occurrence includes its request dispatch key, iteration and timing.
+    #[doc = include_str!("python_links/Scheduled/classical_report.md")]
+    pub fn classical_report(&self) -> Result<Vec<crate::export::ClassicalReportEntry>, Error> {
+        let mut report = self
+            .module
+            .classical_report(self.target().readout_depletion_ns())?;
+        for row in &mut report {
+            if row.call.link_name.is_none() {
+                row.call.link_name = self.link_names().get(&row.call.link).cloned();
+            }
+        }
+        Ok(report)
     }
 
     /// Write /1 with the symbolic provenance of this specialization.

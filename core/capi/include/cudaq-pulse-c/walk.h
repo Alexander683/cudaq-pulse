@@ -203,6 +203,39 @@ typedef struct {
   cqp_span_i64 line_lists;
 } cqp_timing_table;
 
+#define CQP_CLASSICAL_REPORT_TAKEN 1U
+#define CQP_CLASSICAL_REPORT_FIRST_USE 2U
+#define CQP_CLASSICAL_REPORT_DEADLINE 4U
+#define CQP_CLASSICAL_REPORT_CONTROLLER 8U
+#define CQP_CLASSICAL_REPORT_EXPOSED 16U
+
+typedef struct {
+  size_t function;
+  size_t link_name;
+  uint32_t dispatch_key;
+  uint8_t present;
+  int64_t link;
+  int64_t segment;
+  int64_t submit;
+  int64_t submit_duration;
+  int64_t due;
+  int64_t taken;
+  int64_t first_use;
+  int64_t deadline;
+  int64_t controller;
+  int64_t exposed;
+  cqp_walk_range iteration;
+} cqp_classical_report_row;
+
+typedef struct {
+  size_t size;
+  cqp_buffer storage;
+  cqp_walk_strings strings;
+  const cqp_classical_report_row *calls;
+  size_t count;
+  cqp_span_i64 iterations;
+} cqp_classical_report;
+
 typedef struct {
   size_t kind;
   int64_t line_or_link;
@@ -402,6 +435,13 @@ CQP_API cqp_status cqp_module_site_tree_with_tones(cqp_module module,
 CQP_API cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
                                      cqp_detail_table *out);
 CQP_API cqp_status cqp_module_timing(cqp_module module, cqp_timing_table *out);
+/* Read each scheduled classical submit, once per enclosing loop iteration.
+ * The depletion span is in ns indexed by physical qudit. A missing entry is
+ * zero. Row timing is in program cycles. Optional numeric fields are marked
+ * in present. An unnamed link uses CQP_INDEX_NONE. */
+CQP_API cqp_status cqp_module_classical_report(cqp_module module,
+                                               cqp_span_f64 depletion,
+                                               cqp_classical_report *out);
 CQP_API cqp_status cqp_module_segments(cqp_module module,
                                        cqp_segment_table *out);
 /* The returned buffer contains consecutive int64_t places. */

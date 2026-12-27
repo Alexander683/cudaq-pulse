@@ -480,6 +480,25 @@ impl ControllerCall {
     }
 }
 
+/// A scheduled classical call and the dispatch key carried by its requests.
+#[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("python_links/export/ClassicalReportEntry.md")]
+pub struct ClassicalReportEntry {
+    /// Function, controller placement and timing of this execution.
+    pub call: ControllerCall,
+    /// Dispatch key stored in the classical declaration.
+    #[doc = include_str!("python_links/export/ClassicalReportEntry/dispatch_key.md")]
+    pub dispatch_key: u32,
+}
+
+impl ClassicalReportEntry {
+    /// The function name shared by its wire-signature versions.
+    #[doc = include_str!("python_links/export/ClassicalReportEntry/function.md")]
+    pub fn function(&self) -> &str {
+        crate::classical::base_name(&self.call.function)
+    }
+}
+
 /// Wire manifest for classical functions referenced by the program.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CallManifest {
@@ -495,7 +514,7 @@ pub struct ManifestFunction {
     /// Name of the classical function.
     pub name: String,
     /// Numeric request opcode used to dispatch the function.
-    #[doc = include_str!("python_links/export/ManifestFunction/dispatch_key.md")]
+    /// Also available from [`ClassicalReportEntry::dispatch_key`] for each call.
     pub dispatch_key: u32,
     /// Number of equiprobable values for a controller random source.
     pub random: Option<i64>,

@@ -635,6 +635,88 @@ fn simulation_options_match_python() {
 }
 
 #[derive(Deserialize)]
+struct DefaultsFixture {
+    system: serde_json::Value,
+    cases: std::collections::BTreeMap<String, DefaultsCase>,
+}
+
+#[derive(Deserialize)]
+struct DefaultsCase {
+    qudits: Vec<i64>,
+    options: OptionCase,
+}
+
+#[test]
+fn simulation_infers_carriers_levels_and_thermal_state_like_python() {
+    let fixture: DefaultsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_defaults.json"
+    ))
+    .unwrap();
+    let system = cudaq_pulse::system::QuantumSystem::from_dict(&fixture.system).unwrap();
+    let target = system.target().unwrap();
+    #[kernel]
+    fn wait_on_two_carriers() -> BuildResult<()> {
+        let high = qudit(5)?;
+        let low = qudit(2)?;
+        let mut high_drive = drive_line(&high)?;
+        let mut low_drive = drive_line(&low)?;
+        wait(&mut high_drive, 32)?;
+        wait(&mut low_drive, 32)
+    }
+    let program = compile(
+        &wait_on_two_carriers(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+
+    let mut state = [Complex64::default(); 6];
+    state[1].real = 1.0;
+    for (name, options) in [
+        ("defaults", SimOptions::default()),
+        (
+            "override_level",
+            SimOptions {
+                program: CpuProgramOptions {
+                    level_counts: &[0, 0, 0, 0, 0, 2],
+                    ..CpuProgramOptions::default()
+                },
+                ..SimOptions::default()
+            },
+        ),
+        (
+            "override_state",
+            SimOptions {
+                initial_state_vector: Some(&state),
+                ..SimOptions::default()
+            },
+        ),
+    ] {
+        let result = simulate(&program, &options).unwrap();
+        let case = &fixture.cases[name];
+        assert_eq!(result.qudits, case.qudits);
+        check_simulation_options(&result, &case.options);
+    }
+
+    let explicit = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[5, 2],
+                level_counts: &[0, 0, 2, 0, 0, 3],
+                ..CpuProgramOptions::default()
+            },
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit.qudits, [5, 2]);
+    assert_eq!(explicit.dims, [3, 2]);
+    close(explicit.density.probability(0).unwrap(), 1.0);
+}
+
+#[derive(Deserialize)]
 struct Postselection {
     acceptance: f64,
     expectation: [f64; 3],
