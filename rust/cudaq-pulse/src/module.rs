@@ -85,21 +85,36 @@ impl NativeError {
     }
 
     pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, &str)> {
+        let diagnostic = self.single_scheduling_diagnostic()?;
+        let (kernel, reason) = diagnostic.strip_prefix("kernel '")?.split_once("' ")?;
+        let (what, _) = reason.split_once("; ")?;
+        // Controller max_program_duration uses a different diagnostic and code.
+        let declared_budget = what.starts_with("has max_duration_cycles=")
+            || (what.starts_with("takes ") && what.contains("max_duration_cycles="));
+        declared_budget.then_some((kernel, diagnostic))
+    }
+
+    pub(crate) fn scheduling_error_code(&self) -> Option<crate::ErrorCode> {
+        const RESOURCE_CONSTRAINED_BLOCK: &str = "resource-constrained scheduling (rcp, alap_rcp) does not support kernels with \
+             their own schedule yet; drop schedule= from the called kernels, or flatten them \
+             with flatten_schedules=True";
+        if self.declared_duration_diagnostic().is_some() {
+            Some(crate::ErrorCode::Timing)
+        } else if self.single_scheduling_diagnostic() == Some(RESOURCE_CONSTRAINED_BLOCK) {
+            Some(crate::ErrorCode::ScheduleBlock)
+        } else {
+            None
+        }
+    }
+
+    fn single_scheduling_diagnostic(&self) -> Option<&str> {
         let mut lines = self
             .message
             .as_deref()?
             .strip_prefix("pulse scheduling failed\n")?
             .lines();
         let (_, diagnostic) = lines.next()?.strip_prefix("  loc(")?.split_once("): ")?;
-        let (kernel, reason) = diagnostic.strip_prefix("kernel '")?.split_once("' ")?;
-        let (what, _) = reason.split_once("; ")?;
-        // Controller max_program_duration uses a different diagnostic and code.
-        let declared_budget = what.starts_with("has max_duration_cycles=")
-            || (what.starts_with("takes ") && what.contains("max_duration_cycles="));
-        if !declared_budget || lines.any(|line| line.starts_with("  loc(")) {
-            return None;
-        }
-        Some((kernel, diagnostic))
+        (!lines.any(|line| line.starts_with("  loc("))).then_some(diagnostic)
     }
 }
 

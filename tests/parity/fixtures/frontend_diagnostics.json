@@ -10,6 +10,11 @@
     "code": "timing",
     "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles"
   },
+  "resource_constrained_schedule_block": {
+    "kind": "CompilationError",
+    "code": "schedule_block",
+    "message": "does not support kernels called with their own schedule= yet; remove schedule= from the called kernels, or compile with flatten_schedules=True"
+  },
   "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
   "load_missing_entry": {
     "kind": "CompilationError",

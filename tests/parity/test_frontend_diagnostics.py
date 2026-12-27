@@ -56,6 +56,18 @@ def compile_duration_budget(system):
     run.lower(system.qudits[0])
 
 
+def resource_constrained_schedule_block(system):
+    @pulse.kernel(schedule="asap")
+    def own_schedule(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), square(80, 0.1))
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        own_schedule(qudit)
+
+    pulse.compile(run, schedule="rcp").lower(system.qudits[0])
+
+
 def load_duplicate_carrier(system):
     pulse.load(MODULE, entry="round", qudits=[system.qudits[0], system.qudits[0]])
 
@@ -144,6 +156,7 @@ def record_incomplete_calibration(system):
         compile_missing_value,
         compile_minimum_pulse,
         compile_duration_budget,
+        resource_constrained_schedule_block,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,

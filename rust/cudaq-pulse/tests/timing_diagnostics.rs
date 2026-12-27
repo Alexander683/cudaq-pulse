@@ -9,6 +9,55 @@ const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagn
 
 #[cfg(feature = "macros")]
 #[test]
+fn resource_constrained_schedule_block_code_matches_python() {
+    use cudaq_pulse::{
+        BlockPolicy, BuildResult, CompileOptions, Schedule, Target, compile, kernel,
+    };
+
+    #[kernel]
+    fn run() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        block(BlockPolicy::Asap, "own_schedule", None, {
+            drive(&mut line, square(80, 0.1)?)?;
+        })
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = run(&target).unwrap();
+    compile(&kernel, &CompileOptions::default()).unwrap();
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["resource_constrained_schedule_block"];
+    for schedule in [Schedule::Rcp, Schedule::AlapRcp] {
+        let result = compile(
+            &kernel,
+            &CompileOptions {
+                schedule,
+                ..CompileOptions::default()
+            },
+        );
+        let Err(error) = result else {
+            panic!(
+                "{} should reject a kernel with its own block",
+                schedule.as_str()
+            );
+        };
+        assert_eq!(error.kind(), ErrorKind::Compilation);
+        assert_eq!(
+            error.error_code().map(ErrorCode::as_str),
+            expected["code"].as_str()
+        );
+        let raw = error.source().unwrap().source().unwrap();
+        assert!(raw.downcast_ref::<NativeError>().is_some());
+        assert!(error.to_string().contains("flatten_schedules=True"));
+    }
+}
+
+#[cfg(feature = "macros")]
+#[test]
 fn kernel_limit_cycles_reports_declared_duration_error() {
     use cudaq_pulse::{BuildResult, CompileOptions, Target, compile, kernel};
 
