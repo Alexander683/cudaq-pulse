@@ -25,7 +25,6 @@ pub struct UdpChannel {
     address: SocketAddr,
     timeout: Duration,
     slot: Vec<u8>,
-    timeout: Duration,
 }
 
 impl UdpChannel {
@@ -62,7 +61,6 @@ impl UdpChannel {
             address,
             timeout,
             slot: vec![0; slot_bytes],
-            timeout,
         })
     }
 }
