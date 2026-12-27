@@ -48,6 +48,7 @@ struct cqp_module_s {
   void clearCachedModuleState() {
     cache.reset();
     amplitudeBinding = AmplitudeBinding::Ineligible;
+    scheduledIrVerified = false;
   }
 
   cqp_module_cache &ensureCache() {
@@ -66,6 +67,7 @@ struct cqp_module_s {
   // Protected by mutex. Most modules use neither cache entry.
   std::unique_ptr<cqp_module_cache> cache;
   AmplitudeBinding amplitudeBinding = AmplitudeBinding::Ineligible;
+  bool scheduledIrVerified = false;
 };
 
 #endif // CUDAQ_PULSE_C_HANDLE_H
