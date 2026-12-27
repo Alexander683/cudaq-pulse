@@ -477,6 +477,7 @@ pub struct KernelBuilder<'a> {
     has_rolled_classical_calls: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
     lines: Vec<LineState>,
+    highest_line_carrier: i64,
     broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
     tones: Vec<ToneState>,
@@ -531,6 +532,7 @@ impl<'a> KernelBuilder<'a> {
             has_rolled_classical_calls: false,
             qudits: BTreeMap::new(),
             lines: Vec::new(),
+            highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
             coupling_lines: BTreeMap::new(),
             tones: Vec::new(),
@@ -747,23 +749,28 @@ impl<'a> KernelBuilder<'a> {
         });
         let custom_drive = specification.is_some();
         let kind = LineKind::Qudit(qudit.index, role, number);
-        for (index, line) in self.lines.iter().enumerate() {
-            if line.kind == kind && self.scopes.contains(&line.scope) {
-                if line.custom_drive != custom_drive {
-                    return Err(BuildError::InvalidInput(
-                        "acquire this drive line consistently by name",
-                    ));
-                }
-                let key = LineKey {
-                    owner: self.owner,
-                    index,
-                };
-                let tone = Tone {
-                    owner: self.owner,
-                    index: line.tone.expect("qudit line tone"),
-                };
-                return Ok((key, tone));
+        // A carrier above this bound has never allocated a qudit line.
+        if qudit.index <= self.highest_line_carrier
+            && let Some((index, line)) = self
+                .lines
+                .iter()
+                .enumerate()
+                .find(|(_, line)| line.kind == kind && self.scopes.contains(&line.scope))
+        {
+            if line.custom_drive != custom_drive {
+                return Err(BuildError::InvalidInput(
+                    "acquire this drive line consistently by name",
+                ));
             }
+            let key = LineKey {
+                owner: self.owner,
+                index,
+            };
+            let tone = Tone {
+                owner: self.owner,
+                index: line.tone.expect("qudit line tone"),
+            };
+            return Ok((key, tone));
         }
         let line = self.reserve(2)?;
         let tone = Tone {
@@ -806,6 +813,7 @@ impl<'a> KernelBuilder<'a> {
             scope,
             custom_drive,
         });
+        self.highest_line_carrier = self.highest_line_carrier.max(qudit.index);
         self.tones.push(ToneState {
             id: line + 1,
             scope,
