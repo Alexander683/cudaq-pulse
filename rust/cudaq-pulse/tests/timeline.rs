@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Event,
-    EventKind, Kernel, Schedule, Scheduled, Target, compile,
+    BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Event, EventKind, LoopMode, Schedule, Scheduled, Target, compile, kernel,
     viz::{Timeline, TimelineError, TimelineLane, TimelineMarkKind},
 };
 use serde::Deserialize;
@@ -64,23 +64,24 @@ fn target() -> Target {
 
 fn scheduled_program() -> Scheduled {
     let target = target();
-    let kernel = Kernel::new("two_lines", &target, |builder| {
-        let q3 = builder.qudit(3)?;
-        let q7 = builder.qudit(7)?;
-        let mut d0 = builder.drive_line(&q3)?;
-        let mut d1 = builder.drive_line(&q7)?;
-        let mut r0 = builder.readout_line(&q3)?;
-        let pulse = builder.square(40, 0.1)?;
-        builder.drive(&mut d0, pulse)?;
-        builder.wait(&mut d1, 16)?;
-        let pulse = builder.gaussian(40, 0.1, 10.0)?;
-        builder.drive(&mut d1, pulse)?;
-        builder.sync(&mut [(&mut d0).into(), (&mut r0).into()])?;
-        let pulse = builder.square(100, 0.05)?;
-        builder.readout(&mut r0, pulse)?;
+    #[kernel]
+    fn two_lines() -> BuildResult<()> {
+        let q3 = qudit(3)?;
+        let q7 = qudit(7)?;
+        let mut d0 = drive_line(&q3)?;
+        let mut d1 = drive_line(&q7)?;
+        let mut r0 = readout_line(&q3)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut d0, pulse)?;
+        wait(&mut d1, 16)?;
+        let pulse = gaussian(40, 0.1, 10.0)?;
+        drive(&mut d1, pulse)?;
+        sync(&mut d0, &mut r0)?;
+        let pulse = square(100, 0.05)?;
+        readout(&mut r0, pulse)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = two_lines(&target).unwrap();
     compile(
         &kernel,
         &CompileOptions {
@@ -269,32 +270,31 @@ fn a_native_classical_call_matches_python_with_the_exported_link_name() {
     document["control_system"] = oracle.linked_control;
 
     let target = Target::from_json(document.to_string()).unwrap();
-    let kernel = Kernel::new("decode_and_drive", &target, |builder| {
-        let mut decode = ClassicalFunction::new("decode", 60.0);
-        decode.link = link_id as u32;
-        decode.args = vec![ClassicalType::Bits(1)];
-        decode.results = vec![ClassicalType::Bits(1)];
-        let qudit = builder.qudit(3)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let pulse = builder.square(40, 0.05)?;
-        let measured = builder.readout(&mut readout, pulse)?;
+    let mut decode = ClassicalFunction::new("decode", 60.0);
+    decode.link = link_id as u32;
+    decode.args = vec![ClassicalType::Bits(1)];
+    decode.results = vec![ClassicalType::Bits(1)];
+    #[kernel]
+    fn decode_and_drive(decode: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(3)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let pulse = square(40, 0.05)?;
+        let measured = readout(&mut input, pulse)?;
         let mut request =
-            builder.submit_classical(&decode, &[ClassicalArgument::Measurements(&[measured])])?;
-        let reply = builder.wait_classical(&mut request, None)?;
+            submit_classical(decode, &[ClassicalArgument::Measurements(&[measured])])?;
+        let reply = wait_classical(&mut request, None)?;
         let [ClassicalAnswer::Bit(correction)] = reply.answers.as_slice() else {
             unreachable!("the callback returns one bit");
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let pulse = builder.square(60, 0.1)?;
-        builder.if_(*correction, |builder, correct| {
-            if correct {
-                builder.drive(&mut drive, pulse)?;
-            }
-            Ok(())
-        })
-    })
-    .unwrap();
+        sync(&mut output, &mut input)?;
+        let pulse = square(60, 0.1)?;
+        if *correction {
+            drive(&mut output, pulse)?;
+        }
+        Ok(())
+    }
+    let kernel = decode_and_drive(&target, &decode).unwrap();
     let compiled = compile(
         &kernel,
         &CompileOptions {
@@ -312,13 +312,16 @@ fn a_native_classical_call_matches_python_with_the_exported_link_name() {
 
 fn repeated(trips: i64) -> Scheduled {
     let target = target();
-    let kernel = Kernel::new("repeated", &target, |builder| {
-        let qudit = builder.qudit(3)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let pulse = builder.square(40, 0.1)?;
-        builder.repeat(0, trips, 1, |builder| builder.drive(&mut drive, pulse))
-    })
-    .unwrap();
+    #[kernel]
+    fn repeated(trips: i64) -> BuildResult<()> {
+        let qudit = qudit(3)?;
+        let mut output = drive_line(&qudit)?;
+        let pulse = square(40, 0.1)?;
+        repeat(0..trips, LoopMode::Recorded, {
+            drive(&mut output, pulse)?;
+        })
+    }
+    let kernel = repeated(&target, trips).unwrap();
     compile(
         &kernel,
         &CompileOptions {

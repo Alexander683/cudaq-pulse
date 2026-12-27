@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 
 use cudaq_pulse::{
     BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
-    IdleWindowStatus, Kernel, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target, compile,
+    IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target,
+    compile,
     exposure::{CoherenceTimes, Exposure},
     kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
@@ -197,15 +198,16 @@ fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("idle_wait", &target, |builder| {
-        let q = builder.qudit(0)?;
-        let mut line = builder.drive_line(&q)?;
-        let drive = builder.square(20, 0.25)?;
-        builder.drive(&mut line, drive)?;
-        builder.wait(&mut line, 40)?;
-        builder.drive(&mut line, drive)
-    })
-    .unwrap();
+    #[kernel]
+    fn idle_wait() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        let pulse = square(20, 0.25)?;
+        drive(&mut line, pulse)?;
+        wait(&mut line, 40)?;
+        drive(&mut line, pulse)
+    }
+    let kernel = idle_wait(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -345,25 +347,26 @@ fn disjoint_idle_rules_match_python_in_one_schedule() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("between_drives", &target, |builder| {
-        let a = builder.qudit(0)?;
-        let b = builder.qudit(1)?;
-        let c = builder.qudit(2)?;
-        let mut a = builder.drive_line(&a)?;
-        let mut b = builder.drive_line(&b)?;
-        let mut c = builder.drive_line(&c)?;
-        let drive = builder.square(40, 0.1)?;
-        builder.drive(&mut a, drive)?;
-        builder.drive(&mut b, drive)?;
-        builder.drive(&mut c, drive)?;
-        builder.sync(&mut [(&mut a).into(), (&mut b).into(), (&mut c).into()])?;
-        let busy = builder.square(160, 0.1)?;
-        builder.drive(&mut c, busy)?;
-        builder.sync(&mut [(&mut a).into(), (&mut b).into(), (&mut c).into()])?;
-        builder.drive(&mut a, drive)?;
-        builder.drive(&mut b, drive)
-    })
-    .unwrap();
+    #[kernel]
+    fn between_drives() -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let c = qudit(2)?;
+        let mut a = drive_line(&a)?;
+        let mut b = drive_line(&b)?;
+        let mut c = drive_line(&c)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+        drive(&mut c, pulse)?;
+        sync(&mut a, &mut b, &mut c)?;
+        let busy = square(160, 0.1)?;
+        drive(&mut c, busy)?;
+        sync(&mut a, &mut b, &mut c)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)
+    }
+    let kernel = between_drives(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -549,31 +552,32 @@ fn idle_sync_windows_and_statuses_match_python() {
         let mut line = drive_line(&qudit)?;
         wait(&mut line, duration)
     }
+    #[kernel]
+    fn idle_at_syncs(leading: bool, trailing: bool) -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut a = drive_line(&a)?;
+        let mut b = drive_line(&b)?;
+        let short = square(40, 0.1)?;
+        let busy = square(80, 0.1)?;
+        if !leading {
+            drive(&mut a, short)?;
+            drive(&mut b, short)?;
+            sync(&mut a, &mut b)?;
+        }
+        repeat(0..2, LoopMode::Expanded, {
+            drive(&mut b, busy)?;
+            sync(&mut a, &mut b)?;
+        })?;
+        if !trailing {
+            drive(&mut a, short)?;
+        }
+        Ok(())
+    }
     for case in fixture.sync_cases {
         let leading = case.edge == "leading";
         let trailing = case.edge == "trailing";
-        let kernel = Kernel::new("idle_at_syncs", &target, |builder| {
-            let a = builder.qudit(0)?;
-            let b = builder.qudit(1)?;
-            let mut a = builder.drive_line(&a)?;
-            let mut b = builder.drive_line(&b)?;
-            let short = builder.square(40, 0.1)?;
-            let busy = builder.square(80, 0.1)?;
-            if !leading {
-                builder.drive(&mut a, short)?;
-                builder.drive(&mut b, short)?;
-                builder.sync(&mut [(&mut a).into(), (&mut b).into()])?;
-            }
-            for _ in 0..2 {
-                builder.drive(&mut b, busy)?;
-                builder.sync(&mut [(&mut a).into(), (&mut b).into()])?;
-            }
-            if !trailing {
-                builder.drive(&mut a, short)?;
-            }
-            Ok(())
-        })
-        .unwrap();
+        let kernel = idle_at_syncs(&target, leading, trailing).unwrap();
         let host = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])
@@ -705,14 +709,15 @@ fn scheduled_exposure_reads_the_current_compiled_module() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("exposure_example", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let square = builder.square(20, 0.25)?;
-        builder.drive(&mut line, square)?;
-        builder.wait(&mut line, 40)
-    })
-    .unwrap();
+    #[kernel]
+    fn exposure_example() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(20, 0.25)?;
+        drive(&mut line, pulse)?;
+        wait(&mut line, 40)
+    }
+    let kernel = exposure_example(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])

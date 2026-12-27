@@ -7,12 +7,13 @@ use cudaq_pulse::export::{
     ControllerProgram, ExportOptions, Expression, Scalar, evaluate_expression, sample_waveform,
     shape_key, shape_known,
 };
-use cudaq_pulse::{Module, ReadOptions, Target};
+use cudaq_pulse::{
+    BuildResult, CompileOptions, LoopMode, Module, ReadOptions, Target, compile, kernel,
+};
 use serde::Deserialize;
 
 #[test]
 fn flat_export_preserves_broadcast_members_at_a_nonzero_line_placement() {
-    use cudaq_pulse::{CompileOptions, Kernel, compile};
     use serde_json::{Value, json};
 
     let mut fixture: Value = serde_json::from_str(include_str!(
@@ -24,21 +25,17 @@ fn flat_export_preserves_broadcast_members_at_a_nonzero_line_placement() {
         .unwrap()
         .swap(0, 1);
     let target = Target::from_json(fixture.to_string()).unwrap();
-    let kernel = Kernel::new("spot_then_broadcast", &target, |builder| {
-        let atoms = [
-            builder.qudit(0)?,
-            builder.qudit(1)?,
-            builder.qudit(2)?,
-            builder.qudit(3)?,
-        ];
-        let mut spot = builder.drive_line_named(&atoms[0], "steered0")?;
-        let mut laser = builder.broadcast_drive_line(&atoms)?;
-        let pulse = builder.square(40, 0.005)?;
-        builder.drive(&mut spot, pulse)?;
-        builder.sync(&mut [(&mut spot).into(), (&mut laser).into()])?;
-        builder.drive(&mut laser, pulse)
-    })
-    .unwrap();
+    #[kernel]
+    fn spot_then_broadcast() -> BuildResult<()> {
+        let atoms = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?];
+        let mut spot = drive_line_named(&atoms[0], "steered0")?;
+        let mut laser = broadcast_drive_line(&atoms)?;
+        let pulse = square(40, 0.005)?;
+        drive(&mut spot, pulse)?;
+        sync(&mut spot, &mut laser)?;
+        drive(&mut laser, pulse)
+    }
+    let kernel = spot_then_broadcast(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -372,27 +369,27 @@ fn emulator_artifacts_match_python_canonical_bytes() {
 
 #[test]
 fn scheduled_emulator_export_retains_each_rolled_event() {
-    use cudaq_pulse::{CompileOptions, Kernel, compile};
     use serde_json::Value;
 
     let reference: Value = serde_json::from_str(EMULATOR_ARTIFACTS).unwrap();
     let target = Target::from_json(reference["programs"]["rolled"]["target"].to_string()).unwrap();
-    let program = Kernel::new("rolled", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        kernel.repeat(0, 3, 1, |kernel| {
-            kernel.shift_phase(drive.tone(), 0.25)?;
-            let wave = kernel.square(20, 0.2)?;
-            kernel.drive(&mut drive, wave)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            kernel.wait(&mut readout, 4)
+    #[kernel]
+    fn rolled() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        repeat(0..3, LoopMode::Recorded, {
+            shift_phase(output.tone(), 0.25)?;
+            let wave = square(20, 0.2)?;
+            drive(&mut output, wave)?;
+            sync(&mut output, &mut input)?;
+            wait(&mut input, 4)?;
         })?;
-        let probe = kernel.square(40, 0.05)?;
-        kernel.readout(&mut readout, probe)?;
+        let probe = square(40, 0.05)?;
+        readout(&mut input, probe)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let program = rolled(&target).unwrap();
     let scheduled = compile(&program, &CompileOptions::default())
         .unwrap()
         .lower(&[])
