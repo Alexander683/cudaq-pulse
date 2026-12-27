@@ -564,14 +564,7 @@ impl SweepResult {
 
     /// One member by its index on each axis.
     pub fn get(&self, index: &[usize]) -> Option<&SimulationResult> {
-        if index.len() != self.shape.len() {
-            return None;
-        }
-        let flat = index
-            .iter()
-            .zip(&self.shape)
-            .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))?;
-        self.members.get(flat)
+        self.members.get(sweep_offset(&self.shape, index)?)
     }
 
     /// Population of the selected carrier and level for all sweep points.
@@ -593,13 +586,20 @@ impl SweepResult {
     }
 }
 
-/// Specialize and simulate each argument row using one compiled kernel.
-pub fn simulate_sweep<A: AsRef<[Argument]>>(
-    program: &CompiledKernel,
+pub(super) fn sweep_offset(shape: &[usize], index: &[usize]) -> Option<usize> {
+    if index.len() != shape.len() {
+        return None;
+    }
+    index
+        .iter()
+        .zip(shape)
+        .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))
+}
+
+pub(super) fn sweep_rows<A>(
     shape: &[usize],
     arguments: impl IntoIterator<Item = A>,
-    options: &SimOptions<'_>,
-) -> Result<SweepResult, CompileError> {
+) -> Result<Vec<A>, Error> {
     let expected = shape
         .iter()
         .try_fold(1usize, |size, dim| size.checked_mul(*dim))
@@ -609,8 +609,21 @@ pub fn simulate_sweep<A: AsRef<[Argument]>>(
         .take(expected.saturating_add(1))
         .collect();
     if rows.len() != expected {
-        return Err(invalid(format!("sweep shape requires {expected} argument rows")).into());
+        return Err(invalid(format!(
+            "sweep shape requires {expected} argument rows"
+        )));
     }
+    Ok(rows)
+}
+
+/// Specialize and simulate each argument row using one compiled kernel.
+pub fn simulate_sweep<A: AsRef<[Argument]>>(
+    program: &CompiledKernel,
+    shape: &[usize],
+    arguments: impl IntoIterator<Item = A>,
+    options: &SimOptions<'_>,
+) -> Result<SweepResult, CompileError> {
+    let rows = sweep_rows(shape, arguments)?;
     let members = rows
         .into_iter()
         .map(|args| {

@@ -43,7 +43,10 @@ pub use ensemble::{
     SimulationResult, SweepResult, simulate, simulate_sweep,
 };
 pub use gate_frames::gate_reference_turns;
-pub use gate_result::{GateMetricsResult, GateUnitary, simulate_for_gate_metrics};
+pub use gate_result::{
+    GateMetricsResult, GateMetricsSweep, GateUnitary, simulate_for_gate_metrics,
+    simulate_sweep_for_gate_metrics,
+};
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,

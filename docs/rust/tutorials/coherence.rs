@@ -8,7 +8,7 @@ use cudaq_pulse::{
     Gate, GateCalibration, NS, NumericType, Param, Target, US, compile, kernel,
     simulation::{
         Complex64, CpuProgramOptions, SimOptions, SweepResult, simulate, simulate_for_gate_metrics,
-        simulate_sweep,
+        simulate_sweep, simulate_sweep_for_gate_metrics,
     },
 };
 
@@ -411,11 +411,13 @@ fn transmons() -> Result<(), Box<dyn std::error::Error>> {
 
     let flip = compile(&flip(&target)?, &compile_options)?;
     let amplitudes = [0.15, 0.155, 0.16, 0.165, 0.17, 0.175, 0.18];
-    let mut errors = Vec::with_capacity(amplitudes.len());
-    for amplitude in amplitudes {
-        let program = flip.lower(&[Argument::Float(amplitude)])?;
-        errors.push(simulate_for_gate_metrics(&program, &gate_options)?.gate_error(Gate::X)?);
-    }
+    let shape = [amplitudes.len()];
+    let arguments = amplitudes
+        .iter()
+        .map(|&amplitude| [Argument::Float(amplitude)]);
+    let sweep = simulate_sweep_for_gate_metrics(&flip, &shape, arguments, &gate_options)?;
+    let errors = sweep.gate_error(Gate::X)?;
+    assert_eq!(sweep.shape(), shape);
     let (best, error) = errors
         .iter()
         .enumerate()
