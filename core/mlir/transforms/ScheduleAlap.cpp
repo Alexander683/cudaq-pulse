@@ -1261,6 +1261,19 @@ struct Sample {
   int64_t start;
 };
 
+static bool iterationBefore(llvm::ArrayRef<int64_t> left,
+                            llvm::ArrayRef<int64_t> right) {
+  return std::lexicographical_compare(left.begin(), left.end(), right.begin(),
+                                      right.end());
+}
+
+static auto forwardSampleAtOrAfter(llvm::ArrayRef<Sample> starts,
+                                   llvm::ArrayRef<int64_t> key) {
+  return llvm::lower_bound(starts, key, [](const Sample &sample, auto key) {
+    return iterationBefore(sample.iteration, key);
+  });
+}
+
 /// A loop run whose iterations from `from` on were not simulated because
 /// each one shifts the previous by `period`; or, with `periods`, shifts
 /// each timed op by the period of its own (see LoopGroups).
@@ -2385,10 +2398,25 @@ public:
            !op->hasAttr("classical.variable")))
         continue;
       auto &starts = forwardStarts[op];
-      // The forward walk usually appends in iteration order. Retries can
-      // revisit a key, where the later sample supplies its time.
-      for (const Sample &sample : list)
-        starts.insert_or_assign(starts.end(), sample.iteration, sample.start);
+      starts.assign(list.begin(), list.end());
+      auto before = [](const Sample &left, const Sample &right) {
+        return iterationBefore(left.iteration, right.iteration);
+      };
+      if (!std::is_sorted(starts.begin(), starts.end(), before))
+        llvm::stable_sort(starts, before);
+      // The later sample supplies the time when a retry revisits a key.
+      auto next = starts.begin();
+      for (auto sample = starts.begin(); sample != starts.end(); ++sample) {
+        if (next != starts.begin() &&
+            std::prev(next)->iteration == sample->iteration) {
+          std::prev(next)->start = sample->start;
+        } else {
+          if (next != sample)
+            *next = std::move(*sample);
+          ++next;
+        }
+      }
+      starts.erase(next, starts.end());
     }
     forwardExtrapolations = extrapolations;
     forwardExtrapolationsByLoop = ExtrapolationsByLoop(extrapolations);
@@ -7801,9 +7829,9 @@ private:
         auto starts = forwardStarts.find(op);
         if (period == periods->end() || starts == forwardStarts.end())
           continue;
-        for (auto it = starts->second.lower_bound(key);
+        for (auto it = forwardSampleAtOrAfter(starts->second, key);
              it != starts->second.end(); ++it) {
-          const auto &at = it->first;
+          const auto &at = it->iteration;
           if (at.size() <= depth ||
               !std::equal(key.begin(), key.end(), at.begin()) || at[depth] >= k)
             break;
@@ -7820,7 +7848,7 @@ private:
                                           &onLine))
             off = true;
           else
-            off = it->second != onLine;
+            off = it->start != onLine;
           if (off) {
             rounds = std::min(rounds, k - at[depth] - 1);
             shortOf = true;
@@ -13445,10 +13473,9 @@ private:
     if (starts == forwardStarts.end())
       return 0;
     const auto &byIteration = starts->second;
-    llvm::SmallVector<int64_t, 2> key(at);
-    auto it = byIteration.find(key);
-    if (it != byIteration.end())
-      return it->second;
+    auto it = forwardSampleAtOrAfter(byIteration, at);
+    if (it != byIteration.end() && llvm::ArrayRef(it->iteration) == at)
+      return it->start;
     // An iteration the forward pass left out, between the one it moved
     // from and the one it moved to: that one's start moved by the op's
     // period in them.
@@ -13491,12 +13518,12 @@ private:
         continue;
       int64_t period =
           forwardExtrapolations[places.front()].periodOf(op).value_or(0);
-      key.assign(at.begin(), at.begin() + level + 1);
-      auto before = byIteration.lower_bound(key);
+      auto before =
+          forwardSampleAtOrAfter(byIteration, at.take_front(level + 1));
       if (before == byIteration.begin())
         continue;
       --before;
-      const auto &seen = before->first;
+      const auto &seen = before->iteration;
       if (static_cast<int64_t>(seen.size()) <= level ||
           !std::equal(at.begin(), at.begin() + level, seen.begin()))
         continue;
@@ -13506,14 +13533,13 @@ private:
              (at[level] - seen[level]) * period;
     }
     // Otherwise the latest simulated iteration before this one.
-    key.assign(at.begin(), at.end());
-    auto before = byIteration.lower_bound(key);
+    auto before = it;
     if (before == byIteration.begin())
       return 0;
     --before;
     if (at.empty())
       return 0;
-    return before->second;
+    return before->start;
   }
 
   /// How many of the first iterations of `loop`, the one the backward pass
@@ -13535,16 +13561,16 @@ private:
       if (starts == forwardStarts.end())
         continue;
       llvm::SmallVector<int64_t, 2> key(saved.begin(), saved.begin() + depth);
-      for (auto it = starts->second.lower_bound(key);
+      for (auto it = forwardSampleAtOrAfter(starts->second, key);
            it != starts->second.end(); ++it) {
-        const auto &at = it->first;
+        const auto &at = it->iteration;
         if (at.size() <= depth ||
             !std::equal(saved.begin(), saved.begin() + depth, at.begin()) ||
             at[depth] >= k)
           break;
         iteration.assign(at.begin(), at.end());
         iteration[depth] = k;
-        if (it->second != forwardStartOf(op) + (k - at[depth]) * shiftOf(op)) {
+        if (it->start != forwardStartOf(op) + (k - at[depth]) * shiftOf(op)) {
           head = std::max(head, at[depth] + 1);
           if (any) {
             iteration = std::move(saved);
@@ -15251,12 +15277,8 @@ private:
                                               llvm::SmallVector<BlockRequest>>>
       blockRequests;
   /// The forward start of each op, by iteration of the loops around it: kept
-  /// per op, each op's ordered by iteration only, so that no tree is ordered
-  /// by the ops' addresses (it would take another shape, and make another
-  /// number of comparisons, in another build).
-  llvm::DenseMap<mlir::Operation *,
-                 std::map<llvm::SmallVector<int64_t, 2>, int64_t>>
-      forwardStarts;
+  /// per op, ordered by iteration for lookups and scans of an iteration range.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Sample, 1>> forwardStarts;
   /// The ops the backward pass placed at their forward starts.
   llvm::SmallPtrSet<mlir::Operation *, 8> pinned;
   llvm::SmallVector<Extrapolation> forwardExtrapolations;
