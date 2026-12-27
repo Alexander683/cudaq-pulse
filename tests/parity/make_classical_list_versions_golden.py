@@ -65,7 +65,8 @@ def fixture():
         "answer_bytes",
     )
     versions = [
-        {field: entry[field] for field in descriptors} for entry in exported["manifest"]["functions"]
+        {field: entry[field] for field in descriptors}
+        for entry in exported["manifest"]["functions"]
     ]
     handlers = {
         "decode_slice__2": lambda _: (0.25, [1]),

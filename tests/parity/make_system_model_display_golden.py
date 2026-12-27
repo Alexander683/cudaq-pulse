@@ -68,7 +68,7 @@ def run():
             )
         ),
         "unknown system with a suggestion": unknown_system("transmon_17"),
-        "unknown system without a suggestion": unknown_system("unknown \"dev'ice\" Ω"),
+        "unknown system without a suggestion": unknown_system('unknown "dev\'ice" Ω'),
     }
     handle_cases = {
         "registered qudit handle": registered.qudits[3],
