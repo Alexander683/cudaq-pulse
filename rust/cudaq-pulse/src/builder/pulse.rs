@@ -1523,6 +1523,21 @@ impl KernelBuilder<'_> {
         let runtime = duration.contains_runtime_choice();
         let rounded = (duration + 0.5).cast(NumericType::I64);
         let length = self.numeric(&rounded, NumericType::I64)?;
+        let runtime_site = if runtime {
+            let caller = std::panic::Location::caller();
+            let next_site = self.timing_break_sites.len();
+            let site = *self
+                .timing_break_sites
+                .entry((caller.file(), caller.line()))
+                .or_insert(next_site);
+            // Zero means a non-runtime wait, and one means a runtime wait
+            // without a source site. The remaining values encode a site.
+            word(site)?
+                .checked_add(2)
+                .ok_or(BuildError::ValueOverflow)?
+        } else {
+            0
+        };
         self.op(
             packed::write_variable_wait,
             &[
@@ -1531,7 +1546,7 @@ impl KernelBuilder<'_> {
                 length,
                 lowest_cycles,
                 highest_cycles.unwrap_or(-1),
-                i64::from(runtime),
+                runtime_site,
             ],
             0,
         )?;

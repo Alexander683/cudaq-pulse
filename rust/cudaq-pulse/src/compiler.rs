@@ -703,6 +703,11 @@ impl Scheduled {
         self.module.timing()
     }
 
+    pub(crate) fn timing_break_source(&self, site: i64) -> Option<(&'static str, u32)> {
+        let index = usize::try_from(site).ok()?;
+        self.target.timing_break_sources.get(index).copied()
+    }
+
     /// Report scheduled classical calls, link usage, and observed function costs.
     /// Observation paths can come from an instrumented callback or replay.
     pub fn controller_usage(
@@ -852,10 +857,15 @@ struct ScheduleTarget {
     target: Target,
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
+    timing_break_sources: Vec<(&'static str, u32)>,
 }
 
 impl ScheduleTarget {
-    fn new(target: &Target, random_indices: BTreeMap<String, i64>) -> Arc<Self> {
+    fn new(
+        target: &Target,
+        random_indices: BTreeMap<String, i64>,
+        timing_break_sources: Vec<(&'static str, u32)>,
+    ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
             .into_iter()
@@ -866,6 +876,7 @@ impl ScheduleTarget {
             target: target.clone(),
             link_names,
             random_indices,
+            timing_break_sources,
         })
     }
 }
@@ -1140,7 +1151,11 @@ pub fn compile(
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
-        target: ScheduleTarget::new(kernel.target, kernel.random_indices.clone()),
+        target: ScheduleTarget::new(
+            kernel.target,
+            kernel.random_indices.clone(),
+            kernel.timing_break_sources.clone(),
+        ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
         acquisition_timing: kernel.target.acquisition_timing.clone(),

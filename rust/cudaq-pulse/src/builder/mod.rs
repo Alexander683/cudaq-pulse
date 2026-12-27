@@ -475,6 +475,7 @@ pub struct KernelBuilder<'a> {
     clock_ghz: f64,
     words: Vec<i64>,
     sources: Vec<(usize, &'static SourceLocation<'static>)>,
+    timing_break_sites: BTreeMap<(&'static str, u32), usize>,
     diagnostics: Option<Box<RecordingDiagnostics>>,
     last_opcode: Option<i64>,
     next_id: i64,
@@ -531,6 +532,7 @@ impl<'a> KernelBuilder<'a> {
             clock_ghz,
             words: Vec::new(),
             sources: Vec::new(),
+            timing_break_sites: BTreeMap::new(),
             diagnostics: None,
             last_opcode: None,
             next_id: 0,
@@ -1127,6 +1129,7 @@ pub struct Kernel<'a> {
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
+    pub(crate) timing_break_sources: Vec<(&'static str, u32)>,
     unit_warnings: Vec<UnitWarning>,
     pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
@@ -1182,6 +1185,10 @@ impl<'a> Kernel<'a> {
             .sources
             .iter()
             .any(|&(start, _)| builder.words[start] & packed::OPCODE_MASK == packed::OP_SELECT);
+        let mut timing_break_sources = vec![("", 0); builder.timing_break_sites.len()];
+        for (source, site) in builder.timing_break_sites {
+            timing_break_sources[site] = source;
+        }
         let name = name.into();
         let (unit_warnings, warnings) =
             builder.diagnostics.map_or_else(Default::default, |state| {
@@ -1200,6 +1207,7 @@ impl<'a> Kernel<'a> {
                 .map(|(info, _)| info)
                 .collect(),
             sources: builder.sources,
+            timing_break_sources,
             unit_warnings,
             warnings,
             used_links,

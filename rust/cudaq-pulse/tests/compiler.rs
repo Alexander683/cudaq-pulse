@@ -578,3 +578,70 @@ fn timing_segments_accumulate_bounded_wait_shifts() {
         Some(scheduled.duration_cycles().unwrap() + 162),
     );
 }
+
+#[test]
+fn timing_breaks_report_authored_wait_locations() {
+    use cudaq_pulse::{LoadOptions, LoadValue, load};
+
+    #[kernel]
+    fn waits(delay: &ClassicalFunction) -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = runtime_qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, amplitude.expr())?;
+        let mut pending = submit_classical(delay, &[])?;
+        let reply = wait_classical(&mut pending, None)?;
+        let [ClassicalAnswer::Number(cycles)] = reply.answers.as_slice() else {
+            unreachable!("delay has one numeric answer");
+        };
+        for _ in [(), ()] {
+            variable_wait(&mut line, cycles.clone(), 8, Some(100))?; // repeated wait site
+            drive(&mut line, waveform)?;
+        }
+        variable_wait(&mut line, cycles.clone(), 8, Some(100))?; // separate wait site
+        drive(&mut line, waveform)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let mut delay = ClassicalFunction::new("delay", 10.0);
+    delay.results = vec![ClassicalType::F64];
+    let kernel = waits(&target, &delay).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let program = compiled
+        .lower_placed(&[Argument::Float(0.1)], &[0])
+        .unwrap();
+    let timing = program.timing().unwrap();
+    let [repeated, separate] = timing.breaks.as_slice() else {
+        panic!("expected two authored wait sites: {:?}", timing.breaks);
+    };
+    for (point, marker, trips) in [
+        (repeated, "// repeated wait site", 2),
+        (separate, "// separate wait site", 1),
+    ] {
+        let line = include_str!("compiler.rs")
+            .lines()
+            .position(|source| source.ends_with(marker))
+            .unwrap();
+        assert_eq!(point.trips, trips);
+        assert_eq!(point.source_file(&program), Some(file!()));
+        assert_eq!(
+            point.source_line(&program),
+            Some(u32::try_from(line + 1).unwrap())
+        );
+    }
+
+    let options = LoadOptions {
+        schedule: Some("alap"),
+        values: &[("amplitude", LoadValue::Float(0.1))],
+        link_ids: &[(0, 0)],
+        ..LoadOptions::new("main", target.clock_ghz(), 1)
+    };
+    let mlir = compiled.mlir().unwrap();
+    let loaded = load(mlir.as_bytes(), &target, &[0], &options).unwrap();
+    let loaded_timing = loaded.timing().unwrap();
+    assert_eq!(loaded_timing.breaks.len(), 2);
+    for point in &loaded_timing.breaks {
+        assert_eq!(point.source_file(&loaded), None);
+        assert_eq!(point.source_line(&loaded), None);
+    }
+}

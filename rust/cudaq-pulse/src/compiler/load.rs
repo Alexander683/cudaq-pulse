@@ -168,7 +168,7 @@ fn load_program(
     if !classical.is_empty() {
         validate_classical_overrides(&parsed, classical)?;
     }
-    let schedule_target = ScheduleTarget::new(target, random_indices);
+    let schedule_target = ScheduleTarget::new(target, random_indices, Vec::new());
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
     let (mut program, bindings) = load_entry(
         &parsed,
