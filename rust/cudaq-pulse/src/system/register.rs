@@ -13,6 +13,8 @@ use crate::{
 };
 
 /// A fixed physical carrier together with the quantum system that defines it.
+///
+/// Equality compares the carrier and the immutable system definition.
 #[derive(Clone, Copy)]
 pub struct QuditHandle<'a> {
     system: &'a QuantumSystem,

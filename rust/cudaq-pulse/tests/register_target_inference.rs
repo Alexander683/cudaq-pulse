@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![cfg(feature = "macros")]
+#![expect(
+    clippy::mutable_key_type,
+    reason = "QuditHandle identity uses the immutable system definition and physical carrier"
+)]
 
 use std::{collections::HashMap, sync::OnceLock};
 
