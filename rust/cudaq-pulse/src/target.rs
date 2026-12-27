@@ -400,6 +400,33 @@ impl Target {
         self.resolve_named_drive_line(qudit, number, line)
     }
 
+    pub(crate) fn named_drive_members(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(i64, LineSpecification)>, &'static str> {
+        let line = controller_lines(self.export_control_system(), "drive_lines")
+            .and_then(|lines| {
+                lines
+                    .iter()
+                    .find(|line| line["name"].as_str() == Some(name))
+            })
+            .ok_or("the target does not publish this named drive line")?;
+        let mut members = line_carriers(line).peekable();
+        if members.peek().is_none() {
+            return Err("the named drive line does not reach a carrier");
+        }
+        members
+            .map(|carrier| {
+                if self.data.carrier_ids.binary_search(&carrier).is_err() {
+                    return Err("the named drive line reaches a carrier outside the target");
+                }
+                self.named_drive_line(carrier, name)
+                    .map(|placement| (carrier, placement))
+                    .ok_or("the named drive line has invalid placement settings")
+            })
+            .collect()
+    }
+
     pub(crate) fn readout_line_specification(
         &self,
         qudit: i64,

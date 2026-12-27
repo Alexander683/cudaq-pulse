@@ -1,4 +1,23 @@
 {
+  "whole_drive_lines": [
+    {
+      "qudits": [
+        1,
+        0
+      ],
+      "max_concurrent_tones": 2,
+      "name": "dual"
+    },
+    {
+      "qudit": 2,
+      "name": "solo"
+    }
+  ],
+  "whole_durations": {
+    "1": 40,
+    "0": 60,
+    "2": 20
+  },
   "drive_lines": [
     {
       "qudits": [
