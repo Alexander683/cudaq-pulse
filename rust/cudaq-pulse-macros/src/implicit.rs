@@ -382,6 +382,7 @@ impl VisitMut for Operations<'_> {
             | "readout_calibrated"
             | "readout_line"
             | "readout_line_named"
+            | "readout_lines_named"
             | "readout_with_tone"
             | "record_site"
             | "round_duration"

@@ -428,9 +428,47 @@ impl Target {
                     )?)
                 }
             };
-        let Some((number, line)) = selected else {
-            return Ok(None);
-        };
+        selected
+            .map(|(number, line)| self.resolve_readout_line(qudit, number, line))
+            .transpose()
+    }
+
+    pub(crate) fn readout_line_members(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(i64, LineSpecification)>, &'static str> {
+        let groups = controller_lines(self.export_control_system(), "readout_lines")
+            .ok_or("the target does not publish any named readout lines")?;
+        let (index, group) = groups
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line["name"].as_str() == Some(name))
+            .ok_or("the target does not publish this named readout line")?;
+        let mut carriers = line_carriers(group).peekable();
+        if carriers.peek().is_none() {
+            return Err("the named readout line does not reach a carrier");
+        }
+        carriers
+            .map(|qudit| {
+                if self.data.carrier_ids.binary_search(&qudit).is_err() {
+                    return Err("the named readout line reaches a carrier outside the target");
+                }
+                let preceding = groups[..index]
+                    .iter()
+                    .filter(|line| line_carriers(line).any(|carrier| carrier == qudit))
+                    .count();
+                self.resolve_readout_line(qudit, preceding, group)
+                    .map(|specification| (qudit, specification))
+            })
+            .collect()
+    }
+
+    fn resolve_readout_line(
+        &self,
+        qudit: i64,
+        number: usize,
+        line: &Value,
+    ) -> Result<LineSpecification, &'static str> {
         let number = i64::try_from(number).map_err(|_| "readout line index is too large")?;
         let transition = line
             .get("transition")
@@ -450,12 +488,12 @@ impl Target {
                 );
             }
         }
-        Ok(Some(LineSpecification {
+        Ok(LineSpecification {
             number,
             frequency_hz: None,
             amplitude_scale_rad_per_ns: None,
             transition,
-        }))
+        })
     }
 
     pub(crate) fn named_drive_specification(

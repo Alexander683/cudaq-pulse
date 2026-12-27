@@ -764,6 +764,25 @@ impl<'a> KernelBuilder<'a> {
         Ok(ReadoutLine(key, tone))
     }
 
+    /// Acquire each carrier's readout handle on the named line, in its declared order.
+    #[track_caller]
+    pub fn readout_lines_named(&mut self, name: &str) -> BuildResult<Vec<ReadoutLine>> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "the target does not publish any named readout lines",
+        ))?;
+        let members = target
+            .readout_line_members(name)
+            .map_err(BuildError::InvalidInput)?;
+        members
+            .into_iter()
+            .map(|(carrier, specification)| {
+                let qudit = self.qudit(carrier)?;
+                self.allocate_line(&qudit, LineRole::Readout, Some(specification))
+                    .map(|(key, tone)| ReadoutLine(key, tone))
+            })
+            .collect()
+    }
+
     #[track_caller]
     fn allocate_line(
         &mut self,
