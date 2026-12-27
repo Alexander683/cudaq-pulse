@@ -391,6 +391,7 @@ fn matches_call(key: &[ArgumentKey], arguments: &[Argument], carriers: &[i64]) -
 struct ConcreteSchedule {
     module: Arc<Module>,
     callback_source: Option<Arc<Module>>,
+    carriers: Option<Arc<[i64]>>,
 }
 
 type CachedCall = (Vec<ArgumentKey>, ConcreteSchedule);
@@ -428,6 +429,7 @@ struct SpecializationCache {
 pub struct Scheduled {
     module: Arc<Module>,
     callback_source: Option<Arc<Module>>,
+    carriers: Option<Arc<[i64]>>,
     metrics: CompileMetrics,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
@@ -442,6 +444,14 @@ pub struct Scheduled {
 }
 
 impl Scheduled {
+    /// Physical carrier IDs in runtime qudit slot order.
+    ///
+    /// A program without runtime kernel qudits has an empty slice.
+    #[doc = include_str!("python_links/Scheduled/carriers.md")]
+    pub fn carriers(&self) -> &[i64] {
+        self.carriers.as_deref().unwrap_or_default()
+    }
+
     pub(crate) fn simulation_module(&self) -> &Module {
         &self.module
     }
@@ -1276,6 +1286,7 @@ impl CompiledKernel {
         Ok(ConcreteSchedule {
             module: Arc::new(module),
             callback_source,
+            carriers: Some(Arc::from(carriers)),
         })
     }
 
@@ -1315,6 +1326,7 @@ impl CompiledKernel {
         Some(ConcreteSchedule {
             module: Arc::new(module),
             callback_source: None,
+            carriers: None,
         })
     }
 
@@ -1443,6 +1455,7 @@ impl CompiledKernel {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
                 callback_source: self.callback_source.clone(),
+                carriers: None,
                 metrics: self.metrics,
                 schedule: self.schedule,
                 clock_ghz: self.clock_ghz,
@@ -1547,6 +1560,7 @@ impl CompiledKernel {
                 ConcreteSchedule {
                     module: Arc::new(module),
                     callback_source,
+                    carriers: (!carriers.is_empty()).then(|| Arc::from(carriers)),
                 }
             };
             cache.misses = cache.misses.saturating_add(1);
@@ -1560,6 +1574,7 @@ impl CompiledKernel {
         Ok(Scheduled {
             module: concrete.module,
             callback_source: concrete.callback_source,
+            carriers: concrete.carriers,
             metrics: self.metrics,
             schedule: self.schedule,
             clock_ghz: self.clock_ghz,

@@ -553,7 +553,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.Qudit.index" = { status = "done", rust = "cudaq_pulse::system::QuditHandle::carrier", test = "rust/cudaq-pulse/tests/quantum_system_display.rs::quantum_system_display_uses_the_logical_layout", rust_kind = "value", milestone = "M4b" }
 "cudaq_pulse.Qudit.logical" = { status = "done", rust = "cudaq_pulse::system::QuditHandle::logical", test = "rust/cudaq-pulse/tests/quantum_system_display.rs::quantum_system_display_uses_the_logical_layout", rust_kind = "value", milestone = "M4b" }
 "cudaq_pulse.Qudit.quantum_system" = { status = "done", rust = "cudaq_pulse::system::QuditHandle::system", test = "rust/cudaq-pulse/tests/quantum_system_display.rs::quantum_system_display_uses_the_logical_layout", rust_kind = "value", milestone = "M4b" }
-"cudaq_pulse.ScheduledKernel.carriers" = { status = "pending" }
+"cudaq_pulse.ScheduledKernel.carriers" = { status = "done", rust = "cudaq_pulse::Scheduled::carriers", rust_kind = "value", test = "rust/cudaq-pulse/tests/compiler.rs::duplicate_runtime_qudits_match_python; rust/cudaq-pulse/tests/loader.rs::timed_load_matches_python_schedule_and_placement" }
 "cudaq_pulse.ScheduledKernel.clocks" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::clocks", test = "rust/cudaq-pulse/tests/scheduled_clocks.rs::scheduled_clock_plans_match_python_targets", rust_kind = "value" }
 "cudaq_pulse.ScheduledKernel.fine_delays" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::fine_delays", test = "rust/cudaq-pulse/tests/scheduled_fine_delays.rs::scheduled_fine_delays_match_python_for_drive_and_readout_lines", rust_kind = "value" }
 "cudaq_pulse.SimulationResult.acceptance" = { status = "done", rust = "cudaq_pulse::SimulationResult::acceptance", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
@@ -836,7 +836,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.ScheduledEvent.start" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledEvent.start_cycles" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.bind" = { status = "pending", options = { "values" = { status = "pending" } } }
-"cudaq_pulse.compiler.ScheduledKernel.carriers" = { status = "pending" }
+"cudaq_pulse.compiler.ScheduledKernel.carriers" = { status = "done", rust = "cudaq_pulse::Scheduled::carriers", rust_kind = "value", test = "rust/cudaq-pulse/tests/compiler.rs::duplicate_runtime_qudits_match_python; rust/cudaq-pulse/tests/loader.rs::timed_load_matches_python_schedule_and_placement" }
 "cudaq_pulse.compiler.ScheduledKernel.classical_report" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledKernel.clocks" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled::clocks", test = "rust/cudaq-pulse/tests/scheduled_clocks.rs::scheduled_clock_plans_match_python_targets", rust_kind = "value" }
 "cudaq_pulse.compiler.ScheduledKernel.controller_usage" = { status = "pending" }

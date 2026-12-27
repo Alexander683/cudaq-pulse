@@ -154,6 +154,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::NotFound;
     let _ = cudaq_pulse::ErrorKind::Timing;
     let _ = cudaq_pulse::ErrorKind::Unsupported;
+    let _ = cudaq_pulse::Scheduled::carriers;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
     let _ = cudaq_pulse::Scheduled::latest_end_cycles;

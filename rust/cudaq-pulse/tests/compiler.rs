@@ -27,7 +27,14 @@ fn duplicate_runtime_qudits_match_python() {
     let target = Target::from_json(TARGET).unwrap();
     let recorded = pair(&target).unwrap();
     let compiled = compile(&recorded, &CompileOptions::default()).unwrap();
-    compiled.lower_placed(&[], &[1, 0]).unwrap();
+    let placed = compiled.lower_placed(&[], &[1, 0]).unwrap();
+    assert_eq!(placed.carriers(), &[1, 0]);
+    let other = compiled.lower_placed(&[], &[3, 2]).unwrap();
+    assert_eq!(other.carriers(), &[3, 2]);
+    let cached = compiled.lower_placed(&[], &[1, 0]).unwrap();
+    assert_eq!(cached.carriers(), &[1, 0]);
+    compiled.cache_clear();
+    assert_eq!(placed.carriers(), &[1, 0]);
     let before = compiled.cache_info();
     let error = compiled.lower_placed(&[], &[0, 0]).unwrap_err();
     assert!(matches!(
@@ -83,6 +90,7 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     ));
 
     let first = compiled.lower(&[Argument::Float(0.125)]).unwrap();
+    assert!(first.carriers().is_empty());
     let repeated = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     let other = compiled.lower(&[Argument::Float(0.25)]).unwrap();
     assert_eq!(
