@@ -353,8 +353,9 @@ pub use units::{MS, NS, RoundDirection, S, Time, US, UnitError};
 mod module;
 
 pub use module::{
-    Acquisition, ClassicalCallTiming, ClassicalIqCall, Detail, DetailLine, IqInputSource, Pulse,
-    PulseKind, ReadoutSignal,
+    Acquisition, ClassicalCallTiming, ClassicalIqCall, Detail, DetailCondition, DetailEvent,
+    DetailExpression, DetailLine, DetailWait, IqInputSource, Pulse, PulseKind, ReadoutSignal,
+    ToneChange,
 };
 pub use module::{
     AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,
