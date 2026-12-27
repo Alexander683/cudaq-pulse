@@ -4,8 +4,8 @@
 use std::error::Error as _;
 
 use cudaq_pulse::{
-    CompileOptions, ErrorCode, ErrorKind, Kernel, LoadOptions, LoadValue, NativeError, Param,
-    Target, compile, load,
+    BuildResult, CompileOptions, ErrorCode, ErrorKind, LoadOptions, LoadValue, NativeError, Param,
+    Target, compile, kernel, load,
 };
 use serde_json::Value;
 
@@ -37,14 +37,15 @@ fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, messa
 #[test]
 fn compile_argument_kind_matches_python() {
     let target = Target::from_json(TARGET).unwrap();
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("rabi", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let shape = builder.square(40, amplitude.expr())?;
-        builder.drive(&mut line, shape)
-    })
-    .unwrap();
+    #[kernel]
+    fn rabi() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let shape = square(40, amplitude.expr())?;
+        drive(&mut line, shape)
+    }
+    let kernel = rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let error = compiled.lower(&[]).unwrap_err();
     assert_diagnostic(

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, IdleReplacementError, IdleWindowStatus, Kernel,
-    StaggeredIdleReplacement, compile, kernel, system::QuantumSystem,
+    BuildResult, CompileOptions, IdleReplacementError, IdleWindowStatus, StaggeredIdleReplacement,
+    compile, kernel, system::QuantumSystem,
 };
 use serde::Deserialize;
 
@@ -28,50 +28,39 @@ fn weighted_staggered_idle_replacement_matches_python() {
         let pulse = square(40 + 8 * i64::try_from(colour).unwrap(), 0.2)?;
         drive(&mut line, pulse)
     }
+    #[kernel]
+    fn host(clock_busy: bool) -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let c = qudit(2)?;
+        let d = qudit(3)?;
+        let clock = qudit(4)?;
+        let mut a = drive_line(&a)?;
+        let mut b = drive_line(&b)?;
+        let mut c = drive_line(&c)?;
+        let mut d = drive_line(&d)?;
+        if clock_busy {
+            let mut busy = drive_line(&clock)?;
+            let pulse = square(400, 0.1)?;
+            drive(&mut busy, pulse)?;
+        }
+        let mut clock = readout_line(&clock)?;
+        let pulse = square(40, 0.1)?;
+        for line in [&mut a, &mut b, &mut c, &mut d] {
+            drive(line, pulse)?;
+        }
+        sync(&mut a, &mut b, &mut c, &mut d, &mut clock)?;
+        wait(&mut clock, 320)?;
+        sync(&mut a, &mut b, &mut c, &mut d, &mut clock)?;
+        for line in [&mut a, &mut b, &mut c, &mut d] {
+            drive(line, pulse)?;
+        }
+        Ok(())
+    }
     for case in cases {
         let system = QuantumSystem::from_dict(&case.system).unwrap();
         let target = system.target().unwrap();
-        let kernel = Kernel::new("host", &target, |builder| {
-            let a = builder.qudit(0)?;
-            let b = builder.qudit(1)?;
-            let c = builder.qudit(2)?;
-            let d = builder.qudit(3)?;
-            let clock = builder.qudit(4)?;
-            let mut a = builder.drive_line(&a)?;
-            let mut b = builder.drive_line(&b)?;
-            let mut c = builder.drive_line(&c)?;
-            let mut d = builder.drive_line(&d)?;
-            if case.busy {
-                let mut busy = builder.drive_line(&clock)?;
-                let pulse = builder.square(400, 0.1)?;
-                builder.drive(&mut busy, pulse)?;
-            }
-            let mut clock = builder.readout_line(&clock)?;
-            let pulse = builder.square(40, 0.1)?;
-            for line in [&mut a, &mut b, &mut c, &mut d] {
-                builder.drive(line, pulse)?;
-            }
-            builder.sync(&mut [
-                (&mut a).into(),
-                (&mut b).into(),
-                (&mut c).into(),
-                (&mut d).into(),
-                (&mut clock).into(),
-            ])?;
-            builder.wait(&mut clock, 320)?;
-            builder.sync(&mut [
-                (&mut a).into(),
-                (&mut b).into(),
-                (&mut c).into(),
-                (&mut d).into(),
-                (&mut clock).into(),
-            ])?;
-            for line in [&mut a, &mut b, &mut c, &mut d] {
-                builder.drive(line, pulse)?;
-            }
-            Ok(())
-        })
-        .unwrap();
+        let kernel = host(&target, case.busy).unwrap();
         let scheduled = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])
