@@ -954,7 +954,7 @@ impl CompiledKernel {
         if !self.reuse_amplitude || cache.calls.is_empty() {
             return None;
         }
-        let (index, plays) = (*cache
+        let (index, uses) = (*cache
             .amplitude_argument
             .get_or_insert_with(|| self.source.amplitude_argument().ok().flatten()))?;
         let ArgumentKey::Float(replacement) = *key.get(index)? else {
@@ -968,7 +968,7 @@ impl CompiledKernel {
         };
         let module = concrete
             .module
-            .rebind_amplitude(f64::from_bits(previous), f64::from_bits(replacement), plays)
+            .rebind_amplitude(f64::from_bits(previous), f64::from_bits(replacement), uses)
             .ok()
             .flatten()?;
         if self.check_program_limits {

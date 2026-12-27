@@ -329,19 +329,19 @@ impl Module {
 
     pub(crate) fn amplitude_argument(&self) -> Result<Option<(usize, usize)>, Error> {
         let mut index = -1;
-        let mut plays = 0;
+        let mut uses = 0;
         // SAFETY: The module and writable outputs live through the call.
         check_status(unsafe {
-            sys::cqp_module_amplitude_argument(self.raw.as_ptr(), &mut index, &mut plays)
+            sys::cqp_module_amplitude_argument(self.raw.as_ptr(), &mut index, &mut uses)
         })?;
-        Ok(usize::try_from(index).ok().map(|index| (index, plays)))
+        Ok(usize::try_from(index).ok().map(|index| (index, uses)))
     }
 
     pub(crate) fn rebind_amplitude(
         &self,
         previous: f64,
         replacement: f64,
-        expected_plays: usize,
+        expected_uses: usize,
     ) -> Result<Option<Self>, Error> {
         let mut out = ptr::null_mut();
         // SAFETY: The module and writable output slot live through the call.
@@ -351,7 +351,7 @@ impl Module {
                 self.raw.as_ptr(),
                 previous,
                 replacement,
-                expected_plays,
+                expected_uses,
                 &mut out,
             )
         })?;

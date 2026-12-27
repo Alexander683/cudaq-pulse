@@ -144,11 +144,11 @@ CQP_API cqp_status cqp_module_specialize_placed(
 
 /* Find the single f64 main argument used only as a real amplitude of square
  * or Gaussian pulses in a flat function. The index counts all main arguments
- * and is -1 when no such candidate exists. The play count gives the number
+ * and is -1 when no such candidate exists. The use count gives the number
  * of drives and readouts using a waveform with that amplitude. */
 CQP_API cqp_status cqp_module_amplitude_argument(cqp_module module,
                                                  int64_t *out_index,
-                                                 size_t *out_plays);
+                                                 size_t *out_uses);
 
 /* Clone a verified concrete schedule and replace the unique f64 constant
  * whose value matches previous and whose real-amplitude uses reach the
@@ -159,7 +159,7 @@ CQP_API cqp_status cqp_module_amplitude_argument(cqp_module module,
 CQP_API cqp_status cqp_module_rebind_amplitude(cqp_module module,
                                                double previous,
                                                double replacement,
-                                               size_t expected_plays,
+                                               size_t expected_uses,
                                                cqp_module *out);
 
 typedef struct {

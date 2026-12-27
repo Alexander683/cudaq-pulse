@@ -1475,33 +1475,33 @@ cqp_status cqp_module_specialize_placed(cqp_module module, cqp_span_f64 floats,
   });
 }
 
-static size_t realAmplitudePlays(mlir::Value value) {
-  size_t plays = 0;
+static size_t realAmplitudeUseCount(mlir::Value value) {
+  size_t uses = 0;
   for (mlir::OpOperand &use : value.getUses()) {
     auto square = mlir::dyn_cast<pulse::SquarePulseOp>(use.getOwner());
     auto gaussian = mlir::dyn_cast<pulse::GaussianPulseOp>(use.getOwner());
     if (!(square && &square.getAmpRealMutable() == &use) &&
         !(gaussian && &gaussian.getAmplitudeMutable() == &use))
       return 0;
-    for (mlir::OpOperand &playing : use.getOwner()->getResult(0).getUses()) {
-      auto drive = mlir::dyn_cast<pulse::DriveOp>(playing.getOwner());
-      auto readout = mlir::dyn_cast<pulse::ReadoutOp>(playing.getOwner());
-      if (!(drive && &drive.getPulseMutable() == &playing) &&
-          !(readout && &readout.getPulseMutable() == &playing))
+    for (mlir::OpOperand &operand : use.getOwner()->getResult(0).getUses()) {
+      auto drive = mlir::dyn_cast<pulse::DriveOp>(operand.getOwner());
+      auto readout = mlir::dyn_cast<pulse::ReadoutOp>(operand.getOwner());
+      if (!(drive && &drive.getPulseMutable() == &operand) &&
+          !(readout && &readout.getPulseMutable() == &operand))
         return 0;
-      ++plays;
+      ++uses;
     }
   }
-  return plays;
+  return uses;
 }
 
 cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
-                                         size_t *out_plays) {
+                                         size_t *out_uses) {
   return capi::protect([&] {
     auto &index = require(out_index, "out_index");
-    auto &plays = require(out_plays, "out_plays");
+    auto &uses = require(out_uses, "out_uses");
     index = -1;
-    plays = 0;
+    uses = 0;
     auto &handle = require(module, "module");
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
@@ -1517,28 +1517,28 @@ cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
     for (mlir::BlockArgument argument : main.getArguments()) {
       if (!argument.getType().isF64())
         continue;
-      size_t count = realAmplitudePlays(argument);
+      size_t count = realAmplitudeUseCount(argument);
       if (!count)
         continue;
       if (index >= 0) {
         index = -1;
-        plays = 0;
+        uses = 0;
         return;
       }
       index = argument.getArgNumber();
-      plays = count;
+      uses = count;
     }
   });
 }
 
 cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
-                                       double replacement,
-                                       size_t expected_plays, cqp_module *out) {
+                                       double replacement, size_t expected_uses,
+                                       cqp_module *out) {
   return capi::protect([&] {
     auto &result = require(out, "out");
     result = nullptr;
     auto &handle = require(module, "module");
-    if (!expected_plays || !std::isfinite(previous) ||
+    if (!expected_uses || !std::isfinite(previous) ||
         !std::isfinite(replacement) || previous == 0.0 || replacement == 0.0)
       return;
     std::lock_guard guard(handle.mutex);
@@ -1565,7 +1565,7 @@ cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
         // This also detects an old amplitude that canonicalization merged
         // with another source value of the same bits.
         if (amplitude ||
-            realAmplitudePlays(constant.getResult()) != expected_plays)
+            realAmplitudeUseCount(constant.getResult()) != expected_uses)
           return;
         amplitude = constant;
       } else if (value.bitwiseIsEqual(newValue)) {
