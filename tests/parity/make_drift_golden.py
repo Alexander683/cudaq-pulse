@@ -5,6 +5,7 @@
 
 import json
 import math
+from fractions import Fraction
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -60,7 +61,24 @@ def parameter_defaults():
     for age in [3600.0, 0.0, 7200.0, 600.0, 3600.0, 0.5]:
         true = drift(system, age * pulse.s).true_qudits[0]
         points.append([age, true.frequency_hz, true.t1_us, true.drive.amplitude_scale_rad_per_ns])
-    return {"seed": seed, "points": points}
+    return {
+        "seed": seed,
+        "points": points,
+        "snapshot": str(drift(system, 1.25 * pulse.s)),
+    }
+
+
+def law_display():
+    fractional = pulse.Time(Fraction(1230001, 1000))
+    return [
+        repr(Telegraph(0.25, fractional)),
+        repr(OrnsteinUhlenbeck(20e3, fractional)),
+        repr(RandomWalk(12.5, fractional)),
+        repr(LogWalk(0.15, fractional)),
+        repr(ConstantRate(3e-5, fractional)),
+        repr(ParameterDrift()),
+        repr(ParameterDrift(frequency=None, t1=Telegraph(0.25, fractional), amplitude=None)),
+    ]
 
 
 def fixture():
@@ -89,6 +107,7 @@ def fixture():
         ),
     ]
     return {
+        "law_display": law_display(),
         "parameter_defaults": parameter_defaults(),
         "telegraphs": [
             {

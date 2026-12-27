@@ -9,6 +9,7 @@ use blake2::{Blake2b, Digest, digest::consts::U16};
 
 use crate::Time;
 
+mod display;
 mod numpy_rng;
 mod snapshot;
 mod walk;
@@ -159,7 +160,7 @@ fn key(seed: u128, parameter: DriftParameter) -> [u64; 2] {
     ]
 }
 
-fn positive_seconds(time: Time) -> Result<f64, DriftError> {
+fn positive_seconds(time: &Time) -> Result<f64, DriftError> {
     let seconds = time.as_nanoseconds() / 1e9;
     if seconds.is_finite() && seconds > 0.0 {
         Ok(seconds)
@@ -204,10 +205,11 @@ fn interval(seconds: f64, step: f64) -> Result<u64, DriftError> {
 
 /// A history that alternates between the calibrated value and a fraction of it.
 #[doc = include_str!("../python_links/system/drift/Telegraph.md")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Telegraph {
     key: [u64; 2],
     dwell: f64,
+    dwell_time: Time,
     low_fraction: f64,
 }
 
@@ -240,9 +242,22 @@ impl Telegraph {
         }
         Ok(Self {
             key: key(seed, parameter),
-            dwell: positive_seconds(dwell)?,
+            dwell: positive_seconds(&dwell)?,
+            dwell_time: dwell,
             low_fraction,
         })
+    }
+
+    /// Fraction of the calibrated value in the low state.
+    #[doc = include_str!("../python_links/system/drift/Telegraph/low_fraction.md")]
+    pub fn low_fraction(&self) -> f64 {
+        self.low_fraction
+    }
+
+    /// Mean time spent in either state.
+    #[doc = include_str!("../python_links/system/drift/Telegraph/dwell_time.md")]
+    pub fn dwell_time(&self) -> &Time {
+        &self.dwell_time
     }
 
     /// Read the parameter at an age. Queries can arrive in any order.
@@ -301,9 +316,11 @@ impl Telegraph {
 
 /// A mean-reverting Gaussian offset that starts at zero at calibration.
 #[doc = include_str!("../python_links/system/drift/OrnsteinUhlenbeck.md")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct OrnsteinUhlenbeck {
     key: [u64; 2],
+    sigma: f64,
+    correlation_time: Time,
     scale: f64,
     theta: f64,
     step: f64,
@@ -334,7 +351,7 @@ impl OrnsteinUhlenbeck {
         correlation_time: Time,
     ) -> Result<Self, DriftError> {
         validate_sigma(sigma)?;
-        let tau = positive_seconds(correlation_time)?;
+        let tau = positive_seconds(&correlation_time)?;
         let theta = 1.0 / tau;
         let step = (tau / 64.0) * 2.0_f64.powi(COARSE);
         let scale = sigma * (2.0 / tau).sqrt();
@@ -345,10 +362,24 @@ impl OrnsteinUhlenbeck {
         }
         Ok(Self {
             key: key(seed, parameter),
+            sigma,
+            correlation_time,
             scale,
             theta,
             step,
         })
+    }
+
+    /// Standard deviation reached after a long time.
+    #[doc = include_str!("../python_links/system/drift/OrnsteinUhlenbeck/sigma.md")]
+    pub fn sigma(&self) -> f64 {
+        self.sigma
+    }
+
+    /// Correlation time of the mean-reverting process.
+    #[doc = include_str!("../python_links/system/drift/OrnsteinUhlenbeck/correlation_time.md")]
+    pub fn correlation_time(&self) -> &Time {
+        &self.correlation_time
     }
 
     /// Read the parameter at an age. Queries can arrive in any order.

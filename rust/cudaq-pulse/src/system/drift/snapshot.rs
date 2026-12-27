@@ -366,6 +366,7 @@ impl Drift {
             calibrated: system,
             qudits: true_qudits,
             couplings,
+            age: age.clone(),
         })
     }
 }
@@ -375,12 +376,18 @@ pub struct DriftedSystem<'a> {
     calibrated: &'a QuantumSystem,
     qudits: BTreeMap<i64, PhysicalQudit>,
     couplings: Vec<Coupling>,
+    age: Time,
 }
 
 impl<'a> DriftedSystem<'a> {
     /// System whose recording inputs and compiled frequencies are retained.
     pub fn calibrated(&self) -> &'a QuantumSystem {
         self.calibrated
+    }
+
+    /// Age since calibration of the snapshot's physical parameters.
+    pub fn age(&self) -> &Time {
+        &self.age
     }
 
     /// Compile against the calibrated system, including its controller settings.

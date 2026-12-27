@@ -1,4 +1,13 @@
 {
+  "law_display": [
+    "Telegraph(low_fraction=0.25, dwell_time=1.230001 us)",
+    "OrnsteinUhlenbeck(sigma=20000.0, correlation_time=1.230001 us)",
+    "RandomWalk(sigma=12.5, per=1.230001 us)",
+    "LogWalk(sigma=0.15, per=1.230001 us)",
+    "ConstantRate(sigma=3e-05, per=1.230001 us)",
+    "ParameterDrift(frequency=OrnsteinUhlenbeck(sigma=20000.0, correlation_time=3600 s), t1=Telegraph(low_fraction=0.5, dwell_time=600 s), amplitude=OrnsteinUhlenbeck(sigma=0.002, correlation_time=3600 s))",
+    "ParameterDrift(frequency=None, t1=Telegraph(low_fraction=0.25, dwell_time=1.230001 us), amplitude=None)"
+  ],
   "ou": [
     {
       "calibrated": 0.0,
@@ -126,7 +135,8 @@
         1.2499597612269262
       ]
     ],
-    "seed": 401
+    "seed": 401,
+    "snapshot": "<QuantumSystem parameter-drift-reference (1 qudit) at drift age 1.25 s>"
   },
   "telegraphs": [
     {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    S,
+    S, Time,
     system::{
         QuantumSystem,
         drift::{
@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Fixture {
+    law_display: Vec<String>,
     telegraphs: Vec<TelegraphCase>,
     ou: Vec<OuCase>,
     parameter_defaults: ParameterDefaults,
@@ -24,6 +25,7 @@ struct Fixture {
 struct ParameterDefaults {
     seed: u128,
     points: Vec<[f64; 4]>,
+    snapshot: String,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +50,58 @@ struct OuCase {
 
 fn fixture() -> Fixture {
     serde_json::from_str(include_str!("../../../tests/parity/drift.json")).unwrap()
+}
+
+#[test]
+fn seeded_law_properties_and_display_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let time = Time::from_ratio(1_230_001.into(), 1000.into())?;
+    let field = DriftParameter::Qudit(0, QuditParameter::FrequencyHz);
+    let telegraph = Telegraph::seeded_for(42, field, 0.25, time.clone())?;
+    let mean_reverting = OrnsteinUhlenbeck::seeded_for(42, field, 20e3, time.clone())?;
+    let walk = RandomWalk::seeded(42, field, 12.5, time.clone())?;
+    let log_walk = LogWalk::seeded(42, field, 0.15, time.clone())?;
+    let rate = ConstantRate::seeded(42, field, 3e-5, time.clone())?;
+    let partial = ParameterDrift::new(
+        None,
+        Some(DriftLaw::Telegraph {
+            low_fraction: 0.25,
+            dwell: time.clone(),
+        }),
+        None,
+    )?;
+
+    for stated_time in [
+        telegraph.dwell_time(),
+        mean_reverting.correlation_time(),
+        walk.per(),
+        log_walk.per(),
+        rate.per(),
+    ] {
+        assert_eq!(stated_time, &time);
+    }
+    assert_eq!(telegraph.low_fraction(), 0.25);
+    assert_eq!(
+        [
+            mean_reverting.sigma(),
+            walk.sigma(),
+            log_walk.sigma(),
+            rate.sigma()
+        ],
+        [20e3, 12.5, 0.15, 3e-5]
+    );
+    assert_eq!(
+        [
+            telegraph.to_string(),
+            mean_reverting.to_string(),
+            walk.to_string(),
+            log_walk.to_string(),
+            rate.to_string(),
+            ParameterDrift::default().to_string(),
+            partial.to_string()
+        ],
+        fixture().law_display.as_slice(),
+    );
+    Ok(())
 }
 
 #[test]
@@ -165,6 +219,10 @@ fn parameter_drift_defaults_match_python_frequency_lifetime_and_relative_amplitu
     assert_eq!(frequency_only.laws_for(0).count(), 1);
 
     let drift = Drift::new(transmon.laws_for(0), expected.seed)?;
+    let age = S.checked_scale(1.25)?;
+    let snapshot = drift.at(&system, &age)?;
+    assert_eq!(snapshot.age(), &age);
+    assert_eq!(snapshot.to_string(), expected.snapshot);
     for [seconds, frequency, lifetime, amplitude] in expected.points {
         let snapshot = drift.at(&system, &S.checked_scale(seconds)?)?;
         let qudit = &snapshot.true_qudits()[&0];
