@@ -6,7 +6,7 @@
 import json
 from pathlib import Path
 
-from cudaq_pulse import Controller, ns
+from cudaq_pulse import Controller, QuantumSystem, ns
 
 
 def main():
@@ -43,18 +43,21 @@ def main():
         "fine_delay_step_ns": 0.25,
     }
     configured = Controller(**explicit)
+    record = configured.as_dict()
+    record["acquisition_stop_dead_cycles"] = configured.acquisition_stop_dead_cycles
     cases = {
         "implicit": {},
         "default_file": Controller().as_dict(),
-        "configured": configured.as_dict(),
+        "configured": record,
     }
+    source = json.loads((Path(__file__).with_name("systems") / "oscillator.system.json").read_text())
+    decoded = {}
+    for name, case in cases.items():
+        source["control_system"] = {"controllers": [case]}
+        decoded[name] = QuantumSystem.from_dict(source).control_system.controllers[0]
     expected = {
         name: {key: getattr(controller, key) for key in explicit}
-        for name, controller in (
-            ("implicit", Controller()),
-            ("default_file", Controller()),
-            ("configured", configured),
-        )
+        for name, controller in decoded.items()
     }
     output = {"records": cases, "settings": expected}
     Path(__file__).with_name("controller_scalar_settings.json").write_text(
