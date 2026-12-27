@@ -527,6 +527,7 @@ impl Scheduled {
     /// be lowered again through its original entry point.
     /// A loaded program needs a scheduling policy to change a value that sets
     /// the schedule.
+    #[doc = include_str!("../python_links/Scheduled/rebind.md")]
     pub fn rebind(&self, values: &[(&str, LoadValue<'_>)]) -> Result<Self, Error> {
         if values.is_empty() {
             return Ok(self.clone());
