@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.controller import unroll
+from cudaq_pulse.controller import DriveLine, unroll
 from cudaq_pulse.ops import (
     drive,
     get_drive_line,
@@ -59,3 +59,26 @@ def test_sampled_standalone_unroll_oracle():
     assert structured == expected["structured"]
     assert unroll(structured) == expected["flat"]
     assert expected["flat"] == scheduled.export_to_controller(sample_rate_ghz=4.0)
+
+
+@pulse.kernel(unroll_threshold=0)
+def shared_probe(a, b):
+    first = get_drive_line(a)
+    second = get_drive_line(b)
+    for _ in range(2):
+        drive(first, square(20, 0.125))
+        drive(second, square(40, 0.25))
+        sync(first, second)
+
+
+def test_shared_standalone_unroll_oracle():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_shared.json"
+    expected = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    controller = pulse.Controller(drive_lines=[DriveLine([0, 1], max_concurrent_tones=2)])
+    scheduled = pulse.compile(shared_probe, quantum_system=system, control_system=controller).lower(
+        *system.qudits[:2]
+    )
+    structured = scheduled.export_to_controller(version=2)
+    assert structured == expected["structured"]
+    assert unroll(structured) == expected["flat"] == scheduled.export_to_controller()

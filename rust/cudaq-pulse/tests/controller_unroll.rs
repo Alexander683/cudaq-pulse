@@ -43,7 +43,7 @@ fn phases_preserve_signed_zero_and_negative_pi() {
 }
 
 #[test]
-fn rejects_dangling_references_and_shared_lines() {
+fn rejects_dangling_references_and_broadcast_lines() {
     let fixture = fixture();
     let mut broken = fixture["structured"].clone();
     broken["events"][0]["body"][0]["body"][2]["conditions"][0]["readouts"] = json!([99]);
@@ -55,12 +55,10 @@ fn rejects_dangling_references_and_shared_lines() {
     ));
 
     let mut shared = fixture["structured"].clone();
-    shared["lines"][0]["max_concurrent_tones"] = json!(2);
+    shared["lines"][0]["broadcast"] = json!(true);
     assert!(matches!(
         unroll(&shared, 36),
-        Err(UnrollError::Unsupported(
-            "shared, broadcast or coupling lines"
-        ))
+        Err(UnrollError::Unsupported("broadcast or coupling lines"))
     ));
 }
 
@@ -79,4 +77,13 @@ fn whole_cycle_sample_tables_match_python() {
             "format /1 samples at a whole multiple of the program clock"
         ))
     ));
+}
+
+#[test]
+fn shared_line_handles_and_sync_references_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_shared.json"
+    ))
+    .unwrap();
+    assert_eq!(unroll(&fixture["structured"], 6).unwrap(), fixture["flat"]);
 }

@@ -10,10 +10,11 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    Condition, ControllerEvent, ControllerProgram, EventKind, LineRole, waveform::export_gain,
-};
+use super::{Condition, ControllerEvent, ControllerProgram, EventKind, waveform::export_gain};
 use crate::backends::{FORMAT, STRUCTURED_FORMAT};
+
+mod lines;
+use lines::FlatLines;
 
 /// A controller document could not be expanded into a flat program.
 #[derive(Debug)]
@@ -51,8 +52,9 @@ impl std::error::Error for UnrollError {
     }
 }
 
-/// Expand a concrete /2 program with fixed-period loops and non-shared drive
-/// and readout lines. Sample tables use whole samples per program cycle.
+/// Expand a concrete /2 program with fixed-period loops on drive and readout lines.
+/// Shared lines expand into separate flat handles for the carriers used by the
+/// program. Sample tables use whole samples per program cycle.
 /// Measurements used in branch conditions are renumbered for each iteration,
 /// and phase steps are applied in program order.
 ///
@@ -72,18 +74,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         .ok_or(UnrollError::Invalid("expected a controller document"))?;
     let decoded: ControllerProgram =
         ControllerProgram::deserialize(program).map_err(UnrollError::Decode)?;
-    if decoded.lines.iter().any(|line| {
-        line.qudits.len() != 1
-            || line.max_concurrent_tones.is_some()
-            || line.role == LineRole::Coupling
-    }) || program["lines"]
-        .as_array()
-        .is_some_and(|lines| lines.iter().any(|line| line.get("broadcast").is_some()))
-    {
-        return Err(UnrollError::Unsupported(
-            "shared, broadcast or coupling lines",
-        ));
-    }
+    let lines = FlatLines::new(&decoded, program)?;
     if !decoded.programs.is_empty()
         || !decoded.bindings.is_empty()
         || !decoded.parameters.is_empty()
@@ -159,11 +150,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         .collect::<Result<Vec<_>, _>>()?;
     let mut state = Expansion {
         waveforms,
-        carriers: decoded
-            .lines
-            .iter()
-            .map(|line| (line.line, line.qudits[0]))
-            .collect(),
+        lines,
         stack: Vec::new(),
         latest: vec![None; next_id],
         branches: BTreeMap::new(),
@@ -175,20 +162,6 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         .map_err(|_| UnrollError::EventLimit(max_events))?;
     state.expand(&nodes, 0)?;
 
-    let lines = decoded
-        .lines
-        .iter()
-        .zip(array(&program["lines"])?)
-        .map(|(line, raw)| {
-            let mut row = json!({
-                "line": line.line, "role": raw["role"], "qudit": line.qudits[0],
-            });
-            if let Some(&frequency) = line.native_frequencies_hz.first() {
-                row["native_frequency_hz"] = json!(frequency);
-            }
-            row
-        })
-        .collect::<Vec<_>>();
     let mut flat: serde_json::Map<String, Value> = source
         .iter()
         .filter(|(key, _)| {
@@ -239,7 +212,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
     flat.insert("format".into(), json!(FORMAT));
     flat.insert("limits".into(), controller);
     flat.insert("sample_rate_ghz".into(), sample_rate);
-    flat.insert("lines".into(), json!(lines));
+    flat.insert("lines".into(), Value::Array(state.lines.rows));
     flat.insert("events".into(), Value::Array(state.events));
     Ok(Value::Object(flat))
 }
@@ -339,7 +312,7 @@ struct FlatWaveform<'a> {
 
 struct Expansion<'a> {
     waveforms: Vec<FlatWaveform<'a>>,
-    carriers: BTreeMap<usize, i64>,
+    lines: FlatLines,
     stack: Vec<Round<'a>>,
     latest: Vec<Option<usize>>,
     branches: BTreeMap<(usize, Vec<usize>), usize>,
@@ -468,25 +441,21 @@ impl<'a> Expansion<'a> {
                 "event has no iteration slot for its loop",
             ))? = Some(round.iteration);
         }
-        let qudit = event
-            .line
-            .map(|line| {
-                self.carriers
-                    .get(&line)
-                    .copied()
-                    .ok_or(UnrollError::Invalid("unknown event line"))
-            })
-            .transpose()?;
-        if kind != "sync" && qudit.is_none() {
-            return Err(UnrollError::Invalid("physical event has no line"));
-        }
-        if !event.qudits.is_empty() && event.qudits.as_slice() != qudit.as_slice() {
-            return Err(UnrollError::Invalid(
-                "event carrier differs from its physical line",
+        if event.qudits.len() > 1 {
+            return Err(UnrollError::Unsupported(
+                "events that play on several carriers",
             ));
         }
+        let (line, qudit) = if event.kind == EventKind::Sync {
+            (None, None)
+        } else if let Some(line) = event.line {
+            let (handle, carrier) = self.lines.event(line, event.qudits.first().copied())?;
+            (Some(handle), Some(carrier))
+        } else {
+            return Err(UnrollError::Invalid("physical event has no line"));
+        };
         let mut flat = json!({
-            "index": self.events.len(), "kind": kind, "line": event.line, "qudit": qudit,
+            "index": self.events.len(), "kind": kind, "line": line, "qudit": qudit,
             "start_cycles": start, "duration_cycles": event.duration_cycles,
             "end_cycles": end, "iteration": iteration, "segment": 0,
             "conditions": self.conditions(node)?,
@@ -495,14 +464,7 @@ impl<'a> Expansion<'a> {
             flat["tone_slot"] = json!(slot);
         }
         if event.kind == EventKind::Sync {
-            if event
-                .lines
-                .iter()
-                .any(|line| !self.carriers.contains_key(line))
-            {
-                return Err(UnrollError::Invalid("sync references an unknown line"));
-            }
-            flat["lines"] = json!(event.lines);
+            flat["lines"] = json!(self.lines.sync(&event.lines)?);
         }
         if matches!(
             event.kind,
