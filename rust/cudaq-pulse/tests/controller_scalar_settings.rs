@@ -54,7 +54,12 @@ fn controller_scalar_settings_match_python() {
             "fine_delay_step_ns": settings.fine_delay_step_ns,
         });
         for (key, value) in actual.as_object().unwrap() {
-            assert_eq!(value, &expected["settings"][name][key], "{name}.{key}");
+            let want = &expected["settings"][name][key];
+            if value.is_f64() && want.is_number() {
+                assert_eq!(value.as_f64(), want.as_f64(), "{name}.{key}");
+            } else {
+                assert_eq!(value, want, "{name}.{key}");
+            }
         }
     }
 
