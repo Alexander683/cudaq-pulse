@@ -199,7 +199,7 @@ jobs:
           --builder-log "$RUNNER_TEMP/rust-builder-opcodes.log"
           --macro-log "$RUNNER_TEMP/rust-macro-opcodes.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Check documentation snippet outputs
-        run: uv run --no-sync python tools/docs-rust.py --check --report >> "$GITHUB_STEP_SUMMARY"
+        run: uv run --no-sync python tools/docs-rust.py --check --strict --report >> "$GITHUB_STEP_SUMMARY"
 
   # Each leg is built once, here, and its build tree, less the object files,
   # goes to the leg's jobs of the test job as an artifact; the lit suite and

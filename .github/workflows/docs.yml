@@ -126,7 +126,7 @@ jobs:
 
       - name: Report documentation parity
         run: >-
-          uv run --no-sync python tools/docs-rust.py --check --report
+          uv run --no-sync python tools/docs-rust.py --check --strict --report
           --manifest build/docs/docs/html/code_lang.json >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
