@@ -141,7 +141,6 @@
         ],
         "rate_hz": 31250000.0
       }
-    ],
-    "written_by": "cudaq-pulse 0.1.dev4444"
+    ]
   }
 }

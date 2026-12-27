@@ -65,7 +65,10 @@ def fixture():
                 "pauli_errors": result.pauli_error(ideal),
             }
         )
-    return {"system": system.as_dict(), "level_counts": levels, "dt_ns": step, "cases": cases}
+    system_data = system.as_dict()
+    # The package version does not affect the system or the numerical reference.
+    system_data.pop("written_by", None)
+    return {"system": system_data, "level_counts": levels, "dt_ns": step, "cases": cases}
 
 
 def test_two_qubit_gate_metrics_match_python_oracle():
