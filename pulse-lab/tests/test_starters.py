@@ -1,0 +1,166 @@
+"""Check bundled workspaces open independently and preserve their local files."""
+
+import json
+import shutil
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from pulselab.service import ApiError
+from pulselab.starters import DEVICE_PROFILES_MARKER, MARKER, SOURCE_EXAMPLES_MARKER, STARTER_ROOT, read_toolchain
+from pulselab.workspace_registry import WorkspaceRegistry
+
+
+LEGACY_LATTICE_VISUAL = """{
+  "version": 1,
+  "name": "Drive amplitude sweep",
+  "target": "transmon_lattice:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "visual",
+    "source": "programs/drive.pulse.json",
+    "options": { "language": "python" }
+  },
+  "axes": [
+    { "name": "amplitude", "label": "Drive amplitude (rad/ns)", "start": 0, "stop": 0.32, "count": 7 }
+  ]
+}
+"""
+
+
+class StarterTests(unittest.TestCase):
+    def test_catalog_creates_projects_only_on_open_and_reopens_edits(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            registry = WorkspaceRegistry(directory, starter_environment={"python": "my-pulse-python"})
+            try:
+                choices = registry.call("list_starters", {}, None)
+                self.assertEqual([item["id"] for item in choices], ["transmons", "neutral-atoms", "cat-qubits"])
+                self.assertTrue(all(not item["opened"] for item in choices))
+                self.assertTrue(all(item["simulated"] for item in choices))
+                self.assertFalse((directory / "starters").exists())
+                opened = {}
+                for card in choices:
+                    result = registry.call("open_starter", {"id": card["id"]}, None)
+                    project = registry.service(result["id"])
+                    workspace = project.call("workspace")
+                    recipe = project.call("read_recipe", {"path": workspace["default_recipe"]})
+                    self.assertEqual(result["starter"], card["id"])
+                    self.assertEqual(recipe["recipe"]["name"], card["experiment"])
+                    self.assertEqual(recipe["recipe"]["routine"]["kind"], "python")
+                    options = recipe["recipe"]["routine"]["options"]
+                    system = json.loads(project.workspace.read_file(options["system_file"])["text"])
+                    target = json.loads(project.workspace.read_file(options["target_profile"])["text"])
+                    self.assertEqual(system["name"], recipe["recipe"]["target"])
+                    self.assertEqual(system["layout"], target["layout"])
+                    self.assertEqual(system["clock_ghz"], target["clock_ghz"])
+                    self.assertTrue(system["qudits"])
+                    self.assertTrue(target["line_tones"])
+                    self.assertEqual(project.call("validate", {"recipe": recipe["recipe"]})["execution"]["mode"], "simulator")
+                    recipes = project.call("list_recipes")
+                    for language in ("python", "rust"):
+                        source_recipes = [item for item in recipes if item["kind"] == language]
+                        self.assertEqual(len(source_recipes), 2)
+                        for item in source_recipes:
+                            self.assertTrue(project.workspace.read_file(item["source"])["text"])
+                            self.assertEqual(project.call("validate", {"path": item["path"]})["execution"]["mode"], "simulator")
+                    self.assertTrue(any(item["kind"] == "visual" for item in recipes))
+                    self.assertEqual(workspace["environment"]["python"], "my-pulse-python")
+                    self.assertFalse(project.call("list_runs"))
+                    opened[card["id"]] = result
+                self.assertEqual(len({item["root"] for item in opened.values()}), 3)
+                saved = opened["transmons"]
+                registry.service(saved["id"]).call("create_file", {"path": "notes.txt", "text": "working notes"})
+                self.assertEqual(registry.call("open_starter", {"id": "transmons"}, None), saved)
+                self.assertEqual(registry.service(saved["id"]).call("read_file", {"path": "notes.txt"})["text"], "working notes")
+                recent = registry.call("list_workspaces", {}, None)
+                self.assertIsNone(recent["default"])
+                self.assertCountEqual(recent["workspaces"], opened.values())
+            finally:
+                registry.close()
+            reopened = WorkspaceRegistry(directory)
+            try:
+                self.assertEqual(reopened.call("open_starter", {"id": "transmons"}, None), saved)
+                self.assertEqual(reopened.service(saved["id"]).call("read_file", {"path": "notes.txt"})["text"], "working notes")
+            finally:
+                reopened.close()
+
+    def test_starter_conflict_does_not_change_existing_folder(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            existing = directory / "starters" / "neutral-atoms"
+            existing.mkdir(parents=True)
+            sentinel = existing / "my-notes.txt"
+            sentinel.write_text("keep this", encoding="utf-8")
+            registry = WorkspaceRegistry(directory)
+            try:
+                with self.assertRaisesRegex(ApiError, "bundled starter"):
+                    registry.call("open_starter", {"id": "../neutral-atoms"}, None)
+                with self.assertRaisesRegex(ApiError, "different project"):
+                    registry.call("open_starter", {"id": "neutral-atoms"}, None)
+                self.assertEqual(list(existing.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_text(), "keep this")
+            finally:
+                registry.close()
+
+    def test_old_starter_bookmark_adds_sources_once_without_replacing_user_files(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp).resolve()
+            root = directory / "starters" / "transmons"
+            root.mkdir(parents=True)
+            for relative in ("programs/drive.pulse.json", "experiments/lattice-rabi.lab.json"):
+                destination = root / relative
+                destination.parent.mkdir(exist_ok=True)
+                shutil.copyfile(STARTER_ROOT / "transmons" / relative, destination)
+            (root / "experiments/lattice-rabi.lab.json").write_text(LEGACY_LATTICE_VISUAL, encoding="utf-8")
+            edited_path = root / "experiments/lattice-ramsey-python.lab.json"
+            edited = json.loads((STARTER_ROOT / "transmons" / "experiments/lattice-ramsey-python.lab.json").read_text(encoding="utf-8"))
+            edited["name"] = "My edited Ramsey protocol"
+            edited["routine"]["options"].pop("system_file")
+            edited["routine"]["options"].pop("target_profile")
+            edited_bytes = json.dumps(edited).encode("utf-8")
+            edited_path.write_bytes(edited_bytes)
+            saved_profile = '{"version":1,"name":"My lattice","default_recipe":"experiments/lattice-rabi.lab.json"}\n'
+            (root / "pulse-lab.json").write_text(saved_profile, encoding="utf-8")
+            (root / MARKER).write_text("transmons\n", encoding="utf-8")
+            (root / "routines").mkdir()
+            user_source = root / "routines/transmon-drive.py"
+            user_source.write_text("# User's transmon drive\n", encoding="utf-8")
+            identifier = "a" * 32
+            (directory / "workspaces.json").write_text(json.dumps({"version": 1, "workspaces": [
+                {"id": identifier, "name": "My lattice", "root": str(root)},
+            ]}), encoding="utf-8")
+            registry = WorkspaceRegistry(directory)
+            try:
+                workspace = registry.service(identifier)
+                self.assertTrue((root / SOURCE_EXAMPLES_MARKER).is_file())
+                self.assertTrue((root / DEVICE_PROFILES_MARKER).is_file())
+                self.assertEqual((root / "pulse-lab.json").read_text(encoding="utf-8"), saved_profile)
+                self.assertEqual(user_source.read_text(encoding="utf-8"), "# User's transmon drive\n")
+                recipe = workspace.call("read_recipe", {"path": "experiments/lattice-rabi.lab.json"})["recipe"]
+                self.assertEqual(recipe["routine"]["kind"], "visual")
+                self.assertEqual(recipe["routine"]["options"]["system_file"], "devices/lattice-system.json")
+                self.assertEqual(recipe["routine"]["options"]["target_profile"], "devices/lattice-target.json")
+                self.assertEqual(workspace.call("validate", {"recipe": recipe})["execution"]["mode"], "simulator")
+                self.assertEqual(edited_path.read_bytes(), edited_bytes)
+                self.assertFalse((root / "experiments/lattice-rabi-python.lab.json").exists())
+                self.assertTrue((root / "experiments/lattice-rabi-rust.lab.json").is_file())
+                deleted = root / "experiments/lattice-ramsey-rust.lab.json"
+                self.assertTrue(deleted.is_file())
+                deleted.unlink()
+                self.assertEqual(registry.call("open_starter", {"id": "transmons"}, None)["id"], identifier)
+                self.assertFalse(deleted.exists())
+            finally:
+                registry.close()
+
+    def test_starter_environment_is_resolved_from_the_profile_directory(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "toolchain.json"
+            profile = {"name": "My device", "default_recipe": "private.lab.json",
+                       "environment": {"python": ".venv/bin/python", "capi_library": "lib/pulse.dylib", "cargo": "cargo"}}
+            path.write_text(json.dumps(profile), encoding="utf-8")
+            self.assertEqual(read_toolchain(path), {
+                "python": str(path.parent.resolve() / ".venv/bin/python"),
+                "capi_library": str(path.parent.resolve() / "lib/pulse.dylib"),
+                "cargo": "cargo",
+            })

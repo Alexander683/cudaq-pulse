@@ -1,0 +1,182 @@
+{
+  "timeline": {
+    "status": "passed",
+    "detail": "72 ns; two physical drives overlap and the following pulse starts at the join",
+    "operations": [
+      "cosine",
+      "gaussian",
+      "parallel",
+      "sequence",
+      "square",
+      "sync",
+      "wait"
+    ]
+  },
+  "waveforms": {
+    "status": "passed",
+    "detail": "six emitted drive waveforms including conditional-free composition and sampled-rate playback",
+    "operations": [
+      "drag",
+      "gaussian_square",
+      "play",
+      "tanh_ramp",
+      "waveform",
+      "waveform_math"
+    ]
+  },
+  "frames": {
+    "status": "passed",
+    "detail": "absolute + relative frame update, three bound sweep points, population delta 2.31e-13",
+    "operations": [
+      "frequency",
+      "phase",
+      "set_frequency",
+      "set_phase",
+      "square"
+    ]
+  },
+  "repeat": {
+    "status": "passed",
+    "detail": "three rounds with 64 ns start-to-start periods, followed 40 ns after the final round begins",
+    "operations": [
+      "cosine",
+      "repeat",
+      "round_period",
+      "square",
+      "wait"
+    ]
+  },
+  "feedback": {
+    "status": "passed",
+    "detail": "measurement-dependent feedback, both branches exported, two readouts and 64 stored shot records",
+    "operations": [
+      "calibrated_gate",
+      "conditional",
+      "measure",
+      "sync",
+      "wait"
+    ]
+  },
+  "acquire": {
+    "status": "passed",
+    "detail": "200 ns probe and a separate 160 ns discriminator window at 32 ns, shown on the acquisition lane",
+    "operations": [
+      "acquire",
+      "probe",
+      "waveform"
+    ]
+  },
+  "coupling": {
+    "status": "passed",
+    "detail": "physical tuning pulse and synchronized drive compiled on the Surface-17 target",
+    "operations": [
+      "square",
+      "sync"
+    ]
+  },
+  "variable_timing": {
+    "status": "passed",
+    "detail": "16 ns pulses rescheduled across three bound physical delays",
+    "operations": [
+      "square",
+      "wait"
+    ]
+  },
+  "motion": {
+    "status": "passed",
+    "detail": "40 \u00b5s motion from row site 0 to parking site 4 compiled and shown on its motion lane",
+    "operations": [
+      "move"
+    ]
+  },
+  "compound_feedback": {
+    "status": "passed",
+    "detail": "compound boolean feedback depends on two named readouts and recompiles into a conditional drive",
+    "operations": [
+      "calibrated_gate",
+      "conditional_logic",
+      "measure",
+      "sync",
+      "wait"
+    ]
+  },
+  "early_exit": {
+    "status": "passed",
+    "detail": "adaptive repeat skips subsequent readouts on early exit and retains the reserved timing",
+    "operations": [
+      "calibrated_gate",
+      "leave_if",
+      "measure",
+      "repeat",
+      "sync"
+    ]
+  },
+  "classical_feedback": {
+    "status": "passed",
+    "detail": "typed classical submit and await over the configured link, with the callback decision driving reset",
+    "operations": [
+      "calibrated_gate",
+      "classical_submit",
+      "classical_wait",
+      "conditional",
+      "measure",
+      "sync",
+      "wait"
+    ]
+  },
+  "reusable_block": {
+    "status": "passed",
+    "detail": "pinned reusable block with channel and parameter inputs and a typed exported measurement feeding reset",
+    "operations": [
+      "calibrated_gate",
+      "conditional",
+      "include",
+      "measure",
+      "sync",
+      "wait"
+    ]
+  },
+  "classical_numeric": {
+    "status": "passed",
+    "detail": "typed link results simulate bounded 4 and 16 ns waits, choose different branches, and agree on realized duration",
+    "operations": [
+      "classical_compare",
+      "classical_submit",
+      "classical_wait",
+      "conditional",
+      "square",
+      "variable_wait",
+      "wait"
+    ]
+  },
+  "scalar_expression": {
+    "status": "passed",
+    "detail": "typed multiply/add timing and signed division produce the same 32 ns negative-amplitude pulse",
+    "operations": [
+      "square",
+      "wait"
+    ]
+  },
+  "scheduled_region": {
+    "status": "passed",
+    "detail": "explicit ASAP / 80-cycle capped region followed by a pulse at the 24 ns boundary",
+    "operations": [
+      "gaussian",
+      "schedule_region",
+      "square",
+      "wait"
+    ]
+  },
+  "retained_measurement": {
+    "status": "passed",
+    "detail": "three timed readouts and 64 shots; final-round feedback resets the mode with matching branch probabilities",
+    "operations": [
+      "calibrated_gate",
+      "conditional",
+      "measure",
+      "repeat",
+      "square",
+      "sync"
+    ]
+  }
+}

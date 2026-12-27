@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "Lattice Ramsey · Python",
+  "target": "transmon_lattice:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "python",
+    "source": "routines/transmon-ramsey.py",
+    "entry": "transmon_ramsey",
+    "options": {
+      "qudits": [
+        0
+      ],
+      "simulation": {
+        "levels": 3,
+        "dt_ns": 0.025
+      },
+      "sample_rate_ghz": 2,
+      "system_file": "devices/lattice-system.json",
+      "target_profile": "devices/lattice-target.json"
+    }
+  },
+  "axes": [
+    {
+      "name": "phase_rad",
+      "label": "Relative phase",
+      "unit": "rad",
+      "start": 0,
+      "stop": 6.283185307179586,
+      "count": 9
+    }
+  ]
+}

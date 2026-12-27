@@ -1,0 +1,43 @@
+diff --git a/.github/workflows/docs.yml b/.github/workflows/docs.yml
+--- a/.github/workflows/docs.yml
++++ b/.github/workflows/docs.yml
+@@ -50,6 +50,13 @@
+       - id: kind
+         uses: ./.github/actions/changes
+ 
++  browser_lab:
++    needs: changes
++    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs == 'true' }}
++    uses: ./.github/workflows/pulse-lab-build.yml
++    with:
++      app_path: pulse-lab
++
+   # Skipped only when the classifier succeeded and answered that the change
+   # cannot reach the pages. When it failed or did not answer, the job runs
+   # and its first step fails (tools/ci-ok.py), so that a skipped run of this
+@@ -57,7 +64,7 @@
+   build:
+     name: docs (build)
+     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.docs != 'false') }}
+-    needs: changes
++    needs: [changes, browser_lab]
+     runs-on: ubuntu-24.04
+     timeout-minutes: 60
+     steps:
+@@ -112,6 +119,16 @@
+           tests/test_docs_ir_examples.py
+           -q -p no:cacheprovider
+ 
++      - name: Require the verified browser Lab build
++        env:
++          LAB_RESULT: ${{ needs.browser_lab.result }}
++        run: test "$LAB_RESULT" = success
++      - name: Include Pulse Lab in the docs artifact
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: pulse-browser-lab
++          path: build/docs/docs/html/lab
++
+       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+         with:
+           path: build/docs/docs/html

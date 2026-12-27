@@ -1,0 +1,379 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import Panel from "../common/Panel";
+import SectionHeader from "../common/SectionHeader";
+import { PulseRpcError, rpc } from "../../pulse/rpc";
+import ToolchainReadiness, { type ToolchainAccess } from "../../pulse/ToolchainReadiness";
+import { useExperimentStore } from "../../stores/experimentStore";
+import SweepBuilder from "./SweepBuilder";
+import SweepResults from "./SweepResults";
+import "./sweeps.css";
+import { activeRun, type Execution, type Recipe, type RecipeFile, type RecipeSummary, type SweepRun } from "./sweepData";
+import { deleteSweepDraft, readSweepDraft, saveSweepDraft, subscribeSweepDrafts, type AxisDraft } from "./sweepDrafts";
+
+interface SweepsTabProps {
+  mode?: "experiment" | "sweeps";
+  embedded?: boolean;
+  onCalibrationChange?: () => void;
+  renderInspection?: (selection: ExperimentSelection) => ReactNode;
+  beforeBuilder?: (recipePicker: ReactNode) => ReactNode;
+  toolchain?: ToolchainAccess;
+  recipeRevision?: number;
+}
+export interface ExperimentSelection {
+  recipe: RecipeFile | null;
+  run: SweepRun | null;
+  runs: SweepRun[];
+  loading: boolean;
+  selectRun: (id: string) => void;
+  refresh: () => void;
+}
+interface HardwarePreflight { approval: string; execution: Execution }
+const input = "w-full min-w-0 max-w-full rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 py-1";
+const part = "min-w-0 scroll-mt-24";
+const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, renderInspection, beforeBuilder, toolchain, recipeRevision }: SweepsTabProps) => {
+  const [params, setSearch] = useSearchParams();
+  const chosenRecipe = params.get("recipe");
+  const chosenRun = embedded ? params.get("run") : null;
+  const mergedRun = Boolean(renderInspection);
+  const setWorkspaceRecipe = useExperimentStore(state => state.setWorkspaceRecipe);
+  const experimentMode = mode === "experiment";
+  const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
+  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [record, setRecord] = useState<RecipeFile | null>(null);
+  const [runs, setRuns] = useState<SweepRun[]>([]);
+  const [run, setRun] = useState<SweepRun | null>(null);
+  const [hardware, setHardware] = useState<HardwarePreflight | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const displayedRecord = useRef(record);
+  displayedRecord.current = record;
+  const matchesRequestedRecipe = chosenRecipe === null || record?.path === chosenRecipe;
+  const draft = useSyncExternalStore(subscribeSweepDrafts, () =>
+    record && workspaceRoot ? readSweepDraft(workspaceRoot, record.path) : undefined);
+  const dirty = !experimentMode && Boolean(draft);
+  const conflicted = dirty && draft?.revision !== record?.revision;
+  useEffect(() => {
+    setWorkspaceRecipe(record?.path ?? "");
+  }, [record?.path, setWorkspaceRecipe]);
+
+  useEffect(() => {
+    let current = true;
+    setBusy(true);
+    async function load() {
+      try {
+        const [workspace, registered, history] = await Promise.all([
+          rpc<{ root: string; default_recipe?: string }>("workspace"),
+          rpc<RecipeSummary[]>("list_recipes"),
+          rpc<SweepRun[]>("list_runs"),
+        ]);
+        const selected = chosenRun === null ? undefined : history.find(item => item.id === chosenRun);
+        const requestedRecipe = chosenRecipe ?? selected?.recipe_path;
+        const exact = registered.find(recipe => recipe.path === requestedRecipe);
+        let selectionError: string | null = null;
+        if (chosenRecipe !== null && !exact) {
+          selectionError = `Experiment not found: ${chosenRecipe || "empty recipe link"}. Choose an experiment to continue.`;
+        } else if (chosenRun !== null && !selected) {
+          selectionError = "This recorded run is unavailable in the open workspace. Choose an experiment to continue.";
+        } else if (!mergedRun && selected && chosenRecipe !== null && selected.recipe_path !== chosenRecipe) {
+          selectionError = "The recorded run belongs to a different experiment. Choose an experiment to continue.";
+        }
+        const preferred = registered.find(recipe => recipe.path === workspace.default_recipe) ?? registered[0];
+        const selectedRecipe = requestedRecipe === undefined ? preferred : exact;
+        const path = selectionError ? undefined : selectedRecipe?.path;
+        const matching = history.filter(item => item.recipe_path === path);
+        const latest = matching.find(item => item.action === "run") ?? (mergedRun ? matching[0] : undefined);
+        const runId = selected?.id ?? (chosenRun === null ? latest?.id : undefined);
+        const [recipeFile, savedRun] = await Promise.all([
+          path ? rpc<RecipeFile>("read_recipe", { path }) : null,
+          runId ? rpc<SweepRun>("get_run", { id: runId }) : null,
+        ]);
+        if (!current) return;
+        setWorkspaceRoot(workspace.root);
+        setRecipes(registered);
+        setRuns(history);
+        setRecord(recipeFile);
+        setRun(savedRun);
+        const previousRecipe = displayedRecord.current;
+        if (!mergedRun || previousRecipe?.path !== recipeFile?.path || previousRecipe?.revision !== recipeFile?.revision) {
+          setHardware(null);
+        }
+        setError(selectionError);
+        setMessage(null);
+      } catch (exception) {
+        if (current) {
+          setRecord(null);
+          setRun(null);
+          setHardware(null);
+          setError(messageOf(exception));
+        }
+      } finally {
+        if (current) setBusy(false);
+      }
+    }
+    void load();
+    return () => { current = false; };
+  }, [chosenRecipe, chosenRun, refreshVersion, mergedRun, recipeRevision]);
+
+  useEffect(() => {
+    const refresh = () => setRefreshVersion(version => version + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
+  const workingRuns = mergedRun && record ? runs.filter(item => item.recipe_path === record.path && !item.reproduced_from) : [];
+  const recordedWorkingRun = run && run.recipe_path === record?.path && !run.reproduced_from ? run : null;
+  const executionRun = mergedRun
+    ? workingRuns.find(activeRun) ?? recordedWorkingRun ?? workingRuns.find(item => item.action === "run") ?? workingRuns[0] ?? null
+    : run;
+  const runningId = activeRun(run) ? run?.id : undefined;
+  const workingRunId = activeRun(executionRun) ? executionRun?.id : undefined;
+  useEffect(() => {
+    let current = true;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    function resume(id: string, delay: number) {
+      timers.set(id, setTimeout(() => void poll(id), delay));
+    }
+    async function poll(id: string) {
+      try {
+        const next = await rpc<SweepRun>("get_run", { id });
+        if (!current) return;
+        setRun(previous => previous?.id === next.id ? next : previous);
+        setRuns(previous => previous.map(item => item.id === next.id ? next : item));
+        if (activeRun(next)) resume(id, 650);
+      } catch (exception) {
+        if (current) {
+          setError(messageOf(exception));
+          resume(id, 1800);
+        }
+      }
+    }
+    if (runningId) resume(runningId, 300);
+    if (workingRunId && workingRunId !== runningId) resume(workingRunId, 300);
+    return () => {
+      current = false;
+      timers.forEach(timer => clearTimeout(timer));
+    };
+  }, [runningId, workingRunId]);
+
+  async function work(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try { await action(); }
+    catch (exception) { setError(messageOf(exception)); }
+    finally { setBusy(false); }
+  }
+
+  function chooseRecipe(path: string, savedRun?: SweepRun) {
+    if (!savedRun && path === record?.path) return;
+    if (embedded) {
+      if (mergedRun && chosenRun && run?.id === chosenRun) {
+        const next = new URLSearchParams(params);
+        next.set("recipe", path);
+        setSearch(next);
+      } else {
+        setSearch(savedRun ? { recipe: path, run: savedRun.id } : { recipe: path });
+      }
+      return;
+    }
+    void work(async () => {
+      const latest = savedRun ?? runs.find(run => run.recipe_path === path && run.action === "run");
+      const [recipeFile, result] = await Promise.all([
+        path === record?.path ? record : rpc<RecipeFile>("read_recipe", { path }),
+        latest ? rpc<SweepRun>("get_run", { id: latest.id }) : null,
+      ]);
+      setRecord(recipeFile);
+      setRun(result);
+      setHardware(null);
+    });
+  }
+
+  function rememberAxes(axes: AxisDraft[]) {
+    if (!record || !workspaceRoot || !matchesRequestedRecipe || experimentMode) return;
+    saveSweepDraft(workspaceRoot, record.path, { revision: record.revision, axes });
+    setHardware(null);
+    setMessage(null);
+    setError(null);
+  }
+
+  function discardDraft() {
+    if (!record || !workspaceRoot || !draft || !matchesRequestedRecipe || experimentMode) return;
+    if (!window.confirm("Discard the unsaved axes for this experiment?")) return;
+    deleteSweepDraft(workspaceRoot, record.path, draft);
+    setError(null);
+    setMessage(null);
+  }
+
+  async function submit(action: "compile" | "run", approval?: string) {
+    if (!record || !matchesRequestedRecipe) return;
+    const result = await rpc<SweepRun>("submit", { path: record.path, revision: record.revision, action, approval });
+    setRun(result);
+    setRuns(previous => [result, ...previous.filter(item => item.id !== result.id)]);
+    if (embedded) setSearch({ recipe: record.path, run: result.id });
+  }
+
+  function perform(action: "validate" | "save" | "compile" | "run", recipe: Recipe) {
+    if (!record || !matchesRequestedRecipe || conflicted) return;
+    void work(async () => {
+      if (action === "validate") {
+        const result = await rpc<{ point_count: number }>("validate", { recipe });
+        setMessage(result.point_count.toLocaleString() + " planned point" + (result.point_count === 1 ? "" : "s"));
+      } else if (action === "save") {
+        if (!draft || experimentMode) return;
+        // Other tabs can open this recipe while a save is pending. Remove only the submitted draft.
+        try {
+          const saved = await rpc<RecipeFile>("write_recipe", { path: record.path, revision: draft.revision, recipe });
+          deleteSweepDraft(workspaceRoot, record.path, draft);
+          if (displayedRecord.current?.path === record.path && displayedRecord.current.revision === record.revision) {
+            setRecord(saved);
+            setHardware(null);
+            setMessage("Recipe saved.");
+          }
+        } catch (exception) {
+          if (exception instanceof PulseRpcError && exception.code === "conflict") {
+            setRefreshVersion(version => version + 1);
+          }
+          throw exception;
+        }
+      } else if (dirty) {
+        setError("Save the recipe before submitting this experiment.");
+      } else if (action === "run" && recipe.backend?.startsWith("hardware:")) {
+        setHardware(await rpc<HardwarePreflight>("hardware_preflight", { path: record.path, revision: record.revision }));
+      } else {
+        await submit(action);
+      }
+    });
+  }
+
+  const picker = (
+    <label className="grid min-w-0 gap-1 text-xs text-[var(--muted)]">{mergedRun ? "Recipe to execute" : "Experiment recipe"}
+      <select className={input + " text-[var(--text)]"} value={record?.path ?? ""} disabled={busy} onChange={event => chooseRecipe(event.target.value)}>
+        {!record && <option value="">{busy ? "Loading…" : "Select a recipe"}</option>}
+        {recipes.map(recipe => <option key={recipe.path} value={recipe.path}>{recipe.name}</option>)}
+      </select>
+    </label>
+  );
+
+  return (
+    <div className="sweep-workspace min-w-0 space-y-6">
+      {!embedded && <div className="mb-4">
+        <h1 className="text-lg font-black tracking-tight">{experimentMode ? "Experiment" : "Sweeps"}</h1>
+        {record && <p className="mt-1 break-words text-sm text-[var(--muted)]">{record.recipe.name}</p>}
+      </div>}
+      {beforeBuilder?.(recipes.length ? picker : null)}
+
+      <div className={renderInspection
+        ? "grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
+        : "sweep-columns gap-4 md:gap-5 xl:gap-6"}>
+        <section id={experimentMode ? "run" : "builder"} className={part}>
+          {!renderInspection && <SectionHeader label={experimentMode ? "Run Control" : "Sweep Builder"} title={experimentMode ? "Configure and execute" : "Define parameters and ranges"} />}
+          {record ? (
+            <SweepBuilder key={record.path + record.revision} record={record} run={executionRun} busy={busy || !matchesRequestedRecipe}
+              draft={draft} executionOnly={experimentMode}
+              hardwareReview={hardware?.execution ?? null} onChange={rememberAxes}
+              onRebase={() => { if (draft) rememberAxes(draft.axes); }} onDiscard={discardDraft}
+              experimentPicker={beforeBuilder ? null : picker}
+              readiness={toolchain && matchesRequestedRecipe && <ToolchainReadiness path={record.path}
+                revision={record.revision} action="run" access={toolchain} />} onAction={perform}
+              onCancel={() => { if (executionRun) void work(async () => { await rpc("cancel_run", { id: executionRun.id }); }); }}
+              onConfirmHardware={() => {
+                if (hardware && !dirty) void work(async () => {
+                  setHardware(null);
+                  await submit("run", hardware.approval);
+                });
+              }}
+              onDismissHardware={() => setHardware(null)} message={message} error={error} />
+          ) : <Panel title="Project experiments" actions={!busy && !recipes.length && <Link className="text-xs text-[var(--accent)]" to="/">Open Compiler</Link>}>
+            <div className="space-y-2">
+              {!beforeBuilder && recipes.length > 0 && picker}
+              <p role={!busy && error ? "alert" : "status"} className="break-words text-xs text-[var(--muted)]">{busy ? "Loading experiment recipes…" : error ?? (run ? "The recorded recipe is no longer in this workspace." : "Register an experiment in Compiler to run it here.")}</p>
+            </div>
+          </Panel>}
+        </section>
+
+        {!renderInspection && <section id={experimentMode ? "schedule" : "heatmap"} className={part}>
+          <SectionHeader label={experimentMode ? "Readout" : "Live Heatmap"} title={experimentMode ? "Inspect the selected execution" : "Track sweep response"} />
+          <SweepResults key={run?.id ?? "empty"} run={run} runs={runs} experimentMode={experimentMode}
+            onCalibrationChange={onCalibrationChange} />
+        </section>}
+
+        {renderInspection?.({ recipe: record, run, runs, loading: busy,
+          selectRun: id => {
+            const selected = runs.find(item => item.id === id);
+            if (!selected) return;
+            const next = new URLSearchParams({ run: id });
+            if (chosenRecipe !== null) next.set("recipe", chosenRecipe);
+            setSearch(next);
+          },
+          refresh: () => setRefreshVersion(version => version + 1),
+        })}
+      </div>
+
+      {!experimentMode && (
+        <section id="templates" className={part}>
+          <SectionHeader label="Experiments" title="Saved sweep recipes" />
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {recipes.map(recipe => (
+              <button type="button" key={recipe.path} disabled={busy} aria-pressed={recipe.path === record?.path}
+                className="min-w-0 space-y-1 rounded-md border border-[var(--border)] bg-[var(--panel)] p-3 text-left hover:border-[var(--accent)] disabled:opacity-50"
+                onClick={() => chooseRecipe(recipe.path)}>
+                <span className="block break-words text-sm font-semibold">{recipe.name}</span>
+                <span className="block break-words text-xs text-[var(--muted)]">{recipe.path}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {!renderInspection && <section id={experimentMode ? "diagnostics" : "program"} className={part}>
+        <SectionHeader label="Measurement Program" title="Executable experiment recipe" />
+        {record ? (
+          <Panel title={<span className="break-words">{record.recipe.name}</span>} actions={(
+            <Link className="rounded border border-[var(--border)] px-2 py-1 text-xs"
+              to={"/?" + new URLSearchParams({ recipe: record.path })}>Open in Compiler</Link>
+          )}>
+            <p className="mb-2 break-words font-mono text-xs text-[var(--muted)]">{record.recipe.routine.source} · {record.recipe.routine.entry}</p>
+            {run?.recipe_revision && run.recipe_revision !== record.revision && (
+              <p className="mb-2 text-xs text-[var(--muted)]">The selected run used recipe revision {run.recipe_revision.slice(0, 12)}.</p>
+            )}
+            {run?.error && <p className="mb-2 break-words text-xs text-[var(--danger)]" role="alert">{run.error}</p>}
+            <details className="text-xs">
+              <summary>Inspect {run ? "recorded" : "saved"} recipe</summary>
+              <pre className="mt-2 max-h-64 overflow-auto text-xs">{JSON.stringify(run?.recipe ?? record.recipe, null, 2)}</pre>
+            </details>
+          </Panel>
+        ) : <Panel title="Experiment recipe"><p className="text-xs text-[var(--muted)]">Select a recipe to inspect its program.</p></Panel>}
+      </section>}
+
+      {!renderInspection && (!experimentMode || runs.length > 0) && (
+        <section id="queue" className={part}>
+          <SectionHeader label="Scheduler" title="Recorded and queued runs" />
+          <Panel title="Run history">
+            {runs.length ? (
+              <ul className="max-h-72 space-y-1 overflow-auto text-xs">
+                {runs.map(item => (
+                  <li key={item.id}>
+                    <button type="button" disabled={busy} aria-pressed={item.id === run?.id}
+                      className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-[var(--border)] px-2 py-1 text-left hover:border-[var(--accent)] disabled:opacity-50"
+                      onClick={() => chooseRecipe(item.recipe_path, item)}>
+                      <span className="min-w-0 break-words">{item.recipe.name}</span>
+                      <span className="min-w-0 break-words font-mono text-xs text-[var(--muted)]">{item.id.slice(0, 12)} · {item.action} · {item.status}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-xs text-[var(--muted)]">No runs recorded yet.</p>}
+          </Panel>
+        </section>
+      )}
+    </div>
+  );
+};
+
+export default SweepsTab;

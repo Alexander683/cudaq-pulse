@@ -1,0 +1,1866 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -36,6 +36,9 @@
+ # The perf gate names the native functions in its Callgrind dumps, which a
+ # stripped extension does not; keeping the symbols leaves its code the same.
+ option(CUDAQ_PULSE_KEEP_SYMBOLS "Keep the native extension's symbols (no strip)" OFF)
++if(EMSCRIPTEN AND (CUDAQ_PULSE_BUILD_PYTHON OR CUDAQ_PULSE_BUILD_OPT))
++  message(FATAL_ERROR "The Emscripten build supports the CPU C API only. Turn off CUDAQ_PULSE_BUILD_PYTHON and CUDAQ_PULSE_BUILD_OPT.")
++endif()
+ if(NOT CUDAQ_PULSE_BUILD_PYTHON AND NOT CUDAQ_PULSE_BUILD_OPT AND NOT CUDAQ_PULSE_BUILD_CAPI)
+   message(FATAL_ERROR "Enable CUDAQ_PULSE_BUILD_PYTHON, CUDAQ_PULSE_BUILD_OPT or CUDAQ_PULSE_BUILD_CAPI")
+ endif()
+@@ -89,6 +92,9 @@
+     NO_CMAKE_INSTALL_PREFIX
+     NO_CMAKE_PACKAGE_REGISTRY
+     NO_CMAKE_SYSTEM_PACKAGE_REGISTRY)
++endif()
++if(NOT MLIR_FOUND AND EMSCRIPTEN)
++  message(FATAL_ERROR "Set MLIR_DIR to LLVM/MLIR ${CUDAQ_PULSE_LLVM_VERSION} built for Emscripten. Native MLIR archives cannot link into WebAssembly.")
+ endif()
+ if(NOT MLIR_FOUND)
+   execute_process(
+@@ -141,6 +147,9 @@
+     "configuring fetches, configure a fresh build directory with neither "
+     "MLIR_DIR nor CMAKE_PREFIX_PATH naming this one.")
+ endif()
++if(EMSCRIPTEN AND LLVM_ENABLE_THREADS)
++  message(FATAL_ERROR "Build the Emscripten LLVM/MLIR toolchain with LLVM_ENABLE_THREADS=OFF.")
++endif()
+ message(STATUS "Using MLIR from ${MLIR_DIR} (LLVM ${LLVM_PACKAGE_VERSION})")
+ 
+ list(APPEND CMAKE_MODULE_PATH
+diff --git a/cmake/CudaqPulseNotices.cmake b/cmake/CudaqPulseNotices.cmake
+--- a/cmake/CudaqPulseNotices.cmake
++++ b/cmake/CudaqPulseNotices.cmake
+@@ -26,6 +26,9 @@
+     endif()
+     string(APPEND _maps " --map \"${_map}\"")
+   endforeach()
++  if(EMSCRIPTEN)
++    string(APPEND _maps " --emscripten-root \"${EMSCRIPTEN_ROOT_PATH}\"")
++  endif()
+   if(ARG_GENERATE)
+     set(_action write)
+   else()
+diff --git a/core/capi/CMakeLists.txt b/core/capi/CMakeLists.txt
+--- a/core/capi/CMakeLists.txt
++++ b/core/capi/CMakeLists.txt
+@@ -1,12 +1,10 @@
+ # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ # SPDX-License-Identifier: Apache-2.0
+ 
+-add_library(cudaq_pulse_c SHARED
++set(_capi_sources
+   lib/Classical.cpp
+   lib/CpuSimulationModule.cpp
+   lib/Errors.cpp
+-  lib/GpuRuntime.cpp
+-  lib/GpuSimulationModule.cpp
+   lib/Limits.cpp
+   lib/Load.cpp
+   lib/Module.cpp
+@@ -18,6 +16,31 @@
+   ../mlir/core/WithoutCouplingLines.cpp
+   $<TARGET_OBJECTS:CudaqPulseBroadcastLines>
+   "${CUDAQ_PULSE_BUILD_STAMP}")
++if(EMSCRIPTEN)
++  add_executable(cudaq_pulse_c ${_capi_sources} lib/BrowserEngine.cpp)
++  set_target_properties(cudaq_pulse_c PROPERTIES OUTPUT_NAME pulse_engine SUFFIX .mjs)
++  set(_exports "${CMAKE_CURRENT_SOURCE_DIR}/abi/cqp-0.symbols")
++  file(STRINGS "${_exports}" _capi_exports REGEX "^cqp_")
++  list(FILTER _capi_exports EXCLUDE REGEX "^cqp_(gpu_|module_simulate_gpu)")
++  list(TRANSFORM _capi_exports PREPEND "_")
++  list(APPEND _capi_exports _malloc _free _pulse_engine_run_json _pulse_engine_free_json)
++  list(JOIN _capi_exports "," _exported_functions)
++  target_compile_options(cudaq_pulse_c PRIVATE -fexceptions)
++  target_link_options(cudaq_pulse_c PRIVATE
++    --no-entry
++    -fexceptions
++    -sMODULARIZE=1
++    -sEXPORT_ES6=1
++    -sENVIRONMENT=worker,node
++    -sALLOW_MEMORY_GROWTH=1
++    -sSTACK_SIZE=8388608
++    "-sEXPORTED_FUNCTIONS=${_exported_functions}"
++    "-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString")
++else()
++  add_library(cudaq_pulse_c SHARED ${_capi_sources}
++    lib/GpuRuntime.cpp
++    lib/GpuSimulationModule.cpp)
++endif()
+ target_link_libraries(cudaq_pulse_c PRIVATE CudaqPulseCore)
+ add_dependencies(cudaq_pulse_c CudaqPulseBuildStamp)
+ target_include_directories(cudaq_pulse_c PRIVATE
+@@ -42,7 +65,12 @@
+   set_target_properties(cudaq_pulse_c PROPERTIES SOVERSION "${CMAKE_MATCH_1}")
+ endif()
+ 
+-if(APPLE)
++if(EMSCRIPTEN)
++  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_exports}")
++  install(FILES
++    "$<TARGET_FILE_DIR:cudaq_pulse_c>/pulse_engine.wasm"
++    DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT CudaqPulseCAPI)
++elseif(APPLE)
+   set(_exports "${CMAKE_CURRENT_SOURCE_DIR}/exports.darwin.txt")
+   target_link_options(cudaq_pulse_c PRIVATE "LINKER:-exported_symbols_list,${_exports}")
+ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+@@ -55,6 +83,8 @@
+ set_property(TARGET cudaq_pulse_c APPEND PROPERTY LINK_DEPENDS "${_exports}")
+ 
+ install(TARGETS cudaq_pulse_c
++  RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}"
++  COMPONENT CudaqPulseCAPI
+   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+   COMPONENT CudaqPulseCAPI)
+ install(DIRECTORY include/cudaq-pulse-c
+diff --git a/core/capi/lib/BrowserEngine.cpp b/core/capi/lib/BrowserEngine.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/capi/lib/BrowserEngine.cpp
+@@ -0,0 +1,1062 @@
++// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++#include "cudaq-pulse-c/cudaq_pulse.h"
++
++#include "llvm/Support/JSON.h"
++#include "llvm/Support/raw_ostream.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <optional>
++#include <set>
++#include <stdexcept>
++#include <string>
++#include <tuple>
++#include <type_traits>
++#include <vector>
++
++namespace {
++namespace json = llvm::json;
++
++constexpr size_t maxSourceBytes = 2 * 1024 * 1024;
++constexpr size_t maxArtifactBytes = 64 * 1024 * 1024;
++constexpr size_t maxEvents = 20000;
++constexpr size_t maxPoints = 10000;
++constexpr size_t maxSteps = 100000;
++constexpr size_t maxBranchNodes = 2048;
++constexpr size_t maxPendingDensityCells = 2000000;
++constexpr size_t maxCheckpoints = 1000;
++constexpr double minimumBranchWeight = 1e-14;
++constexpr double timeTolerance = 1e-9;
++
++using Module = std::unique_ptr<std::remove_pointer_t<cqp_module>,
++                               decltype(&cqp_module_free)>;
++
++template <typename T>
++T sized() {
++  T table{};
++  table.size = sizeof(table);
++  return table;
++}
++
++struct OwnedBuffer {
++  cqp_buffer data{};
++  ~OwnedBuffer() { cqp_buffer_free(data); }
++};
++
++void check(cqp_status status) {
++  if (status != CQP_OK) {
++    const cqp_error *error = cqp_last_error();
++    throw std::runtime_error(error->message ? error->message
++                                            : "Pulse C ABI failed");
++  }
++}
++
++std::string encodeJSON(json::Object object) {
++  std::string encoded;
++  llvm::raw_string_ostream stream(encoded);
++  stream << json::Value(std::move(object));
++  return encoded;
++}
++
++cqp_load_text text(llvm::StringRef value) {
++  return {value.data(), value.size()};
++}
++
++template <typename T>
++std::vector<T> numbers(const json::Object &options, llvm::StringRef key) {
++  const auto *values = options.getArray(key);
++  if (!values) {
++    if (options.get(key))
++      throw std::invalid_argument(key.str() + " must be an array");
++    return {};
++  }
++  if (values->size() > 4096)
++    throw std::invalid_argument(key.str() +
++                                " exceeds the maximum carrier span");
++  std::vector<T> result;
++  for (const auto &value : *values) {
++    if constexpr (std::is_integral_v<T>) {
++      auto integer = value.getAsInteger();
++      if (!integer)
++        throw std::invalid_argument(key.str() + " must contain integers");
++      result.push_back(*integer);
++    } else {
++      auto number = value.getAsNumber();
++      if (!number || !std::isfinite(*number))
++        throw std::invalid_argument(key.str() + " must contain finite numbers");
++      result.push_back(*number);
++    }
++  }
++  return result;
++}
++
++struct Target {
++  const std::string name;
++  const std::string policy;
++  const double clock;
++  const std::vector<int64_t> carriers;
++  const std::vector<double> driveFrequencies;
++  const std::vector<double> readoutFrequencies;
++  const cqp_schedule_options scheduling;
++  const double sampleRate;
++  const bool place;
++  const int64_t controller;
++
++  Target(llvm::StringRef name, const json::Object &options)
++      : name(name.str()),
++        policy(options.getString("schedule").value_or("asap").str()),
++        clock(options.getNumber("clock_ghz").value_or(2)),
++        carriers(options.get("carriers") ? numbers<int64_t>(options, "carriers")
++                                         : std::vector<int64_t>{0}),
++        driveFrequencies(numbers<double>(options, "drive_frequencies_hz")),
++        readoutFrequencies(numbers<double>(options, "readout_frequencies_hz")),
++        scheduling{sizeof(cqp_schedule_options),
++                   policy.c_str(),
++                   options.getInteger("max_drives").value_or(-1),
++                   options.getInteger("max_readouts").value_or(-1),
++                   options.getInteger("readout_latency_cycles").value_or(0),
++                   options.getInteger("switch_penalty_cycles").value_or(0)},
++        sampleRate(sampleRateGHz(options)),
++        place(options.getBoolean("place_qudits").value_or(true)),
++        controller(controllerIndex(options)) {
++    if (!std::isfinite(clock) || clock <= 0)
++      throw std::invalid_argument("clock_ghz must be positive");
++    if (carriers.empty() ||
++        std::any_of(carriers.begin(), carriers.end(),
++                    [](int64_t carrier) { return carrier < 0; }))
++      throw std::invalid_argument(
++          "carriers must contain physical carrier indices");
++  }
++
++  static double sampleRateGHz(const json::Object &options) {
++    if (!options.get("sample_rate_ghz"))
++      return 0;
++    const auto rate = options.getNumber("sample_rate_ghz");
++    if (!rate || !std::isfinite(*rate) || *rate <= 0)
++      throw std::invalid_argument("The waveform sample rate must be positive");
++    return *rate;
++  }
++
++  static int64_t controllerIndex(const json::Object &options) {
++    if (!options.get("controller"))
++      return -1;
++    const auto *configuration = options.getObject("controller");
++    if (!configuration)
++      throw std::invalid_argument("controller options must be an object");
++    if (!configuration->get("controller"))
++      return -1;
++    const auto index = configuration->getInteger("controller");
++    if (!index || *index < 0)
++      throw std::invalid_argument(
++          "The controller index must be a nonnegative integer");
++    return *index;
++  }
++};
++
++Module specialize(cqp_module source, llvm::StringRef entry,
++                  const json::Object &point, const json::Object &bindings,
++                  const Target &target) {
++  json::Object supplied(bindings);
++  for (const auto &parameter : point)
++    supplied[parameter.first] = parameter.second;
++  std::vector<cqp_load_value> values;
++  values.reserve(supplied.size());
++  for (const auto &parameter : supplied) {
++    const llvm::StringRef name = parameter.first;
++    const auto value = parameter.second.getAsNumber();
++    if (!value || !std::isfinite(*value))
++      throw std::invalid_argument("Pulse MLIR parameter " + name.str() +
++                                  " must be numeric");
++    const auto integer = parameter.second.getAsInteger();
++    values.push_back({text(name),
++                      integer ? CQP_LOAD_INTEGER : CQP_LOAD_FLOAT,
++                      *value,
++                      integer.value_or(0),
++                      {}});
++  }
++
++  auto options = sized<cqp_load_options>();
++  options.version = CQP_LOAD_OPTIONS_VERSION;
++  options.entry = text(entry);
++  options.schedule = text(target.policy);
++  options.clock_ghz = target.clock;
++  options.qudit_count = target.place ? target.carriers.size() : 0;
++  options.values = values.data();
++  options.value_count = values.size();
++  cqp_module loadedHandle = nullptr;
++  check(cqp_module_load_function(source, &options, &loadedHandle, nullptr));
++  Module loaded(loadedHandle, cqp_module_free);
++  auto arguments = sized<cqp_loaded_argument_table>();
++  check(cqp_module_loaded_arguments(loaded.get(), &arguments));
++  OwnedBuffer argumentStorage{arguments.storage};
++  std::vector<double> floats;
++  floats.reserve(arguments.count);
++  for (size_t i = 0; i < arguments.count; ++i) {
++    const auto &argument = arguments.names[i];
++    if (argument.kind != CQP_LOAD_FLOAT)
++      throw std::invalid_argument(
++          "Browser specialization supports numeric Pulse MLIR parameters");
++    const llvm::StringRef name(argument.name.data, argument.name.size);
++    const auto value = supplied.getNumber(name);
++    if (!value)
++      throw std::invalid_argument("Missing point value for " + name.str());
++    floats.push_back(*value);
++  }
++  const cqp_span_f64 remaining{floats.data(), floats.size()};
++  cqp_module handle = nullptr;
++  if (target.place) {
++    const cqp_qudit_placement placement{
++        sizeof(cqp_qudit_placement),
++        {target.carriers.data(), target.carriers.size()},
++        {target.driveFrequencies.data(), target.driveFrequencies.size()},
++        {target.readoutFrequencies.data(), target.readoutFrequencies.size()},
++    };
++    check(cqp_module_specialize_placed(loaded.get(), remaining, {}, &placement,
++                                       &handle));
++  } else {
++    check(cqp_module_specialize(loaded.get(), remaining, {}, &handle));
++  }
++  Module physical(handle, cqp_module_free);
++  check(cqp_module_schedule(physical.get(), &target.scheduling));
++  return physical;
++}
++
++json::Object schedule(cqp_module module, double clock) {
++  constexpr const char *layouts[] = {"flat", "loops", "calls"};
++  constexpr const char *nodes[] = {"timed", "loop", "call"};
++  int64_t duration = 0;
++  check(cqp_module_duration_cycles(module, &duration));
++  auto table = sized<cqp_event_table>();
++  check(cqp_module_events(module, 128, &table));
++  OwnedBuffer storage{table.storage};
++  if (table.count > maxEvents)
++    throw std::invalid_argument(
++        "The Pulse program has too many display events");
++  auto name = [&table](size_t index) {
++    return std::string(table.strings.bytes + table.strings.offsets[index]);
++  };
++  json::Array events;
++  for (size_t i = 0; i < table.count; ++i) {
++    const uint8_t kind = table.nodes[i];
++    const uint8_t flags = table.present[i];
++    const int64_t line = table.lines[i];
++    json::Object event{
++        {"id", static_cast<int64_t>(i)},
++        {"operation", name(table.names[i])},
++        {"node", nodes[kind]},
++        {"kind", nodes[kind]},
++        {"line", line < 0 ? json::Value(nullptr) : json::Value(line)},
++        {"channel", line < 0 ? "program" : "line " + std::to_string(line)},
++        {"qudit",
++         flags & 1 ? json::Value(table.qudits[i]) : json::Value(nullptr)},
++        {"start_cycles",
++         flags & 2 ? json::Value(table.starts[i]) : json::Value(nullptr)},
++        {"duration_cycles",
++         flags & 4 ? json::Value(table.durations[i]) : json::Value(nullptr)},
++        {"start_ns", flags & 2 ? json::Value(table.starts[i] / clock)
++                               : json::Value(nullptr)},
++        {"duration_ns", flags & 4 ? json::Value(table.durations[i] / clock)
++                                  : json::Value(nullptr)},
++    };
++    if (kind != 0)
++      event["subtree_end"] = static_cast<int64_t>(table.subtree_ends[i]);
++    if (kind == 1) {
++      event["trips"] = table.trips[i];
++      json::Array shifts;
++      for (size_t j = table.shift_offsets[i]; j < table.shift_offsets[i + 1];
++           ++j)
++        shifts.emplace_back(table.shift_present[j]
++                                ? json::Value(table.shifts[j])
++                                : json::Value(nullptr));
++      event["shifts_cycles"] = std::move(shifts);
++    }
++    events.emplace_back(std::move(event));
++  }
++  json::Array definitions;
++  for (size_t i = 0; i < table.definition_count; ++i) {
++    const auto &item = table.definitions[i];
++    definitions.emplace_back(
++        json::Object{{"name", name(item.name)},
++                     {"begin", static_cast<int64_t>(item.begin)},
++                     {"end", static_cast<int64_t>(item.end)}});
++  }
++  return json::Object{{"clock_ghz", clock},
++                      {"duration_cycles", duration},
++                      {"duration_ns", duration / clock},
++                      {"engine", "CUDA-Q Pulse WebAssembly"},
++                      {"layout", layouts[table.layout]},
++                      {"root_end", static_cast<int64_t>(table.root_end)},
++                      {"definitions", std::move(definitions)},
++                      {"events", std::move(events)}};
++}
++
++std::vector<cqp_complex_f64>
++thermalDensity(const std::vector<int64_t> &modes,
++               const std::vector<int64_t> &levels,
++               const std::vector<double> &thermal) {
++  if (thermal.empty())
++    return {};
++  if (modes.empty() || levels.empty())
++    throw std::invalid_argument(
++        "Thermal initialization needs modes and level_counts");
++  std::vector<double> weights{1.0};
++  std::vector<int64_t> seen;
++  for (const int64_t mode : modes) {
++    if (mode < 0 || static_cast<size_t>(mode) >= levels.size() ||
++        std::find(seen.begin(), seen.end(), mode) != seen.end())
++      throw std::invalid_argument(
++          "Thermal initialization needs distinct configured physical modes");
++    seen.push_back(mode);
++    const int64_t count = levels[mode];
++    if (count < 1 || static_cast<size_t>(count) >
++                         CQP_CPU_PROGRAM_MAX_DIMENSION / weights.size())
++      throw std::invalid_argument(
++          "Thermal initialization exceeds the simulation dimension limit");
++    const double excited =
++        static_cast<size_t>(mode) < thermal.size() ? thermal[mode] : 0.0;
++    if (excited < 0 || excited > 1)
++      throw std::invalid_argument(
++          "Thermal populations must be between zero and one");
++    const double minority = std::min(excited, 1.0 - excited);
++    const double ratio = minority / (1.0 - minority);
++    std::vector<double> local;
++    double total = 0.0;
++    for (int64_t level = 0; level < count; ++level) {
++      const double weight = std::pow(ratio, level);
++      local.push_back(weight);
++      total += weight;
++    }
++    if (excited > 0.5)
++      std::reverse(local.begin(), local.end());
++    std::vector<double> combined;
++    for (const double weight : local)
++      for (const double existing : weights)
++        combined.push_back(existing * weight / total);
++    weights = std::move(combined);
++  }
++  std::vector<cqp_complex_f64> density(weights.size() * weights.size());
++  for (size_t i = 0; i < weights.size(); ++i)
++    density[i * (weights.size() + 1)].real = weights[i];
++  return density;
++}
++
++using Density = std::vector<cqp_complex_f64>;
++using ReadoutPath = std::vector<std::vector<int64_t>>;
++using ReadoutKey = std::pair<int64_t, std::vector<int64_t>>;
++
++std::vector<cqp_span_i64> pathSpans(const ReadoutPath &path) {
++  std::vector<cqp_span_i64> spans;
++  spans.reserve(path.size());
++  for (const auto &entry : path)
++    spans.push_back({entry.data(), entry.size()});
++  return spans;
++}
++
++std::vector<int64_t> copySpan(cqp_span_i64 values) {
++  if (values.size == 0)
++    return {};
++  return {values.data, values.data + values.size};
++}
++
++struct Measurement {
++  int64_t index;
++  int64_t carrier;
++  std::vector<int64_t> iteration;
++  ReadoutKey key;
++  double start;
++  double end;
++};
++
++enum class Observable { Number, Parity };
++
++struct Checkpoint {
++  std::string metric;
++  Observable observable;
++  int64_t carrier;
++  double time;
++  int64_t readoutsBefore;
++
++  bool precedes(const std::optional<Measurement> &stop) const {
++    if (!stop)
++      return true;
++    const double difference = time - stop->end;
++    return difference < -timeTolerance ||
++           (std::abs(difference) <= timeTolerance &&
++            readoutsBefore <= stop->index);
++  }
++};
++
++bool validMetric(llvm::StringRef value) {
++  const auto letter = [](char c) {
++    return ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z');
++  };
++  return !value.empty() && value.size() <= 80 && letter(value.front()) &&
++         value != "population" && value != "simulated_duration_ns" &&
++         std::all_of(value.begin(), value.end(), [&](char c) {
++           return letter(c) || ('0' <= c && c <= '9') || c == '_';
++         });
++}
++
++std::vector<Checkpoint> checkpoints(const cqp_expectation_stop_table &table,
++                                    const json::Object &options) {
++  const auto *declared = options.getArray("visual_observations");
++  if ((options.get("visual_observations") && !declared) ||
++      table.count > maxCheckpoints ||
++      (declared && declared->size() > maxCheckpoints))
++    throw std::invalid_argument("Expect a list of at most 1,000 checkpoints");
++  const bool hasDeclarations = declared && !declared->empty();
++  if (hasDeclarations && table.count != declared->size())
++    throw std::invalid_argument("The scheduled MLIR does not contain the "
++                                "declared observation sequence");
++  std::vector<const cqp_expectation_stop *> ordered;
++  std::set<int64_t> numbers;
++  for (size_t i = 0; i < table.count; ++i) {
++    const auto &stop = table.stops[i];
++    if (!numbers.insert(stop.number).second ||
++        (hasDeclarations &&
++         (stop.number < 0 ||
++          static_cast<uint64_t>(stop.number) >= declared->size())))
++      throw std::invalid_argument("The scheduled MLIR does not contain the "
++                                  "declared observation sequence");
++    if (stop.start_cycles < 0 || stop.readouts_before < 0)
++      throw std::invalid_argument(
++          "Expectation checkpoints need concrete timing and readout order");
++    if (stop.qudits.size != 1)
++      throw std::invalid_argument(
++          "Checkpoints support single-carrier Number and Parity");
++    ordered.push_back(&stop);
++  }
++  std::sort(ordered.begin(), ordered.end(), [](const auto *a, const auto *b) {
++    return std::tie(a->start_cycles, a->readouts_before, a->number) <
++           std::tie(b->start_cycles, b->readouts_before, b->number);
++  });
++  std::set<std::string> metrics;
++  std::vector<Checkpoint> result;
++  result.reserve(table.count);
++  for (const auto *stop : ordered) {
++    const llvm::StringRef name(stop->operator_name, stop->operator_name_size);
++    llvm::StringRef operation = name;
++    const int64_t carrier = stop->qudits.data[0];
++    std::string metric = "expectation_" + std::to_string(stop->number);
++    if (hasDeclarations) {
++      const auto *spec =
++          (*declared)[static_cast<size_t>(stop->number)].getAsObject();
++      const auto givenMetric = spec ? spec->getString("metric") : std::nullopt;
++      const auto givenCarrier =
++          spec ? spec->getInteger("carrier") : std::nullopt;
++      const auto givenOperation =
++          spec ? spec->getString("operator") : std::nullopt;
++      if (!spec || spec->size() != 3 || !givenMetric ||
++          !validMetric(*givenMetric) || !givenCarrier || *givenCarrier < 0 ||
++          *givenCarrier > 1000000 || !givenOperation)
++        throw std::invalid_argument("An observation needs a valid metric, "
++                                    "physical carrier and operator");
++      metric = givenMetric->str();
++      operation = *givenOperation;
++      if (carrier != *givenCarrier ||
++          (name != operation &&
++           name != metric + "__" + std::to_string(stop->number)))
++        throw std::invalid_argument(
++            "Scheduled MLIR does not match the observation " + metric);
++    }
++    if (!metrics.insert(metric).second)
++      throw std::invalid_argument("Observation metric " + metric +
++                                  " is already used");
++    if (operation != "number" && operation != "parity")
++      throw std::invalid_argument(
++          "Checkpoints support single-carrier Number and Parity");
++    result.push_back(
++        {std::move(metric),
++         operation == "number" ? Observable::Number : Observable::Parity,
++         carrier, stop->start_cycles / table.clock_ghz, stop->readouts_before});
++  }
++  return result;
++}
++
++std::optional<Measurement> nextMeasurement(cqp_module module,
++                                           const ReadoutPath &path) {
++  const auto spans = pathSpans(path);
++  auto measurement = sized<cqp_measurement_stop>();
++  check(cqp_module_next_measurement(module, spans.data(), spans.size(),
++                                    &measurement));
++  OwnedBuffer storage{measurement.storage};
++  if (!measurement.found)
++    return std::nullopt;
++  auto iteration = copySpan(measurement.iteration);
++  auto key = measurement.kernel_number >= 0
++                 ? ReadoutKey{measurement.kernel_number,
++                              copySpan(measurement.kernel_iteration)}
++                 : ReadoutKey{measurement.index, iteration};
++  return Measurement{measurement.index,    measurement.qudit,
++                     std::move(iteration), std::move(key),
++                     measurement.start_ns, measurement.end_ns};
++}
++
++void rejectClassicalCallbacks(cqp_module module, const ReadoutPath &path) {
++  const auto spans = pathSpans(path);
++  auto classical = sized<cqp_classical_call_stop>();
++  check(cqp_module_next_classical_call(module, spans.data(), spans.size(),
++                                       &classical));
++  OwnedBuffer classicalStorage{classical.storage};
++  if (classical.found)
++    throw std::invalid_argument(
++        "Browser simulation does not yet run classical callbacks");
++}
++
++struct CpuEvolution {
++  const std::vector<int64_t> modes;
++  const std::vector<int64_t> levels;
++  const std::vector<double> frequencies;
++  const std::vector<double> anharmonicity;
++  const std::vector<double> t1;
++  const std::vector<double> t2;
++  const std::vector<double> drive;
++  const std::vector<double> thermal;
++  const double dt;
++  const double finish;
++  const cqp_module module;
++
++  CpuEvolution(cqp_module module, const json::Object &options, double duration)
++      : modes(numbers<int64_t>(options, "modes")),
++        levels(numbers<int64_t>(options, "level_counts")),
++        frequencies(numbers<double>(options, "qudit_frequency_hz")),
++        anharmonicity(numbers<double>(options, "anharmonicity_hz")),
++        t1(numbers<double>(options, "t1_ns")),
++        t2(numbers<double>(options, "t2_ns")),
++        drive(numbers<double>(options, "drive_scale_rad_per_ns")),
++        thermal(numbers<double>(options, "thermal_populations")),
++        dt(options.getNumber("dt_ns").value_or(0.025)), finish(duration),
++        module(module) {
++    if (!std::isfinite(dt) || dt <= 0 || std::ceil(finish / dt) > maxSteps)
++      throw std::invalid_argument(
++          "Simulation step count must be between 1 and 100,000");
++  }
++
++  size_t evolve(Density &density, const Density &initial,
++                const ReadoutPath &path = {},
++                const cqp_cpu_window *window = nullptr) const {
++    const auto spans = pathSpans(path);
++    const double duration = window ? window->end_ns - window->start_ns : finish;
++    auto inputs = sized<cqp_cpu_program_options>();
++    inputs.version = CQP_CPU_SIMULATION_VERSION;
++    inputs.modes = {modes.data(), modes.size()};
++    inputs.level_counts = {levels.data(), levels.size()};
++    inputs.qudit_frequency_hz = {frequencies.data(), frequencies.size()};
++    inputs.anharmonicity_hz = {anharmonicity.data(), anharmonicity.size()};
++    inputs.t1_ns = {t1.data(), t1.size()};
++    inputs.t2_ns = {t2.data(), t2.size()};
++    inputs.drive_scale_rad_per_ns = {drive.data(), drive.size()};
++    inputs.thermal_populations = {thermal.data(), thermal.size()};
++    inputs.initial_density = {initial.data(), initial.size()};
++    inputs.window = window;
++    inputs.path = spans.data();
++    inputs.path_count = spans.size();
++    inputs.step_count =
++        static_cast<size_t>(std::max(1.0, std::ceil(duration / dt)));
++    size_t dimension = 0;
++    check(cqp_module_simulate_cpu(module, &inputs, density.data(),
++                                  density.size(), &dimension));
++    return dimension;
++  }
++};
++
++struct Branch {
++  double probability;
++  double time;
++  Density density;
++  ReadoutPath path;
++  std::map<ReadoutKey, int64_t> outcomes;
++  size_t nextCheckpoint = 0;
++};
++
++using BasisGroups = std::vector<std::vector<size_t>>;
++
++struct SimulationRegister {
++  size_t dimension = 1;
++  std::map<int64_t, BasisGroups> groups;
++
++  explicit SimulationRegister(const CpuEvolution &evolution) {
++    for (const int64_t carrier : evolution.modes) {
++      if (carrier < 0 ||
++          static_cast<size_t>(carrier) >= evolution.levels.size() ||
++          groups.contains(carrier) || evolution.levels[carrier] < 1)
++        throw std::invalid_argument(
++            "Set modes to distinct physical carriers and give their "
++            "level_counts to simulate readout or checkpoints");
++      const auto count = static_cast<uint64_t>(evolution.levels[carrier]);
++      if (count > CQP_CPU_PROGRAM_MAX_DIMENSION / dimension)
++        throw std::invalid_argument(
++            "The register exceeds the simulation dimension limit");
++      dimension *= static_cast<size_t>(count);
++      groups.emplace(carrier, BasisGroups(static_cast<size_t>(count)));
++    }
++    if (groups.empty())
++      throw std::invalid_argument(
++          "Set modes and level_counts to simulate readout or checkpoints");
++    size_t stride = 1;
++    for (const int64_t carrier : evolution.modes) {
++      auto &byLevel = groups.at(carrier);
++      for (size_t index = 0; index < dimension; ++index)
++        byLevel[index / stride % byLevel.size()].push_back(index);
++      stride *= byLevel.size();
++    }
++  }
++};
++
++double idealExpectation(const Density &density,
++                        const SimulationRegister &layout,
++                        const Checkpoint &checkpoint) {
++  const auto carrier = layout.groups.find(checkpoint.carrier);
++  if (carrier == layout.groups.end())
++    throw std::invalid_argument(
++        "An observation carrier is outside the simulation register");
++  const auto &levels = carrier->second;
++  double trace = 0;
++  double weighted = 0;
++  for (size_t level = 0; level < levels.size(); ++level) {
++    const double value = checkpoint.observable == Observable::Number
++                             ? static_cast<double>(level)
++                             : (level % 2 ? -1.0 : 1.0);
++    for (const size_t index : levels[level]) {
++      const double population = density[index * (layout.dimension + 1)].real;
++      trace += population;
++      weighted += value * population;
++    }
++  }
++  if (!std::isfinite(trace) || trace <= 0 || !std::isfinite(weighted))
++    throw std::runtime_error(
++        "The checkpoint density needs finite populations and positive trace");
++  return weighted / trace;
++}
++
++void evolveBranch(const CpuEvolution &evolution, Branch &branch,
++                  double eventEnd, size_t dimension) {
++  if (!std::isfinite(eventEnd) || eventEnd < branch.time - timeTolerance ||
++      eventEnd > evolution.finish + timeTolerance)
++    throw std::invalid_argument(
++        "A simulation event falls outside the native simulation window");
++  const double end = std::clamp(eventEnd, branch.time, evolution.finish);
++  if (end == branch.time)
++    return;
++  const cqp_cpu_window window{branch.time, end};
++  Density state(dimension * dimension);
++  const auto actual =
++      evolution.evolve(state, branch.density, branch.path, &window);
++  if (actual != dimension)
++    throw std::runtime_error(
++        "Native evolution returned an unexpected register dimension");
++  branch.density = std::move(state);
++  branch.time = end;
++}
++
++void projectBranch(const Branch &branch, const Measurement &stop,
++                   const SimulationRegister &layout,
++                   std::vector<Branch> &pending) {
++  const auto carrier = layout.groups.find(stop.carrier);
++  if (carrier == layout.groups.end())
++    throw std::invalid_argument(
++        "A readout carrier is outside the simulation register");
++  std::vector<int64_t> physical{stop.index};
++  physical.insert(physical.end(), stop.iteration.begin(), stop.iteration.end());
++  for (const auto &previous : branch.path) {
++    if (previous.size() == physical.size() + 1 &&
++        std::equal(physical.begin(), physical.end(), previous.begin()))
++      throw std::runtime_error(
++          "The native measurement walk revisited a resolved readout");
++  }
++  const size_t dimension = layout.dimension;
++  const auto &groups = carrier->second;
++  for (size_t level = 0; level < groups.size(); ++level) {
++    const auto &indices = groups[level];
++    double weight = 0;
++    for (const size_t index : indices)
++      weight += branch.density[index * (dimension + 1)].real;
++    if (!std::isfinite(weight) || weight < -timeTolerance)
++      throw std::runtime_error(
++          "Native simulation produced an invalid measurement probability");
++    const double probability = branch.probability * weight;
++    if (weight <= minimumBranchWeight || probability <= minimumBranchWeight)
++      continue;
++    if (pending.size() >= maxPendingDensityCells / (dimension * dimension))
++      throw std::invalid_argument(
++          "The readout ensemble exceeds the pending density limit");
++    Branch projected{
++        probability, branch.time,     Density(dimension * dimension),
++        branch.path, branch.outcomes, branch.nextCheckpoint};
++    for (const size_t row : indices)
++      for (const size_t column : indices) {
++        const size_t index = row * dimension + column;
++        const auto &value = branch.density[index];
++        projected.density[index] = {value.real / weight,
++                                    value.imaginary / weight};
++      }
++    auto entry = physical;
++    entry.push_back(static_cast<int64_t>(level));
++    projected.path.push_back(std::move(entry));
++    projected.outcomes[stop.key] = static_cast<int64_t>(level);
++    pending.push_back(std::move(projected));
++  }
++}
++
++json::Object ensemble(const CpuEvolution &evolution,
++                      const std::optional<Measurement> &first,
++                      const std::vector<Checkpoint> &checkpoints,
++                      Density initial, std::vector<double> &populations,
++                      std::vector<double> &checkpointValues) {
++  const SimulationRegister layout(evolution);
++  const size_t dimension = layout.dimension;
++  if (initial.empty()) {
++    initial.resize(dimension * dimension);
++    initial[0].real = 1;
++  }
++  populations.assign(dimension, 0);
++  std::vector<Branch> pending;
++  pending.push_back({1, 0, std::move(initial), {}, {}});
++  struct Leaf {
++    double probability;
++    std::map<ReadoutKey, int64_t> outcomes;
++  };
++  std::vector<Leaf> leaves;
++  std::map<ReadoutKey, Measurement> seen;
++  double total = 0;
++  size_t visited = 0;
++  while (!pending.empty()) {
++    Branch branch = std::move(pending.back());
++    pending.pop_back();
++    if (++visited > maxBranchNodes)
++      throw std::invalid_argument(
++          "The readout ensemble exceeds the branch limit");
++    if (!branch.path.empty())
++      rejectClassicalCallbacks(evolution.module, branch.path);
++    const auto stop = branch.path.empty()
++                          ? first
++                          : nextMeasurement(evolution.module, branch.path);
++    while (branch.nextCheckpoint < checkpoints.size()) {
++      const auto &checkpoint = checkpoints[branch.nextCheckpoint];
++      if (!checkpoint.precedes(stop))
++        break;
++      evolveBranch(evolution, branch, checkpoint.time, dimension);
++      checkpointValues[branch.nextCheckpoint] +=
++          branch.probability *
++          idealExpectation(branch.density, layout, checkpoint);
++      ++branch.nextCheckpoint;
++    }
++    evolveBranch(evolution, branch, stop ? stop->end : evolution.finish,
++                 dimension);
++    if (stop) {
++      const auto earlier = seen.find(stop->key);
++      if (earlier == seen.end() || stop->end < earlier->second.end)
++        seen.insert_or_assign(stop->key, *stop);
++      projectBranch(branch, *stop, layout, pending);
++    } else {
++      for (size_t index = 0; index < dimension; ++index)
++        populations[index] +=
++            branch.probability * branch.density[index * (dimension + 1)].real;
++      total += branch.probability;
++      leaves.push_back({branch.probability, std::move(branch.outcomes)});
++    }
++  }
++  if (!std::isfinite(total) || std::abs(total - 1) > 1e-7)
++    throw std::runtime_error(
++        "The readout ensemble failed to conserve probability");
++  std::vector<const Measurement *> ordered;
++  ordered.reserve(seen.size());
++  for (const auto &[key, measurement] : seen)
++    ordered.push_back(&measurement);
++  std::sort(ordered.begin(), ordered.end(), [](const auto *a, const auto *b) {
++    return std::tie(a->end, a->key) < std::tie(b->end, b->key);
++  });
++  json::Array measurements;
++  for (const auto *stop : ordered)
++    measurements.emplace_back(json::Object{{"readout", stop->key.first},
++                                           {"iteration", stop->key.second},
++                                           {"qudit", stop->carrier},
++                                           {"start_ns", stop->start},
++                                           {"end_ns", stop->end}});
++  json::Array branches;
++  for (const auto &leaf : leaves) {
++    json::Array selected;
++    for (const auto *stop : ordered) {
++      const auto outcome = leaf.outcomes.find(stop->key);
++      selected.emplace_back(outcome == leaf.outcomes.end() ? -1
++                                                           : outcome->second);
++    }
++    branches.emplace_back(json::Object{{"probability", leaf.probability},
++                                       {"levels", std::move(selected)}});
++  }
++  return json::Object{{"measurements", std::move(measurements)},
++                      {"branches", std::move(branches)}};
++}
++
++std::optional<json::Object>
++simulate(cqp_module module, const json::Object &options, double duration,
++         const std::vector<Checkpoint> &checkpoints, json::Object &result) {
++  const auto *simulation = options.getObject("simulation");
++  const auto *iq = simulation ? simulation->get("iq") : nullptr;
++  const auto *sampled = simulation ? simulation->get("shots_count") : nullptr;
++  if ((options.get("simulation") && !simulation) ||
++      (iq && iq->kind() != json::Value::Null &&
++       iq->getAsBoolean().value_or(true)) ||
++      (sampled && sampled->kind() != json::Value::Null) ||
++      (simulation &&
++       (simulation->getString("backend").value_or("cpu") != "cpu" ||
++        simulation->get("handlers") ||
++        simulation->getString("branches").value_or("all") != "all")))
++    throw std::invalid_argument(
++        "Browser readout supports exact level-resolving branches");
++  const auto *handlers = options.getObject("classical_handlers");
++  if (options.get("classical_handlers") && (!handlers || !handlers->empty()))
++    throw std::invalid_argument(
++        "Browser simulation does not yet run classical callbacks");
++  rejectClassicalCallbacks(module, {});
++  const auto first = nextMeasurement(module, {});
++  const CpuEvolution evolution(module, options, duration);
++  auto initial =
++      thermalDensity(evolution.modes, evolution.levels, evolution.thermal);
++  std::vector<double> populations;
++  std::vector<double> checkpointValues(checkpoints.size(), 0);
++  std::optional<json::Object> measurementArtifact;
++  if (first || !checkpoints.empty()) {
++    auto ensembleResult =
++        ensemble(evolution, first, checkpoints, std::move(initial), populations,
++                 checkpointValues);
++    if (first) {
++      result["measurements"] = ensembleResult["measurements"];
++      const auto &branches = *ensembleResult.getArray("branches");
++      json::Array preview;
++      for (size_t i = 0; i < std::min<size_t>(64, branches.size()); ++i)
++        preview.push_back(branches[i]);
++      result["branches"] = std::move(preview);
++      result["branch_count"] = static_cast<int64_t>(branches.size());
++      measurementArtifact = std::move(ensembleResult);
++    }
++  } else {
++    Density density(CQP_CPU_PROGRAM_MAX_DIMENSION *
++                    CQP_CPU_PROGRAM_MAX_DIMENSION);
++    const auto dimension = evolution.evolve(density, initial);
++    populations.reserve(dimension);
++    for (size_t i = 0; i < dimension; ++i)
++      populations.push_back(density[i * (dimension + 1)].real);
++  }
++  const auto populationLevel =
++      options.getInteger("population_level").value_or(1);
++  if (populationLevel < 0 ||
++      static_cast<size_t>(populationLevel) >= populations.size())
++    throw std::invalid_argument(
++        "population_level is outside the simulated basis");
++  result["populations"] = json::Value(populations);
++  json::Object metrics{{"population", populations[populationLevel]}};
++  for (size_t i = 0; i < checkpoints.size(); ++i)
++    metrics[checkpoints[i].metric] = checkpointValues[i];
++  result["metrics"] = std::move(metrics);
++  return measurementArtifact;
++}
++
++void addArtifact(json::Object &artifacts, llvm::StringRef name,
++                 cqp_buffer payload, size_t &remainingBytes) {
++  if (payload.size > remainingBytes)
++    throw std::invalid_argument(
++        "The sweep produces too much artifact data for the browser");
++  remainingBytes -= payload.size;
++  artifacts[name] =
++      std::string(static_cast<const char *>(payload.data), payload.size);
++}
++
++json::Object runPoint(cqp_module module, const Target &target,
++                      const json::Object &options, const json::Object &point,
++                      bool evaluate, size_t &remainingArtifactBytes) {
++  check(cqp_module_check_program_limits(module,
++                                        target.scheduling.readout_latency));
++  auto stops = sized<cqp_expectation_stop_table>();
++  check(cqp_module_expectation_stops(module, &stops));
++  OwnedBuffer stopsStorage{stops.storage};
++  if (!std::isfinite(stops.clock_ghz) || stops.clock_ghz <= 0)
++    throw std::invalid_argument("The Pulse program needs a positive clock");
++  if (options.get("clock_ghz") &&
++      std::abs(target.clock - stops.clock_ghz) > 1e-9)
++    throw std::invalid_argument(
++        "The selected clock differs from the Pulse program clock");
++  auto timing = schedule(module, stops.clock_ghz);
++  const double duration = timing.getNumber("duration_ns").value();
++  double waveformNanoseconds = 0;
++  for (const auto &event : *timing.getArray("events"))
++    waveformNanoseconds +=
++        event.getAsObject()->getNumber("duration_ns").value_or(0);
++  json::Object row{{"point", json::Object(point)},
++                   {"schedule", std::move(timing)}};
++  json::Object artifacts;
++  if (evaluate) {
++    const auto observations = checkpoints(stops, options);
++    if (auto measurementArtifact =
++            simulate(module, options, duration, observations, row)) {
++      const auto payload = encodeJSON(std::move(*measurementArtifact));
++      addArtifact(artifacts, "measurement_branches",
++                  {payload.data(), payload.size()}, remainingArtifactBytes);
++    }
++  }
++
++  OwnedBuffer printed;
++  check(cqp_module_print(module, CQP_IR_PULSE, &printed.data));
++  addArtifact(artifacts, "scheduled_mlir", printed.data,
++              remainingArtifactBytes);
++  auto exporting = sized<cqp_export_options>();
++  exporting.quantum_system = target.name.c_str();
++  exporting.schedule = target.policy.c_str();
++  exporting.qudits = {target.carriers.data(), target.carriers.size()};
++  exporting.drive_frequencies_hz = {target.driveFrequencies.data(),
++                                    target.driveFrequencies.size()};
++  exporting.readout_frequencies_hz = {target.readoutFrequencies.data(),
++                                      target.readoutFrequencies.size()};
++  json::Array diagnostics;
++  if (waveformNanoseconds * target.sampleRate > 200000) {
++    diagnostics.emplace_back(json::Object{
++        {"severity", "warning"},
++        {"message", "Sample preview skipped above 200,000 samples"},
++    });
++  } else if (target.sampleRate > 0) {
++    exporting.sample = 1;
++    exporting.sample_rate_ghz = target.sampleRate;
++  }
++  OwnedBuffer controller;
++  if (cqp_export_controller_v1(module, &exporting, target.controller,
++                               &controller.data) == CQP_OK)
++    addArtifact(artifacts, "controller", controller.data,
++                remainingArtifactBytes);
++  else {
++    const auto *error = cqp_last_error();
++    diagnostics.emplace_back(json::Object{
++        {"severity", "warning"},
++        {"message", std::string(error->message ? error->message
++                                               : "Controller export failed")},
++    });
++  }
++  if (!diagnostics.empty())
++    row["diagnostics"] = std::move(diagnostics);
++  row["artifacts"] = std::move(artifacts);
++  return row;
++}
++
++json::Object run(const json::Object &request) {
++  const auto action = request.getString("action");
++  const auto source = request.getString("source");
++  const auto entry = request.getString("entry").value_or("main");
++  const json::Object defaults;
++  const json::Array defaultPoints{json::Object{}};
++  const auto *requestedPoints = request.getArray("points");
++  const auto &points = requestedPoints ? *requestedPoints : defaultPoints;
++  const auto *configured = request.getObject("options");
++  const auto &options = configured ? *configured : defaults;
++  if (request.get("version") && request.getInteger("version") != 1)
++    throw std::invalid_argument("Expected browser engine protocol version 1");
++  if (!action || (*action != "compile" && *action != "run"))
++    throw std::invalid_argument("Choose compile or run");
++  if (!source || source->empty() || source->size() > maxSourceBytes)
++    throw std::invalid_argument("Supply Pulse MLIR source of at most 2 MiB");
++  if (request.get("options") && !configured)
++    throw std::invalid_argument("Browser engine options must be an object");
++  if ((request.get("points") && !requestedPoints) || points.empty() ||
++      points.size() > maxPoints)
++    throw std::invalid_argument(
++        "Give the browser engine between 1 and 10,000 ordered points");
++  if (request.get("backend") && request.getString("backend") != "simulator")
++    throw std::invalid_argument(
++        "The browser engine supports the CPU simulator");
++  if (request.get("shots") && request.getInteger("shots") != 1)
++    throw std::invalid_argument(
++        "The browser engine runs exact CPU simulations");
++  const bool evaluate = *action == "run";
++  if (!evaluate && points.size() != 1)
++    throw std::invalid_argument("Compile takes exactly one sweep point");
++  const auto *settingsBindings = options.getObject("bindings");
++  if (options.get("bindings") && !settingsBindings)
++    throw std::invalid_argument("Browser runtime bindings must be an object");
++  const auto &bindings = settingsBindings ? *settingsBindings : defaults;
++  const bool concrete = options.getBoolean("concrete").value_or(false);
++  const Target target(request.getString("target").value_or("Pulse Lab"),
++                      options);
++
++  auto read = sized<cqp_read_options>();
++  read.version = CQP_LOAD_OPTIONS_VERSION;
++  read.entry = text(entry);
++  cqp_module handle = nullptr;
++  check(cqp_module_read(source->data(), source->size(), &read, &handle));
++  Module module(handle, cqp_module_free);
++  // A physical entry that allocates its own carriers bypasses the loader,
++  // which expects runtime qudit arguments when it loads a function.
++  const bool directSchedule =
++      !concrete && !target.place && bindings.empty() &&
++      std::all_of(points.begin(), points.end(), [](const json::Value &value) {
++        const auto *point = value.getAsObject();
++        return point && point->empty();
++      });
++  if (directSchedule)
++    check(cqp_module_schedule(module.get(), &target.scheduling));
++  size_t remainingArtifactBytes = maxArtifactBytes;
++  json::Array results;
++  for (size_t i = 0; i < points.size(); ++i) {
++    try {
++      const auto *point = points[i].getAsObject();
++      if (!point)
++        throw std::invalid_argument("Each sweep point must be an object");
++      if (concrete && (!point->empty() || !bindings.empty()))
++        throw std::invalid_argument(
++            "A concrete Pulse MLIR program has no parameters to bind");
++      Module physical =
++          concrete || directSchedule
++              ? Module(nullptr, cqp_module_free)
++              : specialize(module.get(), entry, *point, bindings, target);
++      results.emplace_back(runPoint(physical ? physical.get() : module.get(),
++                                    target, options, *point, evaluate,
++                                    remainingArtifactBytes));
++    } catch (const std::exception &error) {
++      throw std::runtime_error("Point " + std::to_string(i) + ": " +
++                               error.what());
++    }
++  }
++  auto &first = *results.front().getAsObject();
++  json::Object response{{"ok", true}, {"version", 1}};
++  if (evaluate) {
++    response["schedule"] = first["schedule"];
++    response["artifacts"] = first["artifacts"];
++    response["results"] = std::move(results);
++  } else {
++    for (auto &entry : first)
++      response[entry.first] = std::move(entry.second);
++  }
++  return response;
++}
++
++char *serialize(json::Object response) {
++  const auto encoded = encodeJSON(std::move(response));
++  auto *buffer = static_cast<char *>(std::malloc(encoded.size() + 1));
++  if (buffer)
++    std::memcpy(buffer, encoded.c_str(), encoded.size() + 1);
++  return buffer;
++}
++} // namespace
++
++extern "C" char *pulse_engine_run_json(const char *request) {
++  try {
++    if (!request)
++      throw std::invalid_argument("Missing browser engine request");
++    auto value = json::parse(request);
++    if (!value)
++      throw std::invalid_argument(llvm::toString(value.takeError()));
++    const auto *object = value->getAsObject();
++    if (!object)
++      throw std::invalid_argument(
++          "The browser engine request must be an object");
++    return serialize(run(*object));
++  } catch (const std::exception &error) {
++    return serialize(json::Object{
++        {"ok", false}, {"version", 1}, {"error", std::string(error.what())}});
++  }
++}
++
++extern "C" void pulse_engine_free_json(char *value) { std::free(value); }
+diff --git a/core/capi/lib/Module.cpp b/core/capi/lib/Module.cpp
+--- a/core/capi/lib/Module.cpp
++++ b/core/capi/lib/Module.cpp
+@@ -1377,18 +1377,25 @@
+     }
+     requireBoundLoweringInputs(ir);
+     switch (level) {
+-    case CQP_IR_QOP:
+-    case CQP_IR_CUDM: {
++    case CQP_IR_QOP: {
+       auto registry = loweringDialectRegistry();
+-      auto qop = lowerPulseToQOpText(printModule(ir), registry);
+-      giveBuffer(
+-          level == CQP_IR_QOP ? qop : lowerQOpToCuDensityMatText(qop, registry),
+-          result);
++      giveBuffer(lowerPulseToQOpText(printModule(ir), registry), result);
+       return;
+     }
++    case CQP_IR_CUDM:
+     case CQP_IR_LLVM:
++#ifdef __EMSCRIPTEN__
++      throw Unsupported("GPU and LLVM lowering are unavailable in the CPU WebAssembly build");
++#else
++      if (level == CQP_IR_CUDM) {
++        auto registry = loweringDialectRegistry();
++        auto qop = lowerPulseToQOpText(printModule(ir), registry);
++        giveBuffer(lowerQOpToCuDensityMatText(qop, registry), result);
++        return;
++      }
+       giveBuffer(lowerPulseToLLVMText(ir), result);
+       return;
++#endif
+     case CQP_IR_PULSE:
+       break;
+     }
+diff --git a/core/mlir/core/CMakeLists.txt b/core/mlir/core/CMakeLists.txt
+--- a/core/mlir/core/CMakeLists.txt
++++ b/core/mlir/core/CMakeLists.txt
+@@ -1,7 +1,6 @@
+ # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ # SPDX-License-Identifier: Apache-2.0
+ 
+-find_package(Threads REQUIRED)
+ add_library(CudaqPulseCore STATIC
+   CalibrationDefinitionsCore.cpp
+   ContextDialects.cpp
+@@ -20,7 +19,6 @@
+   EventTiming.cpp
+   EventWalk.cpp
+   InPlacePool.cpp
+-  Jit.cpp
+   Loader.cpp
+   LoaderCoupled.cpp
+   Module.cpp
+@@ -28,7 +26,6 @@
+   Packed.cpp
+   PackedCoupled.cpp
+   PassPipeline.cpp
+-  RuntimeLibraries.cpp
+   Schedule.cpp
+   SegmentBoundaries.cpp
+   SimulationStops.cpp
+@@ -59,28 +56,39 @@
+   CudaqPulsePulseTransforms
+   CudaqPulseRunOutLoops
+   CudaqPulsePulseToQOp
+-  CudaqPulseQOpToCuDensityMat
+-  CudaqPulseCuDensityMatToLLVM
+   MLIRAsmParser
+   MLIRArithDialect
+   MLIRBytecodeReader
+   MLIRBytecodeWriter
+-  MLIRBuiltinToLLVMIRTranslation
+   MLIRComplexDialect
+-  MLIRExecutionEngine
+   MLIRFuncDialect
+-  MLIRLLVMToLLVMIRTranslation
+   MLIRParser
+   MLIRSCFDialect
+   MLIRTransforms
+-  MLIRUBDialect
+-  Threads::Threads
+-  ${CMAKE_DL_LIBS})
++  MLIRUBDialect)
+ 
+ target_sources(CudaqPulseCore PRIVATE Lowering.cpp)
+-add_dependencies(CudaqPulseCore CudaqPulseCuDensityMatIncGen CudaqPulseQOpIncGen)
+-target_link_libraries(CudaqPulseCore PRIVATE
+-  MLIRArithToLLVM
+-  MLIRFuncToLLVM
+-  MLIRLLVMDialect
+-  MLIRReconcileUnrealizedCasts)
++add_dependencies(CudaqPulseCore CudaqPulseQOpIncGen)
++if(EMSCRIPTEN)
++  target_compile_options(CudaqPulseCore PRIVATE -fexceptions)
++  # Spend optimization on the density-matrix time step while keeping the
++  # compiler, scheduler, and export code optimized for browser download size.
++  set_source_files_properties(CpuOperatorEvolution.cpp CpuPropagator.cpp
++    PROPERTIES COMPILE_OPTIONS -O3)
++else()
++  find_package(Threads REQUIRED)
++  target_sources(CudaqPulseCore PRIVATE Jit.cpp RuntimeLibraries.cpp)
++  add_dependencies(CudaqPulseCore CudaqPulseCuDensityMatIncGen)
++  target_link_libraries(CudaqPulseCore PRIVATE
++    CudaqPulseQOpToCuDensityMat
++    CudaqPulseCuDensityMatToLLVM
++    MLIRArithToLLVM
++    MLIRBuiltinToLLVMIRTranslation
++    MLIRExecutionEngine
++    MLIRFuncToLLVM
++    MLIRLLVMDialect
++    MLIRLLVMToLLVMIRTranslation
++    MLIRReconcileUnrealizedCasts
++    Threads::Threads
++    ${CMAKE_DL_LIBS})
++endif()
+diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
+--- a/core/mlir/core/Contexts.h
++++ b/core/mlir/core/Contexts.h
+@@ -21,7 +21,9 @@
+ #include <memory>
+ #include <mutex>
+ #include <optional>
++#ifndef __EMSCRIPTEN__
+ #include <pthread.h>
++#endif
+ #include <string>
+ #include <tuple>
+ #include <unordered_map>
+@@ -90,7 +92,13 @@
+ 
+   /// Run `context`'s passes on the pool. `context` has threading disabled.
+   static void share(mlir::MLIRContext &context, Pool which = Pool::Compile) {
++#ifdef __EMSCRIPTEN__
++    // Browser builds use LLVM_ENABLE_THREADS=OFF and keep passes on this thread.
++    (void)context;
++    (void)which;
++#else
+     context.setThreadPool(pool(which));
++#endif
+   }
+ 
+   /// In a forked child, where nothing else runs: the next pool() is a new
+@@ -99,8 +107,10 @@
+ 
+   /// The lock is held across fork, so that a child inherits it unlocked.
+   static void handleForks() {
++#ifndef __EMSCRIPTEN__
+     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+                    [] { lock().unlock(); });
++#endif
+   }
+ 
+ private:
+@@ -319,6 +329,7 @@
+   /// The child runs every context's passes on a pool of its own, of the
+   /// same kind: the parent's threads are not in it.
+   static void handleForks() {
++#ifndef __EMSCRIPTEN__
+     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+                    [] {
+                      CompileThreads::forgetInChild();
+@@ -328,6 +339,7 @@
+                      }
+                      lock().unlock();
+                    });
++#endif
+   }
+ 
+ private:
+@@ -509,6 +521,7 @@
+   /// current one when it forked. That context is abandoned rather than
+   /// destroyed, for the same reason.
+   static void handleForks() {
++#ifndef __EMSCRIPTEN__
+     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+                    [] {
+                      for (State *pool : {&state(), &loadState()}) {
+@@ -520,6 +533,7 @@
+                      }
+                      lock().unlock();
+                    });
++#endif
+   }
+ 
+ private:
+@@ -580,6 +594,7 @@
+   /// A context with the simulation dialect, charged `words` packed words.
+   static std::shared_ptr<mlir::MLIRContext> acquire(int64_t words) {
+     const SharedContextPool::Budget limits = SharedContextPool::budget();
++#ifndef __EMSCRIPTEN__
+     static std::once_flag forks;
+     std::call_once(forks, [] {
+       pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+@@ -593,6 +608,7 @@
+                        lock().unlock();
+                      });
+     });
++#endif
+     std::lock_guard<std::mutex> guard(lock());
+     State &pool = state();
+     if (!pool.current || ++pool.uses > limits.modules ||
+diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
+--- a/core/mlir/core/Lowering.cpp
++++ b/core/mlir/core/Lowering.cpp
+@@ -9,12 +9,15 @@
+ #include "PassPipeline.h"
+ #include "cudaq-pulse/Transforms/Passes.h"
+ #include "llvm/ADT/STLExtras.h"
++#ifndef __EMSCRIPTEN__
+ #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
+ #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVMPass.h"
+ #include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
++#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
++#include "cudaq-pulse/Dialect/CuDensityMat/CuDensityMatDialect.h.inc"
++#endif
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/Dialect/Func/IR/FuncOps.h"
+-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+ #include "mlir/Dialect/SCF/IR/SCF.h"
+ #include "mlir/Dialect/UB/IR/UBOps.h"
+ #include "mlir/IR/BuiltinOps.h"
+@@ -26,7 +29,6 @@
+ #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
+ #define GET_TYPEDEF_CLASSES
+ #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
+-#include "cudaq-pulse/Dialect/CuDensityMat/CuDensityMatDialect.h.inc"
+ #include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
+ #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
+ #include "cudaq-pulse/Dialect/QOp/QOpDialect.h.inc"
+@@ -44,12 +46,16 @@
+   registry.insert<pulse::PulseDialect>();
+   registry.insert<classical::ClassicalDialect>();
+   registry.insert<qop::QOpDialect>();
++#ifndef __EMSCRIPTEN__
+   registry.insert<cudm::CuDensityMatDialect>();
++#endif
+   registry.insert<mlir::arith::ArithDialect>();
+   registry.insert<mlir::func::FuncDialect>();
+   registry.insert<mlir::scf::SCFDialect>();
+   registry.insert<mlir::ub::UBDialect>();
++#ifndef __EMSCRIPTEN__
+   registry.insert<mlir::LLVM::LLVMDialect>();
++#endif
+   return registry;
+ }
+ 
+@@ -59,6 +65,7 @@
+     pulse::registerCouplingLines(context);
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ void addPulseLoweringPasses(mlir::PassManager &passes) {
+   passes.addPass(pulse::createPulseToQOpPass());
+   passes.addPass(qop::createQOpToCuDensityMatPass());
+@@ -72,6 +79,7 @@
+   passes.addPass(mlir::createConvertFuncToLLVMPass());
+   passes.addPass(mlir::createReconcileUnrealizedCastsPass());
+ }
++#endif
+ 
+ namespace {
+ 
+@@ -102,12 +110,14 @@
+                    /*registerLineOps=*/true);
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ std::string lowerQOpToCuDensityMatText(const std::string &text,
+                                        const mlir::DialectRegistry &registry) {
+   return lowerText(text, registry, "Failed to parse qop MLIR text",
+                    "qop-to-cudm pass failed", qop::createQOpToCuDensityMatPass,
+                    /*registerLineOps=*/false);
+ }
++#endif
+ 
+ [[gnu::noinline, gnu::cold]] void
+ refuseSimulatedCouplingLines(mlir::ModuleOp module) {
+@@ -115,6 +125,7 @@
+     throw Unsupported(pulse::kNoOperatorProgram);
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ std::string lowerPulseToLLVMText(mlir::ModuleOp module,
+                                  bool checkCouplingLines) {
+   if (checkCouplingLines) [[unlikely]]
+@@ -125,6 +136,7 @@
+   runPipeline(passes, *lowered, "MLIR full lowering pipeline failed");
+   return printModule(*lowered);
+ }
++#endif
+ 
+ void requireBoundLoweringInputs(mlir::ModuleOp module) {
+   auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+diff --git a/core/mlir/include/cudaq-pulse/Transforms/Passes.h b/core/mlir/include/cudaq-pulse/Transforms/Passes.h
+--- a/core/mlir/include/cudaq-pulse/Transforms/Passes.h
++++ b/core/mlir/include/cudaq-pulse/Transforms/Passes.h
+@@ -208,8 +208,10 @@
+ /// not thread-safe: call it once, before any pipeline is parsed.
+ inline void registerPulsePasses() {
+   mlir::registerPass(createPulseToQOpPass);
++#ifndef __EMSCRIPTEN__
+   mlir::registerPass(qop::createQOpToCuDensityMatPass);
+   mlir::registerPass(cudm::createCuDensityMatToLLVMPass);
++#endif
+ 
+   mlir::registerPass(createPulseVerifyPass);
+   for (const RewriteStage &stage : rewriteStages())
+diff --git a/test/CAPI/browser-engine-smoke.mjs b/test/CAPI/browser-engine-smoke.mjs
+new file mode 100644
+--- /dev/null
++++ b/test/CAPI/browser-engine-smoke.mjs
+@@ -0,0 +1,112 @@
++// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { readFile } from "node:fs/promises";
++import { resolve } from "node:path";
++import { pathToFileURL } from "node:url";
++
++const enginePath = process.argv[2];
++assert(enginePath, "Pass the path to the built pulse_engine.mjs");
++const { default: createPulseEngine } = await import(pathToFileURL(resolve(enginePath)));
++const engine = await createPulseEngine();
++assert.equal(engine._cqp_abi_version(), 35);
++
++function call(request) {
++  const result = engine.ccall("pulse_engine_run_json", "number", ["string"], [JSON.stringify(request)]);
++  assert(result, "The engine could not allocate its response");
++  try {
++    return JSON.parse(engine.UTF8ToString(result));
++  } finally {
++    engine._pulse_engine_free_json(result);
++  }
++}
++
++const source = await readFile(new URL("./browser-rabi.mlir", import.meta.url), "utf8");
++const options = { concrete: true, clock_ghz: 2, modes: [0], level_counts: [2],
++  drive_scale_rad_per_ns: [1], drive_frequencies_hz: [5e9] };
++const request = { action: "run", source, entry: "main", options, points: [{}] };
++assert.equal(call({ ...request, source: "invalid Pulse MLIR" }).ok, false);
++const compiled = call({ ...request, action: "compile" });
++assert.equal(compiled.ok, true, compiled.error);
++assert.equal(compiled.schedule.duration_ns, 20);
++assert.match(compiled.artifacts.scheduled_mlir, /pulse\.drive/);
++assert.equal(JSON.parse(compiled.artifacts.controller).format, "cudaq-pulse.controller/1");
++
++const result = call(request);
++assert.equal(result.ok, true, result.error);
++const [point] = result.results;
++assert.equal(point.schedule.events.filter(event => event.operation === "drive").length, 1);
++assert(Math.abs(point.metrics.population - Math.sin(1) ** 2) < 1e-8, JSON.stringify(point.metrics));
++assert(Math.abs(point.populations.reduce((sum, population) => sum + population, 0) - 1) < 1e-8);
++
++const unscheduled = source
++  .replace(" attributes {pulse.schedule_state = #pulse.schedule_state<timed>}", "")
++  .replace("<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>", "");
++const scheduled = call({ ...request, source: unscheduled,
++  options: { ...options, concrete: false, place_qudits: false } });
++assert.equal(scheduled.ok, true, scheduled.error);
++assert.match(scheduled.artifacts.scheduled_mlir, /schedule_state<timed>/);
++assert.equal(scheduled.schedule.duration_ns, 20);
++assert.deepEqual(scheduled.results[0].metrics, point.metrics);
++
++const parameterized = unscheduled
++  .replace("module attributes {", 'module attributes {pulse.param_names = ["amplitude"],')
++  .replace("func.func @main() {", "func.func @scan(%q: !pulse.qudit, %amplitude: f64) {")
++  .replace(/^\s*%q = pulse\.qudit_alloc.*$/m, "")
++  .replace(/^\s*%amplitude = arith\.constant.*$/m, "");
++const points = [{ amplitude: 0 }, { amplitude: 0.05 }, { amplitude: 0.1 }];
++const sweep = call({ ...request, source: parameterized, entry: "scan", points,
++  options: { ...options, concrete: false, carriers: [0] } });
++assert.equal(sweep.ok, true, sweep.error);
++assert.deepEqual(sweep.results.map(row => row.point), points);
++for (const row of sweep.results) {
++  const expected = Math.sin(10 * row.point.amplitude) ** 2;
++  assert(Math.abs(row.metrics.population - expected) < 1e-8, JSON.stringify(row.metrics));
++  assert.equal(row.schedule.duration_ns, 20);
++  assert.equal(JSON.parse(row.artifacts.controller).events[0].kind, "drive");
++}
++assert.equal(call({ ...request, source: parameterized, entry: "scan",
++  points: [{}], options: { ...options, concrete: false } }).ok, false);
++
++const readoutSource = source.replace("    return", `
++    %readLine, %readTone = pulse.get_readout_line %q {frequency_hz = 6.0e+9 : f64}
++      : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
++    %readLineAfter, %readToneAfter, %measured = pulse.readout %readLine, %waveform, %readTone, iq
++      <{duration_cycles = 40 : i64, start_cycles = 40 : i64}>
++      : !pulse.readout_line, !pulse.waveform, !pulse.tone
++      -> !pulse.readout_line, !pulse.tone, !pulse.measurement
++    return`);
++const measured = call({ ...request, source: readoutSource,
++  options: { ...options, readout_frequencies_hz: [6e9] } });
++assert.equal(measured.ok, true, measured.error);
++const [readout] = measured.results;
++assert.deepEqual(readout.measurements, [{ readout: 0, iteration: [], qudit: 0, start_ns: 20, end_ns: 40 }]);
++assert.equal(readout.branch_count, 2);
++assert.deepEqual(readout.branches.map(({ levels }) => levels), [[1], [0]]);
++assert(Math.abs(readout.branches[0].probability - Math.sin(1) ** 2) < 1e-8);
++assert(Math.abs(readout.metrics.population - Math.sin(1) ** 2) < 1e-8);
++const artifact = JSON.parse(readout.artifacts.measurement_branches);
++assert.deepEqual(artifact.branches, readout.branches);
++assert.equal(call({ ...request, source: readoutSource, shots: 64 }).ok, false);
++
++const readoutCheckpoints = readoutSource
++  .replace("    %readLineAfter", `
++    simulation.expectation <{duration_cycles = 0 : i64, start_cycles = 80 : i64}>
++      {number = 0 : i64, operator_name = "number", simulation.qudits = array<i64: 0>}
++    %readLineAfter`)
++  .replace("    return", `
++    %checked = simulation.expectation %readLineAfter <{duration_cycles = 0 : i64, start_cycles = 80 : i64}>
++      {number = 1 : i64, operator_name = "parity"}
++      : !pulse.readout_line -> !pulse.readout_line
++    return`);
++const checkpoints = call({ ...request, source: readoutCheckpoints,
++  options: { ...options, readout_frequencies_hz: [6e9] } });
++assert.equal(checkpoints.ok, true, checkpoints.error);
++const [observed] = checkpoints.results;
++const expectedNumber = Math.sin(1) ** 2;
++assert(Math.abs(observed.metrics.expectation_0 - expectedNumber) < 1e-8);
++assert(Math.abs(observed.metrics.expectation_1 - (1 - 2 * expectedNumber)) < 1e-8);
++assert.deepEqual(observed.branches, readout.branches);
++
++console.log(JSON.stringify({ abi: engine._cqp_abi_version(), duration_ns: point.schedule.duration_ns, ...point.metrics }));
+diff --git a/test/CAPI/browser-rabi.mlir b/test/CAPI/browser-rabi.mlir
+new file mode 100644
+--- /dev/null
++++ b/test/CAPI/browser-rabi.mlir
+@@ -0,0 +1,23 @@
++// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++module attributes {
++  pulse.control_system = #pulse.control_system<clock_period_fs = 500000>,
++  pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [5.0e+9]>,
++  pulse.qudit_count = 1 : i64
++} {
++  func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
++    %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
++    %line, %tone = pulse.get_drive_line %q {frequency_hz = 5.0e+9 : f64}
++      : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
++    %duration = arith.constant 40 : i64
++    %amplitude = arith.constant 0.1 : f64
++    %zero = arith.constant 0.0 : f64
++    %waveform = pulse.square %duration, %amplitude, %zero
++      : i64, f64, f64 -> !pulse.waveform
++    %end, %finish = pulse.drive %line, %waveform, %tone
++      <{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
++      : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
++    return
++  }
++}
+diff --git a/tools/build-browser-capi.sh b/tools/build-browser-capi.sh
+new file mode 100755
+--- /dev/null
++++ b/tools/build-browser-capi.sh
+@@ -0,0 +1,69 @@
++#!/usr/bin/env bash
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++
++# Run with a pinned Emscripten SDK activated. Use the same LLVM source and
++# host TableGen version required by the CUDA-Q Pulse source tree.
++set -euo pipefail
++
++if [[ $# != 3 ]]; then
++  echo "Usage: $0 <llvm-project source> <host LLVM build bin/> <build directory>" >&2
++  exit 2
++fi
++
++llvm_source="$(cd "$1" && pwd -P)"
++host_tools="$(cd "$2" && pwd -P)"
++mkdir -p "$3"
++build="$(cd "$3" && pwd -P)"
++source="$(cd "$(dirname "$0")/.." && pwd -P)"
++jobs="${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
++
++for name in llvm-min-tblgen llvm-tblgen mlir-tblgen mlir-pdll; do
++  if [[ ! -x "$host_tools/$name" ]]; then
++    echo "Missing native TableGen tool: $host_tools/$name" >&2
++    exit 2
++  fi
++done
++
++emcmake cmake -G Ninja -S "$llvm_source/llvm" -B "$build/llvm" \
++  -DCMAKE_BUILD_TYPE=MinSizeRel \
++  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
++  -DLLVM_ENABLE_PROJECTS=mlir \
++  -DLLVM_TARGETS_TO_BUILD= \
++  -DLLVM_NATIVE_TOOL_DIR="$host_tools" \
++  -DLLVM_ENABLE_THREADS=OFF \
++  -DLLVM_ENABLE_RTTI=OFF \
++  -DLLVM_ENABLE_ASSERTIONS=OFF \
++  -DLLVM_BUILD_TOOLS=OFF \
++  -DLLVM_INCLUDE_TESTS=OFF \
++  -DLLVM_INCLUDE_EXAMPLES=OFF \
++  -DLLVM_INCLUDE_BENCHMARKS=OFF \
++  -DLLVM_INCLUDE_DOCS=OFF \
++  -DLLVM_ENABLE_BINDINGS=OFF \
++  -DLLVM_ENABLE_ZLIB=OFF \
++  -DLLVM_ENABLE_ZSTD=OFF \
++  -DLLVM_ENABLE_LIBXML2=OFF \
++  -DLLVM_ENABLE_LIBEDIT=OFF \
++  -DLLVM_ENABLE_LIBPFM=OFF \
++  -DMLIR_INCLUDE_TESTS=OFF \
++  -DMLIR_INCLUDE_INTEGRATION_TESTS=OFF \
++  -DMLIR_ENABLE_BINDINGS_PYTHON=OFF \
++  -DMLIR_ENABLE_EXECUTION_ENGINE=OFF
++cmake --build "$build/llvm" --parallel "$jobs" \
++  --target MLIRAsmParser MLIRArithDialect MLIRBytecodeReader MLIRBytecodeWriter \
++           MLIRComplexDialect MLIRFuncDialect MLIRParser MLIRSCFDialect \
++           MLIRTransforms MLIRUBDialect
++
++emcmake cmake -G Ninja -S "$source" -B "$build/pulse" \
++  -DCMAKE_BUILD_TYPE=MinSizeRel \
++  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
++  -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
++  -DLLVM_DIR="$build/llvm/lib/cmake/llvm" \
++  -DMLIR_DIR="$build/llvm/lib/cmake/mlir" \
++  -DCUDAQ_PULSE_BUILD_CAPI=ON \
++  -DCUDAQ_PULSE_BUILD_PYTHON=OFF \
++  -DCUDAQ_PULSE_BUILD_OPT=OFF \
++  -DCUDAQ_PULSE_BUILD_TESTS=OFF
++cmake --build "$build/pulse" --parallel "$jobs" --target cudaq_pulse_c
++node "$source/test/CAPI/browser-engine-smoke.mjs" \
++  "$build/pulse/core/capi/pulse_engine.mjs"
+diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
+--- a/tools/third-party-notices.py
++++ b/tools/third-party-notices.py
+@@ -5,9 +5,9 @@
+ 
+ Usage:
+   python tools/third-party-notices.py write --notices FILE
+-      [--map MAP ...] [--wheel WHEEL ...]
++      [--map MAP ...] [--wheel WHEEL ...] [--emscripten-root SDK]
+   python tools/third-party-notices.py check --notices FILE
+-      [--map MAP ...] [--wheel WHEEL ...]
++      [--map MAP ...] [--wheel WHEEL ...] [--emscripten-root SDK]
+ 
+ A MAP is a linker map (ld64 -map, GNU ld or lld -Map), which the build writes
+ to <build dir>/link-maps/<target>.map for every binary a wheel ships. The
+@@ -149,6 +149,28 @@
+     ),
+ ]
+ _BY_NAME = {component.name: component for component in COMPONENTS}
++
++_EMSCRIPTEN_RUNTIME_ARCHIVES = {
++    "libc.a": "musl (in Emscripten)",
++    "libc++.a": "libc++ (in Emscripten)",
++    "libc++abi.a": "libc++abi (in Emscripten)",
++    "libcompiler_rt.a": "compiler-rt (in Emscripten)",
++    "libdlmalloc.a": "Emscripten",
++    "libnoexit.a": "Emscripten",
++    "libstubs.a": "Emscripten",
++}
++
++
++def emscripten_components(root: Path) -> list[Component]:
++    source = "https://github.com/emscripten-core/emscripten"
++    llvm_license = "Apache-2.0 WITH LLVM-exception"
++    return [
++        Component("Emscripten", "MIT OR NCSA", source, "", str(root / "LICENSE")),
++        Component("musl (in Emscripten)", "MIT", source, "", str(root / "system/lib/libc/musl/COPYRIGHT")),
++        Component("libc++ (in Emscripten)", llvm_license, source, "", str(root / "system/lib/libcxx/LICENSE.TXT")),
++        Component("libc++abi (in Emscripten)", llvm_license, source, "", str(root / "system/lib/libcxxabi/LICENSE.TXT")),
++        Component("compiler-rt (in Emscripten)", llvm_license, source, "", str(root / "system/lib/compiler-rt/LICENSE.TXT")),
++    ]
+ 
+ # (archive, member) patterns over the map's archive members, and what each
+ # brings in. A member matches every row whose patterns it matches.
+@@ -204,7 +226,7 @@
+     return head if sep else text
+ 
+ 
+-def linked_components(maps: list[Path]) -> tuple[set[str], list[str]]:
++def linked_components(maps: list[Path], *, emscripten: bool = False) -> tuple[set[str], list[str]]:
+     """The components the maps' archive members bring in, and the problems."""
+     found: set[str] = set()
+     problems: list[str] = []
+@@ -212,17 +234,20 @@
+         if not path.is_file():
+             problems.append(f"{path}: no linker map; relink the binary")
+             continue
+-        members = {
+-            (Path(archive).name, member)
+-            for archive, member in _ARCHIVE_MEMBER.findall(_read_map(path))
+-        }
+-        for archive, member in sorted(members):
++        members = set(_ARCHIVE_MEMBER.findall(_read_map(path)))
++        for filename, member in sorted(members):
++            library = Path(filename)
++            archive = library.name
+             names = [
+                 name
+                 for archive_re, member_re, components in _ARCHIVE_COMPONENTS
+                 if re.fullmatch(archive_re, archive) and re.fullmatch(member_re, member)
+                 for name in components
+             ]
++            if emscripten and library.parent.name == "wasm32-emscripten":
++                runtime = _EMSCRIPTEN_RUNTIME_ARCHIVES.get(archive)
++                if runtime:
++                    names.append(runtime)
+             for member_re, terms in _UNCOVERED_MEMBERS.items():
+                 if re.fullmatch(member_re, member):
+                     problems.append(
+@@ -267,9 +292,9 @@
+     return found, problems
+ 
+ 
+-def render(names: set[str]) -> str:
++def render(names: set[str], available=COMPONENTS) -> str:
+     """The THIRD_PARTY_NOTICES text for the named components."""
+-    components = [component for component in COMPONENTS if component.name in names]
++    components = [component for component in available if component.name in names]
+     width = max(len(component.name) for component in components)
+     lines = [
+         "Third-party software notices",
+@@ -299,11 +324,11 @@
+     return set(re.findall(r"^Component: (.+)$", text, re.MULTILINE))
+ 
+ 
+-def missing_license_files(names: set[str]) -> list[str]:
++def missing_license_files(names: set[str], by_name=_BY_NAME) -> list[str]:
+     return [
+-        f"{_BY_NAME[name].license_file} is missing; add {name}'s license text from its source"
++        f"{by_name[name].license_file} is missing; add {name}'s license text from its source"
+         for name in sorted(names)
+-        if not (_ROOT / _BY_NAME[name].license_file).is_file()
++        if not (_ROOT / by_name[name].license_file).is_file()
+     ]
+ 
+ 
+@@ -313,21 +338,29 @@
+     parser.add_argument("--notices", type=Path, required=True)
+     parser.add_argument("--map", type=Path, action="append", default=[])
+     parser.add_argument("--wheel", type=Path, action="append", default=[])
++    parser.add_argument("--emscripten-root", type=Path)
+     args = parser.parse_args(argv)
+ 
+-    linked, problems = linked_components(args.map)
++    linked, problems = linked_components(args.map, emscripten=args.emscripten_root is not None)
++    available = COMPONENTS
++    by_name = _BY_NAME
++    if args.emscripten_root is not None:
++        available = [*COMPONENTS, *emscripten_components(args.emscripten_root.resolve())]
++        by_name = {component.name: component for component in available}
++        # The ES module contains Emscripten's loader even with a minimal link map.
++        linked.add("Emscripten")
+     grafted, graft_problems = wheel_components(args.wheel)
+     found = linked | grafted
+     problems += graft_problems
+     if args.command == "write":
+-        problems += missing_license_files(found)
++        problems += missing_license_files(found, by_name)
+         if not problems:
+-            args.notices.write_text(render(found))
++            args.notices.write_text(render(found, available))
+             print(f"wrote {args.notices}: {', '.join(sorted(found))}")
+     else:
+         text = args.notices.read_text() if args.notices.is_file() else ""
+         listed = listed_components(text)
+-        unknown = sorted(listed - _BY_NAME.keys())
++        unknown = sorted(listed - by_name.keys())
+         problems += [
+             f"{args.notices} lists {name}, which this tool does not know" for name in unknown
+         ]
+@@ -335,9 +368,10 @@
+             f"{args.notices} does not list {name}, which the binaries link or the wheels graft"
+             for name in sorted(found - listed)
+         ]
+-        known = listed & _BY_NAME.keys()
+-        problems += missing_license_files(known)
+-        if not unknown and known and not missing_license_files(known) and text != render(known):
++        known = listed & by_name.keys()
++        missing = missing_license_files(known, by_name)
++        problems += missing
++        if not unknown and known and not missing and text != render(known, available):
+             problems.append(f"{args.notices} is not what this tool generates for what it lists")
+         for name in sorted(listed - found):
+             print(f"note: {args.notices.name} lists {name}, which nothing given here links")

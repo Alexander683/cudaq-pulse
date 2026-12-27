@@ -1,0 +1,388 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { rpc, scopedUrl } from "../../pulse/rpc";
+import Panel from "../common/Panel";
+import RecordedMeasurements from "../controller/RecordedMeasurements";
+import Heatmap from "./Heatmap";
+import {
+  axisLabel, axisValues, buildHeatmap, displayPoint, formatValue, getMetrics, matchingPoints, metricValues, sweepAxes,
+  type Calibration, type Comparison, type Coordinates, type Fit, type SweepPoint, type SweepRun,
+} from "./sweepData";
+
+const input = "w-full min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--panel)] px-2 py-1";
+const filterField = "grid min-w-0 max-w-full gap-1 break-words";
+const chartTick = { fill: "var(--muted)", fontSize: "0.625rem" };
+const button = "rounded border border-[var(--border)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-50";
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+interface ResultProps {
+  run: SweepRun | null;
+  runs: SweepRun[];
+  experimentMode: boolean;
+  onCalibrationChange?: () => void;
+}
+
+function Parameters({ heading, values }: { heading: string; values: Record<string, unknown> }) {
+  if (!Object.keys(values).length) return null;
+  return (
+    <div className="min-w-0">
+      <h3 className="mb-2 font-semibold">{heading}</h3>
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
+        {Object.entries(values).map(([name, value]) => (
+          <div key={name} className="min-w-0 border-b border-[var(--border)] py-1">
+            <dt className="break-words text-[var(--muted)]">{name}</dt>
+            <dd className="break-words font-mono">{formatValue(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function PointDetails({ run, point }: { run: SweepRun; point: SweepPoint }) {
+  const [detail, setDetail] = useState<SweepPoint | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setDetail(null);
+    setError("");
+    rpc<SweepPoint>("get_point", { id: run.id, index: point.index }).then(value => {
+      if (active) setDetail(value);
+    }).catch(exception => {
+      if (active) setError(errorText(exception));
+    });
+    return () => { active = false; };
+  }, [run.id, run.status, point.index]);
+  const recorded = detail ?? point;
+  const query = new URLSearchParams({ run: run.id, point: String(point.index) });
+  const artifacts = Object.keys(recorded.artifacts ?? {});
+  const measurementArtifact = artifacts.includes("measurement_branches");
+  const shotsArtifact = artifacts.includes("shot_records");
+  const otherArtifacts = artifacts.filter(name => name !== "measurement_branches" && name !== "shot_records");
+  const hasReadout = recorded.measurements != null || recorded.branches != null || recorded.record_count !== undefined || measurementArtifact || shotsArtifact;
+  const artifactHref = (name: string) => scopedUrl("/artifact?" + new URLSearchParams({ id: run.id, index: String(point.index), name }));
+
+  return (
+    <Panel title={"Point " + (point.index + 1)} actions={(
+      <Link to={"/run?" + query} className={button + " text-xs"}>Inspect execution</Link>
+    )}>
+      <div className="space-y-3 text-xs">
+        <Parameters heading="Parameters" values={displayPoint(recorded)} />
+        <Parameters heading="Recorded metrics" values={recorded.metrics} />
+        {hasReadout && <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">Readout and feedback</h3>
+            {measurementArtifact && <Link to={"/run?" + query + "&view=measurements"} className={button}>
+              Inspect full readout
+            </Link>}
+          </div>
+          <RecordedMeasurements point={recorded} loading={false}
+            download={measurementArtifact ? artifactHref("measurement_branches") : undefined}
+            shotsDownload={shotsArtifact ? artifactHref("shot_records") : undefined} />
+        </div>}
+        {otherArtifacts.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {otherArtifacts.map(name => (
+              <a key={name} href={artifactHref(name)} download={browserRuntime ? undefined : true} className={button + " break-all"}>{name}</a>
+            ))}
+          </div>
+        )}
+        {error && <p role="alert" className="text-[var(--danger)]">{error}</p>}
+      </div>
+    </Panel>
+  );
+}
+
+function LineResults({ run, points, values, metric }: {
+  run: SweepRun;
+  points: SweepPoint[];
+  values: Map<number, number>;
+  metric: string;
+}) {
+  const axis = sweepAxes(run)[0];
+  if (!axis || !values.size) return null;
+  const samples = points.map(point => ({
+    x: displayPoint(point)[axis.name],
+    value: values.get(point.index) ?? null,
+  }));
+  const numeric = samples.every(sample => typeof sample.x === "number");
+  if (numeric) samples.sort((left, right) => Number(left.x) - Number(right.x));
+  return (
+    <figure className="min-w-0" aria-label={metric + " line sweep"}>
+      <div className="h-60 min-w-0">
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <LineChart data={samples} margin={{ top: 12, left: 0, right: 16, bottom: 4 }}>
+            <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+            <XAxis dataKey="x" type={numeric ? "number" : "category"} domain={numeric ? ["dataMin", "dataMax"] : undefined}
+              tick={chartTick} minTickGap={12} tickFormatter={value => {
+                const label = formatValue(value);
+                return label.length > 14 ? label.slice(0, 13) + "…" : label;
+              }} />
+            <YAxis width={68} tick={chartTick} tickFormatter={value => formatValue(value, 4)} />
+            <Tooltip formatter={(value) => [formatValue(value), metric]} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)" }} />
+            <Line type="linear" dataKey="value" stroke="var(--accent)" isAnimationActive={false} dot={{ r: 2 }} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <figcaption className="break-words text-center text-[0.6875rem] text-[var(--muted)]">{axisLabel(axis)}</figcaption>
+    </figure>
+  );
+}
+
+function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
+  run: SweepRun;
+  metric: string;
+  point: SweepPoint | null;
+  slices: Coordinates;
+  onCalibrationChange?: () => void;
+}) {
+  const { search } = useLocation();
+  const axes = sweepAxes(run);
+  const [axis, setAxis] = useState(axes[0]?.name ?? "");
+  const [fit, setFit] = useState<Fit | null>(null);
+  const [parameter, setParameter] = useState(axes[0]?.name ?? "");
+  const [calibration, setCalibration] = useState<Calibration | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const basis = point ? displayPoint(point) : slices;
+  const fixed = Object.fromEntries(axes.flatMap(({ name }) => {
+    const value = basis[name];
+    return name === axis || value === undefined ? [] : [[name, value]];
+  }));
+  const coordinates = { id: run.id, axis: axis || undefined, metric, point_index: point?.index, fixed };
+  const scope = Object.entries(fit?.fixed ?? fixed);
+
+  async function work(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await action(); }
+    catch (exception) { setError(errorText(exception)); }
+    finally { setBusy(false); }
+  }
+
+  function analyze(method: Fit["method"]) {
+    void work(async () => {
+      setCalibration(null);
+      setFit(null);
+      setFit(await rpc<Fit>("analyze_run", { ...coordinates, method }));
+    });
+  }
+
+  return (
+    <Panel title="Calibration Analysis">
+      <div className="space-y-3 text-xs">
+        <p className="break-words text-[var(--muted)]">{run.recipe.name} · Run {run.id.slice(0, 8)} · Metric {metric}</p>
+        <p className="break-words text-[var(--muted)]">{scope.length
+          ? "Fixed slice · " + scope.map(([name, value]) => `${name} ${formatValue(value)}`).join(" · ")
+          : "All recorded points"}</p>
+        <div className="flex flex-wrap items-end gap-2">
+          {!!axes.length && (
+            <label className={filterField}>Fit axis
+              <select value={axis} disabled={busy} className={input} onChange={event => {
+                const name = event.target.value;
+                setAxis(name);
+                setParameter(name);
+                setFit(null);
+                setCalibration(null);
+              }}>
+                {axes.map(axis => <option value={axis.name} key={axis.name}>{axisLabel(axis)}</option>)}
+              </select>
+            </label>
+          )}
+          <button type="button" disabled={busy} className={button} onClick={() => analyze("peak")}>Find peak</button>
+          <button type="button" disabled={!axis || busy} className={button} onClick={() => analyze("rabi")}>Fit Rabi</button>
+        </div>
+        {fit && (
+          <>
+            <p className="break-words font-mono">{fit.method === "rabi" ? "π amplitude" : "Peak coordinate"} {formatValue(fit.value)} {fit.unit}
+              {fit.rmse !== undefined && " · RMSE " + formatValue(fit.rmse)}</p>
+            {fit.samples && (
+              <div className="h-52 min-w-0" aria-label="Rabi model and observed samples">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                  <LineChart data={fit.samples} margin={{ top: 14, left: 0, right: 12, bottom: 0 }}>
+                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+                    <XAxis type="number" dataKey="x" domain={["dataMin", "dataMax"]} tick={chartTick} minTickGap={12} />
+                    <YAxis width={68} tick={chartTick} tickFormatter={value => formatValue(value, 4)} />
+                    <Tooltip contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)" }} />
+                    <Line dataKey="observed" stroke="var(--accent)" isAnimationActive={false} dot />
+                    <Line dataKey="fitted" stroke="var(--accent-2)" isAnimationActive={false} dot={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+            {typeof fit.value === "number" && (
+              <div className="flex flex-wrap items-end gap-2">
+                <label className={filterField}>Calibration parameter
+                  <input className={input} value={parameter} disabled={busy} onChange={event => setParameter(event.target.value)} />
+                </label>
+                <button type="button" className={button} disabled={busy || !parameter.trim()} onClick={() => {
+                  void work(async () => {
+                    setCalibration(await rpc<Calibration>("propose_calibration", {
+                      ...coordinates, parameter: parameter.trim(), method: fit.method,
+                    }));
+                    onCalibrationChange?.();
+                  });
+                }}>Propose calibration</button>
+              </div>
+            )}
+          </>
+        )}
+        {calibration && (
+          <div className="flex flex-wrap items-center gap-2 rounded border border-[var(--border)] p-2">
+            <span className="min-w-0 break-words">{calibration.parameter} · {calibration.target} · {calibration.status}</span>
+            {calibration.status === "proposed" && (
+              <Link className={button} to={{ pathname: "/calibration", search, hash: "#archive" }}>Review revision</Link>
+            )}
+          </div>
+        )}
+        {error && <p role="alert" className="break-words text-[var(--danger)]">{error}</p>}
+      </div>
+    </Panel>
+  );
+}
+
+function SweepResults({ run, runs, experimentMode, onCalibrationChange }: ResultProps) {
+  const axes = sweepAxes(run);
+  const points = run?.results ?? [];
+  const metrics = getMetrics(points);
+  const [chosenMetric, setMetric] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [slices, setSlices] = useState<Coordinates>({});
+  const [comparisonChoice, setCompareChoice] = useState("");
+  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [compareError, setCompareError] = useState("");
+  const metric = metrics.includes(chosenMetric) ? chosenMetric : metrics.includes("population") ? "population" : metrics[0] ?? "";
+  const candidates = runs.filter(other => other.id !== run?.id && other.action === "run" && other.status === "succeeded");
+  const sliceValues = Object.fromEntries(axes.slice(2).flatMap(axis => {
+    const value = slices[axis.name] ?? axisValues(axis, points)[0];
+    return value === undefined ? [] : [[axis.name, value]];
+  }));
+  const visible = matchingPoints(run, sliceValues);
+  const selectedPoint = visible.find(point => point.index === selectedIndex) ?? (visible.length === 1 ? visible[0] : null);
+  const values = metricValues(visible, metric, comparison);
+  const heatmap = buildHeatmap(run, visible, values);
+  const metricLabel = comparison ? "Δ " + metric : metric;
+
+  useEffect(() => {
+    let active = true;
+    setComparison(null);
+    setCompareError("");
+    if (comparisonChoice && run?.status === "succeeded") {
+      rpc<Comparison>("compare_runs", { first: run.id, second: comparisonChoice }).then(result => {
+        if (active) setComparison(result);
+      }).catch(exception => {
+        if (active) setCompareError(errorText(exception));
+      });
+    }
+    return () => { active = false; };
+  }, [run?.id, run?.status, comparisonChoice]);
+
+  const pointChoices = useMemo(() => visible.map(point => ({
+    index: point.index,
+    label: (point.index + 1) + " · " + axes.slice(0, 2).map(axis => formatValue(displayPoint(point)[axis.name])).join(" / "),
+  })), [visible, axes]);
+  let result: ReactNode;
+  if (!run || !points.length) {
+    result = <p className="text-xs text-[var(--muted)]">{run ? run.error || "Waiting for recorded results." : "Run the experiment to record data."}</p>;
+  } else if (axes.length === 1) {
+    result = <LineResults run={run} points={visible} values={values} metric={metricLabel} />;
+  } else if (axes.length && comparison) {
+    result = <p className="text-xs text-[var(--muted)]">No matching values for this metric and slice.</p>;
+  } else if (axes.length) {
+    result = <p className="text-xs text-[var(--muted)]">Select a recorded point to inspect available results.</p>;
+  }
+
+  const controls = (
+    <>
+    {run && (
+      <div className="flex flex-wrap items-center gap-2 text-[var(--muted)]">
+        <span className="font-mono">{run.id.slice(0, 12)}</span>
+        <span>·</span><span>{run.status}</span>
+        <span>·</span><span className="min-w-0 break-words">{run.execution?.backend ?? run.recipe.backend ?? "simulator"}</span>
+        {run.action === "compile" && <Link to={"/run?" + new URLSearchParams({ run: run.id })} className={button}>Open compiled schedule</Link>}
+      </div>
+    )}
+    {!!points.length && (
+      <div className="flex flex-wrap items-end gap-2">
+        {metrics.length > 0 && <label className={filterField}>Metric
+          <select className={input} value={metric} onChange={event => setMetric(event.target.value)}>
+            {metrics.map(metric => <option key={metric}>{metric}</option>)}
+          </select>
+        </label>}
+        {axes.slice(2).map(axis => {
+          const values = axisValues(axis, points);
+          return values.length > 0 && (
+            <label className={filterField} key={axis.name}>{axisLabel(axis)}
+              <select className={input} value={values.indexOf(sliceValues[axis.name])} onChange={event => {
+                setSlices(current => ({ ...current, [axis.name]: values[Number(event.target.value)] }));
+                setSelectedIndex(null);
+              }}>
+                {values.map((value, index) => <option value={index} key={index}>{formatValue(value)}</option>)}
+              </select>
+            </label>
+          );
+        })}
+        {pointChoices.length > 1 && (
+          <label className={filterField}>Point
+            <select className={input} value={selectedPoint?.index ?? ""} onChange={event => setSelectedIndex(event.target.value === "" ? null : Number(event.target.value))}>
+              <option value="">Select a point</option>
+              {pointChoices.map(choice => <option key={choice.index} value={choice.index}>{choice.label}</option>)}
+            </select>
+          </label>
+        )}
+        {run?.status === "succeeded" && !!candidates.length && (
+          <label className={filterField}>Compare run
+            <select className={input} value={comparisonChoice} onChange={event => setCompareChoice(event.target.value)}>
+              <option value="">None</option>
+              {candidates.map(other => <option key={other.id} value={other.id}>{other.recipe.name} · {other.id.slice(0, 8)}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+    )}
+    {comparison && <p className="text-[var(--muted)]">{comparison.matched_points} matching points · selected run − comparison run</p>}
+    {compareError && <p className="text-[var(--danger)]" role="alert">{compareError}</p>}
+    </>
+  );
+
+  const analysis = !experimentMode && run?.status === "succeeded" && metric
+    ? <AnalysisPanel key={JSON.stringify([run.id, metric, selectedPoint?.index, sliceValues])}
+      run={run} metric={metric} point={selectedPoint} slices={sliceValues}
+      onCalibrationChange={onCalibrationChange} />
+    : null;
+
+  return (
+    <div className="min-w-0 space-y-4">
+      {heatmap ? (
+        <Heatmap key={metricLabel} heatmapData={heatmap} selectedIndex={selectedPoint?.index ?? null} onSelect={setSelectedIndex} controls={controls} />
+      ) : (
+        <Panel title={experimentMode ? "Experiment Results" : "Sweep Results"}>
+          <div className="space-y-3 text-xs">{controls}{result}</div>
+        </Panel>
+      )}
+      {(experimentMode || selectedPoint) && (
+        <section id="readout" className="scroll-mt-24">
+          {run && selectedPoint
+            ? <PointDetails key={run.id + selectedPoint.index} run={run} point={selectedPoint} />
+            : <Panel title="Readout"><p className="text-xs text-[var(--muted)]">Select a recorded point to inspect readout data.</p></Panel>}
+        </section>
+      )}
+      {!experimentMode && (
+        <section id="optimizer" className="scroll-mt-24">
+          <div id="fit" className="scroll-mt-24" />
+          {analysis ?? (
+            <Panel title="Calibration Analysis">
+              <p className="text-xs text-[var(--muted)]">{run?.status === "succeeded"
+                ? "The selected run has no metrics to analyze."
+                : "Calibration analysis is available after a sweep records metrics."}</p>
+            </Panel>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+export default SweepResults;
+import { browserRuntime } from "../../pulse/runtimeMode";

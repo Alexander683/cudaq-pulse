@@ -1,0 +1,249 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { rpc } from "../../pulse/rpc";
+import { browserRuntime } from "../../pulse/runtimeMode";
+import type { Workspace } from "../../pulse/Workspace";
+import Panel from "../common/Panel";
+import type { Recipe, RecipeFile, SweepRun } from "../sweeps/sweepData";
+import CarrierGraph from "./CarrierGraph";
+import ControlComposer from "./ControlComposer";
+import HardwareAdapterPanel from "./HardwareAdapterPanel";
+import { parseTargetProfile, parseVisualChannels, type HardwareChannel, type HardwareId, type TargetProfile } from "./workspaceHardware";
+
+type Profile = { path: string; target?: TargetProfile; error?: string };
+type RecipeHardware = {
+  path: string;
+  profile?: Profile;
+  inventory?: Profile;
+  programChannels: HardwareChannel[];
+  programError?: string;
+};
+
+const muted = "text-xs text-[var(--muted)]";
+const cardLink = "inline-block rounded-md border border-[var(--border)] px-3 py-2 text-xs hover:border-[var(--accent)]";
+const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
+const joined = (values?: Array<number | string>) => values?.length ? values.join(", ") : undefined;
+
+function profilePath(recipe: Recipe) {
+  const routine = recipe.routine;
+  const options = routine?.options;
+  const language = routine?.kind === "visual" ? options?.language : routine?.kind;
+  if (language !== "python" && language !== "rust") return undefined;
+  if (typeof options?.system_file === "string" && options.system_file) return options.system_file;
+  const target = language === "rust" ? options?.target_json : undefined;
+  return typeof target === "string" && target ? target : undefined;
+}
+
+async function readProfile(path: string): Promise<Profile> {
+  try {
+    const file = await rpc<{ text: string }>("read_file", { path });
+    const target = parseTargetProfile(JSON.parse(file.text));
+    return target ? { path, target } : { path, error: "This document uses an unrecognized device schema." };
+  } catch (error) {
+    return { path, error: message(error) };
+  }
+}
+
+async function readRecipeHardware(path: string, recipe: Recipe): Promise<RecipeHardware> {
+  const profile = profilePath(recipe);
+  const source = recipe.routine?.kind === "visual" ? recipe.routine.source : undefined;
+  const inventory = recipe.routine?.options?.target_profile;
+  const [resolvedProfile, program, resolvedInventory] = await Promise.allSettled([
+    profile ? readProfile(profile) : undefined,
+    source ? rpc<{ program: unknown }>("read_visual", { path: source }) : undefined,
+    typeof inventory === "string" && inventory !== profile ? readProfile(inventory) : undefined,
+  ]);
+  return {
+    path,
+    profile: resolvedProfile.status === "fulfilled" ? resolvedProfile.value : undefined,
+    inventory: resolvedInventory.status === "fulfilled" ? resolvedInventory.value : undefined,
+    programChannels: program.status === "fulfilled" ? parseVisualChannels(program.value?.program) : [],
+    programError: program.status === "rejected" ? message(program.reason) : undefined,
+  };
+}
+
+function Facts({ values }: { values: Record<string, unknown> }) {
+  return (
+    <dl className="grid gap-x-5 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
+      {Object.entries(values).filter(([, value]) => value !== undefined && value !== "").map(([title, value]) => (
+        <div key={title} className="min-w-0">
+          <dt className={muted}>{title}</dt>
+          <dd className="break-words text-sm font-medium">{String(value)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+type Cell = string | number | undefined;
+
+function HardwareTable({ title, columns, rows }: { title: string; columns: string[]; rows: Cell[][] }) {
+  const [filter, setFilter] = useState("");
+  if (rows.length === 0) return null;
+  const query = filter.trim().toLowerCase();
+  const visible = query ? rows.filter(row => row.some(cell => String(cell ?? "").toLowerCase().includes(query))) : rows;
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">{title} <span className={muted}>({rows.length})</span></h3>
+        {rows.length > 12 && <input type="search" aria-label={`Filter ${title.toLowerCase()}`} placeholder="Filter" value={filter}
+          onChange={event => setFilter(event.target.value)} className="min-w-0 max-w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs" />}
+      </div>
+      {visible.length > 0 ? (
+        <div className="max-h-72 overflow-auto rounded-md border border-[var(--border)]" tabIndex={0} role="region" aria-label={title}>
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 bg-[var(--panel)]">
+              <tr>{columns.map(column => <th key={column} scope="col" className="px-2 py-1.5 text-[var(--muted)]">{column}</th>)}</tr>
+            </thead>
+            <tbody>{visible.map((row, index) => (
+              <tr key={index} className="bg-[var(--bg)] odd:bg-[var(--panel)]">
+                {row.map((cell, column) => <td key={columns[column]} className="break-words px-2 py-1.5 align-top">{cell ?? "—"}</td>)}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : <p className={muted}>No entries match the filter.</p>}
+    </div>
+  );
+}
+
+function Channels({ title, channels }: { title: string; channels: HardwareChannel[] }) {
+  const bound = channels.some(line => line.targetLine !== undefined);
+  const columns = ["Channel", "Kind", "Carriers", "Controller", ...(bound ? ["Target line"] : [])];
+  return <HardwareTable title={title} columns={columns}
+    rows={channels.map(line => [line.name, line.kind, joined(line.carriers), line.controller, ...(bound ? [line.targetLine] : [])])} />;
+}
+
+const ghz = (value?: number) => value === undefined ? undefined : `${Number(value.toPrecision(8))} GHz`;
+const hz = (value?: number) => value === undefined ? undefined : ghz(value / 1e9);
+
+export default function WorkspaceHardwareTab({ workspace, experiment, run, onAttached, onAdaptersChanged }: {
+  workspace: Workspace;
+  experiment: RecipeFile | null;
+  run: SweepRun | null;
+  onAttached?: () => void;
+  onAdaptersChanged?: () => void;
+}) {
+  const [detail, setDetail] = useState<{ path: string; value?: RecipeHardware; error?: string }>();
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [selection, setSelection] = useState<{ path?: string; carriers: HardwareId[] }>();
+  const path = experiment?.path;
+  const recipe = experiment?.recipe;
+  const recordedPath = run?.recipe ? profilePath(run.recipe) : undefined;
+  const recordedProfile = run && recordedPath && run.files && Object.prototype.hasOwnProperty.call(run.files, recordedPath)
+    ? `/?${new URLSearchParams({ run: run.id, source: recordedPath })}`
+    : undefined;
+  const current = detail?.path === path ? detail : undefined;
+  const profile = current?.value?.profile;
+  const inventory = current?.value?.inventory;
+  const target = profile?.target ?? inventory?.target;
+  const selected = selection?.path === path ? selection?.carriers ?? [] : [];
+  const physical = selected.filter(id => typeof id === "number");
+  const calibrationQuery = path ? new URLSearchParams({ recipe: path }) : undefined;
+  if (physical.length) calibrationQuery?.set("carrier", String(physical[0]));
+  if (physical.length > 1) calibrationQuery?.set("peer", String(physical[1]));
+  const channels = profile?.target?.controllers?.length ? profile.target.channels : inventory?.target?.channels ?? target?.channels;
+  const controllers = profile?.target?.controllers ?? inventory?.target?.controllers;
+  const links = profile?.target?.links ?? inventory?.target?.links;
+  const composition = run?.recipe?.routine?.options?.control_composition;
+  const recordedComposition = run && typeof composition === "string" && run.files &&
+    Object.prototype.hasOwnProperty.call(run.files, composition)
+    ? `/?${new URLSearchParams({ run: run.id, source: composition })}`
+    : undefined;
+  const declaredChannels = current?.value?.programChannels ?? [];
+  const hasResources = Boolean(channels?.length || controllers?.length || links?.length);
+  const hasTopology = Boolean(target?.carriers?.length || target?.couplings?.length || target?.sites?.length);
+
+  useEffect(() => {
+    const refresh = () => setRefreshVersion(version => version + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
+  useEffect(() => {
+    if (!path || !recipe) return;
+    let active = true;
+    readRecipeHardware(path, recipe).then(value => {
+      if (active) setDetail({ path, value });
+    }).catch(error => {
+      if (active) setDetail({ path, error: message(error) });
+    });
+    return () => { active = false; };
+  }, [path, recipe, workspace.root, refreshVersion]);
+
+  return (
+    <div id="device" className="min-w-0 space-y-4 scroll-mt-24" aria-label="Device configuration">
+      <section id="target" className="scroll-mt-24">
+        <Panel title="Current target profile" actions={<div className="flex flex-wrap gap-2">
+          {recordedProfile && <Link className={cardLink} to={recordedProfile}>View recorded profile</Link>}
+          {recordedComposition && <Link className={cardLink} to={recordedComposition}>View recorded composition</Link>}
+          {calibrationQuery && <Link className={cardLink}
+            to={`/calibration?${calibrationQuery}#calibration-database`}>Qubit calibrations</Link>}
+        </div>}>
+          <div className="min-w-0 space-y-3">
+            {current?.error && <p role="alert" className="break-words text-xs text-rose-400">{current.error}</p>}
+            {path && !current && <p role="status" className={muted}>Loading device profile…</p>}
+            {!recipe && <p className={muted}>Select an experiment to see its device profile.</p>}
+            {recipe && <Facts values={{
+              Source: recipe.routine?.source,
+              Calibration: recipe.calibration,
+              "Device profile": profile?.path,
+              "Resource inventory": inventory?.path,
+              "Device model": target?.model,
+              "Device name": target?.name,
+              Clock: ghz(target?.clockGHz),
+            }} />}
+            {profile?.error && <p role="alert" className="break-words text-xs text-rose-400">{profile.error}</p>}
+          </div>
+        </Panel>
+      </section>
+
+      <section id="topology" className="scroll-mt-24">
+        <Panel title="Device topology">
+          <div key={path} className="min-w-0 space-y-4">
+            {!hasTopology && <p className={muted}>{recipe && !profile
+              ? "This recipe resolves its target through the toolchain. Attach a saved system or target profile to inspect its topology here."
+              : "No carrier, coupling, or site data is available for the selected recipe."}</p>}
+            {hasTopology && <CarrierGraph key={path} carriers={target?.carriers ?? []} couplings={target?.couplings ?? []}
+              sites={target?.sites} selected={selected} onSelect={carriers => setSelection({ path, carriers })} />}
+            {calibrationQuery && physical.length > 0 && <Link className={cardLink}
+              to={`/calibration?${calibrationQuery}#calibration-database`}>
+              {physical.length === 1 ? `Open calibrations for q${physical[0]}` : `Open calibrations for q${physical[0]}–q${physical[1]}`}
+            </Link>}
+            <HardwareTable title="Carriers" columns={["Carrier ID", "Logical index", "Site", "Frequency", "Readout frequency"]}
+              rows={(target?.carriers ?? []).map(carrier => [carrier.id, carrier.logicalIndex, carrier.site, hz(carrier.frequencyHz), hz(carrier.readoutFrequencyHz)])} />
+            <HardwareTable title="Couplings" columns={["Carriers", "Kind", "Name", "Controller", "Strength"]}
+              rows={(target?.couplings ?? []).map(coupling => [joined(coupling.carriers), coupling.kind, coupling.name, coupling.controller, hz(coupling.strengthHz)])} />
+            <HardwareTable title="Sites" columns={["ID", "Coordinates (µm)", "Zones"]}
+              rows={(target?.sites ?? []).map(site => [site.id, joined(site.coordinates), joined(site.zones) ?? site.zone])} />
+          </div>
+        </Panel>
+      </section>
+
+      <section id="resources" className="scroll-mt-24">
+        <Panel title="Control resources">
+          <div key={path} className="min-w-0 space-y-4">
+            {!hasResources && <p className={muted}>The selected recipe has no inspectable device resource inventory.</p>}
+            <Channels title="Device channels" channels={channels ?? []} />
+            <HardwareTable title="Controllers" columns={["Name", "ID", "Kind"]}
+              rows={(controllers ?? []).map(controller => [controller.name, controller.id, controller.kind])} />
+            <HardwareTable title="Classical links" columns={["Name", "Source", "Target", "Controllers"]}
+              rows={(links ?? []).map(link => [link.name, link.source, link.target, joined(link.controllers)])} />
+            {inventory?.error && <p role="alert" className="break-words text-xs text-rose-400">{inventory.error}</p>}
+            {declaredChannels.length > 0 && <Channels title="Program channels" channels={declaredChannels} />}
+            {current?.value?.programError && <p role="alert" className="break-words text-xs text-rose-400">{current.value.programError}</p>}
+          </div>
+        </Panel>
+      </section>
+
+      {!browserRuntime && <section id="control-composition" className="scroll-mt-24">
+        <ControlComposer key={workspace.root} workspace={workspace} experiment={experiment} onAttached={onAttached} />
+      </section>}
+
+      {!browserRuntime && <section id="adapters" className="scroll-mt-24">
+        <HardwareAdapterPanel key={workspace.root} workspace={workspace} experiment={experiment}
+          onChanged={onAdaptersChanged} onSelected={onAttached} />
+      </section>}
+    </div>
+  );
+}

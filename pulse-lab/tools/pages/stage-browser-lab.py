@@ -1,0 +1,44 @@
+"""Package Pulse Lab into a fresh lab/ directory under a Pages HTML root."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+APP = Path(__file__).resolve().parents[2]
+LICENSES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine-install", type=Path, required=True, help="CudaqPulseCAPI install prefix")
+    parser.add_argument("--docs-html", type=Path, required=True, help="Root of the Pages artifact")
+    parser.add_argument("--console", type=Path, default=APP / "console", help="Console source with npm dependencies installed")
+    parser.add_argument("--notices", type=Path, help="Engine notices directory when stored outside the install prefix")
+    args = parser.parse_args()
+    installed = args.engine_install.resolve(strict=True)
+    notices = args.notices.resolve(strict=True) if args.notices else installed / "share" / "licenses" / "cudaq-pulse-c"
+    if not all((notices / name).is_file() and (notices / name).stat().st_size for name in LICENSES):
+        parser.error("Provide the installed C API notices under share/licenses/cudaq-pulse-c or by using --notices")
+
+    html = args.docs_html.resolve()
+    html.mkdir(parents=True, exist_ok=True)
+    lab = html / "lab"
+    if lab.exists() or lab.is_symlink():
+        parser.error(f"The build requires an unused lab/ directory under {html}")
+    with TemporaryDirectory(prefix=".pulse-lab-", dir=html.parent) as scratch:
+        site = Path(scratch) / "lab"
+        subprocess.run([
+            sys.executable, str(APP / "tools" / "package-browser-lab.py"),
+            "--engine", str(installed / "lib"), "--output", str(site),
+            "--base", "/cudaq-pulse/lab/", "--console", str(args.console), "--notices", str(notices),
+        ], check=True)
+        # Builds are staged outside the existing documentation's file tree.
+        site.rename(lab)
+    print(f"Staged browser Lab in {lab}")
+
+
+if __name__ == "__main__":
+    main()

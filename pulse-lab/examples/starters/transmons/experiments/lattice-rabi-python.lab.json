@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "Lattice Rabi · Python",
+  "target": "transmon_lattice:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "python",
+    "source": "routines/transmon-drive.py",
+    "entry": "transmon_drive",
+    "options": {
+      "qudits": [
+        0
+      ],
+      "simulation": {
+        "levels": 3,
+        "dt_ns": 0.025
+      },
+      "sample_rate_ghz": 2,
+      "system_file": "devices/lattice-system.json",
+      "target_profile": "devices/lattice-target.json"
+    }
+  },
+  "axes": [
+    {
+      "name": "amplitude",
+      "label": "Drive amplitude",
+      "start": 0,
+      "stop": 0.32,
+      "count": 7
+    }
+  ]
+}

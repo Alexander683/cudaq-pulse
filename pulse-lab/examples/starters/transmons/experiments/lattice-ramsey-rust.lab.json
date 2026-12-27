@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "name": "Lattice Ramsey · Rust",
+  "target": "transmon_lattice:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "rust",
+    "source": "routines/transmon-ramsey.rs",
+    "entry": "lab_kernel",
+    "options": {
+      "target_json": "devices/lattice-target.json",
+      "modes": [
+        0
+      ],
+      "level_counts": [
+        3
+      ],
+      "anharmonicity_hz": [
+        -330000000.0
+      ],
+      "t1_ns": [
+        25000.0
+      ],
+      "t2_ns": [
+        15000.0
+      ],
+      "drive_scale_rad_per_ns": [
+        1.0
+      ],
+      "qudit_frequency_hz": [
+        5000000000.0
+      ],
+      "dt_ns": 0.025
+    }
+  },
+  "axes": [
+    {
+      "name": "phase_rad",
+      "label": "Relative phase",
+      "unit": "rad",
+      "start": 0,
+      "stop": 6.283185307179586,
+      "count": 9
+    }
+  ]
+}

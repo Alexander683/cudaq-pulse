@@ -1,0 +1,30 @@
+.sweep-workspace {
+  container: sweep-workspace / inline-size;
+}
+
+.sweep-columns {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container sweep-workspace (min-width: 60rem) {
+  .sweep-columns {
+    grid-template-columns: minmax(20rem, 2fr) minmax(0, 3fr);
+  }
+}
+
+.sweep-form {
+  container: sweep-form / inline-size;
+}
+
+.sweep-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container sweep-form (min-width: 16rem) {
+  .sweep-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

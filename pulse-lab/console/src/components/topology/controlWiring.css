@@ -1,0 +1,150 @@
+.control-wiring {
+  --control-feedback: #c89549;
+}
+
+.control-wiring__node {
+  --card-signal: var(--muted);
+  position: relative;
+  width: 152px;
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--card-signal);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: grab;
+}
+
+.control-wiring__node--drive {
+  --card-signal: var(--accent);
+}
+
+.control-wiring__node--readout {
+  --card-signal: var(--accent-2);
+}
+
+.control-wiring__node--feedback {
+  --card-signal: var(--control-feedback);
+}
+
+.control-wiring__node--carrier {
+  --card-signal: var(--accent-2);
+  min-height: 100px;
+  padding-inline: 10px;
+  text-align: center;
+}
+
+.control-wiring__node.is-selected,
+.control-wiring .react-flow__node:focus-visible .control-wiring__node {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.control-wiring__role {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.control-wiring__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.control-wiring__note,
+.control-wiring__port-label {
+  color: var(--muted);
+  font: 10px/1.25 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.control-wiring__note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 4px;
+}
+
+.control-wiring__port-label {
+  position: absolute;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.control-wiring__port-label--drive {
+  top: 49%;
+  left: 10px;
+}
+
+.control-wiring__port-label--probe {
+  top: 76%;
+  left: 10px;
+}
+
+.control-wiring__port-label--return {
+  top: 68%;
+  right: 10px;
+}
+
+.control-wiring .react-flow__handle.control-wiring__port {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--panel);
+  background: var(--port-color);
+  box-shadow: 0 0 0 1px var(--port-color);
+}
+
+.control-wiring .react-flow__handle.control-wiring__port--reference {
+  width: 5px;
+  height: 5px;
+  border: 0;
+  box-shadow: none;
+  opacity: 0.65;
+}
+
+.control-wiring .react-flow__handle.connectingend.valid,
+.control-wiring .react-flow__handle.control-wiring__port:hover {
+  box-shadow: 0 0 0 3px var(--port-color);
+}
+
+.control-wiring .react-flow__edge.selected .react-flow__edge-path,
+.control-wiring .react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke-width: 3.2;
+}
+
+.control-wiring .react-flow__attribution {
+  color: var(--muted);
+  background-color: var(--bg);
+}
+
+.control-wiring__key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.control-wiring__key::before {
+  width: 15px;
+  border-top: 2px solid var(--key-color);
+  content: "";
+}
+
+.control-wiring__key--drive {
+  --key-color: var(--accent);
+}
+
+.control-wiring__key--readout {
+  --key-color: var(--accent-2);
+}
+
+.control-wiring__key--feedback {
+  --key-color: var(--control-feedback);
+}
+
+.control-wiring__key--feedback::before {
+  border-top-style: dashed;
+}

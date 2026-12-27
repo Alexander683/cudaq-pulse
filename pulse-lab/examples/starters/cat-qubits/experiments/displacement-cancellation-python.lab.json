@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "Displacement cancellation · Python",
+  "target": "cat_chain:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "python",
+    "source": "routines/displacement-cancellation.py",
+    "entry": "displacement_cancellation",
+    "options": {
+      "qudits": [
+        0
+      ],
+      "simulation": {
+        "levels": 20,
+        "dt_ns": 0.025
+      },
+      "metric_level": 0,
+      "system_file": "devices/storage-system.json",
+      "target_profile": "devices/storage-target.json"
+    }
+  },
+  "axes": [
+    {
+      "name": "phase_rad",
+      "label": "Relative phase",
+      "unit": "rad",
+      "start": 0,
+      "stop": 6.283185307179586,
+      "count": 9
+    }
+  ]
+}

@@ -1,0 +1,135 @@
+"""Build a registered Rust kernel in its selected Cargo environment."""
+
+from contextlib import nullcontext
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from capi import PulseABI
+from worker import capabilities, locate_library, resolve_source
+
+
+def build_environment(profile, library, cargo):
+    environment = os.environ.copy()
+    if library.parent.name == "lib":
+        environment["CUDAQ_PULSE_C_DIR"] = str(library.parent.parent)
+    elif library.parent.name == "capi" and library.parent.parent.name == "core":
+        environment["CUDAQ_PULSE_BUILD_DIR"] = str(library.parent.parent.parent)
+        environment.pop("CUDAQ_PULSE_C_DIR", None)
+    else:
+        raise ValueError("Rust workers require the library under an install's lib/ or a CMake build's core/capi/")
+    for field, cargo_variable in (("cargo_home", "CARGO_HOME"), ("cargo_target_dir", "CARGO_TARGET_DIR")):
+        if profile.get(field):
+            environment[cargo_variable] = str(Path(profile[field]).expanduser().resolve())
+    if profile.get("rustup_toolchain"):
+        environment["RUSTUP_TOOLCHAIN"] = profile["rustup_toolchain"]
+    if Path(cargo).is_absolute() and (Path(cargo).parent / "rustc").is_file():
+        environment["PATH"] = str(Path(cargo).parent) + os.pathsep + environment.get("PATH", "")
+    runtime_library = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+    environment[runtime_library] = os.pathsep.join(filter(None, (str(library.parent), environment.get(runtime_library))))
+    return environment
+
+
+def execute(request):
+    if request.get("version") != 1 or request.get("action") not in {"describe", "compile", "run"}:
+        raise ValueError("Expected Pulse Lab worker protocol v1 describe, compile, or run")
+    profile = request.get("environment", {})
+    cargo = profile.get("cargo", "cargo")
+    library = locate_library(profile)
+    declared = capabilities(PulseABI(library))
+    declared.update(engine="CUDA-Q Pulse Rust frontend", inputs=["rust-kernel"],
+                    simulation="Rust frontend CPU simulation, including its modeled branches")
+    if request["action"] == "describe":
+        return {"version": 1, "ok": True, "capabilities": declared}
+
+    root = Path(request["project_root"]).resolve(strict=True)
+    routine = request["routine"]
+    source = resolve_source(root, routine["source"])
+    entry = routine.get("entry") or "lab_kernel"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entry):
+        raise ValueError("The Rust worker requires the name of a public Rust entry function")
+    options = routine.get("options", {})
+    system_file = options.get("system_file")
+    target_json = options.get("target_json")
+    if not system_file and not target_json:
+        raise ValueError("Set routine.options.system_file or target_json to a project-relative CUDA-Q Pulse system or target file")
+    resolve_source(root, system_file or target_json)
+    crate_value = profile.get("rust_crate") or os.environ.get("PULSE_LAB_RUST_CRATE")
+    if not crate_value:
+        raise ValueError("Set environment.rust_crate to the CUDA-Q Pulse Rust package directory")
+    crate = Path(crate_value).expanduser().resolve(strict=True)
+    if not (crate / "Cargo.toml").is_file():
+        raise ValueError("environment.rust_crate must contain the CUDA-Q Pulse package Cargo.toml")
+
+    environment = build_environment(profile, library, cargo)
+    with tempfile.TemporaryDirectory(prefix="pulselab-rust-") as directory:
+        package = Path(directory)
+        result_file = package / "response.json"
+        environment["PULSE_LAB_RUST_RESULT"] = str(result_file)
+        (package / "src").mkdir()
+        manifest = (
+            '[package]\nname = "pulse-lab-rust-kernel"\nversion = "0.0.0"\nedition = "2024"\n'
+            '[dependencies]\nserde = "1"\nserde_json = "1"\n'
+            f'cudaq-pulse = {{ path = {json.dumps(str(crate), ensure_ascii=False)} }}\n'
+        )
+        (package / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        template = Path(__file__).with_name("rust_runner.rs.in").read_text(encoding="utf-8")
+        harness = re.sub(r"__SOURCE_PATH__|__ENTRY__", lambda match: (
+            json.dumps(str(source), ensure_ascii=False) if match.group() == "__SOURCE_PATH__" else entry
+        ), template)
+        (package / "src" / "main.rs").write_text(harness, encoding="utf-8")
+        command = [cargo, "run", "--manifest-path", str(package / "Cargo.toml"), "--quiet"]
+        if profile.get("offline", True):
+            command.append("--offline")
+        target_directory = environment.get("CARGO_TARGET_DIR")
+        if target_directory:
+            target = Path(target_directory)
+            target.mkdir(parents=True, exist_ok=True)
+            cache_lock = (target / ".pulse-lab-run.lock").open("a+b")
+        else:
+            cache_lock = nullcontext()
+        with cache_lock as lock:
+            # Cargo's build lock does not cover running the completed binary.
+            # Stock harnesses have the same binary name, so keep the cache lock until execution ends.
+            if lock is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            completed = subprocess.run(
+                command, cwd=root, env=environment, text=True, input=json.dumps(request), capture_output=True, check=False,
+            )
+        for log in (completed.stdout, completed.stderr):
+            if log:
+                print(log, end="", file=sys.stderr)
+        if completed.returncode != 0:
+            detail = completed.stderr[-12000:].strip()
+            if any(pattern in completed.stderr for pattern in (
+                "no method named `readout_line_named`",
+                "cannot find function `readout_line_named`",
+            )):
+                detail = ("The selected CUDA-Q Pulse Rust crate lacks named readout support. "
+                          "Select a crate with Recorder::readout_line_named in the workspace environment.\n\n" + detail)
+            raise ValueError(f"Cargo run failed ({completed.returncode}): {detail}")
+        try:
+            result = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError("The Rust entry exited without a valid Pulse Lab response") from error
+    if result.get("ok"):
+        result["capabilities"] = declared
+    return result
+
+
+def main():
+    try:
+        response = execute(json.load(sys.stdin))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        response = {"version": 1, "ok": False, "error": str(error),
+                    "diagnostics": [{"severity": "error", "message": str(error)}]}
+    print(json.dumps(response, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

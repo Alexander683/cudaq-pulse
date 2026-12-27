@@ -1,0 +1,133 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import ReactFlow, { Background, type Edge, type Node, type ReactFlowInstance, type XYPosition } from "reactflow";
+import "reactflow/dist/style.css";
+import type { HardwareCarrier, HardwareCoupling, HardwareId, HardwareSite } from "./workspaceHardware";
+
+const nodeId = (id: HardwareId) => JSON.stringify(id);
+const label = (id: HardwareId) => typeof id === "number" ? `q${id}` : id;
+const fitOptions = { maxZoom: 1.15, padding: 0.2 };
+const button = "min-h-8 min-w-8 rounded border border-[var(--border)] px-2 text-xs hover:border-[var(--accent)]";
+
+function layout(ids: HardwareId[], carriers: HardwareCarrier[], sites: HardwareSite[]) {
+  const siteById = new Map(sites.map(site => [site.id, site.coordinates]));
+  const carrierById = new Map(carriers.map(carrier => [carrier.id, carrier]));
+  const coords = ids.map(id => {
+    const site = carrierById.get(id)?.site;
+    return site === undefined ? undefined : siteById.get(site);
+  });
+  if (ids.length > 1 && coords.every((point): point is number[] => Boolean(point))) {
+    const points = coords.map(([x, y]) => ({ x, y }));
+    if (new Set(points.map(point => `${point.x},${point.y}`)).size === ids.length) {
+      const span = Math.max(
+        Math.max(...points.map(point => point.x)) - Math.min(...points.map(point => point.x)),
+        Math.max(...points.map(point => point.y)) - Math.min(...points.map(point => point.y)),
+      );
+      const scale = Math.max(200, Math.sqrt(ids.length) * 96) / span;
+      return { points: points.map(({ x, y }) => ({ x: x * scale, y: y * scale })), physical: true };
+    }
+  }
+  const width = Math.max(1, Math.min(8, Math.ceil(Math.sqrt(ids.length) * 1.35)));
+  return { points: ids.map((_id, index) => ({ x: index % width * 100, y: Math.floor(index / width) * 68 })), physical: false };
+}
+
+interface Props {
+  carriers: HardwareCarrier[];
+  couplings: HardwareCoupling[];
+  sites?: HardwareSite[];
+  selected?: HardwareId[];
+  onSelect?: (ids: HardwareId[]) => void;
+  countByCarrier?: Map<HardwareId, number>;
+  title?: string;
+  regionLabel?: string;
+}
+
+const noSites: HardwareSite[] = [];
+const noSelection: HardwareId[] = [];
+
+export default function CarrierGraph({
+  carriers, couplings, sites = noSites, selected = noSelection, onSelect, countByCarrier,
+  title, regionLabel = "Carrier connectivity graph",
+}: Props) {
+  const container = useRef<HTMLDivElement>(null);
+  const flow = useRef<ReactFlowInstance>();
+  const [moved, setMoved] = useState<Record<string, XYPosition>>({});
+  const { pairs, ids, positions } = useMemo(() => {
+    const pairs = couplings.filter(coupling => coupling.carriers.length === 2);
+    const ids = [...new Set([...carriers.map(carrier => carrier.id), ...pairs.flatMap(coupling => coupling.carriers)])];
+    return { pairs, ids, positions: layout(ids, carriers, sites) };
+  }, [carriers, couplings, sites]);
+  const selectedId = (id: HardwareId) => selected.includes(id);
+  const isPair = (ids: HardwareId[]) => selected.length === 2 && ids.every(selectedId);
+  const nodes: Node[] = ids.map((id, index) => {
+    const active = selectedId(id);
+    const count = countByCarrier?.get(id) ?? 0;
+    return {
+      id: nodeId(id), position: moved[nodeId(id)] ?? positions.points[index], dragHandle: ".pulse-carrier-grip",
+      data: { label: <div className="flex items-stretch">
+        <span aria-hidden="true" title="Drag to arrange" className="pulse-carrier-grip flex cursor-grab items-center px-1 text-[var(--muted)]">⠿</span>
+        {onSelect
+          ? <button type="button" aria-label={`Carrier ${id}`} aria-pressed={active}
+              title={count ? `${count} calibration records` : undefined}
+              className="nodrag nopan flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1 px-1 font-mono text-xs font-semibold hover:bg-[var(--active)]"
+              onClick={() => onSelect([id])}>{label(id)}{count > 0 && <sup aria-hidden="true" className="text-[0.625rem]">{count}</sup>}</button>
+          : <span className="flex min-h-8 min-w-0 flex-1 items-center justify-center font-mono text-xs">{label(id)}</span>}
+      </div> },
+      style: { width: 76, padding: 0, background: active ? "var(--active)" : "var(--panel)",
+        borderColor: active ? "var(--accent)" : "var(--border)", color: active ? "var(--accent)" : "var(--text)" },
+    };
+  });
+  const edges: Edge<HardwareId[]>[] = pairs.map((coupling, index) => ({
+    id: `coupling-${index}`, source: nodeId(coupling.carriers[0]), target: nodeId(coupling.carriers[1]),
+    data: coupling.carriers, type: "straight", interactionWidth: 18,
+    ariaLabel: `${coupling.carriers.map(label).join("–")}${coupling.name ? ` · ${coupling.name}` : ""}`,
+    style: { stroke: isPair(coupling.carriers) ? "var(--accent)" : "var(--muted)",
+      strokeWidth: isPair(coupling.carriers) ? 3 : 1.5, cursor: onSelect ? "pointer" : undefined },
+  }));
+
+  useEffect(() => {
+    if (!container.current || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { void flow.current?.fitView(fitOptions); });
+    });
+    observer.observe(container.current);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [nodes.length]);
+
+  if (!nodes.length) return null;
+  return <div className="min-w-0 space-y-2">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-xs font-semibold">{title ?? (edges.length ? "Carrier connectivity" : "Physical carriers")}</h3>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Connectivity view controls">
+        {onSelect && selected.length > 0 && <button type="button" className={button} onClick={() => onSelect([])}>All carriers</button>}
+        {onSelect && pairs.length > 0 && <select aria-label="Select a coupling" className={`${button} min-w-0 bg-[var(--bg)]`}
+          value={String(pairs.findIndex(pair => isPair(pair.carriers)))} onChange={event => {
+            const pair = pairs[Number(event.target.value)];
+            if (pair) onSelect(pair.carriers);
+          }}>
+          <option value="-1">Couplings</option>
+          {pairs.map((pair, index) => <option key={index} value={index}>{pair.carriers.map(label).join("–")}{pair.name ? ` · ${pair.name}` : ""}</option>)}
+        </select>}
+        <button type="button" className={button} aria-label="Zoom out" onClick={() => void flow.current?.zoomOut()}>−</button>
+        <button type="button" className={button} aria-label="Zoom in" onClick={() => void flow.current?.zoomIn()}>+</button>
+        <button type="button" className={button} onClick={() => void flow.current?.fitView(fitOptions)}>Fit graph</button>
+        {!!Object.keys(moved).length && <button type="button" className={button} onClick={() => {
+          setMoved({}); requestAnimationFrame(() => { void flow.current?.fitView(fitOptions); });
+        }}>Reset arrangement</button>}
+      </div>
+    </div>
+    <div ref={container} className="h-56 overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg)]"
+      role="region" aria-label={regionLabel}>
+      <ReactFlow nodes={nodes} edges={edges} fitView fitViewOptions={fitOptions}
+        onInit={instance => { flow.current = instance; }}
+        onEdgeClick={(_event, edge) => { if (edge.data) onSelect?.(edge.data); }}
+        onNodeDragStop={(_event, node) => setMoved(current => ({ ...current, [node.id]: node.position }))}
+        nodesConnectable={false} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
+        onlyRenderVisibleElements zoomOnScroll={false}>
+        <Background color="var(--grid)" gap={16} />
+      </ReactFlow>
+    </div>
+    {positions.physical && <p className="text-xs text-[var(--muted)]">Positions come from the device sites.</p>}
+  </div>;
+}

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "Drive amplitude sweep",
+  "target": "transmon_lattice:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "visual",
+    "source": "programs/drive.pulse.json",
+    "options": {
+      "language": "python",
+      "system_file": "devices/lattice-system.json",
+      "target_profile": "devices/lattice-target.json"
+    }
+  },
+  "axes": [
+    {
+      "name": "amplitude",
+      "label": "Drive amplitude (rad/ns)",
+      "start": 0,
+      "stop": 0.32,
+      "count": 7
+    }
+  ]
+}

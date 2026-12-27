@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "Surface-17 drive amplitude sweep",
+  "target": "transmon_surface17",
+  "backend": "simulator",
+  "routine": {
+    "kind": "visual",
+    "source": "programs/drive.pulse.json",
+    "options": { "language": "python" }
+  },
+  "axes": [
+    { "name": "amplitude", "label": "Drive amplitude (rad/ns)", "start": 0, "stop": 0.32, "count": 7 }
+  ]
+}

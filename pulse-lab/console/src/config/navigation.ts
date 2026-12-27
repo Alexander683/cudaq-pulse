@@ -1,0 +1,38 @@
+export const NAV_TABS = [
+  { label: "Compiler", to: "/" },
+  { label: "Device", to: "/device" },
+  { label: "Run", to: "/run" },
+  { label: "Calibration", to: "/calibration" },
+  { label: "QEC", to: "/qec" },
+];
+
+export const SECTION_NAV: Record<string, Array<{ id: string; label: string }>> = {
+  "/device": [
+    { id: "target", label: "Target" },
+    { id: "topology", label: "Topology" },
+    { id: "resources", label: "Control resources" },
+    { id: "control-composition", label: "Control electronics" },
+    { id: "adapters", label: "Adapters" },
+  ],
+  "/run": [
+    { id: "run", label: "Execute" },
+    { id: "recorded-run", label: "Recorded runs" },
+    { id: "measurements", label: "Readout" },
+    { id: "pulse-timeline", label: "Pulse Timeline" },
+    { id: "core", label: "Artifacts" },
+  ],
+  "/calibration": [
+    { id: "calibration-database", label: "Qubit database" },
+    { id: "builder", label: "Sweep builder" },
+    { id: "heatmap", label: "Results" },
+    { id: "optimizer", label: "Fits" },
+    { id: "archive", label: "Calibration revisions" },
+    { id: "queue", label: "Sweep history" },
+  ],
+  "/qec": [
+    { id: "decoder", label: "Decoder health" },
+    { id: "detector-examples", label: "Detector examples" },
+    { id: "telemetry", label: "Telemetry" },
+    { id: "decoder-artifacts", label: "Artifacts" },
+  ],
+};

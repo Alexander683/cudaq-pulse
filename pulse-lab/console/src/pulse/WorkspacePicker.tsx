@@ -1,0 +1,219 @@
+import { useEffect, useId, useRef, useState } from "react";
+import Panel from "../components/common/Panel";
+import { rpc } from "./rpc";
+import { type WorkspaceEntry, workspaceUrl } from "./Workspace";
+import { browserRuntime } from "./runtimeMode";
+
+const input = "w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]";
+const action = "rounded-md border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--panel)] disabled:opacity-50";
+const primary = "min-h-9 w-fit rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-bold text-black hover:brightness-110 disabled:opacity-50";
+const simulatedBadge = "w-fit rounded-full border border-[var(--border)] px-2 py-0.5 text-xs font-medium text-[var(--muted)]";
+
+interface WorkspacePickerProps {
+  entries: WorkspaceEntry[];
+  currentRoot?: string;
+}
+
+interface Starter {
+  id: string;
+  name: string;
+  description: string;
+  experiment: string;
+  simulated: boolean;
+  opened: boolean;
+}
+
+export default function WorkspacePicker({ entries, currentRoot }: WorkspacePickerProps) {
+  const starterHeading = useId();
+  const mounted = useRef(false);
+  const requestPending = useRef(false);
+  const [starters, setStarters] = useState<Starter[]>();
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [opening, setOpening] = useState<{ starter?: string }>();
+  const [error, setError] = useState<{ starter?: string; message: string }>();
+  const [initialize, setInitialize] = useState(false);
+  const [root, setRoot] = useState("");
+  const [name, setName] = useState("");
+  const busy = opening !== undefined;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+    rpc<Starter[]>("list_starters").then(catalog => {
+      if (current) setStarters(catalog);
+    }).catch(cause => {
+      if (current) setLoadError(cause instanceof Error ? cause.message : "Unable to load starter workspaces.");
+    });
+    return () => { current = false; };
+  }, [retry]);
+
+  async function open(method: "open_workspace" | "open_starter", params: Record<string, unknown>, starter?: string) {
+    if (requestPending.current) return;
+    requestPending.current = true;
+    setOpening({ starter });
+    setError(undefined);
+    try {
+      const project = await rpc<WorkspaceEntry>(method, params);
+      if (mounted.current) window.location.assign(workspaceUrl(project.id, starter ? "/run" : "/"));
+    } catch (cause) {
+      if (mounted.current) setError({ starter, message: cause instanceof Error ? cause.message : "Unable to open the project." });
+    } finally {
+      requestPending.current = false;
+      if (mounted.current) setOpening(undefined);
+    }
+  }
+
+  function openProject(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void open("open_workspace", {
+      root: root.trim(),
+      initialize,
+      ...(initialize && name.trim() ? { name: name.trim() } : {}),
+    });
+  }
+
+  return (
+    <div className="grid gap-4">
+      <section aria-labelledby={starterHeading}>
+        <h2 id={starterHeading} className="mb-3 text-sm font-semibold">QPU starter workspaces</h2>
+        {loadError ? (
+          <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--border)] bg-[var(--panel)] p-4">
+            <p className="break-words text-xs text-rose-400" role="alert">{loadError}</p>
+            <button type="button" className={action} onClick={() => { setLoadError(""); setRetry(value => value + 1); }}>Retry starter catalog</button>
+          </div>
+        ) : !starters ? (
+          <p className="text-sm text-[var(--muted)]" role="status">Loading starter workspaces…</p>
+        ) : starters.length === 0 ? (
+          <p className="text-sm text-[var(--muted)]">No starter workspaces are available on this host.</p>
+        ) : (
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {starters.map(starter => (
+              <li key={starter.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-4 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="break-words text-base font-semibold">{starter.name}</h3>
+                  {starter.simulated && <span className={simulatedBadge}>Simulated</span>}
+                </div>
+                <p className="break-words text-sm leading-relaxed text-[var(--muted)]">{starter.description}</p>
+                {starter.experiment && <p className="break-words text-xs font-medium text-[var(--text)]">{starter.experiment}</p>}
+                <div className="mt-auto pt-2">
+                  <button type="button" disabled={busy} className={primary}
+                    aria-label={`${starter.opened ? "Resume" : "Open"} ${starter.name}`}
+                    onClick={() => void open("open_starter", { id: starter.id }, starter.id)}>
+                    {opening?.starter === starter.id ? "Opening…" : starter.opened ? "Resume workspace" : "Open workspace"}
+                  </button>
+                </div>
+                {opening?.starter === starter.id && <p role="status" className="sr-only">Opening {starter.name}…</p>}
+                {error?.starter === starter.id && <p role="alert" className="break-words text-xs text-rose-400">{error.message}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <div className={entries.length ? "grid items-start gap-4 lg:grid-cols-2" : "grid max-w-2xl"}>
+        {!browserRuntime && <details className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4">
+          <summary className="cursor-pointer py-4 text-sm font-semibold">Open or initialize a project folder</summary>
+          <form onSubmit={openProject} className="grid gap-3">
+            <div className="flex flex-wrap gap-2" aria-label="Workspace action">
+              {([false, true] as const).map(option => (
+                <button
+                  key={String(option)}
+                  type="button"
+                  aria-pressed={initialize === option}
+                  className={`${action} ${initialize === option ? "ring-1 ring-[var(--accent)]" : "opacity-75"}`}
+                  disabled={busy}
+                  onClick={() => { setInitialize(option); setError(undefined); }}
+                >
+                  {option ? "Initialize folder" : "Open existing"}
+                </button>
+              ))}
+            </div>
+            <label className="grid gap-1 text-xs font-medium text-[var(--muted)]">
+              Project folder
+              <input className={`${input} font-mono`} value={root} onChange={event => setRoot(event.target.value)}
+                placeholder="/path/to/project" required disabled={busy} autoComplete="off" spellCheck={false} />
+            </label>
+            {initialize && (
+              <>
+                <label className="grid gap-1 text-xs font-medium text-[var(--muted)]">
+                  Project name <span className="font-normal">(optional)</span>
+                  <input className={input} value={name} onChange={event => setName(event.target.value)} disabled={busy} />
+                </label>
+                <p className="text-xs text-[var(--muted)]">
+                  Initializing creates a pulse-lab.json profile. Pulse Lab uses the scripts already in your folder.
+                </p>
+              </>
+            )}
+            {error && error.starter === undefined && <p role="alert" className="break-words text-xs text-rose-400">{error.message}</p>}
+            <button type="submit" disabled={busy || !root.trim()}
+              className={`${primary} mb-4`}>
+              {busy && opening.starter === undefined ? "Opening…" : initialize ? "Initialize workspace" : "Open workspace"}
+            </button>
+          </form>
+        </details>}
+        {entries.length > 0 && (
+          <Panel title={browserRuntime ? "Browser workspaces" : "Recent workspaces"}>
+            <ul className="grid gap-1">
+              {entries.map(project => {
+                const current = project.root === currentRoot;
+                const details = <>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="break-words text-sm font-semibold">{project.name}</span>
+                    {project.starter && <span className={simulatedBadge}>Simulated</span>}
+                  </span>
+                  <span className="break-all text-xs text-[var(--muted)]">{project.root}</span>
+                </>;
+                const style = "grid gap-1 rounded-md px-3 py-2";
+                return (
+                  <li key={project.id}>
+                    {current ? (
+                      <div className={`${style} bg-[var(--bg)]`} aria-current="true">
+                        {details}
+                        <span className="text-xs text-[var(--accent)]">Open here</span>
+                      </div>
+                    ) : (
+                      <a href={workspaceUrl(project.id)} aria-disabled={busy || undefined}
+                        onClick={event => { if (busy) event.preventDefault(); }}
+                        className={`${style} hover:bg-[var(--bg)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]`}>
+                        {details}
+                      </a>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </Panel>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface WorkspaceDialogProps extends WorkspacePickerProps {
+  onClose: () => void;
+}
+
+export function WorkspaceDialog({ entries, currentRoot, onClose }: WorkspaceDialogProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { element?.close(); };
+  }, []);
+
+  return (
+    <dialog ref={dialog} onCancel={onClose} aria-labelledby="workspace-dialog-title"
+      className="fixed m-auto max-h-[90vh] w-[calc(100%_-_2rem)] max-w-5xl overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-4 text-[var(--text)] shadow-2xl backdrop:bg-black/60 sm:p-6">
+      <header className="mb-4 flex items-center justify-between gap-2">
+        <h2 id="workspace-dialog-title" className="text-lg font-semibold">Switch workspace</h2>
+        <button type="button" onClick={onClose} aria-label="Close workspace picker"
+          className={action}>Close</button>
+      </header>
+      <WorkspacePicker entries={entries} currentRoot={currentRoot} />
+    </dialog>
+  );
+}

@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Pulse Lab branch preview
+
+on:
+  push:
+    branches: [pulse-lab-preview]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pulse-lab-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-lab:
+    if: github.ref == 'refs/heads/pulse-lab-preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: pulse-lab
+      - uses: actions/setup-python@6d4fd22b20465ccc0f735447658e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.16.0"
+          cache: npm
+          cache-dependency-path: pulse-lab/console/package-lock.json
+
+      - name: Install and test the Lab
+        run: |
+          python -m pip install cmake==4.2.3
+          npm ci --prefix pulse-lab/console
+          npm --prefix pulse-lab/console run test:run -- --no-cache
+          (cd pulse-lab && python -B -m unittest discover -s tests)
+
+      - name: Restore the installed browser engine
+        id: engine-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pulse-engine/install
+          key: pulse-lab-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pulse-lab/tools/pages/build-browser-engine.sh', 'pulse-lab/tools/pages/cudaq-pulse-browser-observations.patch') }}
+
+      - name: Build and check the pinned WebAssembly engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: bash pulse-lab/tools/pages/build-browser-engine.sh "$RUNNER_TEMP/pulse-engine"
+
+      - name: Stage the static preview and test it in Chrome
+        run: |
+          python pulse-lab/tools/pages/stage-browser-lab.py \
+            --engine-install "$RUNNER_TEMP/pulse-engine/install" \
+            --docs-html "$RUNNER_TEMP/pulse-lab-preview/cudaq-pulse"
+          node pulse-lab/tools/pages/smoke-browser-lab.mjs "$RUNNER_TEMP/pulse-lab-preview/cudaq-pulse/lab"
+          cp pulse-lab/tools/pages/preview.txt "$RUNNER_TEMP/pulse-lab-preview/README.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pulse-lab-preview
+          path: ${{ runner.temp }}/pulse-lab-preview
+          include-hidden-files: true
+          if-no-files-found: error

@@ -1,0 +1,76 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { rpc, workspaceId } from "./rpc";
+import { labRoot } from "./runtimeMode";
+
+export interface Workspace {
+  name: string;
+  root: string;
+  default_recipe?: string;
+  environment: Record<string, unknown>;
+  hardware_backends?: Record<string, {
+    targets: string[];
+    max_points: number;
+    max_shots: number;
+    max_total_shots?: number;
+  }>;
+}
+
+export interface WorkspaceEntry {
+  id: string;
+  name: string;
+  root: string;
+  starter?: string;
+}
+
+export interface WorkspaceIndex {
+  default?: string | null;
+  workspaces: WorkspaceEntry[];
+}
+
+export function workspaceUrl(id: string, route: "/" | "/run" = "/") {
+  return `${labRoot()}?${new URLSearchParams({ workspace: id })}#${route}`;
+}
+
+export function usePulseWorkspace() {
+  const [workspace, setWorkspace] = useState<Workspace>();
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const selected = workspaceId;
+  const request = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const version = ++request.current;
+    try {
+      const registry = await rpc<WorkspaceIndex>("list_workspaces");
+      if (version !== request.current) return;
+      setEntries(registry.workspaces);
+      if (selected === "") throw new Error("The workspace address is incomplete. Choose a project to open it again.");
+      const project = selected || registry.default ? await rpc<Workspace>("workspace") : undefined;
+      if (version === request.current) {
+        setWorkspace(project);
+        if (project) {
+          setEntries(registry.workspaces.map(entry => entry.root === project.root ? { ...entry, name: project.name } : entry));
+        }
+        setError("");
+      }
+    } catch (cause) {
+      if (version === request.current) {
+        setError(cause instanceof Error ? cause.message : "Unable to connect to Pulse Lab.");
+      }
+    } finally {
+      if (version === request.current) setLoading(false);
+    }
+  }, [selected]);
+
+  useEffect(() => {
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      request.current++;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [refresh]);
+
+  return { workspace, entries, loading, error, refresh };
+}

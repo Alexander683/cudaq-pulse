@@ -1,0 +1,504 @@
+use cudaq_pulse::{Argument, CompileOptions, Error as PulseError, EventKind, IrLevel, Scheduled, SiteKind, SiteLineRole, Target, compile};
+use cudaq_pulse::export::ExportOptions;
+use cudaq_pulse::simulation::{ClassicalHandler, Complex64, CpuProgramOptions, SimOptions, simulate};
+use cudaq_pulse::system::QuantumSystem;
+use cudaq_pulse::wire::Value as WireValue;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, error::Error, fs, io, path::Path};
+use std::io::Write;
+
+#[path = __SOURCE_PATH__]
+mod user;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn wire_handler(invert: bool, values: &[WireValue]) -> std::result::Result<Vec<WireValue>, PulseError> {
+    if let [WireValue::U8(bits)] = values {
+        if bits.len() == 1 && bits[0] <= 1 {
+            return Ok(vec![WireValue::U8(vec![bits[0] ^ u8::from(invert)])]);
+        }
+    }
+    if !invert && match values {
+        [WireValue::I32(scalar)] => scalar.len() == 1,
+        [WireValue::I64(scalar)] => scalar.len() == 1,
+        [WireValue::F32(scalar)] => scalar.len() == 1,
+        [WireValue::F64(scalar)] => scalar.len() == 1,
+        _ => false,
+    } {
+        return Ok(values.to_vec());
+    }
+    Err(PulseError::InvalidSimulationInput("The simulated handler expects a one-bit field or a scalar identity input".into()))
+}
+
+fn wire_json(value: &WireValue) -> Value {
+    match value {
+        WireValue::U8(values) => json!(values),
+        WireValue::I32(values) => json!(values),
+        WireValue::I64(values) => json!(values),
+        WireValue::F32(values) => json!(values),
+        WireValue::F64(values) => json!(values),
+    }
+}
+
+fn optional_array<T>(options: &Value, key: &str) -> Result<Vec<T>>
+where T: serde::de::DeserializeOwned,
+{
+    match options.get(key) {
+        Some(value) => Ok(serde_json::from_value(value.clone())?),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn simulation_levels(
+    system: &QuantumSystem, modes: &[i64], levels: &mut Vec<i64>,
+) -> Result<()> {
+    for &carrier in modes {
+        let index = usize::try_from(carrier)?;
+        if index > 1_000_000 || system.qudit(carrier).is_none() {
+            return Err(format!("Physical carrier {carrier} is missing from the quantum system").into());
+        }
+        if index >= levels.len() {
+            levels.resize(index + 1, 0);
+        }
+        levels[index] = i64::try_from(system.model().levels_of(carrier))?;
+    }
+    Ok(())
+}
+
+fn observation_matrix(levels: usize, parity: bool) -> Vec<Complex64> {
+    let mut matrix = vec![Complex64::default(); levels * levels];
+    for level in 0..levels {
+        let real = if parity { if level % 2 == 0 { 1.0 } else { -1.0 } } else { level as f64 };
+        matrix[level * (levels + 1)] = Complex64::new(real, 0.0);
+    }
+    matrix
+}
+
+fn unique_operation_line(input: &str, calls: &[&str]) -> Option<usize> {
+    let mut location = None;
+    for (line, code) in input.lines().enumerate() {
+        let code = code.split("//").next().unwrap_or_default();
+        for &call in calls {
+            for (start, _) in code.match_indices(call) {
+                if code[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                if location.replace(line + 1).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+    location
+}
+
+fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_target: bool) -> Result<Value> {
+    let table = program.events(128)?;
+    let cycles = program.duration_cycles()?;
+    let input = include_str!(__SOURCE_PATH__);
+    let mut events = Vec::new();
+    for (index, event) in table.events().iter().enumerate() {
+        let (node, operation, line, qudit, duration) = match &event.kind {
+            EventKind::Timed { kind, line, qudit, duration_cycles } => {
+                ("timed", kind.as_str(), (*line >= 0).then_some(*line), *qudit, *duration_cycles)
+            }
+            EventKind::Loop { .. } => ("loop", "loop", None, None, None),
+            EventKind::Call { callee, .. } => ("call", callee.as_str(), None, None, None),
+        };
+        let mut row = json!({
+            "id": index, "node": node, "operation": operation, "line": line, "qudit": qudit,
+            "channel": line.map_or_else(|| "program".into(), |slot| format!("line {slot}")),
+            "start_cycles": event.start_cycles, "duration_cycles": duration,
+            "start_ns": event.start_cycles.map(|x| x as f64 / clock),
+            "duration_ns": duration.map(|x| x as f64 / clock),
+        });
+        if let EventKind::Loop { trips } = &event.kind {
+            row["subtree_end"] = json!(event.subtree_end);
+            row["trips"] = json!(trips);
+            row["shifts_cycles"] = json!(event.shifts);
+        }
+        if let EventKind::Call { lines, .. } = &event.kind {
+            row["subtree_end"] = json!(event.subtree_end);
+            row["lines"] = json!(lines);
+        }
+        if node == "timed" {
+            let call = format!("{operation}(");
+            if let Some(line) = unique_operation_line(input, &[&call]) {
+                row["source"] = json!({"path": source_name, "line": line, "kind":"unique-input-operation"});
+            }
+        }
+        events.push(row);
+    }
+    // Acquisition windows follow their probe but do not occupy an output line.
+    // The detail table, rather than controller/1 JSON, gives their exact timing.
+    let probes = events.iter().any(|event| event["operation"] == "probe") || input.contains("probe(");
+    let mut acquisition_inspection_error = None;
+    if probes {
+        match program.detail() {
+            Ok(detail) => {
+                let location = unique_operation_line(input, &["acquire(", "acquire_with_level_expressions("]);
+                for (index, window) in detail.acquisitions.iter().enumerate() {
+                    let probe = &detail.pulses[window.probe];
+                    let start = window.window_start_cycles;
+                    let duration = window.window_cycles;
+                    let mut row = json!({
+                        "id": format!("acquisition-{index}"), "node": "acquisition", "operation": "acquire",
+                        "line": probe.line, "channel": format!("acq.{}", probe.qudit.map(|q| q.to_string()).unwrap_or_else(|| "?".into())),
+                        "qudit": probe.qudit, "detector": window.detector, "probe_index": probe.index,
+                        "measurement_index": window.index, "offset_cycles": window.offset_cycles,
+                        "levels": window.levels, "iteration": probe.iteration,
+                        "weight_shape": detail.waveform(window.weights).map(|weights| weights.shape.as_str()),
+                        "start_cycles": start, "duration_cycles": duration,
+                        "start_ns": start.map(|value| value as f64 / clock),
+                        "duration_ns": duration.map(|value| value as f64 / clock),
+                    });
+                    if let Some(line) = location {
+                        row["source"] = json!({"path": source_name, "line": line, "kind":"unique-input-operation"});
+                    }
+                    events.push(row);
+                }
+            }
+            Err(error) => acquisition_inspection_error = Some(error.to_string()),
+        }
+    }
+    // The regular event table leaves out physical transfers and move-line waits.
+    // Backend sites report exact first-iteration cycles without expanding loops.
+    if let Some(tree) = motion_target.then(|| program.backend_tree()).transpose()? {
+        for (index, site) in tree.sites.sites.iter().enumerate() {
+            let Some(line_index) = site.line else { continue };
+            let Some(line) = tree.sites.lines.get(line_index) else { continue };
+            if line.role != SiteLineRole::Move { continue; }
+            let transfers = match &site.kind {
+                SiteKind::Move { qudits, from_sites, to_sites } => qudits.iter().zip(from_sites).zip(to_sites)
+                    .map(|((carrier, from), to)| json!({"carrier": carrier, "from": from, "to": to}))
+                    .collect::<Vec<_>>(),
+                SiteKind::Timed if site.operation == "wait" => vec![],
+                _ => continue,
+            };
+            let operation = if transfers.is_empty() { "wait" } else { "move" };
+            let mut row = json!({
+                "id": format!("motion-{index}"), "node": "motion", "operation": operation,
+                "line": line_index, "channel": format!("move.{}", line.carrier.unwrap_or(line_index as i64)),
+                "qudit": null, "site": site.number, "moves": transfers, "shifts_cycles": site.shifts,
+                "start_cycles": site.start_cycles, "duration_cycles": site.duration_cycles,
+                "start_ns": site.start_cycles.map(|value| value as f64 / clock),
+                "duration_ns": site.duration_cycles.map(|value| value as f64 / clock),
+            });
+            if operation == "move" {
+                if let Some(line) = unique_operation_line(input, &["move_qudits("]) {
+                    row["source"] = json!({"path": source_name, "line": line, "kind":"unique-input-operation"});
+                }
+            }
+            events.push(row);
+        }
+    }
+    let definitions: Vec<_> = table.definitions.iter().map(|definition| {
+        json!({"name": definition.name, "begin": definition.events.start, "end": definition.events.end})
+    }).collect();
+    Ok(json!({
+        "clock_ghz": clock, "duration_cycles": cycles, "duration_ns": cycles as f64 / clock,
+        "layout": format!("{:?}", table.layout).to_lowercase(), "events": events,
+        "root_end": table.root_events().len(), "definitions": definitions, "engine": "CUDA-Q Pulse Rust",
+        "acquisition_inspection_error": acquisition_inspection_error,
+    }))
+}
+
+fn write_artifacts(
+    program: &Scheduled, schedule: &Value, target: &Target, target_name: &str, path: &Path, prefix: &str,
+    sample_rate: Option<f64>, controller: Option<usize>,
+) -> Result<(Value, Vec<Value>)> {
+    fs::create_dir_all(path.join(prefix))?;
+    let mut files = json!({
+        "scheduled_mlir": format!("{prefix}/schedule.mlir"),
+        "scheduled_bytecode": format!("{prefix}/schedule.mlirbc"),
+        "schedule": format!("{prefix}/schedule.json"),
+    });
+    fs::write(path.join(files["scheduled_mlir"].as_str().unwrap()), program.mlir(IrLevel::Pulse)?)?;
+    fs::write(path.join(files["scheduled_bytecode"].as_str().unwrap()), program.serialize()?)?;
+    fs::write(path.join(files["schedule"].as_str().unwrap()), serde_json::to_vec_pretty(schedule)?)?;
+    let mut diagnostics = Vec::new();
+    let mut export = ExportOptions::new(target_name, target);
+    if let Some(rate) = sample_rate {
+        let duration: f64 = schedule["events"].as_array().into_iter().flatten()
+            .filter_map(|event| event["duration_ns"].as_f64()).sum();
+        if duration * rate > 200_000.0 {
+            diagnostics.push(json!({"severity":"warning", "message":"Sample preview skipped above 200,000 samples."}));
+        } else {
+            export.sample_rate_ghz = Some(rate);
+        }
+    }
+    match program.export_v1(&export, controller) {
+        Ok(controller) => {
+            let relative = format!("{prefix}/controller.json");
+            fs::write(path.join(&relative), controller)?;
+            files["controller"] = json!(relative);
+        }
+        Err(error) => diagnostics.push(json!({"severity":"warning", "message":error.to_string()})),
+    }
+    Ok((files, diagnostics))
+}
+
+fn perform(request: &Value) -> Result<Value> {
+    let project = Path::new(request["project_root"].as_str().ok_or("missing project root")?);
+    let target_name = request["target"].as_str().unwrap_or("pulse-lab");
+    let options = &request["routine"]["options"];
+    let controller_options = &options["controller"];
+    if !controller_options.is_null() && !controller_options.is_object() {
+        return Err("controller options must be an object".into());
+    }
+    let controller = match &controller_options["controller"] {
+        Value::Null => None,
+        index => Some(index.as_i64().and_then(|index| usize::try_from(index).ok())
+                      .ok_or("controller.controller must be a nonnegative controller index")?),
+    };
+    let system = if let Some(path) = options["system_file"].as_str() {
+        let configuration: Value = serde_json::from_str(&fs::read_to_string(project.join(path))?)?;
+        Some(QuantumSystem::from_dict(&configuration)?)
+    } else { None };
+    let (target, target_data) = if let Some(system) = &system {
+        let target = system.target()?;
+        let target_data: Value = serde_json::from_str(&target.canonical_json())?;
+        (target, target_data)
+    } else {
+        let path = options["target_json"].as_str().ok_or("missing target_json")?;
+        let text = fs::read_to_string(project.join(path))?;
+        (Target::from_json(&text)?, serde_json::from_str::<Value>(&text)?)
+    };
+    let motion_target = target_data["move_lines"].as_array().is_some_and(|lines| !lines.is_empty());
+    let kernel = user::__ENTRY__(&target)?;
+    let sample_rate = if options["sample_rate_ghz"].is_null() { None } else {
+        Some(options["sample_rate_ghz"].as_f64().filter(|rate| rate.is_finite() && *rate > 0.0)
+             .ok_or("sample_rate_ghz must be finite and positive")?)
+    };
+    let source_name = request["routine"]["source"].as_str().ok_or("missing Rust source")?;
+    let clock = target.clock_ghz();
+    let run = request["action"] == "run";
+    let points: Vec<Value> = if run {
+        request["points"].as_array().ok_or("expected points array")?.clone()
+    } else {
+        vec![request.get("point").cloned().unwrap_or(json!({}))]
+    };
+    if points.is_empty() || points.len() > 10_000 {
+        return Err("expected between 1 and 10000 Rust sweep points".into());
+    }
+    let runtime_carriers = optional_array::<i64>(options, "runtime_carriers")?;
+    let mut modes = optional_array::<i64>(options, "modes")?;
+    if modes.is_empty() { modes.push(0); }
+    let population_qudit = options["population_qudit"].as_i64().unwrap_or(modes[0]);
+    let population_level = options["population_level"].as_u64().unwrap_or(1) as usize;
+    let mut level_counts = optional_array::<i64>(options, "level_counts")?;
+    let anharmonicity = optional_array::<f64>(options, "anharmonicity_hz")?;
+    let t1 = optional_array::<f64>(options, "t1_ns")?;
+    let t2 = optional_array::<f64>(options, "t2_ns")?;
+    let thermal = optional_array::<f64>(options, "thermal_populations")?;
+    let drives = optional_array::<f64>(options, "drive_scale_rad_per_ns")?;
+    let frequencies = optional_array::<f64>(options, "qudit_frequency_hz")?;
+    let shots = request["shots"].as_u64().unwrap_or(0);
+    if shots > 1_000_000 { return Err("Rust worker supports at most 1,000,000 shots per point".into()); }
+    let observations = match options.get("visual_observations") {
+        Some(value) if run => value.as_array().ok_or("visual_observations must be an array")?.as_slice(),
+        _ => &[],
+    };
+    if !observations.is_empty() {
+        if shots != 1 || request["backend"].as_str() != Some("simulator") {
+            return Err("Visual observations require the CPU simulator and Shots per point set to 1".into());
+        }
+        if level_counts.is_empty() {
+            let system = system.as_ref().ok_or("Set system_file or level_counts for Rust visual observations")?;
+            simulation_levels(system, &modes, &mut level_counts)?;
+        }
+    }
+    let mut observation_matrices = BTreeMap::new();
+    let mut observation_specs = Vec::with_capacity(observations.len());
+    for observation in observations {
+        let name = observation["metric"].as_str().ok_or("Observation needs a metric name")?;
+        let carrier = observation["carrier"].as_i64().ok_or("Observation needs a physical carrier")?;
+        if !modes.contains(&carrier) {
+            return Err(format!("Observation carrier {carrier} is outside the simulation register").into());
+        }
+        // The native CPU simulator supports a combined register dimension of at most 81.
+        let levels = usize::try_from(*level_counts.get(usize::try_from(carrier)?).unwrap_or(&0))?;
+        if !(1..=81).contains(&levels) {
+            return Err(format!("Observation carrier {carrier} needs a level count between 1 and 81").into());
+        }
+        let parity = match observation["operator"].as_str() {
+            Some("parity") => true,
+            Some("number") => false,
+            _ => return Err("Choose Number or Parity for the observation operator".into()),
+        };
+        let key = (levels, parity);
+        observation_matrices.entry(key).or_insert_with(|| observation_matrix(levels, parity));
+        observation_specs.push((name, key));
+    }
+    let expectations = observation_specs.iter().enumerate()
+        .map(|(index, (_, key))| (index as i64, observation_matrices[key].as_slice()))
+        .collect::<Vec<_>>();
+    let identity = |values: &[WireValue]| wire_handler(false, values);
+    let not_bit = |values: &[WireValue]| wire_handler(true, values);
+    let mut handlers = Vec::new();
+    if !options["classical_handlers"].is_null() {
+        let specifications = options["classical_handlers"].as_object().ok_or("classical_handlers must be an object")?;
+        for (function, descriptor) in specifications {
+            let handle: &cudaq_pulse::simulation::CallHandler<'_> = match descriptor["kind"].as_str() {
+                Some("identity") => &identity,
+                Some("not_bit") => &not_bit,
+                _ => return Err(format!("Unknown simulated classical handler for {function:?}").into()),
+            };
+            handlers.push(ClassicalHandler { function, handle });
+        }
+    }
+    let sim_options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &modes, level_counts: &level_counts, anharmonicity_hz: &anharmonicity,
+            t1_ns: &t1, t2_ns: &t2, thermal_populations: &thermal,
+            drive_scale_rad_per_ns: &drives, qudit_frequency_hz: &frequencies,
+            ..CpuProgramOptions::default()
+        },
+        dt_ns: options["dt_ns"].as_f64().or(Some(0.025)),
+        shots_count: (shots > 0 && observations.is_empty()).then_some(shots as usize),
+        expectations: &expectations,
+        seed: options["seed"].as_u64(),
+        handlers: &handlers,
+        latency_branching: options["latency_branching"].as_bool().unwrap_or(false),
+        ..SimOptions::default()
+    };
+    let compiled = compile(&kernel, &CompileOptions::default())?;
+    let artifact_root = request["artifacts_dir"].as_str().map(Path::new);
+    let progress = request["progress_path"].as_str().map(Path::new);
+    let mut export_packed = false;
+    if let Some(path) = artifact_root {
+        fs::write(path.join("generic.mlir"), compiled.mlir()?)?;
+        if let Some(schema) = options.get("packed_schema") {
+            let [major, minor]: [u32; 2] = serde_json::from_value(schema.clone())?;
+            let input = json!({
+                "schema_major": major, "schema_minor": minor,
+                "parameter_names": kernel.parameters().iter().map(|parameter| parameter.name.as_ref()).collect::<Vec<_>>(),
+                "parameter_types": kernel.parameters().iter().map(|parameter| parameter.dtype.name()).collect::<Vec<_>>(),
+                "words": kernel.packed_words().iter().map(i64::to_string).collect::<Vec<_>>(),
+                "slot_count": runtime_carriers.len(),
+            });
+            fs::write(path.join("packed.json"), serde_json::to_vec_pretty(&input)?)?;
+            export_packed = true;
+        }
+    }
+    let mut rows = Vec::with_capacity(points.len());
+    for (index, point) in points.iter().enumerate() {
+        let mut named = options["bindings"].as_object().cloned().unwrap_or_default();
+        named.extend(point.as_object().ok_or("each point must contain a parameter object")?.clone());
+        let mut arguments = Vec::new();
+        for parameter in compiled.parameters() {
+            let name: &str = &parameter.name;
+            let value = named.remove(name).ok_or_else(|| format!("point {index} is missing {name}"))?;
+            let argument = match parameter.dtype.name() {
+                "i64" => Argument::Integer(value.as_i64().ok_or_else(|| format!("{name} needs an integer"))?),
+                "f64" => Argument::Float(value.as_f64().ok_or_else(|| format!("{name} needs a number"))?),
+                other => return Err(format!("unsupported Rust parameter type {other}").into()),
+            };
+            arguments.push(argument);
+        }
+        if !named.is_empty() { return Err(format!("unexpected Rust arguments: {:?}", named.keys()).into()); }
+        let program = compiled.lower_placed(&arguments, &runtime_carriers)?;
+        let schedule = schedule_json(&program, clock, source_name, motion_target)?;
+        let mut row = json!({"point": point, "schedule": schedule});
+        if run {
+            let result = simulate(&program, &sim_options)?;
+            let population = result.level_population(population_qudit, population_level)
+                .ok_or("requested population is outside the simulated qudit levels")?;
+            row["metrics"] = json!({"population": population,
+                                    "simulated_duration_ns": result.times_ns[1] - result.times_ns[0]});
+            for (index, (name, _)) in observation_specs.iter().enumerate() {
+                let mean = result.expectation(index as i64)
+                    .ok_or_else(|| format!("The Rust kernel did not produce observation {name:?}"))?;
+                if !mean.real.is_finite() || !mean.imaginary.is_finite() || mean.imaginary.abs() > 1e-10 {
+                    return Err(format!("Observation {name:?} did not produce a finite real mean").into());
+                }
+                row["metrics"][*name] = json!(mean.real);
+            }
+            row["populations"] = json!(result.level_populations(population_qudit));
+            row["branch_count"] = json!(result.branches.len());
+            if !result.measurements.is_empty() || result.branches.iter().any(|branch| !branch.calls.is_empty()) {
+                row["measurements"] = json!(result.measurements.iter().map(|measurement| json!({
+                    "readout": measurement.readout, "qudit": measurement.qudit,
+                    "iteration": measurement.iteration, "start_ns": measurement.start_ns,
+                    "end_ns": measurement.end_ns,
+                })).collect::<Vec<_>>());
+                row["branches"] = json!(result.branches.iter().map(|branch| {
+                    let mut summary = json!({"levels": branch.levels, "probability": branch.probability});
+                    if !branch.calls.is_empty() {
+                        summary["calls"] = json!(branch.calls.iter().map(|call| json!({
+                            "function": call.function, "start_ns": call.start_ns, "in_time": call.in_time,
+                            "inputs": call.arguments.iter().map(wire_json).collect::<Vec<_>>(),
+                            "answer": call.answer.iter().map(wire_json).collect::<Vec<_>>(),
+                        })).collect::<Vec<_>>());
+                    }
+                    summary
+                }).collect::<Vec<_>>());
+                if let Some(records) = result.records {
+                    row["record_count"] = json!(records.len());
+                    row["records"] = json!(records);
+                }
+            }
+        }
+        if let Some(path) = artifact_root {
+            let prefix = if run { format!("point-{index:05}") } else { "compile".into() };
+            let (mut files, diagnostics) =
+                write_artifacts(&program, &row["schedule"], &target, target_name, path, &prefix, sample_rate, controller)?;
+            files["generic_mlir"] = json!("generic.mlir");
+            if export_packed { files["packed_input"] = json!("packed.json"); }
+            if let Some(measurements) = row.get("measurements") {
+                let relative = format!("{prefix}/measurement-branches.json");
+                let summary = json!({"measurements": measurements, "branches": row["branches"]});
+                fs::write(path.join(&relative), serde_json::to_vec_pretty(&summary)?)?;
+                files["measurement_branches"] = json!(relative);
+            }
+            if let Some(records) = row.get("records") {
+                let relative = format!("{prefix}/shots.json");
+                let shots = json!({"measurements": row["measurements"], "records": records});
+                fs::write(path.join(&relative), serde_json::to_vec(&shots)?)?;
+                files["shot_records"] = json!(relative);
+            }
+            row["artifacts"] = files;
+            row["diagnostics"] = json!(diagnostics);
+        }
+        // Keep job responses small. Full measurement data stays in the run artifacts.
+        for name in ["branches", "records"] {
+            if let Some(values) = row.get_mut(name).and_then(Value::as_array_mut) {
+                values.truncate(64);
+            }
+        }
+        if run && let Some(path) = request["partial_results_path"].as_str() {
+            let mut output = fs::OpenOptions::new().create(true).append(true).open(path)?;
+            writeln!(output, "{}", json!({"index": index, "metrics": row["metrics"]}))?;
+        }
+        rows.push(row);
+        if run {
+            if let Some(path) = progress {
+                let pending = path.with_extension(format!("{}.tmp", std::process::id()));
+                fs::write(&pending, serde_json::to_vec(&json!({"completed_points": index + 1}))?)?;
+                fs::rename(pending, path)?;
+            }
+        }
+    }
+    let mut response = if run {
+        json!({"results": rows, "schedule": rows[0]["schedule"], "artifacts": rows[0]["artifacts"]})
+    } else {
+        rows.remove(0)
+    };
+    response["ok"] = json!(true);
+    response["version"] = json!(1);
+    response["capabilities"] = json!({"engine":"CUDA-Q Pulse Rust frontend", "hardware":false});
+    Ok(response)
+}
+
+fn main() {
+    let response = match serde_json::from_reader(io::stdin()).map_err(Into::into).and_then(|request| perform(&request)) {
+        Ok(value) => value,
+        Err(error) => json!({"version":1,"ok":false,"error":error.to_string(),
+                             "diagnostics":[{"severity":"error","message":error.to_string()}]}),
+    };
+    let result_path = std::env::var_os("PULSE_LAB_RUST_RESULT").expect("missing Pulse Lab response path");
+    if let Err(error) = fs::write(result_path, response.to_string()) {
+        eprintln!("Could not write Pulse Lab response: {error}");
+        std::process::exit(1);
+    }
+}

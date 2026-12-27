@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "Storage-mode displacement · Python",
+  "target": "cat_chain:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "python",
+    "source": "routines/storage-displacement.py",
+    "entry": "storage_displacement",
+    "options": {
+      "qudits": [
+        0
+      ],
+      "simulation": {
+        "levels": 20,
+        "dt_ns": 0.025
+      },
+      "metric_level": 0,
+      "system_file": "devices/storage-system.json",
+      "target_profile": "devices/storage-target.json"
+    }
+  },
+  "axes": [
+    {
+      "name": "drive_amplitude",
+      "label": "Storage drive amplitude",
+      "start": 0,
+      "stop": 0.7,
+      "count": 7
+    }
+  ]
+}

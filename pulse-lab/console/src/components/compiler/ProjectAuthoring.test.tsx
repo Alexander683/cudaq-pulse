@@ -1,0 +1,235 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { rpc } from "../../pulse/rpc";
+import { ExperimentDialog, NewSourceDialog } from "./ProjectAuthoring";
+import type { Recipe } from "./pulseCompiler";
+
+vi.mock("../../pulse/rpc", () => ({ rpc: vi.fn() }));
+
+const sharedProps = {
+  sourceText: "",
+  paths: ["targets/known.system.json", "targets/known.target.json", "programs/circuit.pulse.json", "experiments/existing.lab.json"],
+  recipes: [],
+  hardware: [],
+  close: vi.fn(),
+};
+
+const originalModal = HTMLDialogElement.prototype.showModal;
+const originalClose = HTMLDialogElement.prototype.close;
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+
+describe("project experiment authoring", () => {
+  const existing: Recipe = {
+    path: "experiments/complex.lab.json", revision: "revision", text: "",
+    recipe: { version: 1, name: "Complex experiment", target: "device", axes: [],
+      parameters: { amplitude: 0.125, shots: 4, enabled: false, note: "", matrix: [[1, 0], [0, 1]], fallback: null },
+      routine: { source: "routines/kernel.py", kind: "python", entry: "calibrate", dependencies: ["external/existing file.config"],
+        options: { nested: { gain: 0.2 } } } },
+  };
+
+  it("edits all fixed parameter types and synchronizes changes with advanced JSON", async () => {
+    vi.mocked(rpc).mockResolvedValueOnce(existing);
+    const onSaved = vi.fn();
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/kernel.py" onSaved={onSaved} />);
+    const row = (index: number) => within(screen.getByRole("group", { name: `Fixed parameter ${index}` }));
+    const advanced = screen.getByLabelText<HTMLTextAreaElement>("Fixed parameters (JSON object)");
+    expect(row(1).getByLabelText("Value type")).toHaveValue("number");
+    expect(row(2).getByLabelText("Value type")).toHaveValue("integer");
+    expect(row(3).getByLabelText("Value")).toHaveValue("false");
+    expect(row(4).getByLabelText("Value")).toHaveValue("");
+    expect(row(6).getByLabelText("JSON value")).toHaveValue("null");
+
+    fireEvent.change(row(1).getByLabelText("Value"), { target: { value: "2.5e-1" } });
+    fireEvent.change(row(2).getByLabelText("Value"), { target: { value: "1e2" } });
+    fireEvent.change(row(3).getByLabelText("Value"), { target: { value: "true" } });
+    fireEvent.change(row(4).getByLabelText("Value"), { target: { value: "phase A" } });
+    fireEvent.change(row(5).getByLabelText("JSON value"), { target: { value: '{"lane":[0,1],"metadata":null}' } });
+    const edited = { amplitude: .25, shots: 100, enabled: true, note: "phase A", matrix: { lane: [0, 1], metadata: null }, fallback: null };
+    expect(JSON.parse(advanced.value)).toEqual(edited);
+
+    fireEvent.change(advanced, { target: { value: JSON.stringify({ ...edited, note: "changed in JSON", lanes: [7, 8] }) } });
+    expect(row(4).getByLabelText("Value")).toHaveValue("changed in JSON");
+    expect(row(7).getByLabelText("Value type")).toHaveValue("json");
+    fireEvent.click(row(7).getByRole("button", { name: "Remove fixed parameter 7" }));
+    expect(JSON.parse(advanced.value)).toEqual({ ...edited, note: "changed in JSON" });
+    submit("Save experiment");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(existing));
+    expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({ recipe: expect.objectContaining({
+      parameters: { ...edited, note: "changed in JSON" }, routine: existing.recipe.routine,
+    }) }));
+  });
+
+  it("keeps invalid edits local rather than submitting the last valid parameter values", async () => {
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/kernel.py" onSaved={vi.fn()} />);
+    const first = within(screen.getByRole("group", { name: "Fixed parameter 1" }));
+    const advanced = screen.getByLabelText<HTMLTextAreaElement>("Fixed parameters (JSON object)");
+    fireEvent.change(first.getByLabelText("Value"), { target: { value: "1e-" } });
+    expect(first.getByLabelText("Value")).toHaveValue("1e-");
+    expect(advanced).toBeDisabled();
+    submit("Save experiment");
+    expect(await screen.findByRole("alert")).toHaveTextContent("amplitude needs a finite number.");
+    expect(rpc).not.toHaveBeenCalled();
+
+    fireEvent.change(first.getByLabelText("Value"), { target: { value: "0.25" } });
+    fireEvent.change(advanced, { target: { value: "{" } });
+    expect(first.getByLabelText("Parameter name")).toBeDisabled();
+    expect(advanced).toHaveValue("{");
+    fireEvent.change(advanced, { target: { value: '{"amplitude":0.75}' } });
+    expect(first.getByLabelText("Value")).toBeEnabled();
+    expect(first.getByLabelText("Value")).toHaveValue("0.75");
+  });
+
+  it("adds workspace files and manual dependency paths without replacing unrelated options", async () => {
+    vi.mocked(rpc).mockResolvedValueOnce(existing);
+    render(<ExperimentDialog {...sharedProps} paths={[...sharedProps.paths, "routines/helpers.py"]} existing={existing}
+      sourcePath="routines/kernel.py" onSaved={vi.fn()} />);
+    const path = screen.getByLabelText<HTMLInputElement>("Dependency path");
+    expect(Array.from(path.list!.options, option => option.value)).toContain("routines/helpers.py");
+    for (const value of ["routines/helpers.py", "maps/manual source.cfg"]) {
+      fireEvent.change(path, { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "Add dependency" }));
+    }
+    const raw = screen.getByLabelText<HTMLTextAreaElement>("Dependencies (JSON array)");
+    expect(JSON.parse(raw.value)).toEqual(["external/existing file.config", "routines/helpers.py", "maps/manual source.cfg"]);
+    fireEvent.change(raw, { target: { value: '["external/existing file.config", "external/metadata.dat"]' } });
+    expect(screen.getByText("external/metadata.dat")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove dependency external/metadata.dat" }));
+    submit("Save experiment");
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({ recipe: expect.objectContaining({
+      routine: existing.recipe.routine,
+    }) })));
+  });
+
+  it("infers an entry from the selected source while honoring independent adapter and entry changes", async () => {
+    let resolveRust: (value: unknown) => void = () => undefined;
+    const rust = new Promise(resolve => { resolveRust = resolve; });
+    vi.mocked(rpc).mockImplementation(async (method, params) => {
+      if (method !== "read_file") throw new Error(method);
+      if (params?.path === "routines/second.rs") return rust as never;
+      return { text: "def helper():\n    pass\n\n@pulse.kernel(unroll_threshold=0)\ndef calibrated_pulse():\n    pass\n" } as never;
+    });
+    render(<ExperimentDialog {...sharedProps} paths={[...sharedProps.paths, "routines/second.rs", "routines/third.py", "routines/last.mlir"]}
+      sourcePath="routines/first.py" sourceText="def first():\n    pass\n" onSaved={vi.fn()} />);
+    const source = screen.getByLabelText("Routine source");
+    const adapter = screen.getByLabelText("Routine adapter");
+    const entry = screen.getByLabelText("Entry point");
+    expect(entry).toHaveValue("first");
+    fireEvent.change(source, { target: { value: "routines/second.rs" } });
+    expect(adapter).toHaveValue("rust");
+    expect(screen.getByRole("button", { name: "Create experiment" })).toBeDisabled();
+    fireEvent.change(source, { target: { value: "routines/third.py" } });
+    await waitFor(() => expect(entry).toHaveValue("calibrated_pulse"));
+    await act(async () => resolveRust({ text: "pub fn auxiliary() {}\npub fn lab_kernel() {}" }));
+    expect(entry).toHaveValue("calibrated_pulse");
+    expect(adapter).toHaveValue("python");
+
+    fireEvent.change(entry, { target: { value: "my_entry" } });
+    fireEvent.change(source, { target: { value: "routines/last.mlir" } });
+    expect(adapter).toHaveValue("mlir");
+    expect(entry).toHaveValue("my_entry");
+    fireEvent.change(adapter, { target: { value: "command" } });
+    fireEvent.change(source, { target: { value: "routines/third.py" } });
+    expect(adapter).toHaveValue("command");
+    expect(entry).toHaveValue("my_entry");
+  });
+});
+afterAll(() => {
+  HTMLDialogElement.prototype.showModal = originalModal;
+  HTMLDialogElement.prototype.close = originalClose;
+});
+beforeEach(() => { vi.mocked(rpc).mockReset(); });
+
+function submit(label: string) {
+  const submitter = screen.getByRole<HTMLButtonElement>("button", { name: label });
+  fireEvent(submitter.form!, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }));
+}
+
+it("saves the complete recorded MLIR as an editable project source", async () => {
+  const recorded = { path: "routines/scheduled-feedback.mlir", text: "// original output\nmodule {\n}\n" };
+  const created = { ...recorded, revision: "saved" };
+  vi.mocked(rpc).mockResolvedValueOnce(created);
+  const onCreated = vi.fn();
+  render(<NewSourceDialog recorded={recorded} close={vi.fn()} onCreated={onCreated} />);
+  expect(screen.getByLabelText("Project-relative source path")).toHaveValue(recorded.path);
+  submit("Save MLIR source");
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
+  expect(rpc).toHaveBeenCalledWith("create_file", recorded);
+});
+
+describe("project target profiles in the experiment dialog", () => {
+  it("edits the same options in either view and saves existing recipes with their revision", async () => {
+    const existing: Recipe = {
+      path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
+      recipe: { version: 1, name: "Existing", target: "q0", axes: [], routine: {
+        source: "routines/kernel.rs", kind: "rust", entry: "kernel", options: {
+          system_file: "external/old system.profile", target_json: "targets/old-target.profile", nested: { fanout: 4 },
+        },
+      } },
+    };
+    const onSaved = vi.fn();
+    vi.mocked(rpc).mockResolvedValueOnce({ point_count: 1 }).mockResolvedValueOnce(existing);
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/kernel.rs" onSaved={onSaved} />);
+
+    const system = screen.getByLabelText<HTMLInputElement>("System file");
+    expect(system).toHaveValue("external/old system.profile");
+    expect(Array.from(system.list!.options, option => option.value)).toEqual(["targets/known.system.json", "targets/known.target.json"]);
+    fireEvent.change(system, { target: { value: "external/new system.profile" } });
+
+    const advanced = screen.getByLabelText<HTMLTextAreaElement>("Routine options (JSON object)");
+    expect(JSON.parse(advanced.value)).toEqual({
+      system_file: "external/new system.profile", target_json: "targets/old-target.profile", nested: { fanout: 4 },
+    });
+    const nextOptions = { ...JSON.parse(advanced.value), target_json: "external/team-target.profile" };
+    fireEvent.change(advanced, { target: { value: JSON.stringify(nextOptions) } });
+    nextOptions.controller = { sample_rate_ghz: 2, controller: 1 };
+    fireEvent.change(advanced, { target: { value: JSON.stringify(nextOptions) } });
+    const partition = screen.getByLabelText("Controller partition");
+    expect(partition).toHaveValue(1);
+    fireEvent.change(partition, { target: { value: "0" } });
+    nextOptions.controller.controller = 0;
+    expect(JSON.parse(advanced.value).controller).toEqual(nextOptions.controller);
+    expect(screen.getByLabelText("Rust target JSON")).toHaveValue("external/team-target.profile");
+    expect(screen.getByText("Rust uses the system file when both paths are set.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Routine adapter"), { target: { value: "python" } });
+    expect(screen.queryByLabelText("Rust target JSON")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("System file")).toHaveValue("external/new system.profile");
+
+    submit("Validate recipe");
+    await screen.findByText("1 planned point.");
+    expect(rpc).toHaveBeenNthCalledWith(1, "validate", { recipe: expect.objectContaining({
+      routine: expect.objectContaining({ kind: "python", options: nextOptions }),
+    }) });
+    submit("Save experiment");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(existing));
+    expect(rpc).toHaveBeenNthCalledWith(2, "write_recipe", {
+      path: existing.path, revision: existing.revision, recipe: expect.objectContaining({
+        routine: expect.objectContaining({ kind: "python", options: nextOptions }),
+      }),
+    });
+  });
+
+  it("preserves profile paths while switching a visual compiler or repairing advanced JSON", () => {
+    render(<ExperimentDialog {...sharedProps} sourcePath="programs/circuit.pulse.json" onSaved={vi.fn()}
+      generated={{ path: "programs/circuit.pulse.json", language: "python", routine_options: { system_file: "external/device.config" } }} />);
+    const compiler = screen.getByLabelText("Pulse graph compiler adapter");
+    const advanced = screen.getByLabelText<HTMLTextAreaElement>("Routine options (JSON object)");
+    expect(compiler).toHaveValue("python");
+    expect(screen.getByLabelText("System file")).toHaveValue("external/device.config");
+    fireEvent.change(compiler, { target: { value: "rust" } });
+    fireEvent.change(screen.getByLabelText("Rust target JSON"), { target: { value: "external/device-target.config" } });
+    fireEvent.change(compiler, { target: { value: "python" } });
+    expect(screen.queryByLabelText("Rust target JSON")).not.toBeInTheDocument();
+    expect(JSON.parse(advanced.value)).toEqual({ language: "python", system_file: "external/device.config", target_json: "external/device-target.config" });
+    fireEvent.change(compiler, { target: { value: "rust" } });
+    expect(screen.getByLabelText("Rust target JSON")).toHaveValue("external/device-target.config");
+    const valid = advanced.value;
+    fireEvent.change(advanced, { target: { value: "{" } });
+    expect(screen.getByLabelText("System file")).toBeDisabled();
+    expect(advanced).toHaveValue("{");
+    fireEvent.change(advanced, { target: { value: valid } });
+    expect(screen.getByLabelText("Rust target JSON")).toHaveValue("external/device-target.config");
+  });
+});

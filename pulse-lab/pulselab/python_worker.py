@@ -1,0 +1,418 @@
+"""Connect a project's Python environment and CUDA-Q Pulse routines to Lab."""
+
+import ast
+import contextlib
+import importlib
+import importlib.util
+import inspect
+import itertools
+import json
+import math
+import os
+import sys
+import traceback
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from pulselab.observations import simulation_observations
+
+
+MAX_DISPLAY_EVENTS = 20_000
+
+
+def _contained(root, relative):
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError(f"Missing captured project file: {relative}")
+    return path
+
+
+def load_routine(root, routine):
+    path = _contained(root, routine["source"])
+    module_name = routine.get("options", {}).get("module")
+    sys.path.insert(0, str(root))
+    if module_name:
+        spec = importlib.util.find_spec(module_name)
+        if not spec or not spec.origin or Path(spec.origin).resolve() != path:
+            raise ValueError("The registered Python module does not resolve to the captured source")
+        module = importlib.import_module(module_name)
+    else:
+        sys.path.insert(0, str(path.parent))
+        spec = importlib.util.spec_from_file_location("_pulse_lab_routine", path)
+        if not spec or not spec.loader:
+            raise ValueError("Could not load the registered Python file")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    try:
+        return getattr(module, routine["entry"])
+    except AttributeError as exc:
+        raise ValueError(f"No entry {routine['entry']!r} in {routine['source']}") from exc
+
+
+def load_system_factory(root, pulse, options):
+    """Use a project-defined system without dropping live hardware rules."""
+    declaration = options["system_factory"]
+    if not isinstance(declaration, str) or declaration.count(":") != 1:
+        raise ValueError("system_factory must be a captured module and callable in module:callable form")
+    module_name, callable_name = declaration.split(":")
+    parts = module_name.split(".")
+    if not all(part.isidentifier() for part in parts) or not callable_name.isidentifier():
+        raise ValueError("system_factory must use a dotted module and a callable name")
+    base = root.joinpath(*parts)
+    candidates = (base.with_suffix(".py"), base / "__init__.py")
+    local_files = {path.resolve() for path in candidates if path.is_file() and path.resolve().is_relative_to(root)}
+    if not local_files:
+        raise ValueError(f"Capture the source for system factory module {module_name!r} in routine.dependencies")
+    spec = importlib.util.find_spec(module_name)
+    if not spec or not spec.origin or Path(spec.origin).resolve() not in local_files:
+        raise ValueError("The system factory does not resolve to a captured project module")
+    factory = getattr(importlib.import_module(module_name), callable_name, None)
+    if not callable(factory):
+        raise ValueError(f"System factory {declaration!r} is not callable")
+    args = options.get("system_factory_args", [])
+    kwargs = options.get("system_factory_kwargs", {})
+    if not isinstance(args, list) or not isinstance(kwargs, dict):
+        raise ValueError("System factory arguments must be a list and an object")
+    system = factory(*args, **kwargs)
+    if not isinstance(system, pulse.QuantumSystem):
+        raise ValueError(f"System factory {declaration!r} must return a CUDA-Q Pulse QuantumSystem")
+    return system
+
+
+def resolve_quantum_system(root, pulse, options, target):
+    """Load the selected device and apply the captured electronics composition."""
+    if options.get("system_factory"):
+        if options.get("system_file"):
+            raise ValueError("Select a system_factory or system_file in the Python routine options")
+        system = load_system_factory(root, pulse, options)
+    elif options.get("system_file"):
+        system = pulse.QuantumSystem.load(_contained(root, options["system_file"]))
+    else:
+        system = pulse.quantum_system(options.get("system", target))
+    if composition := options.get("control_composition"):
+        from pulselab.electronics import build_system
+
+        path = _contained(root, composition)
+        system = apply_control_composition(system, build_system(json.loads(path.read_text(encoding="utf-8"))))
+    return system
+
+
+def apply_control_composition(device, composition):
+    """Bind derived electronics using the device's calibrated layout and definitions."""
+    changes = {"control_system": composition.control_system}
+    if definitions := device.mlir_definitions:
+        changes["mlir_definitions"] = definitions
+    return device.replace(**changes)
+
+
+def routine_source_hints(root, routine):
+    """Only attach source hints for uniquely named calls inside the entry."""
+    path = _contained(root, routine["source"])
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (SyntaxError, UnicodeError):
+        return {}
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == routine["entry"]]
+    if len(functions) != 1:
+        return {}
+    calls = {}
+    for node in ast.walk(functions[0]):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            calls.setdefault(node.func.id, []).append(node.lineno)
+    return {name: {"path": routine["source"], "line": lines[0], "kind": "unique-input-operation"}
+            for name, lines in calls.items() if len(lines) == 1}
+
+
+def motion_events(program, clock, source_hints):
+    """Read scheduled moves and move-line waits omitted by the pulse-event API."""
+    if not getattr(program._module, "moves", False):
+        return
+    lines, nodes = program._concrete().site_tree()
+    moving_lines = {index: row[1] for index, row in enumerate(lines) if row[0] == "move"}
+    identifiers = itertools.count()
+
+    def walk(segment, loops=(), arms=()):
+        for node in segment:
+            operation = node[0]
+            if operation == "for":
+                yield from walk(node[2], (*loops, node[1]), arms)
+                continue
+            if operation == "if":
+                yield from walk(node[1], loops, (*arms, "then"))
+                yield from walk(node[2], loops, (*arms, "else"))
+                continue
+            if operation not in {"move", "wait"} or node[2] not in moving_lines:
+                continue
+            number, line, start, length, shifts = node[1], node[2], node[4], node[5], node[6]
+            event = {"id": f"motion-{next(identifiers)}", "operation": operation,
+                     "channel": f"move.{moving_lines[line]}", "line": line, "qudit": None,
+                     "start_cycles": start, "duration_cycles": length,
+                     "start_ns": start / clock if start is not None else None,
+                     "duration_ns": length / clock if length is not None else None,
+                     "site": number, "loop_trips": loops, "branch_arms": arms,
+                     "shifts_cycles": shifts}
+            if operation == "move":
+                event["moves"] = [{"carrier": qudit, "from": start_site, "to": end_site}
+                                  for qudit, start_site, end_site in zip(*node[8:11], strict=True)]
+            if operation in source_hints:
+                event["source"] = source_hints[operation]
+            yield event
+
+    yield from walk(nodes)
+
+
+def acquisition_events(program, clock, source_hints):
+    """Project detector windows that are anchored to a scheduled probe."""
+    holds_probes = getattr(program._module, "holds_probes", None)
+    if not callable(holds_probes) or not holds_probes():
+        return
+    for index, window in enumerate(program.detail().acquisitions):
+        probe = window.probe
+        start, duration = window.window_start_cycles, window.window_cycles
+        event = {"id": f"acquisition-{index}", "operation": "acquire",
+                 "channel": f"acq.{probe.qudit}", "line": probe.line, "qudit": probe.qudit,
+                 "start_cycles": start, "duration_cycles": duration,
+                 "start_ns": start / clock if start is not None else None,
+                 "duration_ns": duration / clock if duration is not None else None,
+                 "probe_index": probe.index, "measurement_index": window.index,
+                 "offset_cycles": window.offset_cycles, "levels": window.levels,
+                 "iteration": probe.iteration, "conditions": probe.conditions,
+                 "weight_shape": window.weights.get("shape")}
+        if "acquire" in source_hints:
+            event["source"] = source_hints["acquire"]
+        yield event
+
+
+def scheduled(program, source_hints):
+    clock = float(program.quantum_system.clock_ghz)
+    events = []
+    for index, event in enumerate(itertools.islice(program.schedule, MAX_DISPLAY_EVENTS + 1)):
+        if index == MAX_DISPLAY_EVENTS:
+            break
+        start, length = event.start_cycles, event.duration_cycles
+        if start is None or length is None:
+            continue
+        timed = {"id": f"op-{index}", "operation": event.kind,
+                 "channel": f"line.{event.line}", "line": event.line, "qudit": event.qudit,
+                 "start_cycles": start, "duration_cycles": length,
+                 "start_ns": start / clock, "duration_ns": length / clock}
+        if event.kind in source_hints:
+            timed["source"] = source_hints[event.kind]
+        events.append(timed)
+    available = MAX_DISPLAY_EVENTS - len(events)
+    supplemental = itertools.chain(motion_events(program, clock, source_hints), acquisition_events(program, clock, source_hints))
+    windows = list(itertools.islice(supplemental, available + 1))
+    events.extend(windows[:available])
+    duration = float(program.duration)
+    return {"clock_ghz": clock, "duration_cycles": round(duration * clock), "duration_ns": duration,
+            "events": events, "truncated": len(program.schedule) > MAX_DISPLAY_EVENTS or len(windows) > available}
+
+
+def write_artifacts(program, schedule, directory, options):
+    artifacts = {}
+    diagnostics = []
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def write(name, extension, make_content):
+        try:
+            content = make_content()
+            if not isinstance(content, str):
+                content = json.dumps(content, indent=2, allow_nan=False)
+            path = directory / f"{name}.{extension}"
+            path.write_text(content + ("" if content.endswith("\n") else "\n"), encoding="utf-8")
+            artifacts[name] = str(Path(directory.name) / path.name)
+        except (ValueError, RuntimeError, TypeError) as exc:
+            diagnostics.append({"level": "warning", "message": f"{name}: {exc}"})
+
+    write("schedule", "json", lambda: schedule)
+    for level in options.get("ir_levels", ["pulse"]):
+        if level not in {"pulse", "qop", "cudm", "llvm"}:
+            raise ValueError(f"Unknown IR level {level!r}")
+        write("scheduled_mlir" if level == "pulse" else level, "mlir", lambda: program.mlir(level))
+    if options.get("controller_export", True):
+        controller = dict(options.get("controller", {}))
+        if options.get("sample_rate_ghz") is not None:
+            controller["sample_rate_ghz"] = options["sample_rate_ghz"]
+        if (rate := controller.get("sample_rate_ghz")) is not None:
+            if type(rate) not in (int, float) or not 0 < rate < float("inf"):
+                raise ValueError("sample_rate_ghz must be finite and positive")
+            if sum(event["duration_ns"] for event in schedule["events"]) * rate > 200_000:
+                del controller["sample_rate_ghz"]
+                diagnostics.append({"level": "warning", "message": "Sample preview skipped above 200,000 samples."})
+        write("controller", "json", lambda: program.export_to_controller(**controller))
+    return artifacts, diagnostics
+
+
+def simulated_classical_handlers(options):
+    """Map authored deterministic wire handlers to the frontend callback API."""
+    spec = options.get("classical_handlers", {})
+    if not isinstance(spec, dict):
+        raise ValueError("classical_handlers must map function names to handler definitions")
+
+    def wire_handler(invert):
+        def handle(value):
+            if isinstance(value, (list, tuple)) and len(value) == 1 and value[0] in (0, 1):
+                return bool(value[0]) != invert
+            if not invert and type(value) in (float, int):
+                return value
+            raise ValueError("The simulated handler expects a one-bit field or a scalar identity input")
+        return handle
+
+    handlers = {}
+    for name, definition in spec.items():
+        kind = definition.get("kind") if isinstance(definition, dict) else None
+        if kind not in ("identity", "not_bit"):
+            raise ValueError(f"Unknown simulated classical handler for {name!r}")
+        handlers[name] = wire_handler(kind == "not_bit")
+    return handlers
+
+
+def wire_value(value):
+    if isinstance(value, complex):
+        return {"re": value.real, "im": value.imag}
+    if isinstance(value, (list, tuple)):
+        return [wire_value(item) for item in value]
+    if hasattr(value, "tolist"):
+        return wire_value(value.tolist())
+    return value
+
+
+def run(request):
+    if request.get("version") != 1:
+        raise ValueError("Pulse Lab worker protocol version 1 is required")
+    root = Path(request["project_root"]).resolve()
+    routine = request["routine"]
+    options = routine.get("options", {})
+    observations = simulation_observations(options, request.get("backend", "simulator"), request.get("shots", 1))
+    entry = load_routine(root, routine)
+    if options.get("mode", "kernel") == "protocol":
+        response = entry(request)
+        if not isinstance(response, dict):
+            raise ValueError("A Python protocol routine must return a JSON object")
+        return {"version": 1, "ok": True, **response}
+
+    import cudaq_pulse as pulse
+
+    if not callable(getattr(entry, "lower", None)):
+        raise ValueError("Register a CUDA-Q Pulse kernel or set routine.options.mode to protocol")
+    system = resolve_quantum_system(root, pulse, options, request["target"])
+    qudits = options.get("qudits", [0])
+    if observations:
+        layout = {physical: logical for logical, physical in enumerate(system.layout)}
+        missing = [carrier for carrier in qudits if carrier not in layout]
+        if missing:
+            raise ValueError(f"Physical carrier {missing[0]} is missing from the system layout")
+        qudits = [layout[carrier] for carrier in qudits]
+    positional = [system.qudits[carrier] for carrier in qudits]
+    positional += options.get("args", [])
+    runtime = {"method": "python-nanobind", "python": sys.version.split()[0]}
+    try:
+        runtime["cudaq_pulse"] = getattr(pulse, "__version__", None) or version("cudaq-pulse")
+    except PackageNotFoundError:
+        runtime["cudaq_pulse"] = "source checkout"
+    runtime["module_path"] = pulse.__file__
+    if request["action"] == "describe":
+        try:
+            parameters = list(inspect.signature(entry).parameters)
+        except (TypeError, ValueError):
+            parameters = []
+        return {"version": 1, "ok": True, "runtime": runtime, "capabilities": {
+            "parameters": parameters, "schedule": True, "simulation": True, "controller_export": True}}
+
+    directory = Path(request["artifacts_dir"]).resolve()
+    sim_options = dict(options.get("simulation", {}))
+    if handlers := simulated_classical_handlers(options):
+        if "handlers" in sim_options:
+            raise ValueError("Use routine.options.classical_handlers for named simulation callbacks")
+        sim_options["handlers"] = handlers
+    if request.get("shots", 1) > 1:
+        sim_options.setdefault("shots_count", request["shots"])
+    if sim_options.get("shots_count") is not None:
+        sim_options.setdefault("seed", 0)
+    metric_qudit = options.get("metric_qudit")
+    metric_level = int(options.get("metric_level", 1))
+    action = request["action"]
+    if action not in {"compile", "run"}:
+        raise ValueError(f"Unknown Python operation: {action}")
+    results = []
+    warnings = []
+    source_hints = routine_source_hints(root, routine)
+    for index, point in enumerate(request.get("points", [request["point"]])):
+        keyword = dict(options.get("kwargs", {})) | point
+        program = entry.lower(*positional, **keyword)
+        schedule = scheduled(program, source_hints)
+        result = {"point": point, "schedule": schedule, "metrics": {}}
+        keep_artifacts = index == 0 or options.get("artifacts_per_point", False)
+        if keep_artifacts:
+            result["artifacts"], diagnostics = write_artifacts(program, schedule, directory / f"point-{index:05d}", options)
+            warnings.extend(diagnostics)
+        if action == "run":
+            simulation = pulse.simulate(program, **sim_options)
+            qudits = tuple(simulation.qudits)
+            qudit = metric_qudit if metric_qudit is not None else qudits[0] if qudits else None
+            if qudit is not None:
+                result["metrics"]["population"] = float(simulation.level_population(metric_level, qudit))
+            result["metrics"]["simulated_duration_ns"] = float(simulation.times_ns[1] - simulation.times_ns[0])
+            if observations:
+                returned = simulation.returned
+                if not isinstance(returned, tuple) or len(returned) != len(observations):
+                    raise ValueError("The Python kernel did not return its declared observations")
+                for observation, value in zip(observations, returned):
+                    name = observation["metric"]
+                    mean = complex(value)
+                    if not math.isfinite(mean.real) or not math.isfinite(mean.imag) or abs(mean.imag) > 1e-10:
+                        raise ValueError(f"Observation {name!r} did not produce a finite real mean")
+                    result["metrics"][name] = mean.real
+            result["branch_count"] = len(simulation.branches)
+            if simulation.measurements or any(branch.calls for branch in simulation.branches):
+                result["measurements"] = [{"readout": measurement.readout, "iteration": measurement.iteration,
+                                            "qudit": measurement.qudit, "start_ns": measurement.start_ns,
+                                            "end_ns": measurement.end_ns} for measurement in simulation.measurements]
+                branches = [{"levels": branch.levels, "probability": branch.probability,
+                             **({"calls": [{"function": call.function, "start_ns": call.start_ns, "inputs": wire_value(call.inputs),
+                                            "answer": wire_value(call.answer), "in_time": call.in_time} for call in branch.calls]} if branch.calls else {})}
+                            for branch in simulation.branches]
+                result["branches"] = branches[:64]
+                relative = Path(f"point-{index:05d}") / "measurement-branches.json"
+                artifact = directory / relative
+                artifact.parent.mkdir(exist_ok=True)
+                artifact.write_text(json.dumps({"measurements": result["measurements"], "branches": branches}) + "\n", encoding="utf-8")
+                result.setdefault("artifacts", {})["measurement_branches"] = relative.as_posix()
+            if simulation.records is not None:
+                result["record_count"] = len(simulation.records)
+                relative = Path(f"point-{index:05d}") / "shots.json"
+                artifact = directory / relative
+                artifact.parent.mkdir(exist_ok=True)
+                artifact.write_text(json.dumps(simulation.records.tolist()) + "\n", encoding="utf-8")
+                result.setdefault("artifacts", {})["shot_records"] = relative.as_posix()
+        results.append(result)
+        if action == "run" and (path := request.get("partial_results_path")):
+            line = json.dumps({"index": index, "metrics": result["metrics"]}, allow_nan=False)
+            with Path(path).open("a", encoding="utf-8") as stream:
+                stream.write(line + "\n")
+        if path := request.get("progress_path"):
+            progress = Path(path)
+            temporary = progress.with_name(f".{progress.name}.{os.getpid()}.tmp")
+            temporary.write_text(json.dumps({"completed_points": index + 1}), encoding="utf-8")
+            os.replace(temporary, progress)
+    return {"version": 1, "ok": True, "runtime": runtime, "schedule": results[0]["schedule"], "results": results,
+            "artifacts": results[0].get("artifacts", {}), "diagnostics": warnings}
+
+
+if __name__ == "__main__":
+    try:
+        request = json.load(sys.stdin)
+        # Route file-descriptor writes from native extensions and user scripts to the worker log.
+        with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as response_stream:
+            os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+            with contextlib.redirect_stdout(sys.stderr):
+                try:
+                    response = run(request)
+                    encoded = json.dumps(response, allow_nan=False)
+                except Exception as error:
+                    traceback.print_exc(file=sys.stderr)
+                    encoded = json.dumps({"version": 1, "ok": False, "error": f"{type(error).__name__}: {error}"})
+            response_stream.write(encoded + "\n")
+    except ValueError as error:
+        print(json.dumps({"version": 1, "ok": False, "error": str(error)}))

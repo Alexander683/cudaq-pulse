@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "Rydberg Rabi sweep",
+  "target": "atom_array:1",
+  "backend": "simulator",
+  "routine": {
+    "kind": "visual",
+    "source": "visuals/rydberg-rabi.pulse.json",
+    "options": {
+      "language": "python",
+      "system_file": "devices/rydberg-system.json",
+      "target_profile": "devices/rydberg-target.json"
+    }
+  },
+  "axes": [
+    {
+      "name": "amplitude",
+      "label": "Laser amplitude",
+      "unit": "",
+      "start": 0.0,
+      "stop": 1.0,
+      "count": 3
+    },
+    {
+      "name": "detuning_hz",
+      "label": "Laser detuning",
+      "unit": "MHz",
+      "start": -3.0,
+      "stop": 3.0,
+      "count": 3
+    }
+  ]
+}

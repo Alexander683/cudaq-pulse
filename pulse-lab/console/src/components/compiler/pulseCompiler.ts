@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { rpc } from "../../pulse/rpc";
+import type { RecipeDocument } from "./authoring";
+
+type Workspace = { default_recipe?: string; hardware_backends?: Record<string, unknown> };
+export type ProjectFile = { path: string; revision: string; text: string };
+export type RecipeItem = { path: string; name: string; source?: string; kind?: string };
+export type Recipe = ProjectFile & { recipe: RecipeDocument };
+type Diagnostic = string | { message?: string };
+type Artifact = { path?: string; size?: number };
+export type ScheduleEvent = {
+  id?: string;
+  operation?: string;
+  name?: string;
+  kind?: string;
+  channel?: string;
+  start_ns?: number;
+  start_ticks?: number;
+  start_cycles?: number;
+  duration_ns?: number;
+  source?: string | { path?: string; file?: string; line?: number; point?: number };
+  source_line?: number;
+  location?: ScheduleEvent["source"];
+};
+export type Schedule = { events?: ScheduleEvent[]; instructions?: ScheduleEvent[] };
+export type Run = {
+  id: string;
+  action: string;
+  status: string;
+  recipe_path: string;
+  recipe_revision?: string;
+  recipe?: Recipe["recipe"];
+  point_index?: number;
+  results?: Array<{ index: number; metrics?: Record<string, unknown> }>;
+  started_at?: string;
+  finished_at?: string;
+  source_revision?: string;
+  editor_draft?: boolean;
+  diagnostics?: Diagnostic[];
+  error?: Diagnostic;
+  schedule?: Schedule;
+  artifacts?: Record<string, Artifact>;
+};
+export type Result = { run: Run; draftText?: string; pointIndex?: number };
+type Intent = { run?: string; source?: string; recipe?: string; line?: number; point?: number };
+type Draft = { file: ProjectFile; text: string };
+type Catalog = { workspace: Workspace; recipes: RecipeItem[]; paths: string[] };
+
+const drafts = new Map<string, Draft>();
+let lastSource = "";
+const activePhases = new Set(["queued", "running", "pending", "cancelling", "cancel_requested"]);
+const draftKinds = new Set(["visual", "python", "rust", "mlir", "native"]);
+const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+const filesMatch = (path: string) => !/\.(?:lab\.json|pulsemap\.json)$/i.test(path);
+const sourceMatch = (path: string) => /\.(?:py|rs|mlir|mlirbc|packed|pulse\.json|sh|js|ts|jl|rb|lua|cpp|c)$/i.test(path);
+const binaryInput = (path: string) => /\.(?:packed|mlirbc)$/i.test(path);
+
+export const describeError = (error: unknown): string =>
+  typeof error === "string" ? error :
+    error && typeof error === "object" && "message" in error ? String(error.message) :
+      "The Pulse Lab service could not complete this request.";
+
+function pointCount(recipe: Recipe | null) {
+  return Math.max(1, (recipe?.recipe.axes ?? []).reduce(
+    (count, axis) => count * (axis.spacing === "values" ? axis.values?.length ?? 1 : axis.count ?? 1),
+    1,
+  ));
+}
+
+async function recordedResult(run: Run, requestedIndex?: number): Promise<Result> {
+  const index = requestedIndex ?? (run.schedule || Object.keys(run.artifacts ?? {}).length ? undefined : run.results?.[0]?.index);
+  if (index === undefined || run.status !== "succeeded") return { run };
+  const point = await rpc<{ schedule?: Schedule; artifacts?: Record<string, Artifact>; diagnostics?: Diagnostic[] }>(
+    "get_point", { id: run.id, index },
+  );
+  return { run: { ...run, ...point }, pointIndex: index };
+}
+
+function route(intent: Intent) {
+  const params = new URLSearchParams();
+  if (intent.run) params.set("run", intent.run);
+  if (intent.source !== undefined) params.set("source", intent.source);
+  if (intent.recipe) params.set("recipe", intent.recipe);
+  if (intent.line) params.set("line", String(intent.line));
+  if (intent.point !== undefined) params.set("point", String(intent.point));
+  return { pathname: "/", search: params.size ? `?${params}` : "" };
+}
+
+export function usePulseCompiler(savedRevision = 0) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [refreshVersion, refresh] = useState(0);
+  const [file, setFile] = useState<ProjectFile | null>(null);
+  const [path, setPath] = useState("");
+  const [recipe, setRecipe] = useState<Recipe | null>(null);
+  const [text, setText] = useState("");
+  const [point, setPoint] = useState(0);
+  const [result, setResult] = useState<Result | null>(null);
+  const currentResult = useRef(result);
+  currentResult.current = result;
+  const [busy, setBusy] = useState(false);
+  const [pendingRun, setPendingRun] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [settledSearch, setSettledSearch] = useState<string>();
+  const [externalLine, setExternalLine] = useState(0);
+  const [snapshot, setSnapshot] = useState("");
+  const [requestedPath, setRequestedPath] = useState(searchIntent(location.search).source ?? "");
+  const active = useRef<{ id?: string; context: string } | null>(null);
+  const contextRef = useRef("");
+  const mounted = useRef(false);
+  const lastAttempt = useRef("");
+  const latestText = useRef("");
+  const pendingWrites = useRef(new Set<string>());
+  const openedRoute = useRef<{ catalog: Catalog; search: string; refreshVersion: number; savedRevision: number } | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    const unload = (event: BeforeUnloadEvent) => {
+      if (drafts.size) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", unload);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("beforeunload", unload);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => refresh((version) => version + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  useEffect(() => {
+    let use = true;
+    Promise.all([
+      rpc<Workspace>("workspace"),
+      rpc<RecipeItem[]>("list_recipes"),
+      rpc<Array<{ path: string }>>("list_files"),
+    ]).then(([workspace, recipes, files]) => {
+      if (!use) return;
+      const registered = new Set(recipes.flatMap((item) => item.source ? [item.source] : []));
+      const paths = files.filter((item) => registered.has(item.path) || filesMatch(item.path)).map((item) => item.path);
+      const next = { workspace, recipes, paths };
+      setCatalog((old) => JSON.stringify(old) === JSON.stringify(next) ? old : next);
+    }).catch((reason) => {
+      if (use) {
+        setError(describeError(reason));
+        setLoading(false);
+      }
+    });
+    return () => { use = false; };
+  }, [refreshVersion, savedRevision]);
+
+  useEffect(() => {
+    if (!catalog || location.pathname !== "/") return;
+    const opened = openedRoute.current;
+    if (opened?.catalog === catalog && opened.search === location.search &&
+        opened.refreshVersion === refreshVersion && opened.savedRevision === savedRevision) return;
+    let use = true;
+    let sourceLoaded = false;
+    const search = location.search;
+    const intent = searchIntent(location.search);
+    if (opened?.search !== location.search) setLoading(true);
+    setError("");
+    setNotice("");
+    setExternalLine(intent.line ?? 0);
+    async function load(loadedCatalog: Catalog) {
+      const { recipes, workspace, paths } = loadedCatalog;
+      const defaultRecipe = recipes.find((item) => item.path === workspace.default_recipe) ?? recipes[0];
+      const pinned = intent.run !== undefined ? await rpc<Run>("get_run", { id: intent.run }) : null;
+      const recipeItem = recipes.find((item) => item.path === intent.recipe);
+      if (intent.recipe !== undefined && !recipeItem) throw new Error(`Experiment not found: ${intent.recipe || "(empty path)"}`);
+      if (intent.source !== undefined && recipeItem && recipeItem.source !== intent.source) {
+        throw new Error("The requested source does not belong to this experiment.");
+      }
+      const requested = intent.source ?? pinned?.recipe?.routine.source ?? recipeItem?.source ??
+        (paths.includes(lastSource) ? lastSource : defaultRecipe?.source ?? paths.find(sourceMatch));
+      const candidate = [recipeItem, defaultRecipe, ...recipes].find((item) => item?.source === requested);
+      const selected = candidate && !pinned ? await rpc<Recipe>("read_recipe", { path: candidate.path }) : null;
+      const gate = selected?.recipe.routine.kind ?? pinned?.recipe?.routine.kind;
+      const saved = requested && gate !== "packed" && !binaryInput(requested)
+        ? await rpc<ProjectFile>(pinned ? "read_snapshot_file" : "read_file",
+          pinned ? { path: requested, id: pinned.id } : { path: requested })
+        : null;
+      if (!use) return;
+      const draft = requested && !pinned ? drafts.get(requested) : undefined;
+      const nextText = draft?.text ?? saved?.text ?? "";
+      const activePath = requested ?? "";
+      const context = `${activePath}\0${selected?.path ?? ""}\0${pinned?.id ?? ""}\0${pinned ? intent.point ?? "" : ""}`;
+      const sameContext = contextRef.current === context;
+      contextRef.current = context;
+      latestText.current = nextText;
+      setFile(draft?.file ?? saved);
+      setText(nextText);
+      setPath(activePath);
+      setRequestedPath(activePath);
+      setSnapshot(pinned?.id ?? "");
+      setRecipe(selected);
+      if (!sameContext) {
+        setPoint(pinned?.point_index ?? 0);
+        setResult(null);
+      } else if (selected) {
+        setPoint((current) => Math.min(current, pointCount(selected) - 1));
+      }
+      if (draft && saved && draft.file.revision !== saved.revision) {
+        setNotice("The working file changed while this draft was open. Reload before saving or compiling it.");
+      }
+      if (!pinned && requested) lastSource = requested;
+      sourceLoaded = true;
+      setSettledSearch(search);
+      setLoading(false);
+      if (sameContext && currentResult.current) {
+        openedRoute.current = { catalog: loadedCatalog, search: location.search, refreshVersion, savedRevision };
+        return;
+      }
+      const runs = pinned ? [] : await rpc<Run[]>("list_runs");
+      const recent = pinned ?? runs.find((run) =>
+        run.recipe_path === candidate?.path && run.status === "succeeded" &&
+        run.recipe?.routine.source === requested && run.action === "compile" && !run.editor_draft,
+      ) ?? runs.find((run) =>
+        run.recipe_path === candidate?.path && run.status === "succeeded" && run.recipe?.routine.source === requested,
+      );
+      if (recent && use && !active.current && contextRef.current === context) {
+        const recorded = await recordedResult(pinned ?? await rpc<Run>("get_run", { id: recent.id }), pinned ? intent.point : undefined);
+        if (use && !active.current && contextRef.current === context) setResult(recorded);
+      }
+      if (use && contextRef.current === context) openedRoute.current = { catalog: loadedCatalog, search: location.search, refreshVersion, savedRevision };
+    }
+    load(catalog).catch((reason) => {
+      if (use) {
+        if (!sourceLoaded) {
+          contextRef.current = "";
+          latestText.current = "";
+          setFile(null);
+          setPath("");
+          setRequestedPath("");
+          setRecipe(null);
+          setText("");
+          setSnapshot("");
+          setPoint(0);
+          setResult(null);
+          setSettledSearch(search);
+        }
+        setError(describeError(reason));
+        setLoading(false);
+      }
+    });
+    return () => { use = false; };
+  }, [catalog, location.pathname, location.search, refreshVersion, savedRevision]);
+
+  const edit = useCallback((value: string) => {
+    if (!file || snapshot) return;
+    latestText.current = value;
+    setText(value);
+    if (file.text === value && !pendingWrites.current.has(file.path)) drafts.delete(file.path);
+    else drafts.set(file.path, { file, text: value });
+  }, [file, snapshot]);
+
+  const save = useCallback(async () => {
+    if (!file || snapshot || file.text === latestText.current || pendingWrites.current.has(file.path)) return;
+    const context = contextRef.current;
+    pendingWrites.current.add(file.path);
+    try {
+      const submittedText = latestText.current;
+      const saved = await rpc<ProjectFile>("write_file", { path: file.path, text: submittedText, revision: file.revision });
+      const nextText = drafts.get(file.path)?.text ?? submittedText;
+      if (nextText === saved.text) drafts.delete(file.path);
+      else drafts.set(file.path, { file: saved, text: nextText });
+      if (context === contextRef.current && mounted.current) {
+        setFile(saved);
+        setNotice(`Saved ${file.path}`);
+        setError("");
+      }
+    } catch (reason) {
+      if (context === contextRef.current && mounted.current) setError(describeError(reason));
+      const draft = drafts.get(file.path);
+      if (draft && draft.text === draft.file.text) drafts.delete(file.path);
+    } finally {
+      pendingWrites.current.delete(file.path);
+    }
+  }, [file, snapshot]);
+
+  const editGenerated = useCallback(async (draft: { path: string; text: string }) => {
+    const existing = drafts.get(draft.path);
+    if (existing && existing.text !== draft.text && !window.confirm("Replace the current source draft with the generated text?")) return false;
+    try {
+      const saved = draft.path === file?.path && !snapshot ? file : await rpc<ProjectFile>("read_file", { path: draft.path });
+      drafts.set(draft.path, { file: saved, text: draft.text });
+      if (saved.path === path && !snapshot) edit(draft.text);
+      else navigate(route({ source: saved.path }));
+      return true;
+    } catch (reason) {
+      setError(describeError(reason));
+      return false;
+    }
+  }, [edit, file, path, snapshot, navigate]);
+
+  const loadBuilderResult = useCallback(async (id: string) => {
+    try {
+      const run = await rpc<Run>("get_run", { id });
+      const result = await recordedResult(run);
+      const source = run.recipe?.routine.source;
+      if (source && source !== path) navigate(route({ source, run: id }));
+      else setResult(result);
+    } catch (reason) {
+      setError(describeError(reason));
+    }
+  }, [navigate, path]);
+
+  const selectPath = useCallback((source: string) => {
+    setRequestedPath(source);
+    navigate(route({ source }));
+  }, [navigate]);
+
+  const openCreatedSource = useCallback((created: ProjectFile) => {
+    setCatalog((current) => current ? {
+      ...current,
+      paths: [...new Set([...current.paths, created.path])].sort(),
+    } : current);
+    refresh((version) => version + 1);
+    selectPath(created.path);
+  }, [selectPath]);
+
+  const openSavedRecipe = useCallback((saved: Recipe) => {
+    const { name, routine } = saved.recipe;
+    const summary = { path: saved.path, name, source: routine.source, kind: routine.kind };
+    setCatalog((current) => current ? {
+      ...current,
+      recipes: [...current.recipes.filter((entry) => entry.path !== saved.path), summary]
+        .sort((a, b) => a.path.localeCompare(b.path)),
+      paths: [...new Set([...current.paths, routine.source])].sort(),
+    } : current);
+    refresh((version) => version + 1);
+    navigate(route({ source: routine.source, recipe: saved.path }));
+  }, [navigate]);
+
+  const dirty = Boolean(file && !snapshot && file.text !== text);
+  const supportsDraft = Boolean(recipe && draftKinds.has(recipe.recipe.routine.kind));
+  const routeLoading = Boolean(catalog) && location.pathname === "/" && settledSearch !== location.search;
+  const canCompile = Boolean(recipe && location.pathname === "/" && !routeLoading && !loading && !snapshot && (!dirty || supportsDraft));
+  const compileKey = recipe ? JSON.stringify([recipe.path, recipe.revision, point, file?.revision, text]) : "";
+
+  const compile = useCallback(async () => {
+    if (!recipe || !canCompile || active.current) return;
+    const request = { context: contextRef.current, id: undefined as string | undefined };
+    active.current = request;
+    lastAttempt.current = compileKey;
+    const capturedText = latestText.current;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const params = { path: recipe.path, revision: recipe.revision, point_index: point };
+      let run = file && supportsDraft
+        ? await rpc<Run>("compile_source", {
+          ...params, source: file.path, text: capturedText, source_revision: file.revision,
+        })
+        : await rpc<Run>("submit", { ...params, action: "compile" });
+      request.id = run.id;
+      if (mounted.current) setPendingRun(run.id);
+      while (activePhases.has(run.status) && mounted.current) {
+        await pause();
+        run = await rpc<Run>("get_run", { id: run.id });
+      }
+      if (!mounted.current || request.context !== contextRef.current) return;
+      const savedResult = await recordedResult(run);
+      if (mounted.current && request.context === contextRef.current) setResult({ ...savedResult, draftText: capturedText });
+    } catch (reason) {
+      if (mounted.current && request.context === contextRef.current) setError(describeError(reason));
+    } finally {
+      active.current = null;
+      if (mounted.current) {
+        setBusy(false);
+        setPendingRun("");
+      }
+    }
+  }, [recipe, canCompile, compileKey, file, point, supportsDraft]);
+
+  const cancel = useCallback(async () => {
+    if (!active.current?.id) return;
+    try {
+      await rpc<Run>("cancel_run", { id: active.current.id });
+    } catch (reason) {
+      if (mounted.current) setError(describeError(reason));
+    }
+  }, []);
+
+  const reload = useCallback(() => {
+    if (dirty && !window.confirm("Discard this draft and reload the working file?")) return;
+    drafts.delete(path);
+    refresh((value) => value + 1);
+  }, [dirty, path]);
+
+  const shownRecipes = (catalog?.recipes ?? []).filter((item) => item.source === path);
+  const selection = {
+    paths: catalog?.paths ?? [], draftPaths: [...drafts.keys()], selectedPath: requestedPath, path, snapshot, text,
+    dirty, loading: loading || routeLoading, externalLine, error, notice, canCompile, compileKey, busy, pendingRun, revision: file?.revision,
+    result, recipe, recipes: shownRecipes, allRecipes: catalog?.recipes ?? [],
+    hardware: Object.keys(catalog?.workspace.hardware_backends ?? {}),
+    requiresSave: Boolean(recipe && dirty && !supportsDraft),
+    point, points: pointCount(recipe), lastAttempt,
+  };
+
+  return {
+    ...selection, edit, save, selectPath, openCreatedSource, openSavedRecipe,
+    selectRecipe: (recipe: string) => navigate(route({ recipe })),
+    selectPoint: (value: number) => setPoint(value),
+    showSource: (source: string, line: number, run?: string) => navigate(route({ source, line, run })),
+    showController: (run: Run, pointIndex?: number) => navigate({
+      pathname: "/run",
+      search: `?run=${encodeURIComponent(run.id)}${pointIndex === undefined ? "" : `&point=${pointIndex}`}`,
+      hash: "recorded-run",
+    }),
+    compile, cancel, reload, editGenerated, loadBuilderResult,
+  };
+}
+
+function searchIntent(search: string): Intent {
+  const params = new URLSearchParams(search);
+  return {
+    run: params.get("run") ?? undefined,
+    source: params.get("source") ?? undefined,
+    recipe: params.get("recipe") ?? undefined,
+    line: Number(params.get("line")) || undefined,
+    point: params.has("point") ? Number(params.get("point")) : undefined,
+  };
+}
