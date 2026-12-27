@@ -379,6 +379,7 @@ struct Timing {
     kind: &'static str,
     start: i64,
     duration: Option<i64>,
+    sequence: usize,
 }
 
 impl Timing {
@@ -389,7 +390,7 @@ impl Timing {
 
 fn by_place(events: impl IntoIterator<Item = ValidationEvent>) -> BTreeMap<Place, Vec<Timing>> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for event in events {
+    for (sequence, event) in events.into_iter().enumerate() {
         let (place, kind) = match event.kind.as_str() {
             "drive" | "play" => (Place::Line(event.line), "play"),
             "readout" => (Place::Line(event.line), "readout"),
@@ -401,6 +402,7 @@ fn by_place(events: impl IntoIterator<Item = ValidationEvent>) -> BTreeMap<Place
             kind,
             start: event.start_cycles,
             duration: event.duration_cycles,
+            sequence,
         });
     }
     groups
@@ -496,7 +498,10 @@ fn check_limits(
         }
     }
     let instruction = limits.instruction_cycles.unwrap_or(1);
-    for (place, events) in emitted {
+    // Check lines in the order the backend first emitted an event on them.
+    let mut lines = emitted.iter().collect::<Vec<_>>();
+    lines.sort_unstable_by_key(|(_, events)| events[0].sequence);
+    for (place, events) in lines {
         if toned.contains(place) {
             continue;
         }
