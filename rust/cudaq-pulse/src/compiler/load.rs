@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CompileMetrics, Schedule, Scheduled, link_names};
+use super::{CompileMetrics, Schedule, ScheduleTarget, Scheduled};
 use crate::module::TargetControllerLimits;
 use crate::{
     Error, ErrorCode, ErrorKind, LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind,
@@ -182,13 +182,12 @@ fn load_entry(
     Ok((
         Scheduled {
             module: Arc::new(module),
-            target: target.clone(),
             callback_source: None,
             metrics,
             schedule,
             clock_ghz: target.clock_ghz(),
             detectors: target.single_controller_detectors().map(Arc::new),
-            link_names: link_names(target),
+            target: ScheduleTarget::new(target),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
             acquisition_timing: target.acquisition_timing.clone(),

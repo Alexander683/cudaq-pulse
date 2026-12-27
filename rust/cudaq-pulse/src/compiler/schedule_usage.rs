@@ -106,7 +106,8 @@ impl Scheduled {
 
         let detail = self.detail()?;
         let duration_cycles = self.duration_cycles()?;
-        let control = self.target.export_control_system();
+        let target = self.target();
+        let control = target.export_control_system();
         let mut pulses_by_line = vec![Vec::new(); detail.lines.len()];
         for pulse in &detail.pulses {
             if pulse.kind == PulseKind::Probe {
@@ -132,8 +133,7 @@ impl Scheduled {
                 let rate = &control["controllers"][owner]["samples_per_controller_cycle"];
                 [rate[0].as_u64().unwrap_or(1), rate[1].as_u64().unwrap_or(1)]
             });
-            let delay = self
-                .target
+            let delay = target
                 .native_control()
                 .line_delay_cycles(role == LineRole::Readout, qudit);
             let mut busy_cycles = 0_i64;
@@ -165,7 +165,7 @@ impl Scheduled {
             });
         }
         lines.sort_by_key(|row| (row.qudit, row.role));
-        let limits = TargetControllerLimits::for_target(&self.target);
+        let limits = TargetControllerLimits::for_target(target);
         let (controller_violations, controller_violation_count) =
             match check_schedule(&self.module, self.schedule.readout_latency, limits.as_ref()) {
                 Ok(()) => (Vec::new(), 0),
