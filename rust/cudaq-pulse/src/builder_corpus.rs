@@ -70,6 +70,31 @@ fn decoder_messages_match_python_packed_words() -> BuildResult<()> {
 }
 
 #[test]
+fn scalar_classical_wait_reuses_the_timed_reply() -> BuildResult<()> {
+    let mut builder = KernelBuilder::new(2.0)?;
+    let mut function = ClassicalFunction::new("scalar", 40.0);
+    function.args = vec![ClassicalType::F64];
+    function.results = vec![ClassicalType::F64];
+    let number = [0.1.into()];
+    let arguments = [ClassicalArgument::Numbers(&number)];
+    for _ in 0..2 {
+        let mut request = builder.submit_classical(&function, &arguments)?;
+        let answer = builder.wait_classical(&mut request, Some(12.0))?;
+        let after_wait = builder.op_count();
+        let repeated = builder.wait_classical(&mut request, Some(12.0))?;
+        assert_eq!(builder.op_count(), after_wait);
+        for reply in [answer, repeated] {
+            assert!(reply.in_time.is_some());
+            assert!(matches!(
+                reply.answers.as_slice(),
+                [ClassicalAnswer::Number(_)]
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn decoder_keys_are_reserved_for_matching_message_versions() -> BuildResult<()> {
     let mut builder = KernelBuilder::new(2.0)?;
     let mut corrections = ClassicalFunction::new("user_function", 100.0);
