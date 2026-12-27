@@ -13,12 +13,24 @@ use syn::{
     visit_mut::{self, VisitMut},
 };
 
+mod classical_cost;
 mod component;
 mod counted;
 mod implicit;
 mod joined;
 mod operation_profile;
 mod patterns;
+
+/// Derive a static controller cost summary from a classical function's body.
+#[proc_macro_attribute]
+pub fn classical_cost(attribute: TokenStream, input: TokenStream) -> TokenStream {
+    let summary = parse_macro_input!(attribute as Ident);
+    let function = parse_macro_input!(input as ItemFn);
+    match classical_cost::expand(summary, function) {
+        Ok(output) => output.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
 
 /// Generate a measured variant of a fixed arithmetic callback for the frontend.
 #[doc(hidden)]

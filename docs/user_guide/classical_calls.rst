@@ -1002,6 +1002,9 @@ What it costs the controller
    limits from those summaries, as well as the link and processor traffic.
    ``violations`` includes those numeric diagnostics alongside unsupported
    operations and fixed-cost diagnostics from the supplied summaries.
+   In Rust, ``#[classical_cost(estimate_cost)]`` generates an ``estimate_cost()``
+   summary for a callback with scalar arithmetic, branches, and literal-range
+   loops. Pass that summary to ``controller_usage_with_costs``.
    ``controllers`` groups processors by controller. A function assigned to a
    processor can use code and state storage even when its calls per shot are zero.
 
