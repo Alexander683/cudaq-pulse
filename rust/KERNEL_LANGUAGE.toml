@@ -206,9 +206,10 @@ status = "pending"
 
 [constructs.classical_calls]
 python = "Classical calls: list lengths, fixed lengths, dispatch keys, external, timeouts, random_index, between-shot loops"
-source = "classical_calls.rst:68-200, :632-700"
-rust = "ClassicalFn builder with Bits<N>, Length<T, N>, .external(), Pending::result(timeout), random_index(n)"
+source = "classical_calls.rst:76-218, :735-759"
+rust = "ClassicalFunction declares each compiled version's wire lengths and dispatch route. Bare submit_classical and wait_classical support external handlers, discarded replies, blocking waits and timeouts. ParameterStore drives compiled-once runs between updates. On-device random_index metadata and runtime support remain pending."
 status = "pending"
+test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots; rust/cudaq-pulse/tests/emulation.rs::blocking_replies_and_discarded_answers_match_python; rust/cudaq-pulse/tests/system_corpus.rs::controller_resources_match_python; docs/rust/user_guide/classical_calls.rs::main"
 
 [constructs.source_diagnostics]
 python = "Errors carry kernel source lines; misspelled ops get suggestions"

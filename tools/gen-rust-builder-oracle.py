@@ -219,6 +219,33 @@ def classical_answer(q):
         drive(d, square(20, 0.2))
 
 
+@pulse.classical(max_latency_ns=100.0)
+def flip(outcomes: pulse.Bits) -> pulse.Bits:
+    return [outcome ^ 1 for outcome in outcomes]
+
+
+@pulse.classical.external(max_latency_ns=80.0)
+def external_pair(
+    bits: pulse.Length[pulse.Bits, 1], counts: pulse.Length[list[int], 2]
+) -> tuple[float, pulse.Length[pulse.Bits, 1]]:
+    return float(), bits
+
+
+@pulse.kernel
+def classical_signatures(q, wrong_length):
+    r = get_readout_line(q)
+    probe = square(40, 0.05)
+    first = readout(r, probe)
+    second = readout(r, probe)
+    third = readout(r, probe)
+    flip.submit([first])
+    flip.submit([first, second, third]).result()
+    if wrong_length:
+        external_pair.submit([first, second], [7, 11]).result()
+    else:
+        external_pair.submit([first], [7, 11]).result()
+
+
 @pulse.kernel
 def selected_amplitude(q):
     d = get_drive_line(q)
@@ -734,6 +761,8 @@ def timed_period(q0, q1):
         "complex_baseband": oracle(complex_baseband, [target.qudit("Z2")], target),
         "classical_calls_declaration": declaration_oracle(_unpickled_version(decode, 1), 0),
         "classical_answer": oracle(classical_answer, [target.qudits[0]], target),
+        "classical_signatures": oracle(classical_signatures, [head, False], target),
+        "classical_signature_wrong_length": oracle(classical_signatures, [head, True], target),
         "decoder_messages": oracle(decoder_messages, [target.qudits[0]], target),
         "selected_amplitude": oracle(selected_amplitude, [target.qudits[0]], target),
         "joined_amplitude": oracle(joined_amplitude, [target.qudits[0]], target),
