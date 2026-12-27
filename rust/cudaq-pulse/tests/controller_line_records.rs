@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeMap;
+
+use cudaq_pulse::{
+    controller::{
+        DriveLine, DriveLineOptions, LineOptions, ReadoutLine, ReadoutReturnDelay, ReadoutSource,
+    },
+    system::QuantumSystem,
+};
+use serde_json::{Value, json};
+
+#[test]
+fn drive_and_readout_records_match_python_system_files() {
+    let python: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))
+    .unwrap();
+    let drive = [
+        DriveLine::new([0], DriveLineOptions::default()).unwrap(),
+        DriveLine::new(
+            [1],
+            DriveLineOptions {
+                line: LineOptions {
+                    delay_ns: 4.0,
+                    name: Some("ef".into()),
+                    transition: Some([1, 2]),
+                    max_instructions: Some(12),
+                    ..LineOptions::default()
+                },
+                amplitude_scale_rad_per_ns: Some(0.15),
+                max_slew_per_ns: Some(f64::INFINITY),
+                max_frequency_offset_hz: Some(0.0),
+                reaches_moving: true,
+                feedback_from: Some(vec![
+                    ReadoutSource::Name("feed".into()),
+                    ReadoutSource::Qudit(1),
+                    ReadoutSource::Name("feed".into()),
+                ]),
+                ..DriveLineOptions::default()
+            },
+        )
+        .unwrap(),
+        DriveLine::new(
+            [2, 3],
+            DriveLineOptions {
+                line: LineOptions {
+                    max_concurrent_tones: 2,
+                    ..LineOptions::default()
+                },
+                ..DriveLineOptions::default()
+            },
+        )
+        .unwrap(),
+        DriveLine::new(
+            [4, 5],
+            DriveLineOptions {
+                line: LineOptions {
+                    name: Some("global".into()),
+                    ..LineOptions::default()
+                },
+                broadcast: true,
+                frequency_hz: Some(5.1e9),
+                ..DriveLineOptions::default()
+            },
+        )
+        .unwrap(),
+    ];
+    let readout = [
+        ReadoutLine::new(
+            [1],
+            LineOptions::default(),
+            Some(ReadoutReturnDelay::Uniform(9.0)),
+        )
+        .unwrap(),
+        ReadoutLine::new(
+            [2, 3],
+            LineOptions {
+                delay_ns: 2.5,
+                max_concurrent_tones: 2,
+                name: Some("feed".into()),
+                transition: Some([0, 2]),
+                max_instructions: Some(16),
+            },
+            Some(ReadoutReturnDelay::PerQudit(BTreeMap::from([(2, 15.0)]))),
+        )
+        .unwrap(),
+        ReadoutLine::new(
+            [4, 5],
+            LineOptions::default(),
+            Some(ReadoutReturnDelay::PerQudit(BTreeMap::from([
+                (4, 8.0),
+                (5, 8.0),
+            ]))),
+        )
+        .unwrap(),
+    ];
+    let lines = json!({
+        "drive_lines": drive.iter().map(DriveLine::as_dict).collect::<Vec<_>>(),
+        "readout_lines": readout.iter().map(ReadoutLine::as_dict).collect::<Vec<_>>(),
+    });
+    assert_eq!(lines, python);
+    assert_eq!(
+        readout[1].return_delay_ns(),
+        &BTreeMap::from([(2, 15.0), (3, 0.0)])
+    );
+
+    let qudits = (0..6)
+        .map(|index| {
+            json!({"index": index, "frequency_hz": 5.0e9, "anharmonicity_hz": -2.0e8,
+                   "t1_us": 0.0, "t2_star_us": 0.0})
+        })
+        .collect::<Vec<_>>();
+    let system = QuantumSystem::from_dict(&json!({
+        "format": "cudaq-pulse.system/1",
+        "name": "physical controller lines",
+        "qudits": qudits,
+        "control_system": {"controllers": [lines]},
+    }))
+    .unwrap();
+    for (index, expected) in drive.into_iter().enumerate() {
+        assert_eq!(
+            system.controller_drive_line(0, index).unwrap(),
+            Some(expected)
+        );
+    }
+    for (index, expected) in readout.into_iter().enumerate() {
+        assert_eq!(
+            system.controller_readout_line(0, index).unwrap(),
+            Some(expected)
+        );
+    }
+    assert!(system.controller_drive_line(0, 4).unwrap().is_none());
+    assert!(system.controller_readout_line(1, 0).unwrap().is_none());
+}
+
+#[test]
+fn malformed_physical_lines_are_refused() {
+    for record in [
+        json!(-1),
+        json!({"qudits": [1, true]}),
+        json!({"qudits": [1, 1]}),
+        json!({"qudits": [1, 2], "max_concurrent_tones": 3}),
+        json!({"qudit": 1, "delay_ns": -2}),
+        json!({"qudit": 1, "transition": [2, 1]}),
+        json!({"qudits": [1], "broadcast": true}),
+        json!({"qudits": [1, 2], "frequency_hz": 5e9}),
+        json!({"qudit": 1, "max_slew_per_ns": 0}),
+        json!({"qudit": 1, "max_frequency_offset_hz": "-inf"}),
+        json!({"qudit": 1, "max_instructions": 0}),
+        json!({"qudit": 1, "feedback_from": [-1]}),
+    ] {
+        assert!(DriveLine::from_dict(&record).is_err(), "{record}");
+    }
+    for record in [
+        json!({"qudits": [1, 2], "broadcast": true}),
+        json!({"qudit": 1, "max_slew_per_ns": "inf"}),
+        json!({"qudit": 1, "return_delay_ns": {"2": 8}}),
+        json!({"qudit": 1, "return_delay_ns": -1}),
+    ] {
+        assert!(ReadoutLine::from_dict(&record).is_err(), "{record}");
+    }
+}

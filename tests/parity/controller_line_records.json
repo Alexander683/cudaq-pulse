@@ -1,0 +1,70 @@
+{
+  "drive_lines": [
+    0,
+    {
+      "qudit": 1,
+      "delay_ns": 4.0,
+      "name": "ef",
+      "transition": [
+        1,
+        2
+      ],
+      "amplitude_scale_rad_per_ns": 0.15,
+      "max_slew_per_ns": "inf",
+      "max_frequency_offset_hz": 0.0,
+      "reaches_moving": true,
+      "max_instructions": 12,
+      "feedback_from": [
+        "feed",
+        1
+      ]
+    },
+    {
+      "qudits": [
+        2,
+        3
+      ],
+      "max_concurrent_tones": 2
+    },
+    {
+      "qudits": [
+        4,
+        5
+      ],
+      "broadcast": true,
+      "frequency_hz": 5100000000.0,
+      "name": "global"
+    }
+  ],
+  "readout_lines": [
+    {
+      "qudit": 1,
+      "return_delay_ns": 9.0
+    },
+    {
+      "qudits": [
+        2,
+        3
+      ],
+      "max_concurrent_tones": 2,
+      "delay_ns": 2.5,
+      "name": "feed",
+      "transition": [
+        0,
+        2
+      ],
+      "max_instructions": 16,
+      "return_delay_ns": {
+        "2": 15.0,
+        "3": 0.0
+      }
+    },
+    {
+      "qudits": [
+        4,
+        5
+      ],
+      "return_delay_ns": 8.0
+    }
+  ]
+}
