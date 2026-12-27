@@ -295,7 +295,12 @@ def dataclass_keyword_options(members: dict[str, ast.stmt]) -> set[str]:
     return options
 
 
-def strict_inventory(
+def strict_inventory(root: Path, public: set[str]) -> dict[str, set[str]]:
+    definitions, aliases = source_index(root)
+    return inventory_from_index(definitions, aliases, public)
+
+
+def inventory_from_index(
     definitions: dict[str, ast.stmt], aliases: dict[str, str], public: set[str]
 ) -> dict[str, set[str]]:
     inventory = {key: set() for key in ("members", "options", "errors", "repr")}
@@ -775,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"{PARITY}: missing [symbols] table")
         public = public_names(root)
         definitions, aliases = source_index(root)
-        inventory = strict_inventory(definitions, aliases, public)
+        inventory = inventory_from_index(definitions, aliases, public)
         errors = check_symbols(
             public, symbols, additional_names=inventory["members"] | inventory["errors"]
         )
