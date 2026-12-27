@@ -12,16 +12,16 @@ use super::{CompileError, CompileOptions, Schedule, Scheduled, check_schedule, c
 use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, SiteKind,
     SiteLineRole, SiteTree, Target,
-    exposure::{IdleInterval, flat_idle_intervals},
+    exposure::{IdleInterval, fixed_idle_intervals},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
 
 /// Record a fill using the supplied target, physical carrier, and window length in cycles.
 /// A bare `#[kernel]` function taking `(carrier: i64, window_cycles: i64)` fits this callback.
-/// The returned kernel must use that target and fit fixed drives and waits within the
-/// window. Ordinary drive fills may use additional idle drive lines. An active
-/// reset can use the selected carrier's drive and readout lines.
+/// The returned kernel must use that target and fit its fixed operations within
+/// the window. Drive fills can borrow other idle drive lines. A reading fill
+/// can use held drive and readout lines and send unanswered classical requests.
 pub type IdleFill<'a> =
     dyn for<'target> Fn(&'target Target, i64, i64) -> BuildResult<Kernel<'target>> + 'a;
 
@@ -94,13 +94,13 @@ pub enum IdleWindowStatus {
     Leading,
     /// The rule excludes idle time after the carrier's last operation.
     Trailing,
-    /// The callback produced no drives.
+    /// The callback produced no drives or readouts.
     EmptyFill,
     /// The readout fill does not fit in the available window.
     ReadoutDoesNotFit,
-    /// The selected carrier's readout line is unavailable in the window.
+    /// A readout line used by the fill is unavailable in the window.
     ReadoutUnavailable,
-    /// A reset would change authored timing or violate a controller limit.
+    /// A reading fill would change authored timing or violate a controller limit.
     ResetRefused,
     /// Another carrier used by the fill is busy during part of the window.
     OtherCarrierBusy(i64),
@@ -120,7 +120,7 @@ pub struct IdleColour {
 pub struct IdleWindow {
     pub interval: IdleInterval,
     pub status: IdleWindowStatus,
-    /// Absolute cycle at which the recorded fill starts, when it placed drives.
+    /// Absolute cycle at which the recorded fill starts, when it placed operations.
     pub fill_start_cycles: Option<i64>,
     /// The colour of a placed staggered fill.
     pub colour: Option<IdleColour>,
@@ -192,6 +192,7 @@ struct RecordedFill {
     pulses: usize,
     readout: bool,
     other_qudits: BTreeSet<i64>,
+    readout_qudits: BTreeSet<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -281,7 +282,11 @@ impl Scheduled {
         }
         let duration = self.duration_cycles()?;
         let authored = self.module.site_tree()?;
-        let intervals = flat_idle_intervals(&authored, min_cycles, None)?;
+        let authored_branches = authored
+            .sites
+            .iter()
+            .any(|site| matches!(site.kind, SiteKind::Branch { .. }));
+        let intervals = fixed_idle_intervals(&authored, min_cycles, None, true)?;
         let colours = staggered
             .map(|(system, staggered)| {
                 let allowed = authored
@@ -314,8 +319,6 @@ impl Scheduled {
                 .zip(colour)
                 .map(|((_, rule), colour)| Fill::Staggered(rule.fill, colour.index))
                 .or_else(|| rule.fill.map(Fill::Ordinary));
-            let leading = span.start_cycles == 0;
-            let trailing = span.end_cycles == duration;
             let split_points = syncs
                 .get(&span.qudit)
                 .into_iter()
@@ -335,6 +338,9 @@ impl Scheduled {
                 if end - interval.start_cycles < rule.threshold_cycles {
                     continue;
                 }
+                let leading = if authored_branches { interval } else { span }.start_cycles == 0;
+                let trailing =
+                    if authored_branches { interval } else { span }.end_cycles == duration;
                 let (mut status, mut placement) = match fill {
                     _ if leading && !rule.leading => (IdleWindowStatus::Leading, None),
                     _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None),
@@ -342,7 +348,13 @@ impl Scheduled {
                     Some(fill) => record(target, interval, rule.align, fill)?,
                 };
                 if let Some(fill) = &placement {
-                    if fill.readout && !readout_available(&authored, interval, &readout_syncs) {
+                    if fill.readout_qudits.iter().any(|&qudit| {
+                        !readout_available(
+                            &authored,
+                            IdleInterval { qudit, ..interval },
+                            &readout_syncs,
+                        )
+                    }) {
                         status = IdleWindowStatus::ReadoutUnavailable;
                         placement = None;
                     } else if let Err(busy) = claim_fill_lines(
@@ -378,14 +390,14 @@ impl Scheduled {
         }
         let fills: Vec<_> = recorded.iter().map(|(_, fill)| fill).collect();
         let schedule = match self.place_idle_fills(target, &authored, duration, &fills) {
-            Err(error) if fills.iter().any(|fill| fill.readout) && reset_refused(&error) => {
+            Err(error) if fills.iter().any(|fill| fill.readout) && reading_fill_refused(&error) => {
                 let mut accepted: Vec<_> = fills.into_iter().filter(|fill| !fill.readout).collect();
                 let mut schedule = self.place_idle_fills(target, &authored, duration, &accepted)?;
                 for (index, fill) in recorded.iter().filter(|(_, fill)| fill.readout) {
                     accepted.push(fill);
                     match self.place_idle_fills(target, &authored, duration, &accepted) {
                         Ok(placed) => schedule = placed,
-                        Err(error) if reset_refused(&error) => {
+                        Err(error) if reading_fill_refused(&error) => {
                             accepted.pop();
                             windows[*index].status = IdleWindowStatus::ResetRefused;
                             windows[*index].fill_start_cycles = None;
@@ -445,7 +457,7 @@ impl Scheduled {
     }
 }
 
-fn reset_refused(error: &IdleReplacementError) -> bool {
+fn reading_fill_refused(error: &IdleReplacementError) -> bool {
     match error {
         IdleReplacementError::Native(error) => matches!(
             error.kind(),
@@ -639,14 +651,30 @@ fn record(
         ..Default::default()
     };
     let donor = compile(&kernel, &options)?.lower(&[])?;
-    let fill_duration = donor.duration_cycles()?;
     let tree = donor.module.site_tree()?;
-    let active_reset = tree
+    let reads_out = tree
         .sites
         .iter()
         .any(|site| matches!(site.operation.as_str(), "readout" | "pulse.readout"));
+    // The submit may begin at the end of a reading fill's physical window.
+    let fill_duration = if reads_out {
+        tree.sites.iter().try_fold(0, |end, site| {
+            if !matches!(site.kind, SiteKind::Timed) {
+                return Ok(end);
+            }
+            site.start_cycles
+                .zip(site.duration_cycles)
+                .and_then(|(start, duration)| start.checked_add(duration))
+                .map(|stop| end.max(stop))
+                .ok_or(IdleReplacementError::InvalidFill(
+                    "a reading idle fill needs fixed timing",
+                ))
+        })?
+    } else {
+        donor.duration_cycles()?
+    };
     if fill_duration > length {
-        if active_reset {
+        if reads_out {
             return Ok((IdleWindowStatus::ReadoutDoesNotFit, None));
         }
         return Err(IdleReplacementError::InvalidFill(
@@ -655,18 +683,31 @@ fn record(
     }
     let mut drives = 0;
     let mut readouts = 0;
-    let mut branches = 0;
     let mut carriers = BTreeSet::new();
+    let mut readout_qudits = BTreeSet::new();
+    if reads_out {
+        for line in &tree.lines {
+            match (line.role, line.carrier) {
+                (SiteLineRole::Drive, Some(qudit)) => {
+                    carriers.insert(qudit);
+                }
+                (SiteLineRole::Readout, Some(qudit)) => {
+                    readout_qudits.insert(qudit);
+                }
+                _ => {
+                    return Err(IdleReplacementError::InvalidFill(
+                        "a reading idle fill needs ordinary drive and readout lines",
+                    ));
+                }
+            }
+        }
+    }
     for site in &tree.sites {
         let operation = site
             .operation
             .strip_prefix("pulse.")
             .unwrap_or(&site.operation);
-        if active_reset && matches!(site.kind, SiteKind::Sync(_)) {
-            continue;
-        }
-        if active_reset && matches!(site.kind, SiteKind::Branch { .. }) {
-            branches += 1;
+        if reads_out && matches!(site.kind, SiteKind::Sync(_) | SiteKind::Branch { .. }) {
             continue;
         }
         if !matches!(site.kind, SiteKind::Timed) || site.variable {
@@ -680,20 +721,14 @@ fn record(
             ));
         };
         match (line.role, line.carrier, operation) {
-            (SiteLineRole::Drive, Some(qudit), "drive" | "wait")
-                if !active_reset || qudit == carrier =>
-            {
+            (SiteLineRole::Drive, Some(qudit), "drive" | "wait") => {
                 carriers.insert(qudit);
                 drives += usize::from(operation == "drive");
             }
-            (SiteLineRole::Readout, Some(qudit), "readout") if active_reset && qudit == carrier => {
+            (SiteLineRole::Readout, Some(_), "readout") if reads_out => {
                 readouts += 1;
             }
-            _ if active_reset => {
-                return Err(IdleReplacementError::InvalidFill(
-                    "an idle reset must use its selected carrier's ordinary drive and readout lines",
-                ));
-            }
+            (SiteLineRole::Readout, Some(_), "wait") if reads_out => {}
             _ => {
                 return Err(IdleReplacementError::InvalidFill(
                     "idle fills support fixed drive-line pulses and waits",
@@ -701,23 +736,22 @@ fn record(
             }
         }
     }
-    if active_reset && (drives, readouts, branches) != (1, 1, 1) {
-        return Err(IdleReplacementError::InvalidFill(
-            "an idle reset needs one readout and one conditional drive",
-        ));
-    }
-    if !carriers.remove(&carrier) && !carriers.is_empty() {
+    if !carriers.remove(&carrier) && (reads_out || !carriers.is_empty()) {
         return Err(IdleReplacementError::InvalidFill(
             "an idle fill must use its selected carrier's drive line",
         ));
     }
-    if drives == 0 {
+    if drives + readouts == 0 {
         return Ok((IdleWindowStatus::EmptyFill, None));
     }
     let lines = std::iter::once(carrier)
         .chain(carriers.iter().copied())
         .map(|qudit| (qudit, LineRole::Drive))
-        .chain(active_reset.then_some((carrier, LineRole::Readout)));
+        .chain(
+            readout_qudits
+                .iter()
+                .map(|&qudit| (qudit, LineRole::Readout)),
+        );
     let grid = common_fill_grid(target, lines)?;
     let slack = length - fill_duration;
     let extra = match align {
@@ -739,8 +773,9 @@ fn record(
             end_cycles: interval.end_cycles,
             sites,
             pulses: drives + readouts,
-            readout: active_reset,
+            readout: reads_out,
             other_qudits: carriers,
+            readout_qudits,
         }),
     ))
 }
@@ -780,7 +815,17 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize) -> bo
     let mut updated = updated.into_iter();
     original.into_iter().all(|old| {
         updated.by_ref().any(|new| {
-            new.kind == old.kind
+            let same_kind = match (&old.kind, &new.kind) {
+                (
+                    SiteKind::Branch {
+                        then_arm: first,
+                        else_arm: second,
+                    },
+                    SiteKind::Branch { then_arm, else_arm },
+                ) => first.len() == then_arm.len() && second.len() == else_arm.len(),
+                _ => new.kind == old.kind,
+            };
+            same_kind
                 && new.operation == old.operation
                 && new.line == old.line
                 && new.tone == old.tone

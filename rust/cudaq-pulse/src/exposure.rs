@@ -109,16 +109,28 @@ pub(crate) fn flat_idle_intervals(
     min_cycles: i64,
     qudits: Option<&[i64]>,
 ) -> Result<Vec<IdleInterval>, Error> {
+    fixed_idle_intervals(tree, min_cycles, qudits, false)
+}
+
+pub(crate) fn fixed_idle_intervals(
+    tree: &SiteTree,
+    min_cycles: i64,
+    qudits: Option<&[i64]>,
+    include_branches: bool,
+) -> Result<Vec<IdleInterval>, Error> {
     if min_cycles < 0 {
         return Err(Error::InvalidSimulationInput(
             "an idle threshold cannot be negative".into(),
         ));
     }
-    if tree
-        .sites
-        .iter()
-        .any(|site| site.variable || !matches!(site.kind, SiteKind::Timed | SiteKind::Sync(_)))
-    {
+    if tree.sites.iter().any(|site| {
+        site.variable
+            || match site.kind {
+                SiteKind::Timed | SiteKind::Sync(_) => false,
+                SiteKind::Branch { .. } => !include_branches,
+                _ => true,
+            }
+    }) {
         return Err(Error::InvalidSimulationInput(
             "flat idle intervals need a fixed schedule without loops, branches, or moves".into(),
         ));
@@ -137,6 +149,8 @@ pub(crate) fn flat_idle_intervals(
         .collect::<BTreeSet<_>>();
 
     for qudit in selected {
+        // Every arm can execute. A replacement in an authored conditional
+        // schedule needs a window outside the union of all possible activity.
         let mut spans = scan.busy[&qudit]
             .iter()
             .map(|busy| busy.span)

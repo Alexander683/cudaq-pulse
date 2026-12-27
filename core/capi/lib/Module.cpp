@@ -68,6 +68,7 @@
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
 #include "cudaq-pulse/Analysis/Durations.h"
+#include "cudaq-pulse/Analysis/LineTrace.h"
 
 using namespace cudaq_pulse;
 
@@ -273,6 +274,8 @@ public:
     return found->second;
   }
 
+  int64_t endOf(mlir::Value value) const { return ends.lookup(value); }
+
 private:
   llvm::DenseMap<mlir::Value, int64_t> ends;
   llvm::DenseMap<mlir::Operation *, std::pair<int64_t, int64_t>> times;
@@ -336,6 +339,22 @@ mlir::Value idleWait(mlir::OpBuilder &builder, pulse::WaitOp old,
   wait->setOperand(0, line);
   wait->setLoc(mlir::UnknownLoc::get(builder.getContext()));
   pulse::setWaitCycles(wait, end - start);
+  pulse::setTiming(wait, start, end - start, {});
+  return wait.getUpdatedLine();
+}
+
+mlir::Value idleWait(mlir::OpBuilder &builder, mlir::Value line, int64_t start,
+                     int64_t end) {
+  if (start > end)
+    throw InvalidValue("an idle fill starts before one of its lines is free");
+  if (start == end)
+    return line;
+  auto loc = mlir::UnknownLoc::get(builder.getContext());
+  mlir::Value cycles =
+      mlir::arith::ConstantIntOp::create(builder, loc, end - start, 64);
+  mlir::Value length = pulse::DurationFromIntOp::create(
+      builder, loc, pulse::DurationType::get(builder.getContext()), cycles);
+  auto wait = pulse::WaitOp::create(builder, loc, line.getType(), line, length);
   pulse::setTiming(wait, start, end - start, {});
   return wait.getUpdatedLine();
 }
@@ -496,6 +515,300 @@ void resumeIdleLine(mlir::OpBuilder &builder, const IdleLineTimes &times,
 int64_t idleCarrier(mlir::Value qudit) {
   auto allocated = qudit.getDefiningOp<pulse::QuditAllocOp>();
   return allocated ? allocated.getQuditAttr().getInt() : -1;
+}
+
+struct IdleResourceCut {
+  mlir::Value value;
+  mlir::Operation *next = nullptr;
+  llvm::SmallVector<mlir::OpOperand *, 2> uses;
+  pulse::WaitOp split;
+};
+
+bool continuesIdleResource(mlir::Value result, mlir::Value input,
+                           mlir::Operation *branch) {
+  while (auto *definition = result.getDefiningOp()) {
+    if (result == input)
+      return true;
+    if (!branch->isProperAncestor(definition))
+      break;
+    result = pulse::linearPredecessor(result);
+    if (!result)
+      return false;
+  }
+  return result == input;
+}
+
+IdleResourceCut cutIdleResource(mlir::Block &block, const IdleLineTimes &times,
+                                mlir::Value value, int64_t start, int64_t end) {
+  for (;;) {
+    IdleResourceCut cut{value, nullptr, {}, {}};
+    for (auto &use : value.getUses()) {
+      auto *owner = block.findAncestorOpInBlock(*use.getOwner());
+      if (!owner || (cut.next && owner != cut.next))
+        throw Unsupported(
+            "an idle fill needs one continuation for each resource");
+      cut.next = owner;
+      cut.uses.push_back(&use);
+    }
+    if (!cut.next)
+      return cut;
+    auto [at, until] = times(cut.next);
+    if (at >= end)
+      return cut;
+    if (until > start) {
+      cut.split = mlir::dyn_cast<pulse::WaitOp>(cut.next);
+      if (!cut.split || cut.uses.size() != 1 || at > start || end > until)
+        throw InvalidValue("an idle fill overlaps an authored resource use");
+      return cut;
+    }
+    if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(cut.next)) {
+      mlir::Value next;
+      for (auto result : branch.getResults()) {
+        if (result.getType() != value.getType())
+          continue;
+        const auto index = result.getResultNumber();
+        if (continuesIdleResource(branch.thenYield().getOperand(index), value,
+                                  branch) &&
+            continuesIdleResource(branch.elseYield().getOperand(index), value,
+                                  branch)) {
+          if (next)
+            throw Unsupported(
+                "an authored branch duplicates an idle-fill resource");
+          next = result;
+        }
+      }
+      if (!next)
+        throw InvalidValue(
+            "an authored branch ends a resource used by the idle fill");
+      value = next;
+    } else {
+      if (cut.uses.size() != 1)
+        throw Unsupported("an idle fill needs linear resource uses");
+      value = nextIdleValue(*cut.uses.front());
+    }
+  }
+}
+
+void placeAnchoredReadingFill(mlir::ModuleOp base, mlir::func::FuncOp main,
+                              mlir::func::FuncOp donor,
+                              const cqp_idle_fill &fill) {
+  auto &authored = main.getBody().front();
+  auto &source = donor.getBody().front();
+  const IdleLineTimes sourceTimes(source), baseTimes(authored);
+  auto syncs = source.getOps<pulse::SyncOp>();
+  if (syncs.empty())
+    throw Unsupported(
+        "a reading idle fill must start and end with a synchronization");
+  auto first = *syncs.begin();
+  auto last = first;
+  for (auto sync : syncs)
+    last = sync;
+  const auto length = sourceTimes(last).second;
+  const auto end = checkedAdd(fill.start_cycles, length);
+  if (first == last || sourceTimes(first).first != 0 || length <= 0 || !end ||
+      *end > fill.end_cycles || donor.getNumResults())
+    throw InvalidValue("a reading idle fill is outside its available window");
+
+  using Key = std::pair<int64_t, bool>;
+  auto linesOf = [](mlir::Block &block) {
+    std::map<Key, mlir::Operation *> roots;
+    for (auto &op : block) {
+      if (auto drive = mlir::dyn_cast<pulse::GetDriveLineOp>(op);
+          drive && !drive.getOthers().empty())
+        continue;
+      if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+          pulse::lineNumberOf(&op) != 0)
+        continue;
+      const Key key{idleCarrier(op.getOperand(0)),
+                    mlir::isa<pulse::GetReadoutLineOp>(op)};
+      if (key.first < 0 || !roots.emplace(key, &op).second)
+        throw Unsupported("a reading idle fill needs ordinary physical lines");
+    }
+    return roots;
+  };
+  const auto baseLines = linesOf(authored), sourceLines = linesOf(source);
+  if (!sourceLines.contains({fill.qudit, false}) ||
+      first->getNumOperands() != sourceLines.size() ||
+      last->getNumOperands() != sourceLines.size())
+    throw Unsupported(
+        "a reading idle fill must synchronize all its lines at both ends");
+
+  pulse::AllocationTracer trace;
+  struct Resource {
+    mlir::Value initial;
+    mlir::Value final;
+    IdleResourceCut cut;
+    int64_t begin;
+    int64_t end;
+    bool physicalLine;
+  };
+  llvm::SmallVector<Resource> resources;
+  mlir::IRMapping mapping;
+  for (const auto &[key, root] : sourceLines) {
+    auto matched = baseLines.find(key);
+    if (matched == baseLines.end() || matched->second->getResult(0).use_empty())
+      throw InvalidValue("the base schedule must hold every reading-fill line");
+    auto *baseRoot = matched->second;
+    auto firstLine = llvm::find(first->getOperands(), root->getResult(0));
+    if (firstLine == first->operand_end())
+      throw Unsupported(
+          "a reading idle fill must synchronize all its lines before playing");
+    auto lastLine = llvm::find_if(last->getResults(), [&](mlir::Value value) {
+      return trace(value) == root;
+    });
+    if (lastLine == last->result_end() || !(*lastLine).use_empty())
+      throw Unsupported(
+          "a reading idle fill must synchronize all its lines after playing");
+    mapping.map(root->getOperand(0), baseRoot->getOperand(0));
+    resources.push_back(
+        {root->getResult(0), *lastLine,
+         cutIdleResource(authored, baseTimes, baseRoot->getResult(0),
+                         fill.start_cycles, *end),
+         fill.start_cycles, *end, true});
+    auto tone = root->getResult(1);
+    for (auto &op : source)
+      for (auto result : op.getResults())
+        if (result.getType() == tone.getType() && trace(result) == root)
+          tone = result;
+    resources.push_back(
+        {root->getResult(1), tone,
+         cutIdleResource(authored, baseTimes, baseRoot->getResult(1),
+                         fill.start_cycles, *end),
+         fill.start_cycles, *end, false});
+  }
+
+  // Splice submissions into each link's existing linear chain. Keep the
+  // actual send interval separate from the physical lines' idle window.
+  auto sourceModule = donor->getParentOfType<mlir::ModuleOp>();
+  for (auto link : source.getOps<classical::GetLinkOp>()) {
+    mlir::Value final = link.getLink();
+    std::optional<int64_t> firstSend;
+    int64_t lastSend = 0;
+    for (auto submit : source.getOps<classical::SubmitOp>()) {
+      if (submit.getLink() != final)
+        continue;
+      if (!submit.getFuture().use_empty())
+        throw Unsupported("an idle fill cannot take a classical answer");
+      auto [at, until] = sourceTimes(submit);
+      if (at < 0 || at > length || until < at)
+        throw InvalidValue("an idle fill sends a request outside its window");
+      firstSend = firstSend.value_or(at);
+      lastSend = until;
+      final = submit.getUpdatedLink();
+      auto callable =
+          sourceModule.lookupSymbol<classical::CallableOp>(submit.getCallee());
+      if (!callable)
+        throw Unsupported(
+            "an idle fill needs its classical function declaration");
+      if (auto existing = base.lookupSymbol(submit.getCallee())) {
+        if (existing->getName() != callable->getName() ||
+            existing->getAttrDictionary() != callable->getAttrDictionary())
+          throw Unsupported("an idle fill's classical declaration differs from "
+                            "the base program");
+      } else {
+        mlir::OpBuilder::atBlockBegin(base.getBody()).clone(*callable);
+      }
+    }
+    if (!firstSend)
+      continue;
+    const auto start = checkedAdd(fill.start_cycles, *firstSend);
+    const auto stop = checkedAdd(fill.start_cycles, lastSend);
+    if (!start || !stop)
+      throw InvalidValue("an idle fill's link time overflows");
+    auto baseLinks = authored.getOps<classical::GetLinkOp>();
+    auto baseLink = llvm::find_if(baseLinks, [&](classical::GetLinkOp other) {
+      return other.getDevice() == link.getDevice();
+    });
+    mlir::Value value;
+    if (baseLink == baseLinks.end())
+      value =
+          mlir::OpBuilder::atBlockBegin(&authored).clone(*link)->getResult(0);
+    else
+      value = (*baseLink).getLink();
+    resources.push_back(
+        {link.getLink(), final,
+         cutIdleResource(authored, baseTimes, value, *start, *stop), *start,
+         *stop, false});
+  }
+
+  auto *anchor = authored.getTerminator();
+  for (const auto &resource : resources)
+    if (auto *next = resource.cut.next; next && next->isBeforeInBlock(anchor))
+      anchor = next;
+  mlir::OpBuilder builder(anchor);
+  for (const auto &resource : resources) {
+    const auto &cut = resource.cut;
+    if (!cut.value.getDefiningOp()->isBeforeInBlock(anchor))
+      throw InvalidValue(
+          "the idle fill resources have no common insertion point");
+    auto value = cut.value;
+    if (cut.split)
+      value = idleWait(builder, cut.split, value, baseTimes(cut.split).first,
+                       resource.begin);
+    else if (resource.physicalLine)
+      value = idleWait(builder, value, baseTimes.endOf(value), resource.begin);
+    mapping.map(resource.initial, value);
+  }
+  for (auto &op : source) {
+    if (mlir::isa<pulse::QuditAllocOp, pulse::GetDriveLineOp,
+                  pulse::GetReadoutLineOp, classical::GetLinkOp,
+                  mlir::func::ReturnOp>(op))
+      continue;
+    op.walk([&](mlir::Operation *nested) {
+      const bool timed = mlir::isa<pulse::ReadoutOp, pulse::DriveOp,
+                                   pulse::WaitOp, classical::SubmitOp>(nested);
+      if (timed) {
+        auto start = pulse::startCycles(nested),
+             duration = pulse::durationCycles(nested);
+        const auto stop =
+            start && duration ? checkedAdd(*start, *duration) : std::nullopt;
+        if (!stop || *start < 0 || *duration < 0 || *start > length ||
+            (!mlir::isa<classical::SubmitOp>(nested) && *stop > length) ||
+            nested->hasAttr("classical.variable"))
+          throw InvalidValue(
+              "a reading idle fill needs fixed operations inside its window");
+        if (mlir::isa<classical::SubmitOp>(nested) &&
+            nested->getBlock() != &source)
+          throw Unsupported(
+              "a reading idle fill needs unconditional classical submissions");
+      } else if (!mlir::isa<pulse::SyncOp, mlir::scf::IfOp, mlir::scf::YieldOp>(
+                     nested) &&
+                 (nested->getNumRegions() || !mlir::isPure(nested))) {
+        throw Unsupported(
+            "a reading idle fill contains an unsupported operation");
+      }
+      for (auto operand : nested->getOperands()) {
+        auto *producer = operand.getDefiningOp();
+        if (!mapping.contains(operand) &&
+            (!producer || !op.isProperAncestor(producer)))
+          throw Unsupported(
+              "a reading idle fill refers to an unmapped resource");
+      }
+    });
+    auto *copied = builder.clone(op, mapping);
+    copied->walk([&](mlir::Operation *nested) {
+      if (auto start = pulse::startCycles(nested)) {
+        const auto at = checkedAdd(*start, fill.start_cycles);
+        if (!at)
+          throw InvalidValue("a reading idle fill's operation time overflows");
+        pulse::setTiming(nested, *at, pulse::durationCycles(nested).value_or(0),
+                         {});
+      }
+    });
+  }
+  for (const auto &resource : resources) {
+    auto cut = resource.cut;
+    auto result = mapping.lookup(resource.final);
+    if (cut.split) {
+      auto after = idleWait(builder, cut.split, result, resource.end,
+                            baseTimes(cut.split).second);
+      cut.split.getUpdatedLine().replaceAllUsesWith(after);
+      cut.split.erase();
+    } else {
+      for (auto *use : cut.uses)
+        use->set(result);
+    }
+  }
 }
 
 void placeIdleReset(mlir::func::FuncOp main, mlir::func::FuncOp donor,
@@ -674,7 +987,8 @@ void placeIdleReset(mlir::func::FuncOp main, mlir::func::FuncOp donor,
 }
 
 bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
-                   const cqp_idle_fill &fill) {
+                   const cqp_idle_fill &fill, bool authoredBranches,
+                   bool &sends) {
   if (fill.size != sizeof(fill))
     throw capi::AbiError("unsupported idle fill input layout");
   if (!fill.bytecode || !fill.bytecode_size || fill.start_cycles < 0 ||
@@ -687,10 +1001,22 @@ bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
     throw InvalidValue(
         "the idle fill's clock differs from the scheduled clock");
   auto from = idleMain(*donor);
-  if (!from.getBody().front().getOps<pulse::ReadoutOp>().empty()) {
-    placeIdleReset(main, from, fill);
+  auto &source = from.getBody().front();
+  auto readouts = source.getOps<pulse::ReadoutOp>();
+  if (!readouts.empty()) {
+    const bool submits = !source.getOps<classical::SubmitOp>().empty();
+    if (authoredBranches || submits || !llvm::hasSingleElement(readouts) ||
+        !llvm::hasSingleElement(source.getOps<pulse::GetDriveLineOp>()) ||
+        !llvm::hasSingleElement(source.getOps<pulse::GetReadoutLineOp>()))
+      placeAnchoredReadingFill(base, main, from, fill);
+    else
+      placeIdleReset(main, from, fill);
+    sends |= submits;
     return true;
   }
+  if (authoredBranches)
+    throw Unsupported(
+        "a drive-only idle fill needs a schedule without branches");
   flatIdleMain(*donor);
   auto &block = main.getBody().front();
   auto carrier = [](pulse::GetDriveLineOp line) -> int64_t {
@@ -1602,7 +1928,16 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
     std::lock_guard guard(handle.mutex);
     auto candidate =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
-    auto main = flatIdleMain(*candidate);
+    auto main = idleMain(*candidate);
+    bool authoredBranches = false;
+    main.walk([&](mlir::Operation *op) {
+      if (mlir::isa<mlir::scf::IfOp>(op))
+        authoredBranches = true;
+      else if (op != main.getOperation() &&
+               (op->getNumRegions() || mlir::isa<pulse::CallOp>(op)))
+        throw Unsupported(
+            "idle fills need fixed operations without retained calls or loops");
+    });
     // Place from the end first so a reset never has to trace linear values
     // across a conditional introduced by an earlier fill.
     llvm::SmallVector<const cqp_idle_fill *> ordered;
@@ -1612,15 +1947,28 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
                      [](const auto *a, const auto *b) {
                        return a->start_cycles > b->start_cycles;
                      });
-    bool activeReset = false;
+    bool reads = false, sends = false;
     for (const auto *fill : ordered)
-      activeReset |= placeIdleFill(*candidate, main, *fill);
-    if (activeReset)
+      reads |= placeIdleFill(*candidate, main, *fill, authoredBranches, sends);
+    if (reads)
       numberIdleReadouts(main);
     mlir::PassManager verify(handle.context.get());
     verify.addPass(pulse::createPulseVerifyPass());
+    if (sends)
+      verify.addPass(
+          pulse::createPulseClassicalCheckPass(/*readoutLatency=*/0));
     runPipelineVerifyingOnce(verify, *candidate,
                              "idle fill verification failed", false);
+    if (sends) {
+      auto before = readClassicalCalls(*handle.decoded.module).calls;
+      auto after = readClassicalCalls(*candidate).calls;
+      llvm::sort(before);
+      llvm::sort(after);
+      if (!std::includes(after.begin(), after.end(), before.begin(),
+                         before.end()))
+        throw InvalidValue(
+            "an idle fill changed an authored classical request");
+    }
     result = derivedModule(handle, std::move(candidate));
   });
 }
