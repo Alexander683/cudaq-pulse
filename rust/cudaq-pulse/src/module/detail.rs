@@ -16,12 +16,14 @@ use crate::{
 #[doc = include_str!("../python_links/Detail.md")]
 pub struct Detail {
     /// Program clock rate in gigahertz.
+    #[doc = include_str!("../python_links/Detail/clock_ghz.md")]
     pub clock_ghz: f64,
     /// Controller lines indexed by [`Pulse::line`].
     pub lines: Vec<DetailLine>,
     /// Drive, readout, and probe occurrences in controller walk order.
     pub pulses: Vec<Pulse>,
     /// Acquisition windows associated with the probe occurrences.
+    #[doc = include_str!("../python_links/Detail/acquisitions.md")]
     pub acquisitions: Vec<Acquisition>,
     waveforms: Vec<Option<Waveform>>,
     records: Vec<DetailRecord>,
@@ -35,6 +37,7 @@ impl Detail {
     }
 
     /// Read pulses, waits and tone changes in controller walk order.
+    #[doc = include_str!("../python_links/Detail/events.md")]
     pub fn events(&self) -> impl Iterator<Item = DetailEvent<'_>> {
         self.records.iter().filter_map(|record| match record {
             DetailRecord::Pulse(index) => self.pulses.get(*index).map(DetailEvent::Pulse),
@@ -69,37 +72,50 @@ enum DetailRecord {
 
 /// A wait in the scheduled controller walk.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/DetailWait.md")]
 pub struct DetailWait {
     /// Original event index in the controller walk.
+    #[doc = include_str!("../python_links/DetailWait/index.md")]
     pub index: usize,
     /// Index into [`Detail::lines`], when the wait belongs to a line.
+    #[doc = include_str!("../python_links/DetailWait/line.md")]
     pub line: Option<usize>,
     /// Start in program cycles, when known.
+    #[doc = include_str!("../python_links/DetailWait/start_cycles.md")]
     pub start_cycles: Option<i64>,
     /// Duration in program cycles, when known.
+    #[doc = include_str!("../python_links/DetailWait/duration_cycles.md")]
     pub duration_cycles: Option<i64>,
     /// Iterations of enclosing loops, in outermost-first order.
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
+    #[doc = include_str!("../python_links/DetailWait/conditions.md")]
     pub conditions: Vec<DetailCondition>,
 }
 
 /// A phase or frequency change in the scheduled controller walk.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/ToneChange.md")]
 pub struct ToneChange {
     /// Original event index in the controller walk.
+    #[doc = include_str!("../python_links/ToneChange/index.md")]
     pub index: usize,
     /// Index into [`Detail::lines`], when the tone belongs to a line.
+    #[doc = include_str!("../python_links/ToneChange/line.md")]
     pub line: Option<usize>,
     /// Start in program cycles, when known.
+    #[doc = include_str!("../python_links/ToneChange/start_cycles.md")]
     pub start_cycles: Option<i64>,
     /// Operation such as `"shift_phase"` or `"set_frequency"`.
+    #[doc = include_str!("../python_links/ToneChange/change.md")]
     pub change: String,
     /// Index accepted by [`Detail::expression`], when a value is present.
+    #[doc = include_str!("../python_links/ToneChange/value.md")]
     pub value: Option<usize>,
     /// Tone frequency after the change in hertz, when known.
     pub frequency_hz: Option<f64>,
     /// Tone phase after the change in radians, when known.
+    #[doc = include_str!("../python_links/ToneChange/phase_rad.md")]
     pub phase_rad: Option<f64>,
     /// Iterations of enclosing loops, in outermost-first order.
     pub iteration: Vec<i64>,
@@ -184,18 +200,23 @@ pub enum PulseKind {
 #[doc = include_str!("../python_links/Pulse.md")]
 pub struct Pulse {
     /// Original event index in the controller walk.
+    #[doc = include_str!("../python_links/Pulse/index.md")]
     pub index: usize,
     /// The operation that produced the pulse.
+    #[doc = include_str!("../python_links/Pulse/kind.md")]
     pub kind: PulseKind,
     /// Index into [`Detail::lines`], when the pulse is associated with a line.
+    #[doc = include_str!("../python_links/Pulse/line.md")]
     pub line: Option<usize>,
     /// Physical carrier ID, if bound.
     pub qudit: Option<i64>,
     /// Iteration of each enclosing loop, in outermost-first order.
     pub iteration: Vec<i64>,
     /// Start of the pulse in program cycles, when known.
+    #[doc = include_str!("../python_links/Pulse/start_cycles.md")]
     pub start_cycles: Option<i64>,
     /// Pulse duration in program cycles, when known.
+    #[doc = include_str!("../python_links/Pulse/duration_cycles.md")]
     pub duration_cycles: Option<i64>,
     /// Tone frequency at the pulse start in hertz, when known.
     pub frequency_hz: Option<f64>,
@@ -204,6 +225,7 @@ pub struct Pulse {
     /// Envelope index accepted by [`Detail::waveform`], if one is present.
     pub waveform: Option<usize>,
     /// Branch arms enclosing this occurrence.
+    #[doc = include_str!("../python_links/Pulse/conditions.md")]
     pub conditions: Vec<DetailCondition>,
 }
 
