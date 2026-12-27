@@ -5,6 +5,7 @@
 #include "cudaq-pulse-c/simulate.h"
 
 #include "ControllerDetail.h"
+#include "ControllerExportClassical.h"
 #include "EventTiming.h"
 #include "EventWalk.h"
 #include "Handle.h"
@@ -13,11 +14,14 @@
 #include "Status.h"
 #include "TimingBreaks.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -276,6 +280,49 @@ void collectTiming(const TimingRead &source,
   out.reserved_count = reservedRows.size();
   storage.add(out.line_lists.data, lineLists);
   out.line_lists.size = lineLists.size();
+  storage.finish(out.storage);
+}
+
+void collectClassicalReport(
+    const std::vector<controller_export::ReportedClassicalCall> &source,
+    cqp_classical_report &out) {
+  StringTable strings;
+  std::vector<cqp_classical_report_row> rows;
+  std::vector<int64_t> iterations;
+  rows.reserve(source.size());
+  for (const auto &call : source) {
+    const auto &[function, link, iteration, submit, length, due, taken,
+                 firstUse, deadline, segment, controller] = call.timing;
+    const auto present = static_cast<uint8_t>(
+        (taken ? CQP_CLASSICAL_REPORT_TAKEN : 0U) |
+        (firstUse ? CQP_CLASSICAL_REPORT_FIRST_USE : 0U) |
+        (deadline ? CQP_CLASSICAL_REPORT_DEADLINE : 0U) |
+        (controller ? CQP_CLASSICAL_REPORT_CONTROLLER : 0U) |
+        (call.exposed ? CQP_CLASSICAL_REPORT_EXPOSED : 0U));
+    rows.push_back({
+        strings.index(function),
+        call.linkName.empty() ? CQP_INDEX_NONE : strings.index(call.linkName),
+        call.dispatchKey,
+        present,
+        link,
+        segment,
+        submit,
+        length,
+        due,
+        taken.value_or(0),
+        firstUse.value_or(0),
+        deadline.value_or(0),
+        controller.value_or(0),
+        call.exposed.value_or(0),
+        append(iterations, iteration),
+    });
+  }
+  TableStorage storage;
+  strings.pack(storage, out.strings);
+  storage.add(out.calls, rows);
+  out.count = rows.size();
+  storage.add(out.iterations.data, iterations);
+  out.iterations.size = iterations.size();
   storage.finish(out.storage);
 }
 
@@ -767,6 +814,28 @@ cqp_status cqp_module_timing(cqp_module module, cqp_timing_table *out) {
       return std::pair{timingBreaks(ir), readLoopTimings(ir)};
     });
     collectTiming(timing, loops, view);
+    *out = view;
+  });
+}
+
+cqp_status cqp_module_classical_report(cqp_module module,
+                                       cqp_span_f64 depletion,
+                                       cqp_classical_report *out) {
+  return capi::protect([&] {
+    cqp_classical_report view{};
+    view.size = prepare(module, out);
+    if (depletion.size && !depletion.data)
+      throw std::invalid_argument("readout depletion values must be provided");
+    const std::span<const double> times(depletion.data, depletion.size);
+    if (std::any_of(times.begin(), times.end(), [](double value) {
+          return !std::isfinite(value) || value < 0;
+        }))
+      throw std::invalid_argument(
+          "readout depletion must be finite and nonnegative");
+    auto source = readModule(module, [&](mlir::ModuleOp ir) {
+      return controller_export::readClassicalReport(ir, times);
+    });
+    collectClassicalReport(source, view);
     *out = view;
   });
 }

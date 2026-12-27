@@ -584,6 +584,21 @@ impl Scheduled {
         )
     }
 
+    /// Read the scheduled instances of classical calls in program order.
+    ///
+    /// Each occurrence includes its request dispatch key, iteration and timing.
+    pub fn classical_report(&self) -> Result<Vec<crate::export::ClassicalReportEntry>, Error> {
+        let mut report = self
+            .module
+            .classical_report(self.target().readout_depletion_ns())?;
+        for row in &mut report {
+            if row.call.link_name.is_none() {
+                row.call.link_name = self.link_names().get(&row.call.link).cloned();
+            }
+        }
+        Ok(report)
+    }
+
     /// Write /1 with the symbolic provenance of this specialization.
     pub fn export_v1_with_role(
         &self,

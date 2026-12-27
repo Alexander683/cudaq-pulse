@@ -480,6 +480,15 @@ impl ControllerCall {
     }
 }
 
+/// A scheduled classical call and the dispatch key carried by its requests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassicalReportEntry {
+    /// Function, controller placement and timing of this execution.
+    pub call: ControllerCall,
+    /// Dispatch key stored in the classical declaration.
+    pub dispatch_key: u32,
+}
+
 /// Wire manifest for classical functions referenced by the program.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CallManifest {

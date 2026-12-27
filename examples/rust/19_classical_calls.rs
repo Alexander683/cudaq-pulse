@@ -244,6 +244,21 @@ fn main() -> ExampleResult {
     }
     let decoded_artifact: EmulatorArtifact = serde_json::from_slice(&decoded_bytes)?;
     let tracker_artifact: EmulatorArtifact = serde_json::from_slice(&tracker_bytes)?;
+    #[cfg(test)]
+    for (program, artifact) in [(&decoded, &decoded_artifact), (&tracker, &tracker_artifact)] {
+        let report = program.classical_report()?;
+        assert_eq!(report.len(), artifact.calls.len());
+        for (actual, expected) in report.iter().zip(&artifact.calls) {
+            assert_eq!(&actual.call, expected);
+            let declaration = artifact
+                .manifest
+                .functions
+                .iter()
+                .find(|declaration| declaration.name == expected.function)
+                .expect("manifest entry for the call");
+            assert_eq!(actual.dispatch_key, declaration.dispatch_key);
+        }
+    }
     assert_eq!(
         (decoded_artifact.events.len(), decoded_artifact.calls.len()),
         (5, 1)
