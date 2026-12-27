@@ -94,8 +94,9 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::host_iterators_and_collections_m
 [constructs.rolled_helpers]
 python = "Python helper calls in a rolled body: rolled only if the helper is pure"
 source = "kernels.rst:432-486, kernel/_host_helpers.py"
-rust = "Fn closure bodies; interior mutability (Cell) is the documented escape, and unrolls in the macro"
-status = "pending"
+rust = "Move a fixed host calculation outside a retained loop. An ordinary Rust loop evaluates a stateful helper on every iteration. Both traces match Python word for word."
+status = "done"
+test = "rust/cudaq-pulse/tests/kernel_macro.rs::host_helpers_preserve_recorded_and_expanded_loop_semantics"
 
 [constructs.static_conditions]
 python = "if on build-time values"

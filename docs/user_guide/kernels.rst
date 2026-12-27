@@ -540,6 +540,12 @@ is read and not run, is known to change nothing:
 .. rust-code:: user_guide/kernels.rs
    :region: host_math
 
+.. lang-only:: rust
+
+   Evaluate a fixed host calculation before a recorded loop. An ordinary
+   Rust loop calls a stateful helper on each iteration and records the pulses
+   from that invocation.
+
 Such a helper holds, through its arguments, defaults, closure and global
 names, only numbers, strings, bytes, ``None``, ranges, and tuples,
 frozensets, lists, dicts and sets of them. It calls only builtins that

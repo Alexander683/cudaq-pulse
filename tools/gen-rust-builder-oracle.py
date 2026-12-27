@@ -83,6 +83,33 @@ def feedback_with_helpers(qudit):
         correct(control)
 
 
+def fixed_train_amplitude(scale):
+    return 0.125 * scale * math.cos(0.0)
+
+
+@pulse.kernel
+def train_with_pure_helper(qudit):
+    line = get_drive_line(qudit)
+    for _ in range(12):
+        drive(line, square(40, fixed_train_amplitude(2.0)))
+
+
+def train_with_stateful_helper():
+    calls = [0]
+
+    def next_amplitude():
+        calls[0] += 1
+        return calls[0] / 32.0
+
+    @pulse.kernel
+    def train(qudit):
+        line = get_drive_line(qudit)
+        for _ in range(12):
+            drive(line, square(40, next_amplitude()))
+
+    return train
+
+
 @pulse.kernel
 def numeric_parameter_math(qudit, amplitude: float):
     control = get_drive_line(qudit)
@@ -653,6 +680,8 @@ def timed_period(q0, q1):
         ),
         "expectation_paths": oracle(expectation_paths, list(target.qudits[:2]), target),
         "feedback_with_helpers": oracle(feedback_with_helpers, [head], target),
+        "train_with_pure_helper": oracle(train_with_pure_helper, [head], target),
+        "train_with_stateful_helper": oracle(train_with_stateful_helper(), [head], target),
         "numeric_parameter_math": oracle(
             numeric_parameter_math, [head, Parameter("amplitude", 0, "f64")], target
         ),

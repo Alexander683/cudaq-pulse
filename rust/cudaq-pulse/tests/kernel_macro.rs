@@ -25,6 +25,54 @@ fn python_words(case: &str) -> Vec<i64> {
         .collect()
 }
 
+#[test]
+fn host_helpers_preserve_recorded_and_expanded_loop_semantics() -> BuildResult<()> {
+    use std::cell::Cell;
+
+    fn fixed_amplitude(scale: f64) -> f64 {
+        0.125 * scale * 0.0_f64.cos()
+    }
+
+    #[pulse::kernel]
+    fn recorded_train() {
+        let mut line = drive_line(&qudit(0)?)?;
+        let amplitude = fixed_amplitude(2.0);
+        for _ in 0..12 {
+            drive(&mut line, square(40, amplitude)?)?;
+        }
+    }
+
+    #[pulse::kernel]
+    fn expanded_train(calls: &Cell<i64>) {
+        let next_amplitude = || {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next as f64 / 32.0
+        };
+        let mut line = drive_line(&qudit(0)?)?;
+        for _ in 0..12 {
+            drive(&mut line, square(40, next_amplitude())?)?;
+        }
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let calls = Cell::new(0);
+    let recorded = recorded_train(&target)?;
+    let expanded = expanded_train(&target, &calls)?;
+    assert_eq!(calls.get(), 12);
+    for (name, kernel) in [
+        ("train_with_pure_helper", recorded),
+        ("train_with_stateful_helper", expanded),
+    ] {
+        assert_eq!(kernel.packed_words(), python_words(name));
+        packed_opcodes::report(name, kernel.packed_words());
+    }
+    Ok(())
+}
+
 #[pulse::kernel]
 fn first_pulse(first: bool) {
     let qudit = qudit(0)?;
