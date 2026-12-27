@@ -998,8 +998,8 @@ What it costs the controller
    ``Scheduled::controller_usage_with_costs`` accepts a ``FunctionCost`` summary
    from the language implementing each classical function. It reports stored
    operations, state bytes, and the longest-path compute time on the configured
-   processor. ``processor_static_limits_exceeded`` lists numeric operation,
-   state, and latency limits that the supplied summaries exceed.
+   processor. The report's ``limits_exceeded`` method lists exceeded numeric
+   limits from those summaries, as well as the link and processor traffic.
 
 .. :spellcheck-enable:
 

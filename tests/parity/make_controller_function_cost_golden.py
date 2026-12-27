@@ -37,8 +37,11 @@ def dynamic(value: int) -> int:
 
 
 @pulse.kernel
-def one_call(q):
-    accumulate.submit(5).result()
+def two_calls(q):
+    first = accumulate.submit(5)
+    second = accumulate.submit(6)
+    first.result()
+    second.result()
     drive(get_drive_line(q), square(20, 0.1))
 
 
@@ -72,13 +75,15 @@ def main():
             max_ops_total=9,
             max_state_bytes_per_function=35,
             max_state_bytes_total=39,
+            max_calls_per_shot=1,
+            max_bytes_per_shot=127,
         )
         control = pulse.ControlSystem(
             controllers=[pulse.Controller(processors=[processor], model="StaticBoard")],
             links={"controller": pulse.Link()},
         )
         usage = processor.usage(accumulate)
-        compiled = pulse.compile(one_call, quantum_system=system, control_system=control)
+        compiled = pulse.compile(two_calls, quantum_system=system, control_system=control)
         try:
             compiled.lower(system.qudits[0])
         except ControllerLimitError as error:
@@ -86,6 +91,8 @@ def main():
         else:
             raise AssertionError("static processor budgets should be exceeded")
         processor_usage = report.controllers[0].processors[0]
+        exceeded = [asdict(limit) | {"over": limit.over} for limit in report.exceeded]
+        traffic = {"max_calls_per_shot", "max_bytes_per_shot", "max_concurrent_calls"}
         cases[mode] = {
             "profile": profile(usage.cost),
             "control_system": export(system, control)["control_system"],
@@ -102,7 +109,8 @@ def main():
                 "op_count": processor_usage.op_count,
                 "state_bytes": processor_usage.state_bytes,
             },
-            "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+            "exceeded": exceeded,
+            "static_exceeded": [limit for limit in exceeded if limit["limit"] not in traffic],
             "cost": {
                 key: getattr(usage, key)
                 for key in (

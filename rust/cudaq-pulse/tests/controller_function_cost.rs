@@ -4,7 +4,7 @@
 use cudaq_pulse::{
     BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
     Scheduled, Target, compile,
-    controller::{FunctionCost, OpClass, OpCounts, OpCycles, OperationObservations},
+    controller::{FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles, OperationObservations},
     kernel,
 };
 use serde_json::Value;
@@ -60,21 +60,25 @@ fn scheduled(control: &Value) -> Scheduled {
     let target = Target::from_json(target.to_string()).unwrap();
 
     #[kernel]
-    fn one_call() -> BuildResult<()> {
+    fn two_calls() -> BuildResult<()> {
         let mut accumulate = ClassicalFunction::new("accumulate", 240.0);
         accumulate.args = vec![ClassicalType::I64];
         accumulate.results = vec![ClassicalType::I64];
-        let values = [5_i64.into()];
-        let args = [ClassicalArgument::Numbers(&values)];
-        let mut request = submit_classical(&accumulate, &args)?;
-        wait_classical(&mut request, None)?;
+        let first_values = [5_i64.into()];
+        let second_values = [6_i64.into()];
+        let first_args = [ClassicalArgument::Numbers(&first_values)];
+        let second_args = [ClassicalArgument::Numbers(&second_values)];
+        let mut first = submit_classical(&accumulate, &first_args)?;
+        let mut second = submit_classical(&accumulate, &second_args)?;
+        wait_classical(&mut first, None)?;
+        wait_classical(&mut second, None)?;
         let q = qudit(0)?;
         let mut line = drive_line(&q)?;
         let pulse = square(20, 0.1)?;
         drive(&mut line, pulse)
     }
 
-    let kernel = one_call(&target).unwrap();
+    let kernel = two_calls(&target).unwrap();
     compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -206,16 +210,7 @@ fn numeric_static_processor_limits_match_python() {
         );
 
         let exceeded = usage.processor_static_limits_exceeded().unwrap();
-        let expected = case["exceeded"].as_array().unwrap();
-        assert_eq!(exceeded.len(), expected.len(), "{name}");
-        for (limit, expected) in exceeded.iter().zip(expected) {
-            assert_eq!(limit.location, expected["where"].as_str().unwrap());
-            assert_eq!(limit.limit, expected["limit"].as_str().unwrap());
-            assert_eq!(limit.value, expected["value"].as_f64().unwrap());
-            assert_eq!(limit.most, expected["most"].as_f64().unwrap());
-            assert_eq!(limit.unit, expected["unit"].as_str().unwrap());
-            assert_eq!(limit.over(), expected["over"].as_f64().unwrap());
-        }
+        assert_limit_records(&exceeded, &case["static_exceeded"], name);
 
         let processor = &mut usage.processors[0];
         let mut second = processor.functions[0].clone();
@@ -234,5 +229,30 @@ fn numeric_static_processor_limits_match_python() {
             .filter(|limit| limit.location == "accumulate")
             .collect();
         assert_eq!(partial, per_function);
+    }
+}
+
+#[test]
+fn combined_processor_limits_follow_python_report_order() {
+    let reference = fixture();
+    for (name, case) in reference["cases"].as_object().unwrap() {
+        let program = scheduled(&case["control_system"]);
+        let input = profile(&case["profile"]);
+        let usage = program.controller_usage_with_costs(&[], &[input]).unwrap();
+        let exceeded = usage.limits_exceeded().unwrap();
+        assert_limit_records(&exceeded, &case["exceeded"], name);
+    }
+}
+
+fn assert_limit_records(exceeded: &[LimitExceeded], expected: &Value, name: &str) {
+    let expected = expected.as_array().unwrap();
+    assert_eq!(exceeded.len(), expected.len(), "{name}");
+    for (limit, expected) in exceeded.iter().zip(expected) {
+        assert_eq!(limit.location, expected["where"].as_str().unwrap());
+        assert_eq!(limit.limit, expected["limit"].as_str().unwrap());
+        assert_eq!(limit.value, expected["value"].as_f64().unwrap());
+        assert_eq!(limit.most, expected["most"].as_f64().unwrap());
+        assert_eq!(limit.unit, expected["unit"].as_str().unwrap());
+        assert_eq!(limit.over(), expected["over"].as_f64().unwrap());
     }
 }

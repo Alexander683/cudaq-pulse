@@ -45,8 +45,8 @@
                   "links": [
                     "controller"
                   ],
-                  "max_bytes_per_shot": null,
-                  "max_calls_per_shot": null,
+                  "max_bytes_per_shot": 127,
+                  "max_calls_per_shot": 1,
                   "max_concurrent_calls": 1,
                   "max_ops_per_function": 7,
                   "max_ops_total": 9,
@@ -158,6 +158,30 @@
           "unit": "bytes",
           "value": 40,
           "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_calls_per_shot",
+          "most": 1,
+          "over": 1,
+          "unit": "calls",
+          "value": 2,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_bytes_per_shot",
+          "most": 127,
+          "over": 1,
+          "unit": "bytes",
+          "value": 128,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_concurrent_calls",
+          "most": 1,
+          "over": 1,
+          "unit": "calls",
+          "value": 2,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
         }
       ],
       "profile": {
@@ -195,6 +219,40 @@
         },
         "violations": []
       },
+      "static_exceeded": [
+        {
+          "limit": "max_ops_per_function",
+          "most": 7,
+          "over": 1,
+          "unit": "operations",
+          "value": 8,
+          "where": "accumulate"
+        },
+        {
+          "limit": "max_state_bytes_per_function",
+          "most": 35,
+          "over": 5,
+          "unit": "bytes",
+          "value": 40,
+          "where": "accumulate"
+        },
+        {
+          "limit": "max_latency_ns",
+          "most": 240.0,
+          "over": 52.0,
+          "unit": "ns",
+          "value": 292.0,
+          "where": "accumulate"
+        },
+        {
+          "limit": "max_state_bytes_total",
+          "most": 39,
+          "over": 1,
+          "unit": "bytes",
+          "value": 40,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        }
+      ],
       "static_limits": {
         "max_ops_per_function": 7,
         "max_ops_total": 9,
@@ -250,8 +308,8 @@
                   "links": [
                     "controller"
                   ],
-                  "max_bytes_per_shot": null,
-                  "max_calls_per_shot": null,
+                  "max_bytes_per_shot": 127,
+                  "max_calls_per_shot": 1,
                   "max_concurrent_calls": 1,
                   "max_ops_per_function": 7,
                   "max_ops_total": 9,
@@ -365,6 +423,30 @@
           "unit": "bytes",
           "value": 40,
           "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_calls_per_shot",
+          "most": 1,
+          "over": 1,
+          "unit": "calls",
+          "value": 2,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_bytes_per_shot",
+          "most": 127,
+          "over": 1,
+          "unit": "bytes",
+          "value": 128,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_concurrent_calls",
+          "most": 1,
+          "over": 1,
+          "unit": "calls",
+          "value": 2,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
         }
       ],
       "profile": {
@@ -402,6 +484,40 @@
         },
         "violations": []
       },
+      "static_exceeded": [
+        {
+          "limit": "max_ops_per_function",
+          "most": 7,
+          "over": 3,
+          "unit": "operations",
+          "value": 10,
+          "where": "accumulate"
+        },
+        {
+          "limit": "max_state_bytes_per_function",
+          "most": 35,
+          "over": 5,
+          "unit": "bytes",
+          "value": 40,
+          "where": "accumulate"
+        },
+        {
+          "limit": "max_ops_total",
+          "most": 9,
+          "over": 1,
+          "unit": "operations",
+          "value": 10,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        },
+        {
+          "limit": "max_state_bytes_total",
+          "most": 39,
+          "over": 1,
+          "unit": "bytes",
+          "value": 40,
+          "where": "processors[0] of controllers[0] (StaticBoard)"
+        }
+      ],
       "static_limits": {
         "max_ops_per_function": 7,
         "max_ops_total": 9,

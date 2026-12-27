@@ -39,6 +39,18 @@ pub struct ControllerUsage {
 }
 
 impl ControllerUsage {
+    /// Numeric link and processor limits exceeded by the schedule and supplied summaries.
+    /// Each processor's static limits precede its traffic limits.
+    #[doc = include_str!("../python_links/controller/ControllerUsage/limits_exceeded.md")]
+    pub fn limits_exceeded(&self) -> Result<Vec<LimitExceeded>, Error> {
+        let mut exceeded: Vec<_> = self.link_limits_exceeded().collect();
+        for processor in &self.processors {
+            processor.append_static_limits_exceeded(&mut exceeded)?;
+            exceeded.extend(processor.traffic_limits_exceeded()?);
+        }
+        Ok(exceeded)
+    }
+
     /// Limits exceeded by the scheduled link traffic.
     pub fn link_limits_exceeded(&self) -> impl Iterator<Item = LimitExceeded> + '_ {
         self.links.iter().flat_map(LinkUsage::limits_exceeded)
