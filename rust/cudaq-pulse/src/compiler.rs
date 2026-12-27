@@ -16,7 +16,8 @@ use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
     BuildInputs, Error, ErrorCode, ErrorKind, EventTable, IrLevel, Kernel, Module, NumericType,
-    PackedParameter, ParameterInfo, ScheduleOptions, Target, Time, UnitWarning,
+    PackedParameter, ParameterInfo, ScheduleOptions, SpecializationWarning, Target, Time,
+    UnitWarning,
 };
 
 mod idle;
@@ -701,6 +702,7 @@ pub struct CompiledKernel {
     bind_placed_values: bool,
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
+    warnings: Option<Arc<[SpecializationWarning]>>,
     runtime_qudits: Option<RuntimeQudits>,
     metrics: CompileMetrics,
     check_program_limits: bool,
@@ -895,6 +897,7 @@ pub fn compile(
                 .all(|parameter| parameter.dtype == NumericType::F64),
         parameters: kernel.parameters().to_vec(),
         unit_warnings: kernel.unit_warnings().to_vec(),
+        warnings: kernel.warnings.clone(),
         runtime_qudits,
         metrics,
         check_program_limits: options.check_program_limits,
@@ -907,6 +910,11 @@ impl CompiledKernel {
     /// Unit warnings captured during Rust kernel recording.
     pub fn unit_warnings(&self) -> &[UnitWarning] {
         &self.unit_warnings
+    }
+
+    /// Explicit specialization warnings from the recorded Rust kernel.
+    pub fn warnings(&self) -> &[SpecializationWarning] {
+        self.warnings.as_deref().unwrap_or_default()
     }
 
     #[doc = include_str!("python_links/compiler/CompiledKernel/parameters.md")]

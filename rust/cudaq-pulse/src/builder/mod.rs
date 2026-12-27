@@ -39,13 +39,17 @@ mod numeric;
 mod pulse;
 mod regions;
 mod returns;
+mod specialization_warnings;
 mod unit_warnings;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     panic::Location as SourceLocation,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -70,6 +74,8 @@ use regions::{Location, LoopState};
 pub use returns::{
     KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
 };
+pub use specialization_warnings::SpecializationWarning;
+use specialization_warnings::StaticParameterUse;
 use unit_warnings::UnitDiagnostics;
 pub use unit_warnings::UnitWarning;
 
@@ -404,6 +410,7 @@ pub struct KernelBuilder<'a> {
     words: Vec<i64>,
     sources: Vec<(usize, &'static SourceLocation<'static>)>,
     unit_diagnostics: Option<Box<UnitDiagnostics>>,
+    static_parameter_uses: Vec<StaticParameterUse>,
     last_opcode: Option<i64>,
     next_id: i64,
     qudit_count: i64,
@@ -457,6 +464,7 @@ impl<'a> KernelBuilder<'a> {
             words: Vec::new(),
             sources: Vec::new(),
             unit_diagnostics: None,
+            static_parameter_uses: Vec::new(),
             last_opcode: None,
             next_id: 0,
             qudit_count: 0,
@@ -940,6 +948,7 @@ pub struct Kernel<'a> {
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
     unit_warnings: Vec<UnitWarning>,
+    pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
     pub(crate) shot_qudits: Vec<i64>,
@@ -992,9 +1001,11 @@ impl<'a> Kernel<'a> {
             .sources
             .iter()
             .any(|&(start, _)| builder.words[start] & packed::OPCODE_MASK == packed::OP_SELECT);
+        let name = name.into();
+        let warnings = specialization_warnings::warnings_for(&name, builder.static_parameter_uses);
         Ok(Self {
             target,
-            name: std::ffi::CString::new(name.into()),
+            name: std::ffi::CString::new(name),
             words: builder.words,
             parameters: builder
                 .parameters
@@ -1005,6 +1016,7 @@ impl<'a> Kernel<'a> {
             unit_warnings: builder
                 .unit_diagnostics
                 .map_or_else(Vec::new, |state| state.warnings),
+            warnings,
             used_links,
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
@@ -1057,6 +1069,11 @@ impl<'a> Kernel<'a> {
     /// Unit warnings captured while recording the kernel.
     pub fn unit_warnings(&self) -> &[UnitWarning] {
         &self.unit_warnings
+    }
+
+    /// Explicit specialization warnings, one per argument for this recording.
+    pub fn warnings(&self) -> &[SpecializationWarning] {
+        self.warnings.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn source_at(&self, word: u64) -> Option<&'static SourceLocation<'static>> {

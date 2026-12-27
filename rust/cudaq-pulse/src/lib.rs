@@ -80,6 +80,11 @@ pub mod __rt;
 /// [`KernelReturn`] value. Its shot methods resolve root measurements and
 /// measured choices within the returned Rust value.
 ///
+/// A host float argument can use `Param::<f64>::static_value(amplitude, "abs()")`
+/// to record why the kernel specializes on its value. The operation returns
+/// the supplied float for recording-time computation. Read the resulting
+/// diagnostic from [`Kernel::warnings`] or [`CompiledKernel::warnings`].
+///
 /// Native packed-operation diagnostics point to the Rust source of the operation.
 /// Rust name resolution catches a misspelled operation before recording.
 ///

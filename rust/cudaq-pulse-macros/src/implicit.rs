@@ -4,8 +4,10 @@
 use proc_macro2::Span;
 use quote::format_ident;
 use syn::{
-    Attribute, Block, Expr, ExprCall, FnArg, GenericArgument, Ident, Item, ItemFn, Lifetime, Macro,
-    PathArguments, ReturnType, Stmt, Type, parse_quote, parse_quote_spanned,
+    Attribute, Block, Expr, ExprCall, ExprPath, FnArg, GenericArgument, Ident, Item, ItemFn,
+    Lifetime, LitStr, Macro, PathArguments, ReturnType, Stmt, Type,
+    ext::IdentExt,
+    parse_quote, parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -107,6 +109,43 @@ struct Operations<'a> {
 }
 
 impl Operations<'_> {
+    fn lower_static_value(&mut self, call: &ExprCall, path: &ExprPath) -> Option<Expr> {
+        let mut segments = path.path.segments.iter().rev();
+        let method = segments
+            .next()
+            .filter(|entry| entry.ident == "static_value")?;
+        segments.next().filter(|entry| entry.ident == "Param")?;
+
+        let mut args = call.args.iter();
+        let (value, operation) = match (args.next(), args.next(), args.next()) {
+            (Some(Expr::Path(value)), Some(operation), None) => (value, operation),
+            _ => {
+                let error = syn::Error::new_spanned(
+                    call,
+                    "Param::static_value needs a named float argument and an operation",
+                )
+                .into_compile_error();
+                return Some(parse_quote!({ #error }));
+            }
+        };
+        let Some(name) = value.path.get_ident().filter(|_| value.qself.is_none()) else {
+            let error = syn::Error::new_spanned(
+                value,
+                "Param::static_value expects the name of a host float argument",
+            )
+            .into_compile_error();
+            return Some(parse_quote!({ #error }));
+        };
+
+        self.lowered += 1;
+        let parameter = LitStr::new(&name.unraw().to_string(), name.span());
+        let recorder = self.builder;
+        let attrs = &call.attrs;
+        Some(parse_quote_spanned! {method.ident.span()=> #(#attrs)*
+            ::cudaq_pulse::__rt::static_value(#value, #parameter, #operation, #recorder)
+        })
+    }
+
     fn lower_inline(&self, call: &ExprCall, before: usize) -> Expr {
         let builder = self.builder;
         let span = call.func.span();
@@ -201,6 +240,11 @@ impl VisitMut for Operations<'_> {
             return;
         };
         let Some(name) = path.path.get_ident().filter(|_| path.qself.is_none()) else {
+            if path.qself.is_none()
+                && let Some(static_value) = self.lower_static_value(call, path)
+            {
+                *expression = static_value;
+            }
             return;
         };
         let builder = self.builder;

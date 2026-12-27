@@ -31,6 +31,18 @@ pub fn record_returning<'a, R: KernelReturn>(
     ReturningKernel::record(name, target, body)
 }
 
+/// Return a host value and record why this kernel specializes on it.
+#[track_caller]
+pub fn static_value(
+    value: f64,
+    parameter: &'static str,
+    operation: &'static str,
+    recorder: &mut Recorder<'_>,
+) -> f64 {
+    recorder.warn_specialization(parameter, operation);
+    value
+}
+
 /// Use the default tracing threshold to record or unroll a fixed-shape range.
 #[track_caller]
 pub fn repeat<'a>(

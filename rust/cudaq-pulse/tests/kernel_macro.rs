@@ -1003,6 +1003,8 @@ fn numeric_runtime_and_host_parameters_match_python() -> BuildResult<()> {
     let specialized = specialized_amplitude(&target, -0.25)?;
     assert_eq!(runtime.parameters().len(), 1);
     assert!(specialized.parameters().is_empty());
+    assert!(runtime.warnings().is_empty());
+    assert!(specialized.warnings().is_empty());
     for (case, observed) in [
         ("numeric_parameter_math", runtime.packed_words()),
         ("specialized_amplitude", specialized.packed_words()),
@@ -1010,6 +1012,57 @@ fn numeric_runtime_and_host_parameters_match_python() -> BuildResult<()> {
         assert_eq!(observed, python_words(case));
         packed_opcodes::report(case, observed);
     }
+    Ok(())
+}
+
+#[test]
+fn explicit_specialization_warning_matches_python_text_and_reports_its_rust_location()
+-> BuildResult<()> {
+    let expected_line = line!() + 3;
+    #[pulse::kernel]
+    fn warned_amplitude(amplitude: f64) {
+        let value = pulse::Param::<f64>::static_value(amplitude, "abs()");
+        let _ = pulse::Param::<f64>::static_value(amplitude, "min()");
+        let qudit = qudit(0)?;
+        let mut control = drive_line(&qudit)?;
+        drive(&mut control, square(40, value.abs().min(0.5))?)?;
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let recorded = warned_amplitude(&target, -0.25)?;
+    assert!(recorded.parameters().is_empty());
+    assert_eq!(
+        recorded.packed_words(),
+        python_words("specialized_amplitude")
+    );
+    let variant = warned_amplitude(&target, -0.375)?;
+    assert_ne!(recorded.packed_words(), variant.packed_words());
+
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/specialization_warning.json"
+    ))
+    .unwrap();
+    let [warning] = recorded.warnings() else {
+        panic!("expected a single specialization warning");
+    };
+    assert_eq!(warning.location.file(), file!());
+    assert_eq!(warning.location.line(), expected_line);
+    assert_eq!(warning.parameter, "amplitude");
+    assert_eq!(warning.operation, "abs()");
+    let python_line = expected["line"].as_u64().unwrap();
+    let expected_text = expected["message"].as_str().unwrap().replace(
+        &format!("at line {python_line},"),
+        &format!("at line {expected_line},"),
+    );
+    assert_eq!(warning.to_string(), expected_text);
+    assert!(recorded.unit_warnings().is_empty());
+    let compiled = pulse::compile(&recorded, &pulse::CompileOptions::default()).unwrap();
+    assert_eq!(compiled.warnings(), recorded.warnings());
+    assert!(compiled.parameters().is_empty());
+    compiled.lower(&[]).unwrap();
     Ok(())
 }
 
