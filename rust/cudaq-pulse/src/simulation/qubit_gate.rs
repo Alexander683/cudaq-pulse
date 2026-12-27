@@ -4,7 +4,7 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use super::{
-    BranchCoverage, Complex64, MAX_PROGRAM_DIMENSION, SimOptions, SimulationBackend,
+    BranchCoverage, Complex64, DensityResult, MAX_PROGRAM_DIMENSION, SimOptions, SimulationBackend,
     ensemble::dimensions, simulate,
 };
 use crate::{Error, Scheduled};
@@ -22,13 +22,34 @@ pub struct QubitGateMetrics {
     pub pauli_errors: [f64; 3],
 }
 
-fn inner(left: [Complex64; 2], right: [Complex64; 2]) -> Complex64 {
+pub(super) fn inner<const N: usize>(left: [Complex64; N], right: [Complex64; N]) -> Complex64 {
     let mut value = Complex64::default();
     for (a, b) in left.into_iter().zip(right) {
         value.real += a.real * b.real + a.imaginary * b.imaginary;
         value.imaginary += a.real * b.imaginary - a.imaginary * b.real;
     }
     value
+}
+
+pub(super) fn simulate_gate_state(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+    initial: &[Complex64],
+) -> Result<DensityResult, Error> {
+    Ok(simulate(
+        program,
+        &SimOptions {
+            program: super::CpuProgramOptions {
+                initial_density: &[],
+                ..options.program
+            },
+            initial_state_vector: Some(initial),
+            branches: BranchCoverage::All,
+            shots_count: None,
+            ..*options
+        },
+    )?
+    .density)
 }
 
 /// Characterize one qudit's computational subspace against a row-major unitary.
@@ -99,20 +120,7 @@ pub fn qubit_gate_metrics(
             // The columns of the ideal gate give its inverse action by inner products.
             initial[0] = inner(columns[0], eigenstate);
             initial[1] = inner(columns[1], eigenstate);
-            let state = simulate(
-                program,
-                &SimOptions {
-                    program: super::CpuProgramOptions {
-                        initial_density: &[],
-                        ..options.program
-                    },
-                    initial_state_vector: Some(&initial),
-                    branches: BranchCoverage::All,
-                    shots_count: None,
-                    ..*options
-                },
-            )?
-            .density;
+            let state = simulate_gate_state(program, options, &initial)?;
             let matrix = state.density();
             let ground = matrix[0].real;
             let excited = matrix[dimension + 1].real;
