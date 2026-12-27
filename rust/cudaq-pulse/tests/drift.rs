@@ -7,7 +7,7 @@ use cudaq_pulse::{
         QuantumSystem,
         drift::{
             ConstantRate, Drift, DriftLaw, DriftParameter, LogWalk, OrnsteinUhlenbeck,
-            QuditParameter, RandomWalk, ReadoutParameter, Telegraph,
+            ParameterDrift, QuditParameter, RandomWalk, ReadoutParameter, Telegraph,
         },
     },
 };
@@ -17,6 +17,13 @@ use serde::Deserialize;
 struct Fixture {
     telegraphs: Vec<TelegraphCase>,
     ou: Vec<OuCase>,
+    parameter_defaults: ParameterDefaults,
+}
+
+#[derive(Deserialize)]
+struct ParameterDefaults {
+    seed: u128,
+    points: Vec<[f64; 4]>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +124,65 @@ fn invalid_drift_parameters_are_rejected() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn parameter_drift_defaults_match_python_frequency_lifetime_and_relative_amplitude()
+-> Result<(), Box<dyn std::error::Error>> {
+    let expected = fixture().parameter_defaults;
+    let system = QuantumSystem::from_dict(&serde_json::json!({
+        "format": "cudaq-pulse.system/1",
+        "name": "parameter-drift-reference",
+        "model": {"kind": "transmon"},
+        "qudits": [{
+            "index": 0,
+            "frequency_hz": 5e9,
+            "anharmonicity_hz": -200e6,
+            "t1_us": 30.0,
+            "t2_star_us": 20.0,
+            "drive": {"kind": "microwave", "amplitude_scale_rad_per_ns": 1.25}
+        }]
+    }))?;
+    let transmon = ParameterDrift::default();
+    assert!(matches!(
+        transmon.frequency(),
+        Some(DriftLaw::OrnsteinUhlenbeck { sigma: 20000.0, .. })
+    ));
+    assert!(matches!(
+        transmon.t1(),
+        Some(DriftLaw::Telegraph {
+            low_fraction: 0.5,
+            ..
+        })
+    ));
+    assert!(matches!(
+        transmon.amplitude(),
+        Some(DriftLaw::OrnsteinUhlenbeck { sigma: 0.002, .. })
+    ));
+    assert!(ParameterDrift::new(None, None, None).is_err());
+    assert!(ParameterDrift::new(transmon.t1().cloned(), None, None).is_err());
+    let frequency_only = ParameterDrift::new(transmon.frequency().cloned(), None, None)?;
+    assert_eq!(frequency_only.laws_for(0).count(), 1);
+
+    let drift = Drift::new(transmon.laws_for(0), expected.seed)?;
+    for [seconds, frequency, lifetime, amplitude] in expected.points {
+        let snapshot = drift.at(&system, &S.checked_scale(seconds)?)?;
+        let qudit = &snapshot.true_qudits()[&0];
+        assert!((qudit.frequency.compiler_hz() - frequency).abs() < 2e-6);
+        assert_eq!(qudit.t1_us.as_f64(), Some(lifetime));
+        assert!(
+            (qudit
+                .drive
+                .as_ref()
+                .unwrap()
+                .amplitude_scale_rad_per_ns
+                .unwrap()
+                - amplitude)
+                .abs()
+                < 1e-12
+        );
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

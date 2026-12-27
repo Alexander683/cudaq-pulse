@@ -15,6 +15,7 @@ from cudaq_pulse.quantum_systems.drift import (
     Drift,
     LogWalk,
     OrnsteinUhlenbeck,
+    ParameterDrift,
     RandomWalk,
     Telegraph,
     _key,
@@ -43,6 +44,25 @@ def named_samples(seed, name, calibrated, law, ages):
     return [[age, law._value(calibrated, age, path)] for age in ages]
 
 
+def parameter_defaults():
+    qudit = PhysicalQudit(
+        index=0,
+        frequency_hz=5e9,
+        anharmonicity_hz=-200e6,
+        t1_us=30.0,
+        t2_star_us=20.0,
+        drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.25),
+    )
+    system = pulse.quantum_system(name="parameter-drift-reference", qudits={0: qudit})
+    seed = 401
+    drift = Drift({0: ParameterDrift()}, seed=seed)
+    points = []
+    for age in [3600.0, 0.0, 7200.0, 600.0, 3600.0, 0.5]:
+        true = drift(system, age * pulse.s).true_qudits[0]
+        points.append([age, true.frequency_hz, true.t1_us, true.drive.amplitude_scale_rad_per_ns])
+    return {"seed": seed, "points": points}
+
+
 def fixture():
     # Include reversals, window boundaries, and a short dwell read an hour later.
     telegraph_inputs = [
@@ -69,6 +89,7 @@ def fixture():
         ),
     ]
     return {
+        "parameter_defaults": parameter_defaults(),
         "telegraphs": [
             {
                 "seed": seed,

@@ -309,7 +309,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.drift.LogWalk" = { status = "done", rust = "cudaq_pulse::system::drift::LogWalk", test = "rust/cudaq-pulse/tests/drift.rs::brownian_walks_and_constant_rate_match_python_in_any_order", milestone = "M12", display = "pending", options = { "per" = { status = "done" }, "sigma" = { status = "done" } } }
 # M12 verifies these drift laws for seeded T1 and frequency histories.
 "cudaq_pulse.quantum_systems.drift.OrnsteinUhlenbeck" = { status = "done", rust = "cudaq_pulse::system::drift::OrnsteinUhlenbeck", test = "rust/cudaq-pulse/tests/drift.rs::mean_reverting_history_matches_python_across_bridge_and_grid_points", milestone = "M12", display = "pending", options = { "correlation_time" = { status = "done" }, "sigma" = { status = "done" } } }
-"cudaq_pulse.quantum_systems.drift.ParameterDrift" = { status = "waived", reason = "The model or component is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b", display = "pending", options = { "amplitude" = { status = "pending" }, "frequency" = { status = "pending" }, "t1" = { status = "pending" } } }
+"cudaq_pulse.quantum_systems.drift.ParameterDrift" = { status = "done", rust = "cudaq_pulse::system::drift::ParameterDrift", test = "rust/cudaq-pulse/tests/drift.rs::parameter_drift_defaults_match_python_frequency_lifetime_and_relative_amplitude", milestone = "M12", display = "pending", options = { "amplitude" = { status = "done" }, "frequency" = { status = "done" }, "t1" = { status = "done" } } }
 "cudaq_pulse.quantum_systems.drift.RandomWalk" = { status = "done", rust = "cudaq_pulse::system::drift::RandomWalk", test = "rust/cudaq-pulse/tests/drift.rs::brownian_walks_and_constant_rate_match_python_in_any_order", milestone = "M12", display = "pending", options = { "per" = { status = "done" }, "sigma" = { status = "done" } } }
 "cudaq_pulse.quantum_systems.drift.Telegraph" = { status = "done", rust = "cudaq_pulse::system::drift::Telegraph", test = "rust/cudaq-pulse/tests/drift.rs::telegraph_matches_python_across_windows_in_any_order", milestone = "M12", display = "pending", options = { "dwell_time" = { status = "done" }, "low_fraction" = { status = "done" } } }
 "cudaq_pulse.quantum_systems.models.OscillatorModel" = { status = "waived", reason = "The public model class API stays in Python", approval = "plan \u00a71.4, 2026-12-25", milestone = "M4b", display = "pending", options = { "levels" = { status = "pending" } } }
@@ -1250,9 +1250,9 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.quantum_systems.drift.LogWalk.sigma" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.OrnsteinUhlenbeck.correlation_time" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.OrnsteinUhlenbeck.sigma" = { status = "pending" }
-"cudaq_pulse.quantum_systems.drift.ParameterDrift.amplitude" = { status = "pending" }
-"cudaq_pulse.quantum_systems.drift.ParameterDrift.frequency" = { status = "pending" }
-"cudaq_pulse.quantum_systems.drift.ParameterDrift.t1" = { status = "pending" }
+"cudaq_pulse.quantum_systems.drift.ParameterDrift.amplitude" = { status = "done", rust = "cudaq_pulse::system::drift::ParameterDrift::amplitude", test = "rust/cudaq-pulse/tests/drift.rs::parameter_drift_defaults_match_python_frequency_lifetime_and_relative_amplitude", milestone = "M12", rust_kind = "value" }
+"cudaq_pulse.quantum_systems.drift.ParameterDrift.frequency" = { status = "done", rust = "cudaq_pulse::system::drift::ParameterDrift::frequency", test = "rust/cudaq-pulse/tests/drift.rs::parameter_drift_defaults_match_python_frequency_lifetime_and_relative_amplitude", milestone = "M12", rust_kind = "value" }
+"cudaq_pulse.quantum_systems.drift.ParameterDrift.t1" = { status = "done", rust = "cudaq_pulse::system::drift::ParameterDrift::t1", test = "rust/cudaq-pulse/tests/drift.rs::parameter_drift_defaults_match_python_frequency_lifetime_and_relative_amplitude", milestone = "M12", rust_kind = "value" }
 "cudaq_pulse.quantum_systems.drift.RandomWalk.per" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.RandomWalk.sigma" = { status = "pending" }
 "cudaq_pulse.quantum_systems.drift.Telegraph.dwell_time" = { status = "pending" }

@@ -15,7 +15,7 @@ mod walk;
 mod ziggurat;
 
 use numpy_rng::Generator;
-pub use snapshot::{Drift, DriftLaw, DriftedSystem};
+pub use snapshot::{Drift, DriftLaw, DriftedSystem, ParameterDrift};
 pub use walk::{ConstantRate, LogWalk, RandomWalk};
 
 const GRID: u64 = 1;

@@ -10,7 +10,7 @@ use super::{
     ReadoutParameter, Telegraph, read_age,
 };
 use crate::{
-    Target, Time,
+    S, Target, Time,
     system::{
         Coupling, Frequency, PhysicalQudit, Problem, ProblemKind, QuantumSystem, SystemError,
     },
@@ -23,6 +23,13 @@ pub enum DriftLaw {
     /// Mean-reverting noise about the calibrated value.
     OrnsteinUhlenbeck {
         /// Long-time standard deviation in the parameter's own units.
+        sigma: f64,
+        /// Time scale of mean reversion.
+        correlation_time: Time,
+    },
+    /// Mean-reverting fractional changes to the calibrated value.
+    RelativeOrnsteinUhlenbeck {
+        /// Long-time standard deviation as a fraction of the value.
         sigma: f64,
         /// Time scale of mean reversion.
         correlation_time: Time,
@@ -74,6 +81,20 @@ impl DriftLaw {
                 )?;
                 Ok(Box::new(move |base, age| law.at(base, age)))
             }
+            Self::RelativeOrnsteinUhlenbeck {
+                sigma,
+                correlation_time,
+            } => {
+                let law = OrnsteinUhlenbeck::seeded_for(
+                    seed,
+                    parameter,
+                    *sigma,
+                    correlation_time.clone(),
+                )?;
+                Ok(Box::new(move |base, age| {
+                    Ok(base * (1.0 + law.at(0.0, age)?))
+                }))
+            }
             Self::Telegraph {
                 low_fraction,
                 dwell,
@@ -94,6 +115,109 @@ impl DriftLaw {
                 Ok(Box::new(move |base, age| law.at(base, age)))
             }
         }
+    }
+}
+
+/// A transmon's usual frequency, relaxation, and relative drive amplitude drift.
+#[doc = include_str!("../../python_links/system/drift/ParameterDrift.md")]
+#[derive(Clone, Debug)]
+pub struct ParameterDrift {
+    frequency: Option<DriftLaw>,
+    t1: Option<DriftLaw>,
+    amplitude: Option<DriftLaw>,
+}
+
+impl Default for ParameterDrift {
+    fn default() -> Self {
+        let hour = S.checked_scale(3600.0).expect("a valid duration");
+        Self {
+            frequency: Some(DriftLaw::OrnsteinUhlenbeck {
+                sigma: 20e3,
+                correlation_time: hour.clone(),
+            }),
+            t1: Some(DriftLaw::Telegraph {
+                low_fraction: 0.5,
+                dwell: S.checked_scale(600.0).expect("a valid duration"),
+            }),
+            amplitude: Some(DriftLaw::OrnsteinUhlenbeck {
+                sigma: 0.002,
+                correlation_time: hour,
+            }),
+        }
+    }
+}
+
+impl ParameterDrift {
+    /// Configure a qudit's usual histories with at least one enabled law.
+    /// Frequency and amplitude take Ornstein–Uhlenbeck laws, and T1 takes a telegraph law.
+    pub fn new(
+        frequency: Option<DriftLaw>,
+        t1: Option<DriftLaw>,
+        amplitude: Option<DriftLaw>,
+    ) -> Result<Self, DriftError> {
+        if !matches!(frequency, None | Some(DriftLaw::OrnsteinUhlenbeck { .. }))
+            || !matches!(t1, None | Some(DriftLaw::Telegraph { .. }))
+            || !matches!(amplitude, None | Some(DriftLaw::OrnsteinUhlenbeck { .. }))
+        {
+            return Err(DriftError(
+                "frequency and amplitude need Ornstein–Uhlenbeck laws and T1 needs a telegraph law",
+            ));
+        }
+        if frequency.is_none() && t1.is_none() && amplitude.is_none() {
+            return Err(DriftError(
+                "ParameterDrift must move at least one parameter",
+            ));
+        }
+        Ok(Self {
+            frequency,
+            t1,
+            amplitude,
+        })
+    }
+
+    /// Frequency offset law in hertz, when enabled.
+    #[doc = include_str!("../../python_links/system/drift/ParameterDrift/frequency.md")]
+    pub fn frequency(&self) -> Option<&DriftLaw> {
+        self.frequency.as_ref()
+    }
+
+    /// T1 switching law, when enabled.
+    #[doc = include_str!("../../python_links/system/drift/ParameterDrift/t1.md")]
+    pub fn t1(&self) -> Option<&DriftLaw> {
+        self.t1.as_ref()
+    }
+
+    /// Fractional drive amplitude law, when enabled.
+    #[doc = include_str!("../../python_links/system/drift/ParameterDrift/amplitude.md")]
+    pub fn amplitude(&self) -> Option<&DriftLaw> {
+        self.amplitude.as_ref()
+    }
+
+    /// Expand this group into the histories [`Drift::new`] accepts for a carrier.
+    pub fn laws_for(&self, carrier: i64) -> impl Iterator<Item = (DriftParameter, DriftLaw)> {
+        let amplitude = match &self.amplitude {
+            Some(DriftLaw::OrnsteinUhlenbeck {
+                sigma,
+                correlation_time,
+            }) => Some(DriftLaw::RelativeOrnsteinUhlenbeck {
+                sigma: *sigma,
+                correlation_time: correlation_time.clone(),
+            }),
+            _ => None,
+        };
+        [
+            (
+                DriftParameter::Qudit(carrier, super::QuditParameter::FrequencyHz),
+                self.frequency.clone(),
+            ),
+            (
+                DriftParameter::Qudit(carrier, super::QuditParameter::T1Us),
+                self.t1.clone(),
+            ),
+            (DriftParameter::DriveAmplitudeScale(carrier), amplitude),
+        ]
+        .into_iter()
+        .filter_map(|(parameter, law)| Some((parameter, law?)))
     }
 }
 

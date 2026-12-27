@@ -109,15 +109,16 @@ pub use cudaq_pulse::system::ResidualZZ as Symbol102;
 pub use cudaq_pulse::system::drift::ConstantRate as Symbol103;
 pub use cudaq_pulse::system::drift::LogWalk as Symbol104;
 pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol105;
-pub use cudaq_pulse::system::drift::RandomWalk as Symbol106;
-pub use cudaq_pulse::system::drift::Telegraph as Symbol107;
-pub use cudaq_pulse::units::MS as Symbol108;
-pub use cudaq_pulse::units::NS as Symbol109;
-pub use cudaq_pulse::units::RoundDirection as Symbol110;
-pub use cudaq_pulse::units::S as Symbol111;
-pub use cudaq_pulse::units::Time as Symbol112;
-pub use cudaq_pulse::units::US as Symbol113;
-pub use cudaq_pulse::wire::dispatch_key as Symbol114;
+pub use cudaq_pulse::system::drift::ParameterDrift as Symbol106;
+pub use cudaq_pulse::system::drift::RandomWalk as Symbol107;
+pub use cudaq_pulse::system::drift::Telegraph as Symbol108;
+pub use cudaq_pulse::units::MS as Symbol109;
+pub use cudaq_pulse::units::NS as Symbol110;
+pub use cudaq_pulse::units::RoundDirection as Symbol111;
+pub use cudaq_pulse::units::S as Symbol112;
+pub use cudaq_pulse::units::Time as Symbol113;
+pub use cudaq_pulse::units::US as Symbol114;
+pub use cudaq_pulse::wire::dispatch_key as Symbol115;
 
 #[test]
 fn parity_value_symbols() {
@@ -328,6 +329,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::drift::Drift::seed;
     let _ = cudaq_pulse::system::drift::DriftedSystem::true_couplings;
     let _ = cudaq_pulse::system::drift::DriftedSystem::true_qudits;
+    let _ = cudaq_pulse::system::drift::ParameterDrift::amplitude;
+    let _ = cudaq_pulse::system::drift::ParameterDrift::frequency;
+    let _ = cudaq_pulse::system::drift::ParameterDrift::t1;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
     let _ = cudaq_pulse::wire::Request::decode;
