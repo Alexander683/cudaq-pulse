@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use cudaq_pulse::system::{ProblemKind, QuantumSystem, SystemError};
+use cudaq_pulse::system::{QuantumSystem, SystemError};
 use serde_json::{Value, json};
 
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
@@ -179,11 +179,8 @@ fn unknown_system_name_matches_python() {
     let text = error.to_string();
     assert!(text.starts_with(expected["unknown_system_name"]["message"].as_str().unwrap()));
     assert!(text.ends_with("atom_array, cat_chain, transmon_lattice, transmon_surface17"));
-    assert!(matches!(
-        QuantumSystem::from_spec("transmon_lattice:5"),
-        Err(SystemError::Definition(problems))
-            if problems.iter().any(|problem| problem.kind == ProblemKind::Unsupported)
-    ));
+    let lattice = QuantumSystem::from_spec("transmon_lattice:5").unwrap();
+    assert_eq!(lattice.layout(), &[0, 1, 2, 3, 4]);
     assert!(matches!(
         QuantumSystem::from_spec("missing-system-test-file.json"),
         Err(SystemError::Io(_))
