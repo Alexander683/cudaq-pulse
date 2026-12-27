@@ -353,7 +353,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::NeutralAtomModel::blockade_radius_um;
     let _ = cudaq_pulse::system::NeutralAtomModel::c6_hz_um6;
     let _ = cudaq_pulse::system::NeutralAtomModel::interaction_hz;
+    let _ = cudaq_pulse::system::QuantumSystem::anharmonicities;
     let _ = cudaq_pulse::system::QuantumSystem::as_dict;
+    let _ = cudaq_pulse::system::QuantumSystem::attribution;
+    let _ = cudaq_pulse::system::QuantumSystem::connectivity_graph;
     let _ = cudaq_pulse::system::QuantumSystem::controller_acquisition_stop_dead_cycles;
     let _ = cudaq_pulse::system::QuantumSystem::controller_max_amplitude;
     let _ = cudaq_pulse::system::QuantumSystem::controller_max_frequencies_per_line;
@@ -362,6 +365,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory;
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory_samples;
     let _ = cudaq_pulse::system::QuantumSystem::coupling;
+    let _ = cudaq_pulse::system::QuantumSystem::coupling_map;
+    let _ = cudaq_pulse::system::QuantumSystem::couplings;
+    let _ = cudaq_pulse::system::QuantumSystem::drive_amplitude_scale;
+    let _ = cudaq_pulse::system::QuantumSystem::frequency_frame;
     let _ = cudaq_pulse::system::QuantumSystem::from_dict;
     let _: fn(std::path::PathBuf) -> _ = cudaq_pulse::system::QuantumSystem::load;
     let _ = cudaq_pulse::system::QuantumSystem::mlir_definitions;
@@ -374,6 +381,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::replace_mlir_definitions;
     let _ = cudaq_pulse::system::QuantumSystem::residual_zz;
     let _ = cudaq_pulse::system::QuantumSystem::sites;
+    let _ = cudaq_pulse::system::QuantumSystem::t1_times;
+    let _ = cudaq_pulse::system::QuantumSystem::t2_echo_times;
+    let _ = cudaq_pulse::system::QuantumSystem::t2_times;
+    let _ = cudaq_pulse::system::QuantumSystem::thermal_populations;
     let _ = cudaq_pulse::system::QuantumSystem::zones;
     let _ = cudaq_pulse::system::QuditHandle::carrier;
     let _ = cudaq_pulse::system::QuditHandle::carrier_kind;
