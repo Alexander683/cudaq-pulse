@@ -1480,6 +1480,26 @@ impl Reader {
         let controllers = fields
             .get("controllers")
             .map_or(&[][..], |v| self.list(v, "control_system.controllers"));
+        if declared.is_none() {
+            let mut clocks = controllers
+                .iter()
+                .filter_map(|controller| controller.get("clock_ghz").and_then(finite))
+                .filter(|&frequency| frequency > 0.0);
+            if let Some(fastest) = clocks.clone().reduce(f64::max) {
+                clock = fastest;
+                if clocks.any(|frequency| {
+                    super::target::controller_ratio(frequency, fastest)
+                        .is_none_or(|ratio| ratio[0] != 1)
+                }) {
+                    self.record(
+                        "clock_ghz",
+                        ProblemKind::Invalid,
+                        "the controllers' clocks do not divide evenly into one program clock",
+                        Some("set clock_ghz to a clock the controllers divide into"),
+                    );
+                }
+            }
+        }
         let mut owners = BTreeMap::new();
         for (index, value) in controllers.iter().enumerate() {
             let path = format!("control_system.controllers[{index}]");
@@ -1713,15 +1733,14 @@ impl Reader {
                         }
                         Some(hz)
                     });
-                if declared.is_none() && controllers.len() == 1 {
-                    clock = own.unwrap_or(clock);
-                } else if let Some(own) = own {
-                    if super::target::controller_ratio(own, clock).is_none() {
-                        self.invalid(
-                            "clock_ghz",
-                            "controller clock has no whole-cycle ratio to the program clock",
-                        );
-                    }
+                if declared.is_some()
+                    && let Some(own) = own
+                    && super::target::controller_ratio(own, clock).is_none()
+                {
+                    self.invalid(
+                        "clock_ghz",
+                        "controller clock has no whole-cycle ratio to the program clock",
+                    );
                 }
                 if let Some(reference) = fields.get("reference_clock_ghz").filter(|v| !v.is_null())
                 {

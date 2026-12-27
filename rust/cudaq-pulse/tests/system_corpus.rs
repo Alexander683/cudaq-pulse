@@ -247,6 +247,28 @@ fn inline_mixed_controller_clocks_preserve_each_flat_export_part() {
 }
 
 #[test]
+fn inline_system_uses_the_fastest_controller_clock_when_they_divide_it() {
+    let mut data = read_json(&Path::new(SYSTEMS).join("multi-controller-mixed-clock.json"));
+    data.as_object_mut().unwrap().remove("clock_ghz");
+    data["control_system"]["controllers"][0]["clock_ghz"] = json!(1.0);
+    data["control_system"]["controllers"][1]["clock_ghz"] = json!(0.5);
+    let system = QuantumSystem::from_dict(&data).unwrap();
+    assert_eq!(system.clock_ghz(), 1.0);
+    assert_eq!(system.target().unwrap().clock_ghz(), 1.0);
+
+    data["control_system"]["controllers"][1]["clock_ghz"] = json!(0.75);
+    let Err(error) = QuantumSystem::from_dict(&data) else {
+        panic!("controllers that need a declared program clock were accepted");
+    };
+    assert!(
+        error
+            .problems()
+            .iter()
+            .any(|problem| problem.path == "clock_ghz")
+    );
+}
+
+#[test]
 fn registered_calibration_references_match_python() {
     let calibrations: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/targets/registered_calibrations.json"
