@@ -7,7 +7,7 @@ use cudaq_pulse::{
     controller::{FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles, OperationObservations},
     kernel,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
@@ -52,6 +52,10 @@ fn profile(row: &Value) -> FunctionCost {
 }
 
 fn scheduled(control: &Value) -> Scheduled {
+    scheduled_with(control, "accumulate")
+}
+
+fn scheduled_with(control: &Value, second_name: &str) -> Scheduled {
     let mut target: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -60,16 +64,16 @@ fn scheduled(control: &Value) -> Scheduled {
     let target = Target::from_json(target.to_string()).unwrap();
 
     #[kernel]
-    fn two_calls() -> BuildResult<()> {
-        let mut accumulate = ClassicalFunction::new("accumulate", 240.0);
-        accumulate.args = vec![ClassicalType::I64];
-        accumulate.results = vec![ClassicalType::I64];
+    fn two_calls(
+        first_function: &ClassicalFunction,
+        second_function: &ClassicalFunction,
+    ) -> BuildResult<()> {
         let first_values = [5_i64.into()];
         let second_values = [6_i64.into()];
         let first_args = [ClassicalArgument::Numbers(&first_values)];
         let second_args = [ClassicalArgument::Numbers(&second_values)];
-        let mut first = submit_classical(&accumulate, &first_args)?;
-        let mut second = submit_classical(&accumulate, &second_args)?;
+        let mut first = submit_classical(first_function, &first_args)?;
+        let mut second = submit_classical(second_function, &second_args)?;
         wait_classical(&mut first, None)?;
         wait_classical(&mut second, None)?;
         let q = qudit(0)?;
@@ -78,11 +82,65 @@ fn scheduled(control: &Value) -> Scheduled {
         drive(&mut line, pulse)
     }
 
-    let kernel = two_calls(&target).unwrap();
+    let declaration = |name: &str| {
+        let mut function = ClassicalFunction::new(name, 240.0);
+        function.args = vec![ClassicalType::I64];
+        function.results = vec![ClassicalType::I64];
+        function
+    };
+    let kernel = two_calls(
+        &target,
+        &declaration("accumulate"),
+        &declaration(second_name),
+    )
+    .unwrap();
     compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
         .unwrap()
+}
+
+#[test]
+fn static_processor_feasibility_matches_python() {
+    let reference = fixture();
+    let profiles = [
+        profile(&reference["cases"]["rolled"]["profile"]),
+        profile(&reference["dynamic_profile"]),
+    ];
+    for (name, case) in reference["feasibility"].as_object().unwrap() {
+        let program = scheduled_with(&case["control_system"], "dynamic");
+        let usage = program.controller_usage_with_costs(&[], &profiles).unwrap();
+        let processor = &usage.processors[0];
+        let classes: Vec<_> = processor
+            .unsupported_operations
+            .iter()
+            .map(|kind| kind.name())
+            .collect();
+        assert_eq!(json!(classes), case["unsupported"], "{name}");
+        assert_eq!(
+            processor.fixed_cost_only,
+            case["fixed_cost_only"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            processor.supports_loops(),
+            case["loops"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            json!(usage.processor_static_violations()),
+            case["violations"],
+            "{name}"
+        );
+        assert!(usage.limits_exceeded().unwrap().is_empty(), "{name}");
+        assert!(
+            program
+                .controller_usage(&[])
+                .unwrap()
+                .processor_static_violations()
+                .is_empty()
+        );
+    }
 }
 
 #[test]

@@ -556,7 +556,388 @@
     "unrolled_size": 0,
     "uses": {},
     "violations": [
-      "dynamic line 34: a while loop (its trip count is not fixed)"
+      "dynamic line 34: a while loop (its trip count is not fixed)",
+      "dynamic line 36: a while loop (its trip count is not fixed)",
+      "dynamic line 38: a while loop (its trip count is not fixed)",
+      "dynamic line 40: a while loop (its trip count is not fixed)",
+      "dynamic line 42: a while loop (its trip count is not fixed)",
+      "dynamic line 44: a while loop (its trip count is not fixed)"
     ]
+  },
+  "feasibility": {
+    "all operations": {
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ratio": [
+              1,
+              1
+            ],
+            "grid_cycles": 1,
+            "index": 0,
+            "limits": {
+              "alignment_tolerance_cycles": 0,
+              "clock_ghz": null,
+              "clock_skew_cycles": 0,
+              "cycles_per_timestep": 1,
+              "detector_recovery_cycles": 0,
+              "detectors": {},
+              "drive_lines": [],
+              "feedback_latency_cycles": 0,
+              "instruction_cycles": 1,
+              "max_condition_readouts": null,
+              "max_fine_delay_ns": 0.0,
+              "max_frequencies_per_line": null,
+              "max_frequency_offset_hz": null,
+              "max_line_instructions": {},
+              "max_pulses": null,
+              "max_slew_per_ns": null,
+              "min_idle_cycles": 0,
+              "model": "FeasibilityBoard",
+              "peer_latency_cycles": 0,
+              "processors": [
+                {
+                  "clock_ghz": null,
+                  "cycles_per_op": {},
+                  "dispatch_keys": {},
+                  "fixed_cost_only": false,
+                  "links": [
+                    "controller"
+                  ],
+                  "max_bytes_per_shot": null,
+                  "max_calls_per_shot": null,
+                  "max_concurrent_calls": 2,
+                  "max_ops_per_function": null,
+                  "max_ops_total": null,
+                  "max_state_bytes_per_function": null,
+                  "max_state_bytes_total": null,
+                  "unsupported": []
+                }
+              ],
+              "readout_lines": [],
+              "sample_rate_ghz": null,
+              "supports": null,
+              "supports_timeouts": true,
+              "version": null,
+              "waveform_memory": "per_line",
+              "waveform_memory_samples": null
+            },
+            "max_program_duration_cycles": null,
+            "min_spacing_cycles": 1,
+            "name": "controllers[0] (FeasibilityBoard)",
+            "persistent_tone_state": false,
+            "sample_rate": [
+              1,
+              1
+            ],
+            "samples_per_controller_cycle": [
+              1,
+              1
+            ]
+          }
+        ],
+        "drive_lanes": 4,
+        "line_owners": [],
+        "line_switch_penalty_cycles": 0,
+        "links": [
+          {
+            "bytes_per_ns": 0.0,
+            "controllers": null,
+            "dispatch_keys": {},
+            "feedback_ns": 0.0,
+            "fixed_ns": 0.0,
+            "id": 0,
+            "name": "controller",
+            "per_controller": false,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ],
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "native": {
+          "controllers": [],
+          "lines": [],
+          "links": [
+            [
+              0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              64,
+              1024,
+              false,
+              ""
+            ]
+          ],
+          "program_limits": []
+        },
+        "readout_lanes": 2,
+        "readout_latency_cycles": 0,
+        "reference_clock_ghz": null
+      },
+      "fixed_cost_only": false,
+      "loops": true,
+      "unsupported": [],
+      "violations": []
+    },
+    "unsupported operations": {
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ratio": [
+              1,
+              1
+            ],
+            "grid_cycles": 1,
+            "index": 0,
+            "limits": {
+              "alignment_tolerance_cycles": 0,
+              "clock_ghz": null,
+              "clock_skew_cycles": 0,
+              "cycles_per_timestep": 1,
+              "detector_recovery_cycles": 0,
+              "detectors": {},
+              "drive_lines": [],
+              "feedback_latency_cycles": 0,
+              "instruction_cycles": 1,
+              "max_condition_readouts": null,
+              "max_fine_delay_ns": 0.0,
+              "max_frequencies_per_line": null,
+              "max_frequency_offset_hz": null,
+              "max_line_instructions": {},
+              "max_pulses": null,
+              "max_slew_per_ns": null,
+              "min_idle_cycles": 0,
+              "model": "FeasibilityBoard",
+              "peer_latency_cycles": 0,
+              "processors": [
+                {
+                  "clock_ghz": null,
+                  "cycles_per_op": {},
+                  "dispatch_keys": {},
+                  "fixed_cost_only": false,
+                  "links": [
+                    "controller"
+                  ],
+                  "max_bytes_per_shot": null,
+                  "max_calls_per_shot": null,
+                  "max_concurrent_calls": 2,
+                  "max_ops_per_function": null,
+                  "max_ops_total": null,
+                  "max_state_bytes_per_function": null,
+                  "max_state_bytes_total": null,
+                  "unsupported": [
+                    "loop",
+                    "mul",
+                    "compare"
+                  ]
+                }
+              ],
+              "readout_lines": [],
+              "sample_rate_ghz": null,
+              "supports": null,
+              "supports_timeouts": true,
+              "version": null,
+              "waveform_memory": "per_line",
+              "waveform_memory_samples": null
+            },
+            "max_program_duration_cycles": null,
+            "min_spacing_cycles": 1,
+            "name": "controllers[0] (FeasibilityBoard)",
+            "persistent_tone_state": false,
+            "sample_rate": [
+              1,
+              1
+            ],
+            "samples_per_controller_cycle": [
+              1,
+              1
+            ]
+          }
+        ],
+        "drive_lanes": 4,
+        "line_owners": [],
+        "line_switch_penalty_cycles": 0,
+        "links": [
+          {
+            "bytes_per_ns": 0.0,
+            "controllers": null,
+            "dispatch_keys": {},
+            "feedback_ns": 0.0,
+            "fixed_ns": 0.0,
+            "id": 0,
+            "name": "controller",
+            "per_controller": false,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ],
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "native": {
+          "controllers": [],
+          "lines": [],
+          "links": [
+            [
+              0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              64,
+              1024,
+              false,
+              ""
+            ]
+          ],
+          "program_limits": []
+        },
+        "readout_lanes": 2,
+        "readout_latency_cycles": 0,
+        "reference_clock_ghz": null
+      },
+      "fixed_cost_only": false,
+      "loops": false,
+      "unsupported": [
+        "loop",
+        "mul",
+        "compare"
+      ],
+      "violations": [
+        "accumulate uses mul (double line 17), which processors[0] of controllers[0] (FeasibilityBoard) does not support",
+        "accumulate uses compare (accumulate line 25), which processors[0] of controllers[0] (FeasibilityBoard) does not support"
+      ]
+    },
+    "unsupported operations and variable cost": {
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ratio": [
+              1,
+              1
+            ],
+            "grid_cycles": 1,
+            "index": 0,
+            "limits": {
+              "alignment_tolerance_cycles": 0,
+              "clock_ghz": null,
+              "clock_skew_cycles": 0,
+              "cycles_per_timestep": 1,
+              "detector_recovery_cycles": 0,
+              "detectors": {},
+              "drive_lines": [],
+              "feedback_latency_cycles": 0,
+              "instruction_cycles": 1,
+              "max_condition_readouts": null,
+              "max_fine_delay_ns": 0.0,
+              "max_frequencies_per_line": null,
+              "max_frequency_offset_hz": null,
+              "max_line_instructions": {},
+              "max_pulses": null,
+              "max_slew_per_ns": null,
+              "min_idle_cycles": 0,
+              "model": "FeasibilityBoard",
+              "peer_latency_cycles": 0,
+              "processors": [
+                {
+                  "clock_ghz": null,
+                  "cycles_per_op": {},
+                  "dispatch_keys": {},
+                  "fixed_cost_only": true,
+                  "links": [
+                    "controller"
+                  ],
+                  "max_bytes_per_shot": null,
+                  "max_calls_per_shot": null,
+                  "max_concurrent_calls": 2,
+                  "max_ops_per_function": null,
+                  "max_ops_total": null,
+                  "max_state_bytes_per_function": null,
+                  "max_state_bytes_total": null,
+                  "unsupported": [
+                    "loop",
+                    "mul",
+                    "compare"
+                  ]
+                }
+              ],
+              "readout_lines": [],
+              "sample_rate_ghz": null,
+              "supports": null,
+              "supports_timeouts": true,
+              "version": null,
+              "waveform_memory": "per_line",
+              "waveform_memory_samples": null
+            },
+            "max_program_duration_cycles": null,
+            "min_spacing_cycles": 1,
+            "name": "controllers[0] (FeasibilityBoard)",
+            "persistent_tone_state": false,
+            "sample_rate": [
+              1,
+              1
+            ],
+            "samples_per_controller_cycle": [
+              1,
+              1
+            ]
+          }
+        ],
+        "drive_lanes": 4,
+        "line_owners": [],
+        "line_switch_penalty_cycles": 0,
+        "links": [
+          {
+            "bytes_per_ns": 0.0,
+            "controllers": null,
+            "dispatch_keys": {},
+            "feedback_ns": 0.0,
+            "fixed_ns": 0.0,
+            "id": 0,
+            "name": "controller",
+            "per_controller": false,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ],
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "native": {
+          "controllers": [],
+          "lines": [],
+          "links": [
+            [
+              0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              64,
+              1024,
+              false,
+              ""
+            ]
+          ],
+          "program_limits": []
+        },
+        "readout_lanes": 2,
+        "readout_latency_cycles": 0,
+        "reference_clock_ghz": null
+      },
+      "fixed_cost_only": true,
+      "loops": false,
+      "unsupported": [
+        "loop",
+        "mul",
+        "compare"
+      ],
+      "violations": [
+        "accumulate uses mul (double line 17), which processors[0] of controllers[0] (FeasibilityBoard) does not support",
+        "accumulate uses compare (accumulate line 25), which processors[0] of controllers[0] (FeasibilityBoard) does not support",
+        "dynamic is not fixed-cost, which processors[0] of controllers[0] (FeasibilityBoard) runs only: dynamic line 34: a while loop (its trip count is not fixed); dynamic line 36: a while loop (its trip count is not fixed); dynamic line 38: a while loop (its trip count is not fixed); dynamic line 40: a while loop (its trip count is not fixed) (and 2 more)"
+      ]
+    }
   }
 }

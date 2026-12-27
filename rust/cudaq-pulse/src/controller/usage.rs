@@ -75,6 +75,15 @@ impl ControllerUsage {
         }
         Ok(exceeded)
     }
+
+    /// Unsupported operations and fixed-cost restrictions found in the supplied summaries.
+    pub fn processor_static_violations(&self) -> Vec<String> {
+        let mut violations = Vec::new();
+        for processor in &self.processors {
+            processor.append_static_violations(&mut violations);
+        }
+        violations
+    }
 }
 
 /// A numeric controller or link limit exceeded by a program.
@@ -292,6 +301,10 @@ pub struct ProcessorUsage {
     pub traffic_limits: ProcessorTrafficLimits,
     /// Bounds on the operations and state held by assigned functions.
     pub static_limits: ProcessorStaticLimits,
+    /// Operation classes the processor cannot execute.
+    pub unsupported_operations: Vec<OpClass>,
+    /// Require a static analysis without source feasibility violations.
+    pub fixed_cost_only: bool,
 }
 
 impl ProcessorUsage {
@@ -334,6 +347,11 @@ impl ProcessorUsage {
                 .ok_or(OVERFLOW)?;
         }
         Ok(Some(total))
+    }
+
+    /// Whether the processor can execute a rolled loop.
+    pub fn supports_loops(&self) -> bool {
+        !self.unsupported_operations.contains(&OpClass::Loop)
     }
 
     fn distinct_functions(&self) -> impl Iterator<Item = &FunctionUsage> {
@@ -449,6 +467,39 @@ impl ProcessorUsage {
             );
         }
         Ok(())
+    }
+
+    fn append_static_violations(&self, violations: &mut Vec<String>) {
+        let processor = self.label();
+        for row in self.distinct_functions() {
+            let Some(usage) = &row.static_cost else {
+                continue;
+            };
+            let name = &row.function;
+            for class in &self.unsupported_operations {
+                if *class != OpClass::Loop
+                    && let Some(source) = usage.cost.uses.get(class)
+                {
+                    violations.push(format!(
+                        "{name} uses {class} ({source}), which {processor} does not support"
+                    ));
+                }
+            }
+            let reasons = &usage.cost.violations;
+            if self.fixed_cost_only && !reasons.is_empty() {
+                let shown = reasons.len().min(4);
+                let remaining = reasons.len() - shown;
+                let suffix = if remaining > 0 {
+                    format!(" (and {remaining} more)")
+                } else {
+                    String::new()
+                };
+                violations.push(format!(
+                    "{name} is not fixed-cost, which {processor} runs only: {}{suffix}",
+                    reasons[..shown].join("; ")
+                ));
+            }
+        }
     }
 }
 
@@ -826,6 +877,13 @@ pub(crate) fn report_usage(
                                 .as_u64(),
                             max_state_bytes_total: settings["max_state_bytes_total"].as_u64(),
                         },
+                        unsupported_operations: settings["unsupported"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|value| OpClass::from_name(value.as_str()?))
+                            .collect(),
+                        fixed_cost_only: settings["fixed_cost_only"].as_bool().unwrap_or_default(),
                     },
                     BTreeMap::new(),
                 )
@@ -853,13 +911,13 @@ pub(crate) fn report_usage(
                         usage.observed = observed_cost(&costs, clock_ghz, paths)?;
                     }
                     if let Some(profile) = profile {
-                        let loops = settings["unsupported"].as_array().is_none_or(|classes| {
-                            classes
-                                .iter()
-                                .all(|class| class.as_str() != Some(OpClass::Loop.name()))
-                        });
-                        usage.static_cost =
-                            Some(static_cost(profile, function, &costs, clock_ghz, loops)?);
+                        usage.static_cost = Some(static_cost(
+                            profile,
+                            function,
+                            &costs,
+                            clock_ghz,
+                            row.supports_loops(),
+                        )?);
                     }
                 }
                 row.functions.push(usage);

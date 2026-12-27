@@ -1000,6 +1000,8 @@ What it costs the controller
    operations, state bytes, and the longest-path compute time on the configured
    processor. The report's ``limits_exceeded`` method lists exceeded numeric
    limits from those summaries, as well as the link and processor traffic.
+   ``processor_static_violations`` reports unsupported operations and
+   violations of fixed-cost requirements from the supplied summaries.
 
 .. :spellcheck-enable:
 

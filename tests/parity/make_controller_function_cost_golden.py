@@ -33,6 +33,16 @@ def accumulate(value: int) -> int:
 def dynamic(value: int) -> int:
     while value > 0:
         value -= 1
+    while value < -1:
+        value += 1
+    while value > 1:
+        value -= 1
+    while value < -2:
+        value += 1
+    while value > 2:
+        value -= 1
+    while value < -3:
+        value += 1
     return value
 
 
@@ -40,6 +50,15 @@ def dynamic(value: int) -> int:
 def two_calls(q):
     first = accumulate.submit(5)
     second = accumulate.submit(6)
+    first.result()
+    second.result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
+@pulse.kernel
+def mixed_calls(q):
+    first = accumulate.submit(5)
+    second = dynamic.submit(6)
     first.result()
     second.result()
     drive(get_drive_line(q), square(20, 0.1))
@@ -60,6 +79,38 @@ def profile(cost):
         "total": cost.total,
         "runs_on_processor": cost.runs_on_processor,
     }
+
+
+def feasibility_cases(system):
+    cases = {}
+    unsupported = ["loop", "mul", "compare"]
+    options = {
+        "all operations": ([], False),
+        "unsupported operations": (unsupported, False),
+        "unsupported operations and variable cost": (unsupported, True),
+    }
+    for name, (classes, fixed) in options.items():
+        processor = pulse.Processor(
+            unsupported=classes, fixed_cost_only=fixed, max_concurrent_calls=2
+        )
+        control = pulse.ControlSystem(
+            controllers=[pulse.Controller(processors=[processor], model="FeasibilityBoard")],
+            links={"controller": pulse.Link()},
+        )
+        compiled = pulse.compile(mixed_calls, quantum_system=system, control_system=control)
+        try:
+            report = compiled.lower(system.qudits[0]).controller_usage
+        except ControllerLimitError as error:
+            report = error.usage
+        assert not report.exceeded
+        cases[name] = {
+            "control_system": export(system, control)["control_system"],
+            "unsupported": [kind.value for kind in processor.unsupported],
+            "loops": processor.loops,
+            "fixed_cost_only": processor.fixed_cost_only,
+            "violations": report.violations,
+        }
+    return cases
 
 
 def main():
@@ -123,7 +174,11 @@ def main():
                 )
             },
         }
-    data = {"cases": cases, "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost)}
+    data = {
+        "cases": cases,
+        "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost),
+        "feasibility": feasibility_cases(system),
+    }
     Path(__file__).with_name("controller_function_cost.json").write_text(
         json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
