@@ -3,14 +3,14 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-#[path = "support/packed_opcodes.rs"]
+#[path = "../tests/support/packed_opcodes.rs"]
 mod packed_opcodes;
 
-use cudaq_pulse::{
+use crate::{
     BlockPolicy, BuildError, BuildResult, Chosen, ClassicalAnswer, ClassicalArgument,
     ClassicalFunction, ClassicalType, Comparison, Cond, CouplingPump, Definition, DefinitionLines,
-    ExitWhen, Expr, Gate, GateCalibration, KernelBuilder, Line, LineRole, LoopExit, NumericType,
-    Param, SiteMove, Target, units::NS,
+    ExitWhen, Expr, Gate, GateCalibration, Line, LineRole, LoopExit, NumericType, Param, SiteMove,
+    Target, builder::KernelBuilder, units::NS,
 };
 use serde_json::Value;
 
@@ -20,10 +20,7 @@ fn recording_assertions_match_python_diagnostics() -> BuildResult<()> {
     let line = line!() + 1;
     let error = builder.check(false, "boom").unwrap_err();
     assert_eq!(error.to_string(), "assertion failed in kernel: boom");
-    assert_eq!(
-        error.error_code(),
-        Some(cudaq_pulse::ErrorCode::KernelRaised)
-    );
+    assert_eq!(error.error_code(), Some(crate::ErrorCode::KernelRaised));
     let BuildError::AssertionFailed { location, .. } = error else {
         panic!("expected a recording assertion");
     };
@@ -47,7 +44,7 @@ fn recording_assertions_match_python_diagnostics() -> BuildResult<()> {
 
 #[test]
 fn decoder_messages_match_python_packed_words() -> BuildResult<()> {
-    use cudaq_pulse::classical::qec::{
+    use crate::classical::qec::{
         DecoderEndpoint, enqueue_syndromes, enqueue_syndromes_mapped, get_corrections,
         get_logical_measurements, reset_decoder,
     };
@@ -140,12 +137,14 @@ fn compare(case: &str, reference: &Value, builder: KernelBuilder<'_>) {
 }
 
 fn check_additional(case: &str, builder: KernelBuilder<'_>) {
-    let reference: Value = serde_json::from_str(include_str!("builder_oracle.json")).unwrap();
+    let reference: Value =
+        serde_json::from_str(include_str!("../tests/builder_oracle.json")).unwrap();
     compare(case, &reference[case], builder);
 }
 
 fn check_refusal<T>(case: &str, result: BuildResult<T>) {
-    let reference: Value = serde_json::from_str(include_str!("builder_oracle.json")).unwrap();
+    let reference: Value =
+        serde_json::from_str(include_str!("../tests/builder_oracle.json")).unwrap();
     let code = match result {
         Err(BuildError::InvalidInput(_)) => "wrong_argument",
         Err(BuildError::InvalidDuration(_)) => "invalid_duration",
@@ -297,7 +296,8 @@ fn measure_and_react_uses_the_published_reset_calibrations() -> BuildResult<()> 
 
 #[test]
 fn many_rounds_carries_both_lines_and_tones() -> BuildResult<()> {
-    let reference: Value = serde_json::from_str(include_str!("builder_oracle.json")).unwrap();
+    let reference: Value =
+        serde_json::from_str(include_str!("../tests/builder_oracle.json")).unwrap();
     let rate = reference["many_rounds"]["rate"].as_f64().unwrap();
     let mut k = KernelBuilder::new(2.0)?;
     let q = k.qudit(14)?;
@@ -858,7 +858,7 @@ fn loop_facts_exclude_the_condition_carried_between_iterations() -> BuildResult<
 
 #[test]
 fn settled_arms_validate_conditions_and_propagate_recording_failure() -> BuildResult<()> {
-    fn measurement(k: &mut KernelBuilder<'_>) -> BuildResult<cudaq_pulse::Measurement> {
+    fn measurement(k: &mut KernelBuilder<'_>) -> BuildResult<crate::Measurement> {
         let q = k.qudit(0)?;
         let mut r = k.readout_line(&q)?;
         let probe = k.square(40, 0.05)?;
@@ -1287,7 +1287,7 @@ fn loop_period_source_and_maximum_program_duration_match_python() -> BuildResult
     Ok(())
 }
 
-fn drive_lines(k: &mut KernelBuilder<'_>, qudits: i64) -> BuildResult<Vec<cudaq_pulse::DriveLine>> {
+fn drive_lines(k: &mut KernelBuilder<'_>, qudits: i64) -> BuildResult<Vec<crate::DriveLine>> {
     let qudits = (0..qudits)
         .map(|index| k.qudit(index))
         .collect::<BuildResult<Vec<_>>>()?;
@@ -1306,8 +1306,8 @@ fn pair<T>(items: &mut [T], first: usize, second: usize) -> (&mut T, &mut T) {
 
 fn controlled_not(
     k: &mut KernelBuilder<'_>,
-    control: &mut cudaq_pulse::DriveLine,
-    target: &mut cudaq_pulse::DriveLine,
+    control: &mut crate::DriveLine,
+    target: &mut crate::DriveLine,
 ) -> BuildResult<()> {
     let sx = k.drag(40, 0.025, 10.0, 0.5)?;
     let cr = k.gaussian(200, 0.1, 50.0)?;
@@ -1519,7 +1519,7 @@ fn rust_host_control_flow_matches_python_straight_line_trace() -> BuildResult<()
 fn host_helpers_and_closures() -> BuildResult<()> {
     fn pi_pulse(
         k: &mut KernelBuilder<'_>,
-        line: &mut cudaq_pulse::DriveLine,
+        line: &mut crate::DriveLine,
         amplitude: f64,
         sigma: f64,
     ) -> BuildResult<()> {

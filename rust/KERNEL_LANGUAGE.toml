@@ -104,7 +104,7 @@ python = "if on build-time values"
 source = "kernels.rst:582-593"
 rust = "Plain Rust if"
 status = "done"
-test = "rust/cudaq-pulse/tests/builder.rs::rust_host_control_flow_matches_python_straight_line_trace"
+test = "rust/cudaq-pulse/src/builder_corpus.rs::rust_host_control_flow_matches_python_straight_line_trace"
 
 [constructs.kept_branches]
 python = "if result: / if not result: keeps a region; both arms traced; names joined after the if"
@@ -125,14 +125,14 @@ python = "Tests settled inside arms; unreachable elif arms not traced"
 source = "kernels.rst:815-851, kernel/_settled.py"
 rust = "The builder tracks settled results per arm and skips dead arms"
 status = "done"
-test = "rust/cudaq-pulse/tests/builder.rs::settled_measurement_arms_match_python_words"
+test = "rust/cudaq-pulse/src/builder_corpus.rs::settled_measurement_arms_match_python_words"
 
 [constructs.chosen_numbers]
 python = "Numbers chosen by results; arithmetic per outcome combination; if on them; at most 64 combinations"
 source = "kernels.rst:854-900, kernel/_chosen_numbers.py"
 rust = "Chosen<T> with arithmetic operators, map and contains; convert Chosen<bool> to Cond for short-circuit branching; limit_exceeded past 64"
 status = "done"
-test = "rust/cudaq-pulse/tests/builder.rs::chosen_numbers_match_python_packed_words"
+test = "rust/cudaq-pulse/src/builder_corpus.rs::chosen_numbers_match_python_packed_words"
 
 [constructs.match_patterns]
 python = "match with literal and | patterns"

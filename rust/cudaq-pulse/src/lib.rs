@@ -251,6 +251,8 @@ pub enum LoopMode {
 
 pub mod backends;
 pub mod builder;
+#[cfg(test)]
+mod builder_corpus;
 pub mod classical;
 /// Kernel compilation, scheduling, and inspection.
 pub mod compiler;
