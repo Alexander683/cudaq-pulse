@@ -11,20 +11,20 @@ permissions:
 
 jobs:
   compare:
-    name: Compare existing specialization profiles
+    name: Compare existing kept-request profiles
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Compare the two specialization workloads
+      - name: Compare kept-request compilation
         shell: bash
         run: |
-          profile_root="$RUNNER_TEMP/specialization-profiles"
+          profile_root="$RUNNER_TEMP/kept-request-profiles"
           gh run download 52164931541 --name rust-callgrind-linux-x86_64 --dir "$profile_root/staging"
-          gh run download 52157443414 --name rust-callgrind-linux-x86_64 --dir "$profile_root/repeat"
-          gh run download 52167535823 --name rust-callgrind-linux-x86_64 --dir "$profile_root/sampler"
+          gh run download 52162942202 --name rust-callgrind-linux-x86_64 --dir "$profile_root/recorder"
+          gh run download 52166950860 --name rust-callgrind-linux-x86_64 --dir "$profile_root/square"
           python3 - "$profile_root" <<'PY'
           from collections import Counter
           from pathlib import Path
@@ -34,15 +34,15 @@ jobs:
           root = Path(sys.argv[1])
           expected = {
               "staging": "23218c1c29ef6d1b89511a87706d97de497393c9",
-              "repeat": "746fc72096bd7b38e974980728bacca4a6538665",
-              "sampler": "f6b9edb00f6b4bb477ea712419afa861c9373174",
+              "recorder": "b210d8b87880b763ec0c2d715b665771e4b9ad91",
+              "square": "fe1f43158a7948df1d5f1996a2adc6679bdc6843",
           }
           for label, commit in expected.items():
               assert (root / label / "environment.txt").read_text().splitlines()[0] == commit
 
           def profile(artifact, case):
-              folder = "callgrind/cudaq-pulse-bench/instructions/specialization"
-              path = root / artifact / folder / f"specialize.{case}" / f"callgrind.specialize.{case}.out"
+              folder = "callgrind/cudaq-pulse-bench/instructions/compilation"
+              path = root / artifact / folder / f"compile.{case}" / f"callgrind.compile.{case}.out"
               api = Counter()
               self_cost = Counter()
               executable = caller_object = target_object = caller = target = ""
@@ -95,13 +95,13 @@ jobs:
                   if delta:
                       print(f"  {delta:+,} Ir ({before[key]:,} -> {after[key]:,}) {key}")
 
-          for case in ("specialize_amplitude", "specialize_length_and_amplitude"):
-              stage, repeat, sampler = (profile(artifact, case) for artifact in expected)
+          for case in ("compile_kept_requests",):
+              stage, recorder, square = (profile(artifact, case) for artifact in expected)
               print(f"### {case}")
-              for label, result in zip(expected, (stage, repeat, sampler), strict=True):
+              for label, result in zip(expected, (stage, recorder, square), strict=True):
                   total, api, _ = result
                   print(f"{label}: total {total:,} Ir, C API {sum(api.values()):,} Ir")
-              show_deltas("C API edges vs direct staging", stage[1], sampler[1], 12)
-              show_deltas("C API edges vs same-model repeat", repeat[1], sampler[1], 12)
-              show_deltas("Shared-library self costs vs same-model repeat", repeat[2], sampler[2], 16)
+              show_deltas("C API edges vs direct staging", stage[1], square[1], 12)
+              show_deltas("C API edges vs baseline recorder", recorder[1], square[1], 12)
+              show_deltas("Shared-library self costs vs baseline recorder", recorder[2], square[2], 16)
           PY
