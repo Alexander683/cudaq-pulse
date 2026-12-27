@@ -1,0 +1,539 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    collections::BTreeMap,
+    f64::consts::{PI, TAU},
+    fmt,
+};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    Condition, ControllerEvent, ControllerProgram, EventKind, LineRole, waveform::export_gain,
+};
+use crate::backends::{FORMAT, STRUCTURED_FORMAT};
+
+/// A controller document could not be expanded into a flat program.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum UnrollError {
+    /// Required input data was missing or inconsistent.
+    Invalid(&'static str),
+    /// This kind of structured program is outside the standalone converter's scope.
+    Unsupported(&'static str),
+    /// The typed controller reader rejected the input.
+    Decode(serde_json::Error),
+    /// Expansion would exceed the requested number of output events.
+    EventLimit(usize),
+}
+
+impl fmt::Display for UnrollError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(what) => write!(f, "cannot unroll: {what}"),
+            Self::Unsupported(what) => write!(f, "standalone unrolling does not support {what}"),
+            Self::Decode(error) => {
+                write!(f, "cannot unroll an invalid controller program: {error}")
+            }
+            Self::EventLimit(limit) => write!(f, "unrolling needs more than {limit} output events"),
+        }
+    }
+}
+
+impl std::error::Error for UnrollError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Expand a concrete /2 program with fixed-period loops and non-shared drive
+/// and readout lines. Measurements used in branch conditions are renumbered
+/// for each iteration, and phase steps are applied in program order.
+///
+/// `max_events` bounds expansion. A /1 input is returned as a copy.
+pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
+    match program["format"].as_str() {
+        Some(FORMAT) => return Ok(program.clone()),
+        Some(STRUCTURED_FORMAT) => {}
+        _ => {
+            return Err(UnrollError::Invalid(
+                "expected a controller /1 or /2 program",
+            ));
+        }
+    }
+    let source = program
+        .as_object()
+        .ok_or(UnrollError::Invalid("expected a controller document"))?;
+    let decoded: ControllerProgram =
+        ControllerProgram::deserialize(program).map_err(UnrollError::Decode)?;
+    if decoded.lines.iter().any(|line| {
+        line.qudits.len() != 1
+            || line.max_concurrent_tones.is_some()
+            || line.role == LineRole::Coupling
+    }) || program["lines"]
+        .as_array()
+        .is_some_and(|lines| lines.iter().any(|line| line.get("broadcast").is_some()))
+    {
+        return Err(UnrollError::Unsupported(
+            "shared, broadcast or coupling lines",
+        ));
+    }
+    if !decoded.programs.is_empty()
+        || !decoded.bindings.is_empty()
+        || !decoded.parameters.is_empty()
+        || !decoded.symbols.is_empty()
+    {
+        return Err(UnrollError::Unsupported(
+            "symbolic or parameter-bound programs",
+        ));
+    }
+    if !decoded.runtime_tones.is_empty() || !decoded.final_tones.is_empty() {
+        return Err(UnrollError::Unsupported(
+            "tracked runtime or end-of-shot frame state",
+        ));
+    }
+    if decoded.samples.is_some() || program.get("samples").is_some() {
+        return Err(UnrollError::Unsupported("sample tables"));
+    }
+    if !decoded.calls.is_empty() || decoded.segments.len() > 1 {
+        return Err(UnrollError::Unsupported(
+            "classical calls or variable schedule segments",
+        ));
+    }
+
+    let mut next_id = 0;
+    let nodes = number(&decoded.events, array(&program["events"])?, &mut next_id)?;
+    let count = count_events(&nodes);
+    if count > max_events {
+        return Err(UnrollError::EventLimit(max_events));
+    }
+    let waveforms = array(&program["waveforms"])?
+        .iter()
+        .zip(&decoded.waveforms)
+        .map(|(raw, waveform)| {
+            if has_runtime_waveform(waveform, raw) {
+                return Err(UnrollError::Unsupported("runtime waveform parameters"));
+            }
+            let mut raw = raw
+                .as_object()
+                .expect("typed waveform is a mapping")
+                .clone();
+            raw.remove("id");
+            raw.remove("shape_id");
+            let gain = export_gain(waveform).map(|[real, imag]| json!({"re": real, "im": imag}));
+            Ok((Value::Object(raw), gain))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut state = Expansion {
+        waveforms,
+        carriers: decoded
+            .lines
+            .iter()
+            .map(|line| (line.line, line.qudits[0]))
+            .collect(),
+        stack: Vec::new(),
+        latest: vec![None; next_id],
+        branches: BTreeMap::new(),
+        events: Vec::new(),
+    };
+    state
+        .events
+        .try_reserve_exact(count)
+        .map_err(|_| UnrollError::EventLimit(max_events))?;
+    state.expand(&nodes, 0)?;
+
+    let lines = decoded
+        .lines
+        .iter()
+        .zip(array(&program["lines"])?)
+        .map(|(line, raw)| {
+            let mut row = json!({
+                "line": line.line, "role": raw["role"], "qudit": line.qudits[0],
+            });
+            if let Some(&frequency) = line.native_frequencies_hz.first() {
+                row["native_frequency_hz"] = json!(frequency);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    let mut flat: serde_json::Map<String, Value> = source
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "controller"
+                    | "programs"
+                    | "bindings"
+                    | "waveforms"
+                    | "parameters"
+                    | "lines"
+                    | "events"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut controller = source
+        .get("controller")
+        .cloned()
+        .ok_or(UnrollError::Invalid("missing controller"))?;
+    if let Some(limits) = controller.as_object_mut()
+        && limits
+            .get("processors")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        limits.remove("processors");
+    }
+    let links = flat
+        .get_mut("links")
+        .and_then(Value::as_object_mut)
+        .ok_or(UnrollError::Invalid("missing links"))?;
+    for link in links.values_mut() {
+        let fields = link
+            .as_object_mut()
+            .ok_or(UnrollError::Invalid("invalid link record"))?;
+        for (structured, flat) in [
+            ("send_ns", "fixed_ns"),
+            ("bandwidth_bytes_per_ns", "bytes_per_ns"),
+            ("answer_delay_ns", "feedback_ns"),
+        ] {
+            if let Some(value) = fields.remove(structured) {
+                fields.insert(flat.into(), value);
+            }
+        }
+    }
+    flat.insert("format".into(), json!(FORMAT));
+    flat.insert("limits".into(), controller);
+    flat.insert("sample_rate_ghz".into(), Value::Null);
+    flat.insert("lines".into(), json!(lines));
+    flat.insert("events".into(), Value::Array(state.events));
+    Ok(Value::Object(flat))
+}
+
+fn array(value: &Value) -> Result<&[Value], UnrollError> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or(UnrollError::Invalid("expected an array"))
+}
+
+fn has_runtime_waveform(waveform: &super::Waveform, raw: &Value) -> bool {
+    raw.get("runtime").is_some()
+        || waveform
+            .params
+            .iter()
+            .flat_map(|params| params.values())
+            .chain(&waveform.values)
+            .flatten()
+            .any(|value| !matches!(value, super::Expression::Scalar(_)))
+        || waveform
+            .of
+            .iter()
+            .zip(raw["of"].as_array().into_iter().flatten())
+            .any(|(child, raw)| has_runtime_waveform(child, raw))
+}
+
+struct Node<'a> {
+    id: usize,
+    event: &'a ControllerEvent,
+    wire: &'a Value,
+    body: Vec<Self>,
+    count: usize,
+    trips: usize,
+}
+
+fn number<'a>(
+    decoded: &'a [ControllerEvent],
+    wire: &'a [Value],
+    next_id: &mut usize,
+) -> Result<Vec<Node<'a>>, UnrollError> {
+    if decoded.len() != wire.len() {
+        return Err(UnrollError::Invalid(
+            "decoded event count differs from its document",
+        ));
+    }
+    decoded
+        .iter()
+        .zip(wire)
+        .map(|(event, wire)| {
+            let id = *next_id;
+            *next_id += 1;
+            let (body, count, trips) = if event.kind == EventKind::Loop {
+                let trips = event
+                    .trips
+                    .and_then(|trips| usize::try_from(trips).ok())
+                    .ok_or(UnrollError::Invalid(
+                        "expected a nonnegative loop trip count",
+                    ))?;
+                let body = number(&event.body, array(&wire["body"])?, next_id)?;
+                let count = count_events(&body).saturating_mul(trips);
+                (body, count, trips)
+            } else {
+                (Vec::new(), 1, 0)
+            };
+            Ok(Node {
+                id,
+                event,
+                wire,
+                body,
+                count,
+                trips,
+            })
+        })
+        .collect()
+}
+
+fn count_events(nodes: &[Node<'_>]) -> usize {
+    nodes
+        .iter()
+        .map(|node| node.count)
+        .fold(0, usize::saturating_add)
+}
+
+struct Round<'a> {
+    depth: usize,
+    iteration: i64,
+    offset: usize,
+    conditions: &'a [Condition],
+}
+
+struct Expansion<'a> {
+    waveforms: Vec<(Value, Option<Value>)>,
+    carriers: BTreeMap<usize, i64>,
+    stack: Vec<Round<'a>>,
+    latest: Vec<Option<usize>>,
+    branches: BTreeMap<(usize, Vec<usize>), usize>,
+    events: Vec<Value>,
+}
+
+impl<'a> Expansion<'a> {
+    fn expand(&mut self, nodes: &[Node<'a>], shift: i64) -> Result<(), UnrollError> {
+        for node in nodes.iter().filter(|node| node.count != 0) {
+            if node.event.kind == EventKind::Loop {
+                let period = node.event.period_cycles.ok_or(UnrollError::Unsupported(
+                    "loops without a fixed integer period",
+                ))?;
+                let first = node
+                    .wire
+                    .get("first_iteration")
+                    .map_or(Some(0), Value::as_i64)
+                    .ok_or(UnrollError::Invalid("invalid first loop iteration"))?;
+                for offset in 0..node.trips {
+                    let count = i64::try_from(offset).map_err(|_| invalid_time())?;
+                    let at = period
+                        .checked_mul(count)
+                        .and_then(|by| shift.checked_add(by))
+                        .ok_or_else(invalid_time)?;
+                    let iteration = first.checked_add(count).ok_or_else(invalid_time)?;
+                    self.stack.push(Round {
+                        depth: node.event.iteration.len(),
+                        iteration,
+                        offset,
+                        conditions: &node.event.conditions,
+                    });
+                    self.expand(&node.body, at)?;
+                    self.stack.pop();
+                }
+            } else {
+                self.event(node, shift)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn conditions(&mut self, event: &Node<'_>) -> Result<Vec<Value>, UnrollError> {
+        event
+            .event
+            .conditions
+            .iter()
+            .zip(event.wire["conditions"].as_array().into_iter().flatten())
+            .map(|(condition, raw)| {
+                if condition.expression.is_some() || !condition.answers.is_empty() {
+                    return Err(UnrollError::Unsupported(
+                        "runtime expressions or answer conditions",
+                    ));
+                }
+                let readouts = condition
+                    .readouts
+                    .iter()
+                    .map(|&id| {
+                        self.latest
+                            .get(id)
+                            .copied()
+                            .flatten()
+                            .ok_or(UnrollError::Invalid(
+                                "branch references an unavailable readout",
+                            ))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let rounds = self
+                    .stack
+                    .iter()
+                    .filter(|round| {
+                        !round
+                            .conditions
+                            .iter()
+                            .any(|outer| outer.branch == condition.branch)
+                    })
+                    .map(|round| round.offset)
+                    .collect::<Vec<_>>();
+                let next = self.branches.len();
+                let branch = *self
+                    .branches
+                    .entry((condition.branch, rounds))
+                    .or_insert(next);
+                let mut flat = json!({
+                    "branch": branch, "arm": condition.arm, "readouts": readouts,
+                    "answers": [], "test": condition.test,
+                });
+                if let Some(result) = raw.get("result") {
+                    flat["result"] = result.clone();
+                }
+                Ok(flat)
+            })
+            .collect()
+    }
+
+    fn event(&mut self, node: &Node<'_>, shift: i64) -> Result<(), UnrollError> {
+        let event = node.event;
+        let wire = node.wire;
+        if event.length.is_some()
+            || event.segment.unwrap_or(0) != 0
+            || wire.get("segment_step").is_some()
+            || wire.get("tone").is_some()
+            || wire.get("frame_updates").is_some()
+            || wire.get("symbols").is_some()
+        {
+            return Err(UnrollError::Unsupported("runtime event metadata"));
+        }
+        let kind = match event.kind {
+            EventKind::Drive => "drive",
+            EventKind::Readout => "readout",
+            EventKind::Wait => "wait",
+            EventKind::Sync => "sync",
+            EventKind::ToneUpdate => "frame_update",
+            _ => return Err(UnrollError::Unsupported("classical call and answer events")),
+        };
+        let start = event
+            .start_cycles
+            .map(|start| start.checked_add(shift).ok_or_else(invalid_time))
+            .transpose()?;
+        let end = start
+            .zip(event.duration_cycles)
+            .map(|(start, duration)| start.checked_add(duration).ok_or_else(invalid_time))
+            .transpose()?;
+        let mut iteration = event.iteration.clone();
+        for round in &self.stack {
+            *iteration.get_mut(round.depth).ok_or(UnrollError::Invalid(
+                "event has no iteration slot for its loop",
+            ))? = Some(round.iteration);
+        }
+        let qudit = event
+            .line
+            .map(|line| {
+                self.carriers
+                    .get(&line)
+                    .copied()
+                    .ok_or(UnrollError::Invalid("unknown event line"))
+            })
+            .transpose()?;
+        if kind != "sync" && qudit.is_none() {
+            return Err(UnrollError::Invalid("physical event has no line"));
+        }
+        if !event.qudits.is_empty() && event.qudits.as_slice() != qudit.as_slice() {
+            return Err(UnrollError::Invalid(
+                "event carrier differs from its physical line",
+            ));
+        }
+        let mut flat = json!({
+            "index": self.events.len(), "kind": kind, "line": event.line, "qudit": qudit,
+            "start_cycles": start, "duration_cycles": event.duration_cycles,
+            "end_cycles": end, "iteration": iteration, "segment": 0,
+            "conditions": self.conditions(node)?,
+        });
+        if let Some(slot) = event.tone_slot {
+            flat["tone_slot"] = json!(slot);
+        }
+        if event.kind == EventKind::Sync {
+            if event
+                .lines
+                .iter()
+                .any(|line| !self.carriers.contains_key(line))
+            {
+                return Err(UnrollError::Invalid("sync references an unknown line"));
+            }
+            flat["lines"] = json!(event.lines);
+        }
+        if matches!(
+            event.kind,
+            EventKind::Drive | EventKind::Readout | EventKind::ToneUpdate
+        ) {
+            let [tone] = event.tones.as_slice() else {
+                return Err(UnrollError::Invalid("a played event needs one tone"));
+            };
+            let steps = self
+                .stack
+                .iter()
+                .zip(&tone.phase_step_rad)
+                .filter_map(|(round, step)| step.map(|step| round.offset as f64 * step))
+                .sum::<f64>();
+            let phase = tone
+                .phase_rad
+                .map(|phase| stepped_phase(phase, steps))
+                .transpose()?;
+            flat["frequency_hz"] = json!(tone.frequency_hz);
+            flat["phase_rad"] = json!(phase);
+            if event.kind == EventKind::ToneUpdate {
+                if !matches!(event.value, Some(super::Expression::Scalar(_))) {
+                    return Err(UnrollError::Unsupported("runtime frame changes"));
+                }
+                flat["op"] = wire["op"].clone();
+                flat["value"] = wire["value"].clone();
+            } else {
+                let (waveform, gain) = event
+                    .waveform
+                    .and_then(|id| self.waveforms.get(id))
+                    .ok_or(UnrollError::Invalid("event refers to an unknown waveform"))?;
+                flat["waveform"] = waveform.clone();
+                flat["amplitude"] = gain.clone().unwrap_or(Value::Null);
+            }
+        }
+        if event.kind == EventKind::Readout {
+            self.latest[node.id] = Some(self.events.len());
+        }
+        self.events.push(flat);
+        Ok(())
+    }
+}
+
+fn invalid_time() -> UnrollError {
+    UnrollError::Invalid("loop placement overflows a cycle or iteration coordinate")
+}
+
+fn stepped_phase(phase: f64, steps: f64) -> Result<f64, UnrollError> {
+    if steps == 0.0 {
+        return Ok(phase);
+    }
+    let total = phase + steps;
+    if !total.is_finite() {
+        return Err(UnrollError::Invalid("phase step overflows"));
+    }
+    let remainder = total % TAU;
+    let moved = if remainder > PI {
+        remainder - TAU
+    } else if remainder < -PI {
+        remainder + TAU
+    } else {
+        remainder
+    };
+    Ok(if moved == -PI && total != moved {
+        PI
+    } else {
+        moved
+    })
+}

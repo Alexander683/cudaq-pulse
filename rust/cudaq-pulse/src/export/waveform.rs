@@ -73,6 +73,37 @@ fn literal(value: Option<&Expression>) -> Option<f64> {
     }
 }
 
+/// Overall real and imaginary gain in a controller export.
+pub(super) fn export_gain(node: &Waveform) -> Option<[f64; 2]> {
+    match node.shape.as_str() {
+        "scale" => {
+            let gain = export_gain(node.of.first()?)?;
+            let factor = literal(node.params.as_ref()?.get("factor")?.as_ref())?;
+            Some(gain.map(|part| part * factor))
+        }
+        "neg" => Some(export_gain(node.of.first()?)?.map(|part| -part)),
+        "custom_samples" => {
+            let peak = node.samples.iter().copied().reduce(|first, next| {
+                if next.abs() > first.abs() {
+                    next
+                } else {
+                    first
+                }
+            })?;
+            Some([peak, 0.0])
+        }
+        shape if is_amplitude(shape, "amplitude") => {
+            let params = node.params.as_ref()?;
+            let real = literal(params.get("amplitude")?.as_ref())?;
+            let imag = params
+                .get("amplitude_imag")
+                .map_or(Some(0.0), |value| literal(value.as_ref()))?;
+            Some([real, imag])
+        }
+        _ => None,
+    }
+}
+
 fn key(node: &Waveform, exact: bool) -> Option<ShapeKey> {
     let shape = node.shape.as_str();
     if !exact && matches!(shape, "scale" | "neg") {

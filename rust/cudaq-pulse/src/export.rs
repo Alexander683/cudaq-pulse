@@ -11,12 +11,14 @@ use crate::{Module, Schedule, Target};
 
 mod expression;
 pub(crate) mod metadata;
+mod unroll;
 mod waveform;
 
 pub use expression::{
     Expression, ExpressionError, ExpressionOp, ExpressionTerm, Scalar, ScalarKind,
     evaluate_expression,
 };
+pub use unroll::{UnrollError, unroll};
 pub use waveform::{
     ShapeKey, Waveform, WaveformError, WaveformSamples, sample_waveform, shape_key, shape_known,
 };

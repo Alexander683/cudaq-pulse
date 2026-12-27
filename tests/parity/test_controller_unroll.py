@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from pathlib import Path
+
+import cudaq_pulse as pulse
+from cudaq_pulse.controller import unroll
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    shift_phase,
+    square,
+    sync,
+    wait,
+)
+
+
+@pulse.kernel(unroll_threshold=0)
+def probe(a, b):
+    drive_line = get_drive_line(b)
+    readout_line = get_readout_line(a)
+    for _ in range(2):
+        for _ in range(3):
+            result = readout(readout_line, square(100, 0.05))
+            sync(drive_line, readout_line)
+            if result:
+                drive(drive_line, square(40, 0.1))
+            shift_phase(drive_line.tone, -0.25)
+            wait(drive_line, 20)
+            sync(drive_line, readout_line)
+
+
+def test_standalone_unroll_oracle():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll.json"
+    expected = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    scheduled = pulse.compile(probe, quantum_system=system).lower(*system.qudits[:2])
+    structured = scheduled.export_to_controller(version=2)
+    assert structured == expected["structured"]
+    assert unroll(structured) == expected["flat"]

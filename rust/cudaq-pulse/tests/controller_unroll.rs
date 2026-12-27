@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::f64::consts::PI;
+
+use cudaq_pulse::export::{UnrollError, unroll};
+use serde_json::{Value, json};
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn retained_nested_loops_and_branch_references_match_python() {
+    let fixture = fixture();
+    let flat = unroll(&fixture["structured"], 36).unwrap();
+    assert_eq!(flat, fixture["flat"]);
+    assert_eq!(unroll(&flat, 0).unwrap(), flat);
+    assert!(matches!(
+        unroll(&fixture["structured"], 35),
+        Err(UnrollError::EventLimit(35))
+    ));
+}
+
+#[test]
+fn phases_preserve_signed_zero_and_negative_pi() {
+    let mut structured = fixture()["structured"].clone();
+    let tone = &mut structured["events"][0]["body"][0]["body"][2]["tones"][0];
+    tone["phase_rad"] = json!(-0.0);
+    tone["phase_step_rad"] = json!([0.0, -PI]);
+    let flat = unroll(&structured, 36).unwrap();
+    let events = flat["events"].as_array().unwrap();
+    let phases = events
+        .iter()
+        .filter(|event| event["kind"] == "drive")
+        .map(|event| event["phase_rad"].as_f64().unwrap().to_bits())
+        .collect::<Vec<_>>();
+    let turn = [(-0.0f64).to_bits(), (-PI).to_bits(), (-0.0f64).to_bits()];
+    assert_eq!(phases, turn.repeat(2));
+}
+
+#[test]
+fn rejects_dangling_references_and_shared_lines() {
+    let fixture = fixture();
+    let mut broken = fixture["structured"].clone();
+    broken["events"][0]["body"][0]["body"][2]["conditions"][0]["readouts"] = json!([99]);
+    assert!(matches!(
+        unroll(&broken, 36),
+        Err(UnrollError::Invalid(
+            "branch references an unavailable readout"
+        ))
+    ));
+
+    let mut shared = fixture["structured"].clone();
+    shared["lines"][0]["max_concurrent_tones"] = json!(2);
+    assert!(matches!(
+        unroll(&shared, 36),
+        Err(UnrollError::Unsupported(
+            "shared, broadcast or coupling lines"
+        ))
+    ));
+}
