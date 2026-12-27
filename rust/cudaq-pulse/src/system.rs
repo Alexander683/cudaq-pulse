@@ -44,7 +44,10 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Error, formatting::PythonString};
+use crate::{
+    Error,
+    formatting::{PythonString, closest},
+};
 
 const SYSTEM_FORMAT: &str = "cudaq-pulse.system/1";
 const CALIBRATION_FORMAT: &str = "cudaq-pulse.system/2";
@@ -146,7 +149,7 @@ impl fmt::Display for SystemError {
                 let names = available_quantum_systems();
                 let candidates: Vec<_> = names.iter().map(String::as_str).collect();
                 let name = spec.split_once(':').map_or(spec.as_str(), |(name, _)| name);
-                let hint = reader::closest(name, &candidates).map_or(String::new(), |near| {
+                let hint = closest(name, &candidates).map_or(String::new(), |near| {
                     format!("did you mean {}? ", PythonString(near))
                 });
                 write!(
@@ -886,7 +889,7 @@ impl QuantumSystem {
             .iter()
             .copied()
             .find(|candidate| candidate.to_lowercase() == wanted)
-            .or_else(|| reader::closest(label, &labels))
+            .or_else(|| closest(label, &labels))
             .map_or(String::new(), |near| {
                 format!("did you mean {}? ", PythonString(near))
             });

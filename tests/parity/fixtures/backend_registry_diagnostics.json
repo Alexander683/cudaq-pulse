@@ -30,5 +30,58 @@
       "formats": [],
       "message": "backend '無形式' reads no format; this cudaq-pulse exports cudaq-pulse.controller/1 and cudaq-pulse.controller/2"
     }
+  ],
+  "missing": [
+    {
+      "name": "lab's Ω\n",
+      "available": [],
+      "message": "no controller backend \"lab's Ω\\n\" is installed (installed: none); install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    },
+    {
+      "name": "readout_alph",
+      "available": [
+        "readout_beta",
+        "readout_alpha"
+      ],
+      "message": "no controller backend 'readout_alph' is installed (installed: readout_alpha, readout_beta); did you mean 'readout_alpha'?; install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    },
+    {
+      "name": "!?",
+      "available": [
+        "readout_beta",
+        "readout_alpha"
+      ],
+      "message": "no controller backend '!?' is installed (installed: readout_alpha, readout_beta); install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    },
+    {
+      "name": "cit",
+      "available": [
+        "cot",
+        "cat"
+      ],
+      "message": "no controller backend 'cit' is installed (installed: cat, cot); did you mean 'cot'?; install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    },
+    {
+      "name": "無形式_予備",
+      "available": [
+        "無形式",
+        "readout"
+      ],
+      "message": "no controller backend '無形式_予備' is installed (installed: readout, 無形式); did you mean '無形式'?; install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    },
+    {
+      "name": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "available": [
+        "caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "message": "no controller backend 'baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' is installed (installed: caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa); install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaxb",
+      "available": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaayb"
+      ],
+      "message": "no controller backend 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaxb' is installed (installed: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaayb); did you mean 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaayb'?; install a backend that registers an entry point in the 'cudaq_pulse.backends' group, or call backends.register(name, factory) in this process"
+    }
   ]
 }

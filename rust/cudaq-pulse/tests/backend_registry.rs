@@ -81,6 +81,22 @@ fn backend_registry_diagnostics_match_python() -> Result<(), BackendError> {
         assert!(matches!(error, BackendError::Incompatible(_)));
         assert_eq!(error.to_string(), case["message"].as_str().unwrap());
     }
+    for case in oracle["missing"].as_array().unwrap() {
+        let wanted = case["name"].as_str().unwrap();
+        let registry = BackendRegistry::<FixtureBackend>::default();
+        for name in case["available"].as_array().unwrap() {
+            registry.register(name.as_str().unwrap(), || {
+                panic!("missing-name diagnosis must not load available factories")
+            })?;
+        }
+        let error = registry.get(wanted).err().expect("missing backend name");
+        let BackendError::NotFound(missing) = &error else {
+            panic!("expected a missing backend, got {error}");
+        };
+        assert_eq!(missing.name, wanted);
+        assert_eq!(missing.available, registry.available());
+        assert_eq!(error.to_string(), case["message"].as_str().unwrap());
+    }
     Ok(())
 }
 
@@ -129,6 +145,15 @@ fn linked_factories_preserve_python_lazy_lookup_and_override_precedence() -> Res
     ];
     let registry = BackendRegistry::from_linked(&REGISTER);
     assert_eq!(registry.available(), ["fixture", "vendor.fixture"]);
+    let error = registry
+        .get("vendor.fixtur")
+        .err()
+        .expect("missing backend");
+    let BackendError::NotFound(missing) = &error else {
+        panic!("expected a missing backend, got {error}");
+    };
+    assert_eq!(missing.available, ["fixture", "vendor.fixture"]);
+    assert!(error.to_string().contains("did you mean 'vendor.fixture'?"));
     assert_eq!(INSTALLED_CALLS.load(Ordering::Relaxed), 0);
     registry.register("fixture", || Ok(FixtureBackend("runtime")))?;
     let dynamic = registry.get("fixture")?;

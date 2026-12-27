@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     controller::acquisition::{return_delay_file_value, return_delays_ns},
+    formatting::closest,
     target::line_carriers,
 };
 use cudaq_pulse_sys as sys;
@@ -1169,55 +1170,6 @@ impl Reader {
             fields,
         })
     }
-}
-
-/// Rank short field names by the matching-block score used by the Python reader.
-pub(super) fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
-    let name_len = name.chars().count();
-    let mut best = None::<(f64, &str)>;
-    for &key in known {
-        let key_len = key.chars().count();
-        if 10 * name_len.min(key_len) < 3 * (name_len + key_len) {
-            continue;
-        }
-        let a: Vec<_> = key.chars().collect();
-        let b: Vec<_> = name.chars().collect();
-        let score = 2.0 * matching_chars(&a, &b) as f64 / (a.len() + b.len()) as f64;
-        if score >= 0.6 && best.is_none_or(|(old, spelling)| (score, key) > (old, spelling)) {
-            best = Some((score, key));
-        }
-    }
-    best.map(|(_, key)| key)
-}
-
-fn matching_chars(a: &[char], b: &[char]) -> usize {
-    let mut pending = vec![(a, b)];
-    let mut count = 0;
-    while let Some((a, b)) = pending.pop() {
-        let mut best = (0, 0, 0);
-        for (i, &left) in a.iter().enumerate() {
-            for (j, &right) in b.iter().enumerate() {
-                if left != right {
-                    continue;
-                }
-                let same = a[i..]
-                    .iter()
-                    .zip(&b[j..])
-                    .take_while(|(x, y)| x == y)
-                    .count();
-                if same > best.2 {
-                    best = (i, j, same);
-                }
-            }
-        }
-        let (i, j, matched) = best;
-        if matched != 0 {
-            count += matched;
-            pending.push((&a[..i], &b[..j]));
-            pending.push((&a[(i + matched)..], &b[(j + matched)..]));
-        }
-    }
-    count
 }
 
 fn finite(value: &Value) -> Option<f64> {
