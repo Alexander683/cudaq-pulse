@@ -31,7 +31,7 @@
       "breaks": [
         {
           "cause": "wait",
-          "function": "next_wait",
+          "function": "next_wait__1",
           "wait_line": 1,
           "bounds_cycles": [
             40,
@@ -61,7 +61,7 @@
       ],
       "reserved": [
         {
-          "function": "next_wait",
+          "function": "next_wait__1",
           "calls": 3,
           "cycles": 424
         }
@@ -94,7 +94,7 @@
       "breaks": [
         {
           "cause": "wait",
-          "function": "next_wait",
+          "function": "next_wait__1",
           "wait_line": 0,
           "bounds_cycles": [
             0,
@@ -116,7 +116,7 @@
       "loops": [],
       "reserved": [
         {
-          "function": "next_wait",
+          "function": "next_wait__1",
           "calls": 1,
           "cycles": 424
         }
@@ -154,7 +154,7 @@
       "breaks": [
         {
           "cause": "answer",
-          "function": "blocking_choice",
+          "function": "blocking_choice__1",
           "wait_line": null,
           "bounds_cycles": null,
           "shift_cycles": [
@@ -175,7 +175,7 @@
       "loops": [],
       "reserved": [
         {
-          "function": "blocking_choice",
+          "function": "blocking_choice__1",
           "calls": 1,
           "cycles": 424
         }

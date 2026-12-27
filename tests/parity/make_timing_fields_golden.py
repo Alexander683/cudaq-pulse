@@ -105,7 +105,10 @@ def main():
         program = pulse.compile(
             kernel, control_system=control, unroll_threshold=0, quantum_system=system
         ).lower(*values)
-        fixtures[name] = {"mlir": program.mlir(), "timing": timing_fields(program)}
+        mlir = program.mlir()
+        # A report from these bytes keeps the callable names recorded in MLIR.
+        program.classical = ()
+        fixtures[name] = {"mlir": mlir, "timing": timing_fields(program)}
     Path(__file__).with_name("timing_fields.json").write_text(
         json.dumps(fixtures, indent=2) + "\n", encoding="utf-8"
     )
