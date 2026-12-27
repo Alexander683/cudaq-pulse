@@ -13,6 +13,11 @@
       "gpu": false,
       "output": "qudit  loop  rounds  cycles  drive  readout  idle  idle %  exact     decay  dephasing\n    0     0    1000     216     16        0   200    92.6    yes  3.43e-03   5.69e-04\n    9     0    1000     216     16      200     0     0.0    yes  0.00e+00   0.00e+00"
     },
+    "idle_active_reset": {
+      "abridged": false,
+      "gpu": false,
+      "output": "idle reset starts at cycle 40\n2 readouts after filling the window"
+    },
     "idle_echo": {
       "abridged": false,
       "gpu": false,

@@ -10,8 +10,8 @@ use std::{
 
 use super::{CompileError, CompileOptions, Schedule, Scheduled, check_schedule, compile};
 use crate::{
-    BuildError, BuildResult, Detail, Error, Kernel, LineRole, Pulse, SiteKind, SiteLineRole,
-    SiteTree, Target,
+    BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, SiteKind,
+    SiteLineRole, SiteTree, Target,
     exposure::{IdleInterval, flat_idle_intervals},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
@@ -20,7 +20,8 @@ use crate::{
 /// Record a fill using the supplied target, physical carrier, and window length in cycles.
 /// A bare `#[kernel]` function taking `(carrier: i64, window_cycles: i64)` fits this callback.
 /// The returned kernel must use that target and fit fixed drives and waits within the
-/// window. It may use other ordinary drive lines that stay idle throughout the window.
+/// window. Ordinary drive fills may use additional idle drive lines. An active
+/// reset can use the selected carrier's drive and readout lines.
 pub type IdleFill<'a> =
     dyn for<'target> Fn(&'target Target, i64, i64) -> BuildResult<Kernel<'target>> + 'a;
 
@@ -49,7 +50,7 @@ pub struct IdleReplacement<'a> {
     pub leading: bool,
     /// Include intervals that end with the program.
     pub trailing: bool,
-    /// Fixed drives on each selected line's own tone, with optional waits.
+    /// A fixed drive fill or a synchronized readout and conditional reset drive.
     pub fill: Option<&'a IdleFill<'a>>,
 }
 
@@ -95,6 +96,12 @@ pub enum IdleWindowStatus {
     Trailing,
     /// The callback produced no drives.
     EmptyFill,
+    /// The readout fill does not fit in the available window.
+    ReadoutDoesNotFit,
+    /// The selected carrier's readout line is unavailable in the window.
+    ReadoutUnavailable,
+    /// A reset would change authored timing or violate a controller limit.
+    ResetRefused,
     /// Another carrier used by the fill is busy during part of the window.
     OtherCarrierBusy(i64),
     /// The window shares a drive line's idle interval with another fill.
@@ -181,7 +188,9 @@ struct RecordedFill {
     qudit: i64,
     start_cycles: i64,
     end_cycles: i64,
-    drives: usize,
+    sites: usize,
+    pulses: usize,
+    readout: bool,
     other_qudits: BTreeSet<i64>,
 }
 
@@ -286,7 +295,8 @@ impl Scheduled {
                     .map_err(IdleReplacementError::InvalidFill)
             })
             .transpose()?;
-        let syncs = drive_syncs(&authored)?;
+        let syncs = line_syncs(&authored, SiteLineRole::Drive)?;
+        let readout_syncs = line_syncs(&authored, SiteLineRole::Readout)?;
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
         let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
@@ -329,13 +339,13 @@ impl Scheduled {
                     _ if leading && !rule.leading => (IdleWindowStatus::Leading, None),
                     _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None),
                     None => (IdleWindowStatus::NoFill, None),
-                    Some(fill) => match record(target, interval, rule.align, fill)? {
-                        Some(placement) => (IdleWindowStatus::Filled, Some(placement)),
-                        None => (IdleWindowStatus::EmptyFill, None),
-                    },
+                    Some(fill) => record(target, interval, rule.align, fill)?,
                 };
                 if let Some(fill) = &placement {
-                    if let Err(busy) = claim_fill_lines(
+                    if fill.readout && !readout_available(&authored, interval, &readout_syncs) {
+                        status = IdleWindowStatus::ReadoutUnavailable;
+                        placement = None;
+                    } else if let Err(busy) = claim_fill_lines(
                         windows.len(),
                         interval,
                         fill,
@@ -366,9 +376,44 @@ impl Scheduled {
                 windows,
             });
         }
-        let inputs: Vec<_> = recorded
+        let fills: Vec<_> = recorded.iter().map(|(_, fill)| fill).collect();
+        let schedule = match self.place_idle_fills(target, &authored, duration, &fills) {
+            Err(error) if fills.iter().any(|fill| fill.readout) && reset_refused(&error) => {
+                let mut accepted: Vec<_> = fills.into_iter().filter(|fill| !fill.readout).collect();
+                let mut schedule = self.place_idle_fills(target, &authored, duration, &accepted)?;
+                for (index, fill) in recorded.iter().filter(|(_, fill)| fill.readout) {
+                    accepted.push(fill);
+                    match self.place_idle_fills(target, &authored, duration, &accepted) {
+                        Ok(placed) => schedule = placed,
+                        Err(error) if reset_refused(&error) => {
+                            accepted.pop();
+                            windows[*index].status = IdleWindowStatus::ResetRefused;
+                            windows[*index].fill_start_cycles = None;
+                            windows[*index].colour = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                schedule
+            }
+            result => result?,
+        };
+        Ok(IdleOutcome { schedule, windows })
+    }
+
+    fn place_idle_fills(
+        &self,
+        target: &Target,
+        authored: &SiteTree,
+        duration: i64,
+        fills: &[&RecordedFill],
+    ) -> IdleResult<Self> {
+        if fills.is_empty() {
+            return Ok(self.clone());
+        }
+        let inputs: Vec<_> = fills
             .iter()
-            .map(|(_, fill)| FlatIdleFill {
+            .map(|fill| FlatIdleFill {
                 bytes: &fill.bytes,
                 qudit: fill.qudit,
                 start_cycles: fill.start_cycles,
@@ -386,16 +431,30 @@ impl Scheduled {
             TargetControllerLimits::for_target(target).as_ref(),
         )?;
         let replaced = schedule.module.site_tree()?;
-        let filled_drives = recorded.iter().map(|(_, fill)| fill.drives).sum();
+        let added_sites = fills.iter().map(|fill| fill.sites).sum();
+        let added_pulses = fills.iter().map(|fill| fill.pulses).sum();
         if schedule.duration_cycles()? != duration
-            || !authored_stays(&authored, &replaced, filled_drives)
-            || !pulses_stay(&self.detail()?, &schedule.detail()?, filled_drives)
+            || !authored_stays(authored, &replaced, added_sites)
+            || !pulses_stay(&self.detail()?, &schedule.detail()?, added_pulses)
         {
             return Err(IdleReplacementError::InvalidFill(
                 "an idle fill changed the authored schedule",
             ));
         }
-        Ok(IdleOutcome { schedule, windows })
+        Ok(schedule)
+    }
+}
+
+fn reset_refused(error: &IdleReplacementError) -> bool {
+    match error {
+        IdleReplacementError::Native(error) => matches!(
+            error.kind(),
+            ErrorKind::ControllerLimit | ErrorKind::Timing | ErrorKind::InvalidValue
+        ),
+        IdleReplacementError::InvalidFill(reason) => {
+            *reason == "an idle fill changed the authored schedule"
+        }
+        _ => false,
     }
 }
 
@@ -473,7 +532,7 @@ fn reject_shared_fills(
     }
 }
 
-fn drive_syncs(tree: &SiteTree) -> IdleResult<BTreeMap<i64, BTreeSet<i64>>> {
+fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<BTreeMap<i64, BTreeSet<i64>>> {
     let mut by_carrier = BTreeMap::<_, BTreeSet<_>>::new();
     let mut ends = vec![0; tree.lines.len()];
     for site in &tree.sites {
@@ -487,7 +546,7 @@ fn drive_syncs(tree: &SiteTree) -> IdleResult<BTreeMap<i64, BTreeSet<i64>>> {
             for &line in lines.iter().flatten() {
                 ends[line] = cycles;
                 let spec = tree.lines[line];
-                if let (SiteLineRole::Drive, Some(qudit)) = (spec.role, spec.carrier) {
+                if let Some(qudit) = spec.carrier.filter(|_| spec.role == role) {
                     by_carrier.entry(qudit).or_default().insert(cycles);
                 }
             }
@@ -501,6 +560,30 @@ fn drive_syncs(tree: &SiteTree) -> IdleResult<BTreeMap<i64, BTreeSet<i64>>> {
         }
     }
     Ok(by_carrier)
+}
+
+fn readout_available(
+    tree: &SiteTree,
+    interval: IdleInterval,
+    syncs: &BTreeMap<i64, BTreeSet<i64>>,
+) -> bool {
+    if let Some(cycles) = syncs.get(&interval.qudit) {
+        return cycles
+            .range((
+                Excluded(interval.start_cycles),
+                Excluded(interval.end_cycles),
+            ))
+            .next()
+            .is_none();
+    }
+    // An ordinary readout can also hold the line without a synchronization.
+    tree.sites.iter().any(|site| {
+        site.line
+            .and_then(|index| tree.lines.get(index))
+            .is_some_and(|line| {
+                line.role == SiteLineRole::Readout && line.carrier == Some(interval.qudit)
+            })
+    })
 }
 
 fn disjoint_rules<'rules, 'fill>(
@@ -534,7 +617,7 @@ fn record(
     interval: IdleInterval,
     align: IdleAlign,
     fill: Fill<'_>,
-) -> IdleResult<Option<RecordedFill>> {
+) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>)> {
     let carrier = interval.qudit;
     if carrier < 0 || target.carrier_ids().binary_search(&carrier).is_err() {
         return Err(BuildError::InvalidInput("qudit index is not a physical carrier").into());
@@ -557,38 +640,71 @@ fn record(
     };
     let donor = compile(&kernel, &options)?.lower(&[])?;
     let fill_duration = donor.duration_cycles()?;
+    let tree = donor.module.site_tree()?;
+    let active_reset = tree
+        .sites
+        .iter()
+        .any(|site| matches!(site.operation.as_str(), "readout" | "pulse.readout"));
     if fill_duration > length {
+        if active_reset {
+            return Ok((IdleWindowStatus::ReadoutDoesNotFit, None));
+        }
         return Err(IdleReplacementError::InvalidFill(
             "the fill is longer than its idle interval",
         ));
     }
-    let tree = donor.module.site_tree()?;
     let mut drives = 0;
+    let mut readouts = 0;
+    let mut branches = 0;
     let mut carriers = BTreeSet::new();
     for site in &tree.sites {
         let operation = site
             .operation
             .strip_prefix("pulse.")
             .unwrap_or(&site.operation);
-        if !matches!(site.kind, SiteKind::Timed)
-            || site.variable
-            || !matches!(operation, "drive" | "wait")
-        {
+        if active_reset && matches!(site.kind, SiteKind::Sync(_)) {
+            continue;
+        }
+        if active_reset && matches!(site.kind, SiteKind::Branch { .. }) {
+            branches += 1;
+            continue;
+        }
+        if !matches!(site.kind, SiteKind::Timed) || site.variable {
             return Err(IdleReplacementError::InvalidFill(
-                "idle fills support fixed drive-line pulses and waits",
+                "idle fills need fixed drives, waits, or an active reset",
             ));
         }
-        let line = site.line.and_then(|index| tree.lines.get(index));
-        let Some(qudit) = line
-            .filter(|line| line.role == SiteLineRole::Drive)
-            .and_then(|line| line.carrier)
-        else {
+        let Some(line) = site.line.and_then(|index| tree.lines.get(index)) else {
             return Err(IdleReplacementError::InvalidFill(
                 "an idle fill must use ordinary drive lines",
             ));
         };
-        carriers.insert(qudit);
-        drives += usize::from(operation == "drive");
+        match (line.role, line.carrier, operation) {
+            (SiteLineRole::Drive, Some(qudit), "drive" | "wait")
+                if !active_reset || qudit == carrier =>
+            {
+                carriers.insert(qudit);
+                drives += usize::from(operation == "drive");
+            }
+            (SiteLineRole::Readout, Some(qudit), "readout") if active_reset && qudit == carrier => {
+                readouts += 1;
+            }
+            _ if active_reset => {
+                return Err(IdleReplacementError::InvalidFill(
+                    "an idle reset must use its selected carrier's ordinary drive and readout lines",
+                ));
+            }
+            _ => {
+                return Err(IdleReplacementError::InvalidFill(
+                    "idle fills support fixed drive-line pulses and waits",
+                ));
+            }
+        }
+    }
+    if active_reset && (drives, readouts, branches) != (1, 1, 1) {
+        return Err(IdleReplacementError::InvalidFill(
+            "an idle reset needs one readout and one conditional drive",
+        ));
     }
     if !carriers.remove(&carrier) && !carriers.is_empty() {
         return Err(IdleReplacementError::InvalidFill(
@@ -596,36 +712,50 @@ fn record(
         ));
     }
     if drives == 0 {
-        return Ok(None);
+        return Ok((IdleWindowStatus::EmptyFill, None));
     }
-    let grid = common_fill_grid(
-        target,
-        std::iter::once(carrier).chain(carriers.iter().copied()),
-    )?;
+    let lines = std::iter::once(carrier)
+        .chain(carriers.iter().copied())
+        .map(|qudit| (qudit, LineRole::Drive))
+        .chain(active_reset.then_some((carrier, LineRole::Readout)));
+    let grid = common_fill_grid(target, lines)?;
     let slack = length - fill_duration;
     let extra = match align {
         IdleAlign::Start => 0,
         IdleAlign::Center => slack / 2 / grid * grid,
         IdleAlign::End => slack,
     };
-    Ok(Some(RecordedFill {
-        bytes: donor.serialize()?,
-        qudit: carrier,
-        start_cycles: interval.start_cycles + extra,
-        end_cycles: interval.end_cycles,
-        drives,
-        other_qudits: carriers,
-    }))
+    let sites = tree
+        .sites
+        .iter()
+        .filter(|site| !matches!(site.operation.as_str(), "wait" | "pulse.wait"))
+        .count();
+    Ok((
+        IdleWindowStatus::Filled,
+        Some(RecordedFill {
+            bytes: donor.serialize()?,
+            qudit: carrier,
+            start_cycles: interval.start_cycles + extra,
+            end_cycles: interval.end_cycles,
+            sites,
+            pulses: drives + readouts,
+            readout: active_reset,
+            other_qudits: carriers,
+        }),
+    ))
 }
 
-fn common_fill_grid(target: &Target, carriers: impl Iterator<Item = i64>) -> IdleResult<i64> {
+fn common_fill_grid(
+    target: &Target,
+    lines: impl Iterator<Item = (i64, LineRole)>,
+) -> IdleResult<i64> {
     let invalid = || {
         IdleReplacementError::InvalidFill("the fill line grid is outside the program cycle range")
     };
     let mut grid = 1_u64;
-    for carrier in carriers {
+    for (carrier, role) in lines {
         let stride = target
-            .line_grid(carrier, LineRole::Drive)
+            .line_grid(carrier, role)
             .map_or(1, |line| line.grid_cycles.max(1));
         let (mut a, mut b) = (grid, stride);
         while b != 0 {
@@ -636,7 +766,7 @@ fn common_fill_grid(target: &Target, carriers: impl Iterator<Item = i64>) -> Idl
     i64::try_from(grid).map_err(|_| invalid())
 }
 
-fn authored_stays(before: &SiteTree, after: &SiteTree, added_drives: usize) -> bool {
+fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize) -> bool {
     let authored = |operation: &str| !matches!(operation, "wait" | "pulse.wait");
     let original = before.sites.iter().filter(|site| authored(&site.operation));
     let updated: Vec<_> = after
@@ -644,7 +774,7 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_drives: usize) -> b
         .iter()
         .filter(|site| authored(&site.operation))
         .collect();
-    if original.clone().count() + added_drives != updated.len() {
+    if original.clone().count() + added_sites != updated.len() {
         return false;
     }
     let mut updated = updated.into_iter();
@@ -661,11 +791,11 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_drives: usize) -> b
     })
 }
 
-fn pulses_stay(before: &Detail, after: &Detail, added_drives: usize) -> bool {
+fn pulses_stay(before: &Detail, after: &Detail, added_pulses: usize) -> bool {
     fn shape<'a>(detail: &'a Detail, pulse: &Pulse) -> Option<&'a crate::export::Waveform> {
         pulse.waveform.and_then(|index| detail.waveform(index))
     }
-    if before.lines != after.lines || before.pulses.len() + added_drives != after.pulses.len() {
+    if before.lines != after.lines || before.pulses.len() + added_pulses != after.pulses.len() {
         return false;
     }
     let mut updated = after.pulses.iter();

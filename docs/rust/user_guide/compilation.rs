@@ -244,6 +244,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(data_drives, [(0, 80), (240, 80), (480, 80)]);
 
+    // [docs:idle_active_reset]
+    docs_snippets::region("idle_active_reset"); // docs:hide
+    #[kernel]
+    fn reset(carrier: i64, _window_cycles: i64) {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let mut probe = readout_line(&qudit)?;
+        let acquisition = readout_calibration(&probe, [0, 1])?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+        sync(&mut line, &mut probe)?;
+        let outcome = readout_calibrated(&mut probe, acquisition)?;
+        sync(&mut line, &mut probe)?;
+        if outcome {
+            drive_calibrated(&mut line, flip)?;
+        }
+    }
+
+    #[kernel]
+    fn gap_before_readout() {
+        let data = qudit(0)?;
+        let mut line = drive_line(&data)?;
+        let mut probe = readout_line(&data)?;
+        let mut busy = drive_line(&qudit(1)?)?;
+        let acquisition = readout_calibration(&probe, [0, 1])?;
+        drive(&mut line, square(40, 0.1)?)?;
+        sync(&mut line, &mut probe, &mut busy)?;
+        drive(&mut busy, square(2_000, 0.01)?)?;
+        sync(&mut line, &mut probe, &mut busy)?;
+        readout_calibrated(&mut probe, acquisition)?;
+    }
+
+    let base = compile(&gap_before_readout(&target)?, &pinned)?.lower(&[])?;
+    let filled = base.replace_idle(
+        &target,
+        &IdleReplacement {
+            threshold_cycles: 100,
+            qudits: Some(&[0]),
+            align: cudaq_pulse::IdleAlign::Start,
+            fill: Some(&reset),
+            ..Default::default()
+        },
+    )?;
+    let [window] = filled.windows.as_slice() else {
+        return Err("expected one active reset window".into());
+    };
+    let start = window
+        .fill_start_cycles
+        .ok_or("the active reset did not fit")?;
+    let detail = filled.schedule.detail()?;
+    let readouts = detail
+        .pulses
+        .iter()
+        .filter(|pulse| pulse.kind == cudaq_pulse::PulseKind::Readout)
+        .count();
+    println!("idle reset starts at cycle {start}");
+    println!("{readouts} readouts after filling the window");
+    // [/docs:idle_active_reset]
+    assert_eq!(start, 40);
+    assert_eq!(readouts, 2);
+    assert_eq!(filled.schedule.duration_cycles()?, base.duration_cycles()?);
+
     #[kernel]
     fn idle_pair() {
         let [a, b, marker] = [qudit(0)?, qudit(1)?, qudit(2)?];

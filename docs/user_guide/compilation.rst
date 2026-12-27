@@ -453,8 +453,21 @@ answer of a classical call in a fill is a ``CompilationError``.
        if outcome:
            drive(line, line.get_calibration(pulse.gates.X))
 
-.. rust-code:: waived
-   :reason: Rust idle fills support fixed pulses and waits on the selected drive line. An active reset also needs a readout and feedback within the fill.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_active_reset
+
+.. rust-output::
+
+   idle reset starts at cycle 40
+   2 readouts after filling the window
+
+.. lang-only:: rust
+
+   The Rust example places one readout and its conditional reset on the
+   selected carrier in a fixed, flat window. The original program holds
+   both lines and keeps its authored readout at the same time. Rust
+   reports a window left idle if the reset is too long, the readout
+   line is unavailable, or placement would exceed a controller limit.
 
 Such a fill's length is where its last operation ends on any line it plays
 on, which only the schedule knows, so the program is compiled once more to

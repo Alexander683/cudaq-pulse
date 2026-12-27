@@ -40,6 +40,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -209,10 +210,15 @@ cqp_module derivedModule(cqp_module_s &source,
   return result.release();
 }
 
-mlir::func::FuncOp flatIdleMain(mlir::ModuleOp module) {
+mlir::func::FuncOp idleMain(mlir::ModuleOp module) {
   auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
   if (!main || !main.getBody().hasOneBlock() || main.getNumArguments())
     throw Unsupported("idle fills need a fixed program with one entry block");
+  return main;
+}
+
+mlir::func::FuncOp flatIdleMain(mlir::ModuleOp module) {
+  auto main = idleMain(module);
   for (auto &op : main.getBody().front())
     if (op.getNumRegions() || mlir::isa<pulse::CallOp>(op))
       throw Unsupported(
@@ -237,6 +243,23 @@ public:
           throw InvalidValue(
               "idle fill encountered a time outside the cycle range");
         times[&op] = {*start, *end};
+      } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+        // A reset placed later in the program still determines when its
+        // lines are free at a following synchronization.
+        int64_t end = 0;
+        std::optional<int64_t> first;
+        branch->walk([&](mlir::Operation *nested) {
+          if (auto at = pulse::startCycles(nested)) {
+            auto until =
+                checkedAdd(*at, pulse::durationCycles(nested).value_or(0));
+            if (!until)
+              throw InvalidValue("an idle reset ends outside the cycle range");
+            first = std::min(first.value_or(*at), *at);
+            end = std::max(end, *until);
+          }
+        });
+        if (first)
+          times[&op] = {*first, end};
       }
       for (auto result : op.getResults())
         ends[result] = times.lookup(&op).second;
@@ -405,7 +428,252 @@ void insertIdleDrive(mlir::Block &block, pulse::GetDriveLineOp root,
   }
 }
 
-void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
+struct IdleLineCut {
+  mlir::Value line;
+  mlir::OpOperand *next;
+  pulse::WaitOp split;
+};
+
+IdleLineCut idleLineCut(const IdleLineTimes &times, mlir::Value line,
+                        int64_t start, int64_t end) {
+  auto *next = nextIdleUse(line);
+  while (next) {
+    auto *user = next->getOwner();
+    auto [at, until] = times(user);
+    if (until <= start) {
+      line = nextIdleValue(*next);
+      next = nextIdleUse(line);
+      continue;
+    }
+    if (at >= end)
+      break;
+    auto wait = mlir::dyn_cast<pulse::WaitOp>(user);
+    if (!wait || at > start || end > until)
+      throw InvalidValue("an idle reset overlaps an authored line operation");
+    return {line, next, wait};
+  }
+  return {line, next, {}};
+}
+
+mlir::Value idleToneAt(const IdleLineTimes &times, mlir::Value tone,
+                       mlir::Operation *anchor, int64_t start, int64_t end) {
+  auto &block = *anchor->getBlock();
+  for (;;) {
+    // A reset already placed later in the block can consume the tone in
+    // both arms. Leave those uses together on the far side of this cut.
+    auto uses = tone.getUses();
+    auto before = llvm::find_if(uses, [&](mlir::OpOperand &use) {
+      auto *owner = use.getOwner();
+      while (owner->getBlock() != &block)
+        owner = owner->getParentOp();
+      return owner->isBeforeInBlock(anchor);
+    });
+    if (before == uses.end()) {
+      for (auto &use : uses)
+        if (auto at = pulse::startCycles(use.getOwner()); at && *at < end)
+          throw Unsupported("an authored tone change crosses the idle reset");
+      return tone;
+    }
+    auto *owner = before->getOwner();
+    if (!tone.hasOneUse() || owner->getBlock() != &block ||
+        times(owner).second > start)
+      throw Unsupported("an authored tone change crosses the idle reset");
+    tone = nextIdleValue(*before);
+  }
+}
+
+void resumeIdleLine(mlir::OpBuilder &builder, const IdleLineTimes &times,
+                    IdleLineCut cut, mlir::Value result, int64_t end) {
+  if (cut.split) {
+    auto after =
+        idleWait(builder, cut.split, result, end, times(cut.split).second);
+    cut.split.getUpdatedLine().replaceAllUsesWith(after);
+  } else if (cut.next) {
+    cut.next->set(result);
+  }
+}
+
+int64_t idleCarrier(mlir::Value qudit) {
+  auto allocated = qudit.getDefiningOp<pulse::QuditAllocOp>();
+  return allocated ? allocated.getQuditAttr().getInt() : -1;
+}
+
+void placeIdleReset(mlir::func::FuncOp main, mlir::func::FuncOp donor,
+                    const cqp_idle_fill &fill) {
+  static constexpr char shape[] =
+      "an idle reset needs one synchronized readout and a conditional drive";
+  auto &source = donor.getBody().front();
+  auto drives = source.getOps<pulse::GetDriveLineOp>();
+  auto probes = source.getOps<pulse::GetReadoutLineOp>();
+  auto readouts = source.getOps<pulse::ReadoutOp>();
+  auto branches = source.getOps<mlir::scf::IfOp>();
+  auto syncs = source.getOps<pulse::SyncOp>();
+  if (!llvm::hasSingleElement(drives) || !llvm::hasSingleElement(probes) ||
+      !llvm::hasSingleElement(readouts) || !llvm::hasSingleElement(branches) ||
+      llvm::range_size(syncs) != 2)
+    throw Unsupported(shape);
+  auto driveLine = *drives.begin();
+  auto probeLine = *probes.begin();
+  auto readout = *readouts.begin();
+  auto branch = *branches.begin();
+  auto first = *syncs.begin();
+  auto last = *std::next(syncs.begin());
+  auto condition = branch.getCondition().getDefiningOp<pulse::IsSetOp>();
+  if (!condition || condition.getMeasurement() != readout.getResult() ||
+      readout.getMode() != pulse::ReadoutMode::IQ ||
+      idleCarrier(driveLine.getQudit()) != fill.qudit ||
+      idleCarrier(probeLine.getQudit()) != fill.qudit ||
+      !driveLine.getOthers().empty() ||
+      !llvm::equal(first->getOperands(),
+                   std::array<mlir::Value, 2>{driveLine.getLine(),
+                                              probeLine.getLine()}) ||
+      readout.getLine() != first->getResult(1) ||
+      readout.getTone() != probeLine.getTone() ||
+      !llvm::equal(last->getOperands(),
+                   std::array<mlir::Value, 2>{first->getResult(0),
+                                              readout.getUpdatedLine()}) ||
+      !branch.getThenRegion().hasOneBlock() ||
+      !branch.getElseRegion().hasOneBlock())
+    throw Unsupported(shape);
+  auto flips = branch.thenBlock()->getOps<pulse::DriveOp>();
+  if (!llvm::hasSingleElement(flips))
+    throw Unsupported(shape);
+  auto flip = *flips.begin();
+  auto thenYield =
+      mlir::cast<mlir::scf::YieldOp>(branch.thenBlock()->getTerminator());
+  auto elseYield =
+      mlir::cast<mlir::scf::YieldOp>(branch.elseBlock()->getTerminator());
+  if (flip.getLine() != last->getResult(0) ||
+      flip.getTone() != driveLine.getTone() ||
+      !llvm::equal(thenYield->getOperands(),
+                   std::array<mlir::Value, 2>{flip.getUpdatedLine(),
+                                              flip.getUpdatedTone()}) ||
+      !llvm::equal(
+          elseYield->getOperands(),
+          std::array<mlir::Value, 2>{last->getResult(0), driveLine.getTone()}))
+    throw Unsupported(shape);
+  for (auto &op : source)
+    op.walk([&](mlir::Operation *nested) {
+      if (nested == branch.getOperation() || nested == readout.getOperation() ||
+          nested == flip.getOperation() || nested == first.getOperation() ||
+          nested == last.getOperation() ||
+          mlir::isa<mlir::func::ReturnOp, mlir::scf::YieldOp>(nested))
+        return;
+      if (nested->getNumRegions() || !mlir::isPure(nested))
+        throw Unsupported(shape);
+    });
+
+  const auto readoutStart = pulse::startCycles(readout);
+  const auto readoutDuration = pulse::durationCycles(readout);
+  const auto driveStart = pulse::startCycles(flip);
+  const auto driveDuration = pulse::durationCycles(flip);
+  const auto length = driveStart && driveDuration
+                          ? checkedAdd(*driveStart, *driveDuration)
+                          : std::nullopt;
+  const auto end =
+      length ? checkedAdd(fill.start_cycles, *length) : std::nullopt;
+  if (readoutStart != 0 || !readoutDuration || *readoutDuration <= 0 ||
+      !driveStart || *driveStart < *readoutDuration || !driveDuration ||
+      *driveDuration <= 0 || !end || *end > fill.end_cycles)
+    throw InvalidValue("an idle reset is outside its available window");
+
+  auto &block = main.getBody().front();
+  pulse::GetDriveLineOp driveRoot;
+  pulse::GetReadoutLineOp readoutRoot;
+  for (auto line : block.getOps<pulse::GetDriveLineOp>())
+    if (idleCarrier(line.getQudit()) == fill.qudit) {
+      if (driveRoot || !line.getOthers().empty())
+        throw Unsupported("an idle reset needs one ordinary drive line");
+      driveRoot = line;
+    }
+  for (auto line : block.getOps<pulse::GetReadoutLineOp>())
+    if (idleCarrier(line.getQudit()) == fill.qudit) {
+      if (readoutRoot)
+        throw Unsupported("an idle reset needs one ordinary readout line");
+      readoutRoot = line;
+    }
+  if (!driveRoot || !readoutRoot || readoutRoot.getLine().use_empty())
+    throw InvalidValue("the base schedule must hold both idle-reset lines");
+  const IdleLineTimes times(block);
+  auto driveCut =
+      idleLineCut(times, driveRoot.getLine(), fill.start_cycles, *end);
+  auto readoutCut =
+      idleLineCut(times, readoutRoot.getLine(), fill.start_cycles, *end);
+  auto *anchor = block.getTerminator();
+  for (auto cut : {driveCut, readoutCut}) {
+    if (!cut.next)
+      continue;
+    auto *user = cut.next->getOwner();
+    if (user->getBlock() != &block)
+      throw Unsupported("an idle reset cannot cut an authored branch");
+    if (user->isBeforeInBlock(anchor))
+      anchor = user;
+  }
+  auto driveTone =
+      idleToneAt(times, driveRoot.getTone(), anchor, fill.start_cycles, *end);
+  auto readoutTone =
+      idleToneAt(times, readoutRoot.getTone(), anchor, fill.start_cycles, *end);
+  for (auto value : {driveCut.line, readoutCut.line, driveTone, readoutTone})
+    if (!value.getDefiningOp()->isBeforeInBlock(anchor))
+      throw Unsupported("the idle reset lines have no common insertion point");
+
+  mlir::OpBuilder builder(anchor);
+  auto prefix = [&](IdleLineCut cut) -> mlir::Value {
+    return cut.split ? idleWait(builder, cut.split, cut.line,
+                                times(cut.split).first, fill.start_cycles)
+                     : cut.line;
+  };
+  mlir::IRMapping mapping;
+  mapping.map(driveLine.getQudit(), driveRoot.getQudit());
+  if (probeLine.getQudit() != driveLine.getQudit())
+    mapping.map(probeLine.getQudit(), readoutRoot.getQudit());
+  mapping.map(driveLine.getLine(), prefix(driveCut));
+  mapping.map(driveLine.getTone(), driveTone);
+  mapping.map(probeLine.getLine(), prefix(readoutCut));
+  mapping.map(probeLine.getTone(), readoutTone);
+  // Redirect only the original successors of the two tones, preserving the
+  // captured input in the conditional's two arms.
+  llvm::SmallVector<mlir::OpOperand *> driveUses, readoutUses;
+  for (auto &use : driveTone.getUses())
+    driveUses.push_back(&use);
+  for (auto &use : readoutTone.getUses())
+    readoutUses.push_back(&use);
+  int64_t readoutEnd = *checkedAdd(fill.start_cycles, *readoutDuration);
+  for (auto &op : source) {
+    if (mlir::isa<pulse::QuditAllocOp, pulse::GetDriveLineOp,
+                  pulse::GetReadoutLineOp, mlir::func::ReturnOp>(op))
+      continue;
+    op.walk([&](mlir::Operation *nested) {
+      for (auto operand : nested->getOperands()) {
+        auto *producer = operand.getDefiningOp();
+        if (!mapping.contains(operand) &&
+            (!producer || !op.isProperAncestor(producer)))
+          throw Unsupported("an idle reset refers to an unmapped source value");
+      }
+    });
+    auto *copied = builder.clone(op, mapping);
+    if (&op == readout.getOperation())
+      pulse::setTiming(copied, fill.start_cycles, *readoutDuration, {});
+    if (&op == branch.getOperation())
+      copied->walk([&](pulse::DriveOp drive) {
+        pulse::setTiming(drive, *end - *driveDuration, *driveDuration, {});
+      });
+  }
+  for (auto *use : driveUses)
+    use->set(mapping.lookup(branch->getResult(1)));
+  for (auto *use : readoutUses)
+    use->set(mapping.lookup(readout.getUpdatedTone()));
+  resumeIdleLine(builder, times, driveCut, mapping.lookup(branch->getResult(0)),
+                 *end);
+  resumeIdleLine(builder, times, readoutCut, mapping.lookup(last->getResult(1)),
+                 readoutEnd);
+  if (driveCut.split)
+    driveCut.split.erase();
+  if (readoutCut.split)
+    readoutCut.split.erase();
+}
+
+bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
                    const cqp_idle_fill &fill) {
   if (fill.size != sizeof(fill))
     throw capi::AbiError("unsupported idle fill input layout");
@@ -418,7 +686,12 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
   if (pulse::clockGHz(base) != pulse::clockGHz(*donor))
     throw InvalidValue(
         "the idle fill's clock differs from the scheduled clock");
-  auto from = flatIdleMain(*donor);
+  auto from = idleMain(*donor);
+  if (!from.getBody().front().getOps<pulse::ReadoutOp>().empty()) {
+    placeIdleReset(main, from, fill);
+    return true;
+  }
+  flatIdleMain(*donor);
   auto &block = main.getBody().front();
   auto carrier = [](pulse::GetDriveLineOp line) -> int64_t {
     auto allocated = line.getQudit().getDefiningOp<pulse::QuditAllocOp>();
@@ -490,6 +763,31 @@ void placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
   if (!previousEnds.contains(fill.qudit))
     throw Unsupported(
         "an idle fill must use its selected carrier's drive line");
+  return false;
+}
+
+void numberIdleReadouts(mlir::func::FuncOp main) {
+  llvm::SmallVector<std::pair<int64_t, mlir::Operation *>> readouts;
+  main.walk([&](mlir::Operation *op) {
+    if (!mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op) &&
+        op->getName().getStringRef() != "pulse.iq_acquire")
+      return;
+    const auto start = pulse::startCycles(op),
+               length = pulse::durationCycles(op);
+    const auto end =
+        start && length ? checkedAdd(*start, *length) : std::nullopt;
+    if (!end || op->hasAttr(pulse::kReadoutIterationAttr))
+      throw Unsupported("idle resets need flat readouts with fixed timing");
+    readouts.emplace_back(*end, op);
+  });
+  std::stable_sort(
+      readouts.begin(), readouts.end(),
+      [](const auto &a, const auto &b) { return a.first < b.first; });
+  int64_t number = 0;
+  auto i64 = mlir::IntegerType::get(main.getContext(), 64);
+  for (auto [end, op] : readouts)
+    op->setAttr(pulse::kReadoutNumberAttr,
+                mlir::IntegerAttr::get(i64, number++));
 }
 
 // A finite f64 value that feeds only the real amplitude of a square cannot
@@ -1305,8 +1603,20 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
     auto candidate =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
     auto main = flatIdleMain(*candidate);
+    // Place from the end first so a reset never has to trace linear values
+    // across a conditional introduced by an earlier fill.
+    llvm::SmallVector<const cqp_idle_fill *> ordered;
     for (const auto &fill : inputs)
-      placeIdleFill(*candidate, main, fill);
+      ordered.push_back(&fill);
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const auto *a, const auto *b) {
+                       return a->start_cycles > b->start_cycles;
+                     });
+    bool activeReset = false;
+    for (const auto *fill : ordered)
+      activeReset |= placeIdleFill(*candidate, main, *fill);
+    if (activeReset)
+      numberIdleReadouts(main);
     mlir::PassManager verify(handle.context.get());
     verify.addPass(pulse::createPulseVerifyPass());
     runPipelineVerifyingOnce(verify, *candidate,

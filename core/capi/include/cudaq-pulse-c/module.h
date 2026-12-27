@@ -50,7 +50,7 @@ typedef struct {
 
 typedef struct {
   size_t size;
-  /* Bytecode of a fixed schedule of drives and waits on this qudit. */
+  /* Bytecode of a fixed drive fill or a synchronized readout and reset. */
   const char *bytecode;
   size_t bytecode_size;
   int64_t qudit;
@@ -109,7 +109,8 @@ CQP_API cqp_status cqp_module_check_program_limits(cqp_module module,
 CQP_API cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
                                                        int64_t readout_latency);
 /* Clone a fixed, flat schedule and place the recorded fills at their absolute
- * times. The returned handle belongs to the caller. */
+ * times. Readout fills require their lines to be held by the base. The
+ * caller owns the result. */
 CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,
                                                 const cqp_idle_fill *fills,
                                                 size_t fill_count,
