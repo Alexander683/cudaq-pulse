@@ -558,3 +558,59 @@ fn acquiring_named_dedicated_and_shared_drives_preserves_carrier_order() {
         serde_json::from_value(fixture["whole_durations"].clone()).unwrap();
     assert_eq!(durations, expected);
 }
+
+#[cudaq_pulse::kernel]
+fn run_named_lines_across_controllers() -> cudaq_pulse::BuildResult<()> {
+    let mut left = drive_lines_named("left")?.remove(0);
+    let mut right = drive_lines_named("right")?.remove(0);
+    let mut capture_left = readout_lines_named("capture_left")?.remove(0);
+    let mut capture_right = readout_lines_named("capture_right")?.remove(0);
+    drive(&mut left, square(40, 0.01)?)?;
+    drive(&mut right, square(60, 0.02)?)?;
+    readout(&mut capture_left, square(18, 0.03)?)?;
+    readout(&mut capture_right, square(22, 0.04)?)?;
+    Ok(())
+}
+
+#[test]
+fn named_lines_match_python_across_controller_clocks() {
+    use cudaq_pulse::{CompileOptions, Target, compile, export::ExportOptions};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_multicontroller_lines.json"
+    ))
+    .unwrap();
+    let target = Target::from_json(fixture["target"].to_string()).unwrap();
+    let program = compile(
+        &run_named_lines_across_controllers(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let mut details = Vec::new();
+    for controller in 0..2 {
+        let export = program
+            .export_v1(
+                &ExportOptions::new("named lines", &target),
+                Some(controller),
+            )
+            .unwrap();
+        let export: Value = serde_json::from_slice(&export).unwrap();
+        for event in export["events"].as_array().unwrap() {
+            let kind = event["kind"].as_str().unwrap();
+            if matches!(kind, "drive" | "readout") {
+                details.push((
+                    controller,
+                    kind.to_owned(),
+                    event["qudit"].as_i64().unwrap(),
+                    event["duration_cycles"].as_i64().unwrap(),
+                ));
+            }
+        }
+    }
+    details.sort_unstable();
+    let expected: Vec<(usize, String, i64, i64)> =
+        serde_json::from_value(fixture["details"].clone()).unwrap();
+    assert_eq!(details, expected);
+}

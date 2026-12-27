@@ -115,7 +115,10 @@ def main():
         raise AssertionError("expected inconsistent qudit calibrations to be rejected")
 
     shared = pulse.Controller(
-        drive_lines=[DriveLine([1, 0], name="dual", max_concurrent_tones=2), DriveLine(2, name="solo")],
+        drive_lines=[
+            DriveLine([1, 0], name="dual", max_concurrent_tones=2),
+            DriveLine(2, name="solo"),
+        ],
         readout_lines=[0, 1, 2],
     )
     system = pulse.quantum_system(

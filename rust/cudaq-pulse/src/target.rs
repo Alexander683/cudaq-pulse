@@ -300,10 +300,8 @@ impl Target {
             .collect()
     }
 
-    fn controller_lines_on(&self, qudit: i64, field: &str) -> impl Iterator<Item = &Value> {
+    fn controller_lines_on(&self, qudit: i64, field: &'static str) -> impl Iterator<Item = &Value> {
         controller_lines(self.export_control_system(), field)
-            .into_iter()
-            .flatten()
             .filter(move |line| line_carriers(line).any(|carrier| carrier == qudit))
     }
 
@@ -405,11 +403,7 @@ impl Target {
         name: &str,
     ) -> Result<Vec<(i64, LineSpecification)>, &'static str> {
         let line = controller_lines(self.export_control_system(), "drive_lines")
-            .and_then(|lines| {
-                lines
-                    .iter()
-                    .find(|line| line["name"].as_str() == Some(name))
-            })
+            .find(|line| line["name"].as_str() == Some(name))
             .ok_or("the target does not publish this named drive line")?;
         let mut members = line_carriers(line).peekable();
         if members.peek().is_none() {
@@ -463,8 +457,8 @@ impl Target {
         &self,
         name: &str,
     ) -> Result<Vec<(i64, LineSpecification)>, &'static str> {
-        let groups = controller_lines(self.export_control_system(), "readout_lines")
-            .ok_or("the target does not publish any named readout lines")?;
+        let groups: Vec<_> =
+            controller_lines(self.export_control_system(), "readout_lines").collect();
         let (index, group) = groups
             .iter()
             .enumerate()
@@ -580,7 +574,7 @@ impl Target {
         &self,
         name: &str,
     ) -> Option<(Vec<i64>, LineSpecification, f64)> {
-        let lines = controller_lines(self.export_control_system(), "drive_lines")?;
+        let lines: Vec<_> = controller_lines(self.export_control_system(), "drive_lines").collect();
         let (index, line) = lines
             .iter()
             .enumerate()
@@ -807,13 +801,9 @@ impl Target {
         // target when a caller replaces its definitions.
         document["calibration_definitions"] = Value::Null;
         let has_readout_choices = controller_lines(&document["control_system"], "readout_lines")
-            .into_iter()
-            .flatten()
             .any(|line| !line["name"].is_null() || !line["transition"].is_null());
         let has_drive_line_calibrations =
             controller_lines(&document["control_system"], "drive_lines")
-                .into_iter()
-                .flatten()
                 .any(|line| !line["calibrations"].is_null());
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
@@ -1027,11 +1017,15 @@ impl Target {
     }
 }
 
-fn controller_lines<'a>(control: &'a Value, field: &str) -> Option<&'a [Value]> {
-    let [controller] = control["controllers"].as_array()?.as_slice() else {
-        return None;
-    };
-    controller["limits"][field].as_array().map(Vec::as_slice)
+fn controller_lines<'a>(
+    control: &'a Value,
+    field: &'static str,
+) -> impl Iterator<Item = &'a Value> {
+    control["controllers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(move |controller| controller["limits"][field].as_array().into_iter().flatten())
 }
 
 pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
