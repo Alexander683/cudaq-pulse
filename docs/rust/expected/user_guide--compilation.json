@@ -27,6 +27,11 @@
       "gpu": false,
       "print_comments": []
     },
+    "idle_patch_rounds": {
+      "abridged": false,
+      "gpu": false,
+      "output": "Surface-17 idle from cycle 1824 to 6472\nextraction requests at cycles [3648, 5472]"
+    },
     "idle_rules": {
       "gpu": false,
       "print_comments": []
