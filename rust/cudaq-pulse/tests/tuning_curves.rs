@@ -6,7 +6,8 @@ use cudaq_pulse::{
     system::{
         QuantumSystem, SystemError,
         tuning::{
-            CouplingControl, ExchangeControl, FluxTuning, Table, TransmonCircuit, TuningError,
+            ChargeCoupledPair, CouplingControl, ExchangeControl, FluxTuning, Table,
+            TransmonCircuit, TuningError,
         },
     },
 };
@@ -26,6 +27,7 @@ struct Oracle {
     system: SystemOracle,
     flux: FluxOracle,
     circuit: CircuitOracle,
+    pair: PairOracle,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +74,62 @@ struct CircuitOracle {
     anharmonicity_hz: f64,
     curvature: f64,
     inverse: [f64; 2],
+}
+
+#[derive(Deserialize)]
+struct PairOracle {
+    display: String,
+    flux: [f64; 2],
+    frequency: [f64; 2],
+    hamiltonian: Vec<Vec<f64>>,
+    spectrum: Vec<(usize, usize, f64)>,
+    exchange: f64,
+    j_qq: f64,
+    zz: f64,
+    gap: f64,
+    splitting: f64,
+}
+
+#[test]
+fn charge_coupled_transmon_pair_matches_python() -> Result<(), Box<dyn std::error::Error>> {
+    let oracle: Oracle =
+        serde_json::from_str(include_str!("../../../tests/parity/tuning_curves.json"))?;
+    let expected = oracle.pair;
+    let a = TransmonCircuit::new(1.65e8, 2.6e10, 0.47, "D4")?;
+    let b = TransmonCircuit::new(1.8e8, 2.8e10, 0.54, "X2")?;
+    let pair = ChargeCoupledPair::new(a.clone(), b.clone(), 4.2e6, 3)?;
+    assert_eq!(pair.a(), &a);
+    assert_eq!(pair.b(), &b);
+    assert_eq!(pair.g_c_hz(), 4.2e6);
+    assert_eq!(pair.level_count(), 3);
+    assert_eq!(pair.to_string(), expected.display);
+
+    let [a_flux, b_flux] = expected.flux;
+    let matrix = pair.hamiltonian(a_flux, b_flux)?;
+    assert_eq!(matrix.len(), expected.hamiltonian.len());
+    for (row, reference) in matrix.iter().zip(expected.hamiltonian) {
+        assert_eq!(row.len(), reference.len());
+        for (&value, reference) in row.iter().zip(reference) {
+            assert!((value - reference).abs() < 0.01, "{value} vs {reference}");
+        }
+    }
+    let spectrum = pair.dressed_spectrum(a_flux, b_flux)?;
+    assert_eq!(spectrum.len(), expected.spectrum.len());
+    for (i, j, energy) in expected.spectrum {
+        assert!((spectrum[&(i, j)] - energy).abs() < 0.01);
+    }
+    let [a_freq, b_freq] = expected.frequency;
+    assert!((pair.exchange_hz(a_freq, b_freq)? - expected.exchange).abs() < 0.01);
+    assert!((pair.j_qq_hz(a_flux, b_flux)? - expected.j_qq).abs() < 0.01);
+    assert!((pair.idle_zz_hz(a_flux, b_flux)? - expected.zz).abs() < 0.01);
+    assert!((pair.gap_11_02_hz(a_flux, b_flux)? - expected.gap).abs() < 0.01);
+    assert!((pair.splitting_11_02_hz(a_flux, b_flux)? - expected.splitting).abs() < 0.01);
+    let truncated = ChargeCoupledPair::new(a, b, 4.2e6, 2)?;
+    assert_eq!(
+        truncated.gap_11_02_hz(a_flux, b_flux),
+        Err(TuningError::InvalidLevelCount(2))
+    );
+    Ok(())
 }
 
 #[test]

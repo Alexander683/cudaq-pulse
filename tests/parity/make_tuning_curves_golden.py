@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
-from cudaq_pulse.quantum_systems.transmon_model import TransmonCircuit
+from cudaq_pulse.quantum_systems.transmon_model import ChargeCoupledPair, TransmonCircuit
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
 
 FLUX = {"ec_hz": 1.65e8, "ej_max_hz": 2.6e10, "asymmetry": 0.47, "idle_flux": 0.5}
@@ -104,6 +104,26 @@ def circuit_case():
     }
 
 
+def pair_case():
+    a = TransmonCircuit(1.65e8, 2.6e10, 0.47, "D4")
+    b = TransmonCircuit(1.8e8, 2.8e10, 0.54, "X2")
+    pair = ChargeCoupledPair(a, b, 4.2e6, 3)
+    flux = (0.22, 0.36)
+    frequency = (a.f01_hz(flux[0]), b.f01_hz(flux[1]))
+    return {
+        "display": repr(pair),
+        "flux": flux,
+        "frequency": frequency,
+        "hamiltonian": pair.hamiltonian(*flux).tolist(),
+        "spectrum": [[i, j, value] for (i, j), value in pair.dressed_spectrum(*flux).items()],
+        "exchange": pair.exchange_hz(*frequency),
+        "j_qq": pair.j_qq_hz(*flux),
+        "zz": pair.idle_zz_hz(*flux),
+        "gap": pair.gap_11_02_hz(*flux),
+        "splitting": pair.splitting_11_02_hz(*flux),
+    }
+
+
 def capture():
     amplitudes = [-1.0, 0.0, 0.5, 1.0]
     samples = [-2e6, 0.25, 2e6, 6e6]
@@ -140,6 +160,7 @@ def capture():
         "system": system_case(),
         "flux": {"fields": FLUX, "display": repr(flux), "points": flux_points},
         "circuit": circuit_case(),
+        "pair": pair_case(),
     }
 
 

@@ -15,8 +15,10 @@ use crate::{
 
 mod circuit;
 mod flux;
+mod pair;
 pub use circuit::TransmonCircuit;
 pub use flux::FluxTuning;
+pub use pair::ChargeCoupledPair;
 
 /// A tuning curve could not be constructed or evaluated.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +47,8 @@ pub enum TuningError {
     Spectrum(String),
     /// A circuit eigensystem requested more or fewer charge-basis levels than available.
     InvalidLevelCount(usize),
+    /// The pair's charge-coupling strength is nonfinite.
+    NonfiniteChargeCoupling,
     /// A requested drive amplitude lies outside the measured curve.
     OutsideTable {
         /// The amplitude on the table's real axis.
@@ -76,6 +80,7 @@ impl fmt::Display for TuningError {
             Self::InvalidLevelCount(level_count) => {
                 write!(f, "invalid circuit level count {level_count}")
             }
+            Self::NonfiniteChargeCoupling => f.write_str("charge coupling must be finite"),
             Self::OutsideTable {
                 amplitude,
                 minimum,

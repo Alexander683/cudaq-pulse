@@ -403,13 +403,12 @@ pub(super) fn transmon_charge_data(
     Ok((energies, rows))
 }
 
-/// The idle ZZ of a pair with five levels per transmon and charge coupling.
-pub(super) fn transmon_idle_zz(
+fn transmon_pair_matrix(
     data: (f64, f64),
     auxiliary: (f64, f64),
     coupling_hz: f64,
-) -> Result<f64, SpectrumError> {
-    let n = 5;
+    n: usize,
+) -> Result<Matrix, SpectrumError> {
     let (data_energies, data_charge) = transmon_charge_basis(data.0, data.1, n)?;
     let (auxiliary_energies, auxiliary_charge) =
         transmon_charge_basis(auxiliary.0, auxiliary.1, n)?;
@@ -425,16 +424,85 @@ pub(super) fn transmon_idle_zz(
     if matrix.data.iter().any(|value| !value.is_finite()) {
         return Err(SpectrumError::NonFinite);
     }
-    let spectrum = jacobi(matrix)?;
-    let energy = |state| {
-        let mut owner = 0;
-        for candidate in 1..(n * n) {
-            if spectrum.vectors[(state, candidate)].abs() > spectrum.vectors[(state, owner)].abs() {
-                owner = candidate;
-            }
+    Ok(matrix)
+}
+
+fn product_energy(spectrum: &Eigensystem, state: usize) -> f64 {
+    let mut owner = 0;
+    for candidate in 1..spectrum.values.len() {
+        if spectrum.vectors[(state, candidate)].abs() > spectrum.vectors[(state, owner)].abs() {
+            owner = candidate;
         }
-        spectrum.values[owner]
-    };
+    }
+    spectrum.values[owner]
+}
+
+pub(super) fn transmon_pair_hamiltonian(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+    level_count: usize,
+) -> Result<Vec<Vec<f64>>, SpectrumError> {
+    let matrix = transmon_pair_matrix(data, auxiliary, coupling_hz, level_count)?;
+    Ok(matrix
+        .data
+        .chunks_exact(matrix.n)
+        .map(<[f64]>::to_vec)
+        .collect())
+}
+
+pub(super) fn transmon_pair_spectrum(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+    level_count: usize,
+) -> Result<Vec<f64>, SpectrumError> {
+    let spectrum = jacobi(transmon_pair_matrix(
+        data,
+        auxiliary,
+        coupling_hz,
+        level_count,
+    )?)?;
+    Ok((0..spectrum.values.len())
+        .map(|state| product_energy(&spectrum, state))
+        .collect())
+}
+
+pub(super) fn transmon_pair_splitting(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+    level_count: usize,
+) -> Result<f64, SpectrumError> {
+    let spectrum = jacobi(transmon_pair_matrix(
+        data,
+        auxiliary,
+        coupling_hz,
+        level_count,
+    )?)?;
+    let mut weights: Vec<_> = spectrum
+        .sorted_columns()
+        .into_iter()
+        .map(|column| {
+            let weight = spectrum.vectors[(level_count + 1, column)].powi(2)
+                + spectrum.vectors[(2, column)].powi(2);
+            (weight, spectrum.values[column])
+        })
+        .collect();
+    weights.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let size = weights.len();
+    Ok((weights[size - 1].1 - weights[size - 2].1).abs())
+}
+
+/// The idle ZZ of a pair with five levels per transmon and charge coupling.
+pub(super) fn transmon_idle_zz(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+) -> Result<f64, SpectrumError> {
+    let n = 5;
+    let spectrum = jacobi(transmon_pair_matrix(data, auxiliary, coupling_hz, n)?)?;
+    let energy = |state| product_energy(&spectrum, state);
     Ok(energy(n + 1) - energy(n) - energy(1) + energy(0))
 }
 
