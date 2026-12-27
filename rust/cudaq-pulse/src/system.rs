@@ -12,6 +12,7 @@ mod measurement;
 mod neutral_atom;
 mod register;
 mod registry;
+mod spectra;
 pub(crate) mod stagger;
 pub mod tuning;
 
@@ -588,6 +589,7 @@ impl ResidualZZ {
 }
 
 /// The system's model and its level counts for simulation and spectral data.
+#[doc = include_str!("python_links/system/SystemModel.md")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemModel {
     /// The model selected in the system document, if any.
@@ -601,11 +603,12 @@ pub struct SystemModel {
 impl SystemModel {
     /// Return the qudit's level count, using the model's default if omitted.
     /// A system with no model uses the generic default.
+    #[doc = include_str!("python_links/system/SystemModel/levels_of.md")]
     pub fn levels_of(&self, qudit: i64) -> usize {
         self.levels
             .get(&qudit)
             .copied()
-            .unwrap_or_else(|| self.kind.unwrap_or(ModelKind::Generic).default_levels())
+            .unwrap_or_else(|| self.default_levels())
     }
 
     /// The neutral-atom parameters of this system, if it uses that model.
@@ -906,12 +909,8 @@ impl QuantumSystem {
     pub fn per_transition_carrier(&self, id: i64) -> Option<bool> {
         let qudit = self.qudit(id)?;
         Some(
-            BareQudit {
-                frequency: qudit.frequency,
-                anharmonicity_hz: qudit.anharmonicity_hz,
-                levels: self.model.levels_of(id),
-            }
-            .per_transition(self.model.kind.unwrap_or(ModelKind::Generic)),
+            self.model
+                .per_transition_carrier(qudit, self.model.levels_of(id)),
         )
     }
 
