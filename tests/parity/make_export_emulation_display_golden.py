@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from cudaq_pulse import ns
-from cudaq_pulse.classical.emulation import CallTrace, EmulationResult, InProcess, Transport
+from cudaq_pulse.classical.emulation import CallTrace, EmulationResult, InProcess, Transport, UdpChannel
 from cudaq_pulse.compiler import IRLevel
 from cudaq_pulse.controller import Event, LinkUsage
 
@@ -18,9 +18,20 @@ def run():
     several = EmulationResult(calls=[[late, late], [ready]], wall_s=1.23456789e-5)
     several._sent = [(0, 1)]
     callbacks = dict.fromkeys(("zeta", "Alpha", "écho's"), lambda: False)
+    udp_default = UdpChannel(("127.0.0.1", 53907))
+    udp_custom = UdpChannel(("127.0.0.1", 54001), slot_bytes=256, timeout_s=0.125)
+    try:
+        udp_channels = {
+            "default UDP settings": str(udp_default),
+            "custom UDP settings": str(udp_custom),
+        }
+    finally:
+        udp_default.close()
+        udp_custom.close()
     values = {
         "controller events": {event.name: str(event) for event in Event},
         "IR levels": {level.name: str(level) for level in IRLevel},
+        "UDP channels": udp_channels,
         "reports and channels": {
             "numbered link": str(LinkUsage(3, 0, 0, 4, 0, 64, 0)),
             "named link": str(LinkUsage('log "écho\'s"\\\t', 2, 1, 4, 64, 128, 110, 1)),

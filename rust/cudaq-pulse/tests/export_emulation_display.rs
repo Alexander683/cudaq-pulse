@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use cudaq_pulse::{
     IrLevel,
-    classical::emulation::{CallTrace, EmulationResult, InProcess, Transport},
+    classical::emulation::{CallTrace, EmulationResult, InProcess, Transport, UdpChannel},
     controller::LinkUsage,
     export::EventKind,
     simulation::ClassicalHandler,
@@ -144,5 +144,31 @@ fn report_and_channel_display_match_python() {
     assert_eq!(actual.len(), expected.len());
     for (case, observed) in actual {
         assert_eq!(observed, expected[case].as_str().unwrap(), "{case}");
+    }
+}
+
+#[test]
+#[ignore = "requires permission to bind a UDP loopback socket"]
+fn udp_channel_display_matches_python() {
+    let expected = golden();
+    for (name, address, slot_bytes, timeout) in [
+        (
+            "default UDP settings",
+            "127.0.0.1:53907",
+            65536,
+            Duration::from_secs(2),
+        ),
+        (
+            "custom UDP settings",
+            "127.0.0.1:54001",
+            256,
+            Duration::from_millis(125),
+        ),
+    ] {
+        let channel = UdpChannel::connect(address.parse().unwrap(), slot_bytes, timeout).unwrap();
+        assert_eq!(
+            channel.to_string(),
+            expected["UDP channels"][name].as_str().unwrap()
+        );
     }
 }

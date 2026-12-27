@@ -5,6 +5,10 @@
     "PULSE": "pulse",
     "QOP": "qop"
   },
+  "UDP channels": {
+    "custom UDP settings": "UdpChannel(('127.0.0.1', 54001), slot_bytes=256, timeout_s=0.125)",
+    "default UDP settings": "UdpChannel(('127.0.0.1', 53907), slot_bytes=65536, timeout_s=2.0)"
+  },
   "controller events": {
     "ANSWER": "answer",
     "CALL": "call",
