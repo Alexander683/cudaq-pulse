@@ -163,8 +163,7 @@ fn use_whole_table(scales: &[(&str, u64)]) {
         drive(&mut line, square(8, f64::from_bits(scale))?)?;
     }
     let contains_c = scales.iter().any(|(key, _)| *key == "c");
-    let amplitude = if contains_c { 0.5 } else { 0.1 };
-    drive(&mut line, square(8, amplitude)?)?;
+    drive(&mut line, square(8, if contains_c { 0.5 } else { 0.1 })?)?;
     drive(&mut line, square(8 * scales.len() as i64, 0.1)?)?;
 }
 

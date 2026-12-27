@@ -7,8 +7,8 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::{
-    Error, Expr, ExprForLoop, ExprMatch, Ident, ItemFn, ReturnType, Stmt, parse_macro_input,
-    parse_quote_spanned,
+    Error, Expr, ExprForLoop, ExprIf, ExprMatch, Ident, ItemFn, ReturnType, Stmt,
+    parse_macro_input, parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -356,6 +356,10 @@ impl Lower<'_> {
     }
 }
 
+fn lowers_value_branch(branch: &ExprIf) -> bool {
+    branch.else_branch.is_some() && !has_let(&branch.cond) && !counted::has_loop_control(branch)
+}
+
 fn has_let(expression: &Expr) -> bool {
     match expression {
         Expr::Let(_) => true,
@@ -470,13 +474,7 @@ impl VisitMut for Lower<'_> {
                 self.visit_arm(&mut loop_.body);
             }
 
-            Expr::If(branch)
-                if branch.else_branch.is_some()
-                    && !has_let(&branch.cond)
-                    && !counted::has_loop_control(branch) =>
-            {
-                self.visit_value_branch(expression)
-            }
+            Expr::If(branch) if lowers_value_branch(branch) => self.visit_value_branch(expression),
             Expr::While(_) => self.refuse(expression, "pulse kernels do not support while loops"),
             Expr::Loop(_) => {
                 self.refuse(expression, "pulse kernels do not support loop expressions")

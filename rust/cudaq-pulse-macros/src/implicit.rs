@@ -247,6 +247,11 @@ impl VisitMut for Operations<'_> {
         }
         let before = self.lowered;
         visit_mut::visit_expr_mut(self, expression);
+        if matches!(expression, Expr::If(branch) if super::lowers_value_branch(branch)) {
+            // The control-flow pass will borrow the recorder to choose the value.
+            self.lowered += 1;
+            return;
+        }
         let Expr::Call(call) = expression else {
             return;
         };
