@@ -17,6 +17,7 @@ use super::{TIMING_BYTES, TIMING_TAG};
 use crate::{
     Error,
     classical::{
+        base_name,
         emulation::{NOT_READY, pack},
         qec::wire_routing_words,
     },
@@ -299,14 +300,4 @@ fn descriptors(values: &[serde_json::Value]) -> Result<Vec<&str>, Error> {
             ))
         })
         .collect()
-}
-
-fn base_name(name: &str) -> &str {
-    name.rsplit_once("__")
-        .filter(|(_, suffix)| {
-            suffix
-                .split('_')
-                .all(|width| !width.is_empty() && width.bytes().all(|digit| digit.is_ascii_digit()))
-        })
-        .map_or(name, |(base, _)| base)
 }

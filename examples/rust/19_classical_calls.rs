@@ -11,7 +11,7 @@ use cudaq_pulse::{
     US,
     classical::emulation::{EmulationOptions, ServiceTime, Transport, emulate},
     compile,
-    export::{CallManifest, ControllerCall, ExportOptions},
+    export::{CallManifest, ClassicalReportEntry, ControllerCall, ExportOptions},
     kernel, simulate,
     simulation::{ClassicalHandler, Complex64, CpuProgramOptions},
     wire::Value,
@@ -182,24 +182,23 @@ struct EmulatorArtifact {
     manifest: CallManifest,
 }
 
-fn print_report(artifact: &EmulatorArtifact) {
+fn print_report(report: &[ClassicalReportEntry], clock_ghz: f64) {
     println!(
         "  {:<13} {:>10} {:>9} {:>9} {:>9}",
         "function", "link", "issue ns", "ready ns", "slack ns"
     );
-    for call in &artifact.calls {
-        let issue = call.submit_cycles.expect("placed submission") as f64 / artifact.clock_ghz;
+    for entry in report {
+        let call = &entry.call;
+        let issue = call.submit_cycles.expect("placed submission") as f64 / clock_ghz;
         let due = call.due_cycles.expect("bounded reply");
-        let slack = call
-            .first_use_cycles
-            .map(|used| (used - due) as f64 / artifact.clock_ghz);
+        let slack = call.slack_cycles().map(|cycles| cycles as f64 / clock_ghz);
         let slack = slack.map_or_else(|| "-".into(), |slack| format!("{slack:.1}"));
         println!(
             "  {:<13} {:>10} {:>9.1} {:>9.1} {:>9}",
             call.function,
             call.link_name.as_deref().unwrap_or("-"),
             issue,
-            due as f64 / artifact.clock_ghz,
+            due as f64 / clock_ghz,
             slack
         );
     }
@@ -244,9 +243,19 @@ fn main() -> ExampleResult {
     }
     let decoded_artifact: EmulatorArtifact = serde_json::from_slice(&decoded_bytes)?;
     let tracker_artifact: EmulatorArtifact = serde_json::from_slice(&tracker_bytes)?;
+    let decoded_report = decoded.classical_report()?;
+    let tracker_report = tracker.classical_report()?;
+    assert!(decoded_report.iter().all(|row| row.function() == "decode"));
+    assert!(
+        tracker_report
+            .iter()
+            .all(|row| row.function() == "update_t1")
+    );
     #[cfg(test)]
-    for (program, artifact) in [(&decoded, &decoded_artifact), (&tracker, &tracker_artifact)] {
-        let report = program.classical_report()?;
+    for (report, artifact) in [
+        (&decoded_report, &decoded_artifact),
+        (&tracker_report, &tracker_artifact),
+    ] {
         assert_eq!(report.len(), artifact.calls.len());
         for (actual, expected) in report.iter().zip(&artifact.calls) {
             assert_eq!(&actual.call, expected);
@@ -280,7 +289,7 @@ fn main() -> ExampleResult {
         handle: &decode,
     }];
     println!("=== 1. Decoding with feed-forward ===");
-    print_report(&decoded_artifact);
+    print_report(&decoded_report, decoded_artifact.clock_ghz);
     let result = simulate(
         &decoded,
         &SimOptions {
@@ -311,7 +320,7 @@ fn main() -> ExampleResult {
     println!("  final |0> population: {ground:.4}");
 
     println!("\n=== 2. Adaptive T1 tracking (3 rounds, true T1 = 10 us) ===");
-    print_report(&tracker_artifact);
+    print_report(&tracker_report, tracker_artifact.clock_ghz);
     let segments: Vec<_> = tracker
         .segments()?
         .into_iter()
