@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, CompileError, CompileOptions, Error, ErrorCode, ErrorKind, Kernel, Param, Schedule,
-    Target, compile, system::QuantumSystem,
+    Argument, BuildResult, CompileError, CompileOptions, Error, ErrorCode, ErrorKind, LoopMode,
+    Param, Schedule, Target, compile, kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
@@ -24,16 +24,17 @@ fn bound_waveforms_use_the_targets_memory_limit() {
     }))
     .unwrap();
     let target = system.target().unwrap();
-    let kernel = Kernel::new("two_shapes", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
+    #[kernel]
+    fn two_shapes() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
         let width = Param::<f64>::new(0, "width");
-        let fixed = builder.gaussian(20, 0.25, 5.0)?;
-        let varied = builder.gaussian(20, 0.25, &width)?;
-        builder.drive(&mut line, fixed)?;
-        builder.drive(&mut line, varied)
-    })
-    .unwrap();
+        let fixed = gaussian(20, 0.25, 5.0)?;
+        let varied = gaussian(20, 0.25, &width)?;
+        drive(&mut line, fixed)?;
+        drive(&mut line, varied)
+    }
+    let kernel = two_shapes(&target).unwrap();
 
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let same_shape = [Argument::Float(5.0)];
@@ -65,14 +66,15 @@ fn concrete_waveforms_use_the_targets_envelope_limit() {
     let mut document = target_fixture("single");
     document["control_system"]["controllers"][0]["limits"]["max_amplitude"] = json!(0.5);
     let target = Target::from_json(document.to_string()).unwrap();
-    let kernel = Kernel::new("envelope_limit", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
+    #[kernel]
+    fn envelope_limit() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
         let scale = Param::<f64>::new(0, "scale").expr();
-        let waveform = builder.square_complex(8, scale.clone() * 0.6, scale * 0.8)?;
-        builder.drive(&mut line, waveform)
-    })
-    .unwrap();
+        let waveform = square_complex(8, scale.clone() * 0.6, scale * 0.8)?;
+        drive(&mut line, waveform)
+    }
+    let kernel = envelope_limit(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     compiled.lower(&[Argument::Float(0.5)]).unwrap();
     let message = limit_message(compiled.lower(&[Argument::Float(1.0)]).unwrap_err());
@@ -117,23 +119,24 @@ fn limit_message(error: CompileError) -> String {
 
 #[test]
 fn a_nested_loop_counts_first_rounds_or_all_executions() {
-    let make = |target: &Target| -> Result<(), CompileError> {
-        let kernel = Kernel::new("nested_pulse_train", target, |builder| {
-            let qudit = builder.qudit(0)?;
-            let mut drive = builder.drive_line(&qudit)?;
-            let pulse = builder.square(8, 0.25)?;
-            builder.wait(&mut drive, 16)?;
-            builder.repeat(0, 1000, 1, |builder| {
-                builder.repeat(0, 100, 1, |builder| {
-                    builder.drive(&mut drive, pulse)?;
-                    builder.wait(&mut drive, 8)?;
-                    builder.drive(&mut drive, pulse)?;
-                    builder.wait(&mut drive, 8)
-                })
+    #[kernel]
+    fn nested_pulse_train() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(8, 0.25)?;
+        wait(&mut line, 16)?;
+        repeat(0..1000, LoopMode::Recorded, {
+            repeat(0..100, LoopMode::Recorded, {
+                drive(&mut line, pulse)?;
+                wait(&mut line, 8)?;
+                drive(&mut line, pulse)?;
+                wait(&mut line, 8)?;
             })?;
-            builder.drive(&mut drive, pulse)
-        })
-        .unwrap();
+        })?;
+        drive(&mut line, pulse)
+    }
+    let make = |target: &Target| -> Result<(), CompileError> {
+        let kernel = nested_pulse_train(target).unwrap();
         compile(&kernel, &CompileOptions::default())?.lower(&[])?;
         Ok(())
     };
@@ -160,21 +163,21 @@ fn a_nested_loop_counts_first_rounds_or_all_executions() {
 
 #[test]
 fn distinct_controllers_count_their_pulses_in_a_mixed_period_loop() {
-    let make = |target: &Target| -> Result<(), CompileError> {
-        let kernel = Kernel::new("mixed_periods", target, |builder| {
-            let left = builder.qudit(0)?;
-            let right = builder.qudit(2)?;
-            let mut drive = builder.drive_line(&left)?;
-            let mut readout = builder.readout_line(&right)?;
-            let short = builder.square(8, 0.25)?;
-            let long = builder.square(16, 0.25)?;
-            builder.repeat(0, 1000, 1, |builder| {
-                builder.drive(&mut drive, short)?;
-                builder.readout(&mut readout, long)?;
-                Ok(())
-            })
+    #[kernel]
+    fn mixed_periods() -> BuildResult<()> {
+        let left = qudit(0)?;
+        let right = qudit(2)?;
+        let mut line = drive_line(&left)?;
+        let mut probe = readout_line(&right)?;
+        let short = square(8, 0.25)?;
+        let long = square(16, 0.25)?;
+        repeat(0..1000, LoopMode::Recorded, {
+            drive(&mut line, short)?;
+            readout(&mut probe, long)?;
         })
-        .unwrap();
+    }
+    let make = |target: &Target| -> Result<(), CompileError> {
+        let kernel = mixed_periods(target).unwrap();
         let options = CompileOptions {
             schedule: Schedule::Asap,
             ..Default::default()
@@ -198,15 +201,16 @@ fn distinct_controllers_count_their_pulses_in_a_mixed_period_loop() {
 #[test]
 fn large_pulse_train_counts_executions_without_expanding() {
     let target = pulse_target("single", &[(1_000_000_000, false)]);
-    let kernel = Kernel::new("large_pulse_train", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let pulse = builder.square(8, 0.25)?;
-        builder.repeat(0, 1_000_000_001, 1, |builder| {
-            builder.drive(&mut line, pulse)
+    #[kernel]
+    fn large_pulse_train() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let pulse = square(8, 0.25)?;
+        repeat(0..1_000_000_001, LoopMode::Recorded, {
+            drive(&mut line, pulse)?;
         })
-    })
-    .unwrap();
+    }
+    let kernel = large_pulse_train(&target).unwrap();
     let check = || compile(&kernel, &CompileOptions::default())?.lower(&[]);
     assert_eq!(
         limit_message(check().unwrap_err()),
@@ -221,6 +225,27 @@ fn large_pulse_train_counts_executions_without_expanding() {
 
 #[test]
 fn mixed_period_loops_check_waveforms_and_oscillators_per_controller() {
+    #[kernel]
+    fn memory_by_owner() -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let c = qudit(2)?;
+        let mut left = drive_line(&a)?;
+        let mut middle = drive_line(&b)?;
+        let mut right = drive_line(&c)?;
+        let fixed = square(16, 0.25)?;
+        let short = gaussian(16, 0.25, 4)?;
+        let first = gaussian(24, 0.25, 4)?;
+        let second = gaussian(24, 0.25, 5)?;
+        repeat(0..1000, LoopMode::Recorded, {
+            drive(&mut left, fixed)?;
+            drive(&mut middle, short)?;
+            set_frequency(right.tone(), 5.6e9)?;
+            drive(&mut right, first)?;
+            set_frequency(right.tone(), 5.601e9)?;
+            drive(&mut right, second)?;
+        })
+    }
     let make = |scope: &str, first_memory: i64, second_memory: i64, tones: i64| {
         let mut target = target_fixture("clocked");
         let controllers = target["control_system"]["controllers"]
@@ -234,27 +259,7 @@ fn mixed_period_loops_check_waveforms_and_oscillators_per_controller() {
         controllers[1]["limits"]["waveform_memory_samples"] = json!(second_memory);
         controllers[1]["limits"]["max_frequencies_per_line"] = json!(tones);
         let target = Target::from_json(target.to_string()).unwrap();
-        let kernel = Kernel::new("memory_by_owner", &target, |builder| {
-            let a = builder.qudit(0)?;
-            let b = builder.qudit(1)?;
-            let c = builder.qudit(2)?;
-            let mut left = builder.drive_line(&a)?;
-            let mut middle = builder.drive_line(&b)?;
-            let mut right = builder.drive_line(&c)?;
-            let fixed = builder.square(16, 0.25)?;
-            let short = builder.gaussian(16, 0.25, 4)?;
-            let first = builder.gaussian(24, 0.25, 4)?;
-            let second = builder.gaussian(24, 0.25, 5)?;
-            builder.repeat(0, 1000, 1, |builder| {
-                builder.drive(&mut left, fixed)?;
-                builder.drive(&mut middle, short)?;
-                builder.set_frequency(right.tone(), 5.6e9)?;
-                builder.drive(&mut right, first)?;
-                builder.set_frequency(right.tone(), 5.601e9)?;
-                builder.drive(&mut right, second)
-            })
-        })
-        .unwrap();
+        let kernel = memory_by_owner(&target).unwrap();
         let options = CompileOptions {
             schedule: Schedule::Asap,
             ..Default::default()
