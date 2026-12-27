@@ -1644,10 +1644,13 @@ static cqp_status exportControllerV1(cqp_module module,
         (controller_index >= 0 &&
          static_cast<uint64_t>(controller_index) >= std::max<size_t>(1, count)))
       throw InvalidValue("controller index is outside the control system");
-    if (control && llvm::any_of(control.getLines(), [](auto row) {
-          return row.getFineCycles() != 0 || row.getDelayCycles() != 0;
+    bool delayedLines = false;
+    if (control && llvm::any_of(control.getLines(), [&](auto row) {
+          delayedLines |= row.getDelayCycles() != 0;
+          return row.getFineCycles() != 0;
         }))
-      throw cudaq_pulse::Unsupported("format /1 does not carry line delays");
+      throw cudaq_pulse::Unsupported(
+          "format /1 does not carry fractional line delays");
 
     auto metadata =
         exportMetadata(ir, systemName, schedule,
@@ -1698,6 +1701,8 @@ static cqp_status exportControllerV1(cqp_module module,
       if (!provenance || provenance->carriers.empty())
         line.set("native_frequency_hz",
                  Value(frequencies[static_cast<size_t>(qudit)]));
+      if (delayedLines)
+        line.set("fine_delay_ns", Value(0.0));
       used.insert(qudit);
     }
     Value::Array carriers;

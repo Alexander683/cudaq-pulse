@@ -296,10 +296,37 @@ fn backend_falls_back_to_flat_for_delayed_lines_and_skips_acquisitions() {
         ..CompileOptions::default()
     };
     let compiled = compile(&reset_with_amplitude(&target).unwrap(), &options).unwrap();
-    compiled
+    let scheduled = compiled
         .lower_placed_with_backend(&[Argument::Float(0.2)], &[], 0, &backend)
         .unwrap();
     assert!(backend.asked.get() >= 2);
+    let document: Value = serde_json::from_slice(
+        &scheduled
+            .export_v1(&ExportOptions::new("", &target), None)
+            .unwrap(),
+    )
+    .unwrap();
+    let lines = document["lines"].as_array().unwrap();
+    assert!(lines.iter().all(|line| line["fine_delay_ns"] == 0.0));
+    let events = document["events"].as_array().unwrap();
+    let readout = events
+        .iter()
+        .find(|event| event["kind"] == "readout")
+        .unwrap();
+    let end =
+        readout["start_cycles"].as_i64().unwrap() + readout["duration_cycles"].as_i64().unwrap();
+    let starts: BTreeMap<_, _> = events
+        .iter()
+        .filter(|event| event["kind"] == "drive")
+        .map(|event| {
+            let line = &lines[event["line"].as_u64().unwrap() as usize];
+            (
+                line["qudit"].as_i64().unwrap(),
+                event["start_cycles"].as_i64().unwrap() - end,
+            )
+        })
+        .collect();
+    assert_eq!(starts, BTreeMap::from([(0, 108), (1, 300)]));
 
     backend.asked.set(0);
     let compiled = compile(&acquire_then_reset(&target).unwrap(), &options).unwrap();
