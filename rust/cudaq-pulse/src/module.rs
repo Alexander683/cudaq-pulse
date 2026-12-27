@@ -20,7 +20,10 @@ mod sites;
 mod timing;
 
 pub(crate) use control::ControlAttributes;
-pub use detail::{Acquisition, Detail, DetailLine, Pulse, PulseKind};
+pub use detail::{
+    Acquisition, Detail, DetailCondition, DetailEvent, DetailExpression, DetailLine, DetailWait,
+    Pulse, PulseKind, ToneChange,
+};
 pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
 pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadOptions};

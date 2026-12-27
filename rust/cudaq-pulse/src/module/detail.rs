@@ -11,19 +11,23 @@ use crate::{
     export::{Expression, Scalar, Waveform},
 };
 
-/// An owned snapshot of pulses and acquisitions in a scheduled program.
+/// An owned snapshot of controller events and acquisitions in a scheduled program.
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/Detail.md")]
 pub struct Detail {
     /// Program clock rate in gigahertz.
+    #[doc = include_str!("../python_links/Detail/clock_ghz.md")]
     pub clock_ghz: f64,
     /// Controller lines indexed by [`Pulse::line`].
     pub lines: Vec<DetailLine>,
     /// Drive, readout, and probe occurrences in controller walk order.
     pub pulses: Vec<Pulse>,
     /// Acquisition windows associated with the probe occurrences.
+    #[doc = include_str!("../python_links/Detail/acquisitions.md")]
     pub acquisitions: Vec<Acquisition>,
     waveforms: Vec<Option<Waveform>>,
+    records: Vec<DetailRecord>,
+    expressions: Vec<DetailExpression>,
 }
 
 impl Detail {
@@ -31,6 +35,142 @@ impl Detail {
     pub fn waveform(&self, index: usize) -> Option<&Waveform> {
         self.waveforms.get(index)?.as_ref()
     }
+
+    /// Read pulses, waits and tone changes in controller walk order.
+    #[doc = include_str!("../python_links/Detail/events.md")]
+    pub fn events(&self) -> impl Iterator<Item = DetailEvent<'_>> {
+        self.records.iter().filter_map(|record| match record {
+            DetailRecord::Pulse(index) => self.pulses.get(*index).map(DetailEvent::Pulse),
+            DetailRecord::Wait(wait) => Some(DetailEvent::Wait(wait)),
+            DetailRecord::ToneChange(change) => Some(DetailEvent::ToneChange(change)),
+        })
+    }
+
+    /// Read a value used by a tone change, branch condition or another expression.
+    pub fn expression(&self, index: usize) -> Option<&DetailExpression> {
+        self.expressions.get(index)
+    }
+}
+
+/// A record in the program's typed controller walk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DetailEvent<'a> {
+    /// A drive, readout or probe occurrence.
+    Pulse(&'a Pulse),
+    /// A wait on a controller line.
+    Wait(&'a DetailWait),
+    /// An instantaneous change to a tone.
+    ToneChange(&'a ToneChange),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum DetailRecord {
+    Pulse(usize),
+    Wait(DetailWait),
+    ToneChange(ToneChange),
+}
+
+/// A wait in the scheduled controller walk.
+#[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/DetailWait.md")]
+pub struct DetailWait {
+    /// Original event index in the controller walk.
+    #[doc = include_str!("../python_links/DetailWait/index.md")]
+    pub index: usize,
+    /// Index into [`Detail::lines`], when the wait belongs to a line.
+    #[doc = include_str!("../python_links/DetailWait/line.md")]
+    pub line: Option<usize>,
+    /// Start in program cycles, when known.
+    #[doc = include_str!("../python_links/DetailWait/start_cycles.md")]
+    pub start_cycles: Option<i64>,
+    /// Duration in program cycles, when known.
+    #[doc = include_str!("../python_links/DetailWait/duration_cycles.md")]
+    pub duration_cycles: Option<i64>,
+    /// Iterations of enclosing loops, in outermost-first order.
+    pub iteration: Vec<i64>,
+    /// Branch arms enclosing this occurrence.
+    #[doc = include_str!("../python_links/DetailWait/conditions.md")]
+    pub conditions: Vec<DetailCondition>,
+}
+
+/// A phase or frequency change in the scheduled controller walk.
+#[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/ToneChange.md")]
+pub struct ToneChange {
+    /// Original event index in the controller walk.
+    #[doc = include_str!("../python_links/ToneChange/index.md")]
+    pub index: usize,
+    /// Index into [`Detail::lines`], when the tone belongs to a line.
+    #[doc = include_str!("../python_links/ToneChange/line.md")]
+    pub line: Option<usize>,
+    /// Start in program cycles, when known.
+    #[doc = include_str!("../python_links/ToneChange/start_cycles.md")]
+    pub start_cycles: Option<i64>,
+    /// Operation such as `"shift_phase"` or `"set_frequency"`.
+    #[doc = include_str!("../python_links/ToneChange/change.md")]
+    pub change: String,
+    /// Index accepted by [`Detail::expression`], when a value is present.
+    #[doc = include_str!("../python_links/ToneChange/value.md")]
+    pub value: Option<usize>,
+    /// Tone frequency after the change in hertz, when known.
+    pub frequency_hz: Option<f64>,
+    /// Tone phase after the change in radians, when known.
+    #[doc = include_str!("../python_links/ToneChange/phase_rad.md")]
+    pub phase_rad: Option<f64>,
+    /// Iterations of enclosing loops, in outermost-first order.
+    pub iteration: Vec<i64>,
+    /// Branch arms enclosing this occurrence.
+    pub conditions: Vec<DetailCondition>,
+}
+
+/// A predicate and selected arm enclosing a detail event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DetailCondition {
+    /// Branch index in the controller walk.
+    pub branch: i64,
+    /// Whether the event belongs to the positive arm.
+    pub arm: bool,
+    /// Controller predicate kind.
+    pub test: String,
+    /// Controller event indices of the readouts used by the test.
+    pub readouts: Vec<i64>,
+    /// Controller event indices of the classical answers used by the test.
+    pub answers: Vec<i64>,
+    /// Element of a classical answer selected by a direct answer test.
+    pub result: Option<i64>,
+    /// Index accepted by [`Detail::expression`] for a computed predicate.
+    pub expression: Option<usize>,
+    /// Kernel measurement indices for conditions in a program with probes.
+    pub measurements: Option<Vec<i64>>,
+}
+
+/// A value in the controller walk's shared expression table.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DetailExpression {
+    /// A numeric operand.
+    Number(f64),
+    /// An explicitly tagged constant.
+    Constant(Scalar),
+    /// Readout reference. In a predicate it indexes [`DetailCondition::readouts`].
+    Readout(i64),
+    /// Classical answer reference.
+    Answer {
+        /// Event index, or an index into [`DetailCondition::answers`] in a predicate.
+        event: i64,
+        /// Element of the answer.
+        result: i64,
+    },
+    /// A value computed by an operation outside the controller vocabulary.
+    Unknown(String),
+    /// A controller operation applied to other shared table entries.
+    Operation {
+        /// Controller operation name.
+        name: String,
+        /// Declared operand and result type name.
+        scalar_type: String,
+        /// Indices accepted by [`Detail::expression`].
+        operands: Vec<usize>,
+    },
 }
 
 /// A line in the schedule's controller walk.
@@ -60,18 +200,23 @@ pub enum PulseKind {
 #[doc = include_str!("../python_links/Pulse.md")]
 pub struct Pulse {
     /// Original event index in the controller walk.
+    #[doc = include_str!("../python_links/Pulse/index.md")]
     pub index: usize,
     /// The operation that produced the pulse.
+    #[doc = include_str!("../python_links/Pulse/kind.md")]
     pub kind: PulseKind,
     /// Index into [`Detail::lines`], when the pulse is associated with a line.
+    #[doc = include_str!("../python_links/Pulse/line.md")]
     pub line: Option<usize>,
     /// Physical carrier ID, if bound.
     pub qudit: Option<i64>,
     /// Iteration of each enclosing loop, in outermost-first order.
     pub iteration: Vec<i64>,
     /// Start of the pulse in program cycles, when known.
+    #[doc = include_str!("../python_links/Pulse/start_cycles.md")]
     pub start_cycles: Option<i64>,
     /// Pulse duration in program cycles, when known.
+    #[doc = include_str!("../python_links/Pulse/duration_cycles.md")]
     pub duration_cycles: Option<i64>,
     /// Tone frequency at the pulse start in hertz, when known.
     pub frequency_hz: Option<f64>,
@@ -79,6 +224,9 @@ pub struct Pulse {
     pub phase_rad: Option<f64>,
     /// Envelope index accepted by [`Detail::waveform`], if one is present.
     pub waveform: Option<usize>,
+    /// Branch arms enclosing this occurrence.
+    #[doc = include_str!("../python_links/Pulse/conditions.md")]
+    pub conditions: Vec<DetailCondition>,
 }
 
 /// An acquisition window anchored to a probe occurrence.
@@ -132,6 +280,76 @@ fn section<T>(column: &[T], range: sys::cqp_walk_range) -> Result<&[T], Error> {
     column
         .get(range.begin..end)
         .ok_or_else(|| invalid("detail range outside its column"))
+}
+
+fn expression_index(index: i32, count: usize) -> Result<Option<usize>, Error> {
+    match index {
+        -1 => Ok(None),
+        index if (0..count).contains(&(index as usize)) => Ok(Some(index as usize)),
+        _ => Err(invalid("expression index outside the detail table")),
+    }
+}
+
+fn copy_expression(
+    raw: &sys::cqp_detail_expression,
+    strings: &TableStrings<'_>,
+    indices: &[i32],
+    count: usize,
+) -> Result<DetailExpression, Error> {
+    Ok(match u32::from(raw.kind) {
+        sys::CQP_EXPRESSION_NUMBER => DetailExpression::Number(raw.number),
+        sys::CQP_EXPRESSION_CONSTANT => {
+            let value = match strings.get(raw.type_)? {
+                "bool" => Scalar::Bool(raw.number != 0.0),
+                "int"
+                    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                        .contains(&raw.number) =>
+                {
+                    Scalar::Int(raw.number as i64)
+                }
+                _ => Scalar::Float(raw.number),
+            };
+            DetailExpression::Constant(value)
+        }
+        sys::CQP_EXPRESSION_READOUT => DetailExpression::Readout(raw.event),
+        sys::CQP_EXPRESSION_ANSWER => DetailExpression::Answer {
+            event: raw.event,
+            result: raw.result,
+        },
+        sys::CQP_EXPRESSION_UNKNOWN => DetailExpression::Unknown(strings.get(raw.name)?.to_owned()),
+        sys::CQP_EXPRESSION_OPERATION => DetailExpression::Operation {
+            name: strings.get(raw.operation)?.to_owned(),
+            scalar_type: strings.get(raw.type_)?.to_owned(),
+            operands: section(indices, raw.operands)?
+                .iter()
+                .map(|&index| {
+                    expression_index(index, count)?
+                        .ok_or_else(|| invalid("missing detail expression operand"))
+                })
+                .collect::<Result<_, _>>()?,
+        },
+        _ => return Err(invalid("unknown detail expression kind")),
+    })
+}
+
+fn copy_condition(
+    raw: &sys::cqp_detail_condition,
+    strings: &TableStrings<'_>,
+    integers: &[i64],
+    expression_count: usize,
+) -> Result<DetailCondition, Error> {
+    Ok(DetailCondition {
+        branch: raw.branch,
+        arm: raw.arm != 0,
+        test: strings.get(raw.test)?.to_owned(),
+        readouts: section(integers, raw.readouts)?.to_vec(),
+        answers: section(integers, raw.answers)?.to_vec(),
+        result: optional_index(raw.answer_result),
+        expression: expression_index(raw.expression, expression_count)?,
+        measurements: (raw.measurements.begin != usize::MAX)
+            .then(|| section(integers, raw.measurements).map(<[i64]>::to_vec))
+            .transpose()?,
+    })
 }
 
 fn waveform_parameter_names(shape: &str) -> &[&str] {
@@ -247,7 +465,7 @@ fn acquisition(
 }
 
 impl Module {
-    /// Read the pulse envelopes and acquisition windows in the controller walk.
+    /// Read pulse, wait, tone change and acquisition records in the controller walk.
     pub fn detail(&self) -> Result<Detail, Error> {
         // SAFETY: Every field has a valid zero value. The ABI receives the output size.
         let mut raw: sys::cqp_detail_table = unsafe { mem::zeroed() };
@@ -334,6 +552,22 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         .iter()
         .map(|&range| waveform_tree(section(nodes, range)?, &strings, integers, numbers))
         .collect::<Result<Vec<_>, Error>>()?;
+    // SAFETY: The native ABI places the condition and expression tables in this buffer.
+    let (condition_rows, expression_rows, expression_indices) = unsafe {
+        (
+            storage.column(raw.condition_rows, raw.condition_count, OPERATION)?,
+            storage.column(raw.expressions, raw.expression_count, OPERATION)?,
+            storage.column(
+                raw.expression_indices,
+                raw.expression_index_count,
+                OPERATION,
+            )?,
+        )
+    };
+    let expressions = expression_rows
+        .iter()
+        .map(|row| copy_expression(row, &strings, expression_indices, expression_rows.len()))
+        .collect::<Result<Vec<_>, Error>>()?;
 
     // SAFETY: Every event column has raw.count entries in the same buffer.
     let (
@@ -348,6 +582,9 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         frequencies,
         phases,
         windows,
+        event_conditions,
+        frame_changes,
+        frame_values,
     ) = unsafe {
         (
             storage.column(raw.kinds, raw.count, OPERATION)?,
@@ -361,22 +598,62 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             storage.column(raw.frequencies_hz, raw.count, OPERATION)?,
             storage.column(raw.phases, raw.count, OPERATION)?,
             storage.column(raw.acquisitions_by_event, raw.count, OPERATION)?,
+            storage.column(raw.conditions, raw.count, OPERATION)?,
+            storage.column(raw.frame_changes, raw.count, OPERATION)?,
+            storage.column(raw.frame_values, raw.count, OPERATION)?,
         )
     };
     let mut pulses = Vec::new();
     let mut found = Vec::new();
+    let mut records = Vec::new();
     for index in 0..raw.count {
-        let kind = match strings.get(kinds[index])? {
-            "drive" => PulseKind::Drive,
-            "readout" => PulseKind::Readout,
-            "probe" => PulseKind::Probe,
+        let event_type = strings.get(kinds[index])?;
+        let kind = match event_type {
+            "drive" => Some(PulseKind::Drive),
+            "readout" => Some(PulseKind::Readout),
+            "probe" => Some(PulseKind::Probe),
+            "wait" | "frame_update" => None,
             _ => continue,
         };
         let line = usize::try_from(event_lines[index]).ok();
         if line.is_some_and(|line| line >= lines.len()) {
-            return Err(invalid("pulse line outside the detail table"));
+            return Err(invalid("event line outside the detail table"));
         }
         let start = (present[index] & 1 != 0).then_some(starts[index]);
+        let duration = (present[index] & 2 != 0).then_some(durations[index]);
+        let iteration = section(integers, iterations[index])?.to_vec();
+        let frequency_hz = frequencies[index].is_finite().then_some(frequencies[index]);
+        let phase_rad = phases[index].is_finite().then_some(phases[index]);
+        let conditions = section(condition_rows, event_conditions[index])?
+            .iter()
+            .map(|row| copy_condition(row, &strings, integers, expressions.len()))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let Some(kind) = kind else {
+            let record = if event_type == "wait" {
+                DetailRecord::Wait(DetailWait {
+                    index,
+                    line,
+                    start_cycles: start,
+                    duration_cycles: duration,
+                    iteration,
+                    conditions,
+                })
+            } else {
+                DetailRecord::ToneChange(ToneChange {
+                    index,
+                    line,
+                    start_cycles: start,
+                    change: strings.get(frame_changes[index])?.to_owned(),
+                    value: expression_index(frame_values[index], expressions.len())?,
+                    frequency_hz,
+                    phase_rad,
+                    iteration,
+                    conditions,
+                })
+            };
+            records.push(record);
+            continue;
+        };
         for window in section(acquisitions, windows[index])? {
             found.push(acquisition(
                 window,
@@ -386,17 +663,19 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
                 start,
             )?);
         }
+        records.push(DetailRecord::Pulse(pulses.len()));
         pulses.push(Pulse {
             index,
             kind,
             line,
             qudit: optional_index(qudits[index]),
-            iteration: section(integers, iterations[index])?.to_vec(),
+            iteration,
             start_cycles: start,
-            duration_cycles: (present[index] & 2 != 0).then_some(durations[index]),
-            frequency_hz: frequencies[index].is_finite().then_some(frequencies[index]),
-            phase_rad: phases[index].is_finite().then_some(phases[index]),
+            duration_cycles: duration,
+            frequency_hz,
+            phase_rad,
             waveform: waveform_index(envelopes[index], waveforms.len())?,
+            conditions,
         });
     }
     Ok(Detail {
@@ -405,5 +684,7 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         pulses,
         acquisitions: found,
         waveforms,
+        records,
+        expressions,
     })
 }
