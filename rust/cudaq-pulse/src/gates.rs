@@ -9,6 +9,7 @@ use serde::Deserialize;
 #[serde(rename_all = "snake_case")]
 #[doc = include_str!("python_links/gates/Gate.md")]
 pub enum Gate {
+    /// Controlled-Z on a calibrated pair of physical carriers.
     Cz,
     #[doc = include_str!("python_links/gates/Gate/Readout.md")]
     Readout,
@@ -28,39 +29,64 @@ pub enum Gate {
     Z,
 }
 
+/// Parameters of a calibrated DRAG drive waveform.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct DragCalibration {
+    /// Total pulse duration in nanoseconds.
     pub duration_ns: f64,
+    /// Standard deviation of the Gaussian envelope in nanoseconds.
     pub sigma_ns: f64,
+    /// Amplitude scale of the Gaussian envelope.
     pub amplitude: f64,
+    /// Weight of the derivative quadrature in nanoseconds.
     pub beta_ns: f64,
+    /// Drive phase of the calibrated waveform, in radians.
     pub phase_rad: f64,
     /// The unit complex rotation calculated by the target writer.
     pub phase_rotation: Option<[f64; 2]>,
 }
 
+/// Published waveform and integration settings for a calibrated readout.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct ReadoutCalibration {
+    /// Pulse duration in nanoseconds. Recording a calibrated readout requires this value.
     pub duration_ns: Option<f64>,
+    /// Pulse amplitude. Recording uses an amplitude of one when this is absent.
     pub amplitude: Option<f64>,
+    /// Standard deviation of the Gaussian edges in nanoseconds.
+    /// Zero or absence selects a square envelope.
     pub sigma_ns: Option<f64>,
+    /// Integration time in nanoseconds when supplied by the calibration.
     pub integration_ns: Option<f64>,
 }
 
+/// Pulse or frame update published for a calibrated gate or readout.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GateCalibration {
+    /// A calibrated DRAG waveform for an X or Y rotation.
     Drag(DragCalibration),
+    /// Waveform and integration settings for a readout.
     Readout(ReadoutCalibration),
-    VirtualZ { phase_rad: f64 },
+    /// A virtual Z rotation performed by updating the tone's phase.
+    VirtualZ {
+        /// Phase shift in radians.
+        phase_rad: f64,
+    },
 }
 
+/// A calibration that can be recorded on a drive line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DriveCalibration {
+    /// A DRAG waveform played on the drive line's tone.
     Drag(DragCalibration),
-    VirtualZ { phase_rad: f64 },
+    /// A virtual rotation that shifts the phase of the tone.
+    VirtualZ {
+        /// Phase shift in radians.
+        phase_rad: f64,
+    },
 }
 
 impl GateCalibration {

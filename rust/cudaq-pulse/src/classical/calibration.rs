@@ -277,11 +277,17 @@ fn bound_wait(wait: f64, minimum: f64, maximum: f64) -> f64 {
 /// Inputs to one adaptive T1 update and the next wait setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdaptiveT1Step {
+    /// Shape parameter of the gamma prior over the decay rate `1/T1`.
     pub shape: f64,
+    /// Rate parameter of the gamma prior, in nanoseconds.
     pub rate: f64,
+    /// Whether the readout reported the excited state.
     pub excited: bool,
+    /// Time between the excitation pulse and readout, in nanoseconds.
     pub wait_ns: f64,
+    /// Probability of reading a true excited state as the ground state.
     pub error_1to0: f64,
+    /// Probability of reading a true ground state as the excited state.
     pub error_0to1: f64,
 }
 

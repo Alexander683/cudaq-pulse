@@ -78,15 +78,19 @@ impl Transport {
 /// Select the link whose transport should override the run's default.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LinkSelector<'a> {
+    /// Match the numeric link ID in the schedule.
     Id(i64),
+    /// Match the configured link name.
     Name(&'a str),
 }
 
 /// Include or disregard service execution time in the virtual clock.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ServiceTime {
+    /// Add the time reported by the service to each call's virtual round-trip latency.
     #[default]
     Measured,
+    /// Model link transport as the entire round-trip latency.
     None,
 }
 
@@ -112,11 +116,17 @@ impl EmulationRandom for Sampler {
 /// One classical call on an emulated shot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallTrace {
+    /// Name of the invoked classical function in the compiled program.
     pub function: String,
+    /// Virtual submission time since the start of the shot, in nanoseconds.
     pub submit_ns: f64,
+    /// Virtual round-trip latency in nanoseconds, including service time when configured.
     pub latency_ns: f64,
+    /// Nanoseconds budgeted for the transport and service, excluding feedback delay.
     pub budget_ns: f64,
+    /// Whether the service supplied a ready answer within the call's budget.
     pub in_time: bool,
+    /// Decoded classical arguments in the function's declaration order.
     pub inputs: Vec<Value>,
     /// The answer from the service, including an answer that came late.
     pub answer: Vec<Value>,
@@ -127,9 +137,13 @@ pub struct CallTrace {
 /// Per-shot outcomes, classical calls and final times from an emulation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EmulationResult {
+    /// Measurement levels reported for each shot, in execution order.
     pub outcomes: Vec<Vec<i64>>,
+    /// Classical calls made on each shot, in submission order.
     pub calls: Vec<Vec<CallTrace>>,
+    /// Virtual duration of each completed shot, in nanoseconds.
     pub ends_ns: Vec<f64>,
+    /// Measured wall-clock time of the run, in seconds.
     pub wall_s: f64,
 }
 
@@ -162,12 +176,17 @@ impl EmulationResult {
 /// A channel's wire answer and the service time it reports.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChannelReply {
+    /// Encoded wire response, including its header and payload.
     pub bytes: Vec<u8>,
+    /// Nonnegative time spent in the service, in nanoseconds.
     pub service_ns: f64,
 }
 
 /// Exchange wire requests and answers with a classical service.
 pub trait Channel {
+    /// Send the encoded request described by `function` and `schema` and return its response.
+    ///
+    /// `history` contains calls already completed on the current shot.
     fn call(
         &mut self,
         function: &ManifestFunction,
@@ -183,6 +202,11 @@ pub struct InProcess<'a> {
 }
 
 impl<'a> InProcess<'a> {
+    /// Bind named callback handlers to an in-process channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a handler name is empty or appears more than once.
     pub fn new(handlers: &[ClassicalHandler<'a>]) -> Result<Self, Error> {
         let mut by_name = BTreeMap::new();
         for handler in handlers {
@@ -230,12 +254,15 @@ impl Channel for InProcess<'_> {
 
 /// Configuration for virtual-time classical emulation.
 pub struct EmulationOptions<'a> {
+    /// Number of shots to emulate.
     pub shots_count: usize,
+    /// Handlers for classical calls when using the in-process channel.
     pub handlers: &'a [ClassicalHandler<'a>],
     /// The transport used by links with no override.
     pub transport: Transport,
     /// Link IDs take precedence over their names.
     pub link_transports: &'a [(LinkSelector<'a>, Transport)],
+    /// Whether to include measured service time in the virtual schedule.
     pub service_time: ServiceTime,
     /// Seed of the Rust measurement and jitter sampler.
     pub seed: Option<u64>,
