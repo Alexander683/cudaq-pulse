@@ -38,6 +38,7 @@ path = [
   "tests/parity/drive_readout_display.json",
   "tests/parity/electronics_display.json",
   "tests/parity/electronics_system_display.json",
+  "tests/parity/fixtures/frontend_error_classes.json",
   "tests/parity/operation_cost.json",
   "tests/parity/simulation_display.json",
   "tests/parity/system_model_display.json",

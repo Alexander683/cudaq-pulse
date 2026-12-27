@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Python oracle for diagnostic kinds and codes also checked by the Rust frontend."""
+"""Python oracle for diagnostic kinds, codes, and messages checked in Rust."""
 
 import json
 from pathlib import Path
@@ -63,6 +63,8 @@ def test_frontend_diagnostic_oracle(case):
     with pytest.raises((pulse.PulseError, TypeError)) as raised:
         case(system)
     error = raised.value
-    assert {"kind": type(error).__name__, "code": getattr(error, "code", None)} == EXPECTED[
-        case.__name__
-    ]
+    expected = EXPECTED[case.__name__]
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) == expected["code"]
+    if "message" in expected:
+        assert expected["message"] in str(error)

@@ -1,7 +1,19 @@
 {
   "compile_missing_value": {"kind": "TypeError", "code": null},
   "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
-  "load_missing_entry": {"kind": "CompilationError", "code": "wrong_argument"},
-  "load_overlapping_events": {"kind": "CompilationError", "code": "other"},
-  "load_unscheduled_entry": {"kind": "CompilationError", "code": "wrong_argument"}
+  "load_missing_entry": {
+    "kind": "CompilationError",
+    "code": "wrong_argument",
+    "message": "load: the module has no function named missing"
+  },
+  "load_overlapping_events": {
+    "kind": "CompilationError",
+    "code": "other",
+    "message": "operation overlaps or precedes its physical-line predecessor: start 0 < prior end 16"
+  },
+  "load_unscheduled_entry": {
+    "kind": "CompilationError",
+    "code": "wrong_argument",
+    "message": "load: shot is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or \"alap_rcp\") to schedule it, or a function whose operations all have their start and duration"
+  }
 }

@@ -147,10 +147,13 @@ impl<B: Backend> BackendRegistry<B> {
 /// Why a backend could not read, emit, or run a program.
 #[derive(Debug)]
 #[non_exhaustive]
+#[doc = include_str!("python_links/backends/BackendError.md")]
 pub enum BackendError {
     /// A requested name has no registered factory.
+    #[doc = include_str!("python_links/backends/BackendError/NotFound.md")]
     NotFound(String),
     /// The backend cannot emit the program.
+    #[doc = include_str!("python_links/backends/BackendError/Incompatible.md")]
     Incompatible(String),
     /// The program is not a well-formed flat export.
     InvalidProgram(serde_json::Error),

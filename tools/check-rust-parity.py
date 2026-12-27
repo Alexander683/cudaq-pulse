@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 import tomllib
@@ -22,6 +23,7 @@ PARITY = Path("rust/PARITY.toml")
 SYSTEMS = Path("rust/systems_subset.toml")
 WAIVERS = Path("rust/WAIVERS_APPROVED.toml")
 RUST_SYMBOLS = Path("rust/cudaq-pulse/tests/parity_symbols.rs")
+ERROR_CLASSES = Path("tests/parity/fixtures/frontend_error_classes.json")
 PACKED_SCHEMA = Path("core/schema/packed.toml")
 RUST_DOCS = Path("rust/cudaq-pulse/src")
 PYTHON_LINKS = RUST_DOCS / "python_links"
@@ -293,8 +295,9 @@ def dataclass_keyword_options(members: dict[str, ast.stmt]) -> set[str]:
     return options
 
 
-def strict_inventory(root: Path, public: set[str]) -> dict[str, set[str]]:
-    definitions, aliases = source_index(root)
+def strict_inventory(
+    definitions: dict[str, ast.stmt], aliases: dict[str, str], public: set[str]
+) -> dict[str, set[str]]:
     inventory = {key: set() for key in ("members", "options", "errors", "repr")}
     inventory["errors"].update(
         name
@@ -338,6 +341,32 @@ def strict_inventory(root: Path, public: set[str]) -> dict[str, set[str]]:
         elif isinstance(definition, _FUNCTION):
             inventory["options"].update(f"{name}.{key}" for key in keyword_options(definition))
     return inventory
+
+
+def error_class_table(
+    names: set[str],
+    definitions: dict[str, ast.stmt],
+    aliases: dict[str, str],
+    symbols: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Group aliases by their defining diagnostic class and preserve coverage gaps."""
+    categories: dict[str, list[dict[str, Any]]] = {name: [] for name in sorted(names)}
+    for alias, entry in symbols.items():
+        name = canonical_name(alias, definitions, aliases)
+        if name in categories:
+            categories[name].append(entry)
+    table = {}
+    for name, entries in categories.items():
+        mapped = sorted({(row["rust"], row["test"]) for row in entries if row["status"] == "done"})
+        if mapped:
+            table[name] = {
+                "status": "done",
+                "rust": [{"path": path, "test": test} for path, test in mapped],
+            }
+        else:
+            status = "waived" if any(row["status"] == "waived" for row in entries) else "pending"
+            table[name] = {"status": status}
+    return table
 
 
 def check_strict_inventory(
@@ -732,7 +761,7 @@ def read_toml(path: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--write-symbols", action="store_true", help="regenerate the Rust check")
+    parser.add_argument("--write-symbols", action="store_true", help="regenerate parity tables")
     parser.add_argument("--summary", action="store_true", help="print a Markdown status table")
     parser.add_argument(
         "--strict", action="store_true", help="include methods, options and waivers"
@@ -745,7 +774,8 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(symbols, dict):
             raise ValueError(f"{PARITY}: missing [symbols] table")
         public = public_names(root)
-        inventory = strict_inventory(root, public)
+        definitions, aliases = source_index(root)
+        inventory = strict_inventory(definitions, aliases, public)
         errors = check_symbols(
             public, symbols, additional_names=inventory["members"] | inventory["errors"]
         )
@@ -756,13 +786,20 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"{WAIVERS}: [approved] must be a table")
             errors.extend(check_strict_inventory(inventory, symbols, approvals))
         if not errors:
-            destination = root / RUST_SYMBOLS
-            expected = render_rust_symbols(symbols)
-            if args.write_symbols:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(expected, encoding="utf-8")
-            elif not destination.is_file() or destination.read_text(encoding="utf-8") != expected:
-                errors.append(f"{RUST_SYMBOLS} is out of date. Run this tool with --write-symbols.")
+            error_classes = error_class_table(inventory["errors"], definitions, aliases, symbols)
+            generated = {
+                RUST_SYMBOLS: render_rust_symbols(symbols),
+                ERROR_CLASSES: json.dumps(error_classes, indent=2) + "\n",
+            }
+            for path, expected in generated.items():
+                destination = root / path
+                if args.write_symbols:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(expected, encoding="utf-8")
+                elif (
+                    not destination.is_file() or destination.read_text(encoding="utf-8") != expected
+                ):
+                    errors.append(f"{path} is out of date. Run this tool with --write-symbols.")
             errors.extend(check_rustdoc_links(root, symbols, write=args.write_symbols))
         if args.summary and (root / PACKED_SCHEMA).is_file():
             pending_opcodes = read_toml(root / PACKED_SCHEMA)["rust_pending"]
