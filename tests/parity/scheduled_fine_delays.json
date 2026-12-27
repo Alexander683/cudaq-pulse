@@ -1,0 +1,706 @@
+{
+  "plain": {
+    "control_system": {
+      "drive_lanes": 4,
+      "readout_lanes": 2,
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "readout_latency_cycles": 0,
+      "line_switch_penalty_cycles": 0,
+      "reference_clock_ghz": null,
+      "controllers": [],
+      "line_owners": [],
+      "links": []
+    },
+    "line_grids": [
+      {
+        "role": "drive",
+        "qudit": 0,
+        "grid_cycles": 1,
+        "sample_rate": [
+          1,
+          1
+        ]
+      },
+      {
+        "role": "drive",
+        "qudit": 1,
+        "grid_cycles": 1,
+        "sample_rate": [
+          1,
+          1
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 0,
+        "grid_cycles": 1,
+        "sample_rate": [
+          1,
+          1
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 1,
+        "grid_cycles": 1,
+        "sample_rate": [
+          1,
+          1
+        ]
+      }
+    ],
+    "fine_delays": null
+  },
+  "coarse": {
+    "control_system": {
+      "drive_lanes": 4,
+      "readout_lanes": 2,
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "readout_latency_cycles": 0,
+      "line_switch_penalty_cycles": 0,
+      "reference_clock_ghz": null,
+      "controllers": [
+        {
+          "index": 0,
+          "name": "controllers[0]",
+          "grid_cycles": 2,
+          "clock_ratio": [
+            1,
+            2
+          ],
+          "sample_rate": [
+            1,
+            2
+          ],
+          "samples_per_controller_cycle": [
+            1,
+            1
+          ],
+          "min_spacing_cycles": 1,
+          "max_program_duration_cycles": null,
+          "persistent_tone_state": false,
+          "limits": {
+            "clock_ghz": 1.0,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              {
+                "qudit": 0,
+                "delay_ns": 1.0
+              },
+              1
+            ],
+            "readout_lines": [
+              0,
+              {
+                "qudit": 1,
+                "delay_ns": 2.0
+              }
+            ],
+            "peer_latency_cycles": 0,
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "model": null,
+            "version": null,
+            "waveform_memory": "per_line",
+            "max_line_instructions": {},
+            "max_condition_readouts": null,
+            "max_slew_per_ns": null,
+            "max_frequency_offset_hz": null
+          }
+        }
+      ],
+      "line_owners": [
+        {
+          "role": "drive",
+          "qudit": 0,
+          "controller": 0
+        },
+        {
+          "role": "drive",
+          "qudit": 1,
+          "controller": 0
+        },
+        {
+          "role": "readout",
+          "qudit": 0,
+          "controller": 0
+        },
+        {
+          "role": "readout",
+          "qudit": 1,
+          "controller": 0
+        }
+      ],
+      "links": [],
+      "native": {
+        "lines": [
+          [
+            false,
+            0,
+            0,
+            2,
+            0.0
+          ],
+          [
+            true,
+            1,
+            0,
+            4,
+            0.0
+          ]
+        ],
+        "controllers": [
+          [
+            2,
+            1,
+            1,
+            0,
+            null,
+            [],
+            0,
+            false,
+            false
+          ]
+        ],
+        "program_limits": [],
+        "links": []
+      }
+    },
+    "line_grids": [
+      {
+        "role": "drive",
+        "qudit": 0,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "drive",
+        "qudit": 1,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 0,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 1,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      }
+    ],
+    "fine_delays": [
+      [
+        "drive",
+        0,
+        0.0
+      ],
+      [
+        "readout",
+        1,
+        0.0
+      ]
+    ]
+  },
+  "fine": {
+    "control_system": {
+      "drive_lanes": 4,
+      "readout_lanes": 2,
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "readout_latency_cycles": 0,
+      "line_switch_penalty_cycles": 0,
+      "reference_clock_ghz": null,
+      "controllers": [
+        {
+          "index": 0,
+          "name": "controllers[0]",
+          "grid_cycles": 2,
+          "clock_ratio": [
+            1,
+            2
+          ],
+          "sample_rate": [
+            1,
+            2
+          ],
+          "samples_per_controller_cycle": [
+            1,
+            1
+          ],
+          "min_spacing_cycles": 1,
+          "max_program_duration_cycles": null,
+          "persistent_tone_state": false,
+          "limits": {
+            "clock_ghz": 1.0,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.375,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              {
+                "qudit": 0,
+                "delay_ns": 0.125
+              },
+              {
+                "qudit": 1,
+                "delay_ns": 1.0
+              }
+            ],
+            "readout_lines": [
+              {
+                "qudit": 0,
+                "delay_ns": 1.25
+              },
+              {
+                "qudit": 1,
+                "delay_ns": 0.02
+              }
+            ],
+            "peer_latency_cycles": 0,
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "model": null,
+            "version": null,
+            "waveform_memory": "per_line",
+            "max_line_instructions": {},
+            "max_condition_readouts": null,
+            "max_slew_per_ns": null,
+            "max_frequency_offset_hz": null
+          }
+        }
+      ],
+      "line_owners": [
+        {
+          "role": "drive",
+          "qudit": 0,
+          "controller": 0
+        },
+        {
+          "role": "drive",
+          "qudit": 1,
+          "controller": 0
+        },
+        {
+          "role": "readout",
+          "qudit": 0,
+          "controller": 0
+        },
+        {
+          "role": "readout",
+          "qudit": 1,
+          "controller": 0
+        }
+      ],
+      "links": [],
+      "native": {
+        "lines": [
+          [
+            false,
+            0,
+            0,
+            0,
+            0.125
+          ],
+          [
+            false,
+            1,
+            0,
+            2,
+            0.0
+          ],
+          [
+            true,
+            0,
+            0,
+            2,
+            0.25
+          ]
+        ],
+        "controllers": [
+          [
+            2,
+            1,
+            1,
+            0,
+            null,
+            [],
+            0,
+            false,
+            false
+          ]
+        ],
+        "program_limits": [],
+        "links": []
+      }
+    },
+    "line_grids": [
+      {
+        "role": "drive",
+        "qudit": 0,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "drive",
+        "qudit": 1,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 0,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 1,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      }
+    ],
+    "fine_delays": [
+      [
+        "drive",
+        0,
+        0.125
+      ],
+      [
+        "drive",
+        1,
+        0.0
+      ],
+      [
+        "readout",
+        0,
+        0.25
+      ],
+      [
+        "readout",
+        1,
+        0.0
+      ]
+    ]
+  },
+  "mixed": {
+    "control_system": {
+      "drive_lanes": 4,
+      "readout_lanes": 2,
+      "max_concurrent_drives": null,
+      "max_concurrent_readouts": null,
+      "readout_latency_cycles": 0,
+      "line_switch_penalty_cycles": 0,
+      "reference_clock_ghz": 0.25,
+      "controllers": [
+        {
+          "index": 0,
+          "name": "controllers[0]",
+          "grid_cycles": 2,
+          "clock_ratio": [
+            1,
+            2
+          ],
+          "sample_rate": [
+            1,
+            2
+          ],
+          "samples_per_controller_cycle": [
+            1,
+            1
+          ],
+          "min_spacing_cycles": 1,
+          "max_program_duration_cycles": null,
+          "persistent_tone_state": false,
+          "limits": {
+            "clock_ghz": 1.0,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.375,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              {
+                "qudit": 0,
+                "delay_ns": 0.125
+              }
+            ],
+            "readout_lines": [
+              {
+                "qudit": 1,
+                "delay_ns": 0.02
+              }
+            ],
+            "peer_latency_cycles": 0,
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "model": null,
+            "version": null,
+            "waveform_memory": "per_line",
+            "max_line_instructions": {},
+            "max_condition_readouts": null,
+            "max_slew_per_ns": null,
+            "max_frequency_offset_hz": null
+          }
+        },
+        {
+          "index": 1,
+          "name": "controllers[1]",
+          "grid_cycles": 4,
+          "clock_ratio": [
+            1,
+            4
+          ],
+          "sample_rate": [
+            1,
+            4
+          ],
+          "samples_per_controller_cycle": [
+            1,
+            1
+          ],
+          "min_spacing_cycles": 1,
+          "max_program_duration_cycles": null,
+          "persistent_tone_state": false,
+          "limits": {
+            "clock_ghz": 0.5,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.375,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              {
+                "qudit": 1,
+                "delay_ns": 2.0
+              }
+            ],
+            "readout_lines": [
+              {
+                "qudit": 0,
+                "delay_ns": 2.25
+              }
+            ],
+            "peer_latency_cycles": 0,
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "model": null,
+            "version": null,
+            "waveform_memory": "per_line",
+            "max_line_instructions": {},
+            "max_condition_readouts": null,
+            "max_slew_per_ns": null,
+            "max_frequency_offset_hz": null
+          }
+        }
+      ],
+      "line_owners": [
+        {
+          "role": "drive",
+          "qudit": 0,
+          "controller": 0
+        },
+        {
+          "role": "drive",
+          "qudit": 1,
+          "controller": 1
+        },
+        {
+          "role": "readout",
+          "qudit": 0,
+          "controller": 1
+        },
+        {
+          "role": "readout",
+          "qudit": 1,
+          "controller": 0
+        }
+      ],
+      "links": [],
+      "native": {
+        "lines": [
+          [
+            false,
+            0,
+            0,
+            0,
+            0.125
+          ],
+          [
+            false,
+            1,
+            1,
+            4,
+            0.0
+          ],
+          [
+            true,
+            0,
+            1,
+            4,
+            0.25
+          ],
+          [
+            true,
+            1,
+            0,
+            0,
+            0.0
+          ]
+        ],
+        "controllers": [
+          [
+            2,
+            1,
+            2,
+            0,
+            null,
+            [],
+            0,
+            false,
+            false
+          ],
+          [
+            4,
+            1,
+            4,
+            0,
+            null,
+            [],
+            0,
+            false,
+            false
+          ]
+        ],
+        "program_limits": [],
+        "links": []
+      }
+    },
+    "line_grids": [
+      {
+        "role": "drive",
+        "qudit": 0,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      },
+      {
+        "role": "drive",
+        "qudit": 1,
+        "grid_cycles": 4,
+        "sample_rate": [
+          1,
+          4
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 0,
+        "grid_cycles": 4,
+        "sample_rate": [
+          1,
+          4
+        ]
+      },
+      {
+        "role": "readout",
+        "qudit": 1,
+        "grid_cycles": 2,
+        "sample_rate": [
+          1,
+          2
+        ]
+      }
+    ],
+    "fine_delays": [
+      [
+        "drive",
+        0,
+        0.125
+      ],
+      [
+        "drive",
+        1,
+        0.0
+      ],
+      [
+        "readout",
+        0,
+        0.25
+      ],
+      [
+        "readout",
+        1,
+        0.0
+      ]
+    ]
+  }
+}

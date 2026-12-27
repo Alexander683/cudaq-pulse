@@ -243,9 +243,11 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::CompiledKernel::lower;
     let _ = cudaq_pulse::compiler::CompiledKernel::mlir;
     let _ = cudaq_pulse::compiler::CompiledKernel::parameters;
+    let _ = cudaq_pulse::compiler::Scheduled::clocks;
     let _ = cudaq_pulse::compiler::Scheduled::detail;
     let _ = cudaq_pulse::compiler::Scheduled::duration;
     let _ = cudaq_pulse::compiler::Scheduled::exposure;
+    let _ = cudaq_pulse::compiler::Scheduled::fine_delays;
     let _ = cudaq_pulse::compiler::Scheduled::mlir;
     let _ = cudaq_pulse::compiler::Scheduled::replace_idle_rules;
     let _ = cudaq_pulse::compiler::Scheduled::segments;

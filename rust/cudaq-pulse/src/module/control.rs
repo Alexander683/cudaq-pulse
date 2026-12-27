@@ -7,7 +7,7 @@ use cudaq_pulse_sys as sys;
 use serde::Deserialize;
 
 use super::{Module, check_status};
-use crate::{Error, Target};
+use crate::{Error, LineRole, Target};
 
 type LineAttributes = (bool, i64, i64, i64, f64);
 type ControllerAttributes = (
@@ -50,10 +50,22 @@ impl ControlAttributes {
             .unwrap_or_default()
     }
 
-    pub(crate) fn has_line_delays(&self) -> bool {
+    pub(crate) fn line_fine_delays(&self) -> impl Iterator<Item = ((LineRole, i64), f64)> + '_ {
         self.lines
             .iter()
-            .any(|&(_, _, _, cycles, fine)| cycles != 0 || fine != 0.0)
+            .filter(|&&(_, _, _, cycles, fine)| cycles != 0 || fine != 0.0)
+            .map(|&(readout, carrier, _, _, fine)| {
+                let role = if readout {
+                    LineRole::Readout
+                } else {
+                    LineRole::Drive
+                };
+                ((role, carrier), fine)
+            })
+    }
+
+    pub(crate) fn has_line_delays(&self) -> bool {
+        self.line_fine_delays().next().is_some()
     }
 }
 
