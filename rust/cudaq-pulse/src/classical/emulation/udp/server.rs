@@ -97,8 +97,7 @@ impl Drop for UdpServer {
 /// over a handler for the base name. The server sends measured callback time after
 /// successful and `NOT_READY` responses. Malformed requests and failed callbacks
 /// receive wire statuses and the worker continues serving.
-///
-/// [Python reference](https://nvidia.github.io/cudaq-pulse/api/classical.html#cudaq_pulse.classical.emulation.serve_udp)
+#[doc = include_str!("../../../python_links/classical/emulation/serve_udp.md")]
 pub fn serve_udp(
     functions: &[ManifestFunction],
     handlers: impl IntoIterator<Item = UdpHandler>,
