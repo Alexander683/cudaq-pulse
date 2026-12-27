@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use cudaq_pulse::{LoopTiming, ReservedAnswer, Segment};
+use cudaq_pulse::{Event, EventKind, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak};
 
 #[test]
 fn timing_records_display_matches_python() {
@@ -67,6 +67,44 @@ fn timing_records_display_matches_python() {
         max_shift_cycles: None,
         previous: Some(1),
     };
+    let point = TimingBreak {
+        cause: "wait".into(),
+        site: None,
+        line_or_link: Some(0),
+        function: "phase".into(),
+        min_duration_cycles: 0,
+        max_duration_cycles: Some(80),
+        trips: 1,
+        first_start_cycles: Some(10),
+        held_lines: vec![0],
+        free_lines: vec![],
+        moved_lines: vec![0],
+    };
+    let fixed = Timing {
+        lines: vec![],
+        breaks: vec![],
+        loops: vec![],
+        reserved: vec![],
+    };
+    let single_break = Timing {
+        breaks: vec![point.clone()],
+        ..fixed.clone()
+    };
+    let several_breaks = Timing {
+        breaks: vec![point.clone(), point],
+        ..fixed.clone()
+    };
+    let event = |kind: &str, line, qudit, start_cycles, duration_cycles| Event {
+        kind: EventKind::Timed {
+            kind: kind.into(),
+            line,
+            qudit,
+            duration_cycles,
+        },
+        start_cycles,
+        shifts: vec![],
+        subtree_end: 1,
+    };
     let actual = BTreeMap::from([
         ("stated loop", stated.to_string()),
         ("unspecified period", unstated.to_string()),
@@ -79,6 +117,21 @@ fn timing_records_display_matches_python() {
         ("initial segment", initial.to_string()),
         ("bounded segment", bounded.to_string()),
         ("unbounded segment", unbounded.to_string()),
+        ("fixed timing summary", fixed.to_string()),
+        ("one elastic timing break", single_break.to_string()),
+        ("multiple elastic timing breaks", several_breaks.to_string()),
+        (
+            "scheduled drive",
+            event("drive", 2, Some(1), Some(16), Some(40)).to_string(),
+        ),
+        (
+            "scheduled answer",
+            event("answer", 3, None, Some(56), Some(0)).to_string(),
+        ),
+        (
+            "unscheduled wait",
+            event("wait", 5, Some(2), None, None).to_string(),
+        ),
     ]);
     let expected: BTreeMap<&str, String> =
         serde_json::from_str(include_str!("../../../tests/parity/timing_display.json")).unwrap();

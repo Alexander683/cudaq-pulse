@@ -21,6 +21,13 @@ def run():
     }
     atom = json.loads((directory / "neutral-atom.system.json").read_text())
     offset = json.loads((directory / "offset.system.json").read_text())
+    registered = pulse.quantum_system("transmon_surface17")
+    subset = pulse.quantum_system(
+        name="lab Ω",
+        qudits={0: PhysicalQudit(0, 5e9, 0.0, 0.0), 1: PhysicalQudit(1, 5.2e9, 0.0, 0.0)},
+        layout=[1],
+        clock_ghz=1.25,
+    )
     cases = {
         "cats with unequal photons": CatModel(
             {2: 3, 0: 1}, {2: 2.25, 0: 4.0}, {0: 5, 1: 3, 2: 5, 3: 4}, 64, "eliminated"
@@ -35,19 +42,16 @@ def run():
         "fluorescence with dark error": FluorescenceReadout(error_1to0=0.02),
         "fluorescence with bright error": FluorescenceReadout(error_0to1=0.01),
         "fluorescence with both errors": FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
-        "registered system": pulse.quantum_system("transmon_surface17"),
-        "registered physical qudit": pulse.quantum_system("transmon_surface17").physical_qudits[0],
+        "registered system": registered,
+        "registered physical qudit": registered.physical_qudits[0],
+        "registered qudit handle": registered.qudits[3],
+        "qudit handle in a subset layout": subset.qudits[-1],
         "oscillator with transition decay": pulse.QuantumSystem.from_dict(
             oscillator
         ).physical_qudits[0],
         "physical qudit on a site": pulse.QuantumSystem.from_dict(atom).physical_qudits[0],
         "physical qudit with an offset": pulse.QuantumSystem.from_dict(offset).physical_qudits[0],
-        "inline system with a subset of carriers": pulse.quantum_system(
-            name="lab Ω",
-            qudits={0: PhysicalQudit(0, 5e9, 0.0, 0.0), 1: PhysicalQudit(1, 5.2e9, 0.0, 0.0)},
-            layout=[1],
-            clock_ghz=1.25,
-        ),
+        "inline system with a subset of carriers": subset,
     }
     values = {name: str(model) for name, model in cases.items()}
     Path(__file__).with_name("system_model_display.json").write_text(

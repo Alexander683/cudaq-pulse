@@ -11,6 +11,8 @@ use crate::Error;
 mod display;
 
 /// An owned timing snapshot of a scheduled program.
+///
+/// Display reports whether the timing is exact and how many breaks it has.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Timing.md")]
 pub struct Timing {

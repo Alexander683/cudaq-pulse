@@ -6,7 +6,8 @@
 import json
 from pathlib import Path
 
-from cudaq_pulse.classical.emulation import CallTrace, EmulationResult, InProcess
+from cudaq_pulse import ns
+from cudaq_pulse.classical.emulation import CallTrace, EmulationResult, InProcess, Transport
 from cudaq_pulse.compiler import IRLevel
 from cudaq_pulse.controller import Event, LinkUsage
 
@@ -28,6 +29,8 @@ def run():
             "several calls": str(several),
             "empty channel": str(InProcess((), {})),
             "named handlers": str(InProcess((), callbacks)),
+            "unlimited transport": str(Transport()),
+            "configured transport": str(Transport(125.25 * ns, 64.0, 0.3 * ns)),
         },
     }
     Path(__file__).with_name("export_emulation_display.json").write_text(

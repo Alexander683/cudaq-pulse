@@ -61,6 +61,8 @@ pub enum EventLayout {
 }
 
 /// One node of the schedule in preorder.
+///
+/// A timed node displays as a `ScheduledEvent` record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Event.md")]
 pub struct Event {
@@ -72,6 +74,30 @@ pub struct Event {
     pub shifts: Vec<Option<i64>>,
     /// Index immediately after this node and its descendants.
     pub subtree_end: usize,
+}
+
+impl std::fmt::Display for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::formatting::{PythonOption, PythonString};
+
+        let EventKind::Timed {
+            kind,
+            line,
+            qudit,
+            duration_cycles,
+        } = &self.kind
+        else {
+            return std::fmt::Debug::fmt(self, f);
+        };
+        write!(
+            f,
+            "ScheduledEvent(kind={}, line={line}, qudit={}, start_cycles={}, duration_cycles={})",
+            PythonString(kind),
+            qudit.unwrap_or(-1),
+            PythonOption(self.start_cycles),
+            PythonOption(*duration_cycles)
+        )
+    }
 }
 
 /// Payload of a schedule node.

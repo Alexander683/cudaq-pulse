@@ -3,8 +3,18 @@
 
 use std::fmt;
 
-use super::{LoopTiming, ReservedAnswer, Segment};
+use super::{LoopTiming, ReservedAnswer, Segment, Timing};
 use crate::formatting::{PythonOption, PythonString};
+
+impl fmt::Display for Timing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.breaks.len() {
+            0 => f.write_str("<Timing exact>"),
+            1 => f.write_str("<Timing elastic: 1 break>"),
+            count => write!(f, "<Timing elastic: {count} breaks>"),
+        }
+    }
+}
 
 impl fmt::Display for LoopTiming {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

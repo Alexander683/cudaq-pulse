@@ -15,6 +15,7 @@ use crate::{
 /// A fixed physical carrier together with the quantum system that defines it.
 ///
 /// Equality compares the carrier and the immutable system definition.
+#[doc = include_str!("../python_links/system/QuditHandle.md")]
 #[derive(Clone, Copy)]
 pub struct QuditHandle<'a> {
     system: &'a QuantumSystem,

@@ -36,6 +36,23 @@ fn quantum_system_display_uses_the_logical_layout() {
     assert_eq!(subset.layout(), &[1]);
     assert_eq!(subset.qudits().len(), 2);
     assert_eq!(subset.clock_ghz(), 1.25);
+    let qudits = [
+        (
+            "registered qudit handle",
+            registered.qudit_handle(3).unwrap(),
+        ),
+        (
+            "qudit handle in a subset layout",
+            subset.qudit_handle(-1).unwrap(),
+        ),
+    ];
+    for (case, qudit) in qudits {
+        assert_eq!(
+            qudit.to_string(),
+            expected[case].as_str().unwrap(),
+            "{case}"
+        );
+    }
 }
 
 #[test]

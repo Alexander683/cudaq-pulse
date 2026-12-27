@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::{
     ClassicalIqCall, Error, Module, Scheduled,
     export::{CallManifest, ControllerCall, ExportOptions, ManifestFunction},
-    formatting::PythonGeneral,
+    formatting::{PythonFloat, PythonGeneral},
     simulation::{ClassicalHandler, ClassicalStop, Measurement, Sampler},
     wire::{Part, Request, Response, Schema, Value},
 };
@@ -40,6 +40,18 @@ pub struct Transport {
     /// Mean exponential jitter in nanoseconds, or zero for no jitter.
     #[doc = include_str!("../python_links/classical/emulation/Transport/jitter_ns.md")]
     pub jitter_ns: f64,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Transport(fixed_ns={}, bytes_per_ns={}, jitter_ns={})",
+            PythonFloat(self.fixed_ns),
+            PythonFloat(self.bytes_per_ns),
+            PythonFloat(self.jitter_ns)
+        )
+    }
 }
 
 impl Transport {

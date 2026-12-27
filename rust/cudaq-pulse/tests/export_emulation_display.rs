@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use cudaq_pulse::{
     IrLevel,
-    classical::emulation::{CallTrace, EmulationResult, InProcess},
+    classical::emulation::{CallTrace, EmulationResult, InProcess, Transport},
     controller::LinkUsage,
     export::EventKind,
     simulation::ClassicalHandler,
@@ -127,6 +127,16 @@ fn report_and_channel_display_match_python() {
         (
             "named handlers",
             InProcess::new(&handlers).unwrap().to_string(),
+        ),
+        ("unlimited transport", Transport::default().to_string()),
+        (
+            "configured transport",
+            Transport {
+                fixed_ns: 125.25,
+                bytes_per_ns: 64.0,
+                jitter_ns: 0.3,
+            }
+            .to_string(),
         ),
     ]);
     let expected = golden();
