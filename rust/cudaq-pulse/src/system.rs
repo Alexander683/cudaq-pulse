@@ -584,6 +584,7 @@ impl QuantumSystem {
     }
 
     /// The model and level counts attached to this system.
+    #[doc = include_str!("python_links/system/QuantumSystem/model.md")]
     pub fn model(&self) -> &SystemModel {
         &self.model
     }
@@ -687,11 +688,13 @@ impl QuantumSystem {
     }
 
     /// Site positions in micrometres, in site-index order.
+    #[doc = include_str!("python_links/system/QuantumSystem/sites.md")]
     pub fn sites(&self) -> &[Vec<f64>] {
         &self.geometry.sites
     }
 
     /// The sites belonging to each named zone.
+    #[doc = include_str!("python_links/system/QuantumSystem/zones.md")]
     pub fn zones(&self) -> &BTreeMap<String, BTreeSet<i64>> {
         &self.geometry.zones
     }
@@ -727,6 +730,7 @@ impl QuantumSystem {
     }
 
     /// Directed resonator shifts in system-file order.
+    #[doc = include_str!("python_links/system/QuantumSystem/readout_crosstalk.md")]
     pub fn readout_crosstalk(&self) -> &[ReadoutCrosstalk] {
         &self.readout_crosstalk
     }

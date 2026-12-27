@@ -597,6 +597,7 @@ impl Scheduled {
     }
 
     /// Read drive, readout, coupling and idle exposure without expanding loops.
+    #[doc = include_str!("python_links/compiler/Scheduled/exposure.md")]
     pub fn exposure(
         &self,
         coherence: &BTreeMap<i64, crate::exposure::CoherenceTimes>,

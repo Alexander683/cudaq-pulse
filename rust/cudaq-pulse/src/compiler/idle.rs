@@ -42,23 +42,31 @@ pub enum IdleAlign {
 }
 
 /// Select and optionally fill the idle intervals of a fixed, flat schedule.
+#[doc = include_str!("../python_links/compiler/IdleReplacement.md")]
 #[derive(Clone, Copy, Default)]
 pub struct IdleReplacement<'a> {
     /// Inclusive minimum number of idle cycles.
+    #[doc = include_str!("../python_links/compiler/IdleReplacement/threshold_cycles.md")]
     pub threshold_cycles: i64,
     /// Physical carriers to consider. None considers every drive line.
+    #[doc = include_str!("../python_links/compiler/IdleReplacement/qudits.md")]
     pub qudits: Option<&'a [i64]>,
     /// Placement of a fill that is shorter than the idle interval.
+    #[doc = include_str!("../python_links/compiler/IdleReplacement/align.md")]
     pub align: IdleAlign,
     /// Include intervals that start with the program.
+    #[doc = include_str!("../python_links/compiler/IdleReplacement/leading.md")]
     pub leading: bool,
     /// Include intervals that end with the program.
+    #[doc = include_str!("../python_links/compiler/IdleReplacement/trailing.md")]
     pub trailing: bool,
     /// A fixed drive fill or a synchronized readout and conditional reset drive.
+    #[doc = include_str!("../python_links/compiler/IdleReplacement/fill.md")]
     pub fill: Option<&'a IdleFill<'a>>,
 }
 
 /// A centred drive fill whose pattern can differ by carrier or carrier group.
+#[doc = include_str!("../python_links/compiler/StaggeredIdleReplacement.md")]
 #[derive(Clone, Copy)]
 pub struct StaggeredIdleReplacement<'a> {
     /// Inclusive minimum number of idle cycles.
@@ -125,6 +133,7 @@ pub struct IdleColour {
 }
 
 /// One idle interval reported by a replacement rule.
+#[doc = include_str!("../python_links/compiler/IdleWindow.md")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdleWindow {
     /// Idle interval considered for the fill.
@@ -132,6 +141,7 @@ pub struct IdleWindow {
     /// Whether the rule placed a fill or why it skipped the interval.
     pub status: IdleWindowStatus,
     /// Absolute cycle at which the recorded fill starts, when it placed operations.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/fill_start_cycles.md")]
     pub fill_start_cycles: Option<i64>,
     /// The colour of a placed staggered fill.
     pub colour: Option<IdleColour>,
@@ -143,6 +153,7 @@ pub struct IdleOutcome {
     /// Concrete schedule after placing eligible fills.
     pub schedule: Scheduled,
     /// Candidate intervals and their dispositions.
+    #[doc = include_str!("../python_links/compiler/IdleOutcome/windows.md")]
     pub windows: Vec<IdleWindow>,
 }
 
@@ -233,6 +244,7 @@ impl Scheduled {
 
     /// Apply several rules to the original idle intervals and check the result once.
     /// When given together, each rule must supply a fill and name its own carriers.
+    #[doc = include_str!("../python_links/compiler/Scheduled/replace_idle_rules.md")]
     pub fn replace_idle_rules(
         &self,
         target: &Target,

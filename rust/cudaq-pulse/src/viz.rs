@@ -144,6 +144,7 @@ impl Timeline {
     ///
     /// `max_events` bounds loop expansion, including loops without timed
     /// events. Retained calls require an already expanded schedule.
+    #[doc = include_str!("python_links/viz/Timeline/from_schedule.md")]
     pub fn from_schedule(schedule: &Scheduled, max_events: usize) -> Result<Self, TimelineError> {
         let retained = schedule.events(-1).map_err(TimelineError::Schedule)?;
         let root = retained.root_events();

@@ -102,10 +102,13 @@ fn scientific(value: f64) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdleInterval {
     /// Physical carrier that is idle.
+    #[doc = include_str!("python_links/exposure/IdleInterval/qudit.md")]
     pub qudit: i64,
     /// First idle cycle in the schedule.
+    #[doc = include_str!("python_links/exposure/IdleInterval/start_cycles.md")]
     pub start_cycles: i64,
     /// End of the idle interval in schedule cycles, exclusive.
+    #[doc = include_str!("python_links/exposure/IdleInterval/end_cycles.md")]
     pub end_cycles: i64,
 }
 
