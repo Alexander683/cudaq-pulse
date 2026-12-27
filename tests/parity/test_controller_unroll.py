@@ -89,6 +89,19 @@ def test_native_standalone_unroll_preserves_fractional_periods(outer_delta, inne
     assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
 
 
+def test_native_standalone_unroll_preserves_frame_updates_without_a_line():
+    from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
+
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_symbols.json"
+    structured = json.loads(path.read_bytes())["structured"]
+    update = structured["events"][-1]
+    assert update["kind"] == "frame_update"
+    update["line"] = None
+    flat = unroll(structured)
+    assert flat["events"][-1]["qudit"] == -1
+    assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
+
+
 @pulse.kernel(unroll_threshold=0)
 def sampled_probe(qudit):
     line = get_drive_line(qudit)

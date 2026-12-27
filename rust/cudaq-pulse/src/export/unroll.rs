@@ -531,6 +531,7 @@ impl<'a> Expansion<'a> {
         }
         let (line, qudit) = match event.kind {
             EventKind::Sync => (Value::Null, None),
+            EventKind::ToneUpdate if event.line.is_none() => (Value::Null, Some(-1)),
             EventKind::Call | EventKind::Answer => {
                 let link = event
                     .link

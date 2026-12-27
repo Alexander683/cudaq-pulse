@@ -612,6 +612,8 @@ private:
     if (classical) {
       line = Value(integer(field(source, "link")));
       qudit = Value(int64_t(-1));
+    } else if (kind == "frame_update" && isNull(field(source, "line"))) {
+      qudit = Value(int64_t(-1));
     } else if (!sync) {
       const auto [handle, carrier] = lines.event(source);
       line = Value(handle);
