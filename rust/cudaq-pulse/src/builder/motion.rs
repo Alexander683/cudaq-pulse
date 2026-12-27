@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    BuildError, BuildResult, Duration, KernelBuilder, Line, LineKey, LineKind, LineState, Qudit,
-    Tone, ToneOrigin, ToneState, Waveform, float_bits, word,
+    BuildError, BuildResult, Duration, KernelBuilder, Line, LineKey, LineKind, LineState,
+    MAX_CYCLES, Qudit, Tone, ToneOrigin, ToneState, Waveform, float_bits, word,
 };
-use crate::packed_schema as packed;
+use crate::{Error, packed_schema as packed};
 
 /// Recorded control line for driving a carrier interaction.
 #[derive(Debug)]
@@ -348,6 +348,141 @@ impl KernelBuilder<'_> {
         Ok(MoveLine(self.hold_timed_line(id, kind)))
     }
 
+    /// Fetch the named move line, or the target's only move line.
+    #[track_caller]
+    pub fn get_move_line(&mut self, name: Option<&str>) -> BuildResult<MoveLine> {
+        let index = self
+            .target
+            .ok_or(BuildError::InvalidInput(
+                "a named move line requires a target",
+            ))?
+            .resolve_move_line(name)
+            .map_err(BuildError::InvalidInput)?;
+        self.move_line(index)
+    }
+
+    /// Carry each qudit to the site in the same position of `destinations`.
+    ///
+    /// An omitted duration uses the shortest move allowed by the target's rule.
+    /// Site assignments for automatic duration are tracked through straight-line
+    /// recording. Use explicit site moves in recorded branches and loops.
+    #[track_caller]
+    pub fn move_to(
+        &mut self,
+        line: &mut MoveLine,
+        qudits: &[Qudit],
+        destinations: &[i64],
+        duration: Option<Duration>,
+    ) -> BuildResult<()> {
+        let LineKind::Move(index) = self.line_state(line.0)?.kind else {
+            unreachable!("a move line has a move channel");
+        };
+        if self.motion_depends_on_path || !self.branch_entries.is_empty() || !self.loops.is_empty()
+        {
+            return Err(BuildError::InvalidInput(
+                "automatic moves require sites known on one recorded path",
+            ));
+        }
+        if qudits.is_empty() || qudits.len() != destinations.len() {
+            return Err(BuildError::InvalidInput(
+                "a move needs one destination per qudit",
+            ));
+        }
+        let motion = self
+            .target
+            .and_then(|target| target.motion.as_deref())
+            .ok_or(BuildError::InvalidInput(
+                "a move needs starting sites and a target motion rule",
+            ))?;
+        let sites = self.motion_sites.as_ref().unwrap_or(&motion.initial_sites);
+        let mut moving = BTreeMap::new();
+        let mut occupied = BTreeSet::new();
+        let mut moves = Vec::with_capacity(qudits.len());
+        for (&qudit, &destination) in qudits.iter().zip(destinations) {
+            self.check_scope(qudit.owner, qudit.scope)?;
+            let source = *sites.get(&qudit.index).ok_or(BuildError::InvalidInput(
+                "a moved qudit must be static and have a known starting site",
+            ))?;
+            if !usize::try_from(destination).is_ok_and(|site| site < motion.site_count()) {
+                return Err(BuildError::InvalidInput(
+                    "a move destination is absent from the target",
+                ));
+            }
+            if moving.insert(qudit.index, destination).is_some() || !occupied.insert(destination) {
+                return Err(BuildError::InvalidInput(
+                    "a move needs distinct qudits and destinations",
+                ));
+            }
+            moves.push(SiteMove {
+                qudit,
+                source: Some(source),
+                destination,
+            });
+        }
+        if sites
+            .iter()
+            .any(|(qudit, site)| occupied.contains(site) && !moving.contains_key(qudit))
+        {
+            return Err(BuildError::InvalidInput(
+                "a move destination is occupied by a stationary qudit",
+            ));
+        }
+        let required =
+            motion
+                .shortest_ns(index, sites, &moving)
+                .ok_or(BuildError::InvalidInput(
+                    "the selected move line has no registered timing rule",
+                ))??;
+        if !required.is_finite() || required < 0.0 {
+            return Err(BuildError::InvalidInput(
+                "a move timing rule must return a finite nonnegative duration",
+            ));
+        }
+        let requested = match duration {
+            Some(Duration::Cycles(cycles)) if (1..=MAX_CYCLES).contains(&cycles) => {
+                Some((cycles as f64 / self.clock_ghz, Some(cycles)))
+            }
+            Some(Duration::Time(time)) => {
+                let ns = time.as_nanoseconds();
+                let cycles = ns * self.clock_ghz;
+                if cycles < 0.0 || (cycles - cycles.round()).abs() > 1e-6 * cycles.abs().max(1.0) {
+                    return Err(BuildError::InvalidInput(
+                        "an explicit move duration must be a whole number of cycles",
+                    ));
+                }
+                Some((ns, None))
+            }
+            Some(_) => {
+                return Err(BuildError::InvalidInput(
+                    "an explicit move duration must be known and positive in program cycles",
+                ));
+            }
+            None => None,
+        };
+        if let Some((ns, _)) = requested
+            && ns + 1e-9 < required
+        {
+            return Err(Error::ControllerLimit {
+                violations: vec![format!(
+                    "a move on line {index} lasts {ns} ns and needs at least {required} ns"
+                )],
+            }
+            .into());
+        }
+        if let Some((_, Some(cycles))) = requested {
+            return self.move_qudits(line, &moves, cycles);
+        }
+        let cycles = (requested.map_or(required, |(ns, _)| ns) * self.clock_ghz - 1e-9)
+            .ceil()
+            .max(1.0);
+        if !cycles.is_finite() || cycles > MAX_CYCLES as f64 {
+            return Err(BuildError::InvalidInput(
+                "the move duration exceeds the cycle range",
+            ));
+        }
+        self.move_qudits(line, &moves, cycles as i64)
+    }
+
     /// Record a move with its source sites and duration already resolved.
     #[track_caller]
     pub fn move_qudits(
@@ -387,6 +522,20 @@ impl KernelBuilder<'_> {
         payload.extend(moves.iter().map(|movement| movement.destination));
         self.op(packed::write_move, &payload, 0)?;
         self.set_line_id(line.0.index, result);
+        if let Some(motion) = self.target.and_then(|target| target.motion.as_deref()) {
+            if self.branch_entries.is_empty() && self.loops.is_empty() {
+                let sites = self
+                    .motion_sites
+                    .get_or_insert_with(|| motion.initial_sites.clone());
+                sites.extend(
+                    moves
+                        .iter()
+                        .map(|movement| (movement.qudit.index, movement.destination)),
+                );
+            } else {
+                self.motion_depends_on_path = true;
+            }
+        }
         Ok(())
     }
 

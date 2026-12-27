@@ -19,6 +19,7 @@ use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
 
 mod drive_line_calibration;
+mod motion;
 
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
@@ -232,6 +233,7 @@ pub struct Target {
     // The physical drive model is supplied by the system, outside the target document.
     linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
     rabi_responses: crate::system::RabiResponses,
+    pub(crate) motion: Option<Arc<motion::MotionSettings>>,
 }
 
 #[derive(Clone, Debug)]
@@ -817,6 +819,7 @@ impl Target {
             system_readout_crosstalk: None,
             linear_drives: None,
             rabi_responses: Default::default(),
+            motion: None,
             data: Arc::new(TargetData {
                 document,
                 carrier_count,

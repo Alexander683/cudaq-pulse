@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use crate::{ExampleResult, electronics::scheduled_events};
 use cudaq_pulse::{
-    BuildResult, CompileError, CompileOptions, Error, NS, Scheduled, SiteMove, Target, US, compile,
+    BuildResult, CompileError, CompileOptions, Error, NS, Scheduled, SiteKind, Target, compile,
     export::ExportOptions, kernel,
 };
 use serde_json::Value;
@@ -21,28 +21,12 @@ fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 // [docs:electronics_program]
-fn park_and_drive(target: &Target, sites: &[[f64; 2]]) -> ExampleResult<Scheduled> {
-    let duration = distance(sites[0], sites[4]).max(distance(sites[1], sites[5])) / SPEED_UM_PER_US;
+fn park_and_drive(target: &Target) -> ExampleResult<Scheduled> {
     #[kernel]
-    fn park_and_drive(duration_us: f64) -> BuildResult<()> {
+    fn park_and_drive() -> BuildResult<()> {
         let [a, b, c, d] = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?];
-        let mut tweezers = move_line(0)?;
-        move_qudits(
-            &mut tweezers,
-            &[
-                SiteMove {
-                    qudit: a,
-                    source: Some(0),
-                    destination: 4,
-                },
-                SiteMove {
-                    qudit: b,
-                    source: Some(1),
-                    destination: 5,
-                },
-            ],
-            US.checked_scale(duration_us)?,
-        )?;
+        let mut tweezers = get_move_line(None)?;
+        move_to(&mut tweezers, &[a, b], &[4, 5], None)?;
 
         let mut c_spot = drive_line_named(&c, "steered2")?;
         let mut d_spot = drive_line_named(&d, "steered3")?;
@@ -67,11 +51,7 @@ fn park_and_drive(target: &Target, sites: &[[f64; 2]]) -> ExampleResult<Schedule
         }
         Ok(())
     }
-    Ok(compile(
-        &park_and_drive(target, duration)?,
-        &CompileOptions::default(),
-    )?
-    .lower(&[])?)
+    Ok(compile(&park_and_drive(target)?, &CompileOptions::default())?.lower(&[])?)
 }
 
 // [/docs:electronics_program]
@@ -133,7 +113,21 @@ fn spots_then_laser(target: &Target) -> ExampleResult<Value> {
 
 pub fn load() -> ExampleResult<(Target, Value)> {
     let source = include_str!("../../targets/neutral_atom_control_electronics.json");
-    Ok((Target::from_json(source)?, serde_json::from_str(source)?))
+    let mut target = Target::from_json(source)?;
+    target.set_move_sites((0..4).map(|carrier| (carrier, carrier)))?;
+    target.set_move_rule(None, |positions, at, moving| {
+        let longest = moving
+            .iter()
+            .map(|(qudit, &destination)| {
+                positions[at[qudit] as usize]
+                    .iter()
+                    .zip(&positions[destination as usize])
+                    .fold(0.0_f64, |length, (from, to)| length.hypot(from - to))
+            })
+            .fold(0.0_f64, f64::max);
+        Ok(1_000.0 * longest / SPEED_UM_PER_US)
+    })?;
+    Ok((target, serde_json::from_str(source)?))
 }
 
 pub fn wiring(fixture: &Value) -> ExampleResult<String> {
@@ -165,7 +159,25 @@ pub fn wiring(fixture: &Value) -> ExampleResult<String> {
 
 pub fn scheduled_program(target: &Target, fixture: &Value) -> ExampleResult<String> {
     let sites: Vec<[f64; 2]> = serde_json::from_value(fixture["sites"].clone())?;
-    let scheduled = park_and_drive(target, &sites)?;
+    let scheduled = park_and_drive(target)?;
+    let tree = scheduled.backend_tree()?.sites;
+    let movement = tree
+        .sites
+        .iter()
+        .find(|site| matches!(site.kind, SiteKind::Move { .. }))
+        .ok_or("missing tweezers motion")?;
+    assert_eq!(
+        movement.kind,
+        SiteKind::Move {
+            qudits: vec![Some(0), Some(1)],
+            from_sites: vec![Some(0), Some(1)],
+            to_sites: vec![Some(4), Some(5)],
+        }
+    );
+    assert_eq!(
+        (movement.start_cycles, movement.duration_cycles),
+        (Some(0), Some(40_000))
+    );
     let events = scheduled_events(&scheduled)?;
     assert_eq!(events[0].start, 40_000);
     assert_eq!(scheduled.duration_cycles()?, 51_600);

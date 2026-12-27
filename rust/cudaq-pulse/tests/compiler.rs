@@ -13,6 +13,74 @@ use cudaq_pulse::{
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
 
 #[test]
+fn named_moves_resolve_sites_and_check_duration_rules() {
+    use cudaq_pulse::{Duration, SiteKind};
+
+    #[kernel]
+    fn relocate(name: Option<&str>, destination: i64, cycles: Option<i64>) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut movers = get_move_line(name)?;
+        let duration = cycles.map(Duration::from);
+        move_to(&mut movers, &[atom], &[destination], duration)?;
+        move_to(&mut movers, &[atom], &[0], None)
+    }
+
+    let mut data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/neutral_atom_control_electronics.json"
+    ))
+    .unwrap();
+    data["move_lines"] = serde_json::json!([
+        {"controller": 0, "index": 0, "name": "park"},
+        {"controller": 0, "index": 1, "name": "tweezers"},
+    ]);
+    let mut target = Target::from_json(data.to_string()).unwrap();
+    target
+        .set_move_sites((0..4).map(|carrier| (carrier, carrier)))
+        .unwrap();
+    target
+        .set_move_rule(Some("tweezers"), |_, at, _| {
+            Ok(if at[&0] == 0 { 13.25 } else { 1.5 })
+        })
+        .unwrap();
+
+    assert!(relocate(&target, None, 4, None).is_err());
+    assert!(relocate(&target, Some("missing"), 4, None).is_err());
+    assert!(relocate(&target, Some("tweezers"), 1, None).is_err());
+    assert!(relocate(&target, Some("tweezers"), 10, None).is_err());
+    assert!(matches!(
+        relocate(&target, Some("tweezers"), 4, Some(13)),
+        Err(cudaq_pulse::BuildError::Native(
+            cudaq_pulse::Error::ControllerLimit { .. }
+        ))
+    ));
+    let kernel = relocate(&target, Some("tweezers"), 4, None).unwrap();
+    let program = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let tree = program.backend_tree().unwrap().sites;
+    let moves: Vec<_> = tree
+        .sites
+        .iter()
+        .filter_map(|site| match &site.kind {
+            SiteKind::Move {
+                from_sites,
+                to_sites,
+                ..
+            } => {
+                assert_eq!(tree.lines[site.line.unwrap()].carrier, Some(1));
+                Some((from_sites[0], to_sites[0], site.duration_cycles))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [(Some(0), Some(4), Some(14)), (Some(4), Some(0), Some(2))]
+    );
+}
+
+#[test]
 fn duplicate_runtime_qudits_match_python() {
     #[kernel]
     fn pair() -> BuildResult<()> {
