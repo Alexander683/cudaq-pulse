@@ -90,7 +90,8 @@ def fixture():
     carrier = system.qudits[0]
     compiled = pulse.compile(retarget, quantum_system=system)
     runs = [
-        {"area": area, "pulses": samples(compiled.lower(carrier, area))} for area in (-1.0, 0.5, 2.0)
+        {"area": area, "pulses": samples(compiled.lower(carrier, area))}
+        for area in (-1.0, 0.5, 2.0)
     ]
     assert compiled.cache_info().compiled == 1
 

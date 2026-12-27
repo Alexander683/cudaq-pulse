@@ -7,7 +7,13 @@ import json
 from pathlib import Path
 
 from cudaq_pulse import ns
-from cudaq_pulse.classical.emulation import CallTrace, EmulationResult, InProcess, Transport, UdpChannel
+from cudaq_pulse.classical.emulation import (
+    CallTrace,
+    EmulationResult,
+    InProcess,
+    Transport,
+    UdpChannel,
+)
 from cudaq_pulse.compiler import IRLevel
 from cudaq_pulse.controller import Event, LinkUsage
 
