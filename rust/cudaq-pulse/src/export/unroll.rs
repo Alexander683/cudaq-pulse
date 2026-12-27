@@ -78,13 +78,9 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
     let decoded: ControllerProgram =
         ControllerProgram::deserialize(program).map_err(UnrollError::Decode)?;
     let lines = FlatLines::new(&decoded, program)?;
-    if !decoded.programs.is_empty()
-        || !decoded.bindings.is_empty()
-        || !decoded.parameters.is_empty()
-        || !decoded.symbols.is_empty()
-    {
+    if !decoded.programs.is_empty() || !decoded.bindings.is_empty() {
         return Err(UnrollError::Unsupported(
-            "symbolic or parameter-bound programs",
+            "embedded program definitions or bindings",
         ));
     }
     let sample_rate = if program.get("samples").is_some() {
@@ -504,9 +500,6 @@ impl<'a> Expansion<'a> {
     fn event(&mut self, node: &Node<'_>, shift: i64) -> Result<(), UnrollError> {
         let event = node.event;
         let wire = node.wire;
-        if wire.get("symbols").is_some() {
-            return Err(UnrollError::Unsupported("symbolic event metadata"));
-        }
         let kind = match event.kind {
             EventKind::Drive => "drive",
             EventKind::Readout => "readout",
@@ -601,6 +594,12 @@ impl<'a> Expansion<'a> {
             if let Some(offset) = wire.get("phase_offset_rad") {
                 flat["phase_offset_rad"] = offset.clone();
             }
+        }
+        if let Some(symbols) = wire.get("symbols") {
+            if !symbols.is_object() {
+                return Err(UnrollError::Invalid("event symbols must be a mapping"));
+            }
+            flat["symbols"] = symbols.clone();
         }
         if let Some(slot) = event.tone_slot {
             flat["tone_slot"] = json!(slot);

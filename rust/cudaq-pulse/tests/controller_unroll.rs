@@ -171,3 +171,32 @@ fn tracked_frames_and_wait_segments_use_shared_carrier_handles() {
         ))
     ));
 }
+
+#[test]
+fn bound_symbols_and_event_provenance_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_symbols.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    assert_eq!(unroll(&structured, 4).unwrap(), fixture["flat"]);
+
+    let listed = structured["symbols"].as_array().unwrap();
+    let mut mapped = serde_json::Map::new();
+    for entry in listed {
+        mapped.insert(entry["symbol"].as_str().unwrap().into(), entry.clone());
+    }
+    let mut map_input = structured.clone();
+    map_input["symbols"] = Value::Object(mapped.clone());
+    let mut expected = fixture["flat"].clone();
+    expected["symbols"] = Value::Object(mapped);
+    assert_eq!(unroll(&map_input, 4).unwrap(), expected);
+
+    let mut duplicate = listed.clone();
+    duplicate.push(listed[0].clone());
+    structured["symbols"] = Value::Array(duplicate);
+    assert!(matches!(
+        unroll(&structured, 4),
+        Err(UnrollError::Decode(_))
+    ));
+}

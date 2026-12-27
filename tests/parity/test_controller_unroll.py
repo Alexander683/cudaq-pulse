@@ -234,3 +234,21 @@ def test_shared_frame_and_segment_standalone_unroll_oracles():
         structured = lowered.export_to_controller(version=2)
         assert structured == expected[name]["structured"]
         assert unroll(structured) == expected[name]["flat"] == lowered.export_to_controller()
+
+
+@pulse.kernel(unroll_threshold=0)
+def symbolic_probe(qudit: pulse.Qudit, amplitude: float, step: float):
+    line = get_drive_line(qudit)
+    for _ in range(3):
+        drive(line, square(16, amplitude))
+        shift_phase(line.tone, step)
+
+
+def test_bound_symbol_standalone_unroll_oracle():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_symbols.json"
+    expected = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    scheduled = symbolic_probe.lower(system.qudits[1], 0.125, -0.25)
+    structured = scheduled.export_to_controller(version=2)
+    assert structured == expected["structured"]
+    assert unroll(structured) == expected["flat"]
