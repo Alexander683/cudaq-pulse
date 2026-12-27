@@ -15,8 +15,12 @@ use serde_json::Value;
 use crate::export::{Expression, Waveform, WaveformSamples};
 use crate::system::QuantumSystem;
 
+#[cfg(feature = "macros")]
+mod corpus;
 mod validation;
 
+#[cfg(feature = "macros")]
+pub use corpus::validate_flat;
 pub use validation::{
     BackendValidator, ValidationEvent, ValidationReport, ValidationResult, ValidationStatus,
 };

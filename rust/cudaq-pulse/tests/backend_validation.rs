@@ -140,3 +140,94 @@ fn limits_apply_to_emitted_pulse_count_and_spacing() {
     );
     assert_eq!(report.rows()[2].status, ValidationStatus::Pass);
 }
+
+#[cfg(feature = "macros")]
+#[test]
+fn generated_corpus_uses_the_controller_override_and_partitions() {
+    use std::cell::RefCell;
+
+    use cudaq_pulse::backends::{Backend, TimedInstruction, validate_flat};
+
+    #[derive(Default)]
+    struct Readback {
+        programs: RefCell<Vec<(i64, Vec<TimedInstruction>)>>,
+    }
+
+    impl Backend for Readback {
+        type Artifact = Vec<TimedInstruction>;
+        type Output = ();
+
+        fn name(&self) -> &str {
+            "readback"
+        }
+
+        fn control_system(&self) -> Value {
+            json!({"controllers": [{"clock_ghz": 1.0}]})
+        }
+
+        fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError> {
+            FlatProgram::check_format(&program.format)?;
+            if program
+                .events
+                .iter()
+                .any(|event| event.kind == "forward_outcome")
+            {
+                return Err(BackendError::Incompatible("unsupported forwarding".into()));
+            }
+            let events: Vec<_> = program
+                .events
+                .iter()
+                .filter_map(|event| {
+                    Some(TimedInstruction {
+                        kind: event.kind.clone(),
+                        line: event.line.or(event.link)?,
+                        start_cycles: event.start_cycles?,
+                        duration_cycles: event.duration_cycles?,
+                    })
+                })
+                .collect();
+            self.programs
+                .borrow_mut()
+                .push((program.controller, events.clone()));
+            Ok(events)
+        }
+
+        fn run(&self, _artifact: &Self::Artifact, _shots_count: usize) -> Result<(), BackendError> {
+            panic!("flat validation should only emit and read back")
+        }
+
+        fn events(&self, artifact: &Self::Artifact) -> Option<Vec<Vec<TimedInstruction>>> {
+            Some(vec![artifact.clone()])
+        }
+    }
+
+    let backend = Readback::default();
+    let controller = json!({
+        "clock_ghz": 2.0,
+        "cycles_per_timestep": 6,
+        "min_pulse_cycles": 64,
+        "feedback_latency_cycles": 90,
+    });
+    let report = validate_flat(&backend, Some(&controller)).unwrap();
+    assert_eq!(
+        report.summary(),
+        "backend 'readback': 20 passed",
+        "{report}"
+    );
+    let programs = backend.programs.borrow();
+    let wait = &programs[2].1;
+    let drives: Vec<_> = wait.iter().filter(|event| event.kind == "drive").collect();
+    assert_eq!(drives[0].duration_cycles, 96);
+    assert_eq!(drives[1].start_cycles - drives[0].start_cycles, 696);
+    let branch = &programs[8].1;
+    let probe = branch.iter().find(|event| event.kind == "readout").unwrap();
+    let feedback = branch.iter().rfind(|event| event.kind == "drive").unwrap();
+    assert_eq!(
+        feedback.start_cycles - (probe.start_cycles + probe.duration_cycles),
+        90
+    );
+    assert_eq!(programs[16].0, 0);
+    assert_eq!(programs[17].0, 1);
+    assert!(programs[16].1.iter().any(|event| event.kind == "readout"));
+    assert!(programs[17].1.iter().all(|event| event.kind != "readout"));
+}
