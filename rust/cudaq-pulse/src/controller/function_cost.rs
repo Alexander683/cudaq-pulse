@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, mem};
+use std::{collections::BTreeMap, fmt, mem};
 
 use cudaq_pulse_sys as sys;
 
 use super::{OpClass, OpCounts, OpCycles, usage::OVERFLOW};
-use crate::{Error, check_abi, module::check_status};
+use crate::{
+    Error, check_abi,
+    formatting::{PythonString, write_python_tuple},
+    module::check_status,
+};
 
 /// Static resource summary supplied by the language that implements a classical function.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,6 +46,40 @@ pub struct FunctionCost {
     /// First use of each operation class, including classes used off the longest path.
     #[doc = include_str!("../python_links/controller/FunctionCost/uses.md")]
     pub uses: BTreeMap<OpClass, String>,
+}
+
+impl fmt::Display for FunctionCost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "FunctionCost(name={}, ops={}, size={}, local_count={}, loop_count={}, helpers=",
+            PythonString(&self.name),
+            self.ops,
+            self.size,
+            self.local_count,
+            self.loop_count,
+        )?;
+        write_python_tuple(f, self.helpers.iter().map(|helper| PythonString(helper)))?;
+        f.write_str(", violations=")?;
+        write_python_tuple(
+            f,
+            self.violations
+                .iter()
+                .map(|violation| PythonString(violation)),
+        )?;
+        write!(
+            f,
+            ", iteration_count={}, unrolled_size={}, _used={{",
+            self.iteration_count, self.unrolled_size,
+        )?;
+        for (index, (class, place)) in self.uses.iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}: {}", PythonString(class.name()), PythonString(place))?;
+        }
+        f.write_str("})")
+    }
 }
 
 pub(super) struct EvaluatedCost {

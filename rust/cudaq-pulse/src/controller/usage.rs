@@ -14,7 +14,7 @@ use crate::{
     Error, Scheduled, Target,
     classical::emulation::LinkSelector,
     export::{CallManifest, ControllerCall, ManifestFunction},
-    formatting::{PythonGeneral, PythonOption, PythonString},
+    formatting::{PythonFloat, PythonGeneral, PythonOption, PythonString},
     wire::HEADER_BYTES,
 };
 
@@ -146,6 +146,29 @@ pub struct LimitExceeded {
     /// Unit shared by the required and allowed amounts.
     #[doc = include_str!("../python_links/controller/LimitExceeded/unit.md")]
     pub unit: String,
+}
+
+impl fmt::Display for LimitExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LimitExceeded(where={}, limit={}, value=",
+            PythonString(&self.location),
+            PythonString(&self.limit),
+        )?;
+        write_limit_value(f, self.value, &self.unit)?;
+        f.write_str(", most=")?;
+        write_limit_value(f, self.most, &self.unit)?;
+        write!(f, ", unit={})", PythonString(&self.unit))
+    }
+}
+
+fn write_limit_value(f: &mut fmt::Formatter<'_>, value: f64, unit: &str) -> fmt::Result {
+    if unit != "ns" && value.fract() == 0.0 {
+        write!(f, "{value:.0}")
+    } else {
+        fmt::Display::fmt(&PythonFloat(value), f)
+    }
 }
 
 impl LimitExceeded {
@@ -729,6 +752,36 @@ pub struct FunctionUsage {
     pub observed: Option<ObservedFunctionCost>,
     /// Resource costs evaluated from an explicitly provided static summary.
     pub static_cost: Option<StaticFunctionCost>,
+}
+
+impl fmt::Display for FunctionUsage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "FunctionUsage(function={}, link=",
+            PythonString(&self.function)
+        )?;
+        match self.link_selector() {
+            LinkSelector::Name(name) => write!(f, "{}", PythonString(name))?,
+            LinkSelector::Id(id) => write!(f, "{id}")?,
+        }
+        let estimate = self.static_cost.as_ref();
+        write!(
+            f,
+            ", op_count={}, unrolled={}, state_bytes={}, request_bytes={}, answer_bytes={}, \
+             compute_cycles={}, compute_ns={}, max_latency_ns={}, calls_per_shot={}, cost={})",
+            PythonOption(estimate.map(|cost| cost.op_count)),
+            PythonOption(estimate.map(|cost| if cost.unrolled { "True" } else { "False" })),
+            PythonOption(estimate.map(|cost| cost.state_bytes)),
+            self.request_bytes,
+            self.answer_bytes,
+            PythonOption(estimate.map(|cost| cost.compute_cycles)),
+            PythonOption(estimate.map(|cost| PythonFloat(cost.compute_ns))),
+            PythonOption(self.max_latency_ns.map(PythonFloat)),
+            self.calls_per_shot,
+            PythonOption(estimate.map(|cost| &cost.cost)),
+        )
+    }
 }
 
 impl FunctionUsage {

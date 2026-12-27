@@ -1,0 +1,8 @@
+{
+  "count limit": "LimitExceeded(where=\"link 'station'@2\", limit='slots', value=3, most=1, unit='slots')",
+  "empty function cost": "FunctionCost(name='bare', ops=OpCounts(), size=0, local_count=0, loop_count=0, helpers=(), violations=(), iteration_count=0, unrolled_size=0, _used={})",
+  "function cost": "FunctionCost(name=\"fold'µ\", ops=OpCounts(add=4, branch=2), size=9, local_count=1, loop_count=1, helpers=('first_helper',), violations=('unsupported \"source\"',), iteration_count=2, unrolled_size=15, _used={'add': 'fold, line 3', 'branch': 'fold, line 4'})",
+  "latency limit": "LimitExceeded(where='fit__1', limit='max_latency_ns', value=0.12500001, most=-0.0, unit='ns')",
+  "named-link use": "FunctionUsage(function=\"fold'µ\", link=\"host's wire\", op_count=15, unrolled=True, state_bytes=24, request_bytes=36, answer_bytes=32, compute_cycles=7, compute_ns=1e-05, max_latency_ns=250.0, calls_per_shot=3, cost=FunctionCost(name=\"fold'µ\", ops=OpCounts(add=4, branch=2), size=9, local_count=1, loop_count=1, helpers=('first_helper',), violations=('unsupported \"source\"',), iteration_count=2, unrolled_size=15, _used={'add': 'fold, line 3', 'branch': 'fold, line 4'}))",
+  "numeric-link use": "FunctionUsage(function='bare', link=7, op_count=0, unrolled=False, state_bytes=0, request_bytes=24, answer_bytes=24, compute_cycles=0, compute_ns=-0.0, max_latency_ns=0.0, calls_per_shot=0, cost=FunctionCost(name='bare', ops=OpCounts(), size=0, local_count=0, loop_count=0, helpers=(), violations=(), iteration_count=0, unrolled_size=0, _used={}))"
+}
