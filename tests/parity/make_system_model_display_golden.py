@@ -9,6 +9,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse.quantum_systems import Offset, PhysicalQudit
 from cudaq_pulse.quantum_systems.cat import CatModel
+from cudaq_pulse.quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.systems import UnknownQuantumSystemError
 
@@ -30,6 +31,13 @@ def run():
         clock_ghz=1.25,
     )
     cases = {
+        "generic model": SimulationModel(),
+        "generic model with levels": SimulationModel({10: 2, 2: 4, 0: 5}),
+        "oscillator model": OscillatorModel(),
+        "oscillator model with levels": OscillatorModel({10: 2, 2: 4, 0: 5}),
+        "transmon model": TransmonModel(),
+        "transmon model with levels": TransmonModel({10: 2, 2: 4, 0: 5}),
+        "no model": None,
         "cats with unequal photons": CatModel(
             {2: 3, 0: 1}, {2: 2.25, 0: 4.0}, {0: 5, 1: 3, 2: 5, 3: 4}, 64, "eliminated"
         ),

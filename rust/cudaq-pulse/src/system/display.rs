@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{
     Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, MeasurementCalibration,
-    PhysicalQudit, Problem, QuantumSystem, QuditHandle, ReadoutChi, ReadoutCrosstalk, Register,
-    ResidualZZ,
+    ModelKind, PhysicalQudit, Problem, QuantumSystem, QuditHandle, ReadoutChi, ReadoutCrosstalk,
+    Register, ResidualZZ, SystemModel,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
 
@@ -17,6 +17,26 @@ impl Display for QuantumSystem {
         let count = self.layout().len();
         let units = if count == 1 { "qudit" } else { "qudits" };
         write!(f, "<QuantumSystem {} ({count} {units})>", self.name())
+    }
+}
+
+impl Display for SystemModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match (self.kind, self.cat(), self.neutral_atom()) {
+            (None, _, _) => return f.write_str("None"),
+            (Some(ModelKind::Cat), Some(cat), _) => return Display::fmt(cat, f),
+            (Some(ModelKind::NeutralAtom), _, Some(atom)) => return Display::fmt(&atom, f),
+            (Some(ModelKind::Cat), _, _) => "CatModel",
+            (Some(ModelKind::Generic), _, _) => "SimulationModel",
+            (Some(ModelKind::NeutralAtom), _, _) => "NeutralAtomModel",
+            (Some(ModelKind::Oscillator), _, _) => "OscillatorModel",
+            (Some(ModelKind::Transmon), _, _) => "TransmonModel",
+        };
+        write!(f, "{name}(")?;
+        if !self.levels.is_empty() {
+            write!(f, "levels={:?}", self.levels)?;
+        }
+        f.write_str(")")
     }
 }
 
