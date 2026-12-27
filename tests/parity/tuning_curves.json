@@ -126,8 +126,23 @@
     ]
   },
   "pair": {
+    "avoided": [
+      [
+        4900000000.0,
+        10547474.174494743
+      ],
+      [
+        3100000000.0,
+        9210533.866352081
+      ]
+    ],
     "display": "ChargeCoupledPair(a=TransmonCircuit(ec_hz=165000000.0, ej_max_hz=26000000000.0, asymmetry=0.47, label='D4'), b=TransmonCircuit(ec_hz=180000000.0, ej_max_hz=28000000000.0, asymmetry=0.54, label='X2'), g_c_hz=4200000.0, level_count=3)",
     "exchange": 7674092.872361931,
+    "fit": [
+      4900000000.0,
+      10547474.174494743,
+      4199999.9999999385
+    ],
     "flux": [
       0.22,
       0.36

@@ -7,7 +7,7 @@ use cudaq_pulse::{
         QuantumSystem, SystemError,
         tuning::{
             ChargeCoupledPair, CouplingControl, ExchangeControl, FluxTuning, Table,
-            TransmonCircuit, TuningError,
+            TransmonCircuit, TuningError, anchored_charge_coupling_hz,
         },
     },
 };
@@ -88,6 +88,33 @@ struct PairOracle {
     zz: f64,
     gap: f64,
     splitting: f64,
+    avoided: [[f64; 2]; 2],
+    fit: [f64; 3],
+}
+
+#[test]
+fn avoided_crossing_and_charge_fit_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let oracle: Oracle =
+        serde_json::from_str(include_str!("../../../tests/parity/tuning_curves.json"))?;
+    let expected = oracle.pair;
+    let a = TransmonCircuit::new(1.65e8, 2.6e10, 0.47, "D4")?;
+    let b = TransmonCircuit::new(1.8e8, 2.8e10, 0.54, "X2")?;
+    let pair = ChargeCoupledPair::new(a.clone(), b.clone(), 4.2e6, 3)?;
+    for [frequency, value] in expected.avoided {
+        let observed = pair.j2_hz(frequency, 0.02)?;
+        assert!(
+            (observed - value).abs() < 0.1,
+            "{frequency}: {observed} vs {value}"
+        );
+    }
+    let [frequency, measured, charge] = expected.fit;
+    let fitted = anchored_charge_coupling_hz(a, b, measured, frequency, 3)?;
+    assert!((fitted - charge).abs() < 0.1, "{fitted} vs {charge}");
+    assert_eq!(
+        pair.j2_hz(frequency, -0.2),
+        Err(TuningError::InvalidFluxParameter("span"))
+    );
+    Ok(())
 }
 
 #[test]

@@ -18,7 +18,7 @@ mod flux;
 mod pair;
 pub use circuit::TransmonCircuit;
 pub use flux::FluxTuning;
-pub use pair::ChargeCoupledPair;
+pub use pair::{ChargeCoupledPair, anchored_charge_coupling_hz};
 
 /// A tuning curve could not be constructed or evaluated.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +49,10 @@ pub enum TuningError {
     InvalidLevelCount(usize),
     /// The pair's charge-coupling strength is nonfinite.
     NonfiniteChargeCoupling,
+    /// The requested avoided-crossing coupling must be positive and finite.
+    InvalidAnchor,
+    /// The modeled avoided crossing has no usable splitting.
+    DegenerateCrossing,
     /// A requested drive amplitude lies outside the measured curve.
     OutsideTable {
         /// The amplitude on the table's real axis.
@@ -81,6 +85,8 @@ impl fmt::Display for TuningError {
                 write!(f, "invalid circuit level count {level_count}")
             }
             Self::NonfiniteChargeCoupling => f.write_str("charge coupling must be finite"),
+            Self::InvalidAnchor => f.write_str("the measured coupling must be positive and finite"),
+            Self::DegenerateCrossing => f.write_str("the avoided crossing has no usable splitting"),
             Self::OutsideTable {
                 amplitude,
                 minimum,

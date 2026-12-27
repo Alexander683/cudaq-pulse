@@ -8,7 +8,11 @@ from copy import deepcopy
 from pathlib import Path
 
 from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
-from cudaq_pulse.quantum_systems.transmon_model import ChargeCoupledPair, TransmonCircuit
+from cudaq_pulse.quantum_systems.transmon_model import (
+    ChargeCoupledPair,
+    TransmonCircuit,
+    anchored_charge_coupling_hz,
+)
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
 
 FLUX = {"ec_hz": 1.65e8, "ej_max_hz": 2.6e10, "asymmetry": 0.47, "idle_flux": 0.5}
@@ -110,6 +114,8 @@ def pair_case():
     pair = ChargeCoupledPair(a, b, 4.2e6, 3)
     flux = (0.22, 0.36)
     frequency = (a.f01_hz(flux[0]), b.f01_hz(flux[1]))
+    avoided = [[hz, pair.j2_hz(hz)] for hz in (4.9e9, 3.1e9)]
+    anchor_hz, measured = avoided[0]
     return {
         "display": repr(pair),
         "flux": flux,
@@ -121,6 +127,8 @@ def pair_case():
         "zz": pair.idle_zz_hz(*flux),
         "gap": pair.gap_11_02_hz(*flux),
         "splitting": pair.splitting_11_02_hz(*flux),
+        "avoided": avoided,
+        "fit": [anchor_hz, measured, anchored_charge_coupling_hz(a, b, measured, anchor_hz, 3)],
     }
 
 

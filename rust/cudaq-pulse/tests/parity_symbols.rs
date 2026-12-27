@@ -125,13 +125,14 @@ pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol118;
 pub use cudaq_pulse::system::tuning::FluxTuning as Symbol119;
 pub use cudaq_pulse::system::tuning::Table as Symbol120;
 pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol121;
-pub use cudaq_pulse::units::MS as Symbol122;
-pub use cudaq_pulse::units::NS as Symbol123;
-pub use cudaq_pulse::units::RoundDirection as Symbol124;
-pub use cudaq_pulse::units::S as Symbol125;
-pub use cudaq_pulse::units::Time as Symbol126;
-pub use cudaq_pulse::units::US as Symbol127;
-pub use cudaq_pulse::wire::dispatch_key as Symbol128;
+pub use cudaq_pulse::system::tuning::anchored_charge_coupling_hz as Symbol122;
+pub use cudaq_pulse::units::MS as Symbol123;
+pub use cudaq_pulse::units::NS as Symbol124;
+pub use cudaq_pulse::units::RoundDirection as Symbol125;
+pub use cudaq_pulse::units::S as Symbol126;
+pub use cudaq_pulse::units::Time as Symbol127;
+pub use cudaq_pulse::units::US as Symbol128;
+pub use cudaq_pulse::wire::dispatch_key as Symbol129;
 
 #[test]
 fn parity_value_symbols() {
@@ -391,6 +392,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::gap_11_02_hz;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::hamiltonian;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::idle_zz_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::j2_hz;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::j_qq_hz;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::level_count;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::splitting_11_02_hz;
