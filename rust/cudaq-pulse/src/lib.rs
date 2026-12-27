@@ -509,6 +509,10 @@ pub enum Error {
     InvalidWireInput(&'static str),
     /// Invalid options for loading an MLIR entry.
     InvalidLoadInput(&'static str),
+    /// A named replacement is ambiguous, missing, or outside its valid range.
+    InvalidRebindInput(String),
+    /// A named replacement has the wrong type for the parameter.
+    InvalidRebindType(String),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
     /// The simulation window ended before a measurement the kernel returns.
@@ -617,6 +621,9 @@ impl fmt::Display for Error {
             Self::InvalidNativeOutput { operation, reason } => write!(f, "{operation}: {reason}"),
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
+            Self::InvalidRebindInput(reason) | Self::InvalidRebindType(reason) => {
+                write!(f, "rebind: {reason}")
+            }
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
             Self::MissingReturnMeasurement(number) => write!(
                 f,
@@ -690,6 +697,7 @@ impl Error {
         match self {
             Self::Native(error) => error.kind(),
             Self::NotFound(_) => ErrorKind::NotFound,
+            Self::InvalidRebindType(_) => ErrorKind::InvalidType,
             Self::IndexOutOfRange(_) => ErrorKind::IndexOutOfRange,
             Self::Compilation {
                 code: ErrorCode::Timing,
@@ -713,6 +721,7 @@ impl Error {
             | Self::InvalidBackendResultTiming(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
+            | Self::InvalidRebindInput(_)
             | Self::InvalidSimulationInput(_)
             | Self::EmptyPostselection(_)
             | Self::InvalidExport(_) => ErrorKind::InvalidValue,
