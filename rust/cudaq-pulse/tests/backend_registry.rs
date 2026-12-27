@@ -7,7 +7,9 @@ use std::sync::{
 };
 
 use cudaq_pulse::{
-    backends::{Backend, BackendError, BackendRegistry, FlatProgram},
+    backends::{
+        Backend, BackendError, BackendRegistry, FORMAT, FlatProgram, GROUP, STRUCTURED_FORMAT,
+    },
     system::QuantumSystem,
 };
 use serde_json::Value;
@@ -31,6 +33,14 @@ impl Backend for FixtureBackend {
         Value::Null
     }
 
+    fn formats(&self) -> &[&str] {
+        match self.0 {
+            "unsupported" => &["cudaq-pulse.controller/3"],
+            "structured" => &[STRUCTURED_FORMAT],
+            _ => &[FORMAT],
+        }
+    }
+
     fn emit(&self, _: &FlatProgram) -> Result<(), BackendError> {
         Ok(())
     }
@@ -38,6 +48,72 @@ impl Backend for FixtureBackend {
     fn run(&self, _: &(), _: usize) -> Result<(), BackendError> {
         Ok(())
     }
+}
+
+#[test]
+fn backend_group_and_format_checks_match_python() -> Result<(), BackendError> {
+    assert_eq!(GROUP, "cudaq_pulse.backends");
+    let registry = BackendRegistry::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = calls.clone();
+    registry.register("future", move || {
+        factory_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(FixtureBackend("unsupported"))
+    })?;
+    registry.register("structured", || Ok(FixtureBackend("structured")))?;
+    assert_eq!(registry.available(), ["future", "structured"]);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    for _ in 0..2 {
+        assert_eq!(
+            registry.get("future").err().unwrap().to_string(),
+            "backend 'future' reads cudaq-pulse.controller/3; this cudaq-pulse exports cudaq-pulse.controller/1 and cudaq-pulse.controller/2"
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(registry.get("structured")?.formats(), [STRUCTURED_FORMAT]);
+    Ok(())
+}
+
+#[cfg(feature = "linked-backends")]
+#[test]
+fn linked_factories_preserve_python_lazy_lookup_and_override_precedence() -> Result<(), BackendError>
+{
+    use cudaq_pulse::backends::LinkedBackend;
+
+    static INSTALLED_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn installed() -> Result<FixtureBackend, BackendError> {
+        INSTALLED_CALLS.fetch_add(1, Ordering::Relaxed);
+        Ok(FixtureBackend("installed"))
+    }
+
+    const REGISTER: [LinkedBackend<FixtureBackend>; 3] = [
+        LinkedBackend::new("fixture", || {
+            Err(BackendError::Execution("shadowed factory".into()))
+        }),
+        LinkedBackend::new("vendor.fixture", || Ok(FixtureBackend("vendor"))),
+        LinkedBackend::new("fixture", installed),
+    ];
+    let registry = BackendRegistry::from_linked(&REGISTER);
+    assert_eq!(registry.available(), ["fixture", "vendor.fixture"]);
+    assert_eq!(INSTALLED_CALLS.load(Ordering::Relaxed), 0);
+    registry.register("fixture", || Ok(FixtureBackend("runtime")))?;
+    let dynamic = registry.get("fixture")?;
+    assert_eq!(dynamic.backend_id(), Some("runtime"));
+    assert_eq!(INSTALLED_CALLS.load(Ordering::Relaxed), 0);
+    registry.unregister("fixture");
+    let linked = registry.get("fixture")?;
+    assert_eq!(linked.backend_id(), Some("installed"));
+    assert_eq!(registry.get("vendor.fixture")?.backend_id(), Some("vendor"));
+    registry.register("fixture", || Ok(FixtureBackend("unsupported")))?;
+    assert!(matches!(
+        registry.get("fixture"),
+        Err(BackendError::Incompatible(_))
+    ));
+    registry.unregister("fixture");
+    assert!(Arc::ptr_eq(&linked, &registry.get("fixture")?));
+    assert_eq!(INSTALLED_CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(dynamic.backend_id(), Some("runtime"));
+    Ok(())
 }
 
 #[test]

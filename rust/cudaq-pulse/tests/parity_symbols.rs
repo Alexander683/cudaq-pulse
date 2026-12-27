@@ -158,6 +158,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
+    let _ = cudaq_pulse::backends::GROUP;
     let _ = cudaq_pulse::classical::calibration::GoldenSection::as_floats;
     let _ = cudaq_pulse::classical::calibration::GoldenSection::best;
     let _ = cudaq_pulse::classical::calibration::GoldenSection::c;

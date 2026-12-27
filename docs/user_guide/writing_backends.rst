@@ -29,6 +29,14 @@ backend states what its controller can run is in :doc:`control_systems`.
    :example:`text backend <rust/controller_backend/text_backend.rs>` and
    :example:`sequencer backend <rust/controller_backend/sequencer_backend.rs>`.
 
+   Enable the Cargo feature ``linked-backends`` to register factory
+   declarations from crates linked into the application. A backend crate
+   exports a ``LinkedBackend`` constant, and the application passes those
+   declarations to ``BackendRegistry::from_linked``. The registry lists the
+   names immediately and constructs each backend on its first lookup.
+   Calling ``register`` for the same name takes precedence until
+   ``unregister`` removes that runtime registration.
+
 .. contents:: On this page
    :local:
    :depth: 1
