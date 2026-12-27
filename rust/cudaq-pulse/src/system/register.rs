@@ -1,18 +1,92 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fmt;
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+};
 
-use super::{Register, SystemError};
+use super::{QuantumSystem, Register, SystemError};
 use crate::{
     Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Kernel,
     Scheduled, Target, compile,
 };
 
+/// A fixed physical carrier together with the quantum system that defines it.
+///
+/// Equality compares the carrier and the immutable system definition.
+#[derive(Clone, Copy)]
+pub struct QuditHandle<'a> {
+    system: &'a QuantumSystem,
+    carrier: i64,
+}
+
+impl<'a> QuditHandle<'a> {
+    /// The quantum system that defines this carrier.
+    pub const fn system(self) -> &'a QuantumSystem {
+        self.system
+    }
+
+    /// The physical carrier ID.
+    pub const fn carrier(self) -> i64 {
+        self.carrier
+    }
+
+    fn same_system(self, other: Self) -> bool {
+        std::ptr::eq(self.system, other.system) || self.system.as_dict() == other.system.as_dict()
+    }
+}
+
+impl fmt::Debug for QuditHandle<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuditHandle")
+            .field("system", &self.system.name())
+            .field("carrier", &self.carrier)
+            .finish()
+    }
+}
+
+impl PartialEq for QuditHandle<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.carrier == other.carrier && self.same_system(*other)
+    }
+}
+
+impl Eq for QuditHandle<'_> {}
+
+impl Hash for QuditHandle<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.system.name().hash(state);
+        self.carrier.hash(state);
+    }
+}
+
+impl QuantumSystem {
+    /// Look up a logical qudit and retain its owning system for kernel recording.
+    ///
+    /// Negative indices count from the end of the layout.
+    pub fn qudit_handle(&self, index: isize) -> Result<QuditHandle<'_>, crate::Error> {
+        let carrier = self.qudit_at(index)?.index;
+        Ok(QuditHandle {
+            system: self,
+            carrier,
+        })
+    }
+}
+
 /// A failure while compiling a kernel for a logical register.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RegisterCompileError {
+    /// Target inference needs at least one qudit handle.
+    NoQudits,
+    /// A selected qudit comes from a different system.
+    MixedSystems {
+        /// The first system in the selection.
+        expected: String,
+        /// The system of a later selected qudit.
+        found: String,
+    },
     /// The register's quantum system could not supply a target.
     Target(SystemError),
     /// The bare kernel failed while recording operations.
@@ -26,6 +100,13 @@ pub enum RegisterCompileError {
 impl fmt::Display for RegisterCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoQudits => f.write_str("target inference needs at least one qudit handle"),
+            Self::MixedSystems { expected, found } => {
+                write!(
+                    f,
+                    "the selected qudits come from quantum systems {expected:?} and {found:?}"
+                )
+            }
             Self::Target(error) => {
                 write!(f, "could not derive the register's compile target: {error}")
             }
@@ -45,7 +126,7 @@ impl std::error::Error for RegisterCompileError {
         match self {
             Self::Target(error) => Some(error),
             Self::Record(error) => Some(error),
-            Self::TargetMismatch => None,
+            Self::NoQudits | Self::MixedSystems { .. } | Self::TargetMismatch => None,
             Self::Compile(error) => Some(error),
         }
     }
@@ -70,7 +151,33 @@ impl RegisterKernel {
     }
 }
 
-impl Register<'_> {
+impl<'a> Register<'a> {
+    /// Infer the quantum system from selected handles, in carrier binding order.
+    ///
+    /// Handles may be passed by the host or taken from its captured inputs.
+    /// Include the handles the kernel uses as qudits. An empty selection
+    /// requires an explicit target, and mixed systems are rejected.
+    pub fn from_qudits(
+        selected: impl IntoIterator<Item = QuditHandle<'a>>,
+    ) -> Result<Self, RegisterCompileError> {
+        let mut selected = selected.into_iter();
+        let first = selected.next().ok_or(RegisterCompileError::NoQudits)?;
+        let mut carriers = vec![first.carrier()];
+        for qudit in selected {
+            if !first.same_system(qudit) {
+                return Err(RegisterCompileError::MixedSystems {
+                    expected: first.system().name().into(),
+                    found: qudit.system().name().into(),
+                });
+            }
+            carriers.push(qudit.carrier());
+        }
+        Ok(Self {
+            system: first.system(),
+            carriers,
+        })
+    }
+
     /// Record and compile a bare kernel using this register's quantum system.
     ///
     /// The callback receives the inferred target. A kernel that allocates

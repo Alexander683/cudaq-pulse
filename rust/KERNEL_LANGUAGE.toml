@@ -42,13 +42,14 @@ test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::fixed_and_runtime_registers
 [constructs.target_inference]
 python = "The quantum system comes from passed handles, captured handles, or compile(quantum_system=); mismatch errors"
 source = "kernels.rst:111-176, kernel/_captured.py"
-rust = "Register::compile derives the target from the register’s owning QuantumSystem and binds its physical carriers in register order. It rejects a recording made against a different target. Inference from captured or multiple handles remains pending."
-status = "pending"
+rust = "QuditHandle retains the owning quantum system for passed or captured handles, including keys and values in a host map. Register::from_qudits infers the shared target in carrier order. The bound_qudit operation checks captured handles against the inferred or explicitly supplied compile target."
+status = "done"
+test = "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets; rust/cudaq-pulse/tests/register_target_inference.rs::register_infers_its_target_and_preserves_carrier_order"
 
 [constructs.capture_guards]
 python = "A changed global is seen on the next call (guards re-specialize)"
 source = "kernels.rst:1033-1035, kernel/_guard.py"
-rust = "Build-time inputs remain fixed in each kernel. Kernel::rebuild records refreshed host values, and StaticKernelCache reuses compilations by explicit key. The larger Python guard corpus still needs equivalent cases."
+rust = "Kernel::rebuild records refreshed host values. StaticKernelCache uses explicit keys and exposes cumulative compile and eviction counts. Nested amplitude changes and signed zero match the Python packed recordings, with runtime parameters still bound separately. The remaining Python guard cases need equivalent Rust tests."
 status = "pending"
 
 [constructs.durations]
@@ -207,9 +208,9 @@ status = "pending"
 [constructs.classical_calls]
 python = "Classical calls: list lengths, fixed lengths, dispatch keys, external, timeouts, random_index, between-shot loops"
 source = "classical_calls.rst:76-218, :735-759"
-rust = "ClassicalFunction declares each compiled version's wire lengths and dispatch route. Bare submit_classical and wait_classical support external handlers, discarded replies, blocking waits and timeouts. ParameterStore drives compiled-once runs between updates. On-device random_index metadata and runtime support remain pending."
+rust = "ClassicalFunction declares each compiled version's wire lengths and dispatch route. Bare submit_classical and wait_classical support external handlers, discarded replies, blocking waits and timeouts. ParameterStore drives compiled-once runs between updates. Rust-recorded random_index sources mark controller manifests and run in exact and sampled CPU simulation and virtual-time emulation. MLIR loading accepts typed classical overrides to restore range metadata through rebind."
 status = "pending"
-test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots; rust/cudaq-pulse/tests/emulation.rs::blocking_replies_and_discarded_answers_match_python; rust/cudaq-pulse/tests/system_corpus.rs::controller_resources_match_python; docs/rust/user_guide/classical_calls.rs::main"
+test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots; rust/cudaq-pulse/tests/emulation.rs::blocking_replies_and_discarded_answers_match_python; rust/cudaq-pulse/tests/random_index.rs::controller_random_index_manifest_and_cpu_paths_match_python; rust/cudaq-pulse/tests/random_index.rs::controller_random_index_emulates_send_only_and_timed_calls_locally; rust/cudaq-pulse/tests/random_index.rs::a_loaded_random_source_keeps_its_range_after_rebind; rust/cudaq-pulse/tests/random_index.rs::a_classical_override_loads_without_selecting_a_controller; rust/cudaq-pulse/tests/system_corpus.rs::controller_resources_match_python; docs/rust/user_guide/classical_calls.rs::main"
 
 [constructs.source_diagnostics]
 python = "Errors carry kernel source lines; misspelled ops get suggestions"

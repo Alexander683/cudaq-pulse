@@ -125,6 +125,30 @@ def captured_amplitude_oracles(target, qudit):
     }
 
 
+def captured_sequence_oracles(target, qudit):
+    config = {"duration": 40, "amplitudes": [0.125, 0.0]}
+
+    @pulse.kernel
+    def captured_sequence(q, runtime_gain: float):
+        d = get_drive_line(q)
+        for amplitude in config["amplitudes"]:
+            drive(d, square(config["duration"], amplitude))
+        drive(d, square(config["duration"], runtime_gain))
+
+    arguments = [qudit, Parameter("runtime_gain", 0, "f64")]
+    initial = oracle(captured_sequence, arguments, target)
+    config["amplitudes"][1] = -0.0
+    signed_zero = oracle(captured_sequence, arguments, target)
+    config["duration"] = 48
+    config["amplitudes"][0] = 0.25
+    changed = oracle(captured_sequence, arguments, target)
+    return {
+        "captured_sequence_initial": initial,
+        "captured_sequence_signed_zero": signed_zero,
+        "captured_sequence_changed": changed,
+    }
+
+
 @pulse.kernel
 def numeric_parameter_math(qudit, amplitude: float):
     control = get_drive_line(qudit)
@@ -737,6 +761,7 @@ def timed_period(q0, q1):
         ),
         "specialized_amplitude": oracle(specialized_amplitude, [head, -0.25], target),
         **captured_amplitude_oracles(target, head),
+        **captured_sequence_oracles(target, head),
         "register_physical": oracle(register_placement, [head, register], target),
         "register_runtime": oracle(register_placement, [slot_head, slot_register], target),
         "waveform_shapes": oracle(waveform_shapes, [target.qudits[0]], target),

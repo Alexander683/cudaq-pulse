@@ -40,7 +40,7 @@ pub enum ClassicalType {
 }
 
 impl ClassicalType {
-    fn descriptor(self) -> String {
+    pub(crate) fn descriptor(self) -> String {
         match self {
             Self::Bits(count) => format!("bits:{count}"),
             Self::Levels(count) => format!("levels:{count}"),
@@ -129,6 +129,7 @@ pub struct ClassicalFunction {
     pub reaction_deadline_ns: Option<f64>,
     /// Dispatch key assigned explicitly by the service, when supplied.
     pub fixed_dispatch_key: Option<u32>,
+    pub(crate) random_count: Option<i64>,
 }
 
 impl ClassicalFunction {
@@ -148,6 +149,7 @@ impl ClassicalFunction {
             deadline_ns: None,
             reaction_deadline_ns: None,
             fixed_dispatch_key: None,
+            random_count: None,
         }
     }
 
@@ -170,6 +172,13 @@ impl ClassicalFunction {
         {
             return Err(BuildError::InvalidInput(
                 "a classical function needs an identifier",
+            ));
+        }
+        if self.random_count.is_some()
+            && (!self.args.is_empty() || self.results.as_slice() != [ClassicalType::I64])
+        {
+            return Err(BuildError::InvalidInput(
+                "a random index takes no arguments and returns one i64",
             ));
         }
         if self

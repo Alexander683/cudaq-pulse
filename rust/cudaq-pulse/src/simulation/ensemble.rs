@@ -9,15 +9,15 @@ use std::{
 };
 
 use super::{
-    ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, Complex64, CpuProgramOptions,
-    DensityResult, ExpectationStop, IqCallbackModel, IqTrace, MAX_PROGRAM_DIMENSION,
-    MeasurementStop,
+    ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, CoarseStepWarning, Complex64,
+    CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
+    MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
 use crate::{
     Argument, ClassicalCallTiming, ClassicalIqCall, CompileError, CompiledKernel, Detail, Error,
-    Module, Scheduled, gpu::GpuRuntime,
+    Module, Scheduled, gpu::GpuRuntime, wire::Value,
 };
 
 mod display;
@@ -245,9 +245,15 @@ pub struct SimulationResult {
     true_records: Option<Vec<Vec<i64>>>,
     callback_iq: Option<Vec<CallbackIqShot>>,
     iq: Option<IqResult>,
+    coarse_step_warning: Option<CoarseStepWarning>,
 }
 
 impl SimulationResult {
+    /// See whether an explicit step was too coarse for the neutral-atom pair terms.
+    pub fn coarse_step_warning(&self) -> Option<&CoarseStepWarning> {
+        self.coarse_step_warning.as_ref()
+    }
+
     /// Keep the branches accepted by a predicate, normalizing their probabilities
     /// and final density. The resulting acceptance is relative to the original
     /// ensemble, and each kept measurement record retains its original columns.
@@ -367,6 +373,7 @@ impl SimulationResult {
                 .map(|(iq, rows)| iq.select(rows)),
             times_ns: self.times_ns,
             acceptance: self.acceptance * accepted,
+            coarse_step_warning: self.coarse_step_warning.clone(),
         })
     }
 
@@ -838,7 +845,9 @@ fn evolve(
                 .unwrap_or_else(|| program.simulation_module())
                 .propagate_cpu_window(
                     &settings,
-                    !options.handlers.is_empty() || !options.handlers_with_history.is_empty(),
+                    !options.handlers.is_empty()
+                        || !options.handlers_with_history.is_empty()
+                        || !program.random_indices().is_empty(),
                 )?,
             SimulationBackend::Gpu(runtime) => program.propagate_gpu(runtime, &settings)?,
         };
@@ -956,6 +965,7 @@ struct CallbackReply {
 
 struct ReplyGroup {
     reply: CallbackReply,
+    probability: f64,
     draws: usize,
     shot_ids: Vec<usize>,
 }
@@ -1040,6 +1050,7 @@ fn call_answers(
                         answer,
                     },
                 },
+                probability: 1.0,
                 draws: 0,
                 shot_ids: Vec::new(),
             });
@@ -1054,13 +1065,60 @@ fn call_answers(
     Ok(replies)
 }
 
+fn random_replies(
+    call: &ClassicalIqCall,
+    count: i64,
+    path: &Path,
+    sampled: bool,
+    random: &mut Sampler,
+) -> Result<Vec<ReplyGroup>, Error> {
+    let reply = |value, draws, shot_ids| ReplyGroup {
+        reply: CallbackReply {
+            values: vec![value as f64],
+            record: CallRecord {
+                function: call.function.clone(),
+                start_ns: call.start_ns,
+                timing: call.timing,
+                in_time: true,
+                arguments: Vec::new(),
+                answer: vec![Value::I64(vec![value])],
+            },
+        },
+        probability: 1.0 / count as f64,
+        draws,
+        shot_ids,
+    };
+    if sampled {
+        let mut drawn = BTreeMap::<i64, (usize, Vec<usize>)>::new();
+        for shot in 0..path.shots {
+            let (draws, ids) = drawn.entry(random.index(count)).or_default();
+            *draws += 1;
+            if let Some(shot_ids) = &path.shot_ids {
+                ids.push(shot_ids[shot]);
+            }
+        }
+        return Ok(drawn
+            .into_iter()
+            .map(|(v, (n, ids))| reply(v, n, ids))
+            .collect());
+    }
+    let limit = usize::try_from(count)
+        .map_err(|_| invalid("the random source has too many exact branches"))?;
+    let mut replies = Vec::new();
+    replies
+        .try_reserve_exact(limit)
+        .map_err(|_| invalid("the random source has too many exact branches"))?;
+    replies.extend((0..count).map(|value| reply(value, 0, Vec::new())));
+    Ok(replies)
+}
+
 fn reply_paths(
     path: &Path,
     call: &ClassicalIqCall,
     replies: Vec<ReplyGroup>,
     options: &SimOptions<'_>,
     sampled: bool,
-    iq: bool,
+    split_shots: bool,
     random: &mut Sampler,
 ) -> Vec<Path> {
     let timeout = call.timing.timeout_ns;
@@ -1073,9 +1131,9 @@ fn reply_paths(
     };
     let mut paths = Vec::new();
     for group in replies.into_iter().rev() {
-        let draws = if iq { group.draws } else { path.shots };
+        let draws = if split_shots { group.draws } else { path.shots };
         let mut ids = path.shot_ids.as_ref().map(|ids| {
-            if iq {
+            if split_shots {
                 group.shot_ids.into()
             } else {
                 Arc::clone(ids)
@@ -1103,7 +1161,7 @@ fn reply_paths(
             let weight = if sampled {
                 count as f64 / total_shots as f64
             } else {
-                path.probability * probability
+                path.probability * group.probability * probability
             };
             if weight <= NEGLIGIBLE {
                 continue;
@@ -1136,12 +1194,27 @@ fn reply_paths(
 pub(crate) struct Sampler(pub(crate) u64);
 
 impl Sampler {
-    pub(crate) fn unit(&mut self) -> f64 {
+    fn word(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut value = self.0;
         value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((value ^ (value >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        value ^ (value >> 31)
+    }
+
+    pub(crate) fn unit(&mut self) -> f64 {
+        (self.word() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    pub(crate) fn index(&mut self, count: i64) -> i64 {
+        let count = count as u64;
+        let limit = u64::MAX - u64::MAX % count;
+        loop {
+            let draw = self.word();
+            if draw < limit {
+                return (draw % count) as i64;
+            }
+        }
     }
 
     fn draw(&mut self, weights: &[f64]) -> usize {
@@ -1205,9 +1278,10 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             ));
         }
     }
+    let has_classical = !handlers.is_empty() || !program.random_indices().is_empty();
     if matches!(options.backend, SimulationBackend::Gpu(_)) {
         program.check_gpu_support()?;
-        if !handlers.is_empty() {
+        if has_classical {
             return Err(invalid("classical host callbacks require CPU simulation"));
         }
     }
@@ -1220,10 +1294,10 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         return Err(invalid("thermal populations must be in [0, 1]"));
     }
     let dims = dimensions(&options.program)?;
-    let prepared = if handlers.is_empty() {
-        None
-    } else {
+    let prepared = if has_classical {
         program.prepare_classical_loops()?
+    } else {
+        None
     };
     let program = prepared.as_ref().unwrap_or(program);
     let modeled = program.simulation_with_system_crosstalk(options.program.modes)?;
@@ -1308,7 +1382,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
-    let adaptive_waits = !handlers.is_empty()
+    let adaptive_waits = has_classical
         && program
             .simulation_module()
             .timing()?
@@ -1332,7 +1406,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             .then_with(|| (a.readouts_before, a.number).cmp(&(b.readouts_before, b.number)))
     });
     let has_expectations = !operators.is_empty();
-    if has_expectations && !handlers.is_empty() {
+    if has_expectations && has_classical {
         return Err(invalid(
             "classical host callbacks cannot be combined with expectations",
         ));
@@ -1367,6 +1441,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     let result_iq_seed = sampler.0;
     let mut iq_random = Sampler(sampler.0 ^ 0x7c50_4598_4531_d3b5);
     let mut latency_random = Sampler(sampler.0 ^ 0xca24_621d_54a8_ea61);
+    let mut index_random = Sampler(sampler.0 ^ 0x81b2_3d6c_088b_6c21);
     let mut seen = BTreeMap::new();
     let mut leaves = Vec::new();
     let mut retained = (options.retain_callback_iq
@@ -1415,10 +1490,10 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         let measurement = module
             .next_measurement(&entries)?
             .filter(|stop| stop.measurement.end_ns <= path.end);
-        let next_call = if handlers.is_empty() {
-            None
-        } else {
+        let next_call = if has_classical {
             module.next_classical_call_with_iq(&entries)?
+        } else {
+            None
         };
         if let Some(call) = next_call.filter(|call| {
             call.start_ns <= path.end
@@ -1430,6 +1505,20 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
                 return Err(invalid(
                     "classical call starts before its simulation interval",
                 ));
+            }
+            if let Some(&count) = program.random_indices().get(call.function.as_str()) {
+                evolve(program, options, &mut path, call.start_ns)?;
+                let replies = random_replies(&call, count, &path, sampled, &mut index_random)?;
+                pending.extend(reply_paths(
+                    &path,
+                    &call,
+                    replies,
+                    options,
+                    sampled,
+                    true,
+                    &mut latency_random,
+                ));
+                continue;
             }
             let handler = handlers.get(call.function.as_str()).ok_or_else(|| {
                 invalid(format!(
@@ -1740,6 +1829,17 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
+        coarse_step_warning: options
+            .dt_ns
+            .filter(|_| program.is_neutral_atom_model())
+            .and_then(|step| {
+                CoarseStepWarning::neutral_atom(
+                    step,
+                    clock,
+                    options.program.modes,
+                    options.program.residual_zz,
+                )
+            }),
     })
 }
 

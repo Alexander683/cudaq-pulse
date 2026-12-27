@@ -485,6 +485,61 @@ static void check_loaded_arguments(void) {
   cqp_module_free(placed);
 }
 
+static void check_classical_declarations(void) {
+  const char ir[] =
+      "module attributes {pulse.coupling_lines} {"
+      "  classical.callable @estimate {"
+      "    dispatch_key = 2591041079 : i64, device = 1 : i64,"
+      "    args = [\"levels:1\", \"f64\"], results = [\"f64\"],"
+      "    latency_min_ns = 200.0 : f64, latency_nominal_ns = 400.0 : f64,"
+      "    latency_max_ns = 800.0 : f64, mode = \"timeout\","
+      "    timeout_ns = 1000.0 : f64, submit = \"lazy\"}"
+      "  classical.callable @random_index {"
+      "    dispatch_key = 2231547981 : i64, device = 0 : i64,"
+      "    args = [], results = [\"i64\"],"
+      "    latency_min_ns = 0.0 : f64, latency_nominal_ns = 0.0 : f64,"
+      "    latency_max_ns = 0.0 : f64, mode = \"bounded\", submit = \"eager\"}"
+      "  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit) {"
+      "    %line = pulse.get_coupling_line %a, %b :"
+      "      (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line"
+      "    return"
+      "  }"
+      "}";
+  cqp_module source = NULL;
+  assert(cqp_module_read(ir, sizeof(ir) - 1, NULL, &source) == CQP_OK);
+  cqp_export_options options = {.size = sizeof(options)};
+  cqp_buffer emulator = {0};
+  assert(cqp_export_emulator(source, &options, -1, &emulator) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(!emulator.data && !emulator.size);
+
+  cqp_classical_declaration_table view = {0};
+  assert(cqp_module_classical_declarations(source, &view) == CQP_ERR_ABI);
+  view.size = sizeof(view);
+  assert(cqp_module_classical_declarations(source, &view) == CQP_OK);
+  cqp_module_free(source);
+
+  assert(view.count == 2);
+  const cqp_classical_declaration *estimate = &view.declarations[0];
+  assert(estimate->name.size == 8 &&
+         strcmp(estimate->name.data, "estimate") == 0);
+  assert(estimate->arguments.size == 2 &&
+         strcmp(estimate->arguments.data[0].data, "levels:1") == 0 &&
+         strcmp(estimate->arguments.data[1].data, "f64") == 0);
+  assert(estimate->results.size == 1 &&
+         strcmp(estimate->results.data[0].data, "f64") == 0);
+  assert(strcmp(estimate->latency_mode.data, "timeout") == 0 &&
+         strcmp(estimate->submission_policy.data, "lazy") == 0);
+  const cqp_classical_declaration *random = &view.declarations[1];
+  assert(strcmp(random->name.data, "random_index") == 0);
+  assert(random->arguments.size == 0 && !random->arguments.data);
+  assert(random->results.size == 1 &&
+         strcmp(random->results.data[0].data, "i64") == 0);
+  assert(strcmp(random->latency_mode.data, "bounded") == 0 &&
+         strcmp(random->submission_policy.data, "eager") == 0);
+  cqp_buffer_free(view.storage);
+}
+
 static void check_wire(void) {
   cqp_wire_descriptor arg = {"f64", 3};
   cqp_classical_schema schema = {0};
@@ -530,6 +585,7 @@ int main(void) {
   check_unclocked_alignment();
   check_outcome_forwarding();
   check_loaded_arguments();
+  check_classical_declarations();
   check_wire();
   puts("Module and classical wire checks passed");
   // CHECK: Module and classical wire checks passed

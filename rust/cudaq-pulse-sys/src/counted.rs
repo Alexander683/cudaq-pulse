@@ -218,6 +218,10 @@ counted_functions! {
         clock_ghz: f64,
     ) -> cqp_status;
     pub fn cqp_module_held_calls(source: cqp_module, out: *mut cqp_held_call_table) -> cqp_status;
+    pub fn cqp_module_classical_declarations(
+        source: cqp_module,
+        out: *mut cqp_classical_declaration_table,
+    ) -> cqp_status;
     pub fn cqp_module_link_names(source: cqp_module, out: *mut cqp_link_name_table) -> cqp_status;
     pub fn cqp_context_acquire(out: *mut cqp_context) -> cqp_status;
     pub fn cqp_context_release(context: cqp_context);

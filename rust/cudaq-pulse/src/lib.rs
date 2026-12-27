@@ -294,6 +294,7 @@ pub use compiler::{
     DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
     IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled, ShotReset,
     ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
+    load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};
@@ -318,7 +319,7 @@ pub use module::{
 };
 pub use module::{ControllerLimitReport, ControllerLimits};
 
-use std::{ffi::CStr, fmt};
+use std::{ffi::CStr, fmt, net::SocketAddr};
 
 use cudaq_pulse_sys as sys;
 #[doc = include_str!("python_links/ErrorCode.md")]
@@ -449,6 +450,16 @@ pub enum Error {
     InvalidLoadInput(&'static str),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
+    /// A classical UDP service did not answer before the channel timed out.
+    #[doc = include_str!("python_links/Error/ClassicalCallTimeout.md")]
+    ClassicalCallTimeout {
+        /// Classical function that was called.
+        function: String,
+        /// Destination of the request.
+        address: SocketAddr,
+        /// Configured time budget for receiving an answer.
+        timeout: std::time::Duration,
+    },
     /// A decoder has no answer ready for the current request.
     #[doc = include_str!("python_links/Error/ClassicalNotReady.md")]
     ClassicalNotReady,
@@ -521,6 +532,17 @@ impl fmt::Display for Error {
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
+            Self::ClassicalCallTimeout {
+                function,
+                address,
+                timeout,
+            } => write!(
+                f,
+                "classical function {} got no answer from {address} within {} s; check that \
+                 serve_udp is running there, or raise UdpChannel(timeout_s=...)",
+                formatting::PythonString(function),
+                formatting::PythonFloat(timeout.as_secs_f64())
+            ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
             Self::UnsupportedReadoutCrosstalk {
@@ -568,7 +590,9 @@ impl Error {
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 ErrorKind::ControllerLimit
             }
-            Self::ClassicalExecution(_) | Self::ClassicalNotReady => ErrorKind::Execution,
+            Self::ClassicalExecution(_)
+            | Self::ClassicalCallTimeout { .. }
+            | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
             Self::CpuOnlySimulationModel(_)
             | Self::UnsupportedReadoutCrosstalk { .. }

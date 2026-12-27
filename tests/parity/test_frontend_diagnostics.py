@@ -8,7 +8,17 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem
-from cudaq_pulse.ops import drive, get_drive_line, square, wait
+from cudaq_pulse.ops import (
+    custom,
+    custom_samples,
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    square,
+    wait,
+)
+from cudaq_pulse.quantum_systems import ReadoutPulse
 
 from tests.test_load import MODULE
 
@@ -44,6 +54,31 @@ def compile_duration_budget(system):
         drive(line, square(80, 0.1))
 
     run.lower(system.qudits[0])
+
+
+def resource_constrained_schedule_block(system):
+    @pulse.kernel(schedule="asap")
+    def own_schedule(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), square(80, 0.1))
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        own_schedule(qudit)
+
+    pulse.compile(run, schedule="rcp").lower(system.qudits[0])
+
+
+def classical_link_slot_overflow(system):
+    @pulse.classical(max_latency_ns=1, name="f")
+    def f(a: float, b: float) -> None:
+        pass
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        f.submit(0.1, 0.2)
+
+    machine = ControlSystem(links={"host": pulse.Link(slot_bytes=32)})
+    pulse.compile(run, control_system=machine).lower(system.qudits[0])
 
 
 def load_duplicate_carrier(system):
@@ -82,12 +117,60 @@ def lookup_omitted_qudit(system):
     pulse.quantum_system(system.name, layout=[4, 5]).qudit("D1")
 
 
+def system_data_type(system):
+    pulse.QuantumSystem.from_dict([1])
+
+
+def unknown_system_name(system):
+    pulse.quantum_system("transmon_17")
+
+
+def record_negative_duration(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        wait(get_drive_line(qudit), -1)
+
+    run.lower(system.qudits[0])
+
+
+def record_empty_envelope(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), custom_samples([]))
+
+    run.lower(system.qudits[0])
+
+
+def _flat_envelope(_):
+    return 0.1
+
+
+def record_oversized_envelope(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), custom(256, _flat_envelope))
+
+    run.lower(system.qudits[0])
+
+
+def record_incomplete_calibration(system):
+    calibration = ReadoutPulse()
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        readout(get_readout_line(qudit), calibration)
+
+    run.lower(system.qudits[0])
+
+
 @pytest.mark.parametrize(
     "case",
     [
         compile_missing_value,
         compile_minimum_pulse,
         compile_duration_budget,
+        resource_constrained_schedule_block,
+        classical_link_slot_overflow,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,
@@ -95,6 +178,12 @@ def lookup_omitted_qudit(system):
         lookup_qudit_index,
         lookup_qudit_label,
         lookup_omitted_qudit,
+        system_data_type,
+        unknown_system_name,
+        record_negative_duration,
+        record_empty_envelope,
+        record_oversized_envelope,
+        record_incomplete_calibration,
     ],
     ids=lambda case: case.__name__,
 )

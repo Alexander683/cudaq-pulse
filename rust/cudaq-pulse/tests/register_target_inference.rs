@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![cfg(feature = "macros")]
+#![expect(
+    clippy::mutable_key_type,
+    reason = "QuditHandle identity uses the immutable system definition and physical carrier"
+)]
 
-use std::sync::OnceLock;
+use std::{collections::HashMap, sync::OnceLock};
 
 use cudaq_pulse::{
     Argument, BuildError, BuildResult, CompileError, CompileOptions, EventKind, IrLevel, Param,
     Schedule, Target, compile, kernel,
-    system::{QuantumSystem, RegisterCompileError},
+    system::{QuantumSystem, QuditHandle, Register, RegisterCompileError},
 };
 use serde_json::json;
 
@@ -28,6 +32,80 @@ fn fixed(carrier: i64) -> BuildResult<()> {
     let qubit = qudit(carrier)?;
     let mut output = drive_line(&qubit)?;
     drive(&mut output, square(40, 0.2)?)
+}
+
+#[kernel]
+fn captured_pair<'host>(
+    first: QuditHandle<'host>,
+    next: &HashMap<QuditHandle<'host>, QuditHandle<'host>>,
+) -> BuildResult<()> {
+    let second = next[&first];
+    let mut first_output = drive_line(&bound_qudit(first)?)?;
+    let mut second_output = drive_line(&bound_qudit(second)?)?;
+    drive(&mut first_output, square(40, 0.2)?)?;
+    drive(&mut second_output, square(60, 0.25)?)
+}
+
+#[test]
+fn captured_handles_infer_one_system_and_reject_mixed_targets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let equal_system = QuantumSystem::from_spec("transmon_surface17")?;
+    let first = system.qudit_handle(0)?;
+    let second = equal_system.qudit_handle(1)?;
+    let next = HashMap::from([(equal_system.qudit_handle(0)?, second)]);
+    assert_eq!(next[&first], second);
+    let register = Register::from_qudits([first, next[&first]])?;
+    assert_eq!(register.carriers(), [0, 1]);
+    let options = CompileOptions::default();
+    let program = register
+        .compile(|target| captured_pair(target, first, &next), &options)?
+        .lower(&[])?;
+    let mut drives: Vec<_> = program
+        .events(10)?
+        .root_events()
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Timed {
+                kind,
+                qudit: Some(carrier),
+                duration_cycles: Some(duration),
+                ..
+            } if kind == "drive" => Some((*carrier, *duration)),
+            _ => None,
+        })
+        .collect();
+    drives.sort_unstable();
+    assert_eq!(drives, [(0, 40), (1, 60)]);
+
+    let other = QuantumSystem::from_dict(&json!({
+        "name": "transmon_surface17",
+        "layout": [2, 0, 1],
+    }))?;
+    let foreign = other.qudit_handle(0)?;
+    assert!(matches!(
+        Register::from_qudits([first, foreign]),
+        Err(RegisterCompileError::MixedSystems { .. })
+    ));
+    assert!(matches!(
+        Register::from_qudits([]),
+        Err(RegisterCompileError::NoQudits)
+    ));
+    assert!(matches!(
+        captured_pair(&other.target()?, first, &next),
+        Err(BuildError::QuantumSystemMismatch { carrier: 0, .. })
+    ));
+    let foreign_capture = HashMap::from([(first, foreign)]);
+    assert!(matches!(
+        register.compile(
+            |target| captured_pair(target, first, &foreign_capture),
+            &options
+        ),
+        Err(RegisterCompileError::Record(
+            BuildError::QuantumSystemMismatch { carrier: 2, .. }
+        ))
+    ));
+    Ok(())
 }
 
 #[test]

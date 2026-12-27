@@ -15,7 +15,13 @@
     "status": "pending"
   },
   "cudaq_pulse._device.QuantumSystemMismatchError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::BuildError::QuantumSystemMismatch",
+        "test": "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets"
+      }
+    ]
   },
   "cudaq_pulse._editor_setup._NoTomlHeaderError": {
     "status": "pending"
@@ -51,7 +57,13 @@
     "status": "pending"
   },
   "cudaq_pulse._errors.InvalidTypeError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::system::SystemError::InvalidType",
+        "test": "rust/cudaq-pulse/tests/system_data_diagnostics.rs::system_data_type_matches_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.InvalidValueError": {
     "status": "done",
@@ -114,10 +126,22 @@
     "status": "pending"
   },
   "cudaq_pulse._errors._CallTimeoutError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Error::ClassicalCallTimeout",
+        "test": "rust/cudaq-pulse/tests/udp_timeout.rs::a_udp_timeout_matches_the_python_execution_error"
+      }
+    ]
   },
   "cudaq_pulse._errors._CoarseStepWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::CoarseStepWarning",
+        "test": "rust/cudaq-pulse/tests/coarse_step_warnings.rs::explicit_neutral_atom_coarse_step_warning_matches_python"
+      }
+    ]
   },
   "cudaq_pulse._errors._DressedLayoutWarning": {
     "status": "pending"
@@ -277,7 +301,13 @@
     ]
   },
   "cudaq_pulse.quantum_systems._registry.UnknownQuantumSystemError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::system::SystemError::UnknownSystem",
+        "test": "rust/cudaq-pulse/tests/system_data_diagnostics.rs::unknown_system_name_matches_python"
+      }
+    ]
   },
   "cudaq_pulse.runtime.gpu.GpuDeviceUnavailableError": {
     "status": "done",

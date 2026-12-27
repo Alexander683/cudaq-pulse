@@ -267,6 +267,76 @@ void packNames(Table &out, const Source &source, Name name, Entry entry) {
   out.storage = {storage.release(), totalBytes};
 }
 
+size_t addTableSize(size_t used, size_t added) {
+  if (added > SIZE_MAX - used)
+    throw std::length_error("load: classical declaration table is too large");
+  return used + added;
+}
+
+void packClassicalDeclarations(
+    cqp_classical_declaration_table &out,
+    const std::vector<loader::LoadedCallable> &source) {
+  if (source.empty())
+    return;
+  if (source.size() > SIZE_MAX / sizeof(cqp_classical_declaration))
+    throw std::length_error("load: classical declaration table is too large");
+  const size_t rowBytes = source.size() * sizeof(cqp_classical_declaration);
+  size_t descriptorCount = 0;
+  size_t textBytes = 0;
+  auto countText = [&](const std::string &spelling) {
+    textBytes = addTableSize(addTableSize(textBytes, spelling.size()), 1);
+  };
+  for (const auto &item : source) {
+    countText(item.name);
+    countText(item.mode);
+    countText(item.submit);
+    for (const auto *fields : {&item.arguments, &item.results}) {
+      descriptorCount = addTableSize(descriptorCount, fields->size());
+      for (const auto &field : *fields)
+        countText(field);
+    }
+  }
+  if (descriptorCount > SIZE_MAX / sizeof(cqp_load_text))
+    throw std::length_error("load: classical declaration table is too large");
+  const size_t descriptorBytes = descriptorCount * sizeof(cqp_load_text);
+  const size_t totalBytes =
+      addTableSize(addTableSize(rowBytes, descriptorBytes), textBytes);
+  auto storage = std::make_unique<char[]>(totalBytes);
+  char *nextRow = storage.get();
+  char *nextDescriptor = nextRow + rowBytes;
+  char *nextText = nextDescriptor + descriptorBytes;
+  auto writeText = [&](const std::string &spelling) -> cqp_load_text {
+    const cqp_load_text view{nextText, spelling.size()};
+    std::memcpy(nextText, spelling.c_str(), spelling.size() + 1);
+    nextText += spelling.size() + 1;
+    return view;
+  };
+  auto writeDescriptors =
+      [&](const std::vector<std::string> &fields) -> cqp_load_text_span {
+    if (fields.empty())
+      return {};
+    const auto view = reinterpret_cast<const cqp_load_text *>(nextDescriptor);
+    for (const auto &field : fields) {
+      const auto spelling = writeText(field);
+      std::memcpy(nextDescriptor, &spelling, sizeof(spelling));
+      nextDescriptor += sizeof(spelling);
+    }
+    return {view, fields.size()};
+  };
+  for (const auto &item : source) {
+    const cqp_classical_declaration row{
+        writeText(item.name), writeDescriptors(item.arguments),
+        writeDescriptors(item.results), writeText(item.mode),
+        writeText(item.submit)};
+    std::memcpy(nextRow, &row, sizeof(row));
+    nextRow += sizeof(row);
+  }
+  out.declarations =
+      reinterpret_cast<const cqp_classical_declaration *>(storage.get());
+  out.count = source.size();
+  out.storage = {storage.release(), totalBytes};
+}
+
 struct LoadedArgument {
   std::string name;
   uint32_t kind;
@@ -459,6 +529,20 @@ cqp_status cqp_module_held_calls(cqp_module source, cqp_held_call_table *out) {
         *out, names,
         [](const std::string &name) -> const std::string & { return name; },
         [](const std::string &, cqp_load_text text) { return text; });
+  });
+}
+
+cqp_status
+cqp_module_classical_declarations(cqp_module source,
+                                  cqp_classical_declaration_table *out) {
+  return capi::protect([&] {
+    prepareNames(out);
+    auto &handle = getSource(source);
+    auto declarations = [&] {
+      std::lock_guard guard(handle.mutex);
+      return loader::callableData(*handle.decoded.module);
+    }();
+    packClassicalDeclarations(*out, declarations);
   });
 }
 

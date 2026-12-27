@@ -10,6 +10,16 @@
     "code": "timing",
     "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles"
   },
+  "resource_constrained_schedule_block": {
+    "kind": "CompilationError",
+    "code": "schedule_block",
+    "message": "does not support kernels called with their own schedule= yet; remove schedule= from the called kernels, or compile with flatten_schedules=True"
+  },
+  "classical_link_slot_overflow": {
+    "kind": "CompilationError",
+    "code": "control_system",
+    "message": "a request of 'f' takes 40 bytes, but a slot of link 0 holds 32"
+  },
   "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
   "load_missing_entry": {
     "kind": "CompilationError",
@@ -40,5 +50,35 @@
     "kind": "NotFoundError",
     "code": null,
     "message": "qudit 'D1' is carrier 0 of transmon_surface17, which the layout of quantum system 'transmon_surface17' leaves out"
+  },
+  "system_data_type": {
+    "kind": "InvalidTypeError",
+    "code": null,
+    "message": "quantum system data must be a mapping, got list"
+  },
+  "unknown_system_name": {
+    "kind": "UnknownQuantumSystemError",
+    "code": null,
+    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are "
+  },
+  "record_negative_duration": {
+    "kind": "CompilationError",
+    "code": "invalid_duration",
+    "message": "duration is -1 cycles; a wait cannot be negative"
+  },
+  "record_empty_envelope": {
+    "kind": "CompilationError",
+    "code": "invalid_waveform",
+    "message": "requires at least one sample"
+  },
+  "record_oversized_envelope": {
+    "kind": "CompilationError",
+    "code": "limit_exceeded",
+    "message": "is over the limit of 252"
+  },
+  "record_incomplete_calibration": {
+    "kind": "CompilationError",
+    "code": "calibration",
+    "message": "has no duration_ns, so it does not play"
   }
 }

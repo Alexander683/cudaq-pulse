@@ -10,6 +10,7 @@ use cudaq_pulse::{
         calibration::{GoldenSection, golden_section_step, t1_update, t1_wait},
         calibration_loop::ParameterStore,
         emulation::{EmulationOptions, LinkSelector, ServiceTime, Transport, emulate},
+        random_index,
     },
     compile, kernel,
     simulation::{
@@ -640,6 +641,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "../../../tests/parity/calibration_search.json"
     ))?;
     check_search_feedback(&search_result, &expected);
+
+    // [docs:random_index]
+    docs_snippets::region("random_index"); // docs:hide
+    let mut coin = random_index(2)?;
+    coin.link = controller;
+
+    #[kernel]
+    fn maybe_flip(coin: &ClassicalFunction) -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut call = submit_classical(coin, &[])?;
+        let reply = wait_classical(&mut call, None)?;
+        let [ClassicalAnswer::Number(index)] = reply.answers.as_slice() else {
+            return Err(BuildError::InvalidInput("expected a random index"));
+        };
+        if compare_classical(Comparison::Equal, index.clone(), 1_i64, NumericType::I64)? {
+            drive(&mut line, square(20, 0.1)?)?;
+        }
+        Ok(())
+    }
+
+    let coin_program =
+        compile(&maybe_flip(&target, &coin)?, &CompileOptions::default())?.lower(&[])?;
+    let ensemble = simulate(
+        &coin_program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0],
+                level_counts: &[2],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(ensemble.branches.len(), 2);
+    assert!(
+        ensemble
+            .branches
+            .iter()
+            .all(|branch| (branch.probability - 0.5).abs() < 1e-12)
+    );
+    // [/docs:random_index]
 
     // [docs:parameter_store]
     docs_snippets::region("parameter_store"); // docs:hide

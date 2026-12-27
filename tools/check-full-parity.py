@@ -126,7 +126,8 @@ def summarize(
         not checker["check_language_waiver"](name, symbols[name], approvals) for name in waived
     )
     public = checker["public_names"](root)
-    inventory = checker["strict_inventory"](root, public)
+    definitions, aliases = checker["source_index"](root)
+    inventory = checker["inventory_from_index"](definitions, aliases, public)
     systems = root / "rust/systems_keys.toml"
     if not systems.is_file():
         systems = root / "rust/systems_subset.toml"
@@ -167,7 +168,8 @@ def summarize(
         for path in relative_examples
     )
     display = sum(symbols.get(name, {}).get("display") == "done" for name in inventory["repr"])
-    class_entries = len(inventory["errors"] & symbols.keys())
+    error_classes = checker["error_class_table"](inventory["errors"], definitions, aliases, symbols)
+    error_statuses = Counter(row["status"] for row in error_classes.values())
     approved_status = f"{approved}/{len(waived)} waivers meet the language evidence rule"
     known_api = public | inventory["members"] | inventory["errors"]
     missing_options = sum(
@@ -198,8 +200,10 @@ def summarize(
         ("E5", "Full P1–P25 and consecutive nightlies require hosted CI evidence"),
         (
             "E6",
-            f"{class_entries}/{len(inventory['errors'])} error classes with ledger entries. "
-            "Generated mapping and raised-message coverage pending verification",
+            f"{error_statuses['done']}/{len(error_classes)} error and warning classes "
+            f"mapped with test references, {error_statuses['pending']} pending, "
+            f"{error_statuses['waived']} waived. Raised error codes and full message "
+            "coverage require P7 test evidence.",
         ),
         ("E7", f"{display}/{len(inventory['repr'])} types have verified Display entries"),
         (

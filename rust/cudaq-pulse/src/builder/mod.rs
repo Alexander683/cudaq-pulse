@@ -100,6 +100,14 @@ pub enum BuildError {
     LimitExceeded(&'static str),
     /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
+    /// A fixed qudit's system differs from the kernel's compile target.
+    #[doc = include_str!("../python_links/BuildError/QuantumSystemMismatch.md")]
+    QuantumSystemMismatch {
+        /// The qudit's system.
+        system: String,
+        /// The fixed physical carrier.
+        carrier: i64,
+    },
     /// A handle belongs to a different kernel recording.
     WrongBuilder,
     /// A recorded value is used outside its defining region.
@@ -133,6 +141,12 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::QuantumSystemMismatch { system, carrier } => {
+                write!(
+                    f,
+                    "qudit {carrier} of {system} differs from the kernel's compile target"
+                )
+            }
             Self::WrongBuilder => f.write_str("this value comes from another kernel builder"),
             Self::OutOfScope => f.write_str("this value is outside its kernel region"),
             Self::ValueOverflow => f.write_str("a packed value exceeds the native word size"),
@@ -157,6 +171,10 @@ impl BuildError {
     /// Return the stable diagnostic code, when one was assigned.
     pub fn error_code(&self) -> Option<crate::ErrorCode> {
         match self {
+            Self::InvalidDuration(_) => Some(crate::ErrorCode::InvalidDuration),
+            Self::InvalidWaveform(_) => Some(crate::ErrorCode::InvalidWaveform),
+            Self::LimitExceeded(_) => Some(crate::ErrorCode::LimitExceeded),
+            Self::Calibration(_) => Some(crate::ErrorCode::Calibration),
             Self::AssertionFailed { .. } => Some(crate::ErrorCode::KernelRaised),
             Self::Native(error) => error.error_code(),
             _ => None,
@@ -601,6 +619,24 @@ impl<'a> KernelBuilder<'a> {
         self.bind_qudit(index)
     }
 
+    /// Bind a captured or passed qudit after checking its system's target.
+    #[track_caller]
+    pub fn bound_qudit(&mut self, qudit: crate::system::QuditHandle<'_>) -> BuildResult<Qudit> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "binding a quantum-system handle needs a compile target",
+        ))?;
+        let owner = qudit.system().target().map_err(|_| {
+            BuildError::Calibration("the qudit's quantum system could not supply a compile target")
+        })?;
+        if !target.same_recording_document(&owner) {
+            return Err(BuildError::QuantumSystemMismatch {
+                system: qudit.system().name().into(),
+                carrier: qudit.carrier(),
+            });
+        }
+        self.qudit(qudit.carrier())
+    }
+
     /// Bind a runtime qudit slot. Its packed carrier is `-1 - slot`.
     #[track_caller]
     pub fn runtime_qudit(&mut self, slot: i64) -> BuildResult<Qudit> {
@@ -959,6 +995,7 @@ pub struct Kernel<'a> {
     unit_warnings: Vec<UnitWarning>,
     pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
+    pub(crate) random_indices: BTreeMap<String, i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
     pub(crate) shot_qudits: Vec<i64>,
     pub(crate) qudit_count: i64,
@@ -1031,6 +1068,11 @@ impl<'a> Kernel<'a> {
             unit_warnings,
             warnings,
             used_links,
+            random_indices: builder
+                .classical_functions
+                .into_iter()
+                .filter_map(|function| Some((function.name, function.random_count?)))
+                .collect(),
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
             qudit_count: builder.qudit_count,

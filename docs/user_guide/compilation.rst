@@ -1351,11 +1351,12 @@ and implementation replace the module's:
 
 .. lang-only:: rust
 
-   Set the timing by callable name in ``LoadOptions::latencies`` and
-   register the function in ``SimOptions::handlers`` for the loaded
-   program. The MLIR fixture has a separate submit operation in each of
-   its two rounds. The readout assignments make both calls receive one
-   and return it.
+   Pass each callable declaration to ``load_with_classical`` using its
+   compiled name. Register an external implementation in
+   ``SimOptions::handlers``. A declaration made by ``classical::random_index``
+   carries its range through loading and rebinding. The MLIR fixture has a
+   separate submit in each of its two rounds. The readout assignments make
+   both calls receive one and return it.
 
 A function that is not scheduled is refused. ``schedule=`` names the policy
 to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,

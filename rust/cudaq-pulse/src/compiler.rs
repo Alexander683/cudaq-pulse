@@ -30,7 +30,7 @@ pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
 };
-pub use load::load;
+pub use load::{load, load_with_classical};
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
@@ -320,18 +320,18 @@ struct ConcreteSchedule {
 type CachedCall = (Vec<ArgumentKey>, ConcreteSchedule);
 const CACHE_CAPACITY: usize = 8;
 
-/// Statistics for the concrete schedules cached by a compiled Rust kernel.
+/// Statistics for cached kernel specializations or concrete schedules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CacheInfo {
-    /// The number of schedules currently held.
+    /// The number of entries currently held.
     pub size: usize,
-    /// Calls that reused a cached schedule.
+    /// Calls that reused a cached entry.
     pub hits: usize,
-    /// Concrete specializations built successfully on cache misses.
+    /// Specializations built successfully on cache misses.
     pub misses: usize,
-    /// Schedules removed to make space for more recent calls.
+    /// Entries removed to make space for more recent calls.
     pub evictions: usize,
-    /// The maximum number of schedules held.
+    /// The maximum number of entries held.
     pub capacity: usize,
 }
 
@@ -385,6 +385,10 @@ impl Scheduled {
         &self.target.link_names
     }
 
+    pub(crate) fn random_indices(&self) -> &BTreeMap<String, i64> {
+        &self.target.random_indices
+    }
+
     fn target(&self) -> &Target {
         &self.target.target
     }
@@ -396,8 +400,10 @@ impl Scheduled {
     /// Write canonical controller /2 bytes for this concrete program.
     #[doc = include_str!("python_links/Scheduled/export_v2.md")]
     pub fn export_v2(&self, options: &crate::export::ExportOptions<'_>) -> Result<Vec<u8>, Error> {
-        self.module
-            .export_with_schedule(options, self.schedule.policy)
+        let bytes = self
+            .module
+            .export_with_schedule(options, self.schedule.policy)?;
+        crate::export::metadata::random_indices(bytes, &self.target.random_indices)
     }
 
     /// Write canonical controller /1 bytes, with each loop iteration listed.
@@ -406,8 +412,13 @@ impl Scheduled {
         options: &crate::export::ExportOptions<'_>,
         controller: Option<usize>,
     ) -> Result<Vec<u8>, Error> {
-        self.module
-            .export_flat_with_schedule(options, self.schedule.policy, controller, None)
+        let bytes = self.module.export_flat_with_schedule(
+            options,
+            self.schedule.policy,
+            controller,
+            None,
+        )?;
+        crate::export::metadata::random_indices(bytes, &self.target.random_indices)
     }
 
     /// Write the timed events, segments, and call manifest for a controller emulator.
@@ -417,7 +428,8 @@ impl Scheduled {
         options: &crate::export::ExportOptions<'_>,
         controller: Option<usize>,
     ) -> Result<Vec<u8>, Error> {
-        self.module.export_emulator(options, controller)
+        let bytes = self.module.export_emulator(options, controller)?;
+        crate::export::metadata::random_indices(bytes, &self.target.random_indices)
     }
 
     /// Write /1 with the symbolic provenance of this specialization.
@@ -427,8 +439,13 @@ impl Scheduled {
         controller: Option<usize>,
         role: &crate::export::ExportRole<'_>,
     ) -> Result<Vec<u8>, Error> {
-        self.module
-            .export_flat_with_schedule(options, self.schedule.policy, controller, Some(role))
+        let bytes = self.module.export_flat_with_schedule(
+            options,
+            self.schedule.policy,
+            controller,
+            Some(role),
+        )?;
+        crate::export::metadata::random_indices(bytes, &self.target.random_indices)
     }
 
     #[doc = include_str!("python_links/compiler/Scheduled/mlir.md")]
@@ -528,6 +545,10 @@ impl Scheduled {
     pub fn check_gpu_support(&self) -> Result<(), Error> {
         self.cpu_only_model
             .map_or(Ok(()), |model| Err(Error::CpuOnlySimulationModel(model)))
+    }
+
+    pub(crate) fn is_neutral_atom_model(&self) -> bool {
+        self.cpu_only_model == Some("NeutralAtomModel")
     }
 
     /// Evolve the density through one interval using the loaded GPU runtime.
@@ -675,10 +696,11 @@ impl Scheduled {
 struct ScheduleTarget {
     target: Target,
     link_names: BTreeMap<i64, String>,
+    random_indices: BTreeMap<String, i64>,
 }
 
 impl ScheduleTarget {
-    fn new(target: &Target) -> Arc<Self> {
+    fn new(target: &Target, random_indices: BTreeMap<String, i64>) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
             .into_iter()
@@ -688,6 +710,7 @@ impl ScheduleTarget {
         Arc::new(Self {
             target: target.clone(),
             link_names,
+            random_indices,
         })
     }
 }
@@ -898,7 +921,7 @@ pub fn compile(
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
-        target: ScheduleTarget::new(kernel.target),
+        target: ScheduleTarget::new(kernel.target, kernel.random_indices.clone()),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
         acquisition_timing: kernel.target.acquisition_timing.clone(),

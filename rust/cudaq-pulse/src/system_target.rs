@@ -28,6 +28,23 @@ pub(super) struct RegisteredTarget {
     pub description: &'static Value,
 }
 
+static REGISTERED_DESCRIPTIONS: LazyLock<BTreeMap<String, Value>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/parity/targets/registered_systems.json"
+    )))
+    .expect("the published preset physical descriptions are valid")
+});
+
+pub(super) fn registered_names() -> Vec<&'static str> {
+    REGISTERED_DESCRIPTIONS
+        .keys()
+        .map(|spec| spec.split_once(':').map_or(spec.as_str(), |(name, _)| name))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 pub(super) fn registered(name: &str) -> Option<RegisteredTarget> {
     let target = match name {
         "atom_array:4:grid" => include_str!(concat!(
@@ -55,17 +72,10 @@ pub(super) fn registered(name: &str) -> Option<RegisteredTarget> {
         )))
         .expect("the published preset frame-frequency data is valid")
     });
-    static DESCRIPTIONS: LazyLock<BTreeMap<String, Value>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/parity/targets/registered_systems.json"
-        )))
-        .expect("the published preset physical descriptions are valid")
-    });
     Some(RegisteredTarget {
         target,
         frame_frequencies: FRAMES.registered.get(name)?.as_slice(),
-        description: DESCRIPTIONS.get(name)?,
+        description: REGISTERED_DESCRIPTIONS.get(name)?,
     })
 }
 
