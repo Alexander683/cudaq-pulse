@@ -422,6 +422,21 @@ def check_language_waiver(name: str, entry: dict[str, Any], approvals: dict[str,
     return errors
 
 
+def check_pending_entries(symbols: dict[str, Any]) -> list[str]:
+    pending_symbols = sum(row["status"] == "pending" for row in symbols.values())
+    pending_options = sum(
+        option["status"] == "pending"
+        for row in symbols.values()
+        for option in row.get("options", {}).values()
+    )
+    if not (pending_symbols or pending_options):
+        return []
+    return [
+        f"{PARITY}: {pending_symbols} pending API entries and "
+        f"{pending_options} pending keyword options"
+    ]
+
+
 def assignment(tree: ast.Module, name: str) -> ast.expr:
     values = assigned_values(tree, name)
     if len(values) != 1:
@@ -914,6 +929,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict", action="store_true", help="include methods, options and waivers"
     )
+    parser.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="check the strict inventory and require every API and keyword entry to be resolved",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
     pending_opcodes = []
@@ -928,11 +948,13 @@ def main(argv: list[str] | None = None) -> int:
             public, symbols, additional_names=inventory["members"] | inventory["errors"]
         )
         errors.extend(check_systems(root, read_toml(root / SYSTEMS)))
-        if args.strict:
+        if args.strict or args.require_complete:
             approvals = read_toml(root / WAIVERS).get("approved", {})
             if not isinstance(approvals, dict):
                 raise ValueError(f"{WAIVERS}: [approved] must be a table")
             errors.extend(check_strict_inventory(inventory, symbols, approvals))
+        if args.require_complete and not errors:
+            errors.extend(check_pending_entries(symbols))
         if not errors:
             error_classes = error_class_table(inventory["errors"], definitions, aliases, symbols)
             generated = {
@@ -958,7 +980,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.summary:
         print_summary(symbols, pending_opcodes)
-        if args.strict:
+        if args.strict or args.require_complete:
             print("\n### Strict API inventory\n")
             print(f"- Public names: {len(public)}")
             for kind, names in inventory.items():

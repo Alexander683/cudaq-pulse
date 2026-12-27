@@ -67,6 +67,7 @@ struct ControlLinkInput {
 
 struct ControlSystemInputs {
   double clockGHz;
+  bool preserveFineDelayNs = false;
   std::optional<int64_t> maxDurationCycles;
   std::vector<ControlLineInput> lines;
   std::vector<ControlControllerInput> controllers;

@@ -121,6 +121,8 @@ def summarize(
     option_statuses = Counter(
         option["status"] for row in symbols.values() for option in row.get("options", {}).values()
     )
+    verified = kinds["done"] + option_statuses["done"]
+    entries = kinds.total() + option_statuses.total()
     waived = [name for name, row in symbols.items() if row["status"] == "waived"]
     approved = sum(
         not checker["check_language_waiver"](name, symbols[name], approvals) for name in waived
@@ -181,6 +183,7 @@ def summarize(
     return [
         (
             "E1",
+            f"{verified}/{entries} API and keyword entries verified, "
             f"{kinds['pending']} pending symbol entries, "
             f"{option_statuses['pending']} pending keyword options, {approved_status}",
         ),
