@@ -2215,27 +2215,44 @@ cqp_definition_from_kernel(cqp_module module,
     auto settings = schedulePipelineOptions(
         *timed, schedule.policy, schedule.max_drives, schedule.max_readouts,
         schedule.readout_latency, schedule.switch_penalty, true);
-    mlir::PassManager passes(source.context.get());
-    addSchedulePasses(passes, settings);
-    runPipelineVerifyingOnce(passes, *timed, "calibration scheduling failed",
-                             true);
+    auto scheduleKernel = [&](mlir::ModuleOp candidate) {
+      auto *context = source.context.get();
+      auto passes = ContextStore::take(context, settings);
+      if (!passes) {
+        passes = std::make_unique<mlir::PassManager>(context);
+        addSchedulePasses(*passes, settings);
+      }
+      runPipelineVerifyingOnce(*passes, candidate,
+                               "calibration scheduling failed", true);
+      ContextStore::keep(context, settings, std::move(passes));
+    };
+    scheduleKernel(*timed);
     // Imported modules and extended contexts keep the parser's acceptance
-    // checks. For packed kernels in the shared context, operate on clones
-    // and keep the originals for the parser's diagnostics if conversion fails.
+    // checks. For packed kernels without length arguments, the schedule
+    // already owns the copy that becomes the definition.
     if (!source.readBytes && !pulse::holdsCouplingLines(*source.context) &&
         !source.context->getLoadedDialect<simulation::SimulationDialect>()) {
       try {
-        auto definition = mlir::OwningOpRef<mlir::ModuleOp>(
-            lengths.empty() ? timed->clone() : source.decoded.module->clone());
-        auto at = lengths.empty()
-                      ? mlir::OwningOpRef<mlir::ModuleOp>()
-                      : mlir::OwningOpRef<mlir::ModuleOp>(timed->clone());
-        giveBuffer(definitions::ofKernel(*definition, at.get(), name, returned,
-                                         lengths, defaults),
-                   result);
+        if (lengths.empty()) {
+          giveBuffer(definitions::ofKernel(*timed, {}, name, returned, lengths,
+                                           defaults),
+                     result);
+        } else {
+          auto definition =
+              mlir::OwningOpRef<mlir::ModuleOp>(source.decoded.module->clone());
+          auto at = mlir::OwningOpRef<mlir::ModuleOp>(timed->clone());
+          giveBuffer(definitions::ofKernel(*definition, *at, name, returned,
+                                           lengths, defaults),
+                     result);
+        }
         return;
       } catch (const std::invalid_argument &) {
-        // Report the error with the same source locations as the text path.
+        // Rebuild the original schedule when the conversion consumed its copy.
+        if (lengths.empty()) {
+          timed =
+              mlir::OwningOpRef<mlir::ModuleOp>(source.decoded.module->clone());
+          scheduleKernel(*timed);
+        }
       }
     }
     const std::string timedText = printModule(*timed);
