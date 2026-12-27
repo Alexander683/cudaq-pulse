@@ -583,6 +583,16 @@ impl Module {
         crate::export::metadata::finish_emulator(options, out.bytes()?)
     }
 
+    pub(crate) fn classical_metadata(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Buffer(sys::cqp_buffer {
+            data: ptr::null_mut(),
+            size: 0,
+        });
+        // SAFETY: The module is live and the output buffer is initialized by the call.
+        check_status(unsafe { sys::cqp_module_classical_metadata(self.raw.as_ptr(), &mut out.0) })?;
+        Ok(out.bytes()?.to_vec())
+    }
+
     /// Write controller /1 with the symbolic provenance of a specialization.
     pub fn export_v1_with_role(
         &self,

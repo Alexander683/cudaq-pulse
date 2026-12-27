@@ -6,13 +6,14 @@ use std::{
     fmt,
 };
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{FunctionCost, OpClass, OpCounts, OpCycles};
 use crate::{
     Error, Scheduled, Target,
-    classical::emulation::{LinkSelector, read_metadata},
-    export::ManifestFunction,
+    classical::emulation::LinkSelector,
+    export::{CallManifest, ControllerCall, ManifestFunction},
     formatting::{PythonOption, PythonString},
     wire::HEADER_BYTES,
 };
@@ -553,14 +554,15 @@ fn peak_reservations(edges: BTreeMap<i64, i64>) -> i64 {
     peak
 }
 
-fn processor_for<'a>(
+fn processors_for<'a>(
     control: &'a Value,
     link: &ManifestFunction,
     instance: Option<usize>,
-) -> Option<(usize, usize, &'a Value, &'a Value)> {
-    let controllers = control["controllers"].as_array()?;
-    let mut matches = controllers
-        .iter()
+) -> Vec<(usize, usize, &'a Value, &'a Value)> {
+    let matches: Vec<_> = control["controllers"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .enumerate()
         .filter(|(index, _)| instance.is_none_or(|instance| instance == *index))
         .flat_map(|(index, controller)| {
@@ -580,9 +582,24 @@ fn processor_for<'a>(
                             .is_some_and(|name| link.link_name.as_deref() == Some(name))
                 })
             })
+        })
+        .collect();
+    if matches.len() <= 1 {
+        return matches;
+    }
+    // A call with unresolved placement on a per-controller link counts against each instance.
+    let unresolved = instance.is_none()
+        && control["links"].as_array().is_some_and(|links| {
+            links.iter().any(|row| {
+                row["id"].as_i64() == Some(link.link)
+                    && row["per_controller"].as_bool() == Some(true)
+            })
         });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
+    if unresolved && matches.windows(2).all(|pair| pair[0].0 != pair[1].0) {
+        matches
+    } else {
+        Vec::new()
+    }
 }
 
 fn operation_cycles(processor: &Value) -> OpCycles {
@@ -649,13 +666,26 @@ fn static_cost(
     })
 }
 
+#[derive(Deserialize)]
+struct ClassicalMetadata {
+    calls: Vec<ControllerCall>,
+    manifest: CallManifest,
+}
+
 pub(crate) fn report_usage(
     program: &Scheduled,
     target: &Target,
     observations: &[OperationObservations<'_>],
     costs: &[FunctionCost],
 ) -> Result<ControllerUsage, Error> {
-    let metadata = read_metadata(program)?;
+    let bytes = program.simulation_module().classical_metadata()?;
+    let mut metadata: ClassicalMetadata =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("invalid classical metadata"))?;
+    for function in &mut metadata.manifest.functions {
+        if let Some(name) = program.link_names().get(&function.link) {
+            function.link_name = Some(name.clone());
+        }
+    }
     let functions: BTreeMap<_, _> = metadata
         .manifest
         .functions
@@ -752,7 +782,7 @@ pub(crate) fn report_usage(
     let mut off_board = Vec::new();
     for ((name, instance), spans) in spans_by_function {
         let function = functions[name];
-        let mut usage = FunctionUsage {
+        let function_usage = || FunctionUsage {
             function: name.to_owned(),
             link: function.link,
             link_name: function.link_name.clone(),
@@ -764,30 +794,15 @@ pub(crate) fn report_usage(
             observed: None,
             static_cost: None,
         };
-        if let Some((index, processor, controller, settings)) =
-            processor_for(control, function, instance)
-        {
+        let assignments = processors_for(control, function, instance);
+        if assignments.is_empty() {
+            off_board.push(function_usage());
+        }
+        for (index, processor, controller, settings) in assignments {
             let clock_ghz = settings["clock_ghz"]
                 .as_f64()
                 .or_else(|| controller["limits"]["clock_ghz"].as_f64())
                 .unwrap_or(target.clock_ghz());
-            let observations = observations_by_name.get(name);
-            let profile = costs_by_name.get(name);
-            if observations.is_some() || profile.is_some() {
-                let costs = operation_cycles(settings);
-                if let Some(paths) = observations {
-                    usage.observed = observed_cost(&costs, clock_ghz, paths)?;
-                }
-                if let Some(profile) = profile {
-                    let loops = settings["unsupported"].as_array().is_none_or(|classes| {
-                        classes
-                            .iter()
-                            .all(|class| class.as_str() != Some(OpClass::Loop.name()))
-                    });
-                    usage.static_cost =
-                        Some(static_cost(profile, function, &costs, clock_ghz, loops)?);
-                }
-            }
             let (row, edges) = processors.entry((index, processor)).or_insert_with(|| {
                 (
                     ProcessorUsage {
@@ -815,13 +830,44 @@ pub(crate) fn report_usage(
                     BTreeMap::new(),
                 )
             });
-            row.functions.push(usage);
-            for (start, end) in spans {
+            if let Some(usage) = row
+                .functions
+                .last_mut()
+                .filter(|usage| usage.function == name)
+            {
+                // Instance groups are consecutive for each function in spans_by_function.
+                usage.calls_per_shot = usage
+                    .calls_per_shot
+                    .checked_add(spans.len())
+                    .ok_or(OVERFLOW)?;
+                if usage.controller != instance {
+                    usage.controller = None;
+                }
+            } else {
+                let mut usage = function_usage();
+                let observations = observations_by_name.get(name);
+                let profile = costs_by_name.get(name);
+                if observations.is_some() || profile.is_some() {
+                    let costs = operation_cycles(settings);
+                    if let Some(paths) = observations {
+                        usage.observed = observed_cost(&costs, clock_ghz, paths)?;
+                    }
+                    if let Some(profile) = profile {
+                        let loops = settings["unsupported"].as_array().is_none_or(|classes| {
+                            classes
+                                .iter()
+                                .all(|class| class.as_str() != Some(OpClass::Loop.name()))
+                        });
+                        usage.static_cost =
+                            Some(static_cost(profile, function, &costs, clock_ghz, loops)?);
+                    }
+                }
+                row.functions.push(usage);
+            }
+            for &(start, end) in &spans {
                 *edges.entry(start).or_insert(0) += 1;
                 *edges.entry(end).or_insert(0) -= 1;
             }
-        } else {
-            off_board.push(usage);
         }
     }
     Ok(ControllerUsage {
