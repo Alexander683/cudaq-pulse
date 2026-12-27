@@ -62,39 +62,53 @@ type Result<T = ()> = std::result::Result<T, ElectronicsError>;
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Reference.md")]
 pub struct Reference {
+    /// Reference name used in wiring descriptions.
     pub name: String,
+    /// Frequency distributed to the sequencers, in GHz.
     pub ghz: f64,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Sequencer.md")]
 pub struct Sequencer {
+    /// Sequencer name used in wiring descriptions.
     pub name: String,
+    /// Instructions are timed against this clock, in GHz.
     pub clock_ghz: f64,
+    /// Shared reference, when present. The sequencer clock must be a whole multiple of it.
     pub reference: Option<Rc<Reference>>,
+    /// Positive number of sequencer cycles between instruction issue points.
     pub issue_cycles: u64,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Tones.md")]
 pub struct Tones {
+    /// Tone bank name used in wiring descriptions.
     pub name: String,
+    /// Number of oscillators available to the inputs and outputs that share this bank.
     pub count: u64,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Memory.md")]
 pub struct Memory {
+    /// Waveform memory name used in wiring descriptions.
     pub name: String,
+    /// Capacity in waveform samples.
     pub samples: u64,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Dac.md")]
 pub struct Dac {
+    /// Converter name used in wiring descriptions.
     pub name: String,
+    /// Conversion rate in samples per nanosecond.
     pub rate_ghz: f64,
+    /// Waveform starts and lengths must fall on whole multiples of this sample count.
     pub grid_samples: u64,
+    /// Minimum waveform length in samples. Zero permits any length on the sample grid.
     pub min_samples: u64,
 }
 
@@ -102,8 +116,11 @@ pub struct Dac {
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Adc.md")]
 pub struct Adc {
+    /// Converter name used in wiring descriptions.
     pub name: String,
+    /// Acquisition rate in samples per nanosecond.
     pub rate_ghz: f64,
+    /// Delay before acquired samples reach the discriminator, in nanoseconds.
     pub pipeline_ns: f64,
 }
 
@@ -111,7 +128,9 @@ pub struct Adc {
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Discriminator.md")]
 pub struct Discriminator {
+    /// Discriminator name used in wiring descriptions.
     pub name: String,
+    /// Time from receiving the last sample to producing the bit, in nanoseconds.
     pub latency_ns: f64,
 }
 
@@ -119,48 +138,74 @@ pub struct Discriminator {
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/FineDelay.md")]
 pub struct FineDelay {
+    /// Fine-delay unit name used in wiring descriptions.
     pub name: String,
+    /// Resolution of the additional delay, in nanoseconds.
     pub step_ns: f64,
+    /// Maximum additional delay, in nanoseconds.
     pub range_ns: f64,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Output.md")]
 pub struct Output {
+    /// Output name used in wiring descriptions.
     pub name: String,
+    /// Sequencer that issues this output's waveforms.
     pub sequencer: Rc<Sequencer>,
+    /// Converters used by this output, such as the I and Q pair.
     pub dacs: Vec<Rc<Dac>>,
+    /// Shared oscillator bank used to modulate the waveforms.
     pub tones: Rc<Tones>,
+    /// Shared sample memory used to store the waveforms.
     pub memory: Rc<Memory>,
+    /// Optional adjustment finer than the sequencer's timestep.
     pub fine_delay: Option<Rc<FineDelay>>,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Input.md")]
 pub struct Input {
+    /// Input name used in wiring descriptions.
     pub name: String,
+    /// Sequencer that times this input's acquisitions.
     pub sequencer: Rc<Sequencer>,
+    /// Converter that digitizes the incoming readout signal.
     pub adc: Rc<Adc>,
+    /// Discriminator that turns acquired samples into a measured bit.
     pub discriminator: Rc<Discriminator>,
+    /// Shared oscillator bank used to demodulate the acquired signal.
     pub tones: Rc<Tones>,
 }
 
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/electronics/Line.md")]
 pub enum Line {
+    /// An analog output drives an element's drive port.
     Drive {
+        /// Output that sends the drive waveform.
         output: Rc<Output>,
+        /// Physical index of the driven element.
         element: i64,
+        /// Analog stages in the order traversed by the drive signal.
         stages: Vec<Stage>,
     },
+    /// An analog output sends a probe to an element's readout port.
     Probe {
+        /// Output that sends the readout probe.
         output: Rc<Output>,
+        /// Physical index of the probed element.
         element: i64,
+        /// Analog stages in the order traversed by the probe signal.
         stages: Vec<Stage>,
     },
+    /// An element's readout signal travels back to an analog input.
     Return {
+        /// Input that receives the readout signal.
         input: Rc<Input>,
+        /// Physical index of the measured element.
         element: i64,
+        /// Analog stages in the order traversed by the returning signal.
         stages: Vec<Stage>,
     },
 }
@@ -184,6 +229,7 @@ impl Line {
         }
     }
 
+    /// Return the output that sources a drive or probe line, or `None` for a return line.
     pub fn output(&self) -> Option<&Rc<Output>> {
         match self {
             Self::Drive { output, .. } | Self::Probe { output, .. } => Some(output),
@@ -191,6 +237,7 @@ impl Line {
         }
     }
 
+    /// Return the input that receives a return line, or `None` for a drive or probe line.
     pub fn input(&self) -> Option<&Rc<Input>> {
         match self {
             Self::Return { input, .. } => Some(input),
@@ -234,10 +281,14 @@ impl Line {
     }
 }
 
+/// The analog and digital wiring from which controller settings are derived.
 #[derive(Clone, Debug)]
 pub struct Rack {
+    /// Sequencers declared for this rack, including those without analog lines.
     pub sequencers: Vec<Rc<Sequencer>>,
+    /// Drive, probe, and return paths through the analog stages.
     pub lines: Vec<Line>,
+    /// Digital paths that carry measured bits to feedback destinations.
     pub wires: Vec<Wire>,
 }
 
@@ -257,6 +308,7 @@ pub enum MeasurementPoint {
 pub struct ControlSystem(Value);
 
 impl ControlSystem {
+    /// Return a copy of the controller description for a quantum system's `control_system` field.
     pub fn as_dict(&self) -> Value {
         self.0.clone()
     }
@@ -310,6 +362,9 @@ impl System {
         &self.control_system
     }
 
+    /// Return the measured or estimated analog readout round trip per physical element.
+    ///
+    /// The values are in nanoseconds and cover the probe and return paths.
     pub fn round_trips_ns(&self) -> &BTreeMap<i64, f64> {
         &self.round_trips_ns
     }

@@ -9,10 +9,16 @@ use super::{Input, Line, MeasurementPoint, Output, Result, Stage, Tones};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/electronics/QuantumElement.md")]
 pub struct QuantumElement {
+    /// Nonnegative physical carrier index.
     pub index: i64,
 }
 
 impl QuantumElement {
+    /// Create an element with drive and readout ports for the given physical carrier.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is negative.
     pub fn new(index: i64) -> Result<Self> {
         if index < 0 {
             return Err("an element needs a nonnegative index".into());
@@ -35,16 +41,27 @@ impl QuantumElement {
 #[derive(Clone, Debug)]
 #[doc = include_str!("../python_links/electronics/Port.md")]
 pub enum Port {
+    /// Drive port of the identified physical element.
     Drive(i64),
+    /// Bidirectional readout port of the identified physical element.
     Readout(i64),
+    /// Outward half of the identified element's readout path, used to measure delay.
     Probe(i64),
-    Tone { bank: Rc<Tones>, index: u64 },
+    /// One oscillator in an instrument's tone bank.
+    Tone {
+        /// Shared physical tone bank that owns the oscillator.
+        bank: Rc<Tones>,
+        /// Zero-based oscillator index within the bank.
+        index: u64,
+    },
 }
 
 /// An element or tone bank that owns a port.
 #[derive(Clone, Debug)]
 pub enum PortPart {
+    /// The element that owns an analog port.
     Element(QuantumElement),
+    /// The shared bank that owns an oscillator port.
     Tones(Rc<Tones>),
 }
 
@@ -116,6 +133,11 @@ impl TryFrom<&Port> for MeasurementPoint {
 }
 
 impl Tones {
+    /// Return the oscillator port at the given zero-based index.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is outside this bank.
     pub fn tone(self: &Rc<Self>, index: u64) -> Result<Port> {
         if index >= self.count {
             return Err(format!(
@@ -134,8 +156,11 @@ impl Tones {
 /// The source or destination of an analog line.
 #[derive(Clone, Debug)]
 pub enum LineEnd {
+    /// An instrument output that transmits a drive or probe waveform.
     Output(Rc<Output>),
+    /// An instrument input that receives a readout signal.
     Input(Rc<Input>),
+    /// An element port that receives a drive or probe or returns a readout signal.
     Element(Port),
 }
 

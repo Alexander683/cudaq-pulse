@@ -9,18 +9,25 @@ use super::{Discriminator, Input, Output, Sequencer, ns};
 #[derive(Clone, Copy, Debug)]
 #[doc = include_str!("../python_links/electronics/DigitalLink.md")]
 pub struct DigitalLink {
+    /// End-to-end transport latency, in nanoseconds.
     pub latency_ns: f64,
 }
 
+/// The instrument that supplies the measured bit on a feedback wire.
 #[derive(Clone, Debug)]
 pub enum WireSource {
+    /// The input that produced the readout.
     Input(Rc<Input>),
+    /// The discriminator that determined the measured bit.
     Discriminator(Rc<Discriminator>),
 }
 
+/// The instrument that receives the measured bit on a feedback wire.
 #[derive(Clone, Debug)]
 pub enum WireTarget {
+    /// Deliver the bit directly to the receiving sequencer.
     Sequencer(Rc<Sequencer>),
+    /// Deliver the bit to the sequencer that controls this output.
     Output(Rc<Output>),
 }
 
@@ -52,13 +59,18 @@ impl From<Rc<Output>> for WireTarget {
 #[derive(Clone, Debug)]
 #[doc = include_str!("../python_links/electronics/Wire.md")]
 pub struct Wire {
+    /// Input or discriminator that produces the measured bit.
     pub source: WireSource,
+    /// Sequencer or output that consumes the bit.
     pub target: WireTarget,
+    /// Optional transport. A direct connection adds zero transport latency.
     pub via: Option<Rc<DigitalLink>>,
+    /// Optional measured end-to-end feedback latency, in nanoseconds.
     pub measured_ns: Option<f64>,
 }
 
 impl Wire {
+    /// Connect a bit source to a feedback destination using the estimated latency.
     pub fn new(
         source: impl Into<WireSource>,
         target: impl Into<WireTarget>,

@@ -17,7 +17,10 @@ macro_rules! parts {
         #[derive(Clone, Debug)]
         #[doc = include_str!("../python_links/electronics/Part.md")]
         pub enum Part {
-            $($kind(Rc<$kind>)),+
+            $(
+                #[doc = concat!("A handle to a shared [`", stringify!($kind), "`](crate::electronics::", stringify!($kind), ").")]
+                $kind(Rc<$kind>)
+            ),+
         }
 
         impl Part {
@@ -76,6 +79,7 @@ enum PartDeclaration {
 }
 
 impl Parts {
+    /// Store a named part, replacing an earlier entry under the same name in place.
     pub fn insert(&mut self, name: impl Into<String>, part: impl Into<Part>) {
         let index = self.store(name.into(), part.into());
         if !self.declared_names().any(|name| name == self.flat[index].0) {
@@ -108,6 +112,7 @@ impl Parts {
             })
     }
 
+    /// Look up a part by its declared name or a path to a constituent part.
     pub fn get(&self, name: &str) -> Option<Part> {
         self.flat
             .iter()
@@ -119,16 +124,19 @@ impl Parts {
             })
     }
 
+    /// Return the first declared or discovered path to this instance of a part.
     pub fn name_of(&self, part: &Part) -> Option<String> {
         self.walk()
             .into_iter()
             .find_map(|(path, item)| (item.address() == part.address()).then_some(path))
     }
 
+    /// Iterate over stored names and parts in declaration order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Part)> {
         self.flat.iter().map(|(name, part)| (name.as_str(), part))
     }
 
+    /// Store the component's parts under paths prefixed by the component name.
     pub fn add_component(&mut self, name: &str, component: &impl Component) {
         self.declare_group(name);
         for (field, part) in component.parts().flat {
@@ -194,6 +202,7 @@ impl Parts {
 
 /// An instrument made of named parts. Use `#[derive(Component)]` on a struct of parts.
 pub trait Component {
+    /// Return the named parts declared by this component.
     fn parts(&self) -> Parts;
 }
 
