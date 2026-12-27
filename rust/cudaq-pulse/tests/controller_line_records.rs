@@ -201,3 +201,87 @@ fn physical_lines_display_like_python() {
         assert_eq!(line.to_string(), expected.as_str().unwrap());
     }
 }
+
+#[cudaq_pulse::kernel]
+fn named_readout() -> cudaq_pulse::BuildResult<()> {
+    let carrier = qudit(0)?;
+    let mut line = readout_line_named(&carrier, "r12")?;
+    readout(&mut line, square(40, 0.05)?)?;
+    Ok(())
+}
+
+#[cudaq_pulse::kernel]
+fn default_readout() -> cudaq_pulse::BuildResult<()> {
+    let carrier = qudit(0)?;
+    let mut line = readout_line(&carrier)?;
+    readout(&mut line, square(40, 0.05)?)?;
+    Ok(())
+}
+
+#[test]
+fn named_readout_acquires_a_distinct_probe_without_retuning() {
+    use cudaq_pulse::{CompileOptions, Target, compile};
+
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    let lines = |document: &mut Value, records| {
+        document["control_system"]["controllers"][0]["limits"]["readout_lines"] = records;
+    };
+    lines(
+        &mut document,
+        json!([0, {"qudit": 0, "name": "r12", "transition": [1, 2]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    let compiled = compile(&named_readout(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let mlir = compiled.mlir().unwrap();
+    assert!(mlir.contains("line = 1 : i64"), "{mlir}");
+    assert!(mlir.contains("transition = array<i64: 1, 2>"), "{mlir}");
+    let expected = target.readout_frequencies_hz()[0];
+    let program = compiled.lower(&[]).unwrap();
+    let detail = program.detail().unwrap();
+    assert!(
+        detail
+            .pulses
+            .iter()
+            .any(|pulse| { pulse.qudit == Some(0) && pulse.frequency_hz == Some(expected) })
+    );
+
+    lines(
+        &mut document,
+        json!([{"qudit": 0, "name": "r01"}, {"qudit": 0, "name": "r12", "transition": [1, 2]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    assert!(matches!(
+        default_readout(&target).err(),
+        Some(cudaq_pulse::BuildError::InvalidInput(message)) if message.contains("choose one by name")
+    ));
+
+    lines(
+        &mut document,
+        json!([{"qudit": 0, "name": "r12", "transition": [1, 2]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    let compiled = compile(
+        &default_readout(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        compiled
+            .mlir()
+            .unwrap()
+            .contains("transition = array<i64: 1, 2>")
+    );
+
+    lines(
+        &mut document,
+        json!([{"qudit": 0, "name": "r12", "transition": [5, 6]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    assert!(matches!(
+        named_readout(&target).err(),
+        Some(cudaq_pulse::BuildError::InvalidInput(message)) if message.contains("transition this carrier does not have")
+    ));
+}

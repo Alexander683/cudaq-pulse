@@ -90,7 +90,7 @@ impl KernelBuilder<'_> {
             .ok_or(BuildError::InvalidInput(
                 "the target does not publish one broadcast drive line for these carriers",
             ))?;
-        let line = crate::target::NamedDriveLine {
+        let line = crate::target::LineSpecification {
             number,
             frequency_hz: None,
             amplitude_scale_rad_per_ns: None,
@@ -382,7 +382,7 @@ impl KernelBuilder<'_> {
             kind,
             tone: None,
             scope: self.scope(),
-            custom_drive: false,
+            custom_line: false,
         });
         LineKey {
             owner: self.owner,

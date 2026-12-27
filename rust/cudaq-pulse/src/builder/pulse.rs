@@ -920,8 +920,7 @@ impl KernelBuilder<'_> {
         if self.area_broadcast_members(state).is_some() {
             return self.area_line_calibration(state, line.tone());
         }
-        let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) =
-            (state.kind, state.custom_drive)
+        let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) = (state.kind, state.custom_line)
         else {
             return Err(BuildError::Calibration(
                 "an area pulse needs a dedicated default drive line",
