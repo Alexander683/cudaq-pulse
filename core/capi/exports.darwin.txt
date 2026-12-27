@@ -72,6 +72,7 @@ _cqp_module_specialize_placed
 _cqp_module_swap_definitions
 _cqp_module_swap_placed
 _cqp_module_timing
+_cqp_module_with_result_waits
 _cqp_module_without_coupling_lines
 _cqp_sample_waveform
 _cqp_simulate_cpu

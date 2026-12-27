@@ -270,6 +270,12 @@ counted_functions! {
         options: *const cqp_schedule_options,
         placed: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_with_result_waits(
+        module: cqp_module,
+        waits: *const cqp_result_wait,
+        wait_count: usize,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_swap_placed(
         placed: cqp_module,
         replacement: cqp_module,

@@ -6176,40 +6176,7 @@ public:
                     int64_t switchPenalty) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
-    auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
-    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
-    mlir::StringAttr resultWaits;
-    int64_t next = 0;
-    bool any = false;
-    copy->walk([&](mlir::Operation *op) {
-      if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::ShiftPhaseOp,
-                     pulse::SetPhaseOp, pulse::ShiftFrequencyOp,
-                     pulse::SetFrequencyOp>(op))
-        return;
-      int64_t id = next++;
-      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
-      if (!mlir::isa<pulse::ReadoutOp>(op))
-        return;
-      if (!resultWaits)
-        resultWaits = mlir::StringAttr::get(ctx_.get(), "pulse.result_waits");
-      auto found = waits.find(id);
-      if (found != waits.end() && !found->second.empty()) {
-        if (found->second.size() % 3 != 0)
-          throw std::invalid_argument(
-              "with_result_waits: each readout's waits are (kind, qudit, "
-              "cycles) triples");
-        op->setAttr(resultWaits,
-                    mlir::DenseI64ArrayAttr::get(ctx_.get(), found->second));
-        any = true;
-      } else {
-        op->removeAttr(resultWaits);
-      }
-    });
-    if (any) {
-      pulse::noteResultWaits();
-      (*copy)->setAttr("pulse.result_waits", mlir::UnitAttr::get(ctx_.get()));
-    } else
-      (*copy)->removeAttr("pulse.result_waits");
+    cudaq_pulse::annotateResultWaits(*copy, waits);
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;

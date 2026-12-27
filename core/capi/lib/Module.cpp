@@ -1464,6 +1464,35 @@ cqp_status cqp_module_schedule_with_placed(cqp_module module,
   return scheduleModule(module, options, placed, true);
 }
 
+cqp_status cqp_module_with_result_waits(cqp_module module,
+                                        const cqp_result_wait *waits,
+                                        size_t wait_count, cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &handle = require(module, "module");
+    std::map<int64_t, std::vector<int64_t>> byReadout;
+    for (const auto &wait : inputSpan(waits, wait_count, "waits")) {
+      if (wait.readout_operation < 0 || wait.qudit < -1 || wait.cycles < 0 ||
+          (wait.line_kind != CQP_RESULT_WAIT_DRIVE &&
+           wait.line_kind != CQP_RESULT_WAIT_READOUT &&
+           wait.line_kind != CQP_RESULT_WAIT_OTHER))
+        throw InvalidValue("invalid readout result wait");
+      auto &lineWaits = byReadout[wait.readout_operation];
+      lineWaits.insert(lineWaits.end(), {static_cast<int64_t>(wait.line_kind),
+                                        wait.qudit, wait.cycles});
+    }
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || pulse::scheduleStateOf(main) != pulse::ScheduleState::Unscheduled)
+      throw InvalidValue("result waits need an unscheduled main function");
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(ir.clone());
+    annotateResultWaits(*copy, byReadout, true);
+    result = derivedModule(handle, std::move(copy));
+  });
+}
+
 cqp_status cqp_module_swap_placed(cqp_module placed, cqp_module replacement,
                                   const char *const *names, size_t count,
                                   cqp_module *out) {
