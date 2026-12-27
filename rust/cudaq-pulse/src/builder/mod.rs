@@ -86,20 +86,32 @@ const MAX_CYCLES: i64 = 1 << 53;
 static NEXT_BUILDER: AtomicU64 = AtomicU64::new(1);
 
 type Writer = fn(&mut Vec<i64>, &[i64], u16) -> Result<(), packed::RecordError>;
+/// Result of recording a Rust kernel operation.
 pub type BuildResult<T> = Result<T, BuildError>;
 
+/// Failure while recording a Rust kernel.
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BuildError {
+    /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// A pulse or wait duration cannot be recorded as requested.
     InvalidDuration(&'static str),
+    /// A waveform has invalid shape parameters or composition.
     InvalidWaveform(&'static str),
+    /// The kernel exceeds a supported recording or target limit.
     LimitExceeded(&'static str),
+    /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
+    /// A handle belongs to a different kernel recording.
     WrongBuilder,
+    /// A recorded value is used outside its defining region.
     OutOfScope,
+    /// A value exceeds the range of a packed word.
     ValueOverflow,
+    /// The program still has an open region or an unresolved placeholder.
     UnfinishedRegion,
+    /// An earlier failure left the recording incomplete.
     Aborted,
     /// A check of a host value failed while recording a kernel.
     AssertionFailed {
@@ -108,8 +120,11 @@ pub enum BuildError {
         /// Source location of the check.
         location: &'static SourceLocation<'static>,
     },
+    /// The packed operation could not be encoded.
     Encoding(packed::RecordError),
+    /// A time value could not be converted to program units.
     Units(UnitError),
+    /// The native library reported a failure.
     Native(crate::Error),
 }
 
@@ -164,6 +179,7 @@ impl From<crate::Error> for BuildError {
     }
 }
 
+/// Carrier handle scoped to the kernel that records it.
 #[derive(Clone, Copy, Debug)]
 pub struct Qudit {
     owner: u64,
@@ -171,6 +187,7 @@ pub struct Qudit {
     scope: usize,
 }
 
+/// Frequency and phase frame handle for pulse operations.
 #[derive(Clone, Copy, Debug)]
 pub struct Tone {
     owner: u64,
@@ -183,28 +200,37 @@ struct LineKey {
     index: usize,
 }
 
+/// Drive line and its default tone in a kernel.
 #[derive(Debug)]
 pub struct DriveLine(LineKey, Tone);
 
 impl DriveLine {
+    /// Return this line's default tone.
     pub fn tone(&self) -> Tone {
         self.1
     }
 }
 
+/// Readout line and its default tone in a kernel.
 #[derive(Debug)]
 pub struct ReadoutLine(LineKey, Tone);
 
 impl ReadoutLine {
+    /// Return this line's default tone.
     pub fn tone(&self) -> Tone {
         self.1
     }
 }
 
+/// Mutable borrow of a line for an operation that accepts multiple line roles.
 pub enum Line<'a> {
+    /// Carrier drive line.
     Drive(&'a mut DriveLine),
+    /// Carrier readout line.
     Readout(&'a mut ReadoutLine),
+    /// Line for a carrier coupling.
     Coupling(&'a mut CouplingLine),
+    /// Neutral-atom move line.
     Move(&'a mut MoveLine),
 }
 
@@ -238,6 +264,7 @@ struct Value {
     scope: usize,
 }
 
+/// Recorded waveform with a fixed or runtime-computed duration.
 #[derive(Clone, Copy, Debug)]
 pub struct Waveform {
     value: Value,
@@ -246,11 +273,13 @@ pub struct Waveform {
 }
 
 impl Waveform {
+    /// Return the duration in program cycles when it is fixed.
     pub fn duration_cycles(&self) -> Option<i64> {
         self.duration
     }
 }
 
+/// Handle to the measured level returned by a readout.
 #[derive(Clone, Copy, Debug)]
 pub struct Measurement(Value);
 
@@ -284,6 +313,7 @@ impl From<Measurement> for Condition {
     }
 }
 
+/// Handle to the signal returned by a probe.
 #[derive(Clone, Copy, Debug)]
 pub struct Probe(Value);
 
@@ -325,10 +355,14 @@ struct CycleLimit {
     position: usize,
 }
 
+/// Duration of a pulse or wait in program cycles, physical time, or a runtime expression.
 #[derive(Clone, Debug)]
 pub enum Duration {
+    /// Fixed integer count of program cycles.
     Cycles(i64),
+    /// Physical time converted using the program clock.
     Time(Time),
+    /// Recorded expression evaluated to a count of program cycles.
     Expression(Expr),
 }
 
@@ -350,9 +384,12 @@ impl From<Expr> for Duration {
     }
 }
 
+/// Time-valued shape parameter such as a waveform width or rise time.
 #[derive(Clone, Debug)]
 pub enum ShapeTime {
+    /// Fixed or symbolic value in program cycles.
     Cycles(Expr),
+    /// Physical time converted using the program clock.
     Time(Time),
 }
 
@@ -404,12 +441,14 @@ pub struct KernelBuilder<'a> {
 }
 
 impl KernelBuilder<'static> {
+    /// Start a recording with the given positive clock frequency in GHz.
     pub fn new(clock_ghz: f64) -> BuildResult<Self> {
         Self::with_clock(clock_ghz, None)
     }
 }
 
 impl<'a> KernelBuilder<'a> {
+    /// Start a recording using the target's clock and physical line metadata.
     pub fn for_target(target: &'a Target) -> Self {
         Self::with_clock(target.clock_ghz(), Some(target)).expect("validated target clock")
     }
@@ -455,14 +494,17 @@ impl<'a> KernelBuilder<'a> {
         })
     }
 
+    /// Return the program clock frequency in GHz.
     pub fn clock_ghz(&self) -> f64 {
         self.clock_ghz
     }
 
+    /// Return the carrier count implied by the bound physical IDs.
     pub fn qudit_count(&self) -> i64 {
         self.qudit_count
     }
 
+    /// Return the number of operations recorded so far.
     pub fn op_count(&self) -> usize {
         self.op_count
     }
@@ -483,6 +525,7 @@ impl<'a> KernelBuilder<'a> {
         })
     }
 
+    /// Borrow the completed recording as a packed word stream.
     pub fn words(&self) -> BuildResult<&[i64]> {
         self.ready()?;
         if self.scopes.len() != 1 || !self.stand_ins.is_empty() {
@@ -491,6 +534,7 @@ impl<'a> KernelBuilder<'a> {
         Ok(&self.words)
     }
 
+    /// Finish the recording and return its packed words.
     pub fn into_words(self) -> BuildResult<Vec<i64>> {
         self.words()?;
         Ok(self.words)
@@ -758,6 +802,7 @@ impl<'a> KernelBuilder<'a> {
         Ok(tone)
     }
 
+    /// Round a fixed duration to the line's placement grid and return program cycles.
     pub fn round_duration(
         &self,
         line: Line<'_>,
