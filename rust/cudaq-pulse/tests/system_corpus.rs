@@ -103,6 +103,42 @@ fn legacy_zero_peer_latency_is_unstated_only_for_old_writers() {
     }
 }
 
+#[test]
+fn old_pulse_photons_report_the_python_migration() {
+    for (amplitude, fix) in [
+        (
+            json!(0.05),
+            "state readout.photons_at_unit_amplitude = photon_number / amplitude**2 (here 4 / 0.05**2 = 1600)",
+        ),
+        (
+            Value::Null,
+            "state readout.photons_at_unit_amplitude = photon_number / a**2, with a the amplitude the readouts drive at (this file's photons were held at any amplitude)",
+        ),
+    ] {
+        let Err(error) = QuantumSystem::from_dict(&json!({
+            "name": "old pulse photons",
+            "qudits": [{
+                "index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2e8,
+                "t1_us": 0, "t2_star_us": 0, "calibrations": [{
+                    "gate": "readout", "photon_number": 4, "amplitude": amplitude, "duration_ns": 400,
+                }],
+            }],
+        })) else {
+            panic!("a readout calibration must not store device photons");
+        };
+        let [problem] = error.problems() else {
+            panic!("unexpected error: {error}");
+        };
+        assert_eq!(problem.path, "qudits[0].calibrations[0]");
+        assert_eq!(problem.kind, ProblemKind::Invalid);
+        assert_eq!(
+            problem.message,
+            "ReadoutPulse has no photon_number: the photons a readout holds belong to the device"
+        );
+        assert_eq!(problem.fix.as_deref(), Some(fix));
+    }
+}
+
 fn compare_derived(actual: &Value, saved: &Value, case: &str) {
     let actual = actual.as_object().unwrap();
     let saved = saved.as_object().unwrap();

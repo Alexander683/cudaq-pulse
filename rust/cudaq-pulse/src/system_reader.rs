@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     controller::acquisition::{return_delay_file_value, return_delays_ns},
+    formatting::PythonGeneral,
     target::line_carriers,
 };
 use cudaq_pulse_sys as sys;
@@ -122,15 +123,6 @@ impl Reader {
             ProblemKind::Unsupported,
             message,
             Some(BUILD_IN_PYTHON),
-        );
-    }
-
-    fn legacy(&mut self, path: &str) {
-        self.record(
-            path,
-            ProblemKind::Unsupported,
-            "legacy system-file entry",
-            Some("re-save this system with Python"),
         );
     }
 
@@ -737,6 +729,22 @@ impl Reader {
                 self.invalid(&format!("{path}.gate"), "is missing or is not a gate");
                 continue;
             };
+            let updated = if !coupling && gate == "readout" && fields.contains_key("photon_number")
+            {
+                let fix = readout_photon_migration(fields);
+                self.record(
+                    &path,
+                    ProblemKind::Invalid,
+                    "ReadoutPulse has no photon_number: the photons a readout holds belong to the device",
+                    Some(&fix),
+                );
+                let mut updated = fields.clone();
+                updated.remove("photon_number");
+                Some(updated)
+            } else {
+                None
+            };
+            let fields = updated.as_ref().unwrap_or(fields);
             let (parameters, required): (&[&str], &[&str]) = if coupling && gate == "cz" {
                 (
                     &["duration_ns", "buffer_ns", "interaction_frequency_hz"],
@@ -757,10 +765,6 @@ impl Reader {
             } else if !coupling && PHASE_GATES.contains(&gate) {
                 (&["phase_rad"], &["phase_rad"])
             } else if !coupling && gate == "readout" {
-                if fields.contains_key("photon_number") {
-                    self.legacy(&path);
-                    continue;
-                }
                 (
                     &["duration_ns", "amplitude", "sigma_ns", "integration_ns"],
                     &[],
@@ -1916,6 +1920,28 @@ fn model_index(key: &str) -> Option<i64> {
 
 fn same_frequency_kind(a: Frequency, b: Frequency) -> bool {
     std::mem::discriminant(&a) == std::mem::discriminant(&b)
+}
+
+fn readout_photon_migration(fields: &Map<String, Value>) -> String {
+    let Some(amplitude) = fields.get("amplitude").filter(|value| !value.is_null()) else {
+        return "state readout.photons_at_unit_amplitude = photon_number / a**2, with a the amplitude the readouts drive at (this file's photons were held at any amplitude)".into();
+    };
+    let mut fix =
+        String::from("state readout.photons_at_unit_amplitude = photon_number / amplitude**2");
+    if let (Some(photons), Some(amplitude)) = (
+        fields.get("photon_number").and_then(finite),
+        finite(amplitude),
+    ) && amplitude != 0.0
+    {
+        let converted = photons / amplitude.powi(2);
+        fix.push_str(&format!(
+            " (here {} / {}**2 = {})",
+            PythonGeneral(photons),
+            PythonGeneral(amplitude),
+            PythonGeneral(converted),
+        ));
+    }
+    fix
 }
 
 fn legacy_peer_writer(value: Option<&Value>) -> bool {
