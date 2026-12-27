@@ -300,6 +300,7 @@ impl VisitMut for Operations<'_> {
             "get_drive_line" => Ident::new("drive_line", span),
             "get_readout_line" => Ident::new("readout_line", span),
             "get_coupling_line" => Ident::new("coupling_line", span),
+            "drive_calibration" if args.len() == 2 => Ident::new("drive_calibration", span),
             "drive_calibration" | "readout_calibration" => {
                 let Some(receiver) = args.first() else { return };
                 let rest = args.iter().skip(1);
@@ -350,8 +351,6 @@ impl VisitMut for Operations<'_> {
             | "drag_area_auto"
             | "drag_area_with_shape"
             | "drive"
-            | "drive_calibration"
-            | "drive_calibration_at"
             | "drive_calibrated"
             | "drive_calibrated_with_tone"
             | "drive_coupling"

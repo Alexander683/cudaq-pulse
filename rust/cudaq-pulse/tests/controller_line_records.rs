@@ -340,7 +340,7 @@ fn calibrated_named_drive() -> cudaq_pulse::BuildResult<()> {
     drive_calibrated(&mut line, rotation)?;
     let phase = drive_calibration(&line, Gate::Z)?;
     drive_calibrated(&mut line, phase)?;
-    let fallback = drive_calibration_at(&line, Gate::X90, [0, 1])?;
+    let fallback = drive_calibration(&line, Gate::X90, [0, 1])?;
     drive_calibrated(&mut line, fallback)?;
     Ok(())
 }
