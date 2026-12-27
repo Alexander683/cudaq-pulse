@@ -2002,7 +2002,20 @@ fn read_definition(
                 "name" | "format" | "written_by" | "layout" | "calibration" | "measurement_run"
             )
         }) {
-            if let Some(system) = registry::resolve(&name, false) {
+            let runtime_factory = registry::resolve(&name, false);
+            let embedded = if runtime_factory.is_none() {
+                super::target::registered(&name)
+            } else {
+                None
+            };
+            let factory = runtime_factory.or_else(|| {
+                if embedded.is_none() {
+                    super::factories::resolve(&name)
+                } else {
+                    None
+                }
+            });
+            if let Some(system) = factory {
                 let mut system = system?;
                 if let Some(layout) = fields.get("layout").filter(|layout| !layout.is_null()) {
                     system.layout = reader.layout(Some(layout), &system.qudits);
@@ -2020,7 +2033,7 @@ fn read_definition(
                 }
                 return Ok(system);
             }
-            if let Some(preset) = super::target::registered(&name) {
+            if let Some(preset) = embedded {
                 let mut target =
                     crate::Target::from_json(preset.target).map_err(SystemError::Target)?;
                 target.set_unit_warning_carriers(preset.frame_frequencies.iter().copied());

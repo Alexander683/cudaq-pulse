@@ -8,6 +8,7 @@ mod crosstalk;
 mod description;
 mod display;
 pub mod drift;
+mod factories;
 mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
@@ -30,6 +31,7 @@ pub use cat::{CatBuffer, CatModel};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
+pub use factories::{LatticeTopology, atom_array, cat_chain, transmon_lattice};
 pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
@@ -1535,15 +1537,14 @@ mod tests {
     }
 
     #[test]
-    fn registered_overrides_and_unembedded_names_require_python() {
-        for data in [
-            json!({"name": "transmon_lattice:4", "clock_ghz": 2.0}),
-            json!({"name": "transmon_lattice:12"}),
-        ] {
-            let error = QuantumSystem::from_dict(&data).err().unwrap();
-            assert_eq!(error.problems()[0].path, "name");
-            assert_eq!(error.problems()[0].kind, ProblemKind::Unsupported);
-        }
+    fn registered_overrides_still_use_the_system_file_rules() {
+        let error = QuantumSystem::from_dict(&json!({
+            "name": "transmon_lattice:4", "clock_ghz": 2.0
+        }))
+        .err()
+        .unwrap();
+        assert_eq!(error.problems()[0].path, "name");
+        assert_eq!(error.problems()[0].kind, ProblemKind::Unsupported);
     }
 
     fn calibration_input() -> Value {

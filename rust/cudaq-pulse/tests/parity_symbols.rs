@@ -402,6 +402,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::SystemModel::energies_hz;
     let _ = cudaq_pulse::system::SystemModel::levels_of;
     let _ = cudaq_pulse::system::SystemModel::transitions_hz;
+    let _ = cudaq_pulse::system::atom_array;
+    let _ = cudaq_pulse::system::cat_chain;
     let _ = cudaq_pulse::system::drift::ConstantRate::per;
     let _ = cudaq_pulse::system::drift::ConstantRate::sigma;
     let _ = cudaq_pulse::system::drift::Drift::laws;
@@ -419,6 +421,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::drift::RandomWalk::sigma;
     let _ = cudaq_pulse::system::drift::Telegraph::dwell_time;
     let _ = cudaq_pulse::system::drift::Telegraph::low_fraction;
+    let _ = cudaq_pulse::system::transmon_lattice;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::a;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::b;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::dressed_spectrum;
