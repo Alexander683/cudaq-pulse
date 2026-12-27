@@ -98,11 +98,11 @@ impl KernelBuilder<'_> {
             })
             .transpose()?;
 
-        let (carrier, drive, rate) = match shape {
+        let (carriers, drive, rate) = match shape {
             AreaShape::Drag { transition, .. } => self.drag_area_drive(line, transition)?,
             _ => {
-                let (carrier, drive) = self.linear_area_drive(line)?;
-                (carrier, drive, drive.scale)
+                let (carriers, drive) = self.linear_area_drive(line)?;
+                (carriers, drive, drive.scale)
             }
         };
         let explicit_ceiling = matches!(length, AreaLength::PeakCeiling(_));
@@ -116,9 +116,7 @@ impl KernelBuilder<'_> {
                 ));
             }
             AreaLength::Automatic => {
-                let ceiling = self
-                    .target
-                    .and_then(|target| target.drive_amplitude_limit(carrier));
+                let ceiling = self.area_amplitude_limit(&carriers);
                 let detuning = drive.anharmonicity_rad_per_ns.map(f64::abs);
                 if ceiling.is_none() && detuning.is_none() {
                     return Err(BuildError::Calibration(
@@ -171,7 +169,7 @@ impl KernelBuilder<'_> {
         let peak = ceiling
             .filter(|_| explicit_ceiling)
             .map(|ceiling| (amplitude.abs(), ceiling));
-        Ok(self.record_area_intent(waveform, carrier, rate, peak))
+        Ok(self.record_area_intent(waveform, carriers, rate, peak))
     }
 }
 

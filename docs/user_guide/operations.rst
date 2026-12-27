@@ -811,9 +811,10 @@ make it with ``tone=`` of the tone it is driven at.
    selected by ``transition_tone``. Play it on the same physical carrier
    with ``drive`` for the line's default tone or ``drive_with_tone`` for
    another transition. The recorder uses the ratio of the calibration rates
-   and retains the original duration. On a broadcast line, use
-   ``area_pulse_for_qudit`` with the physical qudit whose rotation you want
-   calibrated. The drive still reaches every qudit on the shared line.
+   and retains the original duration. An area pulse on a broadcast line
+   calibrates every qudit on that line when they share a Rabi rate. When
+   their rates differ, use ``area_pulse_for_qudit`` to choose whose rotation
+   to calibrate. The drive reaches every qudit on the shared line.
 
 Waveform Arithmetic
 -------------------

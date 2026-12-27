@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Record Python's explicit qudit selection on a broadcast area waveform."""
+"""Record Python's area calibration on a broadcast drive."""
 
 import json
 from pathlib import Path
@@ -14,21 +14,34 @@ GOLDEN = Path(__file__).with_name("waveform_area_broadcast.json")
 
 @pulse.kernel
 def rotate_on_broadcast(a, chosen):
-    line = get_drive_line(a)
+    line = get_drive_line(a, line="shared")
     envelope = gaussian(40, area=2.0, tone=line.tone, qudit=chosen)
     drive(line, envelope)
 
 
 @pulse.kernel
 def rotate_in_expanded_loop(a, chosen):
-    line = get_drive_line(a)
+    line = get_drive_line(a, line="shared")
     envelope = gaussian(40, area=2.0, tone=line.tone, qudit=chosen)
     for _ in range(3):
         envelope = -envelope
         drive(line, envelope)
 
 
-def system_description(shared_scale):
+@pulse.kernel
+def rotate_all(a, area: float, duration):
+    line = get_drive_line(a, line="shared")
+    drive(line, gaussian(duration, area=area, tone=line.tone))
+
+
+@pulse.kernel
+def rotate_subset(a):
+    shared = get_drive_line(a, line="shared")
+    direct = get_drive_line(a, line="direct")
+    drive(direct, gaussian(40, area=2.0, tone=shared.tone))
+
+
+def system_description(shared_scale, rates):
     broadcast = {"qudits": [0, 1], "name": "shared", "broadcast": True, "frequency_hz": 5.1e9}
     if shared_scale is not None:
         broadcast["amplitude_scale_rad_per_ns"] = shared_scale
@@ -41,7 +54,7 @@ def system_description(shared_scale):
             {
                 "index": carrier,
                 "frequency_hz": 5.0e9 + carrier * 0.1e9,
-                "anharmonicity_hz": -2.0e8,
+                "anharmonicity_hz": -1.0e8 if carrier == 1 else -2.0e8,
                 "t1_us": 0.0,
                 "t2_star_us": 0.0,
                 "drive": {
@@ -49,24 +62,25 @@ def system_description(shared_scale):
                     "amplitude_scale_rad_per_ns": rate,
                 },
             }
-            for carrier, rate in enumerate((0.5, 0.6, 0.7))
+            for carrier, rate in enumerate(rates)
         ],
         "control_system": {
             "controllers": [
                 {
-                    "drive_lines": [broadcast, 2],
+                    "drive_lines": [broadcast, {"qudit": 0, "name": "direct"}, 2],
                     "readout_lines": [0, 1, 2],
+                    "max_amplitude": 0.5,
                 }
             ]
         },
     }
 
 
-def describe_drives(lowered, selected):
+def describe_drives(lowered, selected=None):
     events = lowered.export_to_controller()["events"]
     return [
         {
-            "selected": selected,
+            **({"selected": selected} if selected is not None else {}),
             "members": event["qudits"],
             "frequency_hz": event["frequency_hz"],
             "duration": event["duration_cycles"],
@@ -81,8 +95,8 @@ def describe_drives(lowered, selected):
     ]
 
 
-def fixture(shared_scale):
-    source = system_description(shared_scale)
+def fixture(shared_scale, rates=(0.5, 0.6, 0.7)):
+    source = system_description(shared_scale, rates)
     system = pulse.QuantumSystem.from_dict(source)
     qudits = system.qudits
     compiled = pulse.compile(rotate_on_broadcast, quantum_system=system)
@@ -98,9 +112,37 @@ def fixture(shared_scale):
         rejected = str(error.code)
     else:
         raise AssertionError("an out-of-range broadcast selection unexpectedly compiled")
-    return {"system": source, "cases": cases, "expanded": expanded, "rejected": rejected}
+    implicit = []
+    implicit_rejected = None
+    together = pulse.compile(rotate_all, quantum_system=system)
+    try:
+        for area, duration in ((2.0, 40), (0.5, None), (25.0, None)):
+            (drive,) = describe_drives(together.lower(qudits[0], area, duration))
+            implicit.append({"area": area, "requested_duration": duration, "drive": drive})
+    except pulse.CompilationError as error:
+        assert not implicit and "rates on (0, 1) differ" in str(error), error
+        implicit_rejected = str(error.code)
+
+    subset_rejected = None
+    if implicit:
+        try:
+            rotate_subset.lower(qudits[0])
+        except pulse.CompilationError as error:
+            assert "rotation of qudits [0, 1]" in str(error), error
+            subset_rejected = str(error.code)
+        else:
+            raise AssertionError("a broadcast rotation unexpectedly played on one carrier")
+    return {
+        "system": source,
+        "cases": cases,
+        "expanded": expanded,
+        "rejected": rejected,
+        "implicit": implicit,
+        "implicit_rejected": implicit_rejected,
+        "subset_rejected": subset_rejected,
+    }
 
 
 if __name__ == "__main__":
-    data = [fixture(None), fixture(0.8)]
+    data = [fixture(None), fixture(0.8), fixture(None, (0.5, 0.5, 0.7))]
     GOLDEN.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")

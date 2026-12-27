@@ -18,15 +18,25 @@ struct Fixture {
     cases: Vec<Case>,
     expanded: Vec<Case>,
     rejected: String,
+    implicit: Vec<ImplicitCase>,
+    implicit_rejected: Option<String>,
+    subset_rejected: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Case {
-    selected: i64,
+    selected: Option<i64>,
     members: Vec<i64>,
     frequency_hz: f64,
     duration: i64,
     center_amplitude: f64,
+}
+
+#[derive(Deserialize)]
+struct ImplicitCase {
+    area: f64,
+    requested_duration: Option<i64>,
+    drive: Case,
 }
 
 #[kernel]
@@ -61,6 +71,34 @@ fn rotate_in_expanded_loop() {
         waveform = wf_neg(waveform)?;
         drive(&mut line, waveform)?;
     }
+}
+
+#[kernel]
+fn rotate_all(area: f64, length: AreaLength, with_tone: bool) {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut line = broadcast_drive_line(&[a, b])?;
+    let waveform = if with_tone {
+        area_pulse_with_tone(&line, line.tone(), AreaEnvelope::Gaussian, length, area)?
+    } else {
+        area_pulse(&line, AreaEnvelope::Gaussian, length, area)?
+    };
+    drive(&mut line, waveform)?;
+}
+
+#[kernel]
+fn rotate_subset() {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let shared = broadcast_drive_line(&[a, b])?;
+    let waveform = area_pulse(
+        &shared,
+        AreaEnvelope::Gaussian,
+        AreaLength::Fixed(40.into()),
+        2.0,
+    )?;
+    let mut direct = drive_line_named(&a, "direct")?;
+    drive(&mut direct, waveform)?;
 }
 
 fn check_drives(
@@ -101,7 +139,7 @@ fn broadcast_area_calibration_uses_the_selected_member() -> Result<(), Box<dyn s
         let target = system.target()?;
         let export = ExportOptions::new(system.name(), &target);
         for case in fixture.cases {
-            let kernel = rotate_on_broadcast(&target, case.selected)?;
+            let kernel = rotate_on_broadcast(&target, case.selected.expect("selected carrier"))?;
             let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
             check_drives(&program, &export, &[case])?;
         }
@@ -113,6 +151,36 @@ fn broadcast_area_calibration_uses_the_selected_member() -> Result<(), Box<dyn s
             rotate_on_broadcast(&target, 2).err(),
             Some(BuildError::InvalidInput(message))
                 if message.contains("does not reach the selected physical carrier")
+        ));
+
+        if let Some(error) = fixture.implicit_rejected {
+            assert_eq!(error, "wrong_argument");
+            assert!(fixture.implicit.is_empty());
+            for with_tone in [false, true] {
+                assert!(matches!(
+                    rotate_all(&target, 2.0, AreaLength::Fixed(40.into()), with_tone).err(),
+                    Some(BuildError::InvalidInput(message)) if message.contains("Rabi rates differ")
+                ));
+            }
+            continue;
+        }
+        for case in fixture.implicit {
+            let length = case
+                .requested_duration
+                .map_or(AreaLength::Automatic, |cycles| {
+                    AreaLength::Fixed(cycles.into())
+                });
+            for with_tone in [false, true] {
+                let kernel = rotate_all(&target, case.area, length.clone(), with_tone)?;
+                let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+                check_drives(&program, &export, std::slice::from_ref(&case.drive))?;
+            }
+        }
+        assert_eq!(fixture.subset_rejected.as_deref(), Some("wrong_argument"));
+        assert!(matches!(
+            rotate_subset(&target).err(),
+            Some(BuildError::InvalidInput(message))
+                if message.contains("reaching all its physical carriers")
         ));
     }
     Ok(())

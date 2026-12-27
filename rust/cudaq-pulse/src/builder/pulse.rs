@@ -14,6 +14,8 @@ use crate::{
     units::{Time, gaussian_area_ns},
 };
 
+use super::area_intent::{AreaCarriers, shared_area_calibration};
+
 mod area_shape;
 pub use area_shape::AreaShape;
 
@@ -71,9 +73,10 @@ pub enum AreaLength {
 }
 
 impl KernelBuilder<'_> {
-    /// Construct a resonant area pulse for a dedicated default physical drive.
+    /// Construct a resonant area pulse for the line's default drive.
     /// `area` is a signed rotation in radians. The result uses the line's
     /// linear Rabi rate and the envelope's area at unit amplitude.
+    /// Every carrier on a broadcast line must have the same effective Rabi rate.
     #[track_caller]
     pub fn area_pulse(
         &mut self,
@@ -82,11 +85,11 @@ impl KernelBuilder<'_> {
         length: AreaLength,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
-        self.record_linear_area_pulse(carrier, drive, drive.scale, envelope, length, area.into())
+        let (carriers, drive) = self.linear_area_drive(line)?;
+        self.record_linear_area_pulse(carriers, drive, drive.scale, envelope, length, area.into())
     }
 
-    /// Construct an area pulse calibrated for a drive tone of this physical carrier.
+    /// Construct an area pulse calibrated for a drive tone of this line.
     /// A different calibrated tone can consume the result at its own Rabi rate.
     #[track_caller]
     pub fn area_pulse_with_tone(
@@ -104,9 +107,8 @@ impl KernelBuilder<'_> {
             ));
         }
         let state = self.line_state(line.0)?;
-        let carrier = self.dedicated_area_carrier(state)?;
-        let (drive, rate) = self.area_drive_response(state, tone, carrier)?;
-        self.record_linear_area_pulse(carrier, drive, rate, envelope, length, area.into())
+        let (carriers, drive) = self.area_line_calibration(state, tone)?;
+        self.record_linear_area_pulse(carriers, drive, drive.scale, envelope, length, area.into())
     }
 
     /// Calibrate an area waveform for one physical carrier reached by a drive line.
@@ -126,13 +128,20 @@ impl KernelBuilder<'_> {
         self.check_scope(qudit.owner, qudit.scope)?;
         let state = self.line_state(line.0)?;
         let (drive, rate) = self.area_drive_response(state, line.tone(), qudit.index)?;
-        self.record_linear_area_pulse(qudit.index, drive, rate, envelope, length, area.into())
+        self.record_linear_area_pulse(
+            AreaCarriers::One(qudit.index),
+            drive,
+            rate,
+            envelope,
+            length,
+            area.into(),
+        )
     }
 
     #[track_caller]
     fn record_linear_area_pulse(
         &mut self,
-        carrier: i64,
+        carriers: AreaCarriers,
         drive: LinearDrive,
         rate: f64,
         envelope: AreaEnvelope,
@@ -171,7 +180,7 @@ impl KernelBuilder<'_> {
             AreaLength::PeakCeiling(peak) => {
                 self.solved_area(envelope, rate, Some(peak), 1.0, area)?
             }
-            AreaLength::Automatic => self.automatic_area(envelope, carrier, drive, rate, area)?,
+            AreaLength::Automatic => self.automatic_area(envelope, &carriers, drive, rate, area)?,
         };
         let peak = area_peak(&amplitude, explicit_ceiling)?;
         let waveform = match envelope {
@@ -197,7 +206,7 @@ impl KernelBuilder<'_> {
                 &[],
             ),
         }?;
-        Ok(self.record_area_intent(waveform, carrier, rate, peak))
+        Ok(self.record_area_intent(waveform, carriers, rate, peak))
     }
 
     /// Construct a Gaussian square for a signed rotation in radians.
@@ -221,7 +230,7 @@ impl KernelBuilder<'_> {
         sigma: Option<ShapeTime>,
         area: Expr,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let sigma = sigma
             .map(|sigma| self.gaussian_square_area_sigma(sigma))
             .transpose()?;
@@ -232,7 +241,7 @@ impl KernelBuilder<'_> {
             let edge = gaussian_square_edge(sigma)?.min(cycles / 2);
             let waveform =
                 self.record_gaussian_square_area(cycles, sigma, edge, drive.scale, area)?;
-            return Ok(self.record_area_intent(waveform, carrier, drive.scale, None));
+            return Ok(self.record_area_intent(waveform, carriers, drive.scale, None));
         }
 
         let detuning = drive.anharmonicity_rad_per_ns.map(f64::abs);
@@ -253,9 +262,7 @@ impl KernelBuilder<'_> {
         let (ceiling, explicit_ceiling) = match length {
             AreaLength::PeakCeiling(peak) => (Some(peak), Some(peak)),
             AreaLength::Automatic => {
-                let ceiling = self
-                    .target
-                    .and_then(|target| target.drive_amplitude_limit(carrier));
+                let ceiling = self.area_amplitude_limit(&carriers);
                 if ceiling.is_none() && detuning.is_none() {
                     return Err(BuildError::Calibration(
                         "automatic pulse area needs an anharmonicity or controller amplitude limit",
@@ -277,7 +284,7 @@ impl KernelBuilder<'_> {
             &[amplitude, sigma.into()],
             &[edge],
         )?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, peak))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, peak))
     }
 
     /// Solve the area of a fixed Gaussian-square pulse with explicit sigma and flat-top width.
@@ -290,7 +297,7 @@ impl KernelBuilder<'_> {
         width: impl Into<Duration>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let duration = duration.into();
         let width = width.into();
         self.warn_duration("gaussian_square", "duration", &duration);
@@ -310,7 +317,7 @@ impl KernelBuilder<'_> {
             drive.scale,
             area.into(),
         )?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, None))
     }
 
     #[track_caller]
@@ -478,7 +485,7 @@ impl KernelBuilder<'_> {
     ///
     /// The ceiling is a positive finite amplitude known during recording. The area can be a
     /// numeric kernel parameter. The duration rounds up to whole cycles, with a minimum of one
-    /// cycle. Sigma is one quarter of the duration. Use a dedicated default physical drive.
+    /// cycle. Sigma is one quarter of the duration.
     #[track_caller]
     pub fn drive_gaussian_area_with_ceiling(
         &mut self,
@@ -508,7 +515,7 @@ impl KernelBuilder<'_> {
         self.drive(line, envelope)
     }
 
-    /// Find a Gaussian for the default transition on a dedicated physical drive.
+    /// Find a Gaussian for the line's default transition.
     ///
     /// The target's anharmonicity and controller amplitude limit set the shortest
     /// allowable duration. Sigma is one quarter of the duration.
@@ -518,10 +525,10 @@ impl KernelBuilder<'_> {
         line: &DriveLine,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let (duration, amplitude, sigma) = self.automatic_area(
             AreaEnvelope::Gaussian,
-            carrier,
+            &carriers,
             drive,
             drive.scale,
             area.into(),
@@ -532,7 +539,7 @@ impl KernelBuilder<'_> {
             &[amplitude, sigma],
             &[],
         )?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, None))
     }
 
     /// Solve the amplitude for a fixed Gaussian with an explicit positive sigma.
@@ -544,7 +551,7 @@ impl KernelBuilder<'_> {
         sigma: impl Into<ShapeTime>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let (cycles, sigma) = self.fixed_area_shape("gaussian", duration.into(), sigma.into())?;
         let response =
             drive.scale * gaussian_area_ns(cycles as f64 / self.clock_ghz, sigma / self.clock_ghz);
@@ -555,7 +562,7 @@ impl KernelBuilder<'_> {
             &[amplitude, sigma.into()],
             &[],
         )?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, None))
     }
 
     /// Solve the amplitude for a fixed tanh ramp with an explicit positive sigma.
@@ -567,7 +574,7 @@ impl KernelBuilder<'_> {
         sigma: impl Into<ShapeTime>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let (cycles, sigma) = self.fixed_area_shape("tanh_ramp", duration.into(), sigma.into())?;
         let response = drive.scale * AreaEnvelope::TanhRamp.area_ns(cycles as f64, self.clock_ghz);
         let amplitude = fixed_area_amplitude(response, area.into())?;
@@ -577,7 +584,7 @@ impl KernelBuilder<'_> {
             &[amplitude, sigma.into()],
             &[],
         )?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, None))
     }
 
     /// Solve the amplitude for a fixed DRAG pulse with explicit sigma and beta.
@@ -594,7 +601,7 @@ impl KernelBuilder<'_> {
         beta: impl Into<ShapeTime>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, _, rate) = self.drag_area_drive(line, transition)?;
+        let (carriers, _, rate) = self.drag_area_drive(line, transition)?;
         let (cycles, sigma) = self.fixed_area_shape("drag", duration.into(), sigma.into())?;
         let beta = beta.into();
         self.warn_shape("drag", "beta", &beta);
@@ -615,10 +622,10 @@ impl KernelBuilder<'_> {
             &[],
         )?;
         envelope.has_imaginary = beta != 0.0;
-        Ok(self.record_area_intent(envelope, carrier, rate, None))
+        Ok(self.record_area_intent(envelope, carriers, rate, None))
     }
 
-    /// Find a DRAG envelope for a published transition on a dedicated physical drive.
+    /// Find a DRAG envelope for a published drive transition.
     ///
     /// Apply the result using the tone for that transition. The Gaussian part sets the
     /// bandwidth floor and the target's anharmonicity sets beta.
@@ -629,9 +636,9 @@ impl KernelBuilder<'_> {
         transition: [i64; 2],
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive, rate) = self.drag_area_drive(line, transition)?;
+        let (carriers, drive, rate) = self.drag_area_drive(line, transition)?;
         let (duration, amplitude, sigma) =
-            self.automatic_area(AreaEnvelope::Gaussian, carrier, drive, rate, area.into())?;
+            self.automatic_area(AreaEnvelope::Gaussian, &carriers, drive, rate, area.into())?;
         let beta = drive
             .anharmonicity_rad_per_ns
             .map_or(0.0, |alpha| -self.clock_ghz / alpha);
@@ -642,15 +649,28 @@ impl KernelBuilder<'_> {
             &[],
         )?;
         envelope.has_imaginary = beta != 0.0;
-        Ok(self.record_area_intent(envelope, carrier, rate, None))
+        Ok(self.record_area_intent(envelope, carriers, rate, None))
     }
 
     fn drag_area_drive(
         &self,
         line: &DriveLine,
         transition: [i64; 2],
-    ) -> BuildResult<(i64, LinearDrive, f64)> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+    ) -> BuildResult<(AreaCarriers, LinearDrive, f64)> {
+        let state = self.line_state(line.0)?;
+        if let Some(members) = self.area_broadcast_members(state) {
+            let drive = shared_area_calibration(members, |carrier| {
+                self.check_drag_area_transition(carrier, transition)?;
+                self.area_source_response(state, Some(transition), carrier)
+            })?;
+            return Ok((AreaCarriers::Several(members.into()), drive, drive.scale));
+        }
+        let (carriers, drive) = self.linear_area_drive(line)?;
+        self.check_drag_area_transition(carriers.as_slice()[0], transition)?;
+        Ok((carriers, drive, drive.rate(transition)))
+    }
+
+    fn check_drag_area_transition(&self, carrier: i64, transition: [i64; 2]) -> BuildResult<()> {
         let tones = self
             .target
             .and_then(|target| target.line_tones(carrier, LineRole::Drive))
@@ -662,7 +682,7 @@ impl KernelBuilder<'_> {
                 "the target does not publish the DRAG area pulse's transition",
             ));
         }
-        Ok((carrier, drive, drive.rate(transition)))
+        Ok(())
     }
 
     #[track_caller]
@@ -688,14 +708,12 @@ impl KernelBuilder<'_> {
     fn automatic_area(
         &self,
         envelope: AreaEnvelope,
-        carrier: i64,
+        carriers: &AreaCarriers,
         drive: LinearDrive,
         rate: f64,
         area: Expr,
     ) -> BuildResult<(Duration, Expr, Expr)> {
-        let ceiling = self
-            .target
-            .and_then(|target| target.drive_amplitude_limit(carrier));
+        let ceiling = self.area_amplitude_limit(carriers);
         if drive.anharmonicity_rad_per_ns.is_none() && ceiling.is_none() {
             return Err(BuildError::Calibration(
                 "automatic pulse area needs an anharmonicity or controller amplitude limit",
@@ -774,8 +792,11 @@ impl KernelBuilder<'_> {
         self.linear_area_drive(line).map(|(_, drive)| drive.scale)
     }
 
-    fn linear_area_drive(&self, line: &DriveLine) -> BuildResult<(i64, LinearDrive)> {
+    fn linear_area_drive(&self, line: &DriveLine) -> BuildResult<(AreaCarriers, LinearDrive)> {
         let state = self.line_state(line.0)?;
+        if self.area_broadcast_members(state).is_some() {
+            return self.area_line_calibration(state, line.tone());
+        }
         let (LineKind::Qudit(carrier, LineRole::Drive, 0), false) =
             (state.kind, state.custom_drive)
         else {
@@ -785,7 +806,7 @@ impl KernelBuilder<'_> {
         };
         self.target
             .and_then(|target| target.default_linear_drive(carrier))
-            .map(|drive| (carrier, drive))
+            .map(|drive| (AreaCarriers::One(carrier), drive))
             .ok_or(BuildError::Calibration(
                 "an area pulse needs the quantum system's linear Rabi rate on a physical carrier's default (0, 1) drive",
             ))
@@ -932,7 +953,7 @@ impl KernelBuilder<'_> {
     /// Sample an envelope on the drive's sample grid and scale it to a signed rotation.
     ///
     /// The sample callback takes the midpoint of each sample interval in kernel cycles.
-    /// The drive must be a dedicated default physical drive with a linear Rabi rate.
+    /// The drive must provide a linear Rabi rate.
     #[track_caller]
     pub fn custom_area(
         &mut self,
@@ -941,13 +962,13 @@ impl KernelBuilder<'_> {
         envelope: impl FnMut(f64) -> f64,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let duration = duration.into();
         self.warn_duration("custom", "duration", &duration);
         let cycles = self.known_duration(duration, 1)?;
         let ratio = self
             .target
-            .and_then(|target| target.line_grid(carrier, LineRole::Drive))
+            .and_then(|target| target.line_grid(carriers.as_slice()[0], LineRole::Drive))
             .map(|grid| grid.sample_rate)
             .filter(|ratio| ratio[0] != ratio[1])
             .map(|[numerator, denominator]| {
@@ -959,7 +980,7 @@ impl KernelBuilder<'_> {
             .transpose()?;
         let samples = sample_envelope(cycles, ratio, envelope)?;
         let waveform = self.record_custom_area(&samples, ratio, drive.scale, area.into())?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, None))
     }
 
     /// Reference a custom envelope defined by a symbol in the compiled module.
@@ -1019,7 +1040,7 @@ impl KernelBuilder<'_> {
         self.custom_samples_at_rate(samples, None)
     }
 
-    /// Scale real samples to a signed rotation on a dedicated linear drive.
+    /// Scale real samples to a signed rotation on a linear drive.
     ///
     /// Supply the samples-per-cycle ratio as a numerator and denominator, or pass
     /// `None` for one sample per kernel cycle.
@@ -1031,9 +1052,9 @@ impl KernelBuilder<'_> {
         sample_rate: Option<[i64; 2]>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carrier, drive) = self.linear_area_drive(line)?;
+        let (carriers, drive) = self.linear_area_drive(line)?;
         let waveform = self.record_custom_area(samples, sample_rate, drive.scale, area.into())?;
-        Ok(self.record_area_intent(waveform, carrier, drive.scale, None))
+        Ok(self.record_area_intent(waveform, carriers, drive.scale, None))
     }
 
     #[track_caller]
