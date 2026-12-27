@@ -82,3 +82,51 @@ def test_shared_standalone_unroll_oracle():
     structured = scheduled.export_to_controller(version=2)
     assert structured == expected["structured"]
     assert unroll(structured) == expected["flat"] == scheduled.export_to_controller()
+
+
+@pulse.classical(max_latency_ns=5)
+def decoder(measurement: pulse.Bits) -> pulse.Bits:
+    return measurement
+
+
+@pulse.kernel(unroll_threshold=0)
+def classical_probe(a):
+    drive_line = get_drive_line(a)
+    readout_line = get_readout_line(a)
+    for _ in range(2):
+        bit = readout(readout_line, square(16, 0.125))
+        answer = decoder.submit([bit]).result()
+        sync(readout_line, drive_line)
+        if answer[0]:
+            drive(drive_line, square(16, 0.25))
+        sync(readout_line, drive_line)
+
+
+@pulse.classical(max_latency_ns=5)
+def delay(measurement: pulse.Bits) -> float:
+    return 8.0 + measurement[0]
+
+
+@pulse.kernel(unroll_threshold=0)
+def segmented_probe(a):
+    drive_line = get_drive_line(a)
+    readout_line = get_readout_line(a)
+    for _ in range(8):
+        bit = readout(readout_line, square(16, 0.125))
+        cycles = delay.submit([bit]).result()
+        wait(drive_line, cycles, bounds=(4, 40))
+        drive(drive_line, square(16, 0.25))
+
+
+def test_classical_standalone_unroll_oracles():
+    system = pulse.quantum_system("transmon_surface17")
+    for filename, kernel in [
+        ("controller_unroll_classical.json", classical_probe),
+        ("controller_unroll_segments.json", segmented_probe),
+    ]:
+        path = Path(__file__).parent / "fixtures" / filename
+        expected = json.loads(path.read_bytes())
+        scheduled = pulse.compile(kernel, quantum_system=system).lower(system.qudits[0])
+        structured = scheduled.export_to_controller(version=2)
+        assert structured == expected["structured"]
+        assert unroll(structured) == expected["flat"] == scheduled.export_to_controller()

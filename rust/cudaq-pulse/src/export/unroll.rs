@@ -55,8 +55,9 @@ impl std::error::Error for UnrollError {
 /// Expand a concrete /2 program with fixed-period loops on drive and readout lines.
 /// Shared lines expand into separate flat handles for the carriers used by the
 /// program. Sample tables use whole samples per program cycle.
-/// Measurements used in branch conditions are renumbered for each iteration,
-/// and phase steps are applied in program order.
+/// Measurement and classical answer references are renumbered for each
+/// iteration, variable waits keep their segment placement, and phase steps
+/// are applied in program order.
 ///
 /// `max_events` bounds expansion. A /1 input is returned as a copy.
 pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
@@ -112,9 +113,14 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             "sample table does not match the waveform table",
         ));
     }
-    if !decoded.calls.is_empty() || decoded.segments.len() > 1 {
+    if decoded.segments.len() > 1
+        && decoded
+            .lines
+            .iter()
+            .any(|line| line.max_concurrent_tones.is_some())
+    {
         return Err(UnrollError::Unsupported(
-            "classical calls or variable schedule segments",
+            "variable schedule segments on shared lines",
         ));
     }
 
@@ -153,6 +159,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         lines,
         stack: Vec::new(),
         latest: vec![None; next_id],
+        segment_count: decoded.segments.len().max(1),
         branches: BTreeMap::new(),
         events: Vec::new(),
     };
@@ -314,7 +321,8 @@ struct Expansion<'a> {
     waveforms: Vec<FlatWaveform<'a>>,
     lines: FlatLines,
     stack: Vec<Round<'a>>,
-    latest: Vec<Option<usize>>,
+    latest: Vec<Option<(EventKind, usize)>>,
+    segment_count: usize,
     branches: BTreeMap<(usize, Vec<usize>), usize>,
     events: Vec<Value>,
 }
@@ -361,23 +369,15 @@ impl<'a> Expansion<'a> {
             .iter()
             .zip(event.wire["conditions"].as_array().into_iter().flatten())
             .map(|(condition, raw)| {
-                if condition.expression.is_some() || !condition.answers.is_empty() {
-                    return Err(UnrollError::Unsupported(
-                        "runtime expressions or answer conditions",
-                    ));
-                }
                 let readouts = condition
                     .readouts
                     .iter()
-                    .map(|&id| {
-                        self.latest
-                            .get(id)
-                            .copied()
-                            .flatten()
-                            .ok_or(UnrollError::Invalid(
-                                "branch references an unavailable readout",
-                            ))
-                    })
+                    .map(|&id| self.reference(id, EventKind::Readout))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let answers = condition
+                    .answers
+                    .iter()
+                    .map(|&id| self.reference(id, EventKind::Answer))
                     .collect::<Result<Vec<_>, _>>()?;
                 let rounds = self
                     .stack
@@ -397,23 +397,94 @@ impl<'a> Expansion<'a> {
                     .or_insert(next);
                 let mut flat = json!({
                     "branch": branch, "arm": condition.arm, "readouts": readouts,
-                    "answers": [], "test": condition.test,
+                    "answers": answers, "test": condition.test,
                 });
                 if let Some(result) = raw.get("result") {
                     flat["result"] = result.clone();
+                }
+                if let Some(expression) = raw.get("expression") {
+                    flat["expression"] = self.expression(expression)?;
                 }
                 Ok(flat)
             })
             .collect()
     }
 
+    fn reference(&self, id: usize, kind: EventKind) -> Result<usize, UnrollError> {
+        self.latest
+            .get(id)
+            .copied()
+            .flatten()
+            .filter(|&(found, _)| found == kind)
+            .map(|(_, index)| index)
+            .ok_or(UnrollError::Invalid(if kind == EventKind::Readout {
+                "branch references an unavailable readout"
+            } else {
+                "expression or branch references an unavailable classical answer"
+            }))
+    }
+
+    fn expression(&self, raw: &Value) -> Result<Value, UnrollError> {
+        if let Some(readout) = raw.get("readout") {
+            return Ok(json!({"readout": self.reference(event_id(readout)?, EventKind::Readout)?}));
+        }
+        if let Some(answer) = raw.get("answer") {
+            return Ok(json!({
+                "answer": self.reference(event_id(answer)?, EventKind::Answer)?,
+                "result": raw["result"],
+            }));
+        }
+        let Some(fields) = raw.as_object() else {
+            return Ok(raw.clone());
+        };
+        let mapped = fields
+            .iter()
+            .map(|(key, value)| {
+                let value = if matches!(key.as_str(), "of" | "terms") {
+                    Value::Array(
+                        array(value)?
+                            .iter()
+                            .map(|child| self.expression(child))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    )
+                } else {
+                    value.clone()
+                };
+                Ok((key.clone(), value))
+            })
+            .collect::<Result<serde_json::Map<_, _>, UnrollError>>()?;
+        Ok(Value::Object(mapped))
+    }
+
+    fn segment(&self, node: &Node<'_>) -> Result<usize, UnrollError> {
+        let mut segment = i64::try_from(node.event.segment.unwrap_or(0))
+            .map_err(|_| UnrollError::Invalid("segment index is too large"))?;
+        if let Some(steps) = node.wire.get("segment_step") {
+            for (round, step) in self.stack.iter().zip(array(steps)?) {
+                let step = step
+                    .as_i64()
+                    .ok_or(UnrollError::Invalid("invalid segment step"))?;
+                let offset = i64::try_from(round.offset)
+                    .ok()
+                    .and_then(|round| round.checked_mul(step))
+                    .ok_or(UnrollError::Invalid("segment step overflows"))?;
+                segment = segment
+                    .checked_add(offset)
+                    .ok_or(UnrollError::Invalid("segment step overflows"))?;
+            }
+        }
+        usize::try_from(segment)
+            .ok()
+            .filter(|&segment| segment < self.segment_count)
+            .ok_or(UnrollError::Invalid(
+                "event refers to an unknown timing segment",
+            ))
+    }
+
     fn event(&mut self, node: &Node<'_>, shift: i64) -> Result<(), UnrollError> {
         let event = node.event;
         let wire = node.wire;
-        if event.length.is_some()
-            || event.segment.unwrap_or(0) != 0
-            || wire.get("segment_step").is_some()
-            || wire.get("tone").is_some()
+        if wire.get("tone").is_some()
             || wire.get("frame_updates").is_some()
             || wire.get("symbols").is_some()
         {
@@ -425,7 +496,9 @@ impl<'a> Expansion<'a> {
             EventKind::Wait => "wait",
             EventKind::Sync => "sync",
             EventKind::ToneUpdate => "frame_update",
-            _ => return Err(UnrollError::Unsupported("classical call and answer events")),
+            EventKind::Call => "submit",
+            EventKind::Answer => "answer",
+            EventKind::Loop => unreachable!("loops expand before individual events"),
         };
         let start = event
             .start_cycles
@@ -446,20 +519,65 @@ impl<'a> Expansion<'a> {
                 "events that play on several carriers",
             ));
         }
-        let (line, qudit) = if event.kind == EventKind::Sync {
-            (None, None)
-        } else if let Some(line) = event.line {
-            let (handle, carrier) = self.lines.event(line, event.qudits.first().copied())?;
-            (Some(handle), Some(carrier))
-        } else {
-            return Err(UnrollError::Invalid("physical event has no line"));
+        let (line, qudit) = match event.kind {
+            EventKind::Sync => (Value::Null, None),
+            EventKind::Call | EventKind::Answer => {
+                let link = event
+                    .link
+                    .ok_or(UnrollError::Invalid("classical event has no link"))?;
+                (json!(link), Some(-1))
+            }
+            _ => {
+                let line = event
+                    .line
+                    .ok_or(UnrollError::Invalid("physical event has no line"))?;
+                let (handle, carrier) = self.lines.event(line, event.qudits.first().copied())?;
+                (json!(handle), Some(carrier))
+            }
         };
         let mut flat = json!({
             "index": self.events.len(), "kind": kind, "line": line, "qudit": qudit,
             "start_cycles": start, "duration_cycles": event.duration_cycles,
-            "end_cycles": end, "iteration": iteration, "segment": 0,
+            "end_cycles": end, "iteration": iteration, "segment": self.segment(node)?,
             "conditions": self.conditions(node)?,
         });
+        if let Some(length) = wire.get("length") {
+            flat["length"] = self.expression(length)?;
+            flat["min_cycles"] = json!(event.min_cycles);
+            flat["max_cycles"] = json!(event.max_cycles);
+        }
+        if let Some(operands) = wire.get("operands") {
+            let operands = array(operands)?
+                .iter()
+                .map(|operand| self.expression(operand))
+                .collect::<Result<Vec<_>, _>>()?;
+            flat["operands"] = Value::Array(operands);
+        }
+        if matches!(event.kind, EventKind::Call | EventKind::Answer) {
+            flat["link"] = flat["line"].clone();
+            let function = event
+                .function
+                .as_deref()
+                .ok_or(UnrollError::Invalid("classical event has no function"))?;
+            flat["function"] = json!(function);
+            if let Some(controller) = wire.get("controller") {
+                flat["controller"] = controller.clone();
+            }
+            if event.kind == EventKind::Call {
+                let measurements = array(&wire["measurements"])?
+                    .iter()
+                    .map(|readout| self.reference(event_id(readout)?, EventKind::Readout))
+                    .collect::<Result<Vec<_>, _>>()?;
+                flat["measurements"] = json!(measurements);
+            } else {
+                let wait = event
+                    .wait
+                    .as_deref()
+                    .ok_or(UnrollError::Invalid("classical answer has no wait mode"))?;
+                flat["wait"] = json!(wait);
+                flat["timeout_ns"] = json!(event.timeout_ns);
+            }
+        }
         if let Some(slot) = event.tone_slot {
             flat["tone_slot"] = json!(slot);
         }
@@ -486,11 +604,8 @@ impl<'a> Expansion<'a> {
             flat["frequency_hz"] = json!(tone.frequency_hz);
             flat["phase_rad"] = json!(phase);
             if event.kind == EventKind::ToneUpdate {
-                if !matches!(event.value, Some(super::Expression::Scalar(_))) {
-                    return Err(UnrollError::Unsupported("runtime frame changes"));
-                }
                 flat["op"] = wire["op"].clone();
-                flat["value"] = wire["value"].clone();
+                flat["value"] = self.expression(&wire["value"])?;
             } else {
                 let waveform = event
                     .waveform
@@ -503,12 +618,19 @@ impl<'a> Expansion<'a> {
                 }
             }
         }
-        if event.kind == EventKind::Readout {
-            self.latest[node.id] = Some(self.events.len());
+        if matches!(event.kind, EventKind::Readout | EventKind::Answer) {
+            self.latest[node.id] = Some((event.kind, self.events.len()));
         }
         self.events.push(flat);
         Ok(())
     }
+}
+
+fn event_id(value: &Value) -> Result<usize, UnrollError> {
+    value
+        .as_u64()
+        .and_then(|id| usize::try_from(id).ok())
+        .ok_or(UnrollError::Invalid("invalid event reference"))
 }
 
 fn invalid_time() -> UnrollError {

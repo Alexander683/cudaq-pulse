@@ -87,3 +87,37 @@ fn shared_line_handles_and_sync_references_match_python() {
     .unwrap();
     assert_eq!(unroll(&fixture["structured"], 6).unwrap(), fixture["flat"]);
 }
+
+#[test]
+fn bounded_classical_calls_and_answer_branches_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_classical.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    assert_eq!(unroll(&structured, 12).unwrap(), fixture["flat"]);
+    structured["events"][0]["body"][4]["conditions"][0]["answers"] = json!([1]);
+    assert!(matches!(
+        unroll(&structured, 12),
+        Err(UnrollError::Invalid(
+            "expression or branch references an unavailable classical answer"
+        ))
+    ));
+}
+
+#[test]
+fn variable_waits_and_loop_segment_steps_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_segments.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    assert_eq!(unroll(&structured, 40).unwrap(), fixture["flat"]);
+    structured["events"][0]["body"][0]["segment_step"] = json!([999]);
+    assert!(matches!(
+        unroll(&structured, 40),
+        Err(UnrollError::Invalid(
+            "event refers to an unknown timing segment"
+        ))
+    ));
+}
