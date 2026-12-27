@@ -19,8 +19,8 @@ use crate::{
 
 /// Record a fill using the supplied target, physical carrier, and window length in cycles.
 /// A bare `#[kernel]` function taking `(carrier: i64, window_cycles: i64)` fits this callback.
-/// The returned kernel must use that target and fit fixed drives and waits on the carrier's
-/// drive line within the window.
+/// The returned kernel must use that target and fit fixed drives and waits within the
+/// window. It may use other ordinary drive lines that stay idle throughout the window.
 pub type IdleFill<'a> =
     dyn for<'target> Fn(&'target Target, i64, i64) -> BuildResult<Kernel<'target>> + 'a;
 
@@ -49,7 +49,7 @@ pub struct IdleReplacement<'a> {
     pub leading: bool,
     /// Include intervals that end with the program.
     pub trailing: bool,
-    /// A flat sequence of drives on the qudit's own tone, with optional waits.
+    /// Fixed drives on each selected line's own tone, with optional waits.
     pub fill: Option<&'a IdleFill<'a>>,
 }
 
@@ -95,6 +95,10 @@ pub enum IdleWindowStatus {
     Trailing,
     /// The callback produced no drives.
     EmptyFill,
+    /// Another carrier used by the fill is busy during part of the window.
+    OtherCarrierBusy(i64),
+    /// The window shares a drive line's idle interval with another fill.
+    ConflictingFill(i64),
 }
 
 /// A zero-based stagger colour and the number of colours used by the rule.
@@ -178,6 +182,7 @@ struct RecordedFill {
     start_cycles: i64,
     end_cycles: i64,
     drives: usize,
+    other_qudits: BTreeSet<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -267,7 +272,7 @@ impl Scheduled {
         }
         let duration = self.duration_cycles()?;
         let authored = self.module.site_tree()?;
-        let intervals = flat_idle_intervals(&authored, min_cycles, qudits)?;
+        let intervals = flat_idle_intervals(&authored, min_cycles, None)?;
         let colours = staggered
             .map(|(system, staggered)| {
                 let allowed = authored
@@ -284,7 +289,12 @@ impl Scheduled {
         let syncs = drive_syncs(&authored)?;
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
-        for span in intervals {
+        let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
+        for span in intervals
+            .iter()
+            .copied()
+            .filter(|span| qudits.is_none_or(|carriers| carriers.contains(&span.qudit)))
+        {
             let rule = by_qudit.get(&span.qudit).copied().unwrap_or(first);
             let colour = colours.as_ref().map(|colours| IdleColour {
                 index: colours.carriers[&span.qudit],
@@ -315,7 +325,7 @@ impl Scheduled {
                 if end - interval.start_cycles < rule.threshold_cycles {
                     continue;
                 }
-                let (status, placement) = match fill {
+                let (mut status, mut placement) = match fill {
                     _ if leading && !rule.leading => (IdleWindowStatus::Leading, None),
                     _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None),
                     None => (IdleWindowStatus::NoFill, None),
@@ -324,15 +334,32 @@ impl Scheduled {
                         None => (IdleWindowStatus::EmptyFill, None),
                     },
                 };
+                if let Some(fill) = &placement {
+                    if let Err(busy) = claim_fill_lines(
+                        windows.len(),
+                        interval,
+                        fill,
+                        &intervals,
+                        &syncs,
+                        &mut claims,
+                    ) {
+                        status = IdleWindowStatus::OtherCarrierBusy(busy);
+                        placement = None;
+                    }
+                }
                 windows.push(IdleWindow {
                     interval,
                     status,
                     fill_start_cycles: placement.as_ref().map(|fill| fill.start_cycles),
                     colour: placement.as_ref().and(colour),
                 });
-                recorded.extend(placement);
+                if let Some(fill) = placement {
+                    recorded.push((windows.len() - 1, fill));
+                }
             }
         }
+        reject_shared_fills(claims, &mut windows);
+        recorded.retain(|(index, _)| windows[*index].status == IdleWindowStatus::Filled);
         if recorded.is_empty() {
             return Ok(IdleOutcome {
                 schedule: self.clone(),
@@ -341,7 +368,7 @@ impl Scheduled {
         }
         let inputs: Vec<_> = recorded
             .iter()
-            .map(|fill| FlatIdleFill {
+            .map(|(_, fill)| FlatIdleFill {
                 bytes: &fill.bytes,
                 qudit: fill.qudit,
                 start_cycles: fill.start_cycles,
@@ -359,7 +386,7 @@ impl Scheduled {
             TargetControllerLimits::for_target(target).as_ref(),
         )?;
         let replaced = schedule.module.site_tree()?;
-        let filled_drives = recorded.iter().map(|fill| fill.drives).sum();
+        let filled_drives = recorded.iter().map(|(_, fill)| fill.drives).sum();
         if schedule.duration_cycles()? != duration
             || !authored_stays(&authored, &replaced, filled_drives)
             || !pulses_stay(&self.detail()?, &schedule.detail()?, filled_drives)
@@ -369,6 +396,80 @@ impl Scheduled {
             ));
         }
         Ok(IdleOutcome { schedule, windows })
+    }
+}
+
+fn claim_fill_lines(
+    window: usize,
+    anchor: IdleInterval,
+    fill: &RecordedFill,
+    available: &[IdleInterval],
+    syncs: &BTreeMap<i64, BTreeSet<i64>>,
+    claims: &mut BTreeMap<i64, Vec<(usize, IdleInterval)>>,
+) -> Result<(), i64> {
+    let mut companions = Vec::with_capacity(fill.other_qudits.len());
+    for &qudit in &fill.other_qudits {
+        let start = available
+            .partition_point(|span| (span.qudit, span.end_cycles) <= (qudit, anchor.start_cycles));
+        let Some(mut span) = available.get(start).copied().filter(|span| {
+            span.qudit == qudit
+                && span.start_cycles <= anchor.start_cycles
+                && span.end_cycles >= anchor.end_cycles
+        }) else {
+            return Err(qudit);
+        };
+        if let Some(syncs) = syncs.get(&qudit) {
+            if syncs
+                .range((Excluded(anchor.start_cycles), Excluded(anchor.end_cycles)))
+                .next()
+                .is_some()
+            {
+                return Err(qudit);
+            }
+            if let Some(&start) = syncs.range(..=anchor.start_cycles).next_back() {
+                span.start_cycles = span.start_cycles.max(start);
+            }
+            if let Some(&end) = syncs.range(anchor.end_cycles..).next() {
+                span.end_cycles = span.end_cycles.min(end);
+            }
+        }
+        companions.push(span);
+    }
+    for interval in std::iter::once(anchor).chain(companions) {
+        claims
+            .entry(interval.qudit)
+            .or_default()
+            .push((window, interval));
+    }
+    Ok(())
+}
+
+fn reject_shared_fills(
+    claims: BTreeMap<i64, Vec<(usize, IdleInterval)>>,
+    windows: &mut [IdleWindow],
+) {
+    for (qudit, mut uses) in claims {
+        uses.sort_unstable_by_key(|(_, span)| span.start_cycles);
+        for (position, &(first, left)) in uses.iter().enumerate() {
+            for &(second, _) in uses[position + 1..]
+                .iter()
+                .take_while(|(_, right)| right.start_cycles < left.end_cycles)
+            {
+                let first_borrows = windows[first].interval.qudit != qudit;
+                let second_borrows = windows[second].interval.qudit != qudit;
+                for index in [
+                    second_borrows.then_some(first),
+                    first_borrows.then_some(second),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    windows[index].status = IdleWindowStatus::ConflictingFill(qudit);
+                    windows[index].fill_start_cycles = None;
+                    windows[index].colour = None;
+                }
+            }
+        }
     }
 }
 
@@ -463,6 +564,7 @@ fn record(
     }
     let tree = donor.module.site_tree()?;
     let mut drives = 0;
+    let mut carriers = BTreeSet::new();
     for site in &tree.sites {
         let operation = site
             .operation
@@ -477,23 +579,29 @@ fn record(
             ));
         }
         let line = site.line.and_then(|index| tree.lines.get(index));
-        if line.is_none_or(|line| line.role != SiteLineRole::Drive || line.carrier != Some(carrier))
-        {
+        let Some(qudit) = line
+            .filter(|line| line.role == SiteLineRole::Drive)
+            .and_then(|line| line.carrier)
+        else {
             return Err(IdleReplacementError::InvalidFill(
-                "an idle fill must use its selected carrier's drive line",
+                "an idle fill must use ordinary drive lines",
             ));
-        }
+        };
+        carriers.insert(qudit);
         drives += usize::from(operation == "drive");
+    }
+    if !carriers.remove(&carrier) && !carriers.is_empty() {
+        return Err(IdleReplacementError::InvalidFill(
+            "an idle fill must use its selected carrier's drive line",
+        ));
     }
     if drives == 0 {
         return Ok(None);
     }
-    let grid = target
-        .line_grid(carrier, LineRole::Drive)
-        .map_or(1, |line| line.grid_cycles.max(1));
-    let grid = i64::try_from(grid).map_err(|_| {
-        IdleReplacementError::InvalidFill("the fill line grid is outside the program cycle range")
-    })?;
+    let grid = common_fill_grid(
+        target,
+        std::iter::once(carrier).chain(carriers.iter().copied()),
+    )?;
     let slack = length - fill_duration;
     let extra = match align {
         IdleAlign::Start => 0,
@@ -506,7 +614,26 @@ fn record(
         start_cycles: interval.start_cycles + extra,
         end_cycles: interval.end_cycles,
         drives,
+        other_qudits: carriers,
     }))
+}
+
+fn common_fill_grid(target: &Target, carriers: impl Iterator<Item = i64>) -> IdleResult<i64> {
+    let invalid = || {
+        IdleReplacementError::InvalidFill("the fill line grid is outside the program cycle range")
+    };
+    let mut grid = 1_u64;
+    for carrier in carriers {
+        let stride = target
+            .line_grid(carrier, LineRole::Drive)
+            .map_or(1, |line| line.grid_cycles.max(1));
+        let (mut a, mut b) = (grid, stride);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        grid = (grid / a).checked_mul(stride).ok_or_else(invalid)?;
+    }
+    i64::try_from(grid).map_err(|_| invalid())
 }
 
 fn authored_stays(before: &SiteTree, after: &SiteTree, added_drives: usize) -> bool {
