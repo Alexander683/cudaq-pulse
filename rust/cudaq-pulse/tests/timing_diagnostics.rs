@@ -7,6 +7,39 @@ use cudaq_pulse::{ErrorCode, ErrorKind, Module, NativeError, ReadOptions, Schedu
 
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
 
+#[cfg(feature = "macros")]
+#[test]
+fn kernel_limit_cycles_reports_declared_duration_error() {
+    use cudaq_pulse::{BuildResult, CompileOptions, Target, compile, kernel};
+
+    #[kernel]
+    fn run() -> BuildResult<()> {
+        limit_cycles(100)?;
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        drive(&mut line, square(80, 0.1)?)?;
+        drive(&mut line, square(80, 0.1)?)
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = run(&target).unwrap();
+    let Err(error) = compile(&kernel, &CompileOptions::default()) else {
+        panic!("a 160-cycle kernel must exceed its declared 100-cycle budget");
+    };
+    assert_eq!(error.kind(), ErrorKind::Timing);
+    assert_eq!(error.error_code(), Some(ErrorCode::Timing));
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    assert_eq!(
+        error.to_string(),
+        oracle["compile_duration_budget"]["message"]
+            .as_str()
+            .unwrap()
+    );
+}
+
 #[test]
 fn schedule_duration_budget_matches_python() {
     let program = br#"
