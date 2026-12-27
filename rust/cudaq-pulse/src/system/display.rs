@@ -41,17 +41,13 @@ impl Display for Register<'_> {
 
 impl Display for QuditHandle<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let system = self.system();
-        let carrier = self.carrier();
-        let logical = system
-            .layout()
-            .iter()
-            .position(|candidate| *candidate == carrier)
-            .ok_or(fmt::Error)?;
         write!(
             f,
-            "<Qudit {logical} -> qudit {carrier} of {}>",
-            system.name()
+            "<Qudit {} -> {} {} of {}>",
+            self.logical(),
+            self.carrier_kind(),
+            self.carrier(),
+            self.system().name(),
         )
     }
 }

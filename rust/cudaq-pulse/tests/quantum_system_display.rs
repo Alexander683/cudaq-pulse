@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::system::QuantumSystem;
+use cudaq_pulse::system::{Frequency, QuantumSystem};
 use serde_json::{Value, json};
 
 #[test]
@@ -52,6 +52,54 @@ fn quantum_system_display_uses_the_logical_layout() {
             expected[case].as_str().unwrap(),
             "{case}"
         );
+    }
+
+    let offset = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/offset.system.json"
+    ))
+    .unwrap();
+    let shared = QuantumSystem::from_dict(&offset).unwrap();
+    let atom = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/neutral-atom.system.json"
+    ))
+    .unwrap();
+    let local = QuantumSystem::from_dict(&atom).unwrap();
+    for (case, owner, index) in [
+        ("registered qudit handle", &registered, 3),
+        ("qudit handle in a subset layout", &subset, -1),
+        ("qudit with a shared frequency reference", &shared, 0),
+        ("qudit with its own carrier frequency", &local, 0),
+    ] {
+        let qudit = owner.qudit_handle(index).unwrap();
+        let row = &expected["qudit handle attributes"][case];
+        assert_eq!(qudit.carrier(), row["index"].as_i64().unwrap(), "{case}");
+        assert_eq!(
+            qudit.logical() as u64,
+            row["logical"].as_u64().unwrap(),
+            "{case}"
+        );
+        assert_eq!(
+            qudit.carrier_kind(),
+            row["carrier"].as_str().unwrap(),
+            "{case}"
+        );
+        assert!(std::ptr::eq(qudit.system(), owner), "{case}");
+        assert_eq!(
+            qudit.system().name(),
+            row["system"].as_str().unwrap(),
+            "{case}"
+        );
+        let (frame, hz) = match qudit.dressed_frequency() {
+            Frequency::Absolute(hz) => ("absolute", Some(hz)),
+            Frequency::Offset(hz) => ("shared_reference", Some(hz)),
+            Frequency::OwnCarrier => ("own_carrier", None),
+        };
+        assert_eq!(frame, row["frame"].as_str().unwrap(), "{case}");
+        match (hz, row["hz"].as_f64()) {
+            (Some(actual), Some(expected)) => assert!((actual - expected).abs() < 1e-5, "{case}"),
+            (None, None) => (),
+            _ => panic!("frequency presence differs for {case}"),
+        }
     }
 }
 

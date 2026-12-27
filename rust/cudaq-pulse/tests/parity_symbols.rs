@@ -265,6 +265,11 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::residual_zz;
     let _ = cudaq_pulse::system::QuantumSystem::sites;
     let _ = cudaq_pulse::system::QuantumSystem::zones;
+    let _ = cudaq_pulse::system::QuditHandle::carrier;
+    let _ = cudaq_pulse::system::QuditHandle::carrier_kind;
+    let _ = cudaq_pulse::system::QuditHandle::dressed_frequency;
+    let _ = cudaq_pulse::system::QuditHandle::logical;
+    let _ = cudaq_pulse::system::QuditHandle::system;
     let _ = cudaq_pulse::system::SystemError::Definition;
     let _ = cudaq_pulse::system::SystemError::InvalidType;
     let _ = cudaq_pulse::system::SystemError::NoProcessSystem;

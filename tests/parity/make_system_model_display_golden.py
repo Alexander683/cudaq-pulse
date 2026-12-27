@@ -53,10 +53,39 @@ def run():
         "physical qudit with an offset": pulse.QuantumSystem.from_dict(offset).physical_qudits[0],
         "inline system with a subset of carriers": subset,
     }
-    values = {name: str(model) for name, model in cases.items()}
+    handle_cases = {
+        "registered qudit handle": registered.qudits[3],
+        "qudit handle in a subset layout": subset.qudits[-1],
+        "qudit with a shared frequency reference": pulse.QuantumSystem.from_dict(offset).qudits[0],
+        "qudit with its own carrier frequency": pulse.QuantumSystem.from_dict(atom).qudits[0],
+    }
+    values = {
+        **{name: str(model) for name, model in cases.items()},
+        "qudit handle attributes": {
+            name: handle_attributes(qudit) for name, qudit in handle_cases.items()
+        },
+    }
     Path(__file__).with_name("system_model_display.json").write_text(
         json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+
+
+def handle_attributes(qudit):
+    frequency = qudit.dressed_frequency_hz
+    if frequency is None:
+        frame = "own_carrier"
+    elif isinstance(frequency, Offset):
+        frame = "shared_reference"
+    else:
+        frame = "absolute"
+    return {
+        "index": qudit.index,
+        "logical": qudit.logical,
+        "carrier": qudit.carrier,
+        "system": qudit.quantum_system.name,
+        "frame": frame,
+        "hz": None if frequency is None else float(frequency),
+    }
 
 
 if __name__ == "__main__":
