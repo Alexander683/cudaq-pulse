@@ -93,15 +93,13 @@
 #include "cudaq-pulse/Analysis/Untimed.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
+#include "cudaq-pulse/Transforms/Passes.h"
 
 #include <atomic>
 #include <map>
 #include <tuple>
 
 namespace pulse {
-/// See cudaq-pulse/Transforms/Passes.h.
-bool resultWaitsNoted();
-void noteResultWaits();
 /// The loops of `function`, scheduled, in which a tone change made
 /// once its value is in (an answer, or an outcome `latency` cycles after
 /// its readout ends) is at no one start and period: the value is in later
@@ -17188,7 +17186,7 @@ static int64_t programLength(mlir::func::FuncOp function,
 /// The longest program a schedule counts, in cycles, as building the module
 /// checks it before its lines are delayed; a delay is at most as long, so
 /// the delayed length does not overflow.
-constexpr int64_t kLongestProgram = int64_t(1) << 60;
+constexpr int64_t kLongestProgram = pulse::kScheduleCycleLimit;
 
 /// Fail if the line delays of `clocks` take the scheduled `function` past
 /// kLongestProgram.

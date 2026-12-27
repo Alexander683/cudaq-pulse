@@ -93,6 +93,30 @@ CQP_API cqp_status cqp_module_schedule(cqp_module module,
 CQP_API cqp_status cqp_module_schedule_with_placed(
     cqp_module module, const cqp_schedule_options *options, cqp_module *placed);
 
+typedef enum {
+  CQP_RESULT_WAIT_DRIVE = 0,
+  CQP_RESULT_WAIT_READOUT = 1,
+  CQP_RESULT_WAIT_OTHER = 2
+} cqp_result_wait_line_kind;
+
+typedef struct {
+  int64_t readout_operation;
+  /* One cqp_result_wait_line_kind, validated even for foreign callers. */
+  uint32_t line_kind;
+  int64_t qudit;
+  int64_t cycles;
+} cqp_result_wait;
+
+/* Clone an unscheduled module, assign transport operation IDs and replace
+ * its per-line result waits. A wait's cycles are relative to readout end,
+ * in program cycles. The qudit is -1 for other lines without a carrier.
+ * Pass zero waits to assign IDs for the first scheduled export.
+ * The caller owns the returned unscheduled module. */
+CQP_API cqp_status cqp_module_with_result_waits(cqp_module module,
+                                                const cqp_result_wait *waits,
+                                                size_t wait_count,
+                                                cqp_module *out);
+
 /* Apply named replacements to a placed snapshot with unchanged timing.
  * Success with *out == NULL means the replacement needs rescheduling.
  * Both input modules must belong to the same loader context. */
