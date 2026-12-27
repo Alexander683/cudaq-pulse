@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, PulseKind, Target,
-    compile, kernel,
+    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, LoopMode, PulseKind,
+    Target, compile, kernel,
 };
 
 fn target() -> Target {
@@ -142,4 +142,46 @@ fn waits_and_pulses_keep_both_python_branch_arms() {
     assert_eq!((wait.index, wait.start_cycles), (2, Some(32)));
     assert_eq!((positive.index, positive.start_cycles), (3, Some(40)));
     assert_eq!((negative.index, negative.start_cycles), (4, Some(32)));
+}
+
+#[test]
+fn recorded_waits_and_pulses_keep_their_python_iteration_coordinates() {
+    #[kernel]
+    fn repeated() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        repeat(0..3, LoopMode::Recorded, {
+            drive(&mut d, square(20, 0.2)?)?;
+            shift_phase(d.tone(), -0.25)?;
+            wait(&mut d, 4)?;
+        })?;
+    }
+
+    let detail = compile(&repeated(&target()).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap()
+        .detail()
+        .unwrap();
+    let mut events = detail.events();
+    for iteration in 0..3 {
+        let Some(DetailEvent::Pulse(pulse)) = events.next() else {
+            panic!("round {iteration} is missing its pulse");
+        };
+        let Some(DetailEvent::Wait(wait)) = events.next() else {
+            panic!("round {iteration} is missing its wait");
+        };
+        assert_eq!(pulse.iteration, [iteration]);
+        assert_eq!(wait.iteration, [iteration]);
+        assert_eq!(pulse.start_cycles, Some(24 * iteration));
+        assert_eq!(wait.start_cycles, Some(24 * iteration + 20));
+        assert_eq!(pulse.phase_rad, Some(-0.25 * iteration as f64));
+    }
+    let Some(DetailEvent::ToneChange(change)) = events.next() else {
+        panic!("the retained loop is missing its final tone change");
+    };
+    assert!(change.iteration.is_empty());
+    assert_eq!(change.start_cycles, Some(68));
+    assert_eq!(change.phase_rad, Some(-0.75));
+    assert!(events.next().is_none());
 }
