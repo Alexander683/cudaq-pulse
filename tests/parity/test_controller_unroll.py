@@ -45,20 +45,24 @@ def test_standalone_unroll_oracle():
 
 
 @pytest.mark.parametrize(
-    "name",
+    ("name", "case"),
     [
-        "controller_unroll",
-        "controller_unroll_classical",
-        "controller_unroll_sampled",
-        "controller_unroll_segments",
-        "controller_unroll_symbols",
+        ("controller_unroll", None),
+        ("controller_unroll_classical", None),
+        ("controller_unroll_sampled", None),
+        ("controller_unroll_segments", None),
+        ("controller_unroll_symbols", None),
+        ("controller_unroll_runtime", "waveform"),
+        ("controller_unroll_runtime", "frame"),
     ],
 )
-def test_native_standalone_unroll_matches_the_python_reference(name):
+def test_native_standalone_unroll_matches_the_python_reference(name, case):
     from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
 
     path = Path(__file__).parent / "fixtures" / f"{name}.json"
     expected = json.loads(path.read_bytes())
+    if case is not None:
+        expected = expected[case]
     structured, flat = expected["structured"], expected["flat"]
     actual = _controller_unroll_canonical(structured, len(flat["events"]))
     assert (

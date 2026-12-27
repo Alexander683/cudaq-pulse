@@ -131,6 +131,7 @@ struct Waveform {
   Value tree;
   Value amplitude;
   const Value *samples;
+  bool runtime;
 };
 
 Value flatSampleRate(const Value &document) {
@@ -147,19 +148,30 @@ Value flatSampleRate(const Value &document) {
   return rate;
 }
 
-void requireStaticWaveform(const Value &tree) {
+bool normalizeWaveform(Value &tree) {
   if (isNull(tree))
-    return;
-  object(tree);
-  if (tree.find("runtime"))
-    throw UnrollUnsupported("unroll() does not yet handle runtime waveforms");
-  if (const auto *parameters = tree.find("params"))
-    for (const auto &[name, value] : object(*parameters))
-      if (std::holds_alternative<Value::Object>(value.data))
-        throw UnrollUnsupported(
-            "unroll() does not yet handle runtime waveforms");
-  for (const auto &child : items(tree, "of"))
-    requireStaticWaveform(child);
+    return false;
+  Value runtime = Value::Object{};
+  if (const auto *operands = tree.find("runtime"))
+    runtime = *operands;
+  if (auto *params = tree.find("params")) {
+    for (const auto &[name, value] : object(*params))
+      if (std::holds_alternative<Value::Object>(value.data) &&
+          !runtime.find(name))
+        runtime.set(name, value);
+    for (const auto &[name, value] : object(runtime))
+      if (auto *parameter = params->find(name))
+        *parameter = Value();
+  }
+  bool hasRuntime = !object(runtime).empty();
+  if (hasRuntime)
+    tree.set("runtime", std::move(runtime));
+  if (auto *children = tree.find("of")) {
+    array(*children);
+    for (auto &child : std::get<Value::Array>(children->data))
+      hasRuntime |= normalizeWaveform(child);
+  }
+  return hasRuntime;
 }
 
 std::vector<Waveform> flatWaveforms(const Value &document) {
@@ -172,7 +184,6 @@ std::vector<Waveform> flatWaveforms(const Value &document) {
   std::vector<Waveform> result;
   result.reserve(wires.size());
   for (const auto &wire : wires) {
-    requireStaticWaveform(wire);
     Value tree;
     if (!isNull(wire)) {
       Value::Object fields;
@@ -181,9 +192,10 @@ std::vector<Waveform> flatWaveforms(const Value &document) {
           fields.emplace_back(name, value);
       tree = std::move(fields);
     }
+    const bool runtime = normalizeWaveform(tree);
     auto amplitude = waveformAmplitude(tree);
     const auto *sample = table ? &(*table)[result.size()] : nullptr;
-    result.push_back({std::move(tree), std::move(amplitude), sample});
+    result.push_back({std::move(tree), std::move(amplitude), sample, runtime});
   }
   return result;
 }
@@ -241,9 +253,17 @@ public:
     return std::move(events);
   }
 
+  Value finalFrames(const Value &source) {
+    auto result = array(source);
+    for (auto &frame : result)
+      if (const auto *updates = frame.find("frame_updates"))
+        frame.set("frame_updates", frameUpdates(*updates, 0));
+    return result;
+  }
+
 private:
   std::span<const Scope> rounds() const {
-    return std::span<const Scope>(scopes).subspan(1);
+    return std::span<const Scope>(scopes).subspan(scopes.empty() ? 0 : 1);
   }
 
   Value reference(const Value &id, std::string_view kind) const {
@@ -281,6 +301,15 @@ private:
     return resolved;
   }
 
+  void resolveWaveform(Value &tree) const {
+    if (auto *runtime = tree.find("runtime"))
+      for (auto &[name, operand] : std::get<Value::Object>(runtime->data))
+        operand = expression(operand);
+    if (auto *children = tree.find("of"))
+      for (auto &child : std::get<Value::Array>(children->data))
+        resolveWaveform(child);
+  }
+
   Value::Array conditions(const Value &event) {
     Value::Array result;
     for (const auto &condition : items(event, "conditions")) {
@@ -307,6 +336,27 @@ private:
       result.push_back(std::move(flat));
     }
     return result;
+  }
+
+  Value::Array frameUpdates(const Value &source, int64_t shift) {
+    Value::Array result;
+    for (const auto &update : array(source)) {
+      Value flat = Value::Object{{"conditions", conditions(update)},
+                                 {"id", field(update, "id")},
+                                 {"op", field(update, "op")},
+                                 {"start_cycles", shiftedStart(update, shift)},
+                                 {"value", expression(field(update, "value"))}};
+      copy(flat, update, "tone");
+      result.push_back(std::move(flat));
+    }
+    return result;
+  }
+
+  static Value shiftedStart(const Value &source, int64_t shift) {
+    const auto &base = field(source, "start_cycles");
+    if (isNull(base))
+      return {};
+    return Value(coordinate(checkedAdd(integer(base), shift)));
   }
 
   int64_t segment(const Value &event) const {
@@ -353,8 +403,6 @@ private:
   }
 
   void append(std::size_t ordinal, const Value &source, std::string_view kind) {
-    if (source.find("tone") || source.find("frame_updates"))
-      throw UnrollUnsupported("unroll() does not yet handle tracked frames");
     const bool classical = kind == "call" || kind == "answer";
     const bool sync = kind == "sync";
     const bool played = kind == "readout" || kind == "play";
@@ -378,16 +426,12 @@ private:
       qudit = Value(found->second);
     }
 
-    Value start, end;
+    const auto shift = scopes.back().shift;
+    Value start = shiftedStart(source, shift);
+    Value end;
     const auto &duration = field(source, "duration_cycles");
-    const auto &base = field(source, "start_cycles");
-    if (!isNull(base)) {
-      const auto at =
-          coordinate(checkedAdd(integer(base), scopes.back().shift));
-      start = Value(at);
-      if (!isNull(duration))
-        end = Value(coordinate(checkedAdd(at, integer(duration))));
-    }
+    if (!isNull(start) && !isNull(duration))
+      end = Value(coordinate(checkedAdd(integer(start), integer(duration))));
     Value::Array iteration = items(source, "iteration");
     for (const auto &round : rounds()) {
       if (round.depth >= iteration.size())
@@ -445,17 +489,27 @@ private:
       flat.set("frequency_hz", field(tones.front(), "frequency_hz"));
       flat.set("phase_rad", phase(tones.front()));
       if (played) {
-        const auto waveform = index(field(source, "waveform"), waveforms.size(),
-                                    "unroll() refers to an unknown waveform");
-        flat.set("waveform", waveforms[waveform].tree);
-        flat.set("amplitude", waveforms[waveform].amplitude);
-        if (const auto *samples = waveforms[waveform].samples;
+        const auto &waveform =
+            waveforms[index(field(source, "waveform"), waveforms.size(),
+                            "unroll() refers to an unknown waveform")];
+        auto tree = waveform.tree;
+        if (waveform.runtime)
+          resolveWaveform(tree);
+        flat.set("waveform", std::move(tree));
+        flat.set("amplitude", waveform.amplitude);
+        if (const auto *samples = waveform.samples;
             samples && !isNull(*samples))
           flat.set("samples", *samples);
       } else {
         flat.set("op", field(source, "op"));
         flat.set("value", expression(field(source, "value")));
       }
+    }
+    if (const auto *tone = source.find("tone")) {
+      flat.set("tone", *tone);
+      flat.set("frame_updates",
+               frameUpdates(field(source, "frame_updates"), shift));
+      copy(flat, source, "phase_offset_rad");
     }
     if (kind == "answer" || kind == "readout")
       latest[ordinal] = output;
@@ -504,24 +558,17 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
   const auto plan = planUnroll(document, maxEvents);
   if (plan.passthrough)
     return document;
-  if (document.find("runtime_tones"))
-    throw UnrollUnsupported("unroll() does not yet handle runtime tones");
   for (const char *key : {"programs", "bindings"})
     if (const auto *value = document.find(key);
         value && !object(*value).empty())
       throw UnrollUnsupported("unroll() needs a standalone program");
-  for (const auto &frame : items(document, "frame_state"))
-    if (frame.find("frame_updates"))
-      throw UnrollUnsupported(
-          "unroll() does not yet handle tracked final frames");
-
   auto lines = flatLines(document);
   auto rate = flatSampleRate(document);
   const auto waveforms = flatWaveforms(document);
-  auto events =
-      Expansion(plan, lines, waveforms,
-                std::max<std::size_t>(1, items(document, "segments").size()))
-          .run();
+  Expansion expansion(
+      plan, lines, waveforms,
+      std::max<std::size_t>(1, items(document, "segments").size()));
+  auto events = expansion.run();
   Value::Object fields;
   for (const auto &[name, value] : object(document)) {
     if (name == "controller") {
@@ -532,6 +579,8 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
       fields.emplace_back(name, std::move(lines.rows));
     } else if (name == "events") {
       fields.emplace_back(name, std::move(events));
+    } else if (name == "frame_state") {
+      fields.emplace_back(name, expansion.finalFrames(value));
     } else if (name == "format") {
       fields.emplace_back(name, "cudaq-pulse.controller/1");
     } else if (name != "programs" && name != "bindings" && name != "samples" &&
