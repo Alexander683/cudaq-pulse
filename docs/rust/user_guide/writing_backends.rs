@@ -21,10 +21,11 @@ fn main() -> ExampleResult {
 
     // [docs:validate_backend]
     docs_snippets::region("validate_backend"); // docs:hide
-    use cudaq_pulse_examples::backend_examples::validate_text;
+    use cudaq_pulse::backends::validate;
 
-    let report = validate_text(&backend, &instructions)?;
-    println!("{report}");
+    let controller = serde_json::json!({"clock_ghz": 1.0});
+    let report = validate(&backend, Some(&controller))?;
+    println!("{}", report.summary());
     // [/docs:validate_backend]
 
     // [docs:slow_backend]

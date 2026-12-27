@@ -361,9 +361,11 @@ corpus is as written.
 
 .. lang-only:: rust
 
-   The Rust example tests the flat programs captured by the Python
-   validation corpus. The sequencer example also checks the timing
-   decoded from the emitted artifact.
+   Rust's ``backends::validate`` generates the corpus for the selected
+   controller. A backend can return timing through ``validation_events``
+   and measurement outcomes through ``emulate``. Use
+   ``validate_with_options`` to set the emulator shot count and
+   probability tolerance.
 
 A backend that accepted the unknown event would instead report ``FAIL
 unsupported_event: emit() accepted 'forward_outcome'; it should raise

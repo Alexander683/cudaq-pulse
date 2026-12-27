@@ -3,13 +3,13 @@
 
 use cudaq_pulse::{
     CompileOptions, Error, EventKind, Gate, NS, Schedule, Scheduled, Target,
-    backends::{Backend, BackendRegistry},
+    backends::{Backend, BackendRegistry, ValidationOptions},
     compile,
     export::{ControllerProgram, EventKind as ControllerEventKind, ExportOptions, Format},
     kernel,
     system::QuantumSystem,
 };
-use cudaq_pulse_examples::backend_examples::{demo, text::TextBackend, validate_text};
+use cudaq_pulse_examples::backend_examples::{demo, text::TextBackend};
 use serde_json::json;
 
 // [docs:kernel]
@@ -155,9 +155,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:validate]
     docs_snippets::region("validate"); // docs:hide
-    let report = validate_text(backend.as_ref(), &artifact)?;
-    println!("ok: true");
-    println!("{report}");
+    let report = registry.validate("text", None, &ValidationOptions::default())?;
+    println!("ok: {}", report.ok());
+    println!("{}", report.summary());
     registry.unregister("text");
     // [/docs:validate]
     Ok(())
