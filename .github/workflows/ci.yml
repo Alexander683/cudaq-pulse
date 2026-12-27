@@ -44,5 +44,5 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --all --check
-          cargo clippy --locked -p cudaq-pulse --test controller_line_records --test parity_symbols -- -D warnings
-          cargo test --locked -p cudaq-pulse --test controller_line_records --test parity_symbols
+          cargo clippy --locked -p cudaq-pulse --test controller_line_records --test parity_symbols --test waveform_area_broadcast --test export -- -D warnings
+          cargo test --locked -p cudaq-pulse --test controller_line_records --test parity_symbols --test waveform_area_broadcast --test export
