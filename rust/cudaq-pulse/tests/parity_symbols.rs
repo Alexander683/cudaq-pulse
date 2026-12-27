@@ -158,6 +158,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
     let _ = cudaq_pulse::Scheduled::latest_end_cycles;
+    let _ = cudaq_pulse::Scheduled::rebind_definitions;
     let _ = cudaq_pulse::Scheduled::shot_duration;
     let _ = cudaq_pulse::SimulationResult::iq;
     let _ = cudaq_pulse::SimulationResult::iq_trace;
@@ -719,6 +720,78 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::compiler::IdleWindow| {
         let _ = &record.fill_start_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.alignment_tolerance_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.blocks_on_calls;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.clock_ghz;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.clock_skew_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.cycles_per_timestep;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.detector_recovery_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.feedback_latency_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.fine_delay_step_ns;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.instruction_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_condition_readouts;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_fine_delay_ns;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_frequency_offset_hz;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_instructions;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_program_duration;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_pulse_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.max_slew_per_ns;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.min_idle_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.min_pulse_cycles;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.model;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.persistent_frames;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.sample_rate_ghz;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.space_updates;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.supports_timeouts;
+    };
+    let _ = |record: &cudaq_pulse::controller::ControllerSettings| {
+        let _ = &record.version;
     };
     let _ = |record: &cudaq_pulse::controller::ControllerUsage| {
         let _ = &record.links;

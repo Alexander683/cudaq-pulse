@@ -35,6 +35,7 @@ use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -991,6 +992,18 @@ impl QuantumSystem {
     /// The validated controller configuration in its system-file form, if present.
     pub fn control_system(&self) -> Option<&Value> {
         self.control_system.as_ref()
+    }
+
+    /// Read the scalar settings of a controller by its zero-based index.
+    pub fn controller_settings(
+        &self,
+        index: usize,
+    ) -> Result<Option<crate::controller::ControllerSettings>, SystemError> {
+        self.control_system()
+            .and_then(|control| control["controllers"].get(index))
+            .map(crate::controller::ControllerSettings::deserialize)
+            .transpose()
+            .map_err(SystemError::Json)
     }
 
     /// Select the backend this controller names from the supplied instances.
