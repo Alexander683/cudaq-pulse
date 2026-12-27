@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   controller-line-records:
-    name: Rust controller line records (Linux CPU)
+    name: Rust line records and named readout (Linux CPU)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -35,5 +35,5 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --all --check
-          cargo clippy --locked -p cudaq-pulse --test controller_line_records -- -D warnings
-          cargo test --locked -p cudaq-pulse --test controller_line_records
+          cargo clippy --locked -p cudaq-pulse --test controller_line_records --test parity_symbols -- -D warnings
+          cargo test --locked -p cudaq-pulse --test controller_line_records --test parity_symbols
