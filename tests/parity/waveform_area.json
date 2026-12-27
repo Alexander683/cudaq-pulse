@@ -950,5 +950,182 @@
         ]
       }
     }
+  },
+  "explicit_gaussian_square_shapes": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "measured_drive",
+      "clock_ghz": 2.0,
+      "model": {
+        "kind": "transmon"
+      },
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -200000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "drive": {
+            "kind": "microwave",
+            "amplitude_scale_rad_per_ns": 1.03
+          },
+          "calibrations": [
+            {
+              "gate": "x",
+              "duration_ns": 40.0,
+              "sigma_ns": 10.0,
+              "amplitude": 0.2
+            }
+          ]
+        }
+      ]
+    },
+    "cases": [
+      {
+        "duration": 80,
+        "sigma": 8.25,
+        "width": 28,
+        "area": -1.0,
+        "params": {
+          "duration": 80.0,
+          "amplitude": -0.03991579606172255,
+          "sigma": 8.25,
+          "risefall": 26.0
+        }
+      },
+      {
+        "duration": 80,
+        "sigma": 8.25,
+        "width": 28,
+        "area": 0.0,
+        "params": {
+          "duration": 80.0,
+          "amplitude": 0.0,
+          "sigma": 8.25,
+          "risefall": 26.0
+        }
+      },
+      {
+        "duration": 80,
+        "sigma": 8.25,
+        "width": 28,
+        "area": 0.03125,
+        "params": {
+          "duration": 80.0,
+          "amplitude": 0.0012473686269288296,
+          "sigma": 8.25,
+          "risefall": 26.0
+        }
+      },
+      {
+        "duration": 80,
+        "sigma": 8.25,
+        "width": 28,
+        "area": 1.0,
+        "params": {
+          "duration": 80.0,
+          "amplitude": 0.03991579606172255,
+          "sigma": 8.25,
+          "risefall": 26.0
+        }
+      },
+      {
+        "duration": 101,
+        "sigma": 4.5,
+        "width": 39,
+        "area": -1.0,
+        "params": {
+          "duration": 101.0,
+          "amplitude": -0.03861881950608423,
+          "sigma": 4.5,
+          "risefall": 31.0
+        }
+      },
+      {
+        "duration": 101,
+        "sigma": 4.5,
+        "width": 39,
+        "area": 0.0,
+        "params": {
+          "duration": 101.0,
+          "amplitude": 0.0,
+          "sigma": 4.5,
+          "risefall": 31.0
+        }
+      },
+      {
+        "duration": 101,
+        "sigma": 4.5,
+        "width": 39,
+        "area": 0.03125,
+        "params": {
+          "duration": 101.0,
+          "amplitude": 0.0012068381095651321,
+          "sigma": 4.5,
+          "risefall": 31.0
+        }
+      },
+      {
+        "duration": 101,
+        "sigma": 4.5,
+        "width": 39,
+        "area": 1.0,
+        "params": {
+          "duration": 101.0,
+          "amplitude": 0.03861881950608423,
+          "sigma": 4.5,
+          "risefall": 31.0
+        }
+      },
+      {
+        "duration": 40,
+        "sigma": 9.5,
+        "width": 0,
+        "area": -1.0,
+        "params": {
+          "duration": 40.0,
+          "amplitude": -0.08452257716204452,
+          "sigma": 9.5,
+          "risefall": 20.0
+        }
+      },
+      {
+        "duration": 40,
+        "sigma": 9.5,
+        "width": 0,
+        "area": 0.0,
+        "params": {
+          "duration": 40.0,
+          "amplitude": 0.0,
+          "sigma": 9.5,
+          "risefall": 20.0
+        }
+      },
+      {
+        "duration": 40,
+        "sigma": 9.5,
+        "width": 0,
+        "area": 0.03125,
+        "params": {
+          "duration": 40.0,
+          "amplitude": 0.002641330536313891,
+          "sigma": 9.5,
+          "risefall": 20.0
+        }
+      },
+      {
+        "duration": 40,
+        "sigma": 9.5,
+        "width": 0,
+        "area": 1.0,
+        "params": {
+          "duration": 40.0,
+          "amplitude": 0.08452257716204452,
+          "sigma": 9.5,
+          "risefall": 20.0
+        }
+      }
+    ]
   }
 }

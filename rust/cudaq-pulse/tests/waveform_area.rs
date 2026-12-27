@@ -22,6 +22,7 @@ struct Fixture {
     operations: Tutorial,
     automatic_limits: AutomaticLimits,
     linear_envelopes: LinearEnvelopes,
+    explicit_gaussian_square_shapes: ExplicitSquares,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +82,55 @@ struct LinearEnvelopes {
     system: serde_json::Value,
     areas: Vec<f64>,
     families: BTreeMap<String, BTreeMap<String, Vec<BTreeMap<String, f64>>>>,
+}
+
+#[derive(Deserialize)]
+struct ExplicitSquares {
+    system: serde_json::Value,
+    cases: Vec<ExplicitSquare>,
+}
+
+#[derive(Deserialize)]
+struct ExplicitSquare {
+    duration: i64,
+    sigma: f64,
+    width: i64,
+    area: f64,
+    params: BTreeMap<String, f64>,
+}
+
+#[kernel]
+fn explicit_flat_top(duration: i64, sigma: f64, width: i64) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let waveform = gaussian_square_area_with_shape(&line, duration, sigma, width, area.expr())?;
+    drive(&mut line, waveform)?;
+}
+
+#[test]
+fn explicit_gaussian_square_shapes_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
+    let ExplicitSquares { system, cases } = fixture.explicit_gaussian_square_shapes;
+    let target = QuantumSystem::from_dict(&system)?.target()?;
+    for case in cases {
+        let kernel = explicit_flat_top(&target, case.duration, case.sigma, case.width)?;
+        let compiled = compile(&kernel, &CompileOptions::default())?;
+        let schedule = compiled.lower(&[Argument::Float(case.area)])?;
+        let detail = schedule.detail()?;
+        let [event] = detail.pulses.as_slice() else {
+            panic!("one Gaussian-square drive");
+        };
+        let waveform = detail.waveform(event.waveform.unwrap()).unwrap();
+        assert_eq!(waveform.shape, "gaussian_square");
+        assert_eq!(waveform.params.as_ref().unwrap().len(), case.params.len());
+        for (name, expected) in case.params {
+            let actual = scalar(waveform, &name);
+            assert!((actual - expected).abs() <= expected.abs().max(1.0) * 1e-13);
+        }
+    }
+    Ok(())
 }
 
 #[kernel]

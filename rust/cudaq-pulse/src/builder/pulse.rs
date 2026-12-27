@@ -152,18 +152,7 @@ impl KernelBuilder<'_> {
                 let cycles = self.known_duration(duration, 2)?;
                 let sigma = cycles as f64 / 8.0;
                 let edge = gaussian_square_edge(sigma)?.min(cycles / 2);
-                let ns = self.gaussian_square_area_ns(cycles as f64, sigma, edge);
-                let response = drive.scale * ns;
-                if !response.is_finite() || !response.recip().is_finite() {
-                    return Err(BuildError::InvalidWaveform(
-                        "the Gaussian-square area pulse's amplitude scale must be finite",
-                    ));
-                }
-                let amplitude = match area.literal_float()? {
-                    Some(value) => (value / response).into(),
-                    None => area * response.recip(),
-                };
-                (Duration::Cycles(cycles), sigma, edge, amplitude)
+                return self.record_gaussian_square_area(cycles, sigma, edge, drive.scale, area);
             }
             length @ (AreaLength::PeakCeiling(_) | AreaLength::Automatic) => {
                 let ceiling = if let AreaLength::PeakCeiling(peak) = length {
@@ -188,6 +177,73 @@ impl KernelBuilder<'_> {
         self.waveform(
             packed::write_wf_gauss_square,
             duration,
+            &[amplitude, sigma.into()],
+            &[edge],
+        )
+    }
+
+    /// Solve the area of a fixed Gaussian-square pulse with explicit sigma and flat-top width.
+    #[track_caller]
+    pub fn gaussian_square_area_with_shape(
+        &mut self,
+        line: &DriveLine,
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        width: impl Into<Duration>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (_, drive) = self.linear_area_drive(line)?;
+        let duration = duration.into();
+        let sigma = sigma.into();
+        let width = width.into();
+        self.warn_duration("gaussian_square", "duration", &duration);
+        self.warn_shape("gaussian_square", "sigma", &sigma);
+        self.warn_duration("gaussian_square", "width", &width);
+        let cycles = self.known_duration(duration, 2)?;
+        let width = self.known_duration(width, 0)?;
+        if width >= cycles || (cycles - width) % 2 != 0 {
+            return Err(BuildError::InvalidInput(
+                "Gaussian square needs equal whole-cycle edges around its flat top",
+            ));
+        }
+        let sigma = self
+            .shape_time(sigma)?
+            .literal_float()?
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or(BuildError::InvalidWaveform(
+                "Gaussian-square area needs positive finite sigma known during recording",
+            ))?;
+        self.record_gaussian_square_area(
+            cycles,
+            sigma,
+            (cycles - width) / 2,
+            drive.scale,
+            area.into(),
+        )
+    }
+
+    fn record_gaussian_square_area(
+        &mut self,
+        cycles: i64,
+        sigma: f64,
+        edge: i64,
+        rate: f64,
+        area: Expr,
+    ) -> BuildResult<Waveform> {
+        let response = rate * self.gaussian_square_area_ns(cycles as f64, sigma, edge);
+        let reciprocal = response.recip();
+        if !response.is_finite() || !reciprocal.is_finite() {
+            return Err(BuildError::InvalidWaveform(
+                "the Gaussian-square area pulse's amplitude scale must be finite",
+            ));
+        }
+        let amplitude = match area.literal_float()? {
+            Some(value) => (value / response).into(),
+            None => area * reciprocal,
+        };
+        self.waveform(
+            packed::write_wf_gauss_square,
+            cycles.into(),
             &[amplitude, sigma.into()],
             &[edge],
         )

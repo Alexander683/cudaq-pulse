@@ -125,6 +125,36 @@ def linear_envelopes():
     return {"system": source, "areas": areas, "families": families}
 
 
+def explicit_gaussian_square_shapes():
+    source = inline_system(1.03)
+    system = pulse.QuantumSystem.from_dict(source)
+    carrier = system.qudits[0]
+
+    @pulse.kernel
+    def shaped(q, area: float, duration, sigma, width):
+        d = get_drive_line(q)
+        drive(d, gaussian_square(duration, sigma=sigma, width=width, area=area, tone=d.tone))
+
+    compiled = pulse.compile(shaped, quantum_system=system)
+    cases = []
+    for duration, sigma, width in ((80, 8.25, 28), (101, 4.5, 39), (40, 9.5, 0)):
+        for area in (-1.0, 0.0, 0.03125, 1.0):
+            scheduled = compiled.lower(carrier, area, duration, sigma, width)
+            (event,) = scheduled.export_to_controller()["events"]
+            waveform = event["waveform"]
+            assert waveform["shape"] == "gaussian_square"
+            cases.append(
+                {
+                    "duration": duration,
+                    "sigma": sigma,
+                    "width": width,
+                    "area": area,
+                    "params": waveform["params"],
+                }
+            )
+    return {"system": source, "cases": cases}
+
+
 def fixture():
     """Sweep signed areas on the preset, an explicitly tuned drive, and a calibrated drive."""
     areas = [-math.pi + 2.0 * math.pi * k / 50.0 for k in range(51)]
@@ -170,6 +200,7 @@ def fixture():
         "operations": operations(),
         "automatic_limits": automatic_limits(),
         "linear_envelopes": linear_envelopes(),
+        "explicit_gaussian_square_shapes": explicit_gaussian_square_shapes(),
     }
 
 

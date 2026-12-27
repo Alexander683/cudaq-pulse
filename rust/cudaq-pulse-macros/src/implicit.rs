@@ -354,6 +354,7 @@ impl VisitMut for Operations<'_> {
             | "gaussian_area_auto"
             | "gaussian_square"
             | "gaussian_square_area"
+            | "gaussian_square_area_with_shape"
             | "is_set"
             | "leave_if"
             | "limit_cycles"

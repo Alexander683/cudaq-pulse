@@ -574,6 +574,8 @@ shape parameters on a dedicated physical drive with a linear response.
    explicit peak ceiling, or the target's automatic limits. Use
    ``gaussian_square_area`` to solve a flat-topped Gaussian under the same
    duration choices.
+   Use ``gaussian_square_area_with_shape`` to set sigma and the flat-top
+   width for a fixed duration.
 
 The rotation of a pulse is the Rabi rate integrated over it, ``integral
 Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives
