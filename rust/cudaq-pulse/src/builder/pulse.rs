@@ -776,12 +776,36 @@ impl KernelBuilder<'_> {
     #[track_caller]
     #[doc = include_str!("../python_links/builder/KernelBuilder/sync.md")]
     pub fn sync(&mut self, lines: &mut [Line<'_>]) -> BuildResult<()> {
-        if let [line] = lines {
-            self.line_state(line.key())?;
-            return Ok(());
-        }
-        if lines.is_empty() {
-            return Err(BuildError::InvalidInput("sync needs at least one line"));
+        match lines {
+            [] => return Err(BuildError::InvalidInput("sync needs at least one line")),
+            [line] => {
+                self.line_state(line.key())?;
+                return Ok(());
+            }
+            [first, second] => {
+                let first = first.key();
+                let second = second.key();
+                let first_state = self.line_state(first)?;
+                let second_state = self.line_state(second)?;
+                if first.index == second.index {
+                    return Err(BuildError::InvalidInput("sync lines must be distinct"));
+                }
+                let result = self.reserve(2)?;
+                let payload = [
+                    2,
+                    first_state.id,
+                    result,
+                    first_state.kind.sync_code(),
+                    second_state.id,
+                    result + 1,
+                    second_state.kind.sync_code(),
+                ];
+                self.op(packed::write_sync, &payload, 0)?;
+                self.lines[first.index].id = result;
+                self.lines[second.index].id = result + 1;
+                return Ok(());
+            }
+            _ => {}
         }
         const INLINE_LINES: usize = 8;
         let mut inline = [0; 1 + 3 * INLINE_LINES];
