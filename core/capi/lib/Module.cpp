@@ -2142,6 +2142,117 @@ cqp_status cqp_module_specialize_placed(cqp_module module, cqp_span_f64 floats,
   });
 }
 
+static size_t realAmplitudePlays(mlir::Value value) {
+  size_t plays = 0;
+  for (mlir::OpOperand &use : value.getUses()) {
+    auto square = mlir::dyn_cast<pulse::SquarePulseOp>(use.getOwner());
+    auto gaussian = mlir::dyn_cast<pulse::GaussianPulseOp>(use.getOwner());
+    if (!(square && &square.getAmpRealMutable() == &use) &&
+        !(gaussian && &gaussian.getAmplitudeMutable() == &use))
+      return 0;
+    for (mlir::OpOperand &playing : use.getOwner()->getResult(0).getUses()) {
+      auto drive = mlir::dyn_cast<pulse::DriveOp>(playing.getOwner());
+      auto readout = mlir::dyn_cast<pulse::ReadoutOp>(playing.getOwner());
+      if (!(drive && &drive.getPulseMutable() == &playing) &&
+          !(readout && &readout.getPulseMutable() == &playing))
+        return 0;
+      ++plays;
+    }
+  }
+  return plays;
+}
+
+cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
+                                         size_t *out_plays) {
+  return capi::protect([&] {
+    auto &index = require(out_index, "out_index");
+    auto &plays = require(out_plays, "out_plays");
+    index = -1;
+    plays = 0;
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || !main.getBody().hasOneBlock() ||
+        !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
+        pulse::saysCouplingLines(ir))
+      return;
+    if (llvm::any_of(main.getBody().front(), [](mlir::Operation &op) {
+          return op.getNumRegions() || mlir::isa<pulse::CallOp>(&op);
+        }))
+      return;
+    for (mlir::BlockArgument argument : main.getArguments()) {
+      if (!argument.getType().isF64())
+        continue;
+      size_t count = realAmplitudePlays(argument);
+      if (!count)
+        continue;
+      if (index >= 0) {
+        index = -1;
+        plays = 0;
+        return;
+      }
+      index = argument.getArgNumber();
+      plays = count;
+    }
+  });
+}
+
+cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
+                                       double replacement,
+                                       size_t expected_plays, cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &handle = require(module, "module");
+    if (!expected_plays || !std::isfinite(previous) ||
+        !std::isfinite(replacement) || previous == 0.0 || replacement == 0.0)
+      return;
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!handle.scheduledIrVerified || !main || !main.getBody().hasOneBlock() ||
+        main.getNumArguments() ||
+        !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
+        pulse::saysCouplingLines(ir))
+      return;
+
+    const llvm::APFloat oldValue(previous);
+    const llvm::APFloat newValue(replacement);
+    mlir::arith::ConstantOp amplitude;
+    for (mlir::Operation &op : main.getBody().front()) {
+      if (op.getNumRegions() || mlir::isa<pulse::CallOp>(&op))
+        return;
+      auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(&op);
+      if (!constant || !constant.getType().isF64())
+        continue;
+      const auto &value =
+          mlir::cast<mlir::FloatAttr>(constant.getValue()).getValue();
+      if (value.bitwiseIsEqual(oldValue)) {
+        // This also detects an old amplitude that canonicalization merged
+        // with another source value of the same bits.
+        if (amplitude ||
+            realAmplitudePlays(constant.getResult()) != expected_plays)
+          return;
+        amplitude = constant;
+      } else if (value.bitwiseIsEqual(newValue)) {
+        // A complete specialization can merge the two constants.
+        return;
+      }
+    }
+    if (!amplitude)
+      return;
+    mlir::IRMapping mapping;
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(
+        mlir::cast<mlir::ModuleOp>(ir->clone(mapping)));
+    auto constant = mapping.lookup(amplitude.getResult())
+                        .getDefiningOp<mlir::arith::ConstantOp>();
+    constant.setValueAttr(mlir::FloatAttr::get(constant.getType(), newValue));
+    result = derivedModule(handle, std::move(copy));
+    result->scheduledIrVerified = true;
+  });
+}
+
 cqp_status
 cqp_definition_from_kernel(cqp_module module,
                            const cqp_kernel_definition_options *options,

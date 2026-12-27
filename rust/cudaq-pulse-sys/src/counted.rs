@@ -307,6 +307,18 @@ counted_functions! {
         placement: *const cqp_qudit_placement,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_amplitude_argument(
+        module: cqp_module,
+        out_index: *mut i64,
+        out_plays: *mut usize,
+    ) -> cqp_status;
+    pub fn cqp_module_rebind_amplitude(
+        module: cqp_module,
+        previous: f64,
+        replacement: f64,
+        expected_plays: usize,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_definition_from_kernel(
         module: cqp_module,
         options: *const cqp_kernel_definition_options,

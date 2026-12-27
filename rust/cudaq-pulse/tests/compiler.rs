@@ -148,6 +148,44 @@ fn specialization_fuses_two_drives_using_the_same_square() {
 }
 
 #[test]
+fn amplitude_specialization_preserves_a_colliding_literal() {
+    use cudaq_pulse::{DEFAULT_PASSES, Pass};
+
+    let target = Target::from_json(TARGET).unwrap();
+    let amplitude = Param::<f64>::new(0, "amplitude");
+    let kernel = Kernel::new("colliding_amplitude", &target, |builder| {
+        let qudit = builder.qudit(0)?;
+        let mut line = builder.drive_line(&qudit)?;
+        let first = builder.gaussian(40, amplitude.expr(), 10.0)?;
+        let second = builder.gaussian(40, 0.125, 10.0)?;
+        builder.drive(&mut line, first)?;
+        builder.drive(&mut line, second)
+    })
+    .unwrap();
+    let reused = compile(&kernel, &CompileOptions::default()).unwrap();
+    let mut passes = vec![Pass::Verify];
+    passes.extend_from_slice(DEFAULT_PASSES);
+    let full = compile(
+        &kernel,
+        &CompileOptions {
+            passes: &passes,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap();
+    let text = |compiled: &cudaq_pulse::CompiledKernel, amplitude| {
+        compiled
+            .lower(&[Argument::Float(amplitude)])
+            .unwrap()
+            .mlir(IrLevel::Pulse)
+            .unwrap()
+    };
+    for amplitude in [0.125, 0.25, 0.375, 0.0, -0.0, 0.125] {
+        assert_eq!(text(&reused, amplitude), text(&full, amplitude));
+    }
+}
+
+#[test]
 fn specialization_cache_tracks_numeric_values_placements_and_evictions() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]

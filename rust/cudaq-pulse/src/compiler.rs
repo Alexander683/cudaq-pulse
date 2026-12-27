@@ -358,6 +358,8 @@ pub struct CacheInfo {
 struct SpecializationCache {
     calls: VecDeque<CachedCall>,
     placed_source: Option<(Vec<i64>, Module)>,
+    // None until the native source has been checked.
+    amplitude_argument: Option<Option<(usize, usize)>>,
     hits: usize,
     misses: usize,
     evictions: usize,
@@ -772,6 +774,7 @@ pub struct CompiledKernel {
     shot_qudits: Option<Arc<[i64]>>,
     passes: Vec<&'static CStr>,
     bind_placed_values: bool,
+    reuse_amplitude: bool,
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
     warnings: Option<Arc<[SpecializationWarning]>>,
@@ -983,6 +986,7 @@ pub fn compile(
                 .parameters()
                 .iter()
                 .all(|parameter| parameter.dtype == NumericType::F64),
+        reuse_amplitude: simple_binding && kernel.slot_count == 0,
         parameters: kernel.parameters().to_vec(),
         unit_warnings: kernel.unit_warnings().to_vec(),
         warnings: kernel.warnings.clone(),
@@ -1088,6 +1092,45 @@ impl CompiledKernel {
         Ok(ConcreteSchedule {
             module: Arc::new(module),
             callback_source,
+        })
+    }
+
+    fn lower_reused_amplitude(
+        &self,
+        key: &[ArgumentKey],
+        cache: &mut SpecializationCache,
+    ) -> Option<ConcreteSchedule> {
+        if !self.reuse_amplitude || cache.calls.is_empty() {
+            return None;
+        }
+        let (index, plays) = (*cache
+            .amplitude_argument
+            .get_or_insert_with(|| self.source.amplitude_argument().ok().flatten()))?;
+        let ArgumentKey::Float(replacement) = *key.get(index)? else {
+            return None;
+        };
+        let (previous_key, concrete) = cache.calls.iter().find(|(previous, _)| {
+            key[..index] == previous[..index] && key[index + 1..] == previous[index + 1..]
+        })?;
+        let ArgumentKey::Float(previous) = previous_key[index] else {
+            return None;
+        };
+        let module = concrete
+            .module
+            .rebind_amplitude(f64::from_bits(previous), f64::from_bits(replacement), plays)
+            .ok()
+            .flatten()?;
+        if self.check_program_limits {
+            check_schedule(
+                &module,
+                self.schedule.readout_latency,
+                self.controller_limits.as_ref(),
+            )
+            .ok()?;
+        }
+        Some(ConcreteSchedule {
+            module: Arc::new(module),
+            callback_source: None,
         })
     }
 
@@ -1200,7 +1243,9 @@ impl CompiledKernel {
                 }
             }
             key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
-            let specialized = if self.bind_placed_values
+            let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
+                bound
+            } else if self.bind_placed_values
                 && floats.iter().all(|value| value.is_finite())
                 && let Some(slots) = &self.runtime_qudits
                 && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
