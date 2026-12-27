@@ -9,8 +9,10 @@ pub mod emulation;
 pub mod qec;
 
 mod host;
+mod link;
 
 pub use host::{HostAnswer, HostFunction};
+pub use link::{Link, LinkError, LinkOptions};
 
 use crate::{BuildError, BuildResult, ClassicalFunction, ClassicalType};
 
