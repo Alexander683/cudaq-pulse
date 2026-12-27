@@ -9,11 +9,12 @@ export interface PortableExperiment {
 
 export function portableExperiment(value: unknown): PortableExperiment {
   const document = value as Partial<PortableExperiment> | null;
+  const routine = document?.recipe?.routine;
   if (!document || document.format !== "cudaq-pulse.lab.experiment/1" ||
-      typeof document.source !== "string" || document.recipe?.routine?.kind !== "mlir" ||
-      !document.recipe.name?.trim() || (document.recipe.backend && document.recipe.backend !== "simulator") ||
+      typeof document.source !== "string" || (routine?.kind !== "mlir" && (routine?.kind !== "visual" || routine.options?.language !== "mlir")) ||
+      !document.recipe?.name?.trim() || (document.recipe.backend && document.recipe.backend !== "simulator") ||
       (document.target !== undefined && typeof document.target !== "string")) {
-    throw new Error("Choose a Pulse Lab experiment bundle containing Pulse MLIR and its simulation recipe.");
+    throw new Error("Choose a Pulse Lab bundle containing a visual or Pulse MLIR program and its simulation recipe.");
   }
   return document as PortableExperiment;
 }

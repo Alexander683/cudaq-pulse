@@ -4,7 +4,7 @@ Pulse Lab opens a project directory as a workspace for pulse programming and cal
 
 ## Start with the transmon example
 
-Pulse Lab needs Python 3.11 or later on macOS or Linux. The web UI and service use the standard library and ship without JavaScript dependencies. The example uses an installed CUDA-Q Pulse C ABI library. The Python route additionally needs a project interpreter with `cudaq_pulse` installed. The Rust route needs the CUDA-Q Pulse Rust crate, a compatible C ABI installation, and the selected Cargo toolchain and dependency cache.
+Pulse Lab needs Python 3.11 or later on macOS or Linux. The local service uses the Python standard library and serves a bundled frontend. The example uses an installed CUDA-Q Pulse C ABI library. The Python route additionally needs a project interpreter with `cudaq_pulse` installed. The Rust route needs the CUDA-Q Pulse Rust crate, a compatible C ABI installation, and the selected Cargo toolchain and dependency cache.
 
 From this directory:
 
@@ -66,7 +66,7 @@ Python kernels use the project's Python extension. Rust kernels and compatible P
 - **Device** shows topology and control resources. Use it to compose electronics, connect control paths, and configure hardware adapters.
 - **QEC** includes four simulated detector rounds for each starter. Transmons use the rotated surface code, Neutral Atoms use Steane checks, and Cat Qubits adapt the stock repetition check supports to the X basis. Select a check in the diagram to inspect its Pauli support and syndrome change. The tab also opens recorded decoder evidence from native, command, or hardware adapters at specific runs and points.
 
-Register a Pulse Builder graph as a `visual` routine with the saved `.pulse.json` as its source and `routine.options.language` set to `rust` or `python`. Select the target and toolchain options for your project. The runner captures the graph, lowers it inside the run snapshot, and records the generated source and node map. **Run** executes and inspects the recipe, and **Calibration** configures and analyzes its sweep. The working project only needs the graph and any declared dependencies. Draft compilation captures the unsaved graph without updating its saved file.
+Register a Pulse Builder graph as a `visual` routine with the saved `.pulse.json` as its source and `routine.options.language` set to `rust`, `python`, or `mlir`. Select the target and toolchain options for your project. The runner captures the graph, lowers it inside the run snapshot, and records the generated source and node map. **Run** executes and inspects the recipe, and **Calibration** configures and analyzes its sweep. The working project only needs the graph and any declared dependencies. Draft compilation captures the unsaved graph without updating its saved file.
 
 To rebuild the frontend, run the following in the project checkout.
 
@@ -98,7 +98,7 @@ Pulse Lab checks for newer source revisions when refreshing the workspace. Edits
 
 Set **Waveform sample rate** in a recipe and open the controller artifact to inspect its exported I/Q envelope. The viewer displays the recorded samples, frequency, phase, and available branch conditions. An artifact with a waveform definition only shows that definition.
 
-To inspect a particular controller's controller/1 artifact on a partitioned target, edit the experiment and set **Controller partition** under **Bindings, sweep axes, and adapter options**. The corresponding recipe option is `"controller": {"controller": 1}` inside `routine.options`. The value selects a zero-based export partition for Python, Rust, and direct C ABI recipes. Compilation and simulation still use the full program. Run's readout inspector displays the logical line ID and the physical place when the controller artifact reports it. A controller export error leaves the scheduled program available for inspection.
+Edit **Controller format** under **Bindings, sweep axes, and adapter options**. Controller v1 supports partitioned targets through **Controller partition**. Set `"controller": {"controller": 1}` in `routine.options` to select partition 1. Compact controller v2 retains supported loops and is available for eligible single-controller targets. SDK exporters can add target metadata to v2. Run presents the original export and its available waveform samples. A controller export error leaves the scheduled program available for inspection.
 
 | Source | How it runs |
 | --- | --- |
@@ -138,11 +138,21 @@ An existing Python integration can register an adapter command using its own vir
 
 ## Compose control electronics
 
-Open **Run → Device → Control electronics**. Use **+ Add control unit** to select a Pulse constructor and set its fields. A DAC has a sample rate, sample grid and minimum pulse size. Assign converters, tone banks, memories and a reference clock to endpoints by selecting existing parts. A reference to the same part preserves sharing. Route drive, probe and return paths through ordered stages, add feedback wires and enter measured delays in nanoseconds. The one-carrier example is an editable starting point.
+Open **Device → Control electronics**. Use **+ Add control unit** to select a Pulse constructor and set its fields. A DAC has a sample rate, sample grid and minimum pulse size. Assign converters, tone banks, memories and a reference clock to endpoints by selecting existing parts. A reference to the same part preserves sharing. Route drive, probe and return paths through ordered stages, add feedback wires and enter measured delays in nanoseconds. The one-carrier example is an editable starting point.
 
 **Derive control system** uses the workspace's CUDA-Q Pulse Python package. It shows the signal paths, clock and sample grids, pulse bounds, memory and tone constraints, and the timing calculations behind line and feedback latency. With a compatible experiment selected, **Pulse MLIR** shows the native control-system attributes emitted for its device by compiling an empty kernel. Compile the experiment to inspect the full schedule, waveform program and controller export.
 
-Save a `devices/*.electronics.json` file and attach it to a Python kernel or a visual experiment that lowers through Python. The recipe records `routine.options.control_composition`. Compilation applies the derived electronics to the selected quantum system and validates its wiring and limits. Each job captures the composition alongside the source and device. A partner adapter can read that same captured document and use it to construct the device passed to its existing Python integration. The composition describes the electronics and their timing. The site's adapter provides controller transport and instrument access.
+Save a `devices/*.electronics.json` file and attach it to a Python or Rust experiment, including a visual program lowered through either frontend. A Rust experiment needs a saved quantum system file for SDK derivation. The recipe records `routine.options.control_composition`. Compilation applies the derived electronics to the selected quantum system and validates its wiring and limits. Each job captures the composition alongside the source and device. A partner adapter can read the captured document and construct the device passed to its existing integration. The site's adapter provides controller transport and instrument access.
+
+In the static browser Lab, design the rack in the same editor, then use **Download composition**. Use **Import electronics file** in the local Lab to open it, derive the SDK control system, and inspect its Pulse MLIR.
+
+## Move a simulation to the browser
+
+Open a compatible direct Pulse MLIR simulation or a visual simulation lowered to Pulse MLIR in **Run → Recorded runs**. In its details, use **Download browser experiment**. Import the result as an experiment bundle in the browser workspace picker. The bundle includes the exact captured source, sweep bindings, shot settings, and compatible device data.
+
+For Python or Rust, select a recorded point with **Scheduled MLIR** and use **Download browser point**. The export checks for a supported single-carrier drive and wait schedule and a reproducible CPU simulation configuration. The bundle recreates that selected point using its compiled program.
+
+In **Edit experiment → Simulator interactions** for a Pulse MLIR experiment, configure exchange, static ZZ, two-photon exchange, and sampled flux response. The fields are stored as routine options and captured with the run.
 
 ## Parity and current coverage
 

@@ -28,8 +28,8 @@ def worker_environment(profile):
 
 def worker_profile(profile, root):
     selected = {key: value for key, value in profile.items() if key != "variables"}
-    for key in ("capi_library", "rust_crate", "cargo_home", "cargo_target_dir", "cargo"):
-        if selected.get(key) and (key != "cargo" or "/" in selected[key]):
+    for key in ("capi_library", "rust_crate", "cargo_home", "cargo_target_dir", "cargo", "python"):
+        if selected.get(key) and (key not in {"cargo", "python"} or "/" in selected[key]):
             selected[key] = str(root / Path(selected[key]).expanduser())
     return selected
 
@@ -185,6 +185,11 @@ def check_toolchain(recipe, profile, root, action):
         checks = [_capi_check(selected, environment, adapter == "rust")]
         if adapter == "rust":
             checks.extend(_rust_checks(selected, environment))
+            if routine.get("options", {}).get("control_composition"):
+                python = _executable(python_command(selected, root), environment)
+                checks.append(_python_extension(python, environment) if python else
+                              _check("python", "Python SDK for electronics composition", "missing",
+                                     "Select a Python interpreter with the CUDA-Q Pulse SDK installed."))
     else:
         checks = [_check(adapter, "Hardware adapter" if adapter == "hardware" else "External worker", "unchecked",
                          "The adapter manages its own toolchain and dependencies.")]

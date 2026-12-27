@@ -40,7 +40,7 @@ def parser():
     init.add_argument("--cargo-target-dir", type=Path, help="Optional reusable Rust build directory")
     emit = commands.add_parser("visual-emit", help="Generate editable source from a local visual program")
     emit.add_argument("path", type=Path)
-    emit.add_argument("--language", choices=("python", "rust"), required=True)
+    emit.add_argument("--language", choices=("python", "rust", "mlir"), required=True)
     emit.add_argument("--metadata", action="store_true", help="Write JSON with source, bindings, and operation ranges")
     setup = commands.add_parser("init", help="Add a Lab profile to an existing project directory")
     setup.add_argument("project", type=Path)

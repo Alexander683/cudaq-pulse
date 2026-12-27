@@ -1,0 +1,175 @@
+import { useState, type FormEvent } from "react";
+import Panel from "../../components/common/Panel";
+import { rpc } from "../rpc";
+import { labRoot } from "../runtimeMode";
+import { type WorkspaceEntry, workspaceUrl } from "../Workspace";
+
+type Mode = "blank" | "folder" | "bundle";
+type ProjectFile = { path: string; text: string };
+type Source = { kind: "folder"; files: ProjectFile[]; skipped: number } | { kind: "bundle"; payload: string; name: string };
+type Management = { id: string; kind: "rename"; name: string } | { id: string; kind: "delete" };
+
+const field = "min-w-0 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-xs text-[var(--text)] disabled:opacity-50";
+const action = "w-fit rounded-md border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--accent)] disabled:opacity-50";
+const primary = "w-fit rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-black disabled:opacity-50";
+const generatedDirectories = new Set(["node_modules", "__pycache__", "target"]);
+const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+async function projectFiles(picked: File[]) {
+  const files: ProjectFile[] = [];
+  for (const file of picked) {
+    const [, ...path] = file.webkitRelativePath.split("/");
+    if (!path.length || file.size > 2 * 1024 * 1024 || path.some(name => name.startsWith(".")) ||
+        path.slice(0, -1).some(name => generatedDirectories.has(name))) continue;
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      if (!text.includes("\0")) files.push({ path: path.join("/"), text });
+    } catch { /* Binary files remain in the selected local folder. */ }
+  }
+  return files;
+}
+
+export default function BrowserWorkspaceManager({ entries, currentRoot, onChanged, disabled }: {
+  entries: WorkspaceEntry[]; currentRoot?: string; onChanged?: () => void; disabled: boolean;
+}) {
+  const [mode, setMode] = useState<Mode>("blank");
+  const [name, setName] = useState("");
+  const [source, setSource] = useState<Source>();
+  const [busy, setBusy] = useState(false);
+  const [creationError, setCreationError] = useState("");
+  const [managementError, setManagementError] = useState("");
+  const [management, setManagement] = useState<Management>();
+  const projects = entries.filter(entry => !entry.starter);
+  const blocked = disabled || busy;
+
+  function selectMode(next: Mode) {
+    setMode(next);
+    setSource(undefined);
+    setCreationError("");
+  }
+
+  async function choose(files: File[]) {
+    setSource(undefined);
+    setCreationError("");
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      if (mode === "folder") {
+        const accepted = await projectFiles(files);
+        if (!accepted.length) throw new Error("The folder contains no supported UTF-8 project files.");
+        setName(current => current || files[0].webkitRelativePath.split("/")[0]);
+        setSource({ kind: "folder", files: accepted, skipped: files.length - accepted.length });
+      } else {
+        const file = files[0];
+        if (file.size > 5 * 1024 * 1024) throw new Error("Choose a Pulse Lab bundle under 5 MiB.");
+        const payload = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+        setName(current => current || file.name.replace(/\.json$/i, ""));
+        setSource({ kind: "bundle", payload, name: file.name });
+      }
+    } catch (cause) { setCreationError(messageOf(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (blocked || !name.trim() || (mode !== "blank" && source?.kind !== mode)) return;
+    setBusy(true);
+    setCreationError("");
+    try {
+      const entry = await rpc<WorkspaceEntry & { default_recipe?: string }>("create_browser_workspace", {
+        mode, name, files: source?.kind === "folder" ? source.files : undefined,
+        payload: source?.kind === "bundle" ? source.payload : undefined,
+      });
+      window.location.assign(workspaceUrl(entry.id, entry.default_recipe ? "/run" : "/"));
+    } catch (cause) { setCreationError(messageOf(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function saveManagement(event: FormEvent<HTMLFormElement>, project: WorkspaceEntry) {
+    event.preventDefault();
+    if (!management || blocked || management.id !== project.id) return;
+    setBusy(true);
+    setManagementError("");
+    try {
+      if (management.kind === "rename") await rpc("rename_browser_workspace", { id: project.id, name: management.name });
+      else {
+        await rpc("delete_browser_workspace", { id: project.id });
+        if (project.root === currentRoot) {
+          window.location.assign(`${labRoot()}?workspace=#/`);
+          return;
+        }
+      }
+      setManagement(undefined);
+      onChanged?.();
+    } catch (cause) { setManagementError(messageOf(cause)); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
+    <Panel title="New browser project">
+      <form aria-label="Create browser project" className="space-y-3 text-xs" onSubmit={create}>
+        <label className="grid gap-1">Project name
+          <input className={field} value={name} onChange={event => setName(event.target.value)} required disabled={blocked} />
+        </label>
+        <label className="grid gap-1">Create from
+          <select className={field} value={mode} onChange={event => selectMode(event.target.value as Mode)} disabled={blocked}>
+            <option value="blank">Blank project</option>
+            <option value="folder">Local project folder</option>
+            <option value="bundle">Pulse Lab experiment bundle</option>
+          </select>
+        </label>
+        {mode !== "blank" && <label className="grid min-w-0 gap-1">
+          {mode === "folder" ? "Project folder" : "Experiment bundle"}
+          <input key={mode} className={field} type="file" disabled={blocked}
+            {...(mode === "folder" ? { webkitdirectory: "", multiple: true } : { accept: ".json,application/json" })}
+            onChange={event => { void choose(Array.from(event.currentTarget.files ?? [])); }} />
+        </label>}
+        {source?.kind === "folder" && <p role="status" className="text-[var(--muted)]">
+          {source.files.length.toLocaleString()} project files ready.
+          {source.skipped > 0 && ` ${source.skipped.toLocaleString()} hidden, generated, binary, or oversized files skipped.`}
+        </p>}
+        {source?.kind === "bundle" && <p role="status" className="break-all text-[var(--muted)]">{source.name} selected.</p>}
+        {creationError && <p role="alert" className="break-words text-[var(--danger)]">{creationError}</p>}
+        <button type="submit" className={primary} disabled={blocked || !name.trim() || (mode !== "blank" && source?.kind !== mode)}>
+          {mode === "blank" ? "Create project" : "Import project"}
+        </button>
+        <p className="text-[var(--muted)]">Files and runs are stored in this browser. Imported Pulse MLIR recipes can run on the browser CPU simulator.</p>
+      </form>
+    </Panel>
+
+    <Panel title="Your browser projects">
+      {projects.length === 0 ? <p className="text-xs text-[var(--muted)]">No custom projects yet.</p> :
+        <ul className="space-y-2">
+          {projects.map(project => <li key={project.id} className="min-w-0 space-y-2 rounded-md border border-[var(--border)] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {project.root === currentRoot ? <div aria-current="true" className="break-words text-sm font-semibold">
+                {project.name} <span className="text-xs font-normal text-[var(--accent)]">Open here</span>
+              </div> : <a href={workspaceUrl(project.id)} className="break-words text-sm font-semibold hover:text-[var(--accent)]"
+                aria-disabled={blocked || undefined} onClick={event => { if (blocked) event.preventDefault(); }}>{project.name}</a>}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={action} aria-label={`Rename ${project.name}`} disabled={blocked}
+                  onClick={() => { setManagement({ id: project.id, kind: "rename", name: project.name }); setManagementError(""); }}>Rename</button>
+                <button type="button" className={action} aria-label={`Delete ${project.name}`} disabled={blocked}
+                  onClick={() => { setManagement({ id: project.id, kind: "delete" }); setManagementError(""); }}>Delete</button>
+              </div>
+            </div>
+            {management?.id === project.id && <form aria-label={`${management.kind === "rename" ? "Rename" : "Delete"} browser project`}
+              className="space-y-2 border-t border-[var(--border)] pt-2 text-xs" onSubmit={event => void saveManagement(event, project)}>
+              {management.kind === "rename" ? <label className="grid gap-1">New project name
+                <input className={field} value={management.name} required disabled={blocked}
+                  onChange={event => setManagement({ ...management, name: event.target.value })} />
+              </label> : <p className="break-words">Delete <strong>{project.name}</strong> and its files, runs, and calibrations from this browser?</p>}
+              {managementError && <p role="alert" className="break-words text-[var(--danger)]">{managementError}</p>}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={action} onClick={() => setManagement(undefined)} disabled={blocked}>Cancel</button>
+                <button type="submit" disabled={blocked || (management.kind === "rename" && !management.name.trim())}
+                  className={management.kind === "rename" ? primary : `${action} text-[var(--danger)]`}>
+                  {management.kind === "rename" ? "Save name" : "Confirm delete"}
+                </button>
+              </div>
+            </form>}
+          </li>)}
+        </ul>}
+    </Panel>
+  </div>;
+}

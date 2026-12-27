@@ -32,13 +32,35 @@ def describe(request):
         device = apply_control_composition(base, composition)
         result["device"] = {"name": device.name, "clock_ghz": device.clock_ghz, "carriers": list(device.layout)}
         result["mlir"] = preview_mlir(pulse, device)
+        if request.get("kind") == "rust":
+            rust_target(device)
     return result
+
+
+def rust_target(device):
+    from cudaq_pulse._target import canonical_bytes, export
+
+    target = export(device)
+    return {
+        "target": canonical_bytes(target).decode("utf-8"),
+        "level_counts": {carrier: device.model.levels_of(carrier) for carrier in target["carrier_ids"]},
+    }
+
+
+def derive_rust_target(request):
+    import cudaq_pulse as pulse
+
+    root = Path(request["root"]).resolve(strict=True)
+    sys.path.insert(0, str(root))
+    device = resolve_quantum_system(root, pulse, request["options"], request["target"])
+    return rust_target(device)
 
 
 def main():
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            result = describe(json.load(sys.stdin))
+            request = json.load(sys.stdin)
+            result = derive_rust_target(request) if request.get("action") == "derive_rust_target" else describe(request)
         response = json.dumps({"result": result}, allow_nan=False)
     except (ImportError, OSError, TypeError, ValueError, RuntimeError) as error:
         response = json.dumps({"error": str(error) or type(error).__name__})

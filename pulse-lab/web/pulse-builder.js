@@ -7,8 +7,28 @@ let active;
 let visualExecution = false;
 let request = 0;
 const pending = new Map();
+const pendingRpc = new Map();
+const browserRuntime = new URLSearchParams(window.location.search).get("runtime") === "browser";
+let selectedRecipe;
+const runId = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
 async function rpc(method, params = {}) {
+  if (browserRuntime) {
+    if (window.parent === window) throw new Error("Open Pulse Builder from Compiler Explorer.");
+    return new Promise((resolve, reject) => {
+      const id = ++request;
+      const timeout = setTimeout(() => {
+        pendingRpc.delete(id);
+        reject(new Error("Pulse Lab did not respond."));
+      }, 30000);
+      pendingRpc.set(id, reply => {
+        clearTimeout(timeout);
+        if (reply.error) reject(new Error(reply.error));
+        else resolve(reply.result);
+      });
+      tell("rpc", {method, params}, id);
+    });
+  }
   const response = await fetch("/api", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
@@ -45,7 +65,7 @@ async function refresh() {
 
 async function graphFor(source) {
   if (source?.endsWith(".pulse.json") && files.some(item => item.path === source)) return {path: source};
-  if (!source || !/\.(py|rs)$/i.test(source)) return null;
+  if (!source || !/\.(py|rs|mlir)$/i.test(source)) return null;
   try {
     const file = await rpc("read_file", {path: source + ".pulsemap.json"});
     const link = JSON.parse(file.text);
@@ -65,7 +85,13 @@ function status(message, error = false) {
 const root = document.getElementById("visual-view");
 const builder = installVisualEditor(root, {
   rpc, status, refresh, files: () => files, recipes: () => recipes, activeProgram: () => active,
+  languages: browserRuntime ? ["mlir"] : undefined,
   graphRoutines: () => visualExecution,
+  visualContext: browserRuntime ? path => {
+    const matching = recipes.filter(item => item.kind === "visual" && item.source === path);
+    const recipe = matching.find(item => item.path === selectedRecipe) ?? (matching.length === 1 ? matching[0] : null);
+    return recipe ? {recipe_path: recipe.path} : {};
+  } : undefined,
   openSource: path => tell("open-source", path),
   registerRoutine: (path, metadata) => tell("register", {
     path,
@@ -96,7 +122,7 @@ function showContext(source, linked) {
 async function selectSource(source, recording) {
   const generation = ++sourceRequest;
   try {
-    if (recording?.id && /^[a-f0-9]{32}$/.test(recording.id)) {
+    if (recording?.id && runId.test(recording.id)) {
       if (!builder.snapshot) workingPath = builder.path;
       const run = await rpc("get_run", {id: recording.id});
       if (!run.visual_source?.path || generation !== sourceRequest) return;
@@ -123,11 +149,15 @@ async function selectSource(source, recording) {
 
 window.addEventListener("message", async event => {
   if (event.source !== window.parent || event.origin !== window.location.origin || event.data?.channel !== "pulse-console") return;
-  const {action, source, theme, fontScale, request, accepted, snapshot, operation, point} = event.data;
+  const {action, source, recipe, theme, fontScale, request, accepted, snapshot, operation, point} = event.data;
   if (action === "draft-result" && pending.has(request)) {
     pending.get(request)(accepted === true);
     pending.delete(request);
+  } else if (action === "rpc-result" && pendingRpc.has(request)) {
+    pendingRpc.get(request)(event.data);
+    pendingRpc.delete(request);
   } else if (action === "context") {
+    selectedRecipe = recipe;
     document.documentElement.dataset.theme = theme === "nvidia-light" || theme === "nvidia-retro" ? "light" : "dark";
     document.documentElement.dataset.appearance = theme ?? "nvidia";
     const scale = [0.875, 1, 1.125].includes(fontScale) ? fontScale : 1;

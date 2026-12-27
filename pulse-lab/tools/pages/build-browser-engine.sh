@@ -61,7 +61,7 @@ fi
   echo "The cached CUDA-Q Pulse checkout must be at $pulse_revision" >&2
   exit 1
 }
-patch="$script_dir/cudaq-pulse-browser-observations.patch"
+patch="$script_dir/cudaq-pulse-browser-runtime.patch"
 if git -C "$pulse" apply --check "$patch" 2>/dev/null; then
   git -C "$pulse" apply "$patch"
 elif ! git -C "$pulse" apply --reverse --check "$patch"; then

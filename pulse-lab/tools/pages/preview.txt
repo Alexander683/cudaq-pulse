@@ -5,9 +5,10 @@ Extract the artifact and run this command from the extracted directory:
   python3 -m http.server 8850 --bind 127.0.0.1
 
 Open http://127.0.0.1:8850/cudaq-pulse/pulse-lab/ in a browser. Choose a simulated
-workspace or open QEC to inspect its detector rounds. The shared Pulse C ABI
-runs locally in WebAssembly, and experiments are stored in the browser.
+workspace to edit and run Pulse MLIR or Pulse Builder graphs, configure a device,
+or inspect QEC detector rounds. The shared Pulse C ABI runs locally in WebAssembly,
+and experiments are stored in the browser.
 
-Use the native Pulse Lab service for local Python and Rust environments,
-private workspaces, and hardware adapters. Browser and engine notices are under
-cudaq-pulse/pulse-lab/licenses/.
+Use the native Pulse Lab service to run Python and Rust source and connect hardware.
+The workspace picker can import compatible captured simulation bundles and compiled
+points from the native Lab. Notices are under cudaq-pulse/pulse-lab/licenses/.

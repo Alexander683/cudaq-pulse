@@ -7,7 +7,7 @@ interface EngineModule {
   default: (options: { locateFile: (filename: string) => string }) => Promise<EmscriptenModule>;
 }
 
-interface JobRequest { action: string; points: unknown[] }
+interface JobRequest { action: string; points: unknown[]; shots?: number; point_offset?: number }
 interface JobResponse { ok: boolean; results?: unknown[]; error?: string }
 
 let engine: Promise<EmscriptenModule> | undefined;
@@ -41,7 +41,7 @@ self.onmessage = async (message: MessageEvent<{ base: string; request: JobReques
     const results: unknown[] = [];
     for (let start = 0; start < request.points.length; start += batchSize) {
       const points = request.points.slice(start, start + batchSize);
-      const part = execute(runtime, { ...request, points });
+      const part = execute(runtime, { ...request, points, point_offset: (request.point_offset ?? 0) + start });
       if (!part.ok) { self.postMessage(part); return; }
       if (part.results?.length !== points.length) throw new Error("The Pulse runtime returned an incomplete sweep.");
       results.push(...part.results);

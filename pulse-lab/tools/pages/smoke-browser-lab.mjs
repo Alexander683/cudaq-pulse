@@ -13,7 +13,7 @@ const root = resolve(process.argv[2]);
 const release = JSON.parse(await readFile(join(root, "release.json"), "utf8"));
 const { base } = release;
 assert.equal(release.format, "cudaq-pulse.lab.browser/1");
-assert.match(base, /^\/(?:[A-Za-z0-9_-]+\/)+$/);
+assert.match(base, /^\/(?:[A-Za-z0-9_-]+\/)*$/);
 for (const name of ["pulse_engine.mjs", "pulse_engine.wasm"]) {
   const contents = await readFile(join(root, "engine", name));
   assert.equal(createHash("sha256").update(contents).digest("hex"), release.engine[name], name);
@@ -124,7 +124,9 @@ const recentJob = (recipe, workspace = "", index = 0) => `new Promise((resolve, 
       resolve(job && { status: job.status, points: job.results.length,
         midpoint: midpoint && { point: midpoint.point, population: midpoint.metrics.population,
           duration_ns: midpoint.schedule.duration_ns, pulse_mlir: midpoint.artifacts.scheduled_mlir,
-          metrics: midpoint.metrics } });
+          metrics: midpoint.metrics, branch_count: midpoint.branch_count,
+          records: midpoint.artifacts.shot_records && JSON.parse(midpoint.artifacts.shot_records).records.length },
+        realizedDurations: job.results.map(row => row.metrics?.simulated_duration_ns) });
     };
   };
 })`;
@@ -185,6 +187,74 @@ try {
     assert(Math.abs(metrics[name] - value) < 1e-8, `${name} (${metrics[name]}) disagrees with the oscillator reference (${value})`);
   }
 
+  async function runTransmon(recipe, label) {
+    const route = new URL(url);
+    const path = `experiments/${recipe}.lab.json`;
+    route.hash = "/run?" + new URLSearchParams({ recipe: path });
+    await page("Page.navigate", { url: route.href });
+    await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(path)}`), label);
+    await startRun();
+    return waitRun(recentJob(path), label);
+  }
+
+  const feedback = await runTransmon("browser-classical-reset", "seeded classical feedback");
+  assert.equal(feedback.midpoint.branch_count, 9);
+  assert.equal(feedback.midpoint.records, 64);
+  assert(Math.abs(feedback.midpoint.population - 0.01386674928327) < 1e-8);
+  const visualReset = await runTransmon("browser-visual-reset", "calibrated visual reset");
+  assert.equal(visualReset.midpoint.duration_ns, 680);
+  assert.equal(visualReset.midpoint.branch_count, 9);
+  assert.equal(visualReset.midpoint.records, 64);
+  assert(Math.abs(visualReset.midpoint.population - 0.998702086616831) < 1e-10);
+  const wait = await runTransmon("browser-classical-wait", "allocated MLIR adaptive delay sweep");
+  assert.equal(wait.points, 2);
+  assert.deepEqual(wait.realizedDurations, [206.5, 218.5]);
+  const visualWait = await runTransmon("browser-visual-wait", "visual adaptive delay sweep");
+  assert.deepEqual(visualWait.realizedDurations, wait.realizedDurations);
+
+  const resetRecipe = "experiments/browser-visual-reset.lab.json";
+  const resetGraph = "routines/visual_active_reset.pulse.json";
+  const compiler = new URL(url);
+  compiler.hash = "/?" + new URLSearchParams({ recipe: resetRecipe, source: resetGraph });
+  await page("Page.navigate", { url: compiler.href });
+  const insideBuilder = expression => evaluate(`(() => {
+    const frame = document.querySelector('iframe[title="Pulse Builder"]');
+    const doc = frame?.contentDocument;
+    if (!doc) return false;
+    const click = label => {
+      const button = [...doc.querySelectorAll("button")].find(el => el.textContent.trim() === label);
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    };
+    return (${expression});
+  })()`);
+  await until(() => insideBuilder(
+    `doc.querySelector(".visual-toolbar p")?.textContent.includes(${JSON.stringify(resetGraph)}) && click("Preview source")`),
+    "open the calibrated graph preview");
+  await until(() => insideBuilder(`Boolean(doc.querySelector(".visual-output-disclosure[open] .visual-code")?.textContent.includes("pulse.drag") &&
+    doc.querySelector(".visual-toolbar")?.getBoundingClientRect().top >= 0)`), "show generated MLIR with the Builder toolbar visible");
+  assert(await insideBuilder(`(doc.querySelector(".visual-output-disclosure > summary").click(), true)`));
+  await until(() => insideBuilder(`Boolean(doc.querySelector(".visual-channel-strip")?.getClientRects().length)`), "return to the Builder sequence");
+
+  const device = new URL(url);
+  device.hash = "/device?" + new URLSearchParams({ recipe: resetRecipe });
+  await page("Page.navigate", { url: device.href });
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="Browser device setup"]') &&
+    document.querySelector("#control-composition"))`), "the calibrated graph device setup and electronics composer");
+  const compose = label => evaluate(`(() => {
+    const button = [...document.querySelectorAll("#control-composition button")]
+      .find(item => item.textContent.trim() === ${JSON.stringify(label)} && !item.disabled);
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  assert(await compose("Load one-carrier feedback example"));
+  assert(await compose("Save composition"));
+  await until(() => evaluate(`[...document.querySelectorAll('#control-composition [role="status"]')]
+    .some(item => item.textContent.includes("Saved devices/one-carrier-feedback.electronics.json"))`),
+    "saved browser electronics composition");
+
   for (const [workspace, checks] of [["transmon-rabi", 8], ["neutral-atoms", 6], ["cat-qubits", 2]]) {
     const qec = new URL(url);
     qec.searchParams.set("workspace", workspace);
@@ -198,7 +268,7 @@ try {
   assert(served.has(base + "engine/pulse_engine.wasm"), "Chrome did not fetch the packaged WebAssembly engine");
   assert(!requests.some(({ method, path }) => method !== "GET" || path === "/api" || path.startsWith("/api/")), "The static runtime attempted a host API request");
   assert.deepEqual(exceptions, []);
-  console.log(`Chrome ran ${job.points} WebAssembly sweep points at ${base}, verified Number and Parity, and loaded all three QEC workspaces.`);
+  console.log(`Chrome ran ${job.points} WebAssembly sweep points at ${base}, verified calibrated graph preview, device setup, checkpoints, seeded feedback and adaptive waits, and loaded all three QEC workspaces.`);
 } catch (error) {
   console.error(stderr);
   throw error;

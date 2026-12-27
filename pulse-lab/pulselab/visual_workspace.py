@@ -86,10 +86,10 @@ class VisualWorkspace:
         return catalog()
 
     @staticmethod
-    def generate(language, program):
+    def generate(language, program, *, target_options=None):
         from .visual_program import generate_visual
 
-        return generate_visual(language, validate_visual_document(program))
+        return generate_visual(language, validate_visual_document(program), target_options=target_options)
 
     def _read_optional(self, path):
         try:
@@ -105,7 +105,7 @@ class VisualWorkspace:
             raise WorkspaceError("The visual program changed. Reload it before generating source.", "conflict")
         emitted = self.generate(language, saved["program"])
         destination = source or emitted["suggested_path"]
-        extension = {"python": ".py", "rust": ".rs"}.get(language)
+        extension = {"python": ".py", "rust": ".rs", "mlir": ".mlir"}.get(language)
         if extension is None or not isinstance(destination, str) or not destination.endswith(extension):
             raise WorkspaceError(f"Generated {language} source requires a {extension} path.", "visual_source_path")
         current = self._read_optional(destination)

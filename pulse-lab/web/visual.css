@@ -365,6 +365,9 @@ button.visual-code-marker { color: var(--accent); text-decoration: underline; }
 }
 #visual-view.visual-embedded[hidden] { display: none; }
 .visual-embedded .visual-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 7;
   min-height: 33px;
   gap: 4px 9px;
   padding: 4px 9px;
@@ -502,6 +505,11 @@ button.visual-code-marker { color: var(--accent); text-decoration: underline; }
 }
 .visual-output-disclosure > summary:hover,
 .visual-output-disclosure[open] > summary { color: var(--ink); }
+.visual-output-disclosure > summary { scroll-margin-block-start: 3rem; }
+.visual-output-back,
+.visual-output-disclosure[open] .visual-output-label,
+.visual-embedded .visual-output-disclosure[open] + .visual-program-area { display: none; }
+.visual-output-disclosure[open] .visual-output-back { display: inline; }
 .visual-embedded .visual-output {
   min-height: 0;
   border: 0;

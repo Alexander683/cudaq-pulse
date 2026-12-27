@@ -205,7 +205,7 @@ fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_targ
 
 fn write_artifacts(
     program: &Scheduled, schedule: &Value, target: &Target, target_name: &str, path: &Path, prefix: &str,
-    sample_rate: Option<f64>, controller: Option<usize>,
+    sample_rate: Option<f64>, controller: Option<usize>, controller_version: Option<u64>,
 ) -> Result<(Value, Vec<Value>)> {
     fs::create_dir_all(path.join(prefix))?;
     let mut files = json!({
@@ -217,6 +217,7 @@ fn write_artifacts(
     fs::write(path.join(files["scheduled_bytecode"].as_str().unwrap()), program.serialize()?)?;
     fs::write(path.join(files["schedule"].as_str().unwrap()), serde_json::to_vec_pretty(schedule)?)?;
     let mut diagnostics = Vec::new();
+    let Some(controller_version) = controller_version else { return Ok((files, diagnostics)) };
     let mut export = ExportOptions::new(target_name, target);
     if let Some(rate) = sample_rate {
         let duration: f64 = schedule["events"].as_array().into_iter().flatten()
@@ -227,7 +228,11 @@ fn write_artifacts(
             export.sample_rate_ghz = Some(rate);
         }
     }
-    match program.export_v1(&export, controller) {
+    let exported = match controller_version {
+        2 => program.export_v2(&export),
+        _ => program.export_v1(&export, controller),
+    };
+    match exported {
         Ok(controller) => {
             let relative = format!("{prefix}/controller.json");
             fs::write(path.join(&relative), controller)?;
@@ -251,11 +256,24 @@ fn perform(request: &Value) -> Result<Value> {
         index => Some(index.as_i64().and_then(|index| usize::try_from(index).ok())
                       .ok_or("controller.controller must be a nonnegative controller index")?),
     };
-    let system = if let Some(path) = options["system_file"].as_str() {
+    let version = match controller_options.get("version") {
+        None => 1,
+        Some(value) => value.as_u64().filter(|version| matches!(version, 1 | 2))
+            .ok_or("controller.version must be 1 or 2")?,
+    };
+    if version == 2 && controller.is_some_and(|index| index != 0) {
+        return Err("Controller format /2 takes controller index 0".into());
+    }
+    let controller_version = options["controller_export"].as_bool().unwrap_or(true).then_some(version);
+    let composition = request.get("composed_target");
+    let system = if let Some(path) = options["system_file"].as_str().filter(|_| composition.is_none()) {
         let configuration: Value = serde_json::from_str(&fs::read_to_string(project.join(path))?)?;
         Some(QuantumSystem::from_dict(&configuration)?)
     } else { None };
-    let (target, target_data) = if let Some(system) = &system {
+    let (target, target_data) = if let Some(composition) = composition {
+        let text = composition["target"].as_str().ok_or("missing composed Rust target")?;
+        (Target::from_json(text)?, serde_json::from_str::<Value>(text)?)
+    } else if let Some(system) = &system {
         let target = system.target()?;
         let target_data: Value = serde_json::from_str(&target.canonical_json())?;
         (target, target_data)
@@ -266,8 +284,13 @@ fn perform(request: &Value) -> Result<Value> {
     };
     let motion_target = target_data["move_lines"].as_array().is_some_and(|lines| !lines.is_empty());
     let kernel = user::__ENTRY__(&target)?;
-    let sample_rate = if options["sample_rate_ghz"].is_null() { None } else {
-        Some(options["sample_rate_ghz"].as_f64().filter(|rate| rate.is_finite() && *rate > 0.0)
+    let requested_rate = if options["sample_rate_ghz"].is_null() {
+        &controller_options["sample_rate_ghz"]
+    } else {
+        &options["sample_rate_ghz"]
+    };
+    let sample_rate = if requested_rate.is_null() { None } else {
+        Some(requested_rate.as_f64().filter(|rate| rate.is_finite() && *rate > 0.0)
              .ok_or("sample_rate_ghz must be finite and positive")?)
     };
     let source_name = request["routine"]["source"].as_str().ok_or("missing Rust source")?;
@@ -303,7 +326,20 @@ fn perform(request: &Value) -> Result<Value> {
         if shots != 1 || request["backend"].as_str() != Some("simulator") {
             return Err("Visual observations require the CPU simulator and Shots per point set to 1".into());
         }
-        if level_counts.is_empty() {
+        if level_counts.is_empty() && let Some(composition) = composition {
+            for &carrier in &modes {
+                let index = usize::try_from(carrier)?;
+                if index > 1_000_000 {
+                    return Err(format!("Physical carrier {carrier} is outside the simulator's supported index range").into());
+                }
+                let levels = composition["level_counts"][carrier.to_string()].as_i64()
+                    .ok_or_else(|| format!("Physical carrier {carrier} is missing from the composed quantum system"))?;
+                if level_counts.len() <= index {
+                    level_counts.resize(index + 1, 0);
+                }
+                level_counts[index] = levels;
+            }
+        } else if level_counts.is_empty() {
             let system = system.as_ref().ok_or("Set system_file or level_counts for Rust visual observations")?;
             simulation_levels(system, &modes, &mut level_counts)?;
         }
@@ -368,6 +404,10 @@ fn perform(request: &Value) -> Result<Value> {
     let mut export_packed = false;
     if let Some(path) = artifact_root {
         fs::write(path.join("generic.mlir"), compiled.mlir()?)?;
+        if let Some(composition) = composition {
+            let text = composition["target"].as_str().ok_or("missing composed Rust target")?;
+            fs::write(path.join("compile-target.json"), text)?;
+        }
         if let Some(schema) = options.get("packed_schema") {
             let [major, minor]: [u32; 2] = serde_json::from_value(schema.clone())?;
             let input = json!({
@@ -442,8 +482,10 @@ fn perform(request: &Value) -> Result<Value> {
         if let Some(path) = artifact_root {
             let prefix = if run { format!("point-{index:05}") } else { "compile".into() };
             let (mut files, diagnostics) =
-                write_artifacts(&program, &row["schedule"], &target, target_name, path, &prefix, sample_rate, controller)?;
+                write_artifacts(&program, &row["schedule"], &target, target_name, path, &prefix,
+                                sample_rate, controller, controller_version)?;
             files["generic_mlir"] = json!("generic.mlir");
+            if composition.is_some() { files["compile_target"] = json!("compile-target.json"); }
             if export_packed { files["packed_input"] = json!("packed.json"); }
             if let Some(measurements) = row.get("measurements") {
                 let relative = format!("{prefix}/measurement-branches.json");

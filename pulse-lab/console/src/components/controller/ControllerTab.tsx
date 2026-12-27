@@ -350,7 +350,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
               ["Clock (GHz)", record(schedule).clock_ghz],
               ["Duration (ns)", record(schedule).duration_ns],
             ]} />
-            <RecordedSimulationRun key={run.id} run={run} disabled={loading} refresh={refresh} />
+            <RecordedSimulationRun key={run.id} run={run} point={point} disabled={loading} refresh={refresh} />
             {point && <div className="space-y-2 border-t border-[var(--border)] pt-3">
               <h3 className="text-xs font-semibold">Point bindings and results</h3>
               <Facts values={Object.entries({ ...(point.display_point ?? point.point), ...point.metrics } as Fields)} />
@@ -439,6 +439,8 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
               </label>
               <a className={linkStyle + " text-xs"} href={artifactHref(run, selectedArtifact, point?.index)}
                 download={browserRuntime ? undefined : true}>Download recorded artifact</a>
+              {selectedArtifact === "controller" && record(controllerProgram).format === "cudaq-pulse.controller/2" &&
+                <span className="text-[10px] text-[var(--muted)]">Controller v2</span>}
               {artifact.value && <span className="text-[10px] text-[var(--muted)]">{artifact.value.size.toLocaleString()} bytes</span>}
             </div>
             {artifact.loading && <p role="status" className="text-xs text-[var(--muted)]">Loading artifact…</p>}

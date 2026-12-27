@@ -2,6 +2,12 @@ import { scheduleEvents, showTimeline } from "./charts.js";
 
 const emptyProgram = name => ({version: 2, name, channels: [], parameters: [], operations: []});
 const copy = value => JSON.parse(JSON.stringify(value));
+const sourceLanguages = [
+  {value: "python", label: "Python"},
+  {value: "rust", label: "Rust"},
+  {value: "mlir", label: "Pulse MLIR"},
+];
+const sourceLanguageLabel = language => sourceLanguages.find(item => item.value === language)?.label ?? language;
 const quickOperations = [
   {kind: "gaussian", mark: "∿", label: "Gaussian"},
   {kind: "square", mark: "⊓", label: "Square"},
@@ -171,8 +177,9 @@ function choose(options, value, fallback) {
 export function installVisualEditor(root, hooks) {
   const {
     rpc, files, refresh, openSource, registerRoutine, recipes, openRun, status, activeProgram,
-    onUseSource, onCompiled, graphRoutines,
+    onUseSource, onCompiled, graphRoutines, visualContext,
   } = hooks;
+  const languages = hooks.languages ? sourceLanguages.filter(item => hooks.languages.includes(item.value)) : sourceLanguages;
   let catalog;
   let profiles;
   let pendingCatalog;
@@ -186,7 +193,7 @@ export function installVisualEditor(root, hooks) {
   let dragged = null;
   let clearDropMarker = () => {};
   const state = {
-    program: null, saved: null, draftPath: "", dirty: false, language: "python", selected: null, scope: "root",
+    program: null, saved: null, draftPath: "", dirty: false, language: languages[0].value, selected: null, scope: "root",
     browse: "operation", preview: null, previewKey: null, emitted: null, run: null, scheduleSelected: null,
     filter: "", collapsed: new Set(), libraryPath: "", libraryAlias: "",
     gridScope: "root", placing: null, outlineOpen: false, inspectorOpen: false, outputTab: "source",
@@ -213,7 +220,9 @@ export function installVisualEditor(root, hooks) {
   programArea.append(builder, inspector);
   const output = node("section", "panel visual-output");
   const outputDisclosure = node("details", "visual-output-disclosure");
-  const outputSummary = node("summary", "", "Generated source");
+  const outputSummary = node("summary");
+  const outputLabel = node("span", "visual-output-label", "Generated source");
+  outputSummary.append(outputLabel, node("span", "visual-output-back", "Back to sequence"));
   outputDisclosure.append(outputSummary);
   const hiddenPalette = node("section", "visual-palette");
   hiddenPalette.id = "visual-palette";
@@ -229,7 +238,7 @@ export function installVisualEditor(root, hooks) {
     embedded = value;
     root.classList.toggle("visual-embedded", embedded);
     if (embedded) {
-      workspace.append(outputDisclosure);
+      workspace.prepend(outputDisclosure);
       outputDisclosure.append(output);
     } else {
       workspace.append(output);
@@ -239,8 +248,10 @@ export function installVisualEditor(root, hooks) {
   }
 
   function revealOutput() {
-    if (embedded) outputDisclosure.open = true;
-    output.scrollIntoView?.({block: "nearest"});
+    if (embedded) {
+      outputDisclosure.open = true;
+      outputSummary.scrollIntoView?.({block: "nearest"});
+    } else output.scrollIntoView?.({block: "nearest"});
   }
 
   function id(prefix) {
@@ -619,7 +630,7 @@ export function installVisualEditor(root, hooks) {
     title.textContent = embedded ? "Pulse Builder" : state.program.name || "Untitled pulse program";
     location.textContent = phase || (state.saved?.path ?? "New visual program") + (state.dirty ? " · Unsaved edits" : state.saved ? " · Saved" : "");
     location.title = location.textContent;
-    const changeLanguage = dropdown([{value: "python", label: "Python"}, {value: "rust", label: "Rust"}], state.language,
+    const changeLanguage = dropdown(languages, state.language,
       "Generate source language", language => {
         state.language = language;
         state.preview = null;
@@ -2161,7 +2172,7 @@ export function installVisualEditor(root, hooks) {
   }
 
   function key() {
-    return JSON.stringify([state.language, state.program]);
+    return JSON.stringify([state.language, state.program, visualContext?.(state.saved?.path)?.recipe_path]);
   }
 
   function mappingFor(id) {
@@ -2241,12 +2252,12 @@ export function installVisualEditor(root, hooks) {
 
   function renderOutput() {
     const schedule = state.run?.schedule ?? state.run?.results?.[0]?.schedule;
-    outputSummary.textContent = schedule ? "Generated source & schedule" : "Generated source";
+    outputLabel.textContent = schedule ? "Generated source & schedule" : "Generated source";
     const tabs = node("nav", "tabs visual-output-tabs");
     tabs.setAttribute("aria-label", "Compiler output");
     const body = node("div", "visual-output-body");
     if (!state.preview) {
-      body.append(node("p", "visual-output-empty quiet", "Preview the sequence to generate " + (state.language === "rust" ? "Rust" : "Python") + " source."));
+      body.append(node("p", "visual-output-empty quiet", `Preview the sequence to generate ${sourceLanguageLabel(state.language)} source.`));
     } else {
       const outdated = state.previewKey !== key();
       if (outdated) body.append(node("p", "inline-status", "Preview is from an earlier program draft."));
@@ -2305,7 +2316,7 @@ export function installVisualEditor(root, hooks) {
     body.hidden = useSchedule;
     scheduled.hidden = !useSchedule;
     for (const [key, label, active, available] of [
-      ["source", (state.language === "rust" ? "Rust" : "Python") + " source", !useSchedule, true],
+      ["source", `${sourceLanguageLabel(state.language)} source`, !useSchedule, true],
       ["schedule", "Compiled schedule", useSchedule, schedule],
     ]) {
       if (!available) continue;
@@ -2325,7 +2336,10 @@ export function installVisualEditor(root, hooks) {
     const request = ++generationRequest;
     const program = state.program;
     const activeKey = key();
-    const preview = await rpc("generate_visual", {language: state.language, program: copy(program)});
+    const graph = state.saved?.path;
+    const context = visualContext?.(graph);
+    const preview = await rpc("generate_visual", {language: state.language, program: copy(program),
+      ...(context?.recipe_path ? {...context, graph_path: graph} : {})});
     if (request !== generationRequest || program !== state.program || key() !== activeKey) {
       if (passive) return;
       throw new Error("The program changed during generation. Refresh the source preview.");
@@ -2334,7 +2348,7 @@ export function installVisualEditor(root, hooks) {
     state.previewKey = activeKey;
     state.sourceTarget ||= preview.suggested_path;
     if (!passive && !state.emitted && state.saved && !state.snapshot && !state.dirty && files().some(file => file.path === state.sourceTarget)) {
-      const review = await rpc("visual_diff", {path: state.saved.path, revision: state.saved.revision, language: state.language, source: state.sourceTarget});
+      const review = await rpc("visual_diff", {path: state.saved.path, revision: state.saved.revision, language: state.language, source: state.sourceTarget, ...context});
       if (request === generationRequest && state.program === program && key() === activeKey && review.linked && review.current_revision && !review.diff) {
         state.emitted = {...review, revision: review.current_revision, language: state.language, programKey: activeKey};
       }
@@ -2394,11 +2408,13 @@ export function installVisualEditor(root, hooks) {
     const language = state.language;
     if (!state.saved || state.dirty) await saveProgram();
     if (key() !== before) throw new Error("The program changed while preparing the source write.");
-    const requested = {path: state.saved.path, revision: state.saved.revision, language, source: state.sourceTarget || state.preview.suggested_path};
+    const requested = {path: state.saved.path, revision: state.saved.revision, language,
+      source: state.sourceTarget || state.preview.suggested_path, ...visualContext?.(state.saved.path)};
     const review = await rpc("visual_diff", requested);
     showDiff(review, async () => {
       if (key() !== before) throw new Error("The program changed after reviewing the diff.");
-      const emitted = await rpc("materialize_visual", {...requested, source_revision: review.current_revision ?? null});
+      const emitted = await rpc("materialize_visual", {...requested, source_revision: review.current_revision ?? null,
+        ...(review.target_revision ? {target_revision: review.target_revision} : {})});
       state.emitted = {...emitted, language, programKey: before};
       state.sourceTarget = emitted.path;
       report("Wrote " + emitted.path + ".");
@@ -2555,7 +2571,7 @@ export function installVisualEditor(root, hooks) {
         const programs = files().filter(file => file.path.endsWith(".pulse.json"));
         const linked = programs.find(file => file.path === active?.path);
         const first = linked ?? programs[0];
-        if (linked && ["python", "rust"].includes(active.language)) state.language = active.language;
+        if (linked && languages.some(item => item.value === active.language)) state.language = active.language;
         if (first) await open(first.path);
         else newProgram();
       } else {

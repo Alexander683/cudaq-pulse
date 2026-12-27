@@ -56,6 +56,19 @@ describe("recorded controller exports", () => {
     expect(samples[1]).toMatchObject({ definition: { shape: "gaussian" }, i: [], q: [] });
   });
 
+  it("reads compact loop waveforms once and resolves their physical carrier", () => {
+    const waveforms = getWaveforms({
+      format: "cudaq-pulse.controller/2", sample_rate_ghz: 4, lines: [{ line: 7, qudits: [2] }],
+      waveforms: [{ shape: "square" }], samples: [{ re: [0.5], im: [0] }],
+      events: [{ kind: "loop", trips: 30, body: [{ kind: "play", line: 7, waveform: 0,
+        tones: [{ frequency_hz: 5e9, phase_rad: 0.1 }] }] }],
+    });
+    expect(waveforms).toEqual([expect.objectContaining({
+      loopBody: true, event: expect.objectContaining({ qudit: 2, frequency_hz: 5e9, phase_rad: 0.1 }),
+      i: [0.5], q: [0], rate: 4,
+    })]);
+  });
+
   it("reads physical readout places separately from logical controller lines", () => {
     const controller = {
       format: "cudaq-pulse.controller/1",

@@ -35,6 +35,35 @@ def build_environment(profile, library, cargo):
     return environment
 
 
+def derive_composed_target(request, profile, root):
+    from pulselab.toolchain import python_command
+
+    payload = {
+        "action": "derive_rust_target",
+        "root": str(root),
+        "target": request["target"],
+        "options": request["routine"]["options"],
+    }
+    try:
+        process = subprocess.run(
+            [python_command(profile, root), "-m", "pulselab.electronics_worker"],
+            cwd=root, input=json.dumps(payload), text=True, capture_output=True, timeout=15, check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("The workspace Python SDK timed out deriving the Rust electronics target") from error
+    if process.stderr:
+        print(process.stderr, end="", file=sys.stderr)
+    if process.returncode:
+        raise ValueError("The workspace Python SDK could not derive the Rust electronics target")
+    try:
+        response = json.loads(process.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError("The workspace Python SDK returned an invalid Rust electronics target") from error
+    if "error" in response:
+        raise ValueError(response["error"])
+    return response["result"]
+
+
 def execute(request):
     if request.get("version") != 1 or request.get("action") not in {"describe", "compile", "run"}:
         raise ValueError("Expected Pulse Lab worker protocol v1 describe, compile, or run")
@@ -59,6 +88,11 @@ def execute(request):
     if not system_file and not target_json:
         raise ValueError("Set routine.options.system_file or target_json to a project-relative CUDA-Q Pulse system or target file")
     resolve_source(root, system_file or target_json)
+    if composition := options.get("control_composition"):
+        if not system_file:
+            raise ValueError("A Rust electronics composition needs routine.options.system_file")
+        resolve_source(root, composition)
+        request = {**request, "composed_target": derive_composed_target(request, profile, root)}
     crate_value = profile.get("rust_crate") or os.environ.get("PULSE_LAB_RUST_CRATE")
     if not crate_value:
         raise ValueError("Set environment.rust_crate to the CUDA-Q Pulse Rust package directory")

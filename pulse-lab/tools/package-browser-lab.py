@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -13,6 +14,8 @@ from tempfile import TemporaryDirectory
 
 APP = Path(__file__).resolve().parents[1]
 ENGINE = ("pulse_engine.mjs", "pulse_engine.wasm")
+BUILDER_FILES = ("pulse-builder.html", "pulse-builder.js", "pulse-builder.css", "visual.js", "visual.css",
+                 "style.css", "instrument.css", "charts.js", "workspace-context.js")
 NPM_NOTICES = re.compile(r"^(?:licen[cs]es?|notice|copying|copyright|third[ ._-]?party)", re.I)
 # These build dependencies contribute runtime JavaScript or CSS.
 BROWSER_BUILD_PACKAGES = {"node_modules/esbuild", "node_modules/tailwindcss", "node_modules/vite"}
@@ -98,6 +101,12 @@ def main():
         copy_npm_notices(console, site / "licenses" / "npm")
         shutil.copytree(APP / "tools" / "pages" / "LICENSES", site / "licenses" / "frontend")
         shutil.copytree(APP / "browser-starter", site / "starter")
+        builder = site / "builder"
+        builder.mkdir()
+        for filename in BUILDER_FILES:
+            shutil.copy2(APP / "web" / filename, builder / filename)
+        catalog = runpy.run_path(str(APP / "pulselab" / "visual_catalog.py"))["catalog"]()
+        (builder / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False) + "\n", encoding="utf-8")
         metadata = {
             "format": "cudaq-pulse.lab.browser/1",
             "base": args.base,

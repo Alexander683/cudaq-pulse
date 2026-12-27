@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { rpc, workspaceId } from "./rpc";
-import { labRoot } from "./runtimeMode";
+import { PulseRpcError, rpc, workspaceId } from "./rpc";
+import { browserRuntime, labRoot } from "./runtimeMode";
 
 export interface Workspace {
   name: string;
@@ -45,8 +45,9 @@ export function usePulseWorkspace() {
       const registry = await rpc<WorkspaceIndex>("list_workspaces");
       if (version !== request.current) return;
       setEntries(registry.workspaces);
-      if (selected === "") throw new Error("The workspace address is incomplete. Choose a project to open it again.");
-      const project = selected || registry.default ? await rpc<Workspace>("workspace") : undefined;
+      if (selected === "" && !browserRuntime) throw new Error("The workspace address is incomplete. Choose a project to open it again.");
+      const launcher = browserRuntime && selected === "";
+      const project = !launcher && (selected || registry.default) ? await rpc<Workspace>("workspace") : undefined;
       if (version === request.current) {
         setWorkspace(project);
         if (project) {
@@ -56,6 +57,7 @@ export function usePulseWorkspace() {
       }
     } catch (cause) {
       if (version === request.current) {
+        if (browserRuntime && cause instanceof PulseRpcError && cause.code === "workspace_not_found") setWorkspace(undefined);
         setError(cause instanceof Error ? cause.message : "Unable to connect to Pulse Lab.");
       }
     } finally {

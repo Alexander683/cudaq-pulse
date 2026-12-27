@@ -65,9 +65,26 @@ class VisualExecutionTests(unittest.TestCase):
         self.recipe["parameters"] = {"wrong": 12}
         with self.assertRaisesRegex(WorkspaceError, "Bindings not used"):
             self.workspace.validate(self.recipe)
-        self.recipe["routine"]["options"]["language"] = "mlir"
-        with self.assertRaisesRegex(WorkspaceError, "Choose python or rust"):
+        self.recipe["routine"]["options"]["language"] = "unknown"
+        with self.assertRaisesRegex(WorkspaceError, "Choose python, rust, or mlir"):
             self.workspace.validate(self.recipe)
+
+    def test_visual_mlir_uses_the_experiment_clock_and_captures_the_graph(self):
+        self.recipe["routine"]["options"] = {"language": "mlir", "clock_ghz": 1.0}
+        saved = self.workspace.write_recipe(self.recipe_path, self.recipe)
+        storage = self.root / "snapshot"
+        plan = self.workspace.snapshot(self.recipe_path, storage, saved["revision"])
+        lowered = plan["lowered_routine"]
+        self.assertEqual(lowered["kind"], "mlir")
+        self.assertEqual(lowered["options"]["carriers"], [0])
+        self.assertEqual(lowered["options"]["level_counts"], [2])
+        self.assertEqual(plan["recipe"]["parameters"], {"width": 16})
+        source = (storage / lowered["source"]).read_text()
+        self.assertIn("clock_period_fs = 1000000", source)
+        self.assertIn('pulse.param_names = ["width"]', source)
+        self.assertIn("pulse.square", source)
+        metadata = json.loads((storage / plan["visual_source"]["link"]).read_text())
+        self.assertEqual(metadata["source_map"]["drive_1"]["start_line"], source.splitlines().index("    // Pulse Lab: drive_1") + 1)
 
     def test_rust_kernel_name_can_overlap_a_generated_import(self):
         graph = {**self.graph, "name": "NS", "parameters": [], "operations": [

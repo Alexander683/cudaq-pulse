@@ -8,7 +8,7 @@ For Docs-hosted deployments, the browser app belongs in `pulse-lab/` inside a Pa
 
 ## Build and check the lab
 
-Use Python 3.12, Node 22, CMake 3.30 or later, Ninja, Git, curl, tar with xz support, a C/C++ toolchain, and Chrome. On Linux, the workflow uses Ubuntu 24.04 and the runner’s preinstalled CMake, Ninja, and Google Chrome. The engine script checks out CUDA-Q Pulse at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`, applies `cudaq-pulse-browser-observations.patch`, and verifies the pinned LLVM/MLIR 22.1.8 and Emscripten SDK 4.0.21 source archives. It builds the native TableGen tools and the Pulse C ABI for WebAssembly, installs the engine and its license notices, and runs the C ABI smoke test. A fresh LLVM build takes substantially longer than building the React application.
+Use Python 3.12, Node 22, CMake 3.30 or later, Ninja, Git, curl, tar with xz support, a C/C++ toolchain, and Chrome. On Linux, the workflow uses Ubuntu 24.04 and the runner’s preinstalled CMake, Ninja, and Google Chrome. The engine script checks out CUDA-Q Pulse at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`, applies `cudaq-pulse-browser-runtime.patch`, and verifies the pinned LLVM/MLIR 22.1.8 and Emscripten SDK 4.0.21 source archives. It builds the native TableGen tools and the Pulse C ABI for WebAssembly, installs the engine and its license notices, and runs the C ABI smoke test. A fresh LLVM build takes substantially longer than building the React application.
 
 From the Pulse Lab source directory:
 
@@ -22,9 +22,15 @@ python3 tools/pages/stage-browser-lab.py \
 node tools/pages/smoke-browser-lab.mjs "$PULSE_RELEASE_WORK/site/pulse-lab"
 ```
 
-If the observations engine is already built, pass its CMake install prefix to `--engine-install`. The verified development prefix is `work/pulse-wasm/installed-observations` from the project workspace root. It needs `lib/pulse_engine.mjs`, `lib/pulse_engine.wasm`, and `share/licenses/cudaq-pulse-c/` from the CMake install. Use `--notices` if the notices were saved separately. For the browser release, `release.json` records engine checksums and paths to the engine, npm, and font notices under `licenses/`. Set `CHROME_BIN` if Chrome is installed outside its standard macOS or Linux location.
+If the browser engine is already built, pass its CMake install prefix to `--engine-install`. It needs `lib/pulse_engine.mjs`, `lib/pulse_engine.wasm`, and `share/licenses/cudaq-pulse-c/` from the CMake install. Use `--notices` if the notices were saved separately. For the browser release, `release.json` records engine checksums and paths to the engine, npm, and font notices under `licenses/`. Set `CHROME_BIN` if Chrome is installed outside its standard macOS or Linux location.
 
-The packaged smoke test serves files from a loopback-only static server at the actual Pages subpath. Chrome runs the bundled 153-point MLIR chevron, checks the compiled schedule and resonant population against the native reference, and verifies the run survives a reload in IndexedDB. Chrome also runs **Ideal storage oscillator · Number and Parity** in the Cat Qubits workspace and opens the simulated detector examples for all three QPU families. The browser CPU engine supports ideal level-resolving readout feedback and exact single-carrier Number and Parity checkpoints, including checkpoints at readout completion. Local Python and Rust integrations and hardware execution use the Pulse Lab service.
+The packaged smoke test runs the 153-point MLIR chevron, checks the compiled schedule and resonant population against the native reference, and verifies the run survives a reload in IndexedDB. It also checks **Ideal storage oscillator · Number and Parity**, seeded classical feedback, an adaptive-delay sweep, a calibrated Pulse Builder graph, Device setup, and simulated detector examples for all three QPU families.
+
+Create or import a workspace in the browser to compile Pulse MLIR and visual programs and simulate them locally. The CPU engine supports ideal level-resolving readout, exact and seeded sampled branches, bounded classical handlers, explicit exchange and ZZ interactions, sampled flux, two-photon terms, and single-carrier Number and Parity checkpoints. Python and Rust source execution and hardware adapters use the local Lab. Use **Download browser experiment** or **Download browser point** to transfer supported runs or compiled points from local Run history.
+
+## Serve a temporary standalone site
+
+Use `tools/package-browser-lab.py --base /` to build for the root of a temporary HTTPS hostname. Upload its output directory as a static site. The host must serve `.wasm` as `application/wasm` and the `.mjs` files as JavaScript. Cloudflare Pages Direct Upload can assign a `pages.dev` subdomain. For a custom domain, attach a domain you control to that Pages project. [Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) · [Custom domains](https://developers.cloudflare.com/pages/configuration/custom-domains/)
 
 ## Build the combined Docs and Lab artifact locally
 
@@ -42,6 +48,6 @@ The combined-site patch is a reference for testing an integration in a disposabl
 
 ## Verification status
 
-The observations patch applies cleanly to the pinned core and was built locally with LLVM/MLIR 22.1.8 and Emscripten 4.0.21 on macOS arm64. The installed engine passed the C ABI smoke. Active-reset and retained-readout feedback matched native branch results, and Number and Parity fixtures agreed with the native, Python, and Rust references within `8e-14`. The exact packaged browser release passed the Chrome smoke and an API-blocked check for source editing, simulation, persistence, share-link import, and simulated QEC round selection.
+The browser runtime patch was built with LLVM/MLIR 22.1.8 and Emscripten 4.0.21 on macOS arm64 and passed the C ABI smoke. Active-reset and retained-readout feedback matched native branch results. Number and Parity fixtures agreed with the native, Python, and Rust references within `8e-14`. Chrome verified local source editing, simulation, persistence, share-link import, and simulated QEC round selection.
 
-The docs workflow at the checked base commit successfully deployed the existing site. Verification of the Lab’s Linux build and deployment remains pending.
+The branch workflow publishes the downloadable **pulse-lab-preview** artifact after it passes the packaged Chrome checks. [Branch builds](https://github.com/NVIDIA/cudaq-pulse/actions/workflows/pulse-lab-preview.yml?query=branch%3Apulse-lab-preview)

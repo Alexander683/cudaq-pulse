@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { rpc } from "../../pulse/rpc";
+import { browserRuntime } from "../../pulse/runtimeMode";
 import type { Workspace } from "../../pulse/Workspace";
 import Panel from "../common/Panel";
 import type { RecipeFile } from "../sweeps/sweepData";
@@ -75,8 +76,8 @@ function DerivedSystem({ preview }: { preview: CompositionPreview }) {
       {preview.control_system.reference_clock_ghz !== undefined && ` · Shared reference ${preview.control_system.reference_clock_ghz} GHz`}</p>}
     <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs" aria-label="Timing derivation">{preview.explanation}</pre>
     <details className="space-y-2">
-      <summary className="cursor-pointer text-xs font-medium">Python wiring graph and control system JSON</summary>
-      <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words text-xs" aria-label="Python wiring graph">{preview.graph}</pre>
+      <summary className="cursor-pointer text-xs font-medium">Wiring graph and control system JSON</summary>
+      <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words text-xs" aria-label="Wiring graph">{preview.graph}</pre>
       <pre className="max-h-72 overflow-auto text-xs" aria-label="Control system JSON">{JSON.stringify(preview.control_system, null, 2)}</pre>
     </details>
     {preview.mlir && <details className="space-y-2">
@@ -93,8 +94,8 @@ function DerivedSystem({ preview }: { preview: CompositionPreview }) {
   </div>;
 }
 
-export default function ControlComposer({ workspace, experiment, onAttached }: {
-  workspace: Workspace; experiment: RecipeFile | null; onAttached?: () => void;
+export default function ControlComposer({ workspace, experiment, onAttached, deviceCarriers }: {
+  workspace: Workspace; experiment: RecipeFile | null; onAttached?: () => void; deviceCarriers?: number[];
 }) {
   const [document, setDocument] = useState(blankComposition);
   const [sheet, setSheet] = useState<Sheet>("parts");
@@ -105,7 +106,7 @@ export default function ControlComposer({ workspace, experiment, onAttached }: {
   const [saved, setSaved] = useState<Saved>();
   const [files, setFiles] = useState<string[]>([]);
   const [chosen, setChosen] = useState("");
-  const [pending, setPending] = useState<"load" | "save" | "preview" | "attach">();
+  const [pending, setPending] = useState<"load" | "import" | "save" | "preview" | "attach">();
   const working = useRef(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -114,8 +115,10 @@ export default function ControlComposer({ workspace, experiment, onAttached }: {
   const [documentVersion, setDocumentVersion] = useState(0);
   const options = experiment?.recipe.routine.options;
   const attached = typeof options?.control_composition === "string" ? options.control_composition : "";
-  const eligible = options?.mode !== "protocol" && (experiment?.recipe.routine.kind === "python"
-    || (experiment?.recipe.routine.kind === "visual" && options?.language === "python"));
+  const kind = experiment?.recipe.routine.kind;
+  const adapter = kind === "visual" ? options?.language : kind;
+  const rustNeedsSystem = !browserRuntime && adapter === "rust" && !(typeof options?.system_file === "string" && options.system_file.trim());
+  const eligible = !browserRuntime && (adapter === "rust" ? !rustNeedsSystem : adapter === "python" && options?.mode !== "protocol");
   const contents = JSON.stringify(document);
   const destination = path.trim();
   const isSaved = saved?.path === destination && saved.contents === contents;
@@ -123,7 +126,7 @@ export default function ControlComposer({ workspace, experiment, onAttached }: {
   const scope = recipeScope(eligible ? experiment : null);
   const previewForDevice = preview?.scope === scope || preview?.attachedScope === scope ? preview : undefined;
   const result = previewForDevice?.contents === contents ? previewForDevice.value : undefined;
-  const carriers = previewForDevice?.value.device?.carriers ?? [];
+  const carriers = previewForDevice?.value.device?.carriers ?? deviceCarriers ?? [];
 
   useEffect(() => {
     let active = true;
@@ -175,6 +178,23 @@ export default function ControlComposer({ workspace, experiment, onAttached }: {
       setSelection(undefined);
       setDocumentVersion(version => version + 1);
       setNotice(`Opened ${opened.path}.`);
+    });
+  }
+
+  function importComposition(file: File) {
+    if (dirty && !window.confirm("Import a composition and discard this draft?")) return;
+    void work("import", async () => {
+      if (file.size > 2 * 1024 * 1024) throw new Error("Choose an electronics file of at most 2 MiB.");
+      const next = parseComposition(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()));
+      edit(next);
+      setPath(file.name.endsWith(compositionExtension) ? "devices/" + file.name : defaultCompositionPath);
+      setSaved(undefined);
+      setChosen("");
+      setPreview(undefined);
+      setSheet("parts");
+      setSelection(undefined);
+      setDocumentVersion(version => version + 1);
+      setNotice("Imported as a draft.");
     });
   }
 
@@ -284,6 +304,14 @@ export default function ControlComposer({ workspace, experiment, onAttached }: {
       <div className="flex flex-wrap gap-2">
         <button type="button" className={controlButton} onClick={startBlank}>New blank composition</button>
         <button type="button" className={controlButton} onClick={useExample}>Load one-carrier feedback example</button>
+        <label className={`${controlButton} cursor-pointer focus-within:outline`}>
+          Import electronics file
+          <input type="file" accept=".json,application/json" className="sr-only" onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) importComposition(file);
+          }} />
+        </label>
         {attached && attached !== saved?.path && <button type="button" className={controlButton}
           onClick={() => open(attached)}>Open attached composition</button>}
       </div>
@@ -357,12 +385,17 @@ export default function ControlComposer({ workspace, experiment, onAttached }: {
             spellCheck={false} onChange={event => { setPath(event.target.value); setNotice(""); }} />
         </Field>
         <button type="button" className={controlButton} disabled={isSaved || !destination} onClick={save}>Save composition</button>
-        <button type="button" className={controlPrimary} disabled={!document.lines.length} onClick={validate}>Derive control system</button>
+        {browserRuntime ? <a className={controlButton}
+          href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(document, null, 2) + "\n")}`}
+          download={destination.split("/").pop() || "control.electronics.json"}>Download composition</a>
+          : <button type="button" className={controlPrimary} disabled={!document.lines.length} onClick={validate}>Derive control system</button>}
         {eligible && attached !== destination && <button type="button" className={controlButton} disabled={!isSaved} onClick={attach}>Attach to experiment</button>}
       </div>
+      {browserRuntime && <p className={controlMuted}>Open the downloaded composition in local Pulse Lab to derive the control system and generate Pulse MLIR.</p>}
+      {rustNeedsSystem && <p className={controlMuted}>Select a quantum system file for this Rust experiment to attach a composition.</p>}
       {attached && attached === destination && !notice && <p className={controlMuted}>Attached to {experiment?.recipe.name}.</p>}
       {pending && <p className={controlMuted} role="status">{
-        { load: "Opening composition…", save: "Saving composition…", preview: "Deriving with Python…", attach: "Validating and attaching…" }[pending]
+        { load: "Opening composition…", import: "Reading composition…", save: "Saving composition…", preview: "Deriving with CUDA-Q Pulse…", attach: "Validating and attaching…" }[pending]
       }</p>}
       {notice && <p role="status" className="break-words text-xs text-[var(--accent)]">{notice}</p>}
       {error && <p role="alert" className="whitespace-pre-wrap break-words text-xs text-[var(--danger)]">{error}</p>}

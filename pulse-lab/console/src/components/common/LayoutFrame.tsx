@@ -16,7 +16,7 @@ const LayoutFrame = ({ children, toolbarAction, inspector, detectorExamples }: L
   const { pathname, search, hash } = useLocation();
   const sections = (SECTION_NAV[pathname] ?? []).filter(section =>
     (section.id !== "detector-examples" || detectorExamples) &&
-    (!browserRuntime || !["control-composition", "adapters"].includes(section.id)));
+    (!browserRuntime || section.id !== "adapters"));
 
   useEffect(() => {
     if (!hash) return;

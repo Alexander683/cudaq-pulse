@@ -147,7 +147,7 @@ export default function RecordedWaveforms({ program, event, status }: Props) {
         onChange={change => setChosen(change.currentTarget.value === "" ? undefined : Number(change.currentTarget.value))}>
         <option value="">Follow selected instruction</option>
         {waveforms.map((entry, index) => <option key={entry.index} value={index}>
-          {String(entry.event.kind ?? "Pulse")} #{entry.index} · line {formatValue(entry.event.line)}
+          {String(entry.event.kind ?? "Pulse")} #{entry.index} · line {formatValue(entry.event.line)}{entry.loopBody ? " · loop body" : ""}
         </option>)}
       </select>
     </label>

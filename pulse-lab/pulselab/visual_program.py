@@ -1453,21 +1453,33 @@ class Source:
                 self.declare_alternate_tones(depth, row.get(region, []))
 
 
-def generate_visual(language, program):
+def generate_visual(language, program, *, target_options=None):
     """Return executable source, normalized visual data and block source spans."""
-    if language not in ("python", "rust"):
-        raise ValueError("Choose Python or Rust for a visual program")
+    if language not in ("python", "rust", "mlir"):
+        raise ValueError("Choose Python, Rust, or Pulse MLIR for a visual program")
     graph = Program(copy.deepcopy(program))
-    compiler = Source(graph, language)
+    if language == "mlir":
+        from .visual_mlir import MlirSource
+
+        compiler = MlirSource(graph, target_options or {})
+        options = {"clock_ghz": compiler.clock_ghz, "carriers": list(graph.carriers),
+                   "qudit_count": max(graph.carriers) + 1, "modes": list(graph.carriers)}
+        if (target_options or {}).get("target_profile"):
+            options["use_target_profile"] = True
+        else:
+            options["level_counts"] = [2] * options["qudit_count"]
+    else:
+        compiler = Source(graph, language)
+        options = {"modes": list(graph.carriers)} if language == "rust" else {"qudits": list(graph.carriers)}
     text = compiler.generate()
-    options = {"modes": list(graph.carriers)} if language == "rust" else {"qudits": list(graph.carriers)}
     if graph.observations:
         options["visual_observations"] = list(graph.observations.values())
     handlers = {name: {"kind": spec["handler"]} for name, spec in graph.functions.items() if spec["handler"] != "none"}
     if handlers:
         options["classical_handlers"] = handlers
+    extension = {"python": "py", "rust": "rs", "mlir": "mlir"}[language]
     return {"version": 2, "language": language, "program": graph.document(), "text": text,
-            "suggested_path": f"routines/{graph.name}.{'rs' if language == 'rust' else 'py'}",
+            "suggested_path": f"routines/{graph.name}.{extension}",
             "parameters": [data for name, data in graph.parameters.items() if name in graph.uses],
             "entry": "lab_kernel" if language == "rust" else graph.name, "carriers": list(graph.carriers),
             "routine_options": options,

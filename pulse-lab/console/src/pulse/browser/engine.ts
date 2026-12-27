@@ -3,6 +3,7 @@ export interface EngineRequest {
   source: string;
   entry: string;
   target?: string;
+  shots?: number;
   options: Record<string, unknown>;
   points: Array<Record<string, unknown>>;
 }

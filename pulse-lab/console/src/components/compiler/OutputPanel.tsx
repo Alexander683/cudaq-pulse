@@ -21,6 +21,7 @@ const KNOWN = {
   llvm: { label: "LLVM IR", language: "plaintext" },
   schedule: { label: "Schedule JSON", language: "json" },
   controller: { label: "Controller JSON", language: "json" },
+  compile_target: { label: "Compile target JSON", language: "json" },
 } as const;
 const TRACE = "@trace";
 

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { rpc } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
+import SimulationTerms from "../../pulse/SimulationTerms";
 import { describeError, type ProjectFile, type Recipe, type RecipeItem } from "./pulseCompiler";
 import {
   fixedParameterKind, fixedParameterText, fixedParametersJSON, fixedParameterValue, fixedParameterValues,
@@ -154,7 +155,80 @@ function parsedOptions(text: string) {
   }
 }
 
-const visualCompiler = (value: unknown) => value === "python" || value === "rust" ? value : undefined;
+function objectValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+const visualCompiler = (value: unknown) => value === "python" || value === "rust" || value === "mlir" ? value : undefined;
+
+function BrowserSimulationFields({ options, change, busy }: {
+  options: Record<string, unknown>;
+  change: (key: string, value: unknown) => void;
+  busy: boolean;
+}) {
+  const simulation = objectValue(options.simulation);
+  const handlers = objectValue(options.classical_handlers);
+  const [newHandler, setNewHandler] = useState("");
+  const name = newHandler.trim();
+  const alreadyConfigured = Object.prototype.hasOwnProperty.call(handlers, name);
+  const updateHandler = (name: string, kind: string) => change("classical_handlers", {
+    ...handlers, [name]: { ...objectValue(handlers[name]), kind },
+  });
+  const removeHandler = (name: string) => {
+    const next = { ...handlers };
+    delete next[name];
+    change("classical_handlers", Object.keys(next).length ? next : undefined);
+  };
+  function addHandler() {
+    if (!name || alreadyConfigured) return;
+    updateHandler(name, "identity");
+    setNewHandler("");
+  }
+
+  return <fieldset disabled={busy} className="min-w-0 space-y-3 rounded-md border border-[var(--border)] p-3">
+    <legend className="px-1 text-xs font-semibold">Browser simulation</legend>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Field label="Readout branch coverage">
+        <select className={control} value={simulation.branches === "sampled" ? "sampled" : "all"}
+          onChange={event => change("simulation", { ...simulation, branches: event.target.value })}>
+          <option value="all">All branches · exact probabilities</option>
+          <option value="sampled">Sampled branches · from shots</option>
+        </select>
+      </Field>
+      <Field label="Shot seed">
+        <input className={control} type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1}
+          value={typeof options.seed === "number" ? options.seed : ""} placeholder="Random seed"
+          onChange={event => {
+            const input = event.target;
+            if (input.value === "") change("seed", undefined);
+            else if (input.validity.valid && Number.isSafeInteger(input.valueAsNumber)) change("seed", input.valueAsNumber);
+          }} />
+      </Field>
+    </div>
+    <div className="space-y-2 border-t border-[var(--border)] pt-2">
+      <h3 className="text-xs font-semibold">Classical handlers</h3>
+      {Object.entries(handlers).map(([name, spec]) => <div key={name} className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+        <code className="col-span-full min-w-0 self-center break-all text-xs sm:col-span-1">{name}</code>
+        <Field label={`Response for ${name}`}>
+          <select className={control} value={String(objectValue(spec).kind ?? "")}
+            onChange={event => updateHandler(name, event.target.value)}>
+            <option value="" disabled>Choose a response</option>
+            <option value="identity">Return the inputs</option>
+            <option value="not_bit">Invert the bit</option>
+          </select>
+        </Field>
+        <button type="button" className={secondary} aria-label={`Remove handler ${name}`} onClick={() => removeHandler(name)}>Remove</button>
+      </div>)}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+        <Field label="MLIR callable name">
+          <input className={control} value={newHandler} onChange={event => setNewHandler(event.target.value)}
+            placeholder="decode_bit" maxLength={120} spellCheck={false} />
+        </Field>
+        <button type="button" className={secondary} disabled={!name || alreadyConfigured} onClick={addHandler}>Add handler</button>
+      </div>
+    </div>
+  </fieldset>;
+}
 
 function jsonArray(text: string, label: string): unknown[] {
   const value = parseJSON(text, label);
@@ -270,13 +344,18 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
   const options = parsedOptions(optionsText);
   const visualLanguage = visualCompiler(options?.language) ?? "";
   const adapter = kind === "visual" ? visualLanguage : kind;
-  const canSetSystem = kind === "visual" || adapter === "rust" || adapter === "python";
+  const canSetSystem = adapter !== "mlir" && (kind === "visual" || adapter === "rust" || adapter === "python");
+  const canSetProfile = adapter === "mlir";
   const systemFile = typeof options?.system_file === "string" ? options.system_file : "";
   const targetJSON = typeof options?.target_json === "string" ? options.target_json : "";
+  const targetProfile = typeof options?.target_profile === "string" ? options.target_profile : "";
+  const pulseClock = typeof options?.clock_ghz === "number" ? options.clock_ghz : "";
   const controller = options?.controller;
   const controllerOptions = controller == null ? {} :
     typeof controller === "object" && !Array.isArray(controller) ? controller as Record<string, unknown> : undefined;
   const controllerPartition = controllerOptions?.controller;
+  const controllerVersion = controllerOptions?.version === 2 ? 2 : 1;
+  const controllerDisabled = !options || !controllerOptions || options.controller_export === false;
   const profileList = useId();
   const controllerHelp = useId();
   const dependencyFiles = useId();
@@ -358,11 +437,11 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
     setDependencyPath("");
   }
 
-  function setOption(key: "language" | "system_file" | "target_json" | "concrete", value: string | boolean) {
+  function setOption(key: string, value: unknown) {
     setOptionsText((current) => {
       const next = parsedOptions(current);
       if (!next) return current;
-      if (value === "" || value === false) delete next[key];
+      if (value === "" || value === undefined) delete next[key];
       else next[key] = value;
       return JSON.stringify(next, null, 2);
     });
@@ -379,6 +458,13 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
     if (Object.keys(controller).length) next.controller = controller;
     else delete next.controller;
     setOptionsText(JSON.stringify(next, null, 2));
+  }
+
+  function setControllerVersion(version: number) {
+    if (!options || !controllerOptions || (version !== 1 && version !== 2)) return;
+    const next: Record<string, unknown> = { ...controllerOptions, version };
+    if (version === 2) delete next.controller;
+    setOption("controller", next);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -472,6 +558,7 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
             <select className={control} name="visualLanguage" required value={visualLanguage} disabled={!options}
               onChange={event => setOption("language", event.target.value)}>
               <option value="" disabled>Choose an adapter</option>
+              <option value="mlir">Pulse MLIR · C ABI</option>
               <option value="rust">Rust</option>
               <option value="python">Python</option>
             </select>
@@ -502,7 +589,25 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
             onChange={event => setOption("target_json", event.target.value)}
             placeholder="targets/device.target.json" autoComplete="off" spellCheck={false} />
         </Field>}
-        {canSetSystem && <datalist id={profileList}>
+        {canSetProfile && <Field label="Target profile">
+          <input className={control} list={profileList} value={targetProfile} disabled={!options}
+            onChange={event => setOption("target_profile", event.target.value)}
+            placeholder="targets/device.system.json" autoComplete="off" spellCheck={false} />
+        </Field>}
+        {canSetProfile && kind === "visual" && <Field label="Pulse clock (GHz)">
+          <input className={control} type="number" step="any" min="0.000001" max="1000" value={pulseClock} disabled={!options}
+            onChange={event => setOption("clock_ghz", event.target.value === "" ? "" : event.target.valueAsNumber)} placeholder="2" />
+        </Field>}
+        {canSetProfile && options?.concrete !== true && <Field label="Scheduling policy">
+          <select className={control} value={typeof options?.schedule === "string" ? options.schedule : "asap"} disabled={!options}
+            onChange={event => setOption("schedule", event.target.value)}>
+            <option value="asap">Earliest start (ASAP)</option>
+            <option value="alap">Latest start (ALAP)</option>
+            <option value="rcp">Critical path</option>
+            <option value="alap_rcp">Latest start, critical path</option>
+          </select>
+        </Field>}
+        {(canSetSystem || canSetProfile) && <datalist id={profileList}>
           {profilePaths.map(path => <option key={path} value={path} />)}
         </datalist>}
         {adapter === "rust" && systemFile && targetJSON && <p className="text-xs text-[var(--muted)] sm:col-span-2">Rust uses the system file when both paths are set.</p>}
@@ -514,13 +619,16 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
           </select>
         </Field>
         <Field label="Shots per point">
-          <input className={control} name="shots" type="number" min={1} max={1000000} required defaultValue={original?.shots ?? 1} />
+          <input className={control} name="shots" type="number" min={browserRuntime && adapter === "mlir" ? 0 : 1}
+            max={1000000} required defaultValue={original?.shots ?? 1} />
         </Field>
         {kind === "command" && <Field label="Worker command (JSON array)" className="sm:col-span-2">
           <textarea className={control + " font-mono"} name="command" rows={2} required
             value={commandText} onChange={event => setCommandText(event.target.value)} placeholder='["./worker","{source}"]' />
         </Field>}
       </fieldset>
+      {browserRuntime && adapter === "mlir" && options && <BrowserSimulationFields options={options} change={setOption} busy={busy} />}
+      {adapter === "mlir" && options && <SimulationTerms options={options} change={setOption} disabled={busy} />}
       <ParameterFields draft={parameters} busy={busy} add={addParameter}
         update={replacement => updateParameterRows(parameters.rows.map(row => row.id === replacement.id ? replacement : row))}
         remove={id => updateParameterRows(parameters.rows.filter(row => row.id !== id))} />
@@ -561,18 +669,32 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
           {(kind === "mlir" || (kind === "native" && !source.endsWith(".json"))) && (
             <label className="flex min-w-0 items-center gap-2 self-start text-xs text-[var(--muted)]">
               <input type="checkbox" checked={options?.concrete === true} disabled={!options}
-                onChange={event => setOption("concrete", event.target.checked)} />
+                onChange={event => setOption("concrete", event.target.checked || undefined)} />
               Concrete scheduled input
             </label>
           )}
+          {kind === "mlir" && options?.concrete !== true && <label className="flex min-w-0 items-center gap-2 self-start text-xs text-[var(--muted)]">
+            <input type="checkbox" checked={options?.place_qudits === false} disabled={!options}
+              onChange={event => setOption("place_qudits", event.target.checked ? false : undefined)} />
+            Use carrier IDs already allocated in MLIR
+          </label>}
+          {kind !== "command" && !browserRuntime && <Field label="Controller format">
+            <select className={control} value={controllerVersion} disabled={controllerDisabled}
+              onChange={event => setControllerVersion(Number(event.target.value))}>
+              <option value={1}>v1 · Expanded events</option>
+              <option value={2}>v2 · Compact loops</option>
+            </select>
+          </Field>}
           {kind !== "command" && <div className="min-w-0">
             <Field label="Controller partition">
               <input className={control} type="number" min={0} max={2147483647} step={1}
                 aria-describedby={controllerHelp} value={typeof controllerPartition === "number" ? controllerPartition : ""}
-                placeholder="Automatic" disabled={!options || !controllerOptions || options.controller_export === false}
+                placeholder="Automatic" disabled={controllerDisabled || controllerVersion === 2}
                 onChange={event => setControllerPartition(event.target.value)} />
             </Field>
-            <p id={controllerHelp} className="mt-1 text-[11px] text-[var(--muted)]">Zero-based ID for the controller/1 export.</p>
+            <p id={controllerHelp} className="mt-1 text-[11px] text-[var(--muted)]">{controllerVersion === 2
+              ? "Format v2 requires one controller on the program clock without line delays."
+              : "Zero-based ID for the controller v1 export."}</p>
           </div>}
           <Field label="Dependencies (JSON array)">
             <textarea className={control + " font-mono"} name="dependencies" rows={2}

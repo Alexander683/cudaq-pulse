@@ -80,6 +80,7 @@ export interface RecordedTimeline {
 }
 
 export interface Waveform {
+  loopBody?: boolean;
   index: number;
   event: Fields;
   definition: unknown;
@@ -284,19 +285,41 @@ function numericSamples(value: unknown): number[] {
   return Array.isArray(value) && value.every(item => scalar(item) !== undefined) ? value as number[] : [];
 }
 
+function* waveformEvents(events: unknown[], loopBody = false): Generator<{ event: Fields; loopBody: boolean }> {
+  for (const raw of events) {
+    const event = record(raw);
+    if (event.kind === "loop" && Array.isArray(event.body)) {
+      yield* waveformEvents(event.body, true);
+    } else {
+      yield { event, loopBody };
+    }
+  }
+}
+
 export function getWaveforms(payload: unknown): Waveform[] {
   const program = record(payload);
   const events = program.events;
   if (!Array.isArray(events)) return [];
   const library = Array.isArray(program.waveforms) ? program.waveforms : [];
   const sharedSamples = Array.isArray(program.samples) ? program.samples : [];
-  return events.flatMap((raw, index) => {
-    const event = record(raw);
+  const lines = Array.isArray(program.lines) ? program.lines.map(record) : [];
+  return [...waveformEvents(events)].flatMap(({ event, loopBody }, index) => {
     if (event.waveform === null || event.waveform === undefined) return [];
     const address = scalar(event.waveform);
     const definition = address !== undefined ? library[address] ?? event.waveform : event.waveform;
     const samples = record(event.samples ?? (address !== undefined ? sharedSamples[address] : undefined));
-    return [{ index, event, definition, i: numericSamples(samples.re), q: numericSamples(samples.im),
+    if (program.format === "cudaq-pulse.controller/2") {
+      const line = lines.find(item => item.line === event.line);
+      const qudits = line?.qudits;
+      const tone = Array.isArray(event.tones) && event.tones.length === 1 ? record(event.tones[0]) : {};
+      event = {
+        ...event,
+        qudit: event.qudit ?? (Array.isArray(qudits) && qudits.length === 1 ? qudits[0] : undefined),
+        frequency_hz: event.frequency_hz ?? tone.frequency_hz,
+        phase_rad: event.phase_rad ?? tone.phase_rad,
+      };
+    }
+    return [{ index, event, definition, loopBody, i: numericSamples(samples.re), q: numericSamples(samples.im),
       rate: scalar(program.sample_rate_ghz) }];
   });
 }

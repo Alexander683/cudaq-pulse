@@ -6,17 +6,14 @@ import os
 from pathlib import Path
 import re
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from capi import NativeError, PulseABI
 from classical import ClassicalFeedback
+from device_profile import FLOAT_FIELDS, profile_options
 from measurement import ensemble, observations, shot_artifact
 
 
-FLOAT_FIELDS = (
-    "drive_frequencies_hz", "readout_frequencies_hz", "qudit_frequency_hz",
-    "anharmonicity_hz", "t1_ns", "t2_ns", "drive_scale_rad_per_ns", "thermal_populations",
-)
 SCHEDULES = {"asap", "alap", "rcp", "alap_rcp"}
 MAX_POINTS = 10_000
 
@@ -32,18 +29,25 @@ def capabilities(abi):
         "expectation_checkpoints": abi.has_expectation_stops,
         "classical_feedback": ClassicalFeedback.supported(abi),
         "max_points": MAX_POINTS,
-        "artifacts": ["scheduled-mlir", "scheduled-bytecode", "schedule", "controller-v1"],
+        "artifacts": ["scheduled-mlir", "scheduled-bytecode", "schedule", "controller-v1",
+                      *(["controller-v2"] if abi.has_controller_v2 else [])],
         "hardware": False,
     }
 
 
-def options_for(routine):
+def options_for(routine, root=None):
+    configured = routine.get("options", {})
+    derived = {}
+    if configured.get("use_target_profile"):
+        profile = resolve_source(root, configured["target_profile"])
+        derived = profile_options(json.loads(profile.read_bytes()), configured)
     settings = {
         "clock_ghz": 2.0, "qudit_count": 1, "carriers": [0], "modes": [], "level_counts": [],
         "schedule": "asap", "readout_latency_cycles": 0, "switch_penalty_cycles": 0,
         "max_drives": -1, "max_readouts": -1, "dt_ns": 0.025,
         "population_level": 1,
-        **{field: [] for field in FLOAT_FIELDS}, **routine.get("options", {}),
+        **{field: [] for field in FLOAT_FIELDS}, **derived, **configured,
+        "controller_profile_metadata": derived.get("controller_profile_metadata", False),
     }
     if settings["schedule"] not in SCHEDULES:
         raise ValueError(f"Schedule must be one of {', '.join(sorted(SCHEDULES))}")
@@ -51,16 +55,24 @@ def options_for(routine):
         raise ValueError("clock_ghz must be finite and positive")
     if not math.isfinite(settings["dt_ns"]) or settings["dt_ns"] < 0:
         raise ValueError("dt_ns must be finite and nonnegative")
-    rate = settings.get("sample_rate_ghz")
-    if rate is not None and (type(rate) not in (float, int) or not math.isfinite(rate) or rate <= 0):
-        raise ValueError("sample_rate_ghz must be finite and positive")
     controller_options = settings.get("controller")
     if controller_options is not None and not isinstance(controller_options, dict):
         raise ValueError("controller options must be an object")
-    controller = (controller_options or {}).get("controller")
+    controller_options = controller_options or {}
+    controller = controller_options.get("controller")
     if controller is not None and (type(controller) is not int or not 0 <= controller < 2**63):
         raise ValueError("controller.controller must be a nonnegative controller index")
+    version = controller_options.get("version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("controller.version must be 1 or 2")
+    rate = settings.get("sample_rate_ghz")
+    if rate is None:
+        rate = controller_options.get("sample_rate_ghz")
+    if rate is not None and (type(rate) not in (float, int) or not math.isfinite(rate) or rate <= 0):
+        raise ValueError("sample_rate_ghz must be finite and positive")
     settings["controller"] = controller
+    settings["controller_version"] = version
+    settings["sample_rate_ghz"] = rate
     for key in (*FLOAT_FIELDS, "carriers", "modes", "level_counts"):
         if not isinstance(settings[key], list):
             raise ValueError(f"{key} must be an array")
@@ -97,6 +109,27 @@ def point_values(point, settings):
     if not isinstance(point, dict):
         raise ValueError("Each point must map routine parameter names to values")
     return {**settings.get("bindings", {}), **point}
+
+
+@contextmanager
+def place_mlir_point(abi, module, entry, point, settings):
+    """Bind a generic entry or specialize an already allocated scalar entry."""
+    place = settings.get("place_qudits", True)
+    with ExitStack() as stack:
+        try:
+            loaded, remaining = stack.enter_context(abi.load(module, entry, point, settings))
+        except NativeError:
+            if place or entry != "main":
+                raise
+            remaining = abi.argument_names(module)
+            if (set(point) != {name for name, _ in remaining} or any(kind != 0 for _, kind in remaining)
+                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in point.values())):
+                raise
+            loaded = module
+        if any(kind != 0 for _, kind in remaining):
+            raise ValueError("Direct C ABI worker does not bind retained waveform parameters")
+        floats = [float(point[name]) for name, _ in remaining]
+        yield stack.enter_context(abi.schedule(loaded, floats, [], settings, place=place))
 
 
 def mlir_source_hints(buffer, name):
@@ -139,6 +172,9 @@ def export_point(abi, module, schedule, settings, target, directory, prefix):
     (directory / paths["scheduled_bytecode"]).write_bytes(abi.output("module_serialize", module))
     (directory / paths["schedule"]).write_text(json.dumps(schedule, indent=2), encoding="utf-8")
     diagnostics = []
+    if not settings.get("controller_export", True):
+        del paths["controller"]
+        return paths, diagnostics
     rate = settings.get("sample_rate_ghz")
     if rate is not None:
         durations = (event.get("duration_ns") or 0 for event in schedule["events"])
@@ -146,12 +182,16 @@ def export_point(abi, module, schedule, settings, target, directory, prefix):
             settings = {**settings, "sample_rate_ghz": None}
             diagnostics.append({"severity": "warning", "message": "Sample preview skipped above 200,000 samples."})
     try:
-        controller = abi.controller(module, settings, target, settings["controller"])
-    except NativeError as error:
+        controller = abi.controller_bytes(module, settings, target, settings["controller"])
+    except ValueError as error:
         del paths["controller"]
-        diagnostics.append({"severity": "warning", "message": str(error), "operation": error.operation})
+        diagnostics.append({"severity": "warning", "message": str(error), "operation": getattr(error, "operation", "controller_export")})
     else:
-        (directory / paths["controller"]).write_text(json.dumps(controller, indent=2), encoding="utf-8")
+        path = directory / paths["controller"]
+        if settings["controller_version"] == 2:
+            path.write_bytes(controller)
+        else:
+            path.write_text(json.dumps(json.loads(controller), indent=2), encoding="utf-8")
     return paths, diagnostics
 
 
@@ -280,7 +320,7 @@ def dispatch(request):
         return result
     root = Path(request["project_root"]).resolve(strict=True)
     routine = request["routine"]
-    settings = options_for(routine)
+    settings = options_for(routine, root)
     source = resolve_source(root, routine["source"])
     kind = routine.get("kind", "native")
     if kind == "native":
@@ -316,12 +356,8 @@ def dispatch(request):
                     abi.call("module_check_program_limits", module, settings["readout_latency_cycles"])
                     yield module
                     return
-                with abi.load(module, entry, point, settings) as (loaded, remaining):
-                    if any(kind != 0 for _, kind in remaining):
-                        raise ValueError("Direct C ABI worker does not bind retained waveform parameters")
-                    floats = [float(point[name]) for name, _ in remaining]
-                    with abi.schedule(loaded, floats, [], settings, place=settings.get("place_qudits", True)) as scheduled:
-                        yield scheduled
+                with place_mlir_point(abi, module, entry, point, settings) as scheduled:
+                    yield scheduled
 
             result.update(run_points(request, abi, settings, mlir_point, hints))
     else:

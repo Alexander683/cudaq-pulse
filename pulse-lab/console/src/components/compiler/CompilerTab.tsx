@@ -55,7 +55,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
   const setBuilderActive = useCircuitStore((state) => state.setBuilderActive);
   const [mode, setMode] = useState<"pulse" | "gates">("pulse");
   const [builderOpened, setBuilderOpened] = useState(false);
-  const builderActive = !browserRuntime && (builderPreference ?? (mode === "gates" || /\.pulse\.json$/i.test(compiler.path)));
+  const builderActive = builderPreference ?? (mode === "gates" || /\.pulse\.json$/i.test(compiler.path));
   const [filesOpen, showFiles] = useState(() => window.matchMedia("(min-width: 64rem)").matches);
   const [pulseControlsOpen, showPulseControls] = useState(false);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
@@ -272,7 +272,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
                 <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--panel)] px-3 py-2">
                   <span className="mr-auto text-[10px] uppercase tracking-wide text-[var(--muted)]">{isPulse ? "Pulse Builder" : "Circuit Builder"}</span>
                   <button className={stripButton} onClick={() => setMode("pulse")} aria-pressed={isPulse}>Pulse</button>
-                  <button className={stripButton} onClick={() => setMode("gates")} aria-pressed={!isPulse}>Gates</button>
+                  {!browserRuntime && <button className={stripButton} onClick={() => setMode("gates")} aria-pressed={!isPulse}>Gates</button>}
                   {!stacked && <button className={stripButton} title="Restore the original pane split sizes"
                     onClick={() => { setHSplitRatio(DEFAULT_HORIZONTAL); setVSplitRatio(DEFAULT_VERTICAL); }}>Reset splits</button>}
                   <button className={stripButton} onClick={toggleBuilder}>Collapse</button>
@@ -280,7 +280,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
                 <div className="min-h-0 flex-1 overflow-auto">
                   <div hidden={!isPulse} className="h-full">
                     {(builderOpened || builderActive) && (
-                      <PulseBuilderFrame source={compiler.path} onDraft={compiler.editGenerated} onCompiled={compiler.loadBuilderResult}
+                      <PulseBuilderFrame source={compiler.path} recipe={compiler.recipe?.path} onDraft={compiler.editGenerated} onCompiled={compiler.loadBuilderResult}
                         onRegister={generated => setAuthoring({ type: "experiment", source: generated.path, generated })}
                       />
                     )}
@@ -319,7 +319,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
               path={compiler.path}
               value={sourceText} snapshot={compiler.snapshot} loading={compiler.loading} notice={compiler.notice} fontSize={editorFontSize}
               dirty={dirty} mappedLines={mappedLines} jump={jump} builderActive={builderActive}
-              toggleBuilder={browserRuntime ? undefined : toggleBuilder} onPath={(path) => { setLocalJump(undefined); compiler.selectPath(path); }}
+              toggleBuilder={toggleBuilder} onPath={(path) => { setLocalJump(undefined); compiler.selectPath(path); }}
               onNewSource={() => setAuthoring({ type: "source" })}
               onEdit={compiler.edit} onSave={save} onReload={compiler.reload}
             /> : <GateSourceEditor toggle={toggleBuilder} expanded={builderActive} fontSize={editorFontSize} />}

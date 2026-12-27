@@ -25,6 +25,22 @@ SpanFloat = record("SpanFloat", [("data", Pointer(f64)), ("size", size)])
 Complex = record("Complex", [("real", f64), ("imaginary", f64)])
 SpanComplex = record("SpanComplex", [("data", Pointer(Complex)), ("size", size)])
 CpuWindow = record("CpuWindow", [("start_ns", f64), ("end_ns", f64)])
+StaticZZ = record(
+    "StaticZZ", [("size", size), ("carriers", i64 * 2), ("levels", SpanInt), ("rate_hz", f64)],
+)
+ExchangeCoupling = record(
+    "ExchangeCoupling", [("size", size), ("carriers", i64 * 2), ("strength_hz", f64)],
+)
+FluxTuningPoint = record(
+    "FluxTuningPoint", [("amplitude", f64), ("frequency_hz", f64), ("anharmonicity_hz", f64)],
+)
+FluxTuning = record(
+    "FluxTuning", [("size", size), ("carrier", i64), ("points", Pointer(FluxTuningPoint)), ("point_count", size)],
+)
+TwoPhotonCoupling = record(
+    "TwoPhotonCoupling",
+    [("size", size), ("storage", i64), ("buffer", i64), ("strength_hz", f64), ("pump_hz_per_amplitude", f64)],
+)
 ErrorRecord = record(
     "ErrorRecord",
     [("size", size), ("status", C.c_int), ("code", C.c_int), ("packed_word", i64), ("message", string)],
@@ -105,10 +121,11 @@ CpuOptions = record(
         ("drive_scale_rad_per_ns", SpanFloat), ("window", Pointer(CpuWindow)),
         ("path", Pointer(SpanInt)), ("path_count", size),
         ("step_count", size), ("initial_density", SpanComplex), ("thermal_populations", SpanFloat),
-        ("collapse_operators", ptr), ("collapse_operator_count", size), ("static_zz", ptr),
-        ("static_zz_count", size), ("exchange_couplings", ptr), ("exchange_coupling_count", size),
-        ("qudit_frequency_hz", SpanFloat), ("flux_tunings", ptr), ("flux_tuning_count", size),
-        ("bounded_classical_window", u8), ("two_photon_couplings", ptr), ("two_photon_coupling_count", size),
+        ("collapse_operators", ptr), ("collapse_operator_count", size), ("static_zz", Pointer(StaticZZ)),
+        ("static_zz_count", size), ("exchange_couplings", Pointer(ExchangeCoupling)), ("exchange_coupling_count", size),
+        ("qudit_frequency_hz", SpanFloat), ("flux_tunings", Pointer(FluxTuning)), ("flux_tuning_count", size),
+        ("bounded_classical_window", u8), ("two_photon_couplings", Pointer(TwoPhotonCoupling)),
+        ("two_photon_coupling_count", size),
     ],
 )
 MeasurementStop = record(
@@ -167,6 +184,90 @@ def int_span(values):
 
 def float_span(values):
     return SpanFloat((f64 * len(values))(*values), len(values))
+
+
+def rows(value, name, required, optional=()):
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be an array")
+    required = set(required)
+    allowed = required | set(optional)
+    for index, row in enumerate(value):
+        path = f"{name}[{index}]"
+        if not isinstance(row, dict) or not required <= row.keys() <= allowed:
+            raise ValueError(f"{path} must provide {', '.join(sorted(required))}")
+        yield row, path
+
+
+def native_index(value, name):
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise ValueError(f"{name} must be a nonnegative i64")
+    return value
+
+
+def native_number(value, name):
+    if type(value) in (int, float):
+        try:
+            if math.isfinite(value):
+                return float(value)
+        except OverflowError:
+            pass
+    raise ValueError(f"{name} must be finite")
+
+
+def native_pair(values, name):
+    if not isinstance(values, list) or len(values) != 2:
+        raise ValueError(f"{name} must contain two indices")
+    return tuple(native_index(value, f"{name}[{index}]") for index, value in enumerate(values))
+
+
+def configure_couplings(options, settings):
+    static_zz = []
+    for row, path in rows(settings.get("static_zz", []), "static_zz", ("carriers", "rate_hz"), ("levels",)):
+        carriers = native_pair(row["carriers"], f"{path}.carriers")
+        levels = row.get("levels")
+        if levels is None or levels == []:
+            levels = ()
+        else:
+            levels = native_pair(levels, f"{path}.levels")
+        rate = native_number(row["rate_hz"], f"{path}.rate_hz")
+        static_zz.append(sized(StaticZZ, carriers=(i64 * 2)(*carriers), levels=int_span(levels), rate_hz=rate))
+    options.static_zz = (StaticZZ * len(static_zz))(*static_zz)
+    options.static_zz_count = len(static_zz)
+
+    exchange = []
+    for row, path in rows(settings.get("exchange_couplings", []), "exchange_couplings", ("carriers", "strength_hz")):
+        carriers = native_pair(row["carriers"], f"{path}.carriers")
+        strength = native_number(row["strength_hz"], f"{path}.strength_hz")
+        exchange.append(sized(ExchangeCoupling, carriers=(i64 * 2)(*carriers), strength_hz=strength))
+    options.exchange_couplings = (ExchangeCoupling * len(exchange))(*exchange)
+    options.exchange_coupling_count = len(exchange)
+
+    flux = []
+    point_fields = ("amplitude", "frequency_hz", "anharmonicity_hz")
+    for row, path in rows(settings.get("flux_tunings", []), "flux_tunings", ("carrier", "points")):
+        carrier = native_index(row["carrier"], f"{path}.carrier")
+        points = [
+            FluxTuningPoint(*(native_number(point[field], f"{point_path}.{field}") for field in point_fields))
+            for point, point_path in rows(row["points"], f"{path}.points", point_fields)
+        ]
+        flux.append(sized(FluxTuning, carrier=carrier,
+                          points=(FluxTuningPoint * len(points))(*points), point_count=len(points)))
+    options.flux_tunings = (FluxTuning * len(flux))(*flux)
+    options.flux_tuning_count = len(flux)
+
+    pairs = []
+    required = ("storage", "buffer", "strength_hz")
+    for row, path in rows(settings.get("two_photon_couplings", []), "two_photon_couplings",
+                          required, ("pump_hz_per_amplitude",)):
+        pairs.append(sized(TwoPhotonCoupling,
+                           storage=native_index(row["storage"], f"{path}.storage"),
+                           buffer=native_index(row["buffer"], f"{path}.buffer"),
+                           strength_hz=native_number(row["strength_hz"], f"{path}.strength_hz"),
+                           pump_hz_per_amplitude=native_number(
+                               row.get("pump_hz_per_amplitude", 0), f"{path}.pump_hz_per_amplitude",
+                           )))
+    options.two_photon_couplings = (TwoPhotonCoupling * len(pairs))(*pairs)
+    options.two_photon_coupling_count = len(pairs)
 
 
 def _storage_view(storage, data, ctype, count):
@@ -287,6 +388,9 @@ class PulseABI:
         if self.has_expectation_stops:
             self._declare("module_expectation_stops", C.c_int, ptr, Pointer(ExpectationStopTable))
         self._declare("export_controller_v1", C.c_int, ptr, Pointer(ExportOptions), i64, Pointer(Buffer))
+        self.has_controller_v2 = hasattr(self.library, "cqp_export_controller_v2")
+        if self.has_controller_v2:
+            self._declare("export_controller_v2", C.c_int, ptr, Pointer(ExportOptions), Pointer(Buffer), Pointer(Buffer))
 
     def _declare(self, method, restype, *argtypes):
         function = getattr(self.library, f"cqp_{method}")
@@ -489,6 +593,16 @@ class PulseABI:
             "qudit_frequency_hz",
         ):
             setattr(options, field, float_span(settings[field]))
+        configure_couplings(options, settings)
+        if options.two_photon_coupling_count and not options.exchange_coupling_count:
+            # PulseToQOp visits operator terms alongside exchange metadata.
+            source = self.output("module_print", module, 0)
+            header = next((line for line in source.splitlines() if line.startswith(b"module ")), b"")
+            if not (b"pulse.coupling_pairs = array<i64" in header
+                    and b"pulse.coupling_strength_hz = array<f64" in header):
+                raise ValueError("Two-photon simulation needs exchange metadata on this Pulse C ABI. "
+                                 "Add empty pulse.coupling_pairs and pulse.coupling_strength_hz arrays "
+                                 "to a module with no exchange couplings.")
         if initial is None:
             options.initial_density = thermal_density(
                 settings["level_counts"], settings["modes"], settings["thermal_populations"],
@@ -513,13 +627,30 @@ class PulseABI:
         result, dimension = self.evolve(module, settings, duration_ns)
         return [result[i * (dimension + 1)].real for i in range(dimension)]
 
-    def controller(self, module, settings, target, controller=None):
+    def controller_bytes(self, module, settings, target, controller=None):
         rate = settings.get("sample_rate_ghz")
         options = sized(
             ExportOptions, quantum_system=target.encode(), schedule=settings["schedule"].encode(),
             qudits=int_span(settings["carriers"]), drive_frequencies_hz=float_span(settings["drive_frequencies_hz"]),
             readout_frequencies_hz=float_span(settings["readout_frequencies_hz"]),
+            readout_depletion_ns=float_span(settings.get("readout_depletion_ns", [])),
             sample=int(rate is not None), sample_rate_ghz=rate or 0,
         )
+        if settings.get("controller_version", 1) == 2:
+            if not self.has_controller_v2:
+                raise ValueError("The selected Pulse C ABI does not expose controller format /2.")
+            if controller not in (None, 0):
+                raise ValueError("Controller format /2 takes controller index 0.")
+            if settings.get("controller_profile_metadata"):
+                raise ValueError("Use the Python or Rust controller exporter for format /2 with attached controller metadata.")
+            output = Buffer()
+            try:
+                self.call("export_controller_v2", module, C.byref(options), C.byref(output), None)
+                return C.string_at(output.data, output.size)
+            finally:
+                self.library.cqp_buffer_free(output)
         selector = -1 if controller is None else controller
-        return json.loads(self.output("export_controller_v1", module, C.byref(options), selector))
+        return self.output("export_controller_v1", module, C.byref(options), selector)
+
+    def controller(self, module, settings, target, controller=None):
+        return json.loads(self.controller_bytes(module, settings, target, controller))

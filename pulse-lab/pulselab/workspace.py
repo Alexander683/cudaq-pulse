@@ -427,10 +427,12 @@ class Workspace:
 
         observation_options = visual.routine["options"] if visual else routine_options
         adapter_kind = visual.routine["kind"] if visual else kind
-        if "control_composition" in observation_options and (
-            adapter_kind != "python" or observation_options.get("mode", "kernel") != "kernel"
-        ):
-            raise WorkspaceError("An electronics composition needs a CUDA-Q Pulse Python kernel.", "unsupported_adapter")
+        if "control_composition" in observation_options:
+            if adapter_kind == "rust":
+                string(observation_options.get("system_file"), "Rust electronics composition quantum system file")
+            elif adapter_kind != "python" or observation_options.get("mode", "kernel") != "kernel":
+                raise WorkspaceError("An electronics composition needs a CUDA-Q Pulse Python or Rust kernel.",
+                                     "unsupported_adapter")
         try:
             observations = simulation_observations(observation_options, backend, shots)
             if observations and (kind == "command" or observation_options.get("mode") == "protocol"):

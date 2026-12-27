@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { rpc } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
@@ -28,6 +28,7 @@ function profilePath(recipe: Recipe) {
   const routine = recipe.routine;
   const options = routine?.options;
   const language = routine?.kind === "visual" ? options?.language : routine?.kind;
+  if (language === "mlir" && typeof options?.target_profile === "string" && options.target_profile) return options.target_profile;
   if (language !== "python" && language !== "rust") return undefined;
   if (typeof options?.system_file === "string" && options.system_file) return options.system_file;
   const target = language === "rust" ? options?.target_json : undefined;
@@ -117,10 +118,11 @@ function Channels({ title, channels }: { title: string; channels: HardwareChanne
 const ghz = (value?: number) => value === undefined ? undefined : `${Number(value.toPrecision(8))} GHz`;
 const hz = (value?: number) => value === undefined ? undefined : ghz(value / 1e9);
 
-export default function WorkspaceHardwareTab({ workspace, experiment, run, onAttached, onAdaptersChanged }: {
+export default function WorkspaceHardwareTab({ workspace, experiment, run, targetEditor, onAttached, onAdaptersChanged }: {
   workspace: Workspace;
   experiment: RecipeFile | null;
   run: SweepRun | null;
+  targetEditor?: ReactNode;
   onAttached?: () => void;
   onAdaptersChanged?: () => void;
 }) {
@@ -194,6 +196,7 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, onAtt
               Clock: ghz(target?.clockGHz),
             }} />}
             {profile?.error && <p role="alert" className="break-words text-xs text-rose-400">{profile.error}</p>}
+            {targetEditor}
           </div>
         </Panel>
       </section>
@@ -236,9 +239,10 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, onAtt
         </Panel>
       </section>
 
-      {!browserRuntime && <section id="control-composition" className="scroll-mt-24">
-        <ControlComposer key={workspace.root} workspace={workspace} experiment={experiment} onAttached={onAttached} />
-      </section>}
+      <section id="control-composition" className="scroll-mt-24">
+        <ControlComposer key={workspace.root} workspace={workspace} experiment={experiment} onAttached={onAttached}
+          deviceCarriers={target?.carriers?.flatMap(carrier => typeof carrier.id === "number" ? [carrier.id] : [])} />
+      </section>
 
       {!browserRuntime && <section id="adapters" className="scroll-mt-24">
         <HardwareAdapterPanel key={workspace.root} workspace={workspace} experiment={experiment}

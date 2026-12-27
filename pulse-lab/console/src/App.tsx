@@ -259,13 +259,13 @@ const AppShell = () => {
                 Start with a sample experiment in the simulator, or open your own project.
               </p>
               {error && <p className="mb-4 break-words text-sm text-rose-400" role="alert">{error}</p>}
-              <WorkspacePicker entries={entries} />
+              <WorkspacePicker entries={entries} onChanged={refresh} />
             </>
           )}
         </main>
       )}
       {workspaceDialogOpen && (
-        <WorkspaceDialog entries={entries} currentRoot={workspace?.root} onClose={() => setWorkspaceDialogOpen(false)} />
+        <WorkspaceDialog entries={entries} currentRoot={workspace?.root} onChanged={refresh} onClose={() => setWorkspaceDialogOpen(false)} />
       )}
       <ErrorToast />
 

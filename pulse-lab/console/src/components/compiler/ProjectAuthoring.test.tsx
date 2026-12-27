@@ -160,6 +160,59 @@ it("saves the complete recorded MLIR as an editable project source", async () =>
 });
 
 describe("project target profiles in the experiment dialog", () => {
+  it("saves visually authored simulation couplings with the existing routine options", async () => {
+    const existing: Recipe = {
+      path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
+      recipe: { version: 1, name: "Coupled pair", target: "coupled", axes: [], routine: {
+        source: "routines/pair.mlir", kind: "mlir", entry: "main", options: { modes: [2, 5], dt_ns: 0.1 },
+      } },
+    };
+    vi.mocked(rpc).mockResolvedValueOnce(existing);
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/pair.mlir" onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByText("Simulator interactions"));
+    fireEvent.click(screen.getByRole("button", { name: "Add exchange coupling" }));
+    const exchange = within(screen.getByRole("group", { name: "Exchange coupling 1" }));
+    expect(exchange.getByLabelText("First carrier")).toHaveValue(2);
+    expect(exchange.getByLabelText("Second carrier")).toHaveValue(5);
+    fireEvent.change(exchange.getByLabelText("Exchange strength (Hz)"), { target: { value: "5e6" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add static zz" }));
+    const zz = within(screen.getByRole("group", { name: "Static ZZ 1" }));
+    fireEvent.change(zz.getByLabelText("ZZ rate (Hz)"), { target: { value: "7e5" } });
+    fireEvent.click(zz.getByLabelText("Select a specific level pair"));
+    fireEvent.change(zz.getByLabelText("Second level"), { target: { value: "2" } });
+    submit("Save experiment");
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({ recipe: expect.objectContaining({
+      routine: expect.objectContaining({ options: {
+        modes: [2, 5], dt_ns: 0.1, exchange_couplings: [{ carriers: [2, 5], strength_hz: 5e6 }],
+        static_zz: [{ carriers: [2, 5], rate_hz: 7e5, levels: [1, 2] }],
+      } }),
+    }) })));
+  });
+
+  it("selects compact controller output while preserving its sample rate", () => {
+    const existing: Recipe = {
+      path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
+      recipe: { version: 1, name: "Existing", target: "q0", axes: [], routine: {
+        source: "routines/kernel.rs", kind: "rust", entry: "kernel",
+        options: { controller: { controller: 3, sample_rate_ghz: 4 } },
+      } },
+    };
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/kernel.rs" onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByText("Bindings, sweep axes, and adapter options"));
+    const format = screen.getByLabelText("Controller format");
+    const partition = screen.getByLabelText("Controller partition");
+    const options = screen.getByLabelText<HTMLTextAreaElement>("Routine options (JSON object)");
+    expect(format).toHaveValue("1");
+    expect(partition).toHaveValue(3);
+    fireEvent.change(format, { target: { value: "2" } });
+    expect(partition).toBeDisabled();
+    expect(JSON.parse(options.value).controller).toEqual({ version: 2, sample_rate_ghz: 4 });
+    expect(screen.getByText("Format v2 requires one controller on the program clock without line delays.")).toBeVisible();
+    fireEvent.change(format, { target: { value: "1" } });
+    expect(partition).toBeEnabled();
+    expect(JSON.parse(options.value).controller).toEqual({ version: 1, sample_rate_ghz: 4 });
+  });
+
   it("edits the same options in either view and saves existing recipes with their revision", async () => {
     const existing: Recipe = {
       path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",

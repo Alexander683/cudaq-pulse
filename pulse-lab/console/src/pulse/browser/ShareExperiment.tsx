@@ -26,7 +26,7 @@ export default function ShareExperiment({ path }: { path?: string }) {
   const encoded = bundle ? encodeShare(bundle) : undefined;
   const base = new URL(labRoot(), location.origin);
   const workspace = new URLSearchParams(location.search).get("workspace");
-  if (workspace) base.searchParams.set("workspace", workspace);
+  if (workspace && !workspace.startsWith("project-")) base.searchParams.set("workspace", workspace);
   if (encoded) base.hash = `/run?${new URLSearchParams({ share: encoded })}`;
   const url = encoded ? base.href : "";
 
@@ -69,7 +69,7 @@ export default function ShareExperiment({ path }: { path?: string }) {
         <h2 className="text-sm font-semibold">Share experiment</h2>
         <button type="button" className={button} onClick={() => dialog.current?.close()}>Close</button>
       </div>
-      {bundle && <p className="text-xs text-[var(--muted)]">The bundle includes the saved Pulse MLIR, recipe and attached device profile.</p>}
+      {bundle && <p className="text-xs text-[var(--muted)]">The bundle includes the saved pulse program, recipe and attached device profile.</p>}
       {url && <label className="grid gap-1 text-xs">
         Link
         <input readOnly value={url} onFocus={event => event.currentTarget.select()}

@@ -82,8 +82,22 @@ The 21-case ABI 0.35 graph matrix passed twice for this release. One pass used t
 
 ## Control electronics and direct C ABI feedback
 
-Run's composer covers the 15 concrete part types in `pulse.electronics`, ordered analog stages, feedback wires, and measured probe, round-trip and wire delays. It preserves shared clock, tone bank and memory references. The SDK derives the limits and emits the device's control-system MLIR. A composition attaches to a Python or visual-to-Python routine and is captured with every run. [Composer workflow](README.md#compose-control-electronics)
+Device's composer covers the 15 concrete part types in `pulse.electronics`, ordered analog stages, feedback wires, and measured probe, round-trip and wire delays. It preserves shared clock, tone bank and memory references. The SDK derives the limits and emits the device's control-system MLIR. Python and Rust experiments and their visual equivalents can attach and capture the composition. The reference rack produced equal controller JSON in both frontends, with population agreement below `1e-15`. A Rust two-controller run also preserved drive and readout ownership and feedback routing. [Composer workflow](README.md#compose-control-electronics)
 
 The service test compiled a plain Python kernel and a generated visual kernel against an attached rack. Both exported the same controller data and returned the same population as the direct Python SDK fixture. Editing the DAC minimum rejected a fresh compile while both recorded runs reproduced from their original composition. The hardware adapter interface consumes captured source and options. A real controller integration still needs an instrument-side test.
 
 On ABI 0.35, Number and Parity checkpoints matched Python and Rust at all 12 oscillator checkpoints. An MLIR fixture verified the mixed-state expectation before a tied readout and branch-weighted Parity after projection. Native scalar classical replies at 4 ns and 16 ns matched both language workers and produced realized durations of 206.5 ns and 218.5 ns. A one-bit inversion exercised a submit at readout completion and matched Rust across nine branches.
+
+## Native and browser Lab verification
+
+| Workflow | Verified behavior |
+| --- | --- |
+| Direct native visual MLIR | Seven graphs matched Python and Rust drive placement and duration. Gaussian-square exported envelope samples matched across the three routes. Native measurement-conditioned feedback produced two windows, three branches and 32 shot records. |
+| Browser visual programs | The browser ran a 153-point chevron and materialized its editable Pulse MLIR. A typed reusable block exported a measurement that controlled feedback and ran at two bound delays. The calibrated active-reset graph used captured DRAG and readout entries, ran in 680 ns, and matched native ground population within `2e-16`. |
+| Browser bounded feedback | The visual and allocated MLIR adaptive-delay sweeps realized 206.5 and 218.5 ns. The bit graph matched the nine native branch probabilities and all 64 seeded Rust shot rows. |
+| Browser coupled simulation | Eight cases covering exchange, static and level-selective ZZ, sampled flux, and two-photon exchange matched native populations within `2.22e-16`. The Wasm engine also matched the analytic two-photon result for a module without exchange metadata. |
+| Controller output | Native MLIR, Python and Rust matched compact controller v2 output for a rolled drive loop. Chrome displayed the stored waveform template and downloaded the original export bytes. |
+| Source and run transfer | Chrome imported a native direct MLIR sweep, a native visual-to-MLIR sweep, and one eligible compiled point from each of Python and Rust. Point populations matched within `1e-10`. The local Lab retains the source and compiler snapshot. |
+| Workspace and Device | Browser projects store edits and runs in scoped IndexedDB. Users can import workspaces and device profiles, save electronics drafts, and move a composition into the local SDK for derivation. Both editions display concrete topology and the simulated detector examples for Transmons, Neutral Atoms, and Cat Qubits. |
+
+Remaining parity depends on the execution environment. Python and Rust source execution, native target definitions and area solvers, arbitrary external callbacks, analog IQ models, and hardware transport use a configured host. Browser calibrated operations currently use the default 0→1 transition. Browser classical handlers support bounded single-value replies and lack deadline branches and retained-loop submits. A live instrument test needs a configured partner adapter. The verified hardware review used an isolated mock adapter. [Browser build and verification](tools/pages/README.md)

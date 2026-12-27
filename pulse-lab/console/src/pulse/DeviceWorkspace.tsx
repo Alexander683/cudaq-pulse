@@ -4,6 +4,8 @@ import WorkspaceHardwareTab from "../components/topology/WorkspaceHardwareTab";
 import type { RecipeFile, RecipeSummary, SweepRun } from "../components/sweeps/sweepData";
 import { useExperimentStore } from "../stores/experimentStore";
 import { rpc } from "./rpc";
+import { browserRuntime } from "./runtimeMode";
+import BrowserDeviceSetup from "./BrowserDeviceSetup";
 import type { Workspace } from "./Workspace";
 
 export default function DeviceWorkspace({ workspace, recipeRevision, refreshWorkspace }: {
@@ -18,7 +20,11 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const [loading, setLoading] = useState(true);
-  const path = selection?.experiment?.path;
+  const experiment = selection?.experiment;
+  const path = experiment?.path;
+  const routine = experiment?.recipe.routine;
+  const browserDeviceEditable = routine?.kind === "mlir" || (routine?.kind === "visual" && routine.options?.language === "mlir");
+  const reload = () => setVersion(current => current + 1);
 
   useEffect(() => {
     let current = true;
@@ -69,7 +75,9 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
     </label>}
     {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}
     {loading && <p role="status" className="text-xs text-[var(--muted)]">Loading device…</p>}
-    <WorkspaceHardwareTab workspace={workspace} experiment={selection?.experiment ?? null} run={selection?.run ?? null}
-      onAttached={() => setVersion(current => current + 1)} onAdaptersChanged={refreshWorkspace} />
+    <WorkspaceHardwareTab workspace={workspace} experiment={experiment ?? null} run={selection?.run ?? null}
+      targetEditor={browserRuntime && browserDeviceEditable && experiment && experiment.path === (requested ?? path) &&
+        <BrowserDeviceSetup key={experiment.path} experiment={experiment} onSaved={reload} />}
+      onAttached={reload} onAdaptersChanged={refreshWorkspace} />
   </div>;
 }

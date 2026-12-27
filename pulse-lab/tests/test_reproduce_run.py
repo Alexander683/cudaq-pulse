@@ -6,6 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from pulselab.browser_bundle import export_browser_point
 from pulselab.mcp import dispatch
 from pulselab.service import Service
 from pulselab.workspace import WorkspaceError
@@ -73,6 +74,62 @@ class ReproduceRunTests(unittest.TestCase):
 
     def record_path(self, run):
         return self.root / "state" / "runs" / run["id"]
+
+    def test_exports_verified_mlir_and_effective_device_settings(self):
+        self.service.runs.native_worker = [sys.executable, str(self.project / "worker.py")]
+        source = self.project / "pulse.mlir"
+        source.write_text("module {}\n", encoding="utf-8")
+        device = self.project / "device.json"
+        profile = {"format": "cudaq-pulse.system/1", "clock_ghz": 2,
+                   "qudits": [{"index": 0, "frequency_hz": 5e9, "drive": {"amplitude_scale_rad_per_ns": 0.5}}]}
+        device.write_text(json.dumps(profile), encoding="utf-8")
+        recipe = self.service.call("create_recipe", {"path": "mlir.lab.json", "recipe": {
+            "version": 1, "name": "Portable simulation", "target": "test", "backend": "simulator",
+            "routine": {"kind": "mlir", "source": source.name, "entry": "main", "dependencies": ["scale.json"],
+                        "options": {"target_profile": device.name, "use_target_profile": True}},
+            "axes": [{"name": "amplitude", "unit": "MHz", "start": 1, "stop": 3, "count": 3, "type": "integer"}],
+        }})
+        run = self.finish(self.submit(recipe))
+        self.assertEqual(run["status"], "succeeded")
+        source.write_text("changed", encoding="utf-8")
+        device.unlink()
+        params = {"id": run["id"], "input_revision": run["input_revision"]}
+        bundle = self.service.call("export_browser_run", params)
+        self.assertEqual(bundle["source"], "module {}\n")
+        self.assertEqual(json.loads(bundle["target"]), profile)
+        self.assertEqual(bundle["recipe"]["axes"][0]["values"], [1, 2, 3])
+        self.assertEqual(bundle["recipe"]["axes"][0]["unit"], "")
+        self.assertEqual(bundle["recipe"]["routine"]["options"]["drive_scale_rad_per_ns"], [0.5])
+        self.assertNotIn("dependencies", bundle["recipe"]["routine"])
+        self.assertNotIn("environment", bundle)
+        (self.record_path(run) / "input" / source.name).write_text("changed", encoding="utf-8")
+        with self.assertRaises(WorkspaceError) as error:
+            self.service.call("export_browser_run", params)
+        self.assertEqual(error.exception.code, "conflict")
+
+    def test_browser_point_export_reuses_concrete_source_and_rejects_other_models(self):
+        target = {"format": "cudaq-pulse.target/1", "clock_ghz": 2, "carrier_ids": [0]}
+        options = {"target_json": "target.json", "modes": [0], "level_counts": [3], "dt_ns": 0.025}
+        plan = {"recipe": {"name": "Recorded Rust sweep", "target": "test",
+                           "routine": {"kind": "rust", "options": options}}}
+        captured = {"target.json": json.dumps(target).encode("utf-8")}
+        point = {"index": 1, "point": {"amplitude": 0.1}, "schedule": {"clock_ghz": 2,
+                 "events": [{"operation": "drive", "qudit": 0}]}}
+        source = "module { func.func @main() { return } }\n"
+        bundle = export_browser_point(plan, captured, point, source)
+        self.assertEqual(bundle["source"], source)
+        self.assertEqual(bundle["recipe"]["name"], "Recorded Rust sweep · Point 2")
+        self.assertEqual(bundle["recipe"]["axes"], [])
+        self.assertEqual(bundle["recipe"]["parameters"], {})
+        self.assertTrue(bundle["recipe"]["routine"]["options"]["concrete"])
+        self.assertNotIn("target_json", bundle["recipe"]["routine"]["options"])
+        options["exchange_couplings"] = [{}]
+        with self.assertRaisesRegex(WorkspaceError, "independent model settings"):
+            export_browser_point(plan, captured, point, source)
+        del options["exchange_couplings"]
+        point["schedule"]["events"].append({"operation": "readout", "qudit": 0})
+        with self.assertRaisesRegex(WorkspaceError, "single-carrier drive or wait"):
+            export_browser_point(plan, captured, point, source)
 
     def test_reproduces_ordered_points_and_dependencies_after_working_files_change(self):
         original = self.finish(self.submit(self.recipe()))

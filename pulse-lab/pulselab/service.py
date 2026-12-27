@@ -60,6 +60,7 @@ class Service:
             "capabilities": self.capabilities,
             "submit": self.submit,
             "reproduce_run": self.reproduce_run,
+            "export_browser_run": self.export_browser_run,
             "compile_source": self.compile_source,
             "hardware_preflight": self.hardware_preflight,
             "hardware_adapters": self.hardware_adapters,
@@ -125,11 +126,11 @@ class Service:
             routine = recipe["routine"]
             options = routine.get("options", {})
             kind = options.get("language") if routine["kind"] == "visual" else routine["kind"]
-            if kind == "python" and options.get("mode", "kernel") == "kernel":
+            if kind == "rust" or (kind == "python" and options.get("mode", "kernel") == "kernel"):
                 if routine["kind"] == "visual":
                     graph = self.workspace.read_file(routine["source"])["text"].encode("utf-8")
                     options = lower_visual(routine, graph).routine["options"]
-                request.update(target=recipe["target"], options=options)
+                request.update(target=recipe["target"], options=options, kind=kind)
         try:
             payload = json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError) as error:
@@ -272,6 +273,9 @@ class Service:
 
     def reproduce_run(self, id, input_revision):
         return self.runs.reproduce(id, input_revision)
+
+    def export_browser_run(self, id, input_revision, index=None):
+        return self.runs.browser_bundle(id, input_revision, index)
 
     def compile_source(self, path, revision, source, source_revision, text, point_index=None):
         if not isinstance(revision, str) or not revision:

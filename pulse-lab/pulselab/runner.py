@@ -18,6 +18,7 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
+from .browser_bundle import export_browser_bundle, export_browser_point
 from .toolchain import python_command, worker_environment, worker_profile
 from .workspace import (
     CAPTURE_LIMIT,
@@ -221,6 +222,35 @@ class RunManager:
                 shutil.rmtree(directory)
                 raise
 
+    def browser_bundle(self, run_id: str, input_revision: str, index: int | None = None) -> dict:
+        expected = string(input_revision, "Recorded input revision")
+        with self._lock:
+            directory = self._directory(run_id)
+            if directory.is_symlink():
+                raise WorkspaceError("The recorded run directory was modified.", "conflict")
+            record = self._record(run_id)
+            if record["action"] != "run" or record.get("execution", {}).get("mode") != "simulator" or record["status"] != "succeeded":
+                raise WorkspaceError("Choose a completed simulation for browser export.", "unsupported_action")
+            if record.get("input_revision") != expected:
+                raise WorkspaceError("The recorded input revision changed. Reload the run before exporting it.", "conflict")
+            captured = read_verified_snapshot(directory / "input", record["files"], expected)
+            plan = self._recorded_plan(record, captured)
+            if index is None:
+                return export_browser_bundle(plan, captured)
+            point = self.point(run_id, index)
+            artifact = self.artifact(run_id, "scheduled_mlir", index=index)
+            with artifact.open("rb") as stream:
+                raw = stream.read(TEXT_LIMIT + 1)
+            if len(raw) > TEXT_LIMIT:
+                raise WorkspaceError("Browser Pulse MLIR source can contain at most 2 MiB.", "too_large")
+            if content_revision(raw) != point["artifacts"]["scheduled_mlir"]["revision"]:
+                raise WorkspaceError("The recorded scheduled Pulse MLIR was modified.", "conflict")
+            try:
+                source = raw.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise WorkspaceError("Browser point export requires Pulse MLIR text.", "invalid_encoding") from error
+            return export_browser_point(plan, captured, point, source)
+
     @staticmethod
     def _recorded_plan(record: dict, captured: dict[str, bytes]) -> dict:
         """Reuse the normalized recipe and generated routine from the original submission."""
@@ -246,7 +276,7 @@ class RunManager:
                 visual_source = record["visual_source"]
                 link = json_object(captured[visual_source["link"]].decode("utf-8"), "recorded visual source map")
                 if (selected["kind"] != routine["options"]["language"]
-                        or selected["kind"] not in ("python", "rust")
+                        or selected["kind"] not in ("python", "rust", "mlir")
                         or selected["source"] != link["source"]
                         or files[selected["source"]]["revision"] != link["source_revision"]
                         or routine["source"] != link["path"]

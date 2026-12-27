@@ -3,6 +3,7 @@ import Panel from "../components/common/Panel";
 import { rpc } from "./rpc";
 import { type WorkspaceEntry, workspaceUrl } from "./Workspace";
 import { browserRuntime } from "./runtimeMode";
+import BrowserWorkspaceManager from "./browser/BrowserWorkspaceManager";
 
 const input = "w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]";
 const action = "rounded-md border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--panel)] disabled:opacity-50";
@@ -12,6 +13,7 @@ const simulatedBadge = "w-fit rounded-full border border-[var(--border)] px-2 py
 interface WorkspacePickerProps {
   entries: WorkspaceEntry[];
   currentRoot?: string;
+  onChanged?: () => void;
 }
 
 interface Starter {
@@ -23,7 +25,7 @@ interface Starter {
   opened: boolean;
 }
 
-export default function WorkspacePicker({ entries, currentRoot }: WorkspacePickerProps) {
+export default function WorkspacePicker({ entries, currentRoot, onChanged }: WorkspacePickerProps) {
   const starterHeading = useId();
   const mounted = useRef(false);
   const requestPending = useRef(false);
@@ -114,8 +116,9 @@ export default function WorkspacePicker({ entries, currentRoot }: WorkspacePicke
           </ul>
         )}
       </section>
+      {browserRuntime ? <BrowserWorkspaceManager entries={entries} currentRoot={currentRoot} onChanged={onChanged} disabled={busy} /> :
       <div className={entries.length ? "grid items-start gap-4 lg:grid-cols-2" : "grid max-w-2xl"}>
-        {!browserRuntime && <details className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4">
+        <details className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4">
           <summary className="cursor-pointer py-4 text-sm font-semibold">Open or initialize a project folder</summary>
           <form onSubmit={openProject} className="grid gap-3">
             <div className="flex flex-wrap gap-2" aria-label="Workspace action">
@@ -154,9 +157,9 @@ export default function WorkspacePicker({ entries, currentRoot }: WorkspacePicke
               {busy && opening.starter === undefined ? "Opening…" : initialize ? "Initialize workspace" : "Open workspace"}
             </button>
           </form>
-        </details>}
+        </details>
         {entries.length > 0 && (
-          <Panel title={browserRuntime ? "Browser workspaces" : "Recent workspaces"}>
+          <Panel title="Recent workspaces">
             <ul className="grid gap-1">
               {entries.map(project => {
                 const current = project.root === currentRoot;
@@ -188,7 +191,7 @@ export default function WorkspacePicker({ entries, currentRoot }: WorkspacePicke
             </ul>
           </Panel>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -197,7 +200,7 @@ interface WorkspaceDialogProps extends WorkspacePickerProps {
   onClose: () => void;
 }
 
-export function WorkspaceDialog({ entries, currentRoot, onClose }: WorkspaceDialogProps) {
+export function WorkspaceDialog({ entries, currentRoot, onChanged, onClose }: WorkspaceDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
@@ -213,7 +216,7 @@ export function WorkspaceDialog({ entries, currentRoot, onClose }: WorkspaceDial
         <button type="button" onClick={onClose} aria-label="Close workspace picker"
           className={action}>Close</button>
       </header>
-      <WorkspacePicker entries={entries} currentRoot={currentRoot} />
+      <WorkspacePicker entries={entries} currentRoot={currentRoot} onChanged={onChanged} />
     </dialog>
   );
 }
