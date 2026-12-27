@@ -76,6 +76,7 @@ pub struct ClockPlan<'a> {
 impl Scheduled {
     /// Return the scheduled controller clocks when the target defines a separate grid or
     /// reference clock.
+    #[doc = include_str!("../python_links/compiler/Scheduled/clocks.md")]
     pub fn clocks(&self) -> Result<Option<ClockPlan<'_>>, ClockPlanError> {
         ClockPlan::from_target(self.target())
     }
