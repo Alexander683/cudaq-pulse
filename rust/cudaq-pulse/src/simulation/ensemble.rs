@@ -393,6 +393,7 @@ impl SimulationResult {
     /// Lazily draw the IQ point of each measurement, in shot record order.
     /// A skipped measurement has no point. IQ arguments already used by a callback
     /// keep the pair delivered to its handler, using the last pair for a repeated source.
+    #[doc = include_str!("../python_links/SimulationResult/iq.md")]
     pub fn iq(&self) -> Result<&[Vec<Option<Complex64>>], Error> {
         self.iq
             .as_ref()
@@ -402,6 +403,7 @@ impl SimulationResult {
 
     /// Stream the shot traces of a measurement in record order.
     /// A skipped measurement has no trace. Each trace integrates to that shot's IQ point.
+    #[doc = include_str!("../python_links/SimulationResult/iq_trace.md")]
     pub fn iq_trace(
         &self,
         measurement: usize,
@@ -413,6 +415,7 @@ impl SimulationResult {
     }
 
     /// Populations of one physical carrier, ordered by level.
+    #[doc = include_str!("../python_links/SimulationResult/level_populations.md")]
     pub fn level_populations(&self, qudit: i64) -> Option<Vec<f64>> {
         let mode = self.qudits.iter().position(|&id| id == qudit)?;
         let levels = *self.dims.get(mode)?;
@@ -431,6 +434,7 @@ impl SimulationResult {
     }
 
     /// Population of one level of a physical carrier.
+    #[doc = include_str!("../python_links/SimulationResult/level_population.md")]
     pub fn level_population(&self, qudit: i64, level: usize) -> Option<f64> {
         self.level_populations(qudit)?.get(level).copied()
     }
