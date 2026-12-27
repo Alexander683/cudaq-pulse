@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     controller::acquisition::{return_delay_file_value, return_delays_ns},
-    formatting::PythonGeneral,
+    formatting::{PythonFloat, PythonGeneral},
     target::line_carriers,
 };
 use cudaq_pulse_sys as sys;
@@ -706,7 +706,10 @@ impl Reader {
         if to_zero != 0.0 || to_one != 0.0 {
             upgraded.insert(
                 "confusion".into(),
-                json!([[1.0 - to_one, to_one], [to_zero, 1.0 - to_zero]]),
+                json!([
+                    [assignment_complement(to_one), to_one],
+                    [to_zero, assignment_complement(to_zero)],
+                ]),
             );
         }
         Some(upgraded)
@@ -1297,6 +1300,32 @@ pub(super) fn confusion_numbers(data: &Value) -> Option<Vec<Vec<f64>>> {
         .iter()
         .map(|row| row.as_array()?.iter().map(Value::as_f64).collect())
         .collect()
+}
+
+fn assignment_complement(error: f64) -> f64 {
+    let complement = 1.0 - error;
+    if !(0.0..=1.0).contains(&error) {
+        return complement;
+    }
+    // Python rounds the subtraction to the places in the error's shortest decimal spelling.
+    let spelling = PythonFloat(error).to_string();
+    let (mantissa, exponent) =
+        spelling
+            .split_once('e')
+            .map_or((spelling.as_str(), 0), |(mantissa, exponent)| {
+                (
+                    mantissa,
+                    exponent.parse::<i32>().expect("a decimal exponent"),
+                )
+            });
+    let fractional = mantissa
+        .split_once('.')
+        .map_or(0, |(_, digits)| digits.len());
+    let places =
+        usize::try_from(fractional as i32 - exponent).expect("a probability's decimal places");
+    format!("{complement:.places$}")
+        .parse()
+        .expect("a decimal complement")
 }
 
 fn confusion(matrix: &[Vec<f64>]) -> bool {

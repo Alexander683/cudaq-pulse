@@ -38,6 +38,10 @@ fn legacy_readout_assignment_errors_match_python_confusion_matrices() {
             json!([[1.0, 0.0], [0.07, 0.93]]),
         ),
         (
+            json!({"kind": "dispersive", "error_1to0": 3e-5}),
+            json!([[1.0, 0.0], [0.00003, 0.99997]]),
+        ),
+        (
             json!({"kind": "dispersive", "error_1to0": 0, "error_0to1": 0}),
             Value::Null,
         ),
