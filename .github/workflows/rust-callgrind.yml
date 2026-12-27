@@ -25,6 +25,7 @@ jobs:
           gh run download 52170758009 --name rust-callgrind-linux-x86_64 --dir "$profile_root"
           python3 - "$profile_root" <<'PY'
           from collections import Counter
+          import json
           from pathlib import Path
           import re
           import sys
@@ -32,8 +33,11 @@ jobs:
           root = Path(sys.argv[1])
           source = "1eee28e8c0e10a026a2e29cb41e9008805136f03"
           assert (root / "environment.txt").read_text().splitlines()[0] == source
+          for report in root.glob("*counts*.json"):
+              print(report.name)
+              print(json.loads(report.read_text()))
           folder = root / "callgrind/cudaq-pulse-bench/budgets/budgets"
-          allocator = re.compile(r"(?:::\\b|^)(__rust_alloc(?:_zeroed)?|__rust_realloc|__rdl_alloc(?:_zeroed)?|__rdl_realloc|exchange_malloc|malloc|calloc|realloc|aligned_alloc|memalign|posix_memalign)(?=['( :]|$)")
+          allocator = re.compile(r"(?:::|^)(__rust_alloc(?:_zeroed)?|__rust_realloc|__rdl_alloc(?:_zeroed)?|__rdl_realloc|exchange_malloc|malloc|calloc|realloc|aligned_alloc|memalign|posix_memalign)(?=['( :]|$)")
 
           def profile(case):
               path = folder / f"record.{case}" / f"callgrind.record.{case}.out"
@@ -45,6 +49,12 @@ jobs:
                       line = raw.rstrip()
                       if line.startswith("cmd:"):
                           executable = line.split()[1]
+                      elif line.startswith("positions:"):
+                          positions = len(line.split()) - 1
+                      elif line.startswith("events:"):
+                          instruction_column = positions + line.split()[1:].index("Ir")
+                      elif line.startswith("summary:"):
+                          print("Collected budget:", line)
                       elif line.startswith("ob="):
                           caller_object = line[3:]
                       elif line.startswith(("fl=", "fi=", "fe=")):
@@ -60,6 +70,9 @@ jobs:
                       elif line.startswith("calls=") and caller_object == executable:
                           match = allocator.search(target)
                           if match:
+                              cost = next(lines).split()
+                              if len(cost) <= instruction_column or not int(cost[instruction_column]):
+                                  continue
                               count = int(line.split()[0].partition("=")[2])
                               edges[match[1], caller, Path(source_file).name, Path(target_object).name] += count
               assert edges
@@ -72,6 +85,8 @@ jobs:
                   {target: sum(v for key, v in edges.items() if key[0] == target)
                    for target, *_ in edges}
               ))
-              for (target, caller, file, obj), count in edges.most_common(34):
+              for (target, caller, file, obj), count in sorted(
+                  edges.items(), key=lambda item: (not item[0][0].startswith("__rust_"), -item[1])
+              )[:32]:
                   print(f"{count / repetitions:5.1f} per recording  {file}  {caller} -> {target} [{obj}]")
           PY
