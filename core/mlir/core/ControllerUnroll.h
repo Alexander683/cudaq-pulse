@@ -35,11 +35,21 @@ public:
   using std::length_error::length_error;
 };
 
+class UnrollUnsupported : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
 /// Prepare a canonical controller document for standalone unrolling.
 /// The plan borrows the input, which must outlive it. A /1 input is marked
 /// as passthrough. A /2 input is checked before any flat occurrences are
 /// materialized. Throw UnrollEventLimit if its expansion exceeds maxEvents.
 UnrollPlan planUnroll(const Value &document, std::size_t maxEvents);
+
+/// Flatten a standalone program with fixed-period loops and single-carrier
+/// drive and readout lines. Event IDs in the result refer to concrete
+/// occurrences. Unsupported export features report UnrollUnsupported.
+Value unrollController(const Value &document, std::size_t maxEvents);
 
 } // namespace cudaq_pulse::controller_export
 

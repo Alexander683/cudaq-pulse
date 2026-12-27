@@ -10,6 +10,7 @@
 #include <utility>
 
 using cudaq_pulse::controller_export::planUnroll;
+using cudaq_pulse::controller_export::unrollController;
 using cudaq_pulse::controller_export::UnrollEventLimit;
 using cudaq_pulse::controller_export::Value;
 
@@ -95,10 +96,58 @@ void formatAndStructure() {
       "cannot unroll events of kind 'a', 'z'");
 }
 
+void expandFromNonzeroIteration() {
+  Value answer = Value::Object{
+      {"kind", "answer"},
+      {"link", Value(int64_t(0))},
+      {"function", "decode"},
+      {"wait", "blocking"},
+      {"start_cycles", Value(int64_t(3))},
+      {"duration_cycles", Value(int64_t(2))},
+      {"iteration", Value::Array{Value()}},
+  };
+  Value condition = Value::Object{
+      {"branch", Value(int64_t(0))},
+      {"arm", Value(true)},
+      {"answers", Value::Array{Value(int64_t(1))}},
+      {"test", "answer"},
+      {"expression", Value::Object{{"answer", Value(int64_t(1))},
+                                   {"result", Value(int64_t(0))}}}};
+  Value sync = Value::Object{{"kind", "sync"},
+                             {"lines", Value::Array{}},
+                             {"conditions", Value::Array{std::move(condition)}},
+                             {"start_cycles", Value(int64_t(5))},
+                             {"duration_cycles", Value(int64_t(0))},
+                             {"iteration", Value::Array{Value()}}};
+  auto rolled = loop(2, {std::move(answer), std::move(sync)});
+  rolled.set("period_cycles", Value(int64_t(12)));
+  rolled.set("first_iteration", Value(int64_t(7)));
+  const auto flat = unrollController(structured({std::move(rolled)}), 4);
+  const auto &events = std::get<Value::Array>(flat.find("events")->data);
+  assert(events.size() == 4);
+  for (int64_t round = 0; round < 2; ++round) {
+    const auto &event = events[round * 2 + 1];
+    assert(std::get<int64_t>(event.find("start_cycles")->data) ==
+           5 + 12 * round);
+    const auto &iteration =
+        std::get<Value::Array>(event.find("iteration")->data);
+    assert(std::get<int64_t>(iteration.at(0).data) == 7 + round);
+    const auto &guard =
+        std::get<Value::Array>(event.find("conditions")->data).at(0);
+    assert(std::get<int64_t>(guard.find("branch")->data) == round);
+    const auto &references =
+        std::get<Value::Array>(guard.find("answers")->data);
+    assert(std::get<int64_t>(references.at(0).data) == 2 * round);
+    assert(std::get<int64_t>(guard.find("expression")->find("answer")->data) ==
+           2 * round);
+  }
+}
+
 } // namespace
 
 int main() {
   nestedCounts();
   emptyAndOversized();
   formatAndStructure();
+  expandFromNonzeroIteration();
 }

@@ -15,6 +15,7 @@ add_library(CudaqPulseCore STATIC
   ControllerExportValue.cpp
   ControllerExportWaveforms.cpp
   ControllerUnroll.cpp
+  ControllerUnrollExpansion.cpp
   CpuOperatorEvolution.cpp
   CpuPropagator.cpp
   DetectorLeases.cpp

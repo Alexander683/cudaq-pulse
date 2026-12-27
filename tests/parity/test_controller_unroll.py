@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
+import pytest
 from cudaq_pulse.controller import DriveLine, unroll
 from cudaq_pulse.ops import (
     drive,
@@ -41,6 +42,25 @@ def test_standalone_unroll_oracle():
     structured = scheduled.export_to_controller(version=2)
     assert structured == expected["structured"]
     assert unroll(structured) == expected["flat"]
+
+
+@pytest.mark.parametrize("name", ["controller_unroll", "controller_unroll_classical"])
+def test_native_standalone_unroll_matches_the_python_reference(name):
+    from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
+
+    path = Path(__file__).parent / "fixtures" / f"{name}.json"
+    expected = json.loads(path.read_bytes())
+    structured, flat = expected["structured"], expected["flat"]
+    actual = _controller_unroll_canonical(structured, len(flat["events"]))
+    assert (
+        actual
+        == json.dumps(
+            unroll(structured), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    )
+    assert (
+        actual == json.dumps(flat, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    )
 
 
 @pulse.kernel(unroll_threshold=0)

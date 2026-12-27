@@ -122,6 +122,7 @@
 #include "ControlSystemAttributes.h"
 #include "ControllerDetail.h"
 #include "ControllerExport.h"
+#include "ControllerUnroll.h"
 #include "CoupledSites.h"
 #include "DetectorLeases.h"
 #include "Diagnostics.h"
@@ -11105,6 +11106,17 @@ NB_MODULE(_cudaq_pulse_native, m) {
     auto serialized = cudaq_pulse::controller_export::canonicalJson(data);
     return nb::bytes(serialized.data(), serialized.size());
   });
+
+  m.def(
+      "_controller_unroll_canonical",
+      [](nb::dict program, size_t maxEvents) {
+        namespace controller = cudaq_pulse::controller_export;
+        auto data = controller_export_objects::fromPython(program);
+        auto serialized = controller::canonicalJson(
+            controller::unrollController(data, maxEvents));
+        return nb::bytes(serialized.data(), serialized.size());
+      },
+      nb::arg("program"), nb::arg("max_events"));
 
   m.def(
       "sample_envelope",
