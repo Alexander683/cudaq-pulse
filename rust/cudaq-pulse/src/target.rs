@@ -964,6 +964,20 @@ impl Target {
         self.data.grids.get(&(qudit, role)).copied()
     }
 
+    pub(crate) fn declared_delay_lines(&self) -> impl Iterator<Item = (LineRole, i64)> + '_ {
+        let control = self.export_control_system();
+        [
+            (LineRole::Drive, "drive_lines"),
+            (LineRole::Readout, "readout_lines"),
+        ]
+        .into_iter()
+        .flat_map(move |(role, field)| {
+            controller_lines(control, field)
+                .filter(|line| line["delay_ns"].as_f64().is_some_and(|delay| delay > 0.0))
+                .flat_map(move |line| line_carriers(line).map(move |qudit| (role, qudit)))
+        })
+    }
+
     /// Scheduling defaults read from the control system.
     pub fn schedule_settings(&self) -> ScheduleSettings {
         self.data.schedule
