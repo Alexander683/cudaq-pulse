@@ -34,6 +34,42 @@ pub struct ControllerUsage {
     pub off_board: Vec<FunctionUsage>,
 }
 
+impl ControllerUsage {
+    /// Limits exceeded by the scheduled link traffic.
+    pub fn link_limits_exceeded(&self) -> impl Iterator<Item = LimitExceeded> + '_ {
+        self.links.iter().flat_map(LinkUsage::limits_exceeded)
+    }
+}
+
+/// A numeric controller or link limit exceeded by a program.
+#[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/controller/LimitExceeded.md")]
+pub struct LimitExceeded {
+    /// Function, processor, or link instance that exceeded the limit.
+    #[doc = include_str!("../python_links/controller/LimitExceeded/location.md")]
+    pub location: String,
+    /// Name of the configuration field defining the limit.
+    #[doc = include_str!("../python_links/controller/LimitExceeded/limit.md")]
+    pub limit: String,
+    /// Measured or estimated resource requirement.
+    #[doc = include_str!("../python_links/controller/LimitExceeded/value.md")]
+    pub value: f64,
+    /// Largest allowed resource requirement.
+    #[doc = include_str!("../python_links/controller/LimitExceeded/most.md")]
+    pub most: f64,
+    /// Unit shared by the required and allowed amounts.
+    #[doc = include_str!("../python_links/controller/LimitExceeded/unit.md")]
+    pub unit: String,
+}
+
+impl LimitExceeded {
+    /// Amount by which the resource requirement exceeds the limit.
+    #[doc = include_str!("../python_links/controller/LimitExceeded/over.md")]
+    pub fn over(&self) -> f64 {
+        self.value - self.most
+    }
+}
+
 /// Requests, replies, and reservations for one link or controller instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/controller/LinkUsage.md")]
@@ -100,6 +136,42 @@ impl LinkUsage {
         self.name
             .as_deref()
             .map_or(LinkSelector::Id(self.link), LinkSelector::Name)
+    }
+
+    fn limits_exceeded(&self) -> impl Iterator<Item = LimitExceeded> + '_ {
+        [
+            (
+                "slots",
+                self.peak_slots_used.max(0) as u128,
+                self.slots,
+                "requests",
+            ),
+            (
+                "slot_bytes",
+                self.largest_message_bytes as u128,
+                self.slot_bytes,
+                "bytes",
+            ),
+        ]
+        .into_iter()
+        .filter(|&(_, value, most, _)| value > most as u128)
+        .map(|(limit, value, most, unit)| {
+            let link = match self.selector() {
+                LinkSelector::Id(id) => id.to_string(),
+                LinkSelector::Name(name) => PythonString(name).to_string(),
+            };
+            let location = match self.controller {
+                Some(index) => format!("link {link} on controllers[{index}]"),
+                None => format!("link {link}"),
+            };
+            LimitExceeded {
+                location,
+                limit: limit.to_owned(),
+                value: value as f64,
+                most: most as f64,
+                unit: unit.to_owned(),
+            }
+        })
     }
 }
 

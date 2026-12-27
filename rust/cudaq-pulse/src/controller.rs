@@ -16,8 +16,8 @@ use serde_json::Value;
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
 pub(crate) use usage::report_usage;
 pub use usage::{
-    ControllerUsage, FunctionUsage, LinkUsage, ObservedFunctionCost, OperationObservations,
-    ProcessorUsage,
+    ControllerUsage, FunctionUsage, LimitExceeded, LinkUsage, ObservedFunctionCost,
+    OperationObservations, ProcessorUsage,
 };
 mod pulse_length;
 mod shot_display;

@@ -4,9 +4,65 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    controller::{ProgramCut, Shot, ShotOptions, ShotTones},
+    controller::{
+        ControllerUsage, LimitExceeded, LinkUsage, ProgramCut, Shot, ShotOptions, ShotTones,
+    },
     exposure::QuditExposure,
 };
+use serde_json::Value;
+
+#[test]
+fn controller_link_limits_match_python() {
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_link_limits.json"
+    ))
+    .unwrap();
+    for (name, case) in golden["cases"].as_object().unwrap() {
+        let row = &case["link"];
+        let usage = ControllerUsage {
+            links: vec![LinkUsage {
+                link: 7,
+                name: row["link"].as_str().map(str::to_owned),
+                controller: serde_json::from_value(row["controller"].clone()).unwrap(),
+                calls_per_shot: serde_json::from_value(row["calls_per_shot"].clone()).unwrap(),
+                busy_cycles: 0,
+                peak_slots_used: row["peak_slots_used"].as_i64().unwrap(),
+                slots: serde_json::from_value(row["slots"].clone()).unwrap(),
+                largest_message_bytes: serde_json::from_value(row["largest_message_bytes"].clone())
+                    .unwrap(),
+                slot_bytes: serde_json::from_value(row["slot_bytes"].clone()).unwrap(),
+                bytes_per_shot: serde_json::from_value(row["bytes_per_shot"].clone()).unwrap(),
+                min_slack_cycles: None,
+            }],
+            ..Default::default()
+        };
+        let exceeded: Vec<_> = usage.link_limits_exceeded().collect();
+        let expected = case["exceeded"].as_array().unwrap();
+        assert_eq!(exceeded.len(), expected.len(), "{name}");
+        for (limit, expected) in exceeded.iter().zip(expected) {
+            assert_limit(limit, expected);
+        }
+    }
+    assert_limit(
+        &LimitExceeded {
+            location: "fit__1".to_owned(),
+            limit: "max_latency_ns".to_owned(),
+            value: 4.25,
+            most: 4.0,
+            unit: "ns".to_owned(),
+        },
+        &golden["fractional"],
+    );
+}
+
+fn assert_limit(limit: &LimitExceeded, expected: &Value) {
+    assert_eq!(limit.location, expected["where"].as_str().unwrap());
+    assert_eq!(limit.limit, expected["limit"].as_str().unwrap());
+    assert_eq!(limit.value, expected["value"].as_f64().unwrap());
+    assert_eq!(limit.most, expected["most"].as_f64().unwrap());
+    assert_eq!(limit.unit, expected["unit"].as_str().unwrap());
+    assert_eq!(limit.over(), expected["over"].as_f64().unwrap());
+}
 
 #[test]
 fn controller_and_exposure_display_match_python() {
