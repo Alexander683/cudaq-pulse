@@ -9,7 +9,9 @@ use crate::Error;
 /// The coupling that exchanges two photons of the storage for one in its buffer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TwoPhotonCoupling {
+    /// Physical carrier ID of the storage mode.
     pub storage: i64,
+    /// Physical carrier ID of the buffer mode.
     pub buffer: i64,
     /// Static strength in Hz, before any pump drive.
     pub strength_hz: f64,

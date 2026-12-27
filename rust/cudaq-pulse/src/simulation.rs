@@ -46,11 +46,14 @@ pub use qubit_gate::{QubitGateMetrics, qubit_gate_metrics};
 /// A complex-valued element of a density matrix or operator.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Complex64 {
+    /// Real component.
     pub real: f64,
+    /// Imaginary component.
     pub imaginary: f64,
 }
 
 impl Complex64 {
+    /// Construct a complex value from its two components.
     pub const fn new(real: f64, imaginary: f64) -> Self {
         Self { real, imaginary }
     }
@@ -76,13 +79,16 @@ impl From<sys::cqp_complex_f64> for Complex64 {
 pub enum CpuInterval<'a> {
     /// Exact integration of the constant Lindbladian using its matrix exponential.
     Constant {
+        /// Interval length in nanoseconds.
         duration_ns: f64,
         /// One coefficient per drive operator. Empty uses the static Hamiltonian.
         amplitudes: &'a [f64],
     },
     /// Runge-Kutta integration using samples at the start, middle and end of each step.
     Sampled {
+        /// Duration of each integration step in nanoseconds.
         step_ns: f64,
+        /// Number of steps in the interval.
         steps: usize,
         /// Coefficients in drive-operator, step and sample order.
         amplitudes: &'a [f64],
@@ -125,14 +131,18 @@ pub struct CpuSimulation<'a> {
     pub collapse_operators: &'a [Complex64],
     /// Consecutive drive Hamiltonians in radians per nanosecond.
     pub drive_operators: &'a [Complex64],
+    /// Density matrix at the start of the first interval, in row-major order.
     pub initial_density: &'a [Complex64],
+    /// Intervals to propagate in order, carrying the density between them.
     pub intervals: &'a [CpuInterval<'a>],
 }
 
 /// One real entry of a sparse Lindblad collapse matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapseEntry {
+    /// Zero-based row in the carrier's local collapse matrix.
     pub row: i64,
+    /// Zero-based column in the carrier's local collapse matrix.
     pub column: i64,
     /// Matrix coefficient in reciprocal square-root nanoseconds.
     pub amplitude: f64,
@@ -141,7 +151,9 @@ pub struct CollapseEntry {
 /// A collapse operator acting on one physical carrier.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapseOperator<'a> {
+    /// Physical carrier ID on which this operator acts.
     pub carrier: i64,
+    /// Sparse matrix entries on that carrier.
     pub entries: &'a [CollapseEntry],
 }
 
@@ -150,7 +162,9 @@ pub struct CollapseOperator<'a> {
 pub struct FluxTuningPoint {
     /// Flux drive amplitude, in the units of its coupling line.
     pub amplitude: f64,
+    /// Qudit transition frequency in hertz at this amplitude.
     pub frequency_hz: f64,
+    /// Qudit anharmonicity in hertz at this amplitude.
     pub anharmonicity_hz: f64,
 }
 
@@ -158,6 +172,7 @@ pub struct FluxTuningPoint {
 /// coupling line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampledFluxTuning<'a> {
+    /// Physical carrier ID for this calibration.
     pub carrier: i64,
     /// Strictly increasing amplitude samples covering zero and every played
     /// amplitude. The simulator interpolates between samples and subtracts the
@@ -174,8 +189,9 @@ pub struct CpuProgramOptions<'a> {
     pub level_counts: &'a [i64],
     /// Optional per-carrier anharmonicities indexed by physical ID.
     pub anharmonicity_hz: &'a [f64],
-    /// Optional T1 and T2 values in nanoseconds, indexed by physical ID.
+    /// Optional energy relaxation times in nanoseconds, indexed by physical ID.
     pub t1_ns: &'a [f64],
+    /// Optional transverse coherence times in nanoseconds, indexed by physical ID.
     pub t2_ns: &'a [f64],
     /// Optional equilibrium excited-state probabilities indexed by physical ID.
     pub thermal_populations: &'a [f64],
@@ -217,14 +233,17 @@ pub struct DensityResult {
 pub type CpuSimulationResult = DensityResult;
 
 impl DensityResult {
+    /// Number of basis states in the propagated register.
     pub fn dimension(&self) -> usize {
         self.dimension
     }
 
+    /// Borrow the propagated density matrix in row-major order.
     pub fn density(&self) -> &[Complex64] {
         &self.density
     }
 
+    /// Return the diagonal probability for a register basis state, if in range.
     pub fn probability(&self, level: usize) -> Option<f64> {
         (level < self.dimension).then(|| self.density[level * (self.dimension + 1)].real)
     }

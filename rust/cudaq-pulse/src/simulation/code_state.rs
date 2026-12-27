@@ -7,6 +7,7 @@ use crate::Error;
 /// The density matrix of a qubit conditioned on remaining in its code space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CodeState {
+    /// Normalized density in the two-state code basis.
     pub density_matrix: [[Complex64; 2]; 2],
     /// Probability outside the two code states before conditioning.
     pub leakage: f64,

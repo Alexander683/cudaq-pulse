@@ -10,11 +10,14 @@ use super::IqResonator;
 /// Frequency shifts of a carrier caused by photons in another carrier's resonator.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadoutCrosstalk<'a> {
+    /// Physical carrier ID that owns the readout resonator.
     pub resonator_of: i64,
+    /// Physical carrier ID whose frequency shifts.
     pub shifted_qudit: i64,
     /// Shift in Hz per photon, by the level of the resonator's qudit.
     /// Levels past the last element use that element.
     pub chi_hz: &'a [f64],
+    /// Resonator model used to derive photon population from the readout drive.
     pub resonator: IqResonator,
     /// The midpoint frequency in Hz. Without one, use the readout tone.
     pub resonator_frequency_hz: Option<f64>,

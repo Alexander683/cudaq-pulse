@@ -15,7 +15,9 @@ pub type CallHandler<'a> = dyn Fn(&[Value]) -> Result<Vec<Value>, Error> + 'a;
 /// Match a callback to the exact name declared by a scheduled program.
 #[derive(Clone, Copy)]
 pub struct ClassicalHandler<'a> {
+    /// Classical function name as declared in the scheduled program.
     pub function: &'a str,
+    /// Callback taking decoded arguments and returning values in wire order.
     pub handle: &'a CallHandler<'a>,
 }
 
@@ -26,7 +28,9 @@ pub type CallHandlerWithHistory<'a> =
 /// Match a branch-history callback to a declared classical function.
 #[derive(Clone, Copy)]
 pub struct ClassicalHandlerWithHistory<'a> {
+    /// Classical function name as declared in the scheduled program.
     pub function: &'a str,
+    /// Callback taking decoded arguments and previous calls on the current branch.
     pub handle: &'a CallHandlerWithHistory<'a>,
 }
 

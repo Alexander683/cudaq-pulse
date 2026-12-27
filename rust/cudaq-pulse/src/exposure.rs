@@ -17,7 +17,9 @@ use crate::{
 /// Coherence times in microseconds. Zero means the rate is unspecified.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoherenceTimes {
+    /// Energy relaxation time in microseconds.
     pub t1_us: f64,
+    /// Inhomogeneous coherence time in microseconds.
     pub t2_star_us: f64,
 }
 
@@ -99,8 +101,11 @@ fn scientific(value: f64) -> String {
 /// A concrete interval without drive, readout, or coupling activity on a carrier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdleInterval {
+    /// Physical carrier that is idle.
     pub qudit: i64,
+    /// First idle cycle in the schedule.
     pub start_cycles: i64,
+    /// End of the idle interval in schedule cycles, exclusive.
     pub end_cycles: i64,
 }
 
@@ -162,17 +167,27 @@ pub(crate) fn flat_idle_intervals(
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/exposure/QuditExposure.md")]
 pub struct QuditExposure {
+    /// Physical carrier represented by this row.
     pub qudit: i64,
     /// Index of an outermost loop that contains a scheduled operation.
     pub loop_index: Option<usize>,
+    /// Number of times the interval represented by this row runs.
     pub rounds: i64,
+    /// Total cycles outside loops, or cycles in one loop round.
     pub cycles: i64,
+    /// Cycles occupied by drive operations in the interval.
     pub drive_cycles: i64,
+    /// Cycles occupied by readout operations in the interval.
     pub readout_cycles: i64,
+    /// Cycles with no drive, readout, or coupling activity in the interval.
     pub idle_cycles: i64,
+    /// Whether the timings determine an exact exposure for this row.
     pub exact: bool,
+    /// Estimated energy relaxation probability during the idle cycles.
     pub decay: f64,
+    /// Estimated phase-flip probability from pure dephasing during the idle cycles.
     pub dephasing: f64,
+    /// Cycles occupied by coupling operations in the interval.
     pub coupling_cycles: i64,
 }
 

@@ -32,9 +32,12 @@ pub type StaggeredIdleFill<'a> =
 /// Where a fill shorter than its idle interval is placed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum IdleAlign {
+    /// Place the recorded fill at the start of the interval.
     Start,
+    /// Centre the recorded fill and round its offset down to the common line grid.
     #[default]
     Center,
+    /// Place the recorded fill against the end of the interval.
     End,
 }
 
@@ -45,6 +48,7 @@ pub struct IdleReplacement<'a> {
     pub threshold_cycles: i64,
     /// Physical carriers to consider. None considers every drive line.
     pub qudits: Option<&'a [i64]>,
+    /// Placement of a fill that is shorter than the idle interval.
     pub align: IdleAlign,
     /// Include intervals that start with the program.
     pub leading: bool,
@@ -63,8 +67,11 @@ pub struct StaggeredIdleReplacement<'a> {
     pub qudits: Option<&'a [i64]>,
     /// Each group takes one colour. Every carrier left out of these groups has its own node.
     pub groups: &'a [&'a [i64]],
+    /// Include intervals that start with the program.
     pub leading: bool,
+    /// Include intervals that end with the program.
     pub trailing: bool,
+    /// Callback recording the fill for a carrier, window length, and colour.
     pub fill: &'a StaggeredIdleFill<'a>,
 }
 
@@ -111,14 +118,18 @@ pub enum IdleWindowStatus {
 /// A zero-based stagger colour and the number of colours used by the rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdleColour {
+    /// Zero-based colour assigned to this carrier or group.
     pub index: usize,
+    /// Number of colours used by the rule.
     pub count: usize,
 }
 
 /// One idle interval reported by a replacement rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdleWindow {
+    /// Idle interval considered for the fill.
     pub interval: IdleInterval,
+    /// Whether the rule placed a fill or why it skipped the interval.
     pub status: IdleWindowStatus,
     /// Absolute cycle at which the recorded fill starts, when it placed drives.
     pub fill_start_cycles: Option<i64>,
@@ -129,17 +140,25 @@ pub struct IdleWindow {
 /// The concrete schedule and the windows considered for that call.
 #[derive(Clone, Debug)]
 pub struct IdleOutcome {
+    /// Concrete schedule after placing eligible fills.
     pub schedule: Scheduled,
+    /// Candidate intervals and their dispositions.
     pub windows: Vec<IdleWindow>,
 }
 
+/// Failure while identifying idle intervals or constructing their fills.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum IdleReplacementError {
+    /// A fill callback failed while recording its kernel.
     Build(BuildError),
+    /// Compilation or specialization of a fill failed.
     Compile(CompileError),
+    /// An underlying Pulse operation failed.
     Native(Error),
+    /// A target or control-system property could not be resolved.
     System(SystemError),
+    /// The fill uses an unsupported operation, placement, or configuration.
     InvalidFill(&'static str),
 }
 
