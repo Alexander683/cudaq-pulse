@@ -15,9 +15,11 @@ use serde_json::Value;
 use crate::export::{Expression, Waveform, WaveformSamples};
 
 /// The flat controller format read by this interface.
+#[doc = include_str!("python_links/backends/FORMAT.md")]
 pub const FORMAT: &str = "cudaq-pulse.controller/1";
 
 /// A caller-supplied backend with explicit artifact and run-result types.
+#[doc = include_str!("python_links/backends/Backend.md")]
 pub trait Backend {
     /// Controller instructions or other data produced by [`Backend::emit`].
     type Artifact;
