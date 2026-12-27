@@ -231,9 +231,9 @@ impl KernelBuilder<'_> {
             return None;
         };
         self.broadcast_drive_lines
-            .iter()
-            .find_map(|(members, &(placement, _))| {
-                (members[0] == anchor && placement == number).then_some(members.as_slice())
+            .keys()
+            .find_map(|(members, placement)| {
+                (members[0] == anchor && *placement == number).then_some(members.as_slice())
             })
     }
 
@@ -341,7 +341,7 @@ impl KernelBuilder<'_> {
                     "an area waveform needs a broadcast line calibrated for its default transition",
                 ))?;
             ([0, 1], scale)
-        } else if source.custom_drive {
+        } else if source.custom_line {
             let named = usize::try_from(number)
                 .ok()
                 .and_then(|number| target.named_drive_specification(carrier, number))

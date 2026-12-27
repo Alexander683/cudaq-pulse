@@ -143,3 +143,76 @@ fn timing_records_display_matches_python() {
         assert_eq!(observed, expected[case], "{case}");
     }
 }
+
+#[test]
+fn timing_fields_match_python_on_the_same_schedule() {
+    use cudaq_pulse::{Module, ReadOptions};
+    use serde_json::{Value, json};
+
+    let fixtures: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../../tests/parity/timing_fields.json")).unwrap();
+    for (name, case) in fixtures {
+        let module = Module::read(
+            case["mlir"].as_str().unwrap().as_bytes(),
+            &ReadOptions::default(),
+        )
+        .unwrap();
+        let timing = module.timing().unwrap();
+        let lines: Vec<_> = timing
+            .lines
+            .iter()
+            .map(|line| json!([line.role, line.qudit.unwrap_or(-1)]))
+            .collect();
+        let ends: Vec<_> = timing
+            .lines
+            .iter()
+            .map(|line| line.end_cycles.unwrap_or(-1))
+            .collect();
+        let moved: Vec<_> = timing
+            .breaks
+            .iter()
+            .map(|point| &point.moved_lines)
+            .collect();
+        let breaks: Vec<_> = timing
+            .breaks
+            .iter()
+            .map(|point| {
+                json!({
+                    "cause": point.cause,
+                    "function": point.function,
+                    "wait_line": point.wait_line(),
+                    "bounds_cycles": point.bounds_cycles(),
+                    "shift_cycles": point.shift_cycles(),
+                    "held_lines": point.held_lines,
+                    "free_lines": point.free_lines,
+                    "trips": point.trips,
+                    "first_cycles": point.first_start_cycles,
+                })
+            })
+            .collect();
+        let loops: Vec<_> = timing
+            .loops
+            .iter()
+            .map(|row| {
+                json!({
+                    "trips": row.trips.unwrap_or(-1),
+                    "period_cycles": row.period_cycles,
+                    "held_cycles": row.held_cycles,
+                })
+            })
+            .collect();
+        let reserved: Vec<_> = timing
+            .reserved
+            .iter()
+            .map(|row| json!({"function": row.function, "calls": row.calls, "cycles": row.cycles}))
+            .collect();
+        assert_eq!(
+            json!({
+                "exact": timing.exact(), "lines": lines, "ends": ends,
+                "moves": moved, "breaks": breaks, "loops": loops, "reserved": reserved,
+            }),
+            case["timing"],
+            "{name}"
+        );
+    }
+}

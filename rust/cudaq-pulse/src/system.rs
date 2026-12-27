@@ -1076,6 +1076,36 @@ impl QuantumSystem {
         self.control_system.as_ref()?["controllers"].get(index)?["max_amplitude"].as_f64()
     }
 
+    /// Read a physical drive line by controller index and its index in that controller.
+    pub fn controller_drive_line(
+        &self,
+        controller: usize,
+        line: usize,
+    ) -> Result<Option<crate::controller::DriveLine>, crate::controller::LineError> {
+        self.controller_line_record(controller, "drive_lines", line)
+            .map(crate::controller::DriveLine::from_dict)
+            .transpose()
+    }
+
+    /// Read a physical readout line by controller index and its index in that controller.
+    pub fn controller_readout_line(
+        &self,
+        controller: usize,
+        line: usize,
+    ) -> Result<Option<crate::controller::ReadoutLine>, crate::controller::LineError> {
+        self.controller_line_record(controller, "readout_lines", line)
+            .map(crate::controller::ReadoutLine::from_dict)
+            .transpose()
+    }
+
+    fn controller_line_record(&self, controller: usize, role: &str, line: usize) -> Option<&Value> {
+        self.control_system()?
+            .get("controllers")?
+            .get(controller)?
+            .get(role)?
+            .get(line)
+    }
+
     /// The return delay in nanoseconds for each qudit reached by a readout line.
     #[doc = include_str!("python_links/system/QuantumSystem/readout_return_delays_ns.md")]
     pub fn readout_return_delays_ns(
@@ -1083,8 +1113,7 @@ impl QuantumSystem {
         controller: usize,
         line: usize,
     ) -> Option<BTreeMap<i64, f64>> {
-        let controller = self.control_system()?.get("controllers")?.get(controller)?;
-        let line = controller.get("readout_lines")?.get(line)?;
+        let line = self.controller_line_record(controller, "readout_lines", line)?;
         let qudits = crate::target::line_carriers(line).collect::<Vec<_>>();
         crate::controller::acquisition::return_delays_ns(line.get("return_delay_ns"), &qudits).ok()
     }

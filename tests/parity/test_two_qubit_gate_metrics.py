@@ -9,7 +9,15 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse.ops import drive, get_drive_line, shift_phase, square
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    shift_phase,
+    square,
+    sync,
+)
 from cudaq_pulse.quantum_systems import PhysicalQudit, ResidualZZ
 from cudaq_pulse.runtime._map import _reference_turns
 
@@ -30,6 +38,47 @@ def scheduled_pair(system, phase):
         shift_phase(d0.tone, phase)
 
     return pulse.compile(pair, quantum_system=system).lower()
+
+
+def scheduled_conditioned_tone(system, alternative):
+    q = system.qudits[0]
+
+    @pulse.kernel
+    def tone():
+        out, inp = get_drive_line(q), get_readout_line(q)
+        drive(out, square(16, 0.05))
+        sync(out, inp)
+        measured = readout(inp, square(16, 0.05))
+        sync(out, inp)
+        if measured:
+            shift_phase(out.tone, alternative)
+        else:
+            shift_phase(out.tone, 0.5)
+
+    return pulse.compile(tone, quantum_system=system).lower()
+
+
+def single_qubit_metrics(system):
+    q = system.qudits[0]
+
+    @pulse.kernel
+    def single():
+        out = get_drive_line(q)
+        drive(out, square(16, 1e-8))
+        shift_phase(out.tone, 0.7)
+
+    program = pulse.compile(single, quantum_system=system).lower()
+    result = pulse.simulate(program, levels=3, dt_ns=0.05, backend="cpu")
+    selected = result.postselect(lambda branch: True)
+    with pytest.raises(pulse.UnsupportedError):
+        selected.leakage()
+    return {
+        "error": result.gate_error(pulse.gates.Z),
+        "leakage": result.leakage(),
+        "pauli_errors": result.pauli_error(pulse.gates.Z),
+        "x90_error": result.gate_error(pulse.gates.X90),
+        "x90_pauli_errors": result.pauli_error(pulse.gates.X90),
+    }
 
 
 def fixture():
@@ -68,19 +117,36 @@ def fixture():
     system_data = system.as_dict()
     # The package version does not affect the system or the numerical reference.
     system_data.pop("written_by", None)
-    return {"system": system_data, "level_counts": levels, "dt_ns": step, "cases": cases}
+    same = scheduled_conditioned_tone(system, 0.5)
+    different = scheduled_conditioned_tone(system, 0.75)
+    with pytest.raises(pulse.UnsupportedError) as caught:
+        _reference_turns(different, system, float(different.duration))
+    branched = {
+        "equal_turns_rad": _reference_turns(same, system, float(same.duration)),
+        "unequal_error": str(caught.value),
+    }
+    return {
+        "system": system_data,
+        "level_counts": levels,
+        "dt_ns": step,
+        "cases": cases,
+        "branched": branched,
+        "single_qubit": single_qubit_metrics(system),
+    }
 
 
 def test_two_qubit_gate_metrics_match_python_oracle():
     recorded = json.loads(GOLDEN.read_bytes())
     actual = fixture()
-    for key in ("system", "level_counts", "dt_ns"):
+    for key in ("system", "level_counts", "dt_ns", "branched"):
         assert actual[key] == recorded[key]
     for got, expected in zip(actual["cases"], recorded["cases"], strict=True):
         for key in ("phase_rad", "ideal", "reference_turns_rad"):
             assert got[key] == expected[key]
         for key in ("error", "leakage", "process_fidelity", "pauli_errors"):
             assert got[key] == pytest.approx(expected[key], abs=1e-9)
+    for key in ("error", "leakage", "pauli_errors", "x90_error", "x90_pauli_errors"):
+        assert actual["single_qubit"][key] == pytest.approx(recorded["single_qubit"][key], abs=1e-9)
 
 
 if __name__ == "__main__":

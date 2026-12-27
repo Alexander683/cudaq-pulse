@@ -92,6 +92,8 @@ fn controller_random_index_manifest_and_cpu_paths_match_python()
     );
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let options = ExportOptions::new("transmon_surface17", &target);
+    let manifest = program.classical_manifest()?;
+    assert_eq!(manifest["functions"][0]["random"], 4);
     for bytes in [
         program.export_v1(&options, None)?,
         program.export_v2(&options)?,

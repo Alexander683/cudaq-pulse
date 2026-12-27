@@ -22,12 +22,14 @@ use crate::{
 
 mod backend_limits;
 mod backend_readiness;
+mod clocks;
 mod idle;
 mod load;
 mod schedule_usage;
 mod shot;
 mod static_cache;
 
+pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
@@ -465,8 +467,22 @@ impl Scheduled {
         &self.target.random_indices
     }
 
-    fn target(&self) -> &Target {
+    pub(crate) fn target(&self) -> &Target {
         &self.target.target
+    }
+
+    /// The output fine delay in nanoseconds by line role and physical carrier.
+    ///
+    /// A declared delay that resolves to whole cycles has a zero entry. Returns
+    /// `None` when the target declares or applies no line delays.
+    #[doc = include_str!("python_links/compiler/Scheduled/fine_delays.md")]
+    pub fn fine_delays(&self) -> Option<BTreeMap<(crate::LineRole, i64), f64>> {
+        let target = self.target();
+        let mut delays: BTreeMap<_, _> = target.native_control().line_fine_delays().collect();
+        for line in target.declared_delay_lines() {
+            delays.entry(line).or_insert(0.0);
+        }
+        (!delays.is_empty()).then_some(delays)
     }
 
     pub(crate) fn simulation_schedule(&self) -> &ScheduleOptions<'static> {
@@ -518,6 +534,18 @@ impl Scheduled {
     ) -> Result<Vec<u8>, Error> {
         let bytes = self.module.export_emulator(options, controller)?;
         crate::export::metadata::random_indices(bytes, &self.target.random_indices)
+    }
+
+    /// Read the wire manifest of every classical function the program calls.
+    ///
+    /// The manifest contains dispatch keys, payload schemas, deadlines, and link capacity.
+    pub fn classical_manifest(&self) -> Result<serde_json::Value, Error> {
+        let metadata = self.module.classical_metadata()?;
+        crate::export::metadata::classical_manifest(
+            &metadata,
+            self.target(),
+            &self.target.random_indices,
+        )
     }
 
     /// Write /1 with the symbolic provenance of this specialization.
@@ -590,7 +618,7 @@ impl Scheduled {
             .transpose()
     }
 
-    /// Read the scheduled pulses, envelope trees and acquisition windows.
+    /// Read the scheduled pulses, waits, tone changes, and acquisition windows.
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
         let mut detail = self.module.detail()?;
@@ -1021,7 +1049,7 @@ pub fn compile(
         let lines: Vec<_> = kernel
             .broadcast_drive_lines
             .iter()
-            .map(|(qudits, (number, frequency))| {
+            .map(|((qudits, number), frequency)| {
                 format!("{{qudits = {qudits:?}, line = {number} : i64, frequency_hz = {frequency:?} : f64}}")
             })
             .collect();

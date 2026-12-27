@@ -84,21 +84,38 @@ impl KernelBuilder<'_> {
                 "a broadcast drive line requires distinct physical carriers",
             ));
         }
-        let (number, frequency) = self
+        let (placement, frequency_hz) = self
             .target
             .and_then(|target| target.broadcast_drive_line(&members))
             .ok_or(BuildError::InvalidInput(
                 "the target does not publish one broadcast drive line for these carriers",
             ))?;
-        let line = crate::target::NamedDriveLine {
-            number,
-            frequency_hz: None,
-            amplitude_scale_rad_per_ns: None,
-            transition: None,
-        };
-        let (key, tone) = self.allocate_line(&qudits[0], crate::LineRole::Drive, Some(line))?;
+        self.record_broadcast_drive_line(members, placement, frequency_hz)
+    }
+
+    /// Acquire the complete broadcast drive line by its configured name.
+    #[track_caller]
+    pub fn broadcast_drive_line_named(&mut self, name: &str) -> BuildResult<super::DriveLine> {
+        let (members, placement, frequency_hz) = self
+            .target
+            .and_then(|target| target.named_broadcast_drive_line(name))
+            .ok_or(BuildError::InvalidInput(
+                "the target does not publish this named broadcast drive line",
+            ))?;
+        self.record_broadcast_drive_line(members, placement, frequency_hz)
+    }
+
+    #[track_caller]
+    pub(super) fn record_broadcast_drive_line(
+        &mut self,
+        members: Vec<i64>,
+        placement: crate::target::LineSpecification,
+        frequency_hz: f64,
+    ) -> BuildResult<super::DriveLine> {
+        let first = self.qudit(members[0])?;
+        let (key, tone) = self.allocate_line(&first, crate::LineRole::Drive, Some(placement))?;
         self.broadcast_drive_lines
-            .insert(members, (number, frequency));
+            .insert((members, placement.number), frequency_hz);
         Ok(super::DriveLine(key, tone))
     }
 
@@ -267,7 +284,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.lines[line.key.index].id = result;
+        self.set_line_id(line.key.index, result);
         Ok(())
     }
 
@@ -302,8 +319,7 @@ impl KernelBuilder<'_> {
             ],
             0,
         )?;
-        self.lines[line.key.index].id = result;
-        self.tones[tone.index].id = result + 1;
+        self.set_line_and_tone_ids(line.key.index, tone.index, result);
         Ok(())
     }
 
@@ -370,7 +386,7 @@ impl KernelBuilder<'_> {
         payload.extend(moves.iter().map(|movement| movement.source.unwrap_or(-1)));
         payload.extend(moves.iter().map(|movement| movement.destination));
         self.op(packed::write_move, &payload, 0)?;
-        self.lines[line.0.index].id = result;
+        self.set_line_id(line.0.index, result);
         Ok(())
     }
 
@@ -382,7 +398,7 @@ impl KernelBuilder<'_> {
             kind,
             tone: None,
             scope: self.scope(),
-            custom_drive: false,
+            custom_line: false,
         });
         LineKey {
             owner: self.owner,

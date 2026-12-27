@@ -6,6 +6,8 @@
 pub(crate) mod acquisition;
 pub(crate) mod file;
 mod function_cost;
+mod line_display;
+mod lines;
 mod operation_cost;
 mod usage;
 
@@ -15,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use function_cost::FunctionCost;
+pub use lines::{
+    DriveLine, DriveLineOptions, LineError, LineOptions, ReadoutLine, ReadoutReturnDelay,
+    ReadoutSource,
+};
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
 pub(crate) use usage::report_usage;
 pub use usage::{

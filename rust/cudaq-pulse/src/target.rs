@@ -18,6 +18,8 @@ use crate::gates::{Gate, GateCalibration};
 use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
 
+mod drive_line_calibration;
+
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
 
@@ -172,7 +174,7 @@ struct NamedDriveData {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct NamedDriveLine {
+pub(crate) struct LineSpecification {
     pub(crate) number: i64,
     pub(crate) frequency_hz: Option<f64>,
     pub(crate) amplitude_scale_rad_per_ns: Option<f64>,
@@ -248,6 +250,8 @@ struct TargetData {
     grids: BTreeMap<(i64, LineRole), LineGrid>,
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
+    has_readout_choices: bool,
+    has_drive_line_calibrations: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
@@ -296,23 +300,13 @@ impl Target {
             .collect()
     }
 
-    fn single_controller_drive_lines(&self) -> Option<&[Value]> {
-        let [controller] = self.export_control_system()["controllers"]
-            .as_array()?
-            .as_slice()
-        else {
-            return None;
-        };
-        controller["limits"]["drive_lines"]
-            .as_array()
-            .map(Vec::as_slice)
+    fn controller_lines_on(&self, qudit: i64, field: &'static str) -> impl Iterator<Item = &Value> {
+        controller_lines(self.export_control_system(), field)
+            .filter(move |line| line_carriers(line).any(|carrier| carrier == qudit))
     }
 
     fn drive_lines_on(&self, qudit: i64) -> impl Iterator<Item = &Value> {
-        self.single_controller_drive_lines()
-            .into_iter()
-            .flatten()
-            .filter(move |line| line_carriers(line).any(|carrier| carrier == qudit))
+        self.controller_lines_on(qudit, "drive_lines")
     }
 
     pub(crate) fn set_linear_drives(&mut self, drives: BTreeMap<i64, LinearDrive>) {
@@ -364,9 +358,9 @@ impl Target {
         qudit: i64,
         number: usize,
         line: &Value,
-    ) -> Option<NamedDriveLine> {
+    ) -> Option<LineSpecification> {
         line["name"].as_str()?;
-        if line["qudit"].as_i64() != Some(qudit) || !line["calibrations"].is_null() {
+        if line["broadcast"] == true {
             return None;
         }
         let data = NamedDriveData::deserialize(line).ok()?;
@@ -379,10 +373,6 @@ impl Target {
             let tones = self.line_tones(qudit, LineRole::Drive)?;
             let transition = [lower, upper];
             if transition != tones.default_transition {
-                // Placement zero shares the default acquisition and its carrier.
-                if number == 0 {
-                    return None;
-                }
                 frequency_hz = Some(*tones.frequencies_hz.get(&transition)?);
             }
         }
@@ -392,7 +382,7 @@ impl Target {
         {
             return None;
         }
-        Some(NamedDriveLine {
+        Some(LineSpecification {
             number,
             frequency_hz,
             amplitude_scale_rad_per_ns: data.amplitude_scale_rad_per_ns,
@@ -400,7 +390,7 @@ impl Target {
         })
     }
 
-    pub(crate) fn named_drive_line(&self, qudit: i64, name: &str) -> Option<NamedDriveLine> {
+    pub(crate) fn named_drive_line(&self, qudit: i64, name: &str) -> Option<LineSpecification> {
         let (number, line) = self
             .drive_lines_on(qudit)
             .enumerate()
@@ -408,11 +398,129 @@ impl Target {
         self.resolve_named_drive_line(qudit, number, line)
     }
 
+    pub(crate) fn named_drive_members(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(i64, LineSpecification)>, &'static str> {
+        let line = controller_lines(self.export_control_system(), "drive_lines")
+            .find(|line| line["name"].as_str() == Some(name))
+            .ok_or("the target does not publish this named drive line")?;
+        let mut members = line_carriers(line).peekable();
+        if members.peek().is_none() {
+            return Err("the named drive line does not reach a carrier");
+        }
+        members
+            .map(|carrier| {
+                if self.data.carrier_ids.binary_search(&carrier).is_err() {
+                    return Err("the named drive line reaches a carrier outside the target");
+                }
+                self.named_drive_line(carrier, name)
+                    .map(|placement| (carrier, placement))
+                    .ok_or("the named drive line has invalid placement settings")
+            })
+            .collect()
+    }
+
+    pub(crate) fn readout_line_specification(
+        &self,
+        qudit: i64,
+        name: Option<&str>,
+    ) -> Result<Option<LineSpecification>, &'static str> {
+        if !self.data.has_readout_choices {
+            return Ok(None);
+        }
+        let mut lines = self
+            .controller_lines_on(qudit, "readout_lines")
+            .enumerate()
+            .peekable();
+        let selected =
+            if let Some(name) = name {
+                lines.find(|(_, line)| line["name"].as_str() == Some(name))
+            } else {
+                let Some(first) = lines.next() else {
+                    return Ok(None);
+                };
+                if first.1["name"].is_null() || lines.peek().is_none() {
+                    Some(first)
+                } else {
+                    Some(lines.find(|(_, line)| line["name"].is_null()).ok_or(
+                        "several named readout lines reach this carrier; choose one by name",
+                    )?)
+                }
+            };
+        selected
+            .map(|(number, line)| self.resolve_readout_line(qudit, number, line))
+            .transpose()
+    }
+
+    pub(crate) fn readout_line_members(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(i64, LineSpecification)>, &'static str> {
+        let groups: Vec<_> =
+            controller_lines(self.export_control_system(), "readout_lines").collect();
+        let (index, group) = groups
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line["name"].as_str() == Some(name))
+            .ok_or("the target does not publish this named readout line")?;
+        let mut carriers = line_carriers(group).peekable();
+        if carriers.peek().is_none() {
+            return Err("the named readout line does not reach a carrier");
+        }
+        carriers
+            .map(|qudit| {
+                if self.data.carrier_ids.binary_search(&qudit).is_err() {
+                    return Err("the named readout line reaches a carrier outside the target");
+                }
+                let preceding = groups[..index]
+                    .iter()
+                    .filter(|line| line_carriers(line).any(|carrier| carrier == qudit))
+                    .count();
+                self.resolve_readout_line(qudit, preceding, group)
+                    .map(|specification| (qudit, specification))
+            })
+            .collect()
+    }
+
+    fn resolve_readout_line(
+        &self,
+        qudit: i64,
+        number: usize,
+        line: &Value,
+    ) -> Result<LineSpecification, &'static str> {
+        let number = i64::try_from(number).map_err(|_| "readout line index is too large")?;
+        let transition = line
+            .get("transition")
+            .filter(|value| !value.is_null())
+            .map(<[i64; 2]>::deserialize)
+            .transpose()
+            .map_err(|_| "a readout line transition needs two levels")?;
+        if let Some([lower, upper]) = transition {
+            let valid = (0..=0x3fff).contains(&lower)
+                && (lower + 1..=0xffff).contains(&upper)
+                && self
+                    .line_tones(qudit, LineRole::Drive)
+                    .is_some_and(|tones| tones.frequencies_hz.contains_key(&[lower, upper]));
+            if !valid {
+                return Err(
+                    "the readout line distinguishes a transition this carrier does not have",
+                );
+            }
+        }
+        Ok(LineSpecification {
+            number,
+            frequency_hz: None,
+            amplitude_scale_rad_per_ns: None,
+            transition,
+        })
+    }
+
     pub(crate) fn named_drive_specification(
         &self,
         qudit: i64,
         number: usize,
-    ) -> Option<NamedDriveLine> {
+    ) -> Option<LineSpecification> {
         let line = self.drive_lines_on(qudit).nth(number)?;
         self.resolve_named_drive_line(qudit, number, line)
     }
@@ -444,11 +552,9 @@ impl Target {
         Some(data.amplitude_scale_rad_per_ns)
     }
 
-    pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(i64, f64)> {
-        let [first, rest @ ..] = members else {
-            return None;
-        };
-        let mut lines = self.drive_lines_on(*first).enumerate().filter(|(_, line)| {
+    pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(LineSpecification, f64)> {
+        let first = *members.first()?;
+        let mut lines = self.drive_lines_on(first).enumerate().filter(|(_, line)| {
             line["broadcast"] == true
                 && line["qudits"].as_array().is_some_and(|qudits| {
                     qudits
@@ -458,26 +564,105 @@ impl Target {
                 })
         });
         let (number, line) = lines.next()?;
-        let number = i64::try_from(number).ok()?;
         if lines.next().is_some() {
             return None;
         }
+        self.resolve_broadcast_drive_line(members, number, line)
+    }
+
+    pub(crate) fn named_broadcast_drive_line(
+        &self,
+        name: &str,
+    ) -> Option<(Vec<i64>, LineSpecification, f64)> {
+        let lines: Vec<_> = controller_lines(self.export_control_system(), "drive_lines").collect();
+        let (index, line) = lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line["broadcast"] == true && line["name"].as_str() == Some(name))?;
+        let members = self.broadcast_members(line)?;
+        let number = lines[..index]
+            .iter()
+            .filter(|line| line_carriers(line).any(|qudit| qudit == members[0]))
+            .count();
+        let (placement, frequency_hz) =
+            self.resolve_broadcast_drive_line(&members, number, line)?;
+        Some((members, placement, frequency_hz))
+    }
+
+    fn broadcast_members(&self, line: &Value) -> Option<Vec<i64>> {
+        let mut members = Vec::<i64>::deserialize(&line["qudits"]).ok()?;
+        members.sort_unstable();
+        (members.len() >= 2
+            && !members.windows(2).any(|pair| pair[0] == pair[1])
+            && members
+                .iter()
+                .all(|member| self.data.carrier_ids.binary_search(member).is_ok()))
+        .then_some(members)
+    }
+
+    fn resolve_broadcast_drive_line(
+        &self,
+        members: &[i64],
+        number: usize,
+        line: &Value,
+    ) -> Option<(LineSpecification, f64)> {
+        let [first, rest @ ..] = members else {
+            return None;
+        };
+        let data = NamedDriveData::deserialize(line).ok()?;
+        let placement = LineSpecification {
+            number: i64::try_from(number).ok()?,
+            frequency_hz: None,
+            amplitude_scale_rad_per_ns: data.amplitude_scale_rad_per_ns,
+            transition: data.transition,
+        };
+        if data.transition.is_some_and(|[lower, upper]| {
+            !(0..=0x3fff).contains(&lower)
+                || !(lower + 1..=0xffff).contains(&upper)
+                || members.iter().any(|&carrier| {
+                    self.line_tones(carrier, LineRole::Drive)
+                        .is_none_or(|tones| !tones.frequencies_hz.contains_key(&[lower, upper]))
+                })
+        }) || data
+            .amplitude_scale_rad_per_ns
+            .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
+        {
+            return None;
+        }
         if self.data.own_carrier {
-            return line["frequency_hz"].is_null().then_some((number, 0.0));
+            return line["frequency_hz"].is_null().then_some((placement, 0.0));
         }
         if let Some(frequency) = line["frequency_hz"].as_f64() {
-            return Some((number, frequency));
+            return (frequency.is_finite() && frequency > 0.0).then_some((placement, frequency));
         }
         let frequency_at = |carrier: i64| {
-            self.data
-                .qudit_frequencies_hz
-                .get(usize::try_from(carrier).ok()?)
-                .copied()
+            if let Some(transition) = data.transition {
+                self.line_tones(carrier, LineRole::Drive)?
+                    .frequencies_hz
+                    .get(&transition)
+                    .copied()
+            } else {
+                self.data
+                    .qudit_frequencies_hz
+                    .get(usize::try_from(carrier).ok()?)
+                    .copied()
+            }
         };
         let frequency = frequency_at(*first)?;
         rest.iter()
             .all(|&carrier| frequency_at(carrier) == Some(frequency))
-            .then_some((number, frequency))
+            .then_some((placement, frequency))
+    }
+
+    pub(crate) fn configured_drive_transition(
+        &self,
+        carrier: i64,
+        number: i64,
+    ) -> Option<[i64; 2]> {
+        let line = self
+            .drive_lines_on(carrier)
+            .nth(usize::try_from(number).ok()?)?;
+        <[i64; 2]>::deserialize(&line["transition"]).ok()
     }
 
     pub(crate) fn single_controller_detectors(&self) -> Option<BTreeMap<i64, i64>> {
@@ -615,6 +800,11 @@ impl Target {
         // Keep the key for canonical serialization and share the rest of the
         // target when a caller replaces its definitions.
         document["calibration_definitions"] = Value::Null;
+        let has_readout_choices = controller_lines(&document["control_system"], "readout_lines")
+            .any(|line| !line["name"].is_null() || !line["transition"].is_null());
+        let has_drive_line_calibrations =
+            controller_lines(&document["control_system"], "drive_lines")
+                .any(|line| !line["calibrations"].is_null());
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -642,6 +832,8 @@ impl Target {
                 grids,
                 schedule,
                 native_control: native,
+                has_readout_choices,
+                has_drive_line_calibrations,
                 first_transition_gates,
                 gate_calibrations,
             }),
@@ -772,6 +964,20 @@ impl Target {
         self.data.grids.get(&(qudit, role)).copied()
     }
 
+    pub(crate) fn declared_delay_lines(&self) -> impl Iterator<Item = (LineRole, i64)> + '_ {
+        let control = self.export_control_system();
+        [
+            (LineRole::Drive, "drive_lines"),
+            (LineRole::Readout, "readout_lines"),
+        ]
+        .into_iter()
+        .flat_map(move |(role, field)| {
+            controller_lines(control, field)
+                .filter(|line| line["delay_ns"].as_f64().is_some_and(|delay| delay > 0.0))
+                .flat_map(move |line| line_carriers(line).map(move |qudit| (role, qudit)))
+        })
+    }
+
     /// Scheduling defaults read from the control system.
     pub fn schedule_settings(&self) -> ScheduleSettings {
         self.data.schedule
@@ -820,14 +1026,20 @@ impl Target {
         if self.data.carrier_ids.binary_search(&qudit).is_err() || lower < 0 || upper <= lower {
             return None;
         }
-        let phase_rad = match gate {
-            Gate::Z => std::f64::consts::PI,
-            Gate::S => std::f64::consts::FRAC_PI_2,
-            Gate::T => std::f64::consts::FRAC_PI_4,
-            _ => return None,
-        };
+        let phase_rad = gate.default_virtual_phase()?;
         Some(GateCalibration::VirtualZ { phase_rad })
     }
+}
+
+fn controller_lines<'a>(
+    control: &'a Value,
+    field: &'static str,
+) -> impl Iterator<Item = &'a Value> {
+    control["controllers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(move |controller| controller["limits"][field].as_array().into_iter().flatten())
 }
 
 pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {

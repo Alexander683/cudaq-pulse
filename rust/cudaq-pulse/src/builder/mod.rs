@@ -71,7 +71,7 @@ use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
 pub use pulse::{AreaEnvelope, AreaLength, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
-use regions::{Location, LoopState};
+use regions::{BranchEntry, Location, LoopState};
 pub use returns::{
     KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
 };
@@ -370,7 +370,7 @@ struct LineState {
     kind: LineKind,
     tone: Option<usize>,
     scope: usize,
-    custom_drive: bool,
+    custom_line: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -486,13 +486,14 @@ pub struct KernelBuilder<'a> {
     qudits: BTreeMap<(usize, i64), Qudit>,
     lines: Vec<LineState>,
     highest_line_carrier: i64,
-    broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
     tones: Vec<ToneState>,
     carried_names: BTreeMap<Location, String>,
     classical_functions: Vec<ClassicalFunction>,
     stand_ins: BTreeSet<i64>,
     branch_facts: BTreeMap<i64, bool>,
+    branch_entries: Vec<BranchEntry>,
     compound_facts: Vec<CompoundFact>,
     parameters: BTreeMap<usize, (ParameterInfo, i64)>,
     numeric_values: HashMap<NumericKey, (Expr, i64)>,
@@ -548,6 +549,7 @@ impl<'a> KernelBuilder<'a> {
             classical_functions: Vec::new(),
             stand_ins: BTreeSet::new(),
             branch_facts: BTreeMap::new(),
+            branch_entries: Vec::new(),
             compound_facts: Vec::new(),
             parameters: BTreeMap::new(),
             numeric_values: HashMap::new(),
@@ -718,26 +720,100 @@ impl<'a> KernelBuilder<'a> {
         Ok(DriveLine(key, tone))
     }
 
-    /// Acquire a named dedicated drive line from a single-controller target.
-    /// Bind the physical carrier before recording the acquisition.
+    /// Acquire the named drive line that reaches this carrier.
     #[track_caller]
     pub fn drive_line_named(&mut self, qudit: &Qudit, name: &str) -> BuildResult<DriveLine> {
         self.check_scope(qudit.owner, qudit.scope)?;
-        let line = self
-            .target
-            .and_then(|target| target.named_drive_line(qudit.index, name))
-            .ok_or(BuildError::InvalidInput(
-                "the target does not publish a supported named drive line for this carrier",
-            ))?;
-        let (key, tone) = self.allocate_line(qudit, LineRole::Drive, Some(line))?;
-        Ok(DriveLine(key, tone))
+        let missing = "the target does not publish a supported named drive line for this carrier";
+        let target = self.target.ok_or(BuildError::InvalidInput(missing))?;
+        if let Some(line) = target.named_drive_line(qudit.index, name) {
+            let (key, tone) = self.allocate_line(qudit, LineRole::Drive, Some(line))?;
+            return Ok(DriveLine(key, tone));
+        }
+        if let Some((members, placement, frequency_hz)) = target.named_broadcast_drive_line(name) {
+            if members.binary_search(&qudit.index).is_err() {
+                return Err(BuildError::InvalidInput(
+                    "the named broadcast drive line does not reach this carrier",
+                ));
+            }
+            return self.record_broadcast_drive_line(members, placement, frequency_hz);
+        }
+        Err(BuildError::InvalidInput(missing))
+    }
+
+    /// Acquire the named drive line's carrier handles in their declared order.
+    /// A broadcast line supplies one handle for the entire group.
+    #[track_caller]
+    pub fn drive_lines_named(&mut self, name: &str) -> BuildResult<Vec<DriveLine>> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "the target does not publish any named drive lines",
+        ))?;
+        if let Some((members, placement, frequency_hz)) = target.named_broadcast_drive_line(name) {
+            return self
+                .record_broadcast_drive_line(members, placement, frequency_hz)
+                .map(|line| vec![line]);
+        }
+        let members = target
+            .named_drive_members(name)
+            .map_err(BuildError::InvalidInput)?;
+        members
+            .into_iter()
+            .map(|(carrier, placement)| {
+                let qudit = self.qudit(carrier)?;
+                self.allocate_line(&qudit, LineRole::Drive, Some(placement))
+                    .map(|(key, tone)| DriveLine(key, tone))
+            })
+            .collect()
     }
 
     /// Acquire the default readout line for a carrier.
     #[track_caller]
     pub fn readout_line(&mut self, qudit: &Qudit) -> BuildResult<ReadoutLine> {
-        let (key, tone) = self.allocate_line(qudit, LineRole::Readout, None)?;
+        self.check_scope(qudit.owner, qudit.scope)?;
+        let specification = self
+            .target
+            .map_or(Ok(None), |target| {
+                target.readout_line_specification(qudit.index, None)
+            })
+            .map_err(BuildError::InvalidInput)?;
+        let (key, tone) = self.allocate_line(qudit, LineRole::Readout, specification)?;
         Ok(ReadoutLine(key, tone))
+    }
+
+    /// Acquire the named readout line that reaches a carrier.
+    #[track_caller]
+    pub fn readout_line_named(&mut self, qudit: &Qudit, name: &str) -> BuildResult<ReadoutLine> {
+        self.check_scope(qudit.owner, qudit.scope)?;
+        let specification = self
+            .target
+            .map_or(Ok(None), |target| {
+                target.readout_line_specification(qudit.index, Some(name))
+            })
+            .map_err(BuildError::InvalidInput)?
+            .ok_or(BuildError::InvalidInput(
+                "the target does not publish this named readout line for this carrier",
+            ))?;
+        let (key, tone) = self.allocate_line(qudit, LineRole::Readout, Some(specification))?;
+        Ok(ReadoutLine(key, tone))
+    }
+
+    /// Acquire each carrier's readout handle on the named line, in its declared order.
+    #[track_caller]
+    pub fn readout_lines_named(&mut self, name: &str) -> BuildResult<Vec<ReadoutLine>> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "the target does not publish any named readout lines",
+        ))?;
+        let members = target
+            .readout_line_members(name)
+            .map_err(BuildError::InvalidInput)?;
+        members
+            .into_iter()
+            .map(|(carrier, specification)| {
+                let qudit = self.qudit(carrier)?;
+                self.allocate_line(&qudit, LineRole::Readout, Some(specification))
+                    .map(|(key, tone)| ReadoutLine(key, tone))
+            })
+            .collect()
     }
 
     #[track_caller]
@@ -745,7 +821,7 @@ impl<'a> KernelBuilder<'a> {
         &mut self,
         qudit: &Qudit,
         role: LineRole,
-        specification: Option<crate::target::NamedDriveLine>,
+        specification: Option<crate::target::LineSpecification>,
     ) -> BuildResult<(LineKey, Tone)> {
         self.check_scope(qudit.owner, qudit.scope)?;
         let number = specification.map_or(0, |line| line.number);
@@ -755,7 +831,7 @@ impl<'a> KernelBuilder<'a> {
                 || line.amplitude_scale_rad_per_ns.is_some()
                 || line.transition.is_some()
         });
-        let custom_drive = specification.is_some();
+        let custom_line = specification.is_some();
         let kind = LineKind::Qudit(qudit.index, role, number);
         // A carrier above this bound has never allocated a qudit line.
         if qudit.index <= self.highest_line_carrier
@@ -765,10 +841,11 @@ impl<'a> KernelBuilder<'a> {
                 .enumerate()
                 .find(|(_, line)| line.kind == kind && self.scopes.contains(&line.scope))
         {
-            if line.custom_drive != custom_drive {
-                return Err(BuildError::InvalidInput(
-                    "acquire this drive line consistently by name",
-                ));
+            if line.custom_line != custom_line {
+                return Err(BuildError::InvalidInput(match role {
+                    LineRole::Drive => "acquire this drive line consistently by name",
+                    LineRole::Readout => "acquire this readout line consistently by name",
+                }));
             }
             let key = LineKey {
                 owner: self.owner,
@@ -819,7 +896,7 @@ impl<'a> KernelBuilder<'a> {
             kind,
             tone: Some(tone.index),
             scope,
-            custom_drive,
+            custom_line,
         });
         self.highest_line_carrier = self.highest_line_carrier.max(qudit.index);
         self.tones.push(ToneState {
@@ -1054,7 +1131,7 @@ pub struct Kernel<'a> {
     pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
     pub(crate) random_indices: BTreeMap<String, i64>,
-    pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    pub(crate) broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     pub(crate) shot_qudits: Vec<i64>,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,

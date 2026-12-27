@@ -476,6 +476,11 @@ fn scheduled_emulator_export_retains_each_rolled_event() {
     let bytes = scheduled
         .export_emulator(&ExportOptions::new("emulator_artifacts", &target), None)
         .unwrap();
+    let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        scheduled.classical_manifest().unwrap(),
+        artifact["manifest"]
+    );
     assert_eq!(
         std::str::from_utf8(&bytes).unwrap(),
         reference["cases"]["rolled"]["artifact"].as_str().unwrap()

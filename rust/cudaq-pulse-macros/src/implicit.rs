@@ -300,6 +300,7 @@ impl VisitMut for Operations<'_> {
             "get_drive_line" => Ident::new("drive_line", span),
             "get_readout_line" => Ident::new("readout_line", span),
             "get_coupling_line" => Ident::new("coupling_line", span),
+            "drive_calibration" if args.len() == 2 => Ident::new("drive_calibration", span),
             "drive_calibration" | "readout_calibration" => {
                 let Some(receiver) = args.first() else { return };
                 let rest = args.iter().skip(1);
@@ -333,6 +334,7 @@ impl VisitMut for Operations<'_> {
             | "area_pulse_with_tone"
             | "bound_qudit"
             | "broadcast_drive_line"
+            | "broadcast_drive_line_named"
             | "call"
             | "compare_classical"
             | "cosine"
@@ -358,6 +360,7 @@ impl VisitMut for Operations<'_> {
             | "drive_gaussian_area_with_ceiling"
             | "drive_line"
             | "drive_line_named"
+            | "drive_lines_named"
             | "drive_with_tone"
             | "enable_unit_warnings"
             | "expectation"
@@ -381,6 +384,8 @@ impl VisitMut for Operations<'_> {
             | "readout"
             | "readout_calibrated"
             | "readout_line"
+            | "readout_line_named"
+            | "readout_lines_named"
             | "readout_with_tone"
             | "record_site"
             | "round_duration"
