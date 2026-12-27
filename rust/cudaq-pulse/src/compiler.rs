@@ -23,6 +23,7 @@ mod idle;
 mod load;
 mod schedule_usage;
 mod shot;
+mod static_cache;
 
 pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
@@ -32,6 +33,7 @@ pub use load::load;
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
+pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
 
 /// The native scheduling policy used to place the program's operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

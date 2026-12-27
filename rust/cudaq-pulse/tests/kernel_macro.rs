@@ -63,6 +63,52 @@ fn rebuilding_uses_current_host_values_and_preserves_the_existing_kernel() -> Bu
 }
 
 #[test]
+fn static_inputs_reuse_compiles_and_keep_runtime_parameters()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, num::NonZeroUsize};
+
+    use pulse::compiler::{Static, StaticKernelCache};
+    use pulse::{Argument, CompileOptions, Param};
+
+    #[pulse::kernel]
+    fn driven(length: i64) {
+        let mut control = drive_line(&qudit(0)?)?;
+        let gain = Param::<f64>::new(0, "gain");
+        drive(&mut control, square(length, gain.expr())?)?;
+    }
+
+    let target = pulse::Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    let recordings = Cell::new(0);
+    let mut programs = StaticKernelCache::new(
+        &target,
+        CompileOptions::default(),
+        NonZeroUsize::new(2).unwrap(),
+        |target, &length| {
+            recordings.set(recordings.get() + 1);
+            driven(target, length)
+        },
+    );
+    for (length, records) in [(40, 1), (32, 2), (40, 2), (28, 3), (40, 3), (32, 4)] {
+        let compiled = programs.compile(Static::new(length))?;
+        for gain in [0.125, 0.25] {
+            let schedule = compiled.lower(&[Argument::Float(gain)])?;
+            assert_eq!(schedule.duration_cycles()?, length);
+        }
+        assert_eq!(recordings.get(), records);
+    }
+
+    assert!(programs.compile(Static::new(0)).is_err());
+    let scheduled = programs
+        .compile(Static::new(40))?
+        .lower(&[Argument::Float(0.125)])?;
+    assert_eq!(scheduled.duration_cycles()?, 40);
+    assert_eq!(recordings.get(), 5);
+    Ok(())
+}
+
+#[test]
 fn host_helpers_preserve_recorded_and_expanded_loop_semantics() -> BuildResult<()> {
     use std::cell::Cell;
 
