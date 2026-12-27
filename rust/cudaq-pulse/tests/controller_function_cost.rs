@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
-    Scheduled, Target, compile,
+    BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileError, CompileOptions,
+    Error, ErrorCode, ErrorKind, Scheduled, Target, classical_cost, compile,
     controller::{FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles, OperationObservations},
     kernel,
 };
@@ -56,48 +56,134 @@ fn scheduled(control: &Value) -> Scheduled {
 }
 
 fn scheduled_with(control: &Value, second_name: &str) -> Scheduled {
-    let mut target: Value = serde_json::from_str(include_str!(
-        "../../../tests/parity/targets/transmon_surface17.json"
-    ))
-    .unwrap();
-    target["control_system"] = control.clone();
-    let target = Target::from_json(target.to_string()).unwrap();
-
-    #[kernel]
-    fn two_calls(
-        first_function: &ClassicalFunction,
-        second_function: &ClassicalFunction,
-    ) -> BuildResult<()> {
-        let first_values = [5_i64.into()];
-        let second_values = [6_i64.into()];
-        let first_args = [ClassicalArgument::Numbers(&first_values)];
-        let second_args = [ClassicalArgument::Numbers(&second_values)];
-        let mut first = submit_classical(first_function, &first_args)?;
-        let mut second = submit_classical(second_function, &second_args)?;
-        wait_classical(&mut first, None)?;
-        wait_classical(&mut second, None)?;
-        let q = qudit(0)?;
-        let mut line = drive_line(&q)?;
-        let pulse = square(20, 0.1)?;
-        drive(&mut line, pulse)
-    }
-
-    let declaration = |name: &str| {
-        let mut function = ClassicalFunction::new(name, 240.0);
-        function.args = vec![ClassicalType::I64];
-        function.results = vec![ClassicalType::I64];
-        function
-    };
+    let target = processor_target(control);
     let kernel = two_calls(
         &target,
-        &declaration("accumulate"),
-        &declaration(second_name),
+        &declaration("accumulate", 240.0),
+        &declaration(second_name, 240.0),
+        false,
     )
     .unwrap();
     compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
         .unwrap()
+}
+
+fn processor_target(control: &Value) -> Target {
+    let mut target: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    target["control_system"] = control.clone();
+    Target::from_json(target.to_string()).unwrap()
+}
+
+fn declaration(name: &str, latency_ns: f64) -> ClassicalFunction {
+    let mut function = ClassicalFunction::new(name, latency_ns);
+    function.args = vec![ClassicalType::I64];
+    function.results = vec![ClassicalType::I64];
+    function
+}
+
+#[kernel]
+fn two_calls(
+    first_function: &ClassicalFunction,
+    second_function: &ClassicalFunction,
+    placed: bool,
+) -> BuildResult<()> {
+    let first_values = [5_i64.into()];
+    let second_values = [6_i64.into()];
+    let first_args = [ClassicalArgument::Numbers(&first_values)];
+    let second_args = [ClassicalArgument::Numbers(&second_values)];
+    let mut first = submit_classical(first_function, &first_args)?;
+    let mut second = submit_classical(second_function, &second_args)?;
+    wait_classical(&mut first, None)?;
+    wait_classical(&mut second, None)?;
+    let q = if placed { runtime_qudit(0)? } else { qudit(0)? };
+    let mut line = drive_line(&q)?;
+    let pulse = square(20, 0.1)?;
+    drive(&mut line, pulse)
+}
+
+#[test]
+fn checked_lowering_reports_classical_costs_in_python_order() {
+    #[classical_cost(estimate_cost)]
+    fn estimate(mut value: i64) -> i64 {
+        for _ in 0..5 {
+            value += 1;
+        }
+        value
+    }
+
+    let costs = [estimate_cost()];
+    let function = declaration("estimate", 100.0);
+    let reference = fixture();
+    for (name, case) in reference["checked_lowering"].as_object().unwrap() {
+        let target = processor_target(&case["control_system"]);
+        for placed in [false, true] {
+            let carriers: &[i64] = if placed { &[0] } else { &[] };
+            let kernel = two_calls(&target, &function, &function, placed).unwrap();
+            let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+            let ordinary = compiled.lower_placed(&[], carriers).unwrap();
+            let usage = ordinary.controller_usage_with_costs(&[], &costs).unwrap();
+            let lower = |costs: &[FunctionCost]| {
+                if placed {
+                    compiled.lower_placed_with_controller_costs(&[], carriers, costs)
+                } else {
+                    compiled.lower_with_controller_costs(&[], costs)
+                }
+            };
+            let result = lower(&costs);
+            if name == "accepted" {
+                result.unwrap();
+                assert!(matches!(
+                    lower(&[]),
+                    Err(CompileError::MissingClassicalCosts { functions }) if functions == ["estimate"]
+                ));
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+                assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
+                assert_eq!(error.controller_usage(), Some(&usage));
+                let CompileError::ControllerUsageLimit { violations, .. } = error else {
+                    panic!("expected a structured controller-limit error");
+                };
+                assert_eq!(json!(violations), case["violations"]);
+                assert!(matches!(
+                    lower(&[]),
+                    Err(CompileError::ControllerUsageLimit { .. })
+                ));
+
+                let unchecked = compile(
+                    &kernel,
+                    &CompileOptions {
+                        check_program_limits: false,
+                        ..CompileOptions::default()
+                    },
+                )
+                .unwrap();
+                let scheduled = unchecked
+                    .lower_placed_with_controller_costs(&[], carriers, &costs)
+                    .unwrap();
+                assert!(scheduled.check_controller_costs(&costs).is_err());
+            }
+            assert_limit_records(&usage.limits_exceeded().unwrap(), &case["exceeded"], name);
+            let function = &usage.processors[0].functions[0];
+            let cost = function.static_cost.as_ref().unwrap();
+            assert_eq!(
+                cost.compute_cycles,
+                u128::from(case["compute_cycles"].as_u64().unwrap())
+            );
+            assert_eq!(cost.compute_ns, case["compute_ns"].as_f64().unwrap());
+            assert_eq!(function.static_slack_ns(), case["slack_ns"].as_f64());
+            assert_eq!(cost.op_count, case["op_count"].as_u64().unwrap());
+            assert_eq!(
+                cost.state_bytes,
+                u128::from(case["state_bytes"].as_u64().unwrap())
+            );
+        }
+    }
 }
 
 #[test]

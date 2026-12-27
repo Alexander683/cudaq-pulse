@@ -48,6 +48,13 @@ def dynamic(value: int) -> int:
     return value
 
 
+@pulse.classical(max_latency_ns=100, link="controller")
+def estimate(value: int) -> int:
+    for _ in range(5):
+        value += 1
+    return value
+
+
 @pulse.kernel
 def two_calls(q):
     first = accumulate.submit(5)
@@ -61,6 +68,15 @@ def two_calls(q):
 def mixed_calls(q):
     first = accumulate.submit(5)
     second = dynamic.submit(6)
+    first.result()
+    second.result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
+@pulse.kernel
+def checked_calls(q):
+    first = estimate.submit(5)
+    second = estimate.submit(6)
     first.result()
     second.result()
     drive(get_drive_line(q), square(20, 0.1))
@@ -159,6 +175,44 @@ def mixed_report(system):
     }
 
 
+def checked_lowering(system):
+    cases = {}
+    for name, table, limits in (
+        ("accepted", OpCycles(), {"max_concurrent_calls": 2}),
+        (
+            "rejected",
+            OpCycles(add=2, loop=9),
+            {"max_calls_per_shot": 1, "max_bytes_per_shot": 127, "max_concurrent_calls": 1},
+        ),
+    ):
+        processor = pulse.Processor(clock_ghz=0.25, cycles_per_op=table, **limits)
+        control = pulse.ControlSystem(
+            controllers=[pulse.Controller(processors=[processor], model="CheckedBoard")],
+            links={"controller": pulse.Link()},
+        )
+        compiled = pulse.compile(checked_calls, quantum_system=system, control_system=control)
+        try:
+            report = compiled.lower(system.qudits[0]).controller_usage
+        except ControllerLimitError as error:
+            assert name == "rejected"
+            report = error.usage
+            assert tuple(error.violations) == report.violations
+        else:
+            assert name == "accepted"
+        cost = processor.usage(estimate)
+        cases[name] = {
+            "control_system": export(system, control)["control_system"],
+            "violations": report.violations,
+            "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+            "compute_cycles": cost.compute_cycles,
+            "compute_ns": cost.compute_ns,
+            "slack_ns": cost.slack_ns,
+            "op_count": cost.op_count,
+            "state_bytes": cost.state_bytes,
+        }
+    return cases
+
+
 def main():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
@@ -225,6 +279,7 @@ def main():
         "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost),
         "feasibility": feasibility_cases(system),
         "mixed_report": mixed_report(system),
+        "checked_lowering": checked_lowering(system),
     }
     Path(__file__).with_name("controller_function_cost.json").write_text(
         json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"

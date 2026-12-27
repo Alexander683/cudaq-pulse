@@ -11,7 +11,7 @@ use std::{
 
 use cudaq_pulse_sys::packed_schema as packed;
 
-use crate::controller::acquisition::AcquisitionTiming;
+use crate::controller::{ControllerUsage, FunctionCost, acquisition::AcquisitionTiming};
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
@@ -176,6 +176,18 @@ pub enum CompileError {
         /// Recorded Rust source location associated with the diagnostic.
         location: Option<&'static Location<'static>>,
     },
+    /// Classical traffic or supplied static costs exceed controller limits.
+    ControllerUsageLimit {
+        /// Usage assessed for the rejected schedule, including numeric limit records.
+        usage: Box<ControllerUsage>,
+        /// Ordered diagnostic messages from the report.
+        violations: Vec<String>,
+    },
+    /// One or more processor functions have no supplied static cost summary.
+    MissingClassicalCosts {
+        /// Manifest names for which a summary is required.
+        functions: Vec<String>,
+    },
     /// The number of numeric arguments differs from the kernel signature.
     ArgumentCount {
         /// Number of numeric arguments required by the kernel.
@@ -236,15 +248,26 @@ impl CompileError {
         .flat_map(Error::timing_problems)
     }
 
+    /// Structured usage for a schedule rejected by the classical processor checks.
+    pub fn controller_usage(&self) -> Option<&ControllerUsage> {
+        match self {
+            Self::ControllerUsageLimit { usage, .. } => Some(usage),
+            _ => None,
+        }
+    }
+
     /// Return the category of a compile or kernel argument failure.
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native { error, .. } => error.kind(),
+            Self::ControllerUsageLimit { .. } => ErrorKind::ControllerLimit,
             Self::ArgumentCount { .. }
             | Self::ArgumentType { .. }
             | Self::CarrierCount { .. }
             | Self::DuplicateCarrier { .. } => ErrorKind::InvalidType,
-            Self::InvalidCarrier { .. } => ErrorKind::InvalidValue,
+            Self::InvalidCarrier { .. } | Self::MissingClassicalCosts { .. } => {
+                ErrorKind::InvalidValue
+            }
         }
     }
 
@@ -253,6 +276,7 @@ impl CompileError {
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native { error, .. } => error.error_code(),
+            Self::ControllerUsageLimit { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,
         }
     }
@@ -269,6 +293,12 @@ impl fmt::Display for CompileError {
                 error,
                 location: None,
             } => error.fmt(f),
+            Self::ControllerUsageLimit { violations, .. } => f.write_str(&violations.join("\n")),
+            Self::MissingClassicalCosts { functions } => write!(
+                f,
+                "missing static classical costs for processor functions: {}",
+                functions.join(", ")
+            ),
             Self::ArgumentCount { expected, found } => {
                 write!(f, "kernel needs {expected} arguments, received {found}")
             }
@@ -646,6 +676,33 @@ impl Scheduled {
         costs: &[crate::controller::FunctionCost],
     ) -> Result<crate::controller::ControllerUsage, Error> {
         crate::controller::report_usage(self, self.target(), observations, costs)
+    }
+
+    /// Check the schedule's classical traffic and the supplied static function costs.
+    /// Every processor function needs a summary. Known violations are returned
+    /// with the ordered controller report, including when some summaries are missing.
+    pub fn check_controller_costs(&self, costs: &[FunctionCost]) -> Result<(), CompileError> {
+        let usage = self.controller_usage_with_costs(&[], costs)?;
+        let violations = usage.violations()?;
+        if !violations.is_empty() {
+            return Err(CompileError::ControllerUsageLimit {
+                usage: Box::new(usage),
+                violations,
+            });
+        }
+        let mut missing: Vec<_> = usage
+            .processors
+            .iter()
+            .flat_map(|processor| &processor.functions)
+            .filter(|function| function.static_cost.is_none())
+            .map(|function| function.function.clone())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        Err(CompileError::MissingClassicalCosts { functions: missing })
     }
 
     /// Read drive, readout, coupling and idle exposure without expanding loops.
@@ -1200,6 +1257,31 @@ impl CompiledKernel {
         let scheduled = self.lower_placed(arguments, carriers)?;
         if self.check_program_limits {
             backend_limits::check(&scheduled, controller, backend)?;
+        }
+        Ok(scheduled)
+    }
+
+    /// Lower a concrete call and check the classical limits using supplied costs.
+    /// The additional check is enabled when `check_program_limits` is set.
+    pub fn lower_with_controller_costs(
+        &self,
+        arguments: &[Argument],
+        costs: &[FunctionCost],
+    ) -> Result<Scheduled, CompileError> {
+        self.lower_placed_with_controller_costs(arguments, &[], costs)
+    }
+
+    /// Bind runtime qudits and numeric arguments, schedule the call, and check
+    /// its classical limits using supplied costs when program limits are enabled.
+    pub fn lower_placed_with_controller_costs(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+        costs: &[FunctionCost],
+    ) -> Result<Scheduled, CompileError> {
+        let scheduled = self.lower_placed(arguments, carriers)?;
+        if self.check_program_limits {
+            scheduled.check_controller_costs(costs)?;
         }
         Ok(scheduled)
     }
