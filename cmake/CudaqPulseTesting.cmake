@@ -56,10 +56,16 @@ set(_cudaq_pulse_pytest_command
   ${Python_EXECUTABLE} ${CUDAQ_PULSE_SOURCE_DIR}/tests/_run.py
   ${CUDAQ_PULSE_SOURCE_DIR}/tests -q)
 
+add_executable(cudaq-pulse-controller-unroll-test
+  ${CUDAQ_PULSE_SOURCE_DIR}/test/Tools/controller_unroll_test.cpp)
+target_compile_options(cudaq-pulse-controller-unroll-test PRIVATE -UNDEBUG)
+target_link_libraries(cudaq-pulse-controller-unroll-test PRIVATE CudaqPulseCore)
+
 # test/Python runs the frontend of the built package (%python).
 add_custom_target(check-pulse-mlir
+  COMMAND cudaq-pulse-controller-unroll-test
   COMMAND ${_cudaq_pulse_lit_command}
-  DEPENDS cudaq-pulse-opt PulseExamplePlugin pulse
+  DEPENDS cudaq-pulse-opt PulseExamplePlugin pulse cudaq-pulse-controller-unroll-test
   COMMENT "Running cudaq-pulse MLIR tests"
   USES_TERMINAL)
 
@@ -125,7 +131,8 @@ add_custom_target(check-pulse
   DEPENDS check-pulse-mlir check-pulse-python check-pulse-runtime)
 
 add_test(NAME PulseMLIRTests COMMAND ${_cudaq_pulse_lit_command})
-set_tests_properties(PulseMLIRTests PROPERTIES LABELS "pulse;mlir")
+add_test(NAME PulseControllerUnrollTest COMMAND cudaq-pulse-controller-unroll-test)
+set_tests_properties(PulseMLIRTests PulseControllerUnrollTest PROPERTIES LABELS "pulse;mlir")
 
 add_test(NAME PulsePythonUnitTests
   COMMAND ${_cudaq_pulse_pytest_command} -m "not gpu")
