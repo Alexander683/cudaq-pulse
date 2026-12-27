@@ -82,15 +82,16 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
 #[test]
 fn specialization_fuses_two_drives_using_the_same_square() {
     let target = Target::from_json(TARGET).unwrap();
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("adjacent_drives", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let pulse = builder.square(40, amplitude.expr())?;
-        builder.drive(&mut line, pulse)?;
-        builder.drive(&mut line, pulse)
-    })
-    .unwrap();
+    #[kernel]
+    fn adjacent_drives() -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let pulse = square(40, amplitude.expr())?;
+        drive(&mut line, pulse)?;
+        drive(&mut line, pulse)
+    }
+    let kernel = adjacent_drives(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let scheduled = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     let events = scheduled.events(10).unwrap();
@@ -106,16 +107,17 @@ fn amplitude_specialization_preserves_a_colliding_literal() {
     use cudaq_pulse::{DEFAULT_PASSES, Pass};
 
     let target = Target::from_json(TARGET).unwrap();
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("colliding_amplitude", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let first = builder.gaussian(40, amplitude.expr(), 10.0)?;
-        let second = builder.gaussian(40, 0.125, 10.0)?;
-        builder.drive(&mut line, first)?;
-        builder.drive(&mut line, second)
-    })
-    .unwrap();
+    #[kernel]
+    fn colliding_amplitude() -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let first = gaussian(40, amplitude.expr(), 10.0)?;
+        let second = gaussian(40, 0.125, 10.0)?;
+        drive(&mut line, first)?;
+        drive(&mut line, second)
+    }
+    let kernel = colliding_amplitude(&target).unwrap();
     let reused = compile(&kernel, &CompileOptions::default()).unwrap();
     let mut passes = vec![Pass::Verify];
     passes.extend_from_slice(DEFAULT_PASSES);
@@ -137,6 +139,26 @@ fn amplitude_specialization_preserves_a_colliding_literal() {
     for amplitude in [0.125, 0.25, 0.375, 0.0, -0.0, 0.125] {
         assert_eq!(text(&reused, amplitude), text(&full, amplitude));
     }
+}
+
+#[test]
+fn line_allocations_reuse_out_of_order_carriers() {
+    let target = Target::from_json(TARGET).unwrap();
+    #[kernel]
+    fn drive_lines(reacquire: bool) -> BuildResult<()> {
+        let high = qudit(3)?;
+        let low = qudit(0)?;
+        drive_line(&high)?;
+        drive_line(&low)?;
+        if reacquire {
+            drive_line(&high)?;
+            drive_line(&low)?;
+        }
+        Ok(())
+    }
+    let first = drive_lines(&target, false).unwrap();
+    let repeated = drive_lines(&target, true).unwrap();
+    assert_eq!(repeated.packed_words(), first.packed_words());
 }
 
 #[test]
