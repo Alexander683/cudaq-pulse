@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    io::ErrorKind,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
@@ -19,6 +20,7 @@ const TIMING_TAG: u32 = 0x4355_5154;
 pub struct UdpChannel {
     socket: UdpSocket,
     address: SocketAddr,
+    timeout: Duration,
     slot: Vec<u8>,
 }
 
@@ -54,6 +56,7 @@ impl UdpChannel {
         Ok(Self {
             socket,
             address,
+            timeout,
             slot: vec![0; slot_bytes],
         })
     }
@@ -75,7 +78,17 @@ impl Channel for UdpChannel {
         };
         let start = Instant::now();
         self.socket.send(request).map_err(problem)?;
-        let count = self.socket.recv(&mut self.slot).map_err(problem)?;
+        let count = self.socket.recv(&mut self.slot).map_err(|error| {
+            if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                Error::ClassicalCallTimeout {
+                    function: function.name.clone(),
+                    address: self.address,
+                    timeout: self.timeout,
+                }
+            } else {
+                problem(error)
+            }
+        })?;
         let round_trip_ns = start.elapsed().as_secs_f64() * 1e9;
         packet_reply(&self.slot[..count], round_trip_ns)
     }

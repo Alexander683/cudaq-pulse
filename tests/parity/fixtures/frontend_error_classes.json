@@ -120,7 +120,13 @@
     "status": "pending"
   },
   "cudaq_pulse._errors._CallTimeoutError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Error::ClassicalCallTimeout",
+        "test": "rust/cudaq-pulse/tests/udp_timeout.rs::a_udp_timeout_matches_the_python_execution_error"
+      }
+    ]
   },
   "cudaq_pulse._errors._CoarseStepWarning": {
     "status": "pending"

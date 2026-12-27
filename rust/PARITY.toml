@@ -617,7 +617,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._errors.TimingError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Timing", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse._errors.UnsupportedError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Unsupported", test = "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse._errors.UpgradeNotice" = { status = "pending" }
-"cudaq_pulse._errors._CallTimeoutError" = { status = "pending" }
+"cudaq_pulse._errors._CallTimeoutError" = { status = "done", rust = "cudaq_pulse::Error::ClassicalCallTimeout", test = "rust/cudaq-pulse/tests/udp_timeout.rs::a_udp_timeout_matches_the_python_execution_error", milestone = "M16" }
 "cudaq_pulse._errors._CoarseStepWarning" = { status = "pending" }
 "cudaq_pulse._errors._DressedLayoutWarning" = { status = "pending" }
 "cudaq_pulse._errors._SpecializationWarning" = { status = "done", rust = "cudaq_pulse::SpecializationWarning", test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::explicit_specialization_warning_matches_python_text_and_reports_its_rust_location", milestone = "M16" }
