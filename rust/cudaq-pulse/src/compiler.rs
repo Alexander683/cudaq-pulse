@@ -1067,9 +1067,16 @@ impl CompiledKernel {
             .calls
             .iter()
             .position(|(key, _)| matches_call(key, arguments, carriers));
-        let (key, concrete) = if let Some(index) = cached_index {
+        let concrete = if let Some(index) = cached_index {
             cache.hits = cache.hits.saturating_add(1);
-            cache.calls.remove(index).expect("cached index in range")
+            if index == 0 {
+                cache.calls[0].1.clone()
+            } else {
+                let entry = cache.calls.remove(index).expect("cached index in range");
+                let concrete = entry.1.clone();
+                cache.calls.push_front(entry);
+                concrete
+            }
         } else {
             let mut key = Vec::with_capacity(arguments.len() + carriers.len());
             let mut floats = Vec::new();
@@ -1130,9 +1137,9 @@ impl CompiledKernel {
                 cache.calls.pop_back();
                 cache.evictions = cache.evictions.saturating_add(1);
             }
-            (key, specialized)
+            cache.calls.push_front((key, specialized.clone()));
+            specialized
         };
-        cache.calls.push_front((key, concrete.clone()));
         Ok(Scheduled {
             module: concrete.module,
             callback_source: concrete.callback_source,
