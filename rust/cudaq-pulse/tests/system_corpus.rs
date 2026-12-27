@@ -17,6 +17,92 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
+#[test]
+fn legacy_readout_assignment_errors_match_python_confusion_matrices() {
+    let system = |readout: Value| {
+        json!({
+            "name": "legacy assignment",
+            "qudits": [{
+                "index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2.5e8,
+                "t1_us": 0, "t2_star_us": 0, "readout": readout,
+            }],
+        })
+    };
+    for (readout, matrix) in [
+        (
+            json!({"kind": "dispersive", "error_1to0": 0.03, "error_0to1": 0.02}),
+            json!([[0.98, 0.02], [0.03, 0.97]]),
+        ),
+        (
+            json!({"kind": "dispersive", "error_1to0": 0.07}),
+            json!([[1.0, 0.0], [0.07, 0.93]]),
+        ),
+        (
+            json!({"kind": "dispersive", "error_1to0": 0, "error_0to1": 0}),
+            Value::Null,
+        ),
+    ] {
+        let legacy = QuantumSystem::from_dict(&system(readout)).unwrap();
+        let current =
+            QuantumSystem::from_dict(&system(json!({"kind": "dispersive", "confusion": matrix})))
+                .unwrap();
+        assert_eq!(legacy.as_dict(), current.as_dict());
+        assert_eq!(
+            legacy.target().unwrap().canonical_json(),
+            current.target().unwrap().canonical_json()
+        );
+    }
+
+    let conflict = system(json!({
+        "kind": "dispersive", "error_1to0": 0, "confusion": [[1, 0], [0, 1]],
+    }));
+    let Err(error) = QuantumSystem::from_dict(&conflict) else {
+        panic!("two assignment-error formats were accepted");
+    };
+    let [problem] = error.problems() else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(problem.path, "qudits[0].readout.confusion");
+    assert_eq!(
+        problem.message,
+        "is given with error_1to0 or error_0to1, which the matrix replaces"
+    );
+    assert_eq!(
+        problem.fix.as_deref(),
+        Some("state the assignment error once, as confusion")
+    );
+}
+
+#[test]
+fn legacy_zero_peer_latency_is_unstated_only_for_old_writers() {
+    for (writer, value, expected) in [
+        ("cudaq-pulse 0.1.0", json!(0), None),
+        ("cudaq-pulse 0.1.0.post3", json!(0), None),
+        ("cudaq-pulse 0.1.0", json!(4), Some(json!(4))),
+        ("cudaq-pulse 0.1.1.dev40+g1a2b3c4", json!(0), Some(json!(0))),
+        ("cudaq-pulse 0.0.0+unknown", json!(0), Some(json!(0))),
+        ("cudaq-pulse 0dev.1.0", json!(0), Some(json!(0))),
+    ] {
+        let system = QuantumSystem::from_dict(&json!({
+            "name": "legacy peer latency", "written_by": writer,
+            "qudits": [{
+                "index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2.5e8,
+                "t1_us": 0, "t2_star_us": 0,
+            }],
+            "control_system": {"controllers": [{
+                "drive_lines": [0], "readout_lines": [0], "peer_latency_cycles": value,
+            }]},
+        }))
+        .unwrap();
+        let data = system.as_dict();
+        assert_eq!(
+            data["control_system"]["controllers"][0].get("peer_latency_cycles"),
+            expected.as_ref(),
+            "{writer}",
+        );
+    }
+}
+
 fn compare_derived(actual: &Value, saved: &Value, case: &str) {
     let actual = actual.as_object().unwrap();
     let saved = saved.as_object().unwrap();

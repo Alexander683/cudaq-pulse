@@ -569,10 +569,12 @@ impl Reader {
                 return None;
             }
         }
-        if fields.contains_key("error_1to0") || fields.contains_key("error_0to1") {
-            self.legacy(path);
-            return None;
-        }
+        let upgraded = if fields.contains_key("error_1to0") || fields.contains_key("error_0to1") {
+            Some(self.readout_assignment_matrix(fields, path)?)
+        } else {
+            None
+        };
+        let fields = upgraded.as_ref().unwrap_or(fields);
         self.keys(fields, path, READOUT);
         let before = self.problems.len();
         if let Some(value) = fields.get("depletion_ns").filter(|v| !v.is_null()) {
@@ -672,6 +674,50 @@ impl Reader {
             delay_ns: fields.get("delay_ns").and_then(finite).unwrap_or_default(),
             loss_db: fields.get("loss_db").and_then(finite).unwrap_or_default(),
         })
+    }
+
+    fn readout_assignment_matrix(
+        &mut self,
+        fields: &Map<String, Value>,
+        path: &str,
+    ) -> Option<Map<String, Value>> {
+        if fields
+            .get("confusion")
+            .is_some_and(|value| !value.is_null())
+        {
+            self.record(
+                &format!("{path}.confusion"),
+                ProblemKind::Invalid,
+                "is given with error_1to0 or error_0to1, which the matrix replaces",
+                Some("state the assignment error once, as confusion"),
+            );
+            return None;
+        }
+        let mut error = |key| {
+            fields.get(key).map_or(Some(0.0), |value| {
+                finite(value).or_else(|| {
+                    self.record(
+                        &format!("{path}.{key}"),
+                        ProblemKind::Invalid,
+                        "is not a number",
+                        Some("give a fraction from 0 to 1"),
+                    );
+                    None
+                })
+            })
+        };
+        let to_zero = error("error_1to0")?;
+        let to_one = error("error_0to1")?;
+        let mut upgraded = fields.clone();
+        upgraded.remove("error_1to0");
+        upgraded.remove("error_0to1");
+        if to_zero != 0.0 || to_one != 0.0 {
+            upgraded.insert(
+                "confusion".into(),
+                json!([[1.0 - to_one, to_one], [to_zero, 1.0 - to_zero]]),
+            );
+        }
+        Some(upgraded)
     }
 
     fn calibrations(
@@ -1416,6 +1462,7 @@ impl Reader {
         declared: Option<f64>,
         qudits: &BTreeMap<i64, PhysicalQudit>,
         backend_given: &dyn Fn(&str, &str) -> bool,
+        legacy_peer_latency: bool,
     ) -> (Option<Value>, f64) {
         let mut clock = declared.unwrap_or(2.0);
         let Some(input) = input.filter(|value| !value.is_null()) else {
@@ -1437,6 +1484,17 @@ impl Reader {
             let base = "control_system.controllers[0]";
             if let Some(controller) = self.object(value, base) {
                 self.keys(controller, base, CONTROLLER);
+                if legacy_peer_latency
+                    && controller
+                        .get("peer_latency_cycles")
+                        .and_then(Value::as_i64)
+                        == Some(0)
+                {
+                    normalized["controllers"][0]
+                        .as_object_mut()
+                        .expect("the controller is an object")
+                        .remove("peer_latency_cycles");
+                }
                 if let Some(shot) = controller.get("shot").filter(|shot| !shot.is_null()) {
                     if let Err(error) = crate::controller::Shot::from_dict(shot) {
                         self.invalid(&format!("{base}.shot"), &error.to_string());
@@ -1867,20 +1925,27 @@ fn legacy_peer_writer(value: Option<&Value>) -> bool {
     else {
         return false;
     };
-    let numbers: Vec<_> = version
-        .split('.')
-        .take(3)
-        .map(|part| {
-            let end = part
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(part.len());
-            part[..end].parse::<u32>().ok()
-        })
-        .collect();
-    let [Some(major), Some(minor), Some(patch)] = numbers.as_slice() else {
+    let mut parts = version.splitn(3, '.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
-    let release = (*major, *minor, *patch);
+    let patch_end = patch
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(patch.len());
+    if ![major, minor]
+        .iter()
+        .all(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let (Ok(major), Ok(minor), Ok(patch)) = (
+        major.parse::<u32>(),
+        minor.parse::<u32>(),
+        patch[..patch_end].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let release = (major, minor, patch);
     (0, 0, 0) < release && release < (0, 1, 1)
 }
 
@@ -2218,17 +2283,8 @@ fn read_definition(
         declared,
         &qudits,
         backend_given,
+        legacy_peer_writer(fields.get("written_by")),
     );
-    if legacy_peer_writer(fields.get("written_by"))
-        && control_system
-            .as_ref()
-            .and_then(|v| v["controllers"].as_array())
-            .and_then(|rows| rows.first())
-            .and_then(|row| row["peer_latency_cycles"].as_i64())
-            == Some(0)
-    {
-        reader.legacy("control_system.controllers[0].peer_latency_cycles");
-    }
     let definitions = read_definitions(fields, &mut reader);
     if !reader.problems.is_empty() {
         return Err(SystemError::Definition(reader.problems));
