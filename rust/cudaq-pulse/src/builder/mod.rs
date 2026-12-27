@@ -891,6 +891,9 @@ impl<'a> KernelBuilder<'a> {
             self.op(write, &[qudit.index, line, line + 1], 0)?;
         }
         let scope = self.scope();
+        if scope == 0 && key.index >= 8 && key.index == self.lines.capacity() {
+            self.reserve_bound_lines(key.index);
+        }
         self.lines.push(LineState {
             id: line,
             kind,
@@ -909,6 +912,23 @@ impl<'a> KernelBuilder<'a> {
         });
         self.update_cycle_limit();
         Ok((key, tone))
+    }
+
+    #[cold]
+    fn reserve_bound_lines(&mut self, acquired: usize) {
+        // Each already bound physical qudit may acquire a line and its tone.
+        // Follow the usual geometric growth while skipping intermediate
+        // allocations. Limit the hint by how many lines are already in use.
+        let bound = self.qudits.range((0, 0)..=(0, i64::MAX)).count();
+        let capacity = bound
+            .checked_next_power_of_two()
+            .unwrap_or(bound)
+            .min(acquired.saturating_mul(8));
+        if capacity > acquired.saturating_mul(2) {
+            self.lines.reserve(capacity - acquired);
+            self.tones
+                .reserve(capacity.saturating_sub(self.tones.len()));
+        }
     }
 
     /// Allocate a separate, explicitly configured tone state.
