@@ -59,27 +59,35 @@ pub enum ProgramCut {
 pub struct ShotOptions {
     /// Time to arm and receive the next trigger.
     #[serde(skip_serializing_if = "is_zero")]
+    #[doc = include_str!("python_links/controller/ShotOptions/overhead.md")]
     pub overhead: f64,
     /// Transfer time per readout result.
     #[serde(skip_serializing_if = "is_zero")]
+    #[doc = include_str!("python_links/controller/ShotOptions/result_transfer.md")]
     pub result_transfer: f64,
     /// Period on which shots start.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("python_links/controller/ShotOptions/period.md")]
     pub period: Option<f64>,
     /// Maximum programs allowed in a shot.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("python_links/controller/ShotOptions/programs_per_shot.md")]
     pub programs_per_shot: Option<u64>,
     /// Time between consecutive programs in a shot.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("python_links/controller/ShotOptions/program_gap.md")]
     pub program_gap: Option<f64>,
     /// Oscillator behavior across a gap, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[doc = include_str!("python_links/controller/ShotOptions/tones_across_programs.md")]
     pub tones_across_programs: Option<ShotTones>,
     /// Whether an outcome remains available to the next program.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[doc = include_str!("python_links/controller/ShotOptions/outcomes_across_programs.md")]
     pub outcomes_across_programs: bool,
     /// Where a break between programs is permitted.
     #[serde(skip_serializing_if = "is_round")]
+    #[doc = include_str!("python_links/controller/ShotOptions/cut_at.md")]
     pub cut_at: ProgramCut,
 }
 

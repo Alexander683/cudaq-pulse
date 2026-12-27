@@ -112,20 +112,25 @@ pub struct TimingBreak {
 #[doc = include_str!("../python_links/LoopTiming.md")]
 pub struct LoopTiming {
     /// Number of rounds, when known.
+    #[doc = include_str!("../python_links/LoopTiming/trips.md")]
     pub trips: Option<i64>,
     /// Period stated by the kernel.
+    #[doc = include_str!("../python_links/LoopTiming/period_cycles.md")]
     pub period_cycles: Option<i64>,
     /// Scheduled start of the first round in cycles, when available.
     pub first_start_cycles: Option<i64>,
     /// Period between successive rounds in the scheduled program.
     pub repeated_period_cycles: Option<i64>,
     /// The longest one round holds a line.
+    #[doc = include_str!("../python_links/LoopTiming/held_cycles.md")]
     pub held_cycles: i64,
     /// Index of the enclosing loop in `Timing::loops`.
     pub parent: Option<usize>,
     /// Source file recorded for the loop, when available.
+    #[doc = include_str!("../python_links/LoopTiming/source_file.md")]
     pub source_file: Option<String>,
     /// One-based source line recorded for the loop, when available.
+    #[doc = include_str!("../python_links/LoopTiming/source_line.md")]
     pub source_line: Option<u32>,
 }
 
@@ -134,10 +139,13 @@ pub struct LoopTiming {
 #[doc = include_str!("../python_links/ReservedAnswer.md")]
 pub struct ReservedAnswer {
     /// Name of the classical function.
+    #[doc = include_str!("../python_links/ReservedAnswer/function.md")]
     pub function: String,
     /// Number of scheduled calls to the function, including loop repetitions.
+    #[doc = include_str!("../python_links/ReservedAnswer/calls.md")]
     pub calls: i64,
     /// Longest reservation from the submission start to the answer due cycle.
+    #[doc = include_str!("../python_links/ReservedAnswer/cycles.md")]
     pub cycles: i64,
 }
 
@@ -146,16 +154,22 @@ pub struct ReservedAnswer {
 #[doc = include_str!("../python_links/Segment.md")]
 pub struct Segment {
     /// Index in the schedule's segment table, starting with the initial segment.
+    #[doc = include_str!("../python_links/Segment/index.md")]
     pub index: usize,
     /// Boundary kind, one of `"start"`, `"wait"`, or `"answer"`.
+    #[doc = include_str!("../python_links/Segment/opened_by.md")]
     pub opened_by: String,
     /// Control-line or link index associated with the segment boundary.
+    #[doc = include_str!("../python_links/Segment/line_or_link.md")]
     pub line_or_link: Option<i64>,
     /// Start cycle with all preceding waits at their shortest durations.
+    #[doc = include_str!("../python_links/Segment/start_cycles.md")]
     pub start_cycles: i64,
     /// Minimum shift from the scheduled start in cycles.
+    #[doc = include_str!("../python_links/Segment/min_shift_cycles.md")]
     pub min_shift_cycles: i64,
     /// Maximum cumulative shift from the scheduled start in cycles, when bounded.
+    #[doc = include_str!("../python_links/Segment/max_shift_cycles.md")]
     pub max_shift_cycles: Option<i64>,
     /// Index of the preceding segment on this timeline, when present.
     pub previous: Option<usize>,

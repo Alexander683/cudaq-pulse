@@ -266,6 +266,48 @@ fn parity_value_symbols() {
 
 #[test]
 fn parity_public_fields() {
+    let _ = |record: &cudaq_pulse::LoopTiming| {
+        let _ = &record.held_cycles;
+    };
+    let _ = |record: &cudaq_pulse::LoopTiming| {
+        let _ = &record.period_cycles;
+    };
+    let _ = |record: &cudaq_pulse::LoopTiming| {
+        let _ = &record.source_file;
+    };
+    let _ = |record: &cudaq_pulse::LoopTiming| {
+        let _ = &record.source_line;
+    };
+    let _ = |record: &cudaq_pulse::LoopTiming| {
+        let _ = &record.trips;
+    };
+    let _ = |record: &cudaq_pulse::ReservedAnswer| {
+        let _ = &record.calls;
+    };
+    let _ = |record: &cudaq_pulse::ReservedAnswer| {
+        let _ = &record.cycles;
+    };
+    let _ = |record: &cudaq_pulse::ReservedAnswer| {
+        let _ = &record.function;
+    };
+    let _ = |record: &cudaq_pulse::Segment| {
+        let _ = &record.index;
+    };
+    let _ = |record: &cudaq_pulse::Segment| {
+        let _ = &record.line_or_link;
+    };
+    let _ = |record: &cudaq_pulse::Segment| {
+        let _ = &record.max_shift_cycles;
+    };
+    let _ = |record: &cudaq_pulse::Segment| {
+        let _ = &record.min_shift_cycles;
+    };
+    let _ = |record: &cudaq_pulse::Segment| {
+        let _ = &record.opened_by;
+    };
+    let _ = |record: &cudaq_pulse::Segment| {
+        let _ = &record.start_cycles;
+    };
     let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
         let _ = &record.iteration;
     };
@@ -295,6 +337,63 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::classical::calibration_loop::Update| {
         let _ = &record.version;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.cut_at;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.outcomes_across_programs;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.overhead;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.period;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.program_gap;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.programs_per_shot;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.result_transfer;
+    };
+    let _ = |record: &cudaq_pulse::controller::ShotOptions| {
+        let _ = &record.tones_across_programs;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.coupling_cycles;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.cycles;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.decay;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.dephasing;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.drive_cycles;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.exact;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.idle_cycles;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.loop_index;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.qudit;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.readout_cycles;
+    };
+    let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
+        let _ = &record.rounds;
     };
     let _ = |record: &cudaq_pulse::system::Amplifier| {
         let _ = &record.gain_db;

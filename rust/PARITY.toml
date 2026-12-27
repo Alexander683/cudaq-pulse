@@ -189,12 +189,12 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.Detail" = { status = "done", rust = "cudaq_pulse::Detail", test = "examples/rust/33_drag_and_custom_readout.rs::main", milestone = "M4", display = "pending", options = { "acquisitions" = { status = "pending" }, "clock_ghz" = { status = "pending" }, "events" = { status = "pending" }, "lines" = { status = "pending" } } }
 "cudaq_pulse.compiler.IRLevel" = { status = "done", rust = "cudaq_pulse::IrLevel", test = "rust/cudaq-pulse/tests/compiled_corpus.rs::python_packed_corpus_matches_rust_abi_outputs", milestone = "M4" }
 "cudaq_pulse.compiler.Line" = { status = "pending", milestone = "M4", display = "pending", options = { "amplitude_per_volt" = { status = "pending" }, "component" = { status = "pending" }, "controller" = { status = "pending" }, "delay_ns" = { status = "pending" }, "index" = { status = "pending" }, "max_volts" = { status = "pending" }, "output_qudits" = { status = "pending" }, "qudits" = { status = "pending" }, "role" = { status = "pending" } } }
-"cudaq_pulse.compiler.LoopTiming" = { status = "done", rust = "cudaq_pulse::LoopTiming", test = "rust/cudaq-pulse/tests/compiler.rs::timing_preserves_loop_periods_and_the_initial_segment; rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", milestone = "M4", display = "done", options = { "held_cycles" = { status = "pending" }, "period_cycles" = { status = "pending" }, "source_file" = { status = "pending" }, "source_line" = { status = "pending" }, "trips" = { status = "pending" } } }
+"cudaq_pulse.compiler.LoopTiming" = { status = "done", rust = "cudaq_pulse::LoopTiming", test = "rust/cudaq-pulse/tests/compiler.rs::timing_preserves_loop_periods_and_the_initial_segment; rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", milestone = "M4", display = "done", options = { "held_cycles" = { status = "done" }, "period_cycles" = { status = "done" }, "source_file" = { status = "done" }, "source_line" = { status = "done" }, "trips" = { status = "done" } } }
 "cudaq_pulse.compiler.Pass" = { status = "pending", milestone = "M4" }
 "cudaq_pulse.compiler.Pulse" = { status = "done", rust = "cudaq_pulse::Pulse", test = "examples/rust/33_drag_and_custom_readout.rs::main", milestone = "M4", display = "pending", options = { "conditions" = { status = "pending" }, "duration_cycles" = { status = "pending" }, "frequency_hz" = { status = "pending" }, "index" = { status = "pending" }, "iteration" = { status = "pending" }, "kind" = { status = "pending" }, "line" = { status = "pending" }, "phase_rad" = { status = "pending" }, "qudit" = { status = "pending" }, "start_cycles" = { status = "pending" }, "waveform" = { status = "pending" } } }
-"cudaq_pulse.compiler.ReservedAnswer" = { status = "done", rust = "cudaq_pulse::ReservedAnswer", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts; rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", milestone = "M4", display = "done", options = { "calls" = { status = "pending" }, "cycles" = { status = "pending" }, "function" = { status = "pending" } } }
+"cudaq_pulse.compiler.ReservedAnswer" = { status = "done", rust = "cudaq_pulse::ReservedAnswer", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts; rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", milestone = "M4", display = "done", options = { "calls" = { status = "done" }, "cycles" = { status = "done" }, "function" = { status = "done" } } }
 "cudaq_pulse.compiler.ScheduledEvent" = { status = "done", rust = "cudaq_pulse::Event", test = "rust/cudaq-pulse/tests/compiled_corpus.rs::python_packed_corpus_matches_rust_abi_outputs", milestone = "M4", display = "pending", options = { "duration_cycles" = { status = "pending" }, "kind" = { status = "pending" }, "line" = { status = "pending" }, "qudit" = { status = "pending" }, "start_cycles" = { status = "pending" } } }
-"cudaq_pulse.compiler.Segment" = { status = "done", rust = "cudaq_pulse::Segment", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts; rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", milestone = "M4", display = "done", options = { "index" = { status = "pending" }, "line" = { status = "pending" }, "max_shift_cycles" = { status = "pending" }, "min_shift_cycles" = { status = "pending" }, "opened_by" = { status = "pending" }, "start_cycles" = { status = "pending" } } }
+"cudaq_pulse.compiler.Segment" = { status = "done", rust = "cudaq_pulse::Segment", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts; rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", milestone = "M4", display = "done", options = { "index" = { status = "done" }, "line" = { status = "done" }, "max_shift_cycles" = { status = "done" }, "min_shift_cycles" = { status = "done" }, "opened_by" = { status = "done" }, "start_cycles" = { status = "done" } } }
 "cudaq_pulse.compiler.Timing" = { status = "done", rust = "cudaq_pulse::Timing", test = "rust/cudaq-pulse/tests/compiler.rs::timing_preserves_loop_periods_and_the_initial_segment", milestone = "M4", display = "pending", options = { "breaks" = { status = "pending" }, "ends" = { status = "pending" }, "lines" = { status = "pending" }, "loops" = { status = "pending" }, "moves" = { status = "pending" }, "program" = { status = "pending" }, "reserved" = { status = "pending" } } }
 "cudaq_pulse.compiler.TimingBreak" = { status = "done", rust = "cudaq_pulse::TimingBreak", test = "rust/cudaq-pulse/tests/compiler.rs::timing_segments_accumulate_bounded_wait_shifts", milestone = "M4", display = "pending", options = { "bounds_cycles" = { status = "pending" }, "cause" = { status = "pending" }, "first_cycles" = { status = "pending" }, "free_lines" = { status = "pending" }, "function" = { status = "pending" }, "held_lines" = { status = "pending" }, "shift_cycles" = { status = "pending" }, "source_file" = { status = "pending" }, "source_line" = { status = "pending" }, "trips" = { status = "pending" }, "wait_line" = { status = "pending" } } }
 "cudaq_pulse.compiler.ToneChange" = { status = "pending", milestone = "M4", display = "pending", options = { "change" = { status = "pending" }, "conditions" = { status = "pending" }, "frequency_hz" = { status = "pending" }, "index" = { status = "pending" }, "iteration" = { status = "pending" }, "line" = { status = "pending" }, "phase_rad" = { status = "pending" }, "start_cycles" = { status = "pending" }, "value" = { status = "pending" } } }
@@ -351,7 +351,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.Exposure" = { status = "done", rust = "cudaq_pulse::exposure::Exposure", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", milestone = "M15", display = "done" }
 "cudaq_pulse.compiler.IdleWindow" = { status = "waived", reason = "Idle replacement and exposure reports are waived for v1", approval = "decision 11, 2026-12-25", milestone = "M5", display = "pending", options = { "before" = { status = "pending" }, "end" = { status = "pending" }, "filled" = { status = "pending" }, "qudit" = { status = "pending" }, "result" = { status = "pending" }, "rounds" = { status = "pending" }, "start" = { status = "pending" } } }
 "cudaq_pulse.compiler.IdleWindows" = { status = "waived", reason = "Idle replacement and exposure reports are waived for v1", approval = "decision 11, 2026-12-25", milestone = "M5", display = "pending" }
-"cudaq_pulse.compiler.QuditExposure" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure", test = "rust/cudaq-pulse/tests/controller_display.rs::controller_and_exposure_display_match_python", milestone = "M15", display = "done", options = { "coupling_cycles" = { status = "pending" }, "cycles" = { status = "pending" }, "decay" = { status = "pending" }, "dephasing" = { status = "pending" }, "drive_cycles" = { status = "pending" }, "exact" = { status = "pending" }, "idle_cycles" = { status = "pending" }, "loop" = { status = "pending" }, "qudit" = { status = "pending" }, "readout_cycles" = { status = "pending" }, "rounds" = { status = "pending" } } }
+"cudaq_pulse.compiler.QuditExposure" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure", test = "rust/cudaq-pulse/tests/controller_display.rs::controller_and_exposure_display_match_python", milestone = "M15", display = "done", options = { "coupling_cycles" = { status = "done" }, "cycles" = { status = "done" }, "decay" = { status = "done" }, "dephasing" = { status = "done" }, "drive_cycles" = { status = "done" }, "exact" = { status = "done" }, "idle_cycles" = { status = "done" }, "loop" = { status = "done" }, "qudit" = { status = "done" }, "readout_cycles" = { status = "done" }, "rounds" = { status = "done" } } }
 "cudaq_pulse.controller.ControllerUsage" = { status = "waived", reason = "Usage reports are waived for v1", approval = "decision 11, 2026-12-25", milestone = "M5", display = "pending", options = { "controller" = { status = "pending" }, "model" = { status = "pending" }, "processors" = { status = "pending" } } }
 "cudaq_pulse.controller.Event" = { status = "done", rust = "cudaq_pulse::export::ControllerEvent", test = "rust/cudaq-pulse/tests/export.rs::target_controller_and_classical_metadata_match_python", milestone = "M5" }
 "cudaq_pulse.controller.ExpressionTerm" = { status = "done", rust = "cudaq_pulse::export::ExpressionTerm", test = "rust/cudaq-pulse/tests/export.rs::expression_reuses_terms_and_accepts_readouts_and_answers", milestone = "M5" }
@@ -791,11 +791,11 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.Line.output_qudits" = { status = "pending" }
 "cudaq_pulse.compiler.Line.qudits" = { status = "pending" }
 "cudaq_pulse.compiler.Line.role" = { status = "pending" }
-"cudaq_pulse.compiler.LoopTiming.held_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.LoopTiming.period_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.LoopTiming.source_file" = { status = "pending" }
-"cudaq_pulse.compiler.LoopTiming.source_line" = { status = "pending" }
-"cudaq_pulse.compiler.LoopTiming.trips" = { status = "pending" }
+"cudaq_pulse.compiler.LoopTiming.held_cycles" = { status = "done", rust = "cudaq_pulse::LoopTiming::held_cycles", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.LoopTiming.period_cycles" = { status = "done", rust = "cudaq_pulse::LoopTiming::period_cycles", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.LoopTiming.source_file" = { status = "done", rust = "cudaq_pulse::LoopTiming::source_file", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.LoopTiming.source_line" = { status = "done", rust = "cudaq_pulse::LoopTiming::source_line", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.LoopTiming.trips" = { status = "done", rust = "cudaq_pulse::LoopTiming::trips", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
 "cudaq_pulse.compiler.Pulse.conditions" = { status = "pending" }
 "cudaq_pulse.compiler.Pulse.duration_cycles" = { status = "pending" }
 "cudaq_pulse.compiler.Pulse.frequency_hz" = { status = "pending" }
@@ -807,20 +807,20 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.Pulse.qudit" = { status = "pending" }
 "cudaq_pulse.compiler.Pulse.start_cycles" = { status = "pending" }
 "cudaq_pulse.compiler.Pulse.waveform" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.coupling_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.cycles" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.decay" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.dephasing" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.drive_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.exact" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.idle_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.loop" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.qudit" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.readout_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.QuditExposure.rounds" = { status = "pending" }
-"cudaq_pulse.compiler.ReservedAnswer.calls" = { status = "pending" }
-"cudaq_pulse.compiler.ReservedAnswer.cycles" = { status = "pending" }
-"cudaq_pulse.compiler.ReservedAnswer.function" = { status = "pending" }
+"cudaq_pulse.compiler.QuditExposure.coupling_cycles" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::coupling_cycles", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.cycles" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::cycles", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.decay" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::decay", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.dephasing" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::dephasing", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.drive_cycles" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::drive_cycles", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.exact" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::exact", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.idle_cycles" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::idle_cycles", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.loop" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::loop_index", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.qudit" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::qudit", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.readout_cycles" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::readout_cycles", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.QuditExposure.rounds" = { status = "done", rust = "cudaq_pulse::exposure::QuditExposure::rounds", test = "rust/cudaq-pulse/tests/exposure.rs::scheduled_exposure_matches_python_without_expanding_loops", rust_kind = "field", milestone = "M15" }
+"cudaq_pulse.compiler.ReservedAnswer.calls" = { status = "done", rust = "cudaq_pulse::ReservedAnswer::calls", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.ReservedAnswer.cycles" = { status = "done", rust = "cudaq_pulse::ReservedAnswer::cycles", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.ReservedAnswer.function" = { status = "done", rust = "cudaq_pulse::ReservedAnswer::function", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
 "cudaq_pulse.compiler.ScheduledEvent.duration_cycles" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledEvent.end" = { status = "pending" }
 "cudaq_pulse.compiler.ScheduledEvent.kind" = { status = "pending" }
@@ -859,12 +859,12 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.compiler.ScheduledKernel.shot_duration" = { status = "pending", options = { "reset" = { status = "pending" }, "residual" = { status = "pending" } } }
 "cudaq_pulse.compiler.ScheduledKernel.timeline" = { status = "pending", options = { "figsize" = { status = "pending" }, "title" = { status = "pending" } } }
 "cudaq_pulse.compiler.ScheduledKernel.timing" = { status = "pending" }
-"cudaq_pulse.compiler.Segment.index" = { status = "pending" }
-"cudaq_pulse.compiler.Segment.line" = { status = "pending" }
-"cudaq_pulse.compiler.Segment.max_shift_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.Segment.min_shift_cycles" = { status = "pending" }
-"cudaq_pulse.compiler.Segment.opened_by" = { status = "pending" }
-"cudaq_pulse.compiler.Segment.start_cycles" = { status = "pending" }
+"cudaq_pulse.compiler.Segment.index" = { status = "done", rust = "cudaq_pulse::Segment::index", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.Segment.line" = { status = "done", rust = "cudaq_pulse::Segment::line_or_link", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.Segment.max_shift_cycles" = { status = "done", rust = "cudaq_pulse::Segment::max_shift_cycles", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.Segment.min_shift_cycles" = { status = "done", rust = "cudaq_pulse::Segment::min_shift_cycles", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.Segment.opened_by" = { status = "done", rust = "cudaq_pulse::Segment::opened_by", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
+"cudaq_pulse.compiler.Segment.start_cycles" = { status = "done", rust = "cudaq_pulse::Segment::start_cycles", test = "rust/cudaq-pulse/tests/timing_display.rs::timing_records_display_matches_python", rust_kind = "field", milestone = "M4" }
 "cudaq_pulse.compiler.Timing.exact" = { status = "pending" }
 "cudaq_pulse.compiler.Timing.latest_end_cycles" = { status = "pending" }
 "cudaq_pulse.compiler.TimingBreak.bounds_cycles" = { status = "pending" }
@@ -1024,14 +1024,14 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.controller.ReadoutLine.return_delay_ns" = { status = "done", rust = "cudaq_pulse::system::QuantumSystem::readout_return_delays_ns", test = "rust/cudaq-pulse/tests/shot.rs::detector_return_timing_matches_python_with_fine_output_delay", rust_kind = "value", milestone = "M11" }
 "cudaq_pulse.controller.ReadoutLine.transition" = { status = "pending" }
 "cudaq_pulse.controller.Shot.as_dict" = { status = "done", rust = "cudaq_pulse::controller::Shot::as_dict", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "value", milestone = "M11" }
-"cudaq_pulse.controller.Shot.cut_at" = { status = "pending" }
-"cudaq_pulse.controller.Shot.outcomes_across_programs" = { status = "pending" }
-"cudaq_pulse.controller.Shot.overhead" = { status = "pending" }
-"cudaq_pulse.controller.Shot.period" = { status = "pending" }
-"cudaq_pulse.controller.Shot.program_gap" = { status = "pending" }
-"cudaq_pulse.controller.Shot.programs_per_shot" = { status = "pending" }
-"cudaq_pulse.controller.Shot.result_transfer" = { status = "pending" }
-"cudaq_pulse.controller.Shot.tones_across_programs" = { status = "pending" }
+"cudaq_pulse.controller.Shot.cut_at" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::cut_at", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.outcomes_across_programs" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::outcomes_across_programs", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.overhead" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::overhead", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.period" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::period", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.program_gap" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::program_gap", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.programs_per_shot" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::programs_per_shot", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.result_transfer" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::result_transfer", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
+"cudaq_pulse.controller.Shot.tones_across_programs" = { status = "done", rust = "cudaq_pulse::controller::ShotOptions::tones_across_programs", test = "rust/cudaq-pulse/tests/shot.rs::shot_settings_round_trip_the_python_controller_dictionary", rust_kind = "field", milestone = "M11" }
 "cudaq_pulse.controller.UpdateBus.as_dict" = { status = "pending" }
 "cudaq_pulse.controller.UpdateBus.cycles_per_update" = { status = "pending" }
 "cudaq_pulse.controller.UpdateBus.drive_lines" = { status = "pending" }

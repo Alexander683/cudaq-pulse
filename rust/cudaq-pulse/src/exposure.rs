@@ -182,26 +182,37 @@ pub(crate) fn fixed_idle_intervals(
 #[doc = include_str!("python_links/exposure/QuditExposure.md")]
 pub struct QuditExposure {
     /// Physical carrier represented by this row.
+    #[doc = include_str!("python_links/exposure/QuditExposure/qudit.md")]
     pub qudit: i64,
     /// Index of an outermost loop that contains a scheduled operation.
+    #[doc = include_str!("python_links/exposure/QuditExposure/loop_index.md")]
     pub loop_index: Option<usize>,
     /// Number of times the interval represented by this row runs.
+    #[doc = include_str!("python_links/exposure/QuditExposure/rounds.md")]
     pub rounds: i64,
     /// Total cycles outside loops, or cycles in one loop round.
+    #[doc = include_str!("python_links/exposure/QuditExposure/cycles.md")]
     pub cycles: i64,
     /// Cycles occupied by drive operations in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/drive_cycles.md")]
     pub drive_cycles: i64,
     /// Cycles occupied by readout operations in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/readout_cycles.md")]
     pub readout_cycles: i64,
     /// Cycles with no drive, readout, or coupling activity in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/idle_cycles.md")]
     pub idle_cycles: i64,
     /// Whether the timings determine an exact exposure for this row.
+    #[doc = include_str!("python_links/exposure/QuditExposure/exact.md")]
     pub exact: bool,
     /// Estimated energy relaxation probability during the idle cycles.
+    #[doc = include_str!("python_links/exposure/QuditExposure/decay.md")]
     pub decay: f64,
     /// Estimated phase-flip probability from pure dephasing during the idle cycles.
+    #[doc = include_str!("python_links/exposure/QuditExposure/dephasing.md")]
     pub dephasing: f64,
     /// Cycles occupied by coupling operations in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/coupling_cycles.md")]
     pub coupling_cycles: i64,
 }
 
