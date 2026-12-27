@@ -14,12 +14,17 @@ impl DriveLine {
         gate: Gate,
         transition: [i64; 2],
     ) -> BuildResult<DriveCalibration> {
-        let LineKind::Qudit(carrier, ..) = builder.line_state(self.0)?.kind else {
+        let LineKind::Qudit(carrier, _, number) = builder.line_state(self.0)?.kind else {
             unreachable!("drive line carrier");
         };
-        let calibration = builder
-            .target
-            .and_then(|target| target.gate_calibration(carrier, gate, transition));
+        let calibration = if let Some(target) = builder.target {
+            target
+                .drive_line_gate_calibration(carrier, number, gate, transition)
+                .map_err(BuildError::Calibration)?
+                .or_else(|| target.gate_calibration(carrier, gate, transition))
+        } else {
+            None
+        };
         match calibration {
             Some(GateCalibration::Drag(pulse)) => Ok(DriveCalibration::Drag(pulse)),
             Some(GateCalibration::VirtualZ { phase_rad }) => {
@@ -55,6 +60,23 @@ impl ReadoutLine {
 }
 
 impl KernelBuilder<'_> {
+    /// Look up a gate on this drive line's configured transition.
+    #[track_caller]
+    pub fn drive_calibration(&self, line: &DriveLine, gate: Gate) -> BuildResult<DriveCalibration> {
+        let state = self.line_state(line.0)?;
+        let LineKind::Qudit(carrier, _, number) = state.kind else {
+            unreachable!("drive line carrier");
+        };
+        let transition = self
+            .target
+            .and_then(|target| {
+                target.named_drive_specification(carrier, usize::try_from(number).ok()?)
+            })
+            .and_then(|line| line.transition)
+            .unwrap_or([0, 1]);
+        line.calibration(self, gate, transition)
+    }
+
     /// Apply the drive calibration using the line's default tone.
     #[track_caller]
     pub fn drive_calibrated(

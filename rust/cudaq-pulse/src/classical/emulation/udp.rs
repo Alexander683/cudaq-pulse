@@ -17,6 +17,11 @@ use crate::{
 };
 
 const TIMING_TAG: u32 = 0x4355_5154;
+const TIMING_BYTES: usize = 12;
+
+mod server;
+
+pub use server::{UdpHandler, UdpServer, serve_udp};
 
 /// Reach an already configured CUDA-Q Realtime service, one UDP packet per request.
 #[doc = include_str!("../../python_links/classical/emulation/UdpChannel.md")]
@@ -116,7 +121,7 @@ fn packet_reply(data: &[u8], round_trip_ns: f64) -> Result<ChannelReply, Error> 
     let end = HEADER_BYTES + response.payload.len();
     // The Python UDP service appends a timing record. Hardware services
     // can pad the answer to a whole wire slot and report no server time.
-    let service_ns = match data.get(end..end + 12) {
+    let service_ns = match data.get(end..end + TIMING_BYTES) {
         Some(timing) if timing[..4] == TIMING_TAG.to_le_bytes() => u64::from_le_bytes(
             timing[4..]
                 .try_into()

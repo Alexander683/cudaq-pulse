@@ -3076,11 +3076,15 @@ def _control_line_facts(
     machine: _MachineModel,
     shifts: Mapping[tuple[str, int], int],
     fine_delays: Mapping[tuple[str, int], float] | None,
+    *,
+    include_drive_fine: bool = False,
 ) -> list[tuple[bool, int, int, int, float]]:
     system = machine._system if machine.controller is None else None
     owners = {} if system is None else system._line_owners
     fine = {
-        key: float(ns) for key, ns in (fine_delays or {}).items() if key[0] == "readout" and ns > 0
+        key: float(ns)
+        for key, ns in (fine_delays or {}).items()
+        if ns > 0 and (include_drive_fine or key[0] == "readout")
     }
     rows: list[tuple[bool, int, int, int, float]] = []
     for role, qudit in sorted({*owners, *shifts, *fine}):

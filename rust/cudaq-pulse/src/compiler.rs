@@ -520,6 +520,18 @@ impl Scheduled {
         crate::export::metadata::random_indices(bytes, &self.target.random_indices)
     }
 
+    /// Read the wire manifest of every classical function the program calls.
+    ///
+    /// The manifest contains dispatch keys, payload schemas, deadlines, and link capacity.
+    pub fn classical_manifest(&self) -> Result<serde_json::Value, Error> {
+        let metadata = self.module.classical_metadata()?;
+        crate::export::metadata::classical_manifest(
+            &metadata,
+            self.target(),
+            &self.target.random_indices,
+        )
+    }
+
     /// Write /1 with the symbolic provenance of this specialization.
     pub fn export_v1_with_role(
         &self,

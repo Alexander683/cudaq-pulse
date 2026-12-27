@@ -1,0 +1,399 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeMap;
+
+use cudaq_pulse::{
+    controller::{
+        DriveLine, DriveLineOptions, LineOptions, ReadoutLine, ReadoutReturnDelay, ReadoutSource,
+    },
+    system::QuantumSystem,
+};
+use serde_json::{Value, json};
+
+#[test]
+fn drive_and_readout_records_match_python_system_files() {
+    let python: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))
+    .unwrap();
+    let drive = [
+        DriveLine::new([0], DriveLineOptions::default()).unwrap(),
+        DriveLine::new(
+            [1],
+            DriveLineOptions {
+                line: LineOptions {
+                    delay_ns: 4.0,
+                    name: Some("ef".into()),
+                    transition: Some([1, 2]),
+                    max_instructions: Some(12),
+                    ..LineOptions::default()
+                },
+                amplitude_scale_rad_per_ns: Some(0.15),
+                max_slew_per_ns: Some(f64::INFINITY),
+                max_frequency_offset_hz: Some(0.0),
+                reaches_moving: true,
+                calibrations: vec![
+                    json!({
+                        "gate": "x90", "transition": [1, 2], "duration_ns": 40.0,
+                        "sigma_ns": 10.0, "amplitude": 0.2, "beta_ns": 0.0, "phase_rad": 0.0,
+                    }),
+                    json!({"gate": "z", "transition": [1, 2], "phase_rad": std::f64::consts::PI}),
+                ],
+                feedback_from: Some(vec![
+                    ReadoutSource::Name("feed".into()),
+                    ReadoutSource::Qudit(1),
+                    ReadoutSource::Name("feed".into()),
+                ]),
+                ..DriveLineOptions::default()
+            },
+        )
+        .unwrap(),
+        DriveLine::new(
+            [2, 3],
+            DriveLineOptions {
+                line: LineOptions {
+                    max_concurrent_tones: 2,
+                    ..LineOptions::default()
+                },
+                ..DriveLineOptions::default()
+            },
+        )
+        .unwrap(),
+        DriveLine::new(
+            [4, 5],
+            DriveLineOptions {
+                line: LineOptions {
+                    name: Some("lab's global".into()),
+                    ..LineOptions::default()
+                },
+                broadcast: true,
+                frequency_hz: Some(5.1e9),
+                ..DriveLineOptions::default()
+            },
+        )
+        .unwrap(),
+    ];
+    let readout = [
+        ReadoutLine::new(
+            [1],
+            LineOptions::default(),
+            Some(ReadoutReturnDelay::Uniform(9.0)),
+        )
+        .unwrap(),
+        ReadoutLine::new(
+            [3, 2],
+            LineOptions {
+                delay_ns: 2.5,
+                max_concurrent_tones: 2,
+                name: Some("feed".into()),
+                transition: Some([0, 2]),
+                max_instructions: Some(16),
+            },
+            Some(ReadoutReturnDelay::PerQudit(BTreeMap::from([(2, 15.0)]))),
+        )
+        .unwrap(),
+        ReadoutLine::new(
+            [4, 5],
+            LineOptions::default(),
+            Some(ReadoutReturnDelay::PerQudit(BTreeMap::from([
+                (4, 8.0),
+                (5, 8.0),
+            ]))),
+        )
+        .unwrap(),
+    ];
+    let lines = json!({
+        "drive_lines": drive.iter().map(DriveLine::as_dict).collect::<Vec<_>>(),
+        "readout_lines": readout.iter().map(ReadoutLine::as_dict).collect::<Vec<_>>(),
+    });
+    assert_eq!(lines["drive_lines"], python["drive_lines"]);
+    assert_eq!(lines["readout_lines"], python["readout_lines"]);
+    assert_eq!(drive[0].qudit(), Some(0));
+    assert_eq!(readout[0].qudit(), Some(1));
+    assert_eq!(drive[2].qudit(), None);
+    assert_eq!(readout[1].qudits(), &[3, 2]);
+    assert_eq!(readout[1].qudit(), None);
+    assert_eq!(
+        readout[1].return_delay_ns(),
+        &BTreeMap::from([(2, 15.0), (3, 0.0)])
+    );
+
+    let qudits = (0..6)
+        .map(|index| {
+            json!({"index": index, "frequency_hz": 5.0e9, "anharmonicity_hz": -2.0e8,
+                   "t1_us": 0.0, "t2_star_us": 0.0})
+        })
+        .collect::<Vec<_>>();
+    let system = QuantumSystem::from_dict(&json!({
+        "format": "cudaq-pulse.system/1",
+        "name": "physical controller lines",
+        "qudits": qudits,
+        "control_system": {"controllers": [lines]},
+    }))
+    .unwrap();
+    for (index, expected) in drive.into_iter().enumerate() {
+        assert_eq!(
+            system.controller_drive_line(0, index).unwrap(),
+            Some(expected)
+        );
+    }
+    for (index, expected) in readout.into_iter().enumerate() {
+        assert_eq!(
+            system.controller_readout_line(0, index).unwrap(),
+            Some(expected)
+        );
+    }
+    assert!(system.controller_drive_line(0, 4).unwrap().is_none());
+    assert!(system.controller_readout_line(1, 0).unwrap().is_none());
+}
+
+#[test]
+fn malformed_physical_lines_are_refused() {
+    for record in [
+        json!(-1),
+        json!({"qudits": [1, true]}),
+        json!({"qudits": [1, 1]}),
+        json!({"qudits": [1, 2], "max_concurrent_tones": 3}),
+        json!({"qudit": 1, "delay_ns": -2}),
+        json!({"qudit": 1, "transition": [2, 1]}),
+        json!({"qudits": [1], "broadcast": true}),
+        json!({"qudits": [1, 2], "frequency_hz": 5e9}),
+        json!({"qudit": 1, "max_slew_per_ns": 0}),
+        json!({"qudit": 1, "max_frequency_offset_hz": "-inf"}),
+        json!({"qudit": 1, "max_instructions": 0}),
+        json!({"qudit": 1, "feedback_from": [-1]}),
+    ] {
+        assert!(DriveLine::from_dict(&record).is_err(), "{record}");
+    }
+    for record in [
+        json!({"qudits": [1, 2], "broadcast": true}),
+        json!({"qudit": 1, "max_slew_per_ns": "inf"}),
+        json!({"qudit": 1, "return_delay_ns": {"2": 8}}),
+        json!({"qudit": 1, "return_delay_ns": -1}),
+    ] {
+        assert!(ReadoutLine::from_dict(&record).is_err(), "{record}");
+    }
+}
+
+#[test]
+fn physical_lines_display_like_python() {
+    let python: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))
+    .unwrap();
+    for (record, expected) in python["drive_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(python["display"]["drive_lines"].as_array().unwrap())
+    {
+        let line = DriveLine::from_dict(record).unwrap();
+        assert_eq!(line.to_string(), expected.as_str().unwrap());
+    }
+    for (record, expected) in python["readout_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(python["display"]["readout_lines"].as_array().unwrap())
+    {
+        let line = ReadoutLine::from_dict(record).unwrap();
+        assert_eq!(line.to_string(), expected.as_str().unwrap());
+    }
+}
+
+#[cudaq_pulse::kernel]
+fn named_readout() -> cudaq_pulse::BuildResult<()> {
+    let carrier = qudit(0)?;
+    let mut line = readout_line_named(&carrier, "r12")?;
+    readout(&mut line, square(40, 0.05)?)?;
+    Ok(())
+}
+
+#[cudaq_pulse::kernel]
+fn default_readout() -> cudaq_pulse::BuildResult<()> {
+    let carrier = qudit(0)?;
+    let mut line = readout_line(&carrier)?;
+    readout(&mut line, square(40, 0.05)?)?;
+    Ok(())
+}
+
+#[test]
+fn named_readout_acquires_a_distinct_probe_without_retuning() {
+    use cudaq_pulse::{CompileOptions, Target, compile};
+
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    let lines = |document: &mut Value, records| {
+        document["control_system"]["controllers"][0]["limits"]["readout_lines"] = records;
+    };
+    lines(
+        &mut document,
+        json!([0, {"qudit": 0, "name": "r12", "transition": [1, 2]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    let compiled = compile(&named_readout(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let mlir = compiled.mlir().unwrap();
+    assert!(mlir.contains("line = 1 : i64"), "{mlir}");
+    assert!(mlir.contains("transition = array<i64: 1, 2>"), "{mlir}");
+    let expected = target.readout_frequencies_hz()[0];
+    let program = compiled.lower(&[]).unwrap();
+    let detail = program.detail().unwrap();
+    assert!(
+        detail
+            .pulses
+            .iter()
+            .any(|pulse| { pulse.qudit == Some(0) && pulse.frequency_hz == Some(expected) })
+    );
+
+    lines(
+        &mut document,
+        json!([{"qudit": 0, "name": "r01"}, {"qudit": 0, "name": "r12", "transition": [1, 2]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    assert!(matches!(
+        default_readout(&target).err(),
+        Some(cudaq_pulse::BuildError::InvalidInput(message)) if message.contains("choose one by name")
+    ));
+
+    lines(
+        &mut document,
+        json!([{"qudit": 0, "name": "r12", "transition": [1, 2]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    let compiled = compile(
+        &default_readout(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        compiled
+            .mlir()
+            .unwrap()
+            .contains("transition = array<i64: 1, 2>")
+    );
+
+    lines(
+        &mut document,
+        json!([{"qudit": 0, "name": "r12", "transition": [5, 6]}]),
+    );
+    let target = Target::from_json(document.to_string()).unwrap();
+    assert!(matches!(
+        named_readout(&target).err(),
+        Some(cudaq_pulse::BuildError::InvalidInput(message)) if message.contains("transition this carrier does not have")
+    ));
+}
+
+#[cudaq_pulse::kernel]
+fn shared_named_readout() -> cudaq_pulse::BuildResult<()> {
+    let mut lines = readout_lines_named("feed")?;
+    let mut first = lines.remove(0);
+    let mut second = lines.remove(0);
+    readout(&mut first, square(40, 0.05)?)?;
+    readout(&mut second, square(60, 0.05)?)?;
+    Ok(())
+}
+
+#[test]
+fn acquiring_a_shared_readout_by_name_keeps_carrier_order() {
+    use cudaq_pulse::{CompileOptions, Target, compile};
+
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    document["layout"] = json!([0, 1]);
+    document["control_system"]["line_owners"] = json!([
+        {"controller": 0, "qudit": 0, "role": "drive"},
+        {"controller": 0, "qudit": 1, "role": "drive"},
+        {"controller": 0, "qudit": 0, "role": "readout"},
+        {"controller": 0, "qudit": 1, "role": "readout"},
+    ]);
+    document["control_system"]["controllers"][0]["limits"]["drive_lines"] = json!([0, 1]);
+    document["control_system"]["controllers"][0]["limits"]["readout_lines"] =
+        json!([{"qudits": [1, 0], "name": "feed", "max_concurrent_tones": 2}]);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let program = compile(
+        &shared_named_readout(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let pulses = program.detail().unwrap().pulses;
+    let durations: BTreeMap<_, _> = pulses
+        .iter()
+        .map(|pulse| (pulse.qudit.unwrap(), pulse.duration_cycles.unwrap()))
+        .collect();
+    assert_eq!(durations, BTreeMap::from([(0, 60), (1, 40)]));
+}
+
+#[cudaq_pulse::kernel]
+fn calibrated_named_drive() -> cudaq_pulse::BuildResult<()> {
+    use cudaq_pulse::Gate;
+
+    let carrier = qudit(0)?;
+    let mut line = drive_line_named(&carrier, "ef")?;
+    let rotation = drive_calibration(&line, Gate::Y90)?;
+    drive_calibrated(&mut line, rotation)?;
+    let phase = drive_calibration(&line, Gate::Z)?;
+    drive_calibrated(&mut line, phase)?;
+    let fallback = drive_calibration(&line, Gate::X90, [0, 1])?;
+    drive_calibrated(&mut line, fallback)?;
+    Ok(())
+}
+
+#[test]
+fn named_drive_calibration_playback_matches_python() {
+    use cudaq_pulse::{CompileOptions, Target, compile, export::sample_waveform};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Case {
+        drive_lines: Value,
+        pulses: Vec<Pulse>,
+    }
+
+    #[derive(Deserialize)]
+    struct Pulse {
+        duration_cycles: i64,
+        frequency_hz: f64,
+        phase_rad: f64,
+        center: [f64; 2],
+    }
+
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../tests/parity/named_drive_calibration.json"
+    ))
+    .unwrap();
+    let target: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/qutrit_second_line.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let mut document = target.clone();
+        document["control_system"]["controllers"][0]["limits"]["drive_lines"] = case.drive_lines;
+        let target = Target::from_json(document.to_string()).unwrap();
+        let program = compile(
+            &calibrated_named_drive(&target).unwrap(),
+            &CompileOptions::default(),
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let detail = program.detail().unwrap();
+        assert_eq!(detail.pulses.len(), case.pulses.len());
+        for (actual, expected) in detail.pulses.iter().zip(case.pulses) {
+            assert_eq!(actual.duration_cycles, Some(expected.duration_cycles));
+            assert!((actual.frequency_hz.unwrap() - expected.frequency_hz).abs() < 1e-6);
+            assert!((actual.phase_rad.unwrap() - expected.phase_rad).abs() < 1e-12);
+            let waveform = detail.waveform(actual.waveform.unwrap()).unwrap();
+            let sampled = sample_waveform(waveform, expected.duration_cycles, 1, 1).unwrap();
+            let center = expected.duration_cycles as usize / 2;
+            assert!((sampled.re[center] - expected.center[0]).abs() < 1e-12);
+            assert!((sampled.im[center] - expected.center[1]).abs() < 1e-12);
+        }
+    }
+}

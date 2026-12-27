@@ -25,7 +25,7 @@ mod numpy;
 mod udp;
 
 pub use numpy::NumpyEmulationRandom;
-pub use udp::UdpChannel;
+pub use udp::{UdpChannel, UdpHandler, UdpServer, serve_udp};
 
 const NOT_READY: i32 = 4;
 

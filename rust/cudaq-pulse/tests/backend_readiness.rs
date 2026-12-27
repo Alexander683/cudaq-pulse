@@ -340,3 +340,44 @@ fn backend_falls_back_to_flat_for_delayed_lines_and_skips_acquisitions() {
         scheduled.duration_cycles().unwrap()
     );
 }
+
+#[test]
+fn flat_export_preserves_fine_delays_of_drive_and_readout_lines() {
+    let target = target(json!({"controllers": [{
+        "drive_lines": [{"qudit": 0, "delay_ns": 0.125}, 1],
+        "readout_lines": [{"qudit": 0, "delay_ns": 0.25}],
+        "max_fine_delay_ns": 0.375,
+    }]}));
+    let scheduled = compile(
+        &reset_with_amplitude(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[Argument::Float(0.2)])
+    .unwrap();
+    let options = ExportOptions::new("", &target);
+    let document: Value =
+        serde_json::from_slice(&scheduled.export_v1(&options, None).unwrap()).unwrap();
+    let lines = document["lines"].as_array().unwrap();
+    let delays: BTreeMap<_, _> = lines
+        .iter()
+        .map(|line| {
+            (
+                (
+                    line["role"].as_str().unwrap(),
+                    line["qudit"].as_i64().unwrap(),
+                ),
+                line["fine_delay_ns"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        delays,
+        BTreeMap::from([
+            (("drive", 0), 0.125),
+            (("drive", 1), 0.0),
+            (("readout", 0), 0.25)
+        ])
+    );
+    assert!(scheduled.export_v2(&options).is_err());
+}

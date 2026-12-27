@@ -64,6 +64,7 @@ ControlSystemInputs options(const cqp_control_system_input &input) {
     throw std::invalid_argument("invalid control-system program budget");
   ControlSystemInputs out{};
   out.clockGHz = input.clock_ghz;
+  out.preserveFineDelayNs = true;
   if (input.max_duration_cycles >= 0)
     out.maxDurationCycles = input.max_duration_cycles;
   for (const auto &row : array(input.lines, input.line_count, "lines")) {

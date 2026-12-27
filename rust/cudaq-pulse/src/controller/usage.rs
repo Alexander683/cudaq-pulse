@@ -99,6 +99,7 @@ impl ControllerUsage {
     }
 
     /// Numeric and source diagnostics in controller usage report order.
+    #[doc = include_str!("../python_links/controller/ControllerUsage/violations.md")]
     pub fn violations(&self) -> Result<Vec<String>, Error> {
         let mut violations = Vec::new();
         for link in &self.links {
@@ -111,6 +112,7 @@ impl ControllerUsage {
     }
 
     /// Whether the available schedule and static summaries fit the reported limits.
+    #[doc = include_str!("../python_links/controller/ControllerUsage/within_limits.md")]
     pub fn within_limits(&self) -> Result<bool, Error> {
         Ok(self.violations()?.is_empty())
     }
