@@ -5,10 +5,20 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use serde_json::{Value, json};
+
+use super::Coupling;
 use crate::{
     formatting::{PythonFloat, PythonString, write_python_tuple},
     simulation::Complex64,
 };
+
+mod circuit;
+mod flux;
+mod pair;
+pub use circuit::TransmonCircuit;
+pub use flux::FluxTuning;
+pub use pair::{ChargeCoupledPair, anchored_charge_coupling_hz};
 
 /// A tuning curve could not be constructed or evaluated.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +39,20 @@ pub enum TuningError {
     NonfiniteValues,
     /// An exchange control requires a unit name.
     MissingUnit,
+    /// A circuit parameter or flux offset is outside its physical range.
+    InvalidFluxParameter(&'static str),
+    /// A frequency falls outside the interval between the two sweet spots.
+    FrequencyOutsideRange(f64),
+    /// The circuit spectrum could not be computed.
+    Spectrum(String),
+    /// A circuit eigensystem requested more or fewer charge-basis levels than available.
+    InvalidLevelCount(usize),
+    /// The pair's charge-coupling strength is nonfinite.
+    NonfiniteChargeCoupling,
+    /// The requested avoided-crossing coupling must be positive and finite.
+    InvalidAnchor,
+    /// The modeled avoided crossing has no usable splitting.
+    DegenerateCrossing,
     /// A requested drive amplitude lies outside the measured curve.
     OutsideTable {
         /// The amplitude on the table's real axis.
@@ -52,6 +76,17 @@ impl fmt::Display for TuningError {
             }
             Self::NonfiniteValues => f.write_str("values must be finite (Hz)"),
             Self::MissingUnit => f.write_str("name the unit of an amplitude, as \"volt\""),
+            Self::InvalidFluxParameter(field) => write!(f, "invalid flux tuning parameter {field}"),
+            Self::FrequencyOutsideRange(hz) => {
+                write!(f, "{} Hz is outside the tuning range", PythonFloat(*hz))
+            }
+            Self::Spectrum(message) => f.write_str(message),
+            Self::InvalidLevelCount(level_count) => {
+                write!(f, "invalid circuit level count {level_count}")
+            }
+            Self::NonfiniteChargeCoupling => f.write_str("charge coupling must be finite"),
+            Self::InvalidAnchor => f.write_str("the measured coupling must be positive and finite"),
+            Self::DegenerateCrossing => f.write_str("the avoided crossing has no usable splitting"),
             Self::OutsideTable {
                 amplitude,
                 minimum,
@@ -300,6 +335,87 @@ impl<T: Copy> CouplingPoint<T> {
             anharmonicities_hz: BTreeMap::new(),
             exchange_hz,
             exchanges_hz: BTreeMap::from([(([0, 1], [1, 0]), exchange_hz)]),
+        }
+    }
+}
+
+/// A coupling control in the form given by the quantum-system file.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CouplingControl {
+    /// An exchange curve with a named amplitude unit.
+    Exchange(ExchangeControl),
+    /// A table of coupling strengths in hertz.
+    Table(Table),
+}
+
+impl CouplingControl {
+    /// Exchange strength in hertz at a signed amplitude.
+    pub fn exchange_at(&self, amplitude: f64) -> Result<f64, TuningError> {
+        self.table().at(amplitude)
+    }
+
+    /// Exchange strength in hertz at an amplitude with a phase.
+    pub fn exchange_at_complex(&self, amplitude: Complex64) -> Result<Complex64, TuningError> {
+        self.table().at_complex(amplitude)
+    }
+
+    fn table(&self) -> &Table {
+        match self {
+            Self::Exchange(control) => &control.table,
+            Self::Table(table) => table,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct SystemCurves {
+    pub(super) qudits: BTreeMap<i64, QuditTuning>,
+    pub(super) controls: BTreeMap<[i64; 2], CouplingControl>,
+}
+
+#[derive(Clone)]
+pub(super) enum QuditTuning {
+    Table(Table),
+    Flux(FluxTuning),
+}
+
+impl SystemCurves {
+    pub(super) fn write(&self, fields: &mut Value, couplings: &[Coupling]) {
+        if !self.qudits.is_empty() {
+            fields["tunings"] = Value::Array(
+                self.qudits
+                    .iter()
+                    .map(|(&qudit, tuning)| match tuning {
+                        QuditTuning::Table(table) => json!({
+                            "qudit": qudit, "kind": "table", "amplitudes": table.amplitudes,
+                            "values": table.values, "source": table.source,
+                        }),
+                        QuditTuning::Flux(flux) => json!({
+                            "qudit": qudit, "kind": "flux", "ec_hz": flux.ec_hz(),
+                            "ej_max_hz": flux.ej_max_hz(), "asymmetry": flux.asymmetry(),
+                            "idle_flux": flux.idle_flux(), "source": flux.source(),
+                        }),
+                    })
+                    .collect(),
+            );
+        }
+        if !self.controls.is_empty() {
+            fields["controls"] = Value::Array(couplings.iter().filter_map(|row| {
+                let mut key = row.qudits;
+                key.sort_unstable();
+                Some(match self.controls.get(&key)? {
+                    CouplingControl::Exchange(control) => json!({
+                        "qudits": row.qudits, "kind": "exchange", "unit": control.unit,
+                        "amplitudes": control.amplitudes(), "exchange_hz": control.exchange_hz(),
+                        "source": control.source(),
+                    }),
+                    CouplingControl::Table(table) => json!({
+                        "qudits": row.qudits, "kind": "table", "amplitudes": table.amplitudes,
+                        "values": table.values, "source": table.source,
+                    }),
+                })
+            }).collect());
         }
     }
 }

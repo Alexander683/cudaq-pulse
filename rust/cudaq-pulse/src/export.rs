@@ -5,18 +5,20 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 
 use crate::{Module, Schedule, Target};
 
 mod expression;
 pub(crate) mod metadata;
+mod unroll;
 mod waveform;
 
 pub use expression::{
     Expression, ExpressionError, ExpressionOp, ExpressionTerm, Scalar, ScalarKind,
     evaluate_expression,
 };
+pub use unroll::{UnrollError, unroll};
 pub use waveform::{
     ShapeKey, Waveform, WaveformError, WaveformSamples, sample_waveform, shape_key, shape_known,
 };
@@ -139,8 +141,9 @@ pub struct ControllerProgram {
     pub controller: Option<BTreeMap<String, serde_json::Value>>,
     /// Symbolic program identifier associated with the export.
     pub program_id: Option<String>,
-    /// Symbol declarations keyed by exported symbol name.
-    #[serde(default)]
+    /// Symbol declarations keyed by exported symbol name. The reader accepts
+    /// named maps and ordered lists of declarations.
+    #[serde(default, deserialize_with = "controller_symbols")]
     pub symbols: BTreeMap<String, serde_json::Value>,
     /// Embedded symbolic programs keyed by program ID.
     #[serde(default)]
@@ -157,6 +160,30 @@ pub struct ControllerProgram {
     /// Tone frame state at the end of the shot.
     #[serde(default, rename = "frame_state")]
     pub final_tones: Vec<Tone>,
+}
+
+fn controller_symbols<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, serde_json::Value>, D::Error> {
+    use serde_json::Value;
+    match Value::deserialize(deserializer)? {
+        Value::Object(entries) => Ok(entries.into_iter().collect()),
+        Value::Array(entries) => {
+            let mut symbols = BTreeMap::new();
+            for entry in entries {
+                let name = entry["symbol"].as_str().ok_or_else(|| {
+                    de::Error::custom("a listed controller symbol needs a symbol name")
+                })?;
+                if symbols.insert(name.to_owned(), entry).is_some() {
+                    return Err(de::Error::custom("a controller symbol name is repeated"));
+                }
+            }
+            Ok(symbols)
+        }
+        _ => Err(de::Error::custom(
+            "expected a controller symbol map or list",
+        )),
+    }
 }
 
 impl ControllerProgram {

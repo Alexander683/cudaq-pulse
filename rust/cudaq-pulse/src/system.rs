@@ -7,9 +7,11 @@ mod cat;
 mod crosstalk;
 mod display;
 pub mod drift;
+mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
 mod register;
+mod registry;
 pub(crate) mod stagger;
 pub mod tuning;
 
@@ -26,16 +28,18 @@ pub use cat::{CatBuffer, CatModel};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
+pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
+pub use registry::{available_quantum_systems, register_quantum_system};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsStr,
-    fmt, fs, io,
+    fmt, io,
     path::Path,
     sync::Arc,
 };
@@ -91,6 +95,8 @@ pub enum SystemError {
     UnknownSystem(String),
     #[doc = include_str!("python_links/system/SystemError/Definition.md")]
     Definition(Vec<Problem>),
+    /// A quantum-system file contains malformed JSON or invalid definitions.
+    FileDefinition(Box<FileDiagnostics>),
     /// The system could not be converted into a compile target.
     Target(crate::TargetError),
     /// The native library rejected a calibration definition.
@@ -103,8 +109,24 @@ impl SystemError {
     pub fn problems(&self) -> &[Problem] {
         match self {
             Self::Definition(problems) => problems,
+            Self::FileDefinition(report) => report.problems(),
             _ => &[],
         }
+    }
+
+    /// The first problem with a source location, when a file supplied it.
+    #[doc = include_str!("python_links/system/SystemError/location.md")]
+    pub fn location(&self) -> Option<LocatedProblem<'_>> {
+        self.located_problems().next()
+    }
+
+    /// Problems located in a system file, in reporting order.
+    pub fn located_problems(&self) -> impl Iterator<Item = LocatedProblem<'_>> {
+        let report = match self {
+            Self::FileDefinition(report) => Some(report.as_ref()),
+            _ => None,
+        };
+        report.into_iter().flat_map(FileDiagnostics::locations)
     }
 }
 
@@ -121,9 +143,10 @@ impl fmt::Display for SystemError {
                 write!(f, "quantum system data must be a mapping, got {input_type}")
             }
             Self::UnknownSystem(spec) => {
-                let names = target::registered_names();
+                let names = available_quantum_systems();
+                let candidates: Vec<_> = names.iter().map(String::as_str).collect();
                 let name = spec.split_once(':').map_or(spec.as_str(), |(name, _)| name);
-                let hint = reader::closest(name, &names).map_or(String::new(), |near| {
+                let hint = reader::closest(name, &candidates).map_or(String::new(), |near| {
                     format!("did you mean {}? ", PythonString(near))
                 });
                 write!(
@@ -135,25 +158,37 @@ impl fmt::Display for SystemError {
             }
             Self::Target(error) => write!(f, "{error}"),
             Self::Native(error) => write!(f, "could not validate calibration definitions: {error}"),
-            Self::Definition(problems) => {
-                const SHOWN: usize = 10;
-                let count = problems.len();
-                let noun = if count == 1 { "problem" } else { "problems" };
-                write!(f, "{count} {noun} in the quantum system definition")?;
-                if count == 0 {
-                    return Ok(());
-                }
-                f.write_str(":")?;
-                for problem in problems.iter().take(SHOWN) {
-                    write!(f, "\n  {problem}")?;
-                }
-                if count > SHOWN {
-                    write!(f, "\n  ... and {} more", count - SHOWN)?;
-                }
-                Ok(())
-            }
+            Self::Definition(problems) => write_problems(
+                f,
+                "the quantum system definition",
+                problems.len(),
+                problems.iter(),
+            ),
+            Self::FileDefinition(report) => report.fmt(f),
         }
     }
+}
+
+fn write_problems(
+    f: &mut fmt::Formatter<'_>,
+    context: impl fmt::Display,
+    count: usize,
+    problems: impl Iterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    const SHOWN: usize = 10;
+    let noun = if count == 1 { "problem" } else { "problems" };
+    write!(f, "{count} {noun} in {context}")?;
+    if count == 0 {
+        return Ok(());
+    }
+    f.write_str(":")?;
+    for problem in problems.take(SHOWN) {
+        write!(f, "\n  {problem}")?;
+    }
+    if count > SHOWN {
+        write!(f, "\n  ... and {} more", count - SHOWN)?;
+    }
+    Ok(())
 }
 
 impl std::error::Error for SystemError {
@@ -161,6 +196,10 @@ impl std::error::Error for SystemError {
         match self {
             Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
+            Self::FileDefinition(report) => report
+                .json
+                .as_ref()
+                .map(|error| error as &(dyn std::error::Error + 'static)),
             Self::Target(error) => Some(error),
             Self::Native(error) => Some(error),
             Self::NoProcessSystem
@@ -616,12 +655,14 @@ enum CompileData {
 #[derive(Clone)]
 pub struct QuantumSystem {
     name: String,
+    factory_reference: bool,
     attribution: String,
     model: SystemModel,
     qudits: BTreeMap<i64, PhysicalQudit>,
     layout: Vec<i64>,
     geometry: SiteGeometry,
     couplings: Vec<Coupling>,
+    tuning_curves: tuning::SystemCurves,
     residual_zz: Vec<ResidualZZ>,
     readout_crosstalk: Vec<ReadoutCrosstalk>,
     dress: bool,
@@ -710,30 +751,34 @@ impl QuantumSystem {
 
     #[doc = include_str!("python_links/system/QuantumSystem/load.md")]
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SystemError> {
-        let data = fs::read(path).map_err(SystemError::Io)?;
-        let value = serde_json::from_slice(&data).map_err(SystemError::Json)?;
-        reader::read(&value)
+        file_diagnostics::read(path.as_ref(), reader::read)
     }
 
     /// Read the system named by `CUDAQ_PULSE_QUANTUM_SYSTEM`.
     ///
-    /// Set it to an embedded preset name or to the path of a system file
-    /// before running the Rust program. An unset or empty variable is an error.
+    /// Set it to a registered name or to the path of a system file before
+    /// running the Rust program. An unset or empty variable is an error.
     pub fn from_env() -> Result<Self, SystemError> {
         let spec = env::var_os(PROCESS_SYSTEM_ENV)
             .filter(|spec| !spec.is_empty())
             .ok_or(SystemError::NoProcessSystem)?;
+        if let Some(result) = spec.to_str().and_then(|name| registry::resolve(name, true)) {
+            return result;
+        }
         Self::from_spec(spec)
     }
 
-    /// Resolve an embedded preset or read a quantum-system file.
+    /// Resolve a registered factory, an embedded preset, or a quantum-system file.
     ///
-    /// An embedded preset takes precedence over a same-named file. All other
-    /// existing files and paths with a `.json` extension use the file reader.
+    /// A registered factory or embedded preset takes precedence over a
+    /// same-named file. Other existing files and `.json` paths use the file reader.
     pub fn from_spec(spec: impl AsRef<OsStr>) -> Result<Self, SystemError> {
         let spec = spec.as_ref();
         let path = Path::new(spec);
         if let Some(name) = spec.to_str() {
+            if let Some(result) = registry::resolve(name, false) {
+                return result;
+            }
             let json_path = path
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
@@ -756,9 +801,9 @@ impl QuantumSystem {
         path: impl AsRef<Path>,
         backends: &[&B],
     ) -> Result<Self, SystemError> {
-        let data = fs::read(path).map_err(SystemError::Io)?;
-        let value = serde_json::from_slice(&data).map_err(SystemError::Json)?;
-        Self::read_with_backends(&value, backends)
+        file_diagnostics::read(path.as_ref(), |value| {
+            Self::read_with_backends(value, backends)
+        })
     }
 
     /// The system's name.
@@ -910,6 +955,27 @@ impl QuantumSystem {
         self.couplings
             .iter()
             .find(|c| c.qudits == [a, b] || c.qudits == [b, a])
+    }
+
+    /// Measured frequency curve for a physical qudit.
+    pub fn qudit_tuning(&self, carrier: i64) -> Option<&tuning::Table> {
+        match self.tuning_curves.qudits.get(&carrier)? {
+            tuning::QuditTuning::Table(table) => Some(table),
+            tuning::QuditTuning::Flux(_) => None,
+        }
+    }
+
+    /// Circuit model for a flux-tunable physical qudit.
+    pub fn qudit_flux_tuning(&self, carrier: i64) -> Option<&tuning::FluxTuning> {
+        match self.tuning_curves.qudits.get(&carrier)? {
+            tuning::QuditTuning::Flux(flux) => Some(flux),
+            tuning::QuditTuning::Table(_) => None,
+        }
+    }
+
+    /// Measured exchange control for a pair, in either order.
+    pub fn coupling_control(&self, a: i64, b: i64) -> Option<&tuning::CouplingControl> {
+        self.tuning_curves.controls.get(&[a.min(b), a.max(b)])
     }
 
     #[doc = include_str!("python_links/system/QuantumSystem/residual_zz.md")]
@@ -1200,6 +1266,14 @@ impl QuantumSystem {
     /// Return the inline definition or registered reference as system-file data.
     #[doc = include_str!("python_links/system/QuantumSystem/as_dict.md")]
     pub fn as_dict(&self) -> Value {
+        if self.factory_reference {
+            let mut fields =
+                json!({"format": SYSTEM_FORMAT, "name": self.name, "layout": self.layout});
+            if let Some(writer) = &self.written_by {
+                fields["written_by"] = json!(writer);
+            }
+            return fields;
+        }
         if let CompileData::Registered {
             layout_explicit,
             ref calibration,
@@ -1253,6 +1327,7 @@ impl QuantumSystem {
         if let Some(control) = &self.control_system {
             fields["control_system"] = target::system_control(control);
         }
+        self.tuning_curves.write(&mut fields, couplings);
         if !self.definitions.is_empty() {
             let definitions: BTreeMap<_, _> = self
                 .definitions

@@ -10,6 +10,10 @@ counted_functions! {
     pub fn cqp_abi_version() -> u32;
     pub fn cqp_build_stamp() -> *const ::std::os::raw::c_char;
     pub fn cqp_last_error() -> *const cqp_error;
+    pub fn cqp_evaluate_classical_cost(
+        input: *const cqp_classical_cost_input,
+        out: *mut cqp_classical_cost_metrics,
+    ) -> cqp_status;
     pub fn cqp_dispatch_key(
         name: *const ::std::os::raw::c_char,
         name_size: usize,
@@ -81,6 +85,7 @@ counted_functions! {
         controller_index: i64,
         out: *mut cqp_buffer,
     ) -> cqp_status;
+    pub fn cqp_module_classical_metadata(module: cqp_module, out: *mut cqp_buffer) -> cqp_status;
     pub fn cqp_sample_waveform(
         nodes: *const cqp_waveform_input_node,
         node_count: usize,

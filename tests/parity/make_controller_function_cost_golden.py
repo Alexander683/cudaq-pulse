@@ -4,12 +4,15 @@
 """Record Python's static resource summary and processor cost evaluation."""
 
 import json
+from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import cudaq_pulse as pulse
 from cudaq_pulse._op_tables import _COUNTED
 from cudaq_pulse._target import export
-from cudaq_pulse.controller import OpCycles
+from cudaq_pulse.controller import ControllerLimitError, OpCycles
+from cudaq_pulse.controller import usage as controller_usage
 
 
 def double(value):
@@ -32,7 +35,51 @@ def accumulate(value: int) -> int:
 def dynamic(value: int) -> int:
     while value > 0:
         value -= 1
+    while value < -1:
+        value += 1
+    while value > 1:
+        value -= 1
+    while value < -2:
+        value += 1
+    while value > 2:
+        value -= 1
+    while value < -3:
+        value += 1
     return value
+
+
+@pulse.classical(max_latency_ns=100, link="controller")
+def estimate(value: int) -> int:
+    for _ in range(5):
+        value += 1
+    return value
+
+
+@pulse.kernel
+def two_calls(q):
+    first = accumulate.submit(5)
+    second = accumulate.submit(6)
+    first.result()
+    second.result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
+@pulse.kernel
+def mixed_calls(q):
+    first = accumulate.submit(5)
+    second = dynamic.submit(6)
+    first.result()
+    second.result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
+@pulse.kernel
+def checked_calls(q):
+    first = estimate.submit(5)
+    second = estimate.submit(6)
+    first.result()
+    second.result()
+    drive(get_drive_line(q), square(20, 0.1))
 
 
 def profile(cost):
@@ -52,22 +99,169 @@ def profile(cost):
     }
 
 
+def feasibility_cases(system):
+    cases = {}
+    unsupported = ["loop", "mul", "compare"]
+    options = {
+        "all operations": ([], False),
+        "unsupported operations": (unsupported, False),
+        "unsupported operations and variable cost": (unsupported, True),
+    }
+    for name, (classes, fixed) in options.items():
+        processor = pulse.Processor(
+            unsupported=classes, fixed_cost_only=fixed, max_concurrent_calls=2
+        )
+        control = pulse.ControlSystem(
+            controllers=[pulse.Controller(processors=[processor], model="FeasibilityBoard")],
+            links={"controller": pulse.Link()},
+        )
+        compiled = pulse.compile(mixed_calls, quantum_system=system, control_system=control)
+        try:
+            report = compiled.lower(system.qudits[0]).controller_usage
+        except ControllerLimitError as error:
+            report = error.usage
+        assert not report.exceeded
+        cases[name] = {
+            "control_system": export(system, control)["control_system"],
+            "unsupported": [kind.value for kind in processor.unsupported],
+            "loops": processor.loops,
+            "fixed_cost_only": processor.fixed_cost_only,
+            "violations": report.violations,
+        }
+    return cases
+
+
+def mixed_report(system):
+    open_link = pulse.Link(slots=2, slot_bytes=32)
+    loose = pulse.ControlSystem(
+        controllers=[pulse.Controller(processors=[pulse.Processor(max_concurrent_calls=2)])],
+        links={"controller": open_link},
+    )
+    lowered = pulse.compile(mixed_calls, quantum_system=system, control_system=loose).lower(
+        system.qudits[0]
+    )
+    processor = pulse.Processor(
+        clock_ghz=0.05,
+        cycles_per_op=OpCycles(add=2, branch=4),
+        unsupported=["loop", "mul", "compare"],
+        fixed_cost_only=True,
+        max_ops_per_function=7,
+        max_ops_total=9,
+        max_state_bytes_per_function=35,
+        max_state_bytes_total=39,
+        max_calls_per_shot=1,
+        max_bytes_per_shot=127,
+    )
+    controllers = [pulse.Controller(model="MixedBoard", processors=[processor])]
+    tight_link = pulse.Link(slots=1, slot_bytes=31)
+    tight = pulse.ControlSystem(controllers=controllers, links={"controller": tight_link})
+    calls = lowered.classical_report()
+    # Apply the tighter bounds to the same schedule so all violations are visible together.
+    snapshot = SimpleNamespace(
+        options=replace(lowered.options, machine=tight._machine),
+        classical=lowered.classical,
+        scheduled=True,
+        quantum_system=system,
+        classical_report=lambda: calls,
+    )
+    report = controller_usage(snapshot)
+    target = pulse.ControlSystem(controllers=controllers, links={"controller": open_link})
+    return {
+        "control_system": export(system, target)["control_system"],
+        "slots": tight_link.slots,
+        "slot_bytes": tight_link.slot_bytes,
+        "violations": report.violations,
+        "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+    }
+
+
+def checked_lowering(system):
+    cases = {}
+    for name, table, limits in (
+        ("accepted", OpCycles(), {"max_concurrent_calls": 2}),
+        (
+            "rejected",
+            OpCycles(add=2, loop=9),
+            {"max_calls_per_shot": 1, "max_bytes_per_shot": 127, "max_concurrent_calls": 1},
+        ),
+    ):
+        processor = pulse.Processor(clock_ghz=0.25, cycles_per_op=table, **limits)
+        control = pulse.ControlSystem(
+            controllers=[pulse.Controller(processors=[processor], model="CheckedBoard")],
+            links={"controller": pulse.Link()},
+        )
+        compiled = pulse.compile(checked_calls, quantum_system=system, control_system=control)
+        try:
+            report = compiled.lower(system.qudits[0]).controller_usage
+        except ControllerLimitError as error:
+            assert name == "rejected"
+            report = error.usage
+            assert tuple(error.violations) == report.violations
+        else:
+            assert name == "accepted"
+        cost = processor.usage(estimate)
+        cases[name] = {
+            "control_system": export(system, control)["control_system"],
+            "violations": report.violations,
+            "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+            "compute_cycles": cost.compute_cycles,
+            "compute_ns": cost.compute_ns,
+            "slack_ns": cost.slack_ns,
+            "op_count": cost.op_count,
+            "state_bytes": cost.state_bytes,
+        }
+    return cases
+
+
 def main():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
     for mode, loops in (("rolled", True), ("unrolled", False)):
         table = OpCycles(add=2, mul=7, branch=4, compare=3, loop=9 if loops else 1)
         processor = pulse.Processor(
-            clock_ghz=0.25, cycles_per_op=table, unsupported=() if loops else ("loop",)
+            clock_ghz=0.25,
+            cycles_per_op=table,
+            unsupported=() if loops else ("loop",),
+            max_ops_per_function=7,
+            max_ops_total=9,
+            max_state_bytes_per_function=35,
+            max_state_bytes_total=39,
+            max_calls_per_shot=1,
+            max_bytes_per_shot=127,
         )
         control = pulse.ControlSystem(
-            controllers=[pulse.Controller(processors=[processor])],
+            controllers=[pulse.Controller(processors=[processor], model="StaticBoard")],
             links={"controller": pulse.Link()},
         )
         usage = processor.usage(accumulate)
+        compiled = pulse.compile(two_calls, quantum_system=system, control_system=control)
+        try:
+            compiled.lower(system.qudits[0])
+        except ControllerLimitError as error:
+            report = error.usage
+        else:
+            raise AssertionError("static processor budgets should be exceeded")
+        processor_usage = report.controllers[0].processors[0]
+        exceeded = [asdict(limit) | {"over": limit.over} for limit in report.exceeded]
+        traffic = {"max_calls_per_shot", "max_bytes_per_shot", "max_concurrent_calls"}
         cases[mode] = {
             "profile": profile(usage.cost),
             "control_system": export(system, control)["control_system"],
+            "static_limits": {
+                key: getattr(processor, key)
+                for key in (
+                    "max_ops_per_function",
+                    "max_ops_total",
+                    "max_state_bytes_per_function",
+                    "max_state_bytes_total",
+                )
+            },
+            "total_cost": {
+                "op_count": processor_usage.op_count,
+                "state_bytes": processor_usage.state_bytes,
+            },
+            "exceeded": exceeded,
+            "static_exceeded": [limit for limit in exceeded if limit["limit"] not in traffic],
             "cost": {
                 key: getattr(usage, key)
                 for key in (
@@ -80,7 +274,13 @@ def main():
                 )
             },
         }
-    data = {"cases": cases, "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost)}
+    data = {
+        "cases": cases,
+        "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost),
+        "feasibility": feasibility_cases(system),
+        "mixed_report": mixed_report(system),
+        "checked_lowering": checked_lowering(system),
+    }
     Path(__file__).with_name("controller_function_cost.json").write_text(
         json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

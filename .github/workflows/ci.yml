@@ -181,6 +181,11 @@ jobs:
             tee "$RUNNER_TEMP/rust-builder-opcodes.log"
           cargo test --locked -p cudaq-pulse --lib kernel_macro_corpus:: -- --nocapture |
             tee "$RUNNER_TEMP/rust-macro-opcodes.log"
+      - name: Check Rust kernel language parity
+        run: >-
+          uv run --no-sync python tools/check-kernel-language.py --strict
+          --builder-log "$RUNNER_TEMP/rust-builder-opcodes.log"
+          --macro-log "$RUNNER_TEMP/rust-macro-opcodes.log"
       - name: Install generator prerequisites
         if: runner.os == 'Linux'
         run: |

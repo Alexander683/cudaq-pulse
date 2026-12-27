@@ -195,6 +195,52 @@ pub mod __rt;
 #[doc = include_str!("python_links/kernel_macro.md")]
 pub use cudaq_pulse_macros::kernel;
 
+/// Derive a [`controller::FunctionCost`] from a scalar Rust classical function.
+///
+/// The argument names a companion function returning the summary. The original
+/// function remains callable with its usual Rust signature. The summary uses
+/// that function's name to identify it in a scheduled call manifest.
+///
+/// Use primitive integer, float, or boolean values with scalar assignments,
+/// arithmetic, comparisons, casts, literal-range `for` loops, and `if` arms.
+/// A branch stores both arms and uses the arm with more operations for the path
+/// count. The first arm wins ties. Each loop charges its counter and jump per
+/// iteration and stores its body once. The summary also counts scalar local
+/// bindings and loop counters. Division and remainder count as division.
+/// Arithmetic on literal sums, differences, and products is folded in the cost
+/// model. The supported subset uses scalar tail returns or a final `return`.
+///
+/// ```
+/// use cudaq_pulse::classical_cost;
+///
+/// #[classical_cost(estimate_cost)]
+/// fn estimate(input: i64) -> i64 {
+///     let mut result = input;
+///     for step in 0..3 {
+///         result += step;
+///     }
+///     result
+/// }
+///
+/// assert_eq!(estimate(5), 8);
+/// assert_eq!(estimate_cost().iteration_count, 3);
+/// ```
+///
+/// ```compile_fail
+/// use cudaq_pulse::classical_cost;
+///
+/// #[classical_cost(count_cost)]
+/// fn count(bound: i64) -> i64 {
+///     let mut total = 0;
+///     for step in 0..bound {
+///         total += step;
+///     }
+///     total
+/// }
+/// ```
+#[cfg(feature = "macros")]
+pub use cudaq_pulse_macros::classical_cost;
+
 /// Check a host condition while recording a kernel.
 ///
 /// Use `?` to return the assertion diagnostic. Format arguments are evaluated
@@ -428,6 +474,8 @@ pub enum Error {
         /// Counts and bounded diagnostics for minimum-pulse violations.
         minimum_pulses: controller::MinimumPulseReport,
     },
+    /// The backend supplied invalid native instruction counts.
+    InvalidBackendInstructionCounts(String),
     /// The schedule or requested policy cannot describe a bounded shot.
     InvalidShotTiming(String),
     /// The schedule cannot be represented in a controller report.
@@ -493,6 +541,22 @@ pub enum Error {
     InvalidBuildStamp,
 }
 
+/// One declared duration that the program cannot satisfy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct TimingProblem<'a> {
+    /// The timing limit and the reason the schedule exceeds it.
+    pub message: &'a str,
+    /// A suggested change that can let the schedule fit.
+    pub fix: &'a str,
+}
+
+impl fmt::Display for TimingProblem<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; {}", self.message, self.fix)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -500,10 +564,10 @@ impl fmt::Display for Error {
                 error,
                 code: ErrorCode::Timing,
             } => {
-                if let Some((kernel, diagnostic)) = error.declared_duration_diagnostic() {
+                if let Some((kernel, problem)) = error.declared_duration_diagnostic() {
                     write!(
                         f,
-                        "kernel '{kernel}' cannot meet a timing it declares:\n  {diagnostic}"
+                        "kernel '{kernel}' cannot meet a timing it declares:\n  {problem}"
                     )
                 } else {
                     error.fmt(f)
@@ -525,6 +589,7 @@ impl fmt::Display for Error {
                     minimum_pulses.violation_count
                 )
             }
+            Self::InvalidBackendInstructionCounts(reason) => f.write_str(reason),
             Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
             Self::UnsupportedControllerReport(reason) => f.write_str(reason),
             Self::InteriorNul { argument, position } => {
@@ -578,6 +643,20 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// Structured problems for declared kernel duration failures.
+    pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
+        match self {
+            Self::Compilation {
+                error,
+                code: ErrorCode::Timing,
+            } => error
+                .declared_duration_diagnostic()
+                .map(|(_, problem)| problem),
+            _ => None,
+        }
+        .into_iter()
+    }
+
     /// Return the frontend diagnostic category.
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -600,6 +679,7 @@ impl Error {
             | Self::UnsupportedReadoutCrosstalk { .. }
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
+            | Self::InvalidBackendInstructionCounts(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
             | Self::InvalidSimulationInput(_)

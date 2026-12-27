@@ -16,6 +16,7 @@
     cqp_definition_from_kernel;
     cqp_dispatch_key;
     cqp_error_code_name;
+    cqp_evaluate_classical_cost;
     cqp_export_controller_v1;
     cqp_export_controller_v1_with_role;
     cqp_export_controller_v2;
@@ -36,6 +37,7 @@
     cqp_module_check_program_limits;
     cqp_module_check_pulse_memory;
     cqp_module_classical_declarations;
+    cqp_module_classical_metadata;
     cqp_module_controller_check;
     cqp_module_detail;
     cqp_module_duration_cycles;

@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Python oracle for file-based system diagnostics checked by Rust."""
+
+import json
+from pathlib import Path
+
+import cudaq_pulse as pulse
+import pytest
+
+FIXTURE = Path(__file__).with_name("fixtures") / "frontend_system_file_diagnostics.json"
+CASES = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
+def test_system_file_diagnostics_match_rust_oracle(tmp_path, case):
+    path = tmp_path / case["filename"]
+    path.write_text(case["text"], encoding="utf-8")
+    with pytest.raises(pulse.QuantumSystemDefinitionError) as caught:
+        pulse.QuantumSystem.load(path)
+
+    error = caught.value
+    assert error.location == error.problems[0]
+    for problem, expected in zip(error.problems, case["problems"], strict=True):
+        assert problem.file == str(path)
+        assert problem.path == expected["path"]
+        assert problem.line == expected["line"]
+        assert problem.column == expected["column"]
+        if "message" in expected:
+            assert problem.message == expected["message"]

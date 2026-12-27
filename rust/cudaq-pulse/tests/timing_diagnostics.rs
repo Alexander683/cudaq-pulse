@@ -3,9 +3,24 @@
 
 use std::error::Error as _;
 
-use cudaq_pulse::{Error, ErrorCode, ErrorKind, Module, NativeError, ReadOptions, ScheduleOptions};
+use cudaq_pulse::{
+    Error, ErrorCode, ErrorKind, Module, NativeError, ReadOptions, ScheduleOptions, TimingProblem,
+};
 
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
+
+fn assert_timing_problems<'a>(
+    problems: impl Iterator<Item = TimingProblem<'a>>,
+    expected: &serde_json::Value,
+) {
+    let expected = expected["problems"].as_array().unwrap();
+    let actual = problems.collect::<Vec<_>>();
+    assert_eq!(actual.len(), expected.len());
+    for (problem, oracle) in actual.into_iter().zip(expected) {
+        assert_eq!(Some(problem.message), oracle["message"].as_str());
+        assert_eq!(Some(problem.fix), oracle["fix"].as_str());
+    }
+}
 
 #[test]
 fn classical_link_slot_overflow_matches_python() {
@@ -127,12 +142,9 @@ fn kernel_limit_cycles_reports_declared_duration_error() {
     assert_eq!(error.kind(), ErrorKind::Timing);
     assert_eq!(error.error_code(), Some(ErrorCode::Timing));
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
-    assert_eq!(
-        error.to_string(),
-        oracle["compile_duration_budget"]["message"]
-            .as_str()
-            .unwrap()
-    );
+    let expected = &oracle["compile_duration_budget"];
+    assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
+    assert_timing_problems(error.timing_problems(), expected);
 }
 
 #[test]
@@ -170,6 +182,7 @@ module @run {
         expected["code"].as_str()
     );
     assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
+    assert_timing_problems(error.timing_problems(), expected);
     let raw = error
         .source()
         .unwrap()
@@ -191,4 +204,5 @@ module @run {
     assert_eq!(error.kind(), ErrorKind::Compilation);
     assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
     assert!(error.to_string().contains("max_program_duration"));
+    assert_eq!(error.timing_problems().count(), 0);
 }

@@ -1325,20 +1325,21 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
                                  size_t count) {
   return capi::protect([&] {
     auto &handle = require(module, "module");
-    auto pipeline = strings(passes, count, "passes");
     std::lock_guard guard(handle.mutex);
+    auto *amplitudeVerification =
+        handle.amplitudeBinding == AmplitudeBinding::Bound
+            ? handle.cache->amplitudeVerification.get()
+            : nullptr;
+    if (amplitudeVerification &&
+        amplitudeVerification->load(std::memory_order_relaxed) && count == 1 &&
+        passes && passes[0] && std::strcmp(passes[0], "pulse-verify") == 0)
+      return;
+    auto pipeline = strings(passes, count, "passes");
     if (handle.decoded.kernelCalls && std::erase(pipeline, "pulse-verify") &&
         pipeline.empty())
       return;
     const bool verifyOnly =
         pipeline.size() == 1 && pipeline.front() == "pulse-verify";
-    auto amplitudeVerification =
-        verifyOnly && handle.amplitudeBinding == AmplitudeBinding::Bound
-            ? handle.cache->amplitudeVerification
-            : nullptr;
-    if (amplitudeVerification &&
-        amplitudeVerification->load(std::memory_order_relaxed))
-      return;
     auto cached = ContextStore::takePipeline(handle.context.get(), pipeline);
     bool build = !cached;
     if (build)
@@ -1359,7 +1360,7 @@ cqp_status cqp_module_run_passes(cqp_module module, const char *const *passes,
                              !handle.decoded.kernelCalls);
     ContextStore::keepPipeline(handle.context.get(), std::move(pipeline),
                                std::move(cached));
-    if (amplitudeVerification)
+    if (verifyOnly && amplitudeVerification)
       amplitudeVerification->store(true, std::memory_order_relaxed);
   });
 }
@@ -1740,6 +1741,28 @@ cqp_status cqp_export_emulator(cqp_module module,
                        /*emulator=*/true);
     selectFlatController(ir, program, controller_index);
     giveBuffer(canonicalJson(emulatorArtifact(std::move(program))), result);
+  });
+}
+
+cqp_status cqp_module_classical_metadata(cqp_module module, cqp_buffer *out) {
+  using namespace controller_export;
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = {};
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    if (auto fn = ir.lookupSymbol<mlir::func::FuncOp>("main");
+        !fn || fn.getNumArguments())
+      throw InvalidValue("classical metadata takes a scheduled module with "
+                         "concrete arguments");
+    Value metadata = Value::Object{
+        {"calls", Value::Array{}},
+        {"links", Value::Object{}},
+        {"manifest", Value::Object{{"format", "cudaq-pulse.call-manifest/1"},
+                                   {"functions", Value::Array{}}}}};
+    addClassicalData(ir, metadata, {}, /*includeExposure=*/false);
+    giveBuffer(canonicalJson(metadata), result);
   });
 }
 

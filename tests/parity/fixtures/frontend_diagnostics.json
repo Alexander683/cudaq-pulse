@@ -23,7 +23,13 @@
   "compile_duration_budget": {
     "kind": "TimingError",
     "code": "timing",
-    "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles"
+    "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles",
+    "problems": [
+      {
+        "message": "kernel 'run' takes 160 cycles, more than max_duration_cycles=100",
+        "fix": "let its operations overlap, shorten them or raise max_duration_cycles"
+      }
+    ]
   },
   "resource_constrained_schedule_block": {
     "kind": "CompilationError",
@@ -34,6 +40,24 @@
     "kind": "CompilationError",
     "code": "control_system",
     "message": "a request of 'f' takes 40 bytes, but a slot of link 0 holds 32"
+  },
+  "record_assertion_location": {
+    "kind": "CompilationError",
+    "code": "kernel_raised",
+    "message": "assertion failed in kernel: need a positive round count",
+    "location": {
+      "path": "asserted_probe",
+      "source": "raise AssertionError(\"need a positive round count\")"
+    }
+  },
+  "compile_waveform_location": {
+    "kind": "CompilationError",
+    "code": "wrong_argument",
+    "message": "gaussian sigma must be positive",
+    "location": {
+      "path": "gaussian_probe",
+      "source": "drive(line, gaussian(40, 0.1, sigma))"
+    }
   },
   "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
   "load_missing_entry": {
@@ -70,6 +94,13 @@
     "kind": "InvalidTypeError",
     "code": null,
     "message": "quantum system data must be a mapping, got list"
+  },
+  "no_process_system": {
+    "kind": "NoProcessQuantumSystemError",
+    "code": null,
+    "message": "CUDAQ_PULSE_QUANTUM_SYSTEM",
+    "location": null,
+    "problems": []
   },
   "unknown_system_name": {
     "kind": "UnknownQuantumSystemError",

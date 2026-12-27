@@ -716,6 +716,15 @@ shared line's qudits in its order (those the program plays at), where the
 ``/1`` export may number them in the order the kernel takes them, and a
 sync names every ``/1`` line of a shared line it joins.
 
+.. lang-only:: rust
+
+   Use ``cudaq_pulse::export::unroll(&program, max_events)`` to flatten a
+   saved concrete ``/2`` document. It expands fixed-period and segmented
+   loops, resolves shared physical line handles, and updates measurement
+   and classical answer references on each iteration. Sample tables use
+   a whole number of samples per controller cycle. The event limit
+   bounds the size of the ``/1`` output.
+
 Where to go next
 ----------------
 

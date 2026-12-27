@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::path::Path;
+use std::{
+    error::Error as _,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use cudaq_pulse::system::{ProblemKind, QuantumSystem, SystemError};
 use serde_json::{Value, json};
@@ -37,10 +42,127 @@ fn system_data_type_matches_python() {
 
     let array_file =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity/systems/problems.json");
-    assert!(matches!(
-        QuantumSystem::load(array_file),
-        Err(SystemError::Definition(problems)) if !problems.is_empty()
+    let error = QuantumSystem::load(array_file).err().unwrap();
+    assert!(matches!(error, SystemError::FileDefinition(_)));
+    assert!(!error.problems().is_empty());
+    assert!(error.location().is_some());
+}
+
+#[test]
+fn file_problem_locations_and_json_diagnostics_match_python() {
+    struct TemporaryDirectory(PathBuf);
+
+    impl Drop for TemporaryDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!(
+        "cudaq-pulse-system-file-diagnostics-{}",
+        std::process::id()
     ));
+    fs::create_dir(&path).unwrap();
+    let directory = TemporaryDirectory(path);
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_system_file_diagnostics.json"
+    ))
+    .unwrap();
+
+    for (name, case) in fixture.as_object().unwrap() {
+        let path = directory.0.join(case["filename"].as_str().unwrap());
+        let text = case["text"].as_str().unwrap();
+        fs::write(&path, text).unwrap();
+        let error = QuantumSystem::load(&path).err().unwrap();
+        let expected = case["problems"].as_array().unwrap();
+        let located = error.located_problems().collect::<Vec<_>>();
+        assert_eq!(error.problems().len(), expected.len(), "{name}: {error}");
+        assert_eq!(located.len(), expected.len(), "{name}: {error}");
+        assert_eq!(error.location(), located.first().copied(), "{name}");
+        let count = expected.len();
+        let noun = if count == 1 { "problem" } else { "problems" };
+        let mut displayed = format!("{count} {noun} in quantum system file {}:", path.display());
+        for (found, oracle) in located.iter().zip(expected) {
+            assert_eq!(found.file, path.as_path(), "{name}");
+            assert_eq!(found.problem.path, oracle["path"], "{name}");
+            assert_eq!(
+                found.line,
+                oracle["line"].as_u64().unwrap() as usize,
+                "{name}"
+            );
+            assert_eq!(
+                found.column,
+                oracle["column"].as_u64().unwrap() as usize,
+                "{name}"
+            );
+            if let Some(message) = oracle["message"].as_str() {
+                assert_eq!(found.problem.message, message, "{name}");
+            }
+            displayed.push_str(&format!(
+                "\n  {}:{}:{}: {}",
+                path.display(),
+                found.line,
+                found.column,
+                found.problem,
+            ));
+        }
+        assert_eq!(error.to_string(), displayed, "{name}");
+        assert_eq!(
+            error
+                .source()
+                .and_then(|source| source.downcast_ref::<serde_json::Error>())
+                .is_some(),
+            serde_json::from_str::<Value>(text).is_err(),
+            "{name}",
+        );
+    }
+
+    let definition =
+        serde_json::from_str::<Value>(fixture["layout"]["text"].as_str().unwrap()).unwrap();
+    let error = QuantumSystem::from_dict(&definition).err().unwrap();
+    assert!(matches!(error, SystemError::Definition(_)));
+    assert!(error.location().is_none());
+    assert_eq!(error.located_problems().count(), 0);
+}
+
+#[test]
+fn unconfigured_process_system_diagnostic_matches_python() {
+    const SYSTEM_ENV: &str = "CUDAQ_PULSE_QUANTUM_SYSTEM";
+    if std::env::var_os(SYSTEM_ENV).is_some_and(|spec| !spec.is_empty()) {
+        // Run in an isolated process so other tests keep their original environment.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "unconfigured_process_system_diagnostic_matches_python",
+            ])
+            .env_remove(SYSTEM_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["no_process_system"];
+    assert_eq!(expected["kind"], "NoProcessQuantumSystemError");
+    let error = QuantumSystem::from_env()
+        .err()
+        .expect("no environment setting");
+    assert!(matches!(error, SystemError::NoProcessSystem));
+    assert!(
+        error
+            .to_string()
+            .contains(expected["message"].as_str().unwrap())
+    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().len(),
+        expected["problems"].as_array().unwrap().len()
+    );
 }
 
 #[test]

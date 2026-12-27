@@ -8,7 +8,7 @@ use std::{
 
 use cudaq_pulse_sys as sys;
 
-use crate::{Error, ErrorKind, Target, check_abi};
+use crate::{Error, ErrorKind, Target, TimingProblem, check_abi};
 
 mod control;
 mod detail;
@@ -84,17 +84,17 @@ impl NativeError {
         crate::ErrorCode::try_from(self.code).ok()
     }
 
-    pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, &str)> {
+    pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, TimingProblem<'_>)> {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
     }
 
-    fn declared_duration_details(diagnostic: &str) -> Option<(&str, &str)> {
-        let (kernel, reason) = diagnostic.strip_prefix("kernel '")?.split_once("' ")?;
-        let (what, _) = reason.split_once("; ")?;
+    fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
+        let (message, fix) = diagnostic.split_once("; ")?;
+        let (kernel, reason) = message.strip_prefix("kernel '")?.split_once("' ")?;
         // Controller max_program_duration uses a different diagnostic and code.
-        let declared_budget = what.starts_with("has max_duration_cycles=")
-            || (what.starts_with("takes ") && what.contains("max_duration_cycles="));
-        declared_budget.then_some((kernel, diagnostic))
+        let declared_budget = reason.starts_with("has max_duration_cycles=")
+            || (reason.starts_with("takes ") && reason.contains("max_duration_cycles="));
+        declared_budget.then_some((kernel, TimingProblem { message, fix }))
     }
 
     pub(crate) fn scheduling_error_code(&self) -> Option<crate::ErrorCode> {
@@ -581,6 +581,16 @@ impl Module {
             sys::cqp_export_emulator(self.raw.as_ptr(), &native, selector, &mut out.0)
         })?;
         crate::export::metadata::finish_emulator(options, out.bytes()?)
+    }
+
+    pub(crate) fn classical_metadata(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Buffer(sys::cqp_buffer {
+            data: ptr::null_mut(),
+            size: 0,
+        });
+        // SAFETY: The module is live and the output buffer is initialized by the call.
+        check_status(unsafe { sys::cqp_module_classical_metadata(self.raw.as_ptr(), &mut out.0) })?;
+        Ok(out.bytes()?.to_vec())
     }
 
     /// Write controller /1 with the symbolic provenance of a specialization.

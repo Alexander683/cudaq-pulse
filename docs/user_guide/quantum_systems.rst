@@ -518,11 +518,12 @@ control does.
 
 .. lang-only:: rust
 
-   The Rust CPU simulator accepts measured frequency and anharmonicity
-   samples as a ``SampledFluxTuning``. Give samples in increasing amplitude
-   order that cover zero and every played amplitude. For a real exchange
-   control, interpolate the exchange in Hz between the measured amplitudes.
-   The example uses the same 4 MHz and 24 MHz endpoints as the Python table.
+   Use ``FluxTuning`` to find the transition frequency and anharmonicity
+   from circuit parameters, or to solve for a flux offset. Supply frequency
+   and anharmonicity samples to the CPU simulator as a ``SampledFluxTuning``.
+   Give samples in increasing amplitude order that cover zero and every
+   played amplitude. For an exchange control, ``Table`` interpolates the
+   exchange in Hz between measured amplitudes.
 
 A tuning gives the qudit's 0-1 frequency in Hz, or the frequency and the
 anharmonicity as a pair (a ``FluxTuning`` gives both); a control gives the
@@ -698,9 +699,10 @@ argument after the colon as its argument:
 .. lang-only:: rust
 
    Rust ships four embedded presets with compile targets and physical qudit
-   descriptions. Resolve any of these names with ``QuantumSystem::from_dict``
-   and optionally supply a layout. For another registered configuration,
-   export it from Python and open the resulting file with ``Target::from_file``.
+   descriptions. Resolve these names with ``QuantumSystem::from_spec`` or
+   use ``QuantumSystem::from_dict`` to supply a layout. Add a process-wide
+   name with ``register_quantum_system``. The factory gets the argument
+   after the colon, and the name can be used as ``CUDAQ_PULSE_QUANTUM_SYSTEM``.
 
 .. code-block:: python
 

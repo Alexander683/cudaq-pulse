@@ -237,14 +237,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert_eq!(flux_options.flux_tunings[0].carrier, 3);
 
-    let exchange_hz = |amplitude: f64| {
-        let [low, high] = [0.0, 0.2];
-        let [idle_hz, high_hz] = [4.0e6, 2.4e7];
-        (low..=high)
-            .contains(&amplitude)
-            .then_some(idle_hz + (high_hz - idle_hz) * (amplitude - low) / (high - low))
-    };
-    assert_eq!(exchange_hz(0.1), Some(1.4e7));
+    use cudaq_pulse::system::tuning::{FluxTuning, Table};
+
+    let flux = FluxTuning::new(1.65e8, 2.6e10, 0.47, 0.5, "")?;
+    let (frequency_hz, _anharmonicity_hz) = flux.at(-0.1)?;
+    assert!((flux.amplitude_for(frequency_hz)? + 0.1).abs() < 1e-9);
+
+    let exchange_tuning = Table::new(vec![0.0, 0.2], vec![4.0e6, 2.4e7], "")?;
+    assert_eq!(exchange_tuning.at(0.1)?, 1.4e7);
     // [/docs:tuning_tables]
 
     // [docs:exchange_control]
@@ -255,7 +255,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exchange = [zero, one, one, zero];
     let initial = [one, zero, zero, zero]; // |01><01|
     let step_ns = 5.0;
-    let coefficients = [0.0, 0.1, 0.2].map(|sample| [TAU * exchange_hz(sample).unwrap() / 1e9]);
+    let frequencies_hz = [
+        exchange_tuning.at(0.0)?,
+        exchange_tuning.at(0.1)?,
+        exchange_tuning.at(0.2)?,
+    ];
+    let coefficients = frequencies_hz.map(|frequency| [TAU * frequency / 1e9]);
     let intervals = coefficients
         .each_ref()
         .map(|amplitudes| CpuInterval::Constant {
@@ -308,6 +313,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let target = system.target()?;
         println!("{} {}", system.name(), target.carrier_count());
     }
+
+    use cudaq_pulse::system::{available_quantum_systems, register_quantum_system};
+
+    register_quantum_system("lab-surface", |_| {
+        QuantumSystem::from_spec("transmon_surface17")
+    })?;
+    let lab = QuantumSystem::from_spec("lab-surface")?;
+    assert_eq!(lab.name(), "lab-surface");
+    assert!(
+        available_quantum_systems()
+            .iter()
+            .any(|name| name == "lab-surface")
+    );
     // [/docs:embedded]
 
     // [docs:measurement_calibration]

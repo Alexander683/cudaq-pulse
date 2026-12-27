@@ -44,6 +44,7 @@ fn controller_link_limits_match_python() {
             ..Default::default()
         };
         let exceeded: Vec<_> = usage.link_limits_exceeded().collect();
+        assert_eq!(usage.limits_exceeded().unwrap(), exceeded);
         let expected = case["exceeded"].as_array().unwrap();
         assert_eq!(exceeded.len(), expected.len(), "{name}");
         for (limit, expected) in exceeded.iter().zip(expected) {

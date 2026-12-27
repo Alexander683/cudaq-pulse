@@ -11,15 +11,16 @@ use std::{
 
 use cudaq_pulse_sys::packed_schema as packed;
 
-use crate::controller::acquisition::AcquisitionTiming;
+use crate::controller::{ControllerUsage, FunctionCost, acquisition::AcquisitionTiming};
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
     BuildInputs, Error, ErrorCode, ErrorKind, EventTable, IrLevel, Kernel, Module, NumericType,
     PackedParameter, ParameterInfo, ScheduleOptions, SpecializationWarning, Target, Time,
-    UnitWarning,
+    TimingProblem, UnitWarning,
 };
 
+mod backend_limits;
 mod idle;
 mod load;
 mod schedule_usage;
@@ -175,6 +176,18 @@ pub enum CompileError {
         /// Recorded Rust source location associated with the diagnostic.
         location: Option<&'static Location<'static>>,
     },
+    /// Classical traffic or supplied static costs exceed controller limits.
+    ControllerUsageLimit {
+        /// Usage assessed for the rejected schedule, including numeric limit records.
+        usage: Box<ControllerUsage>,
+        /// Ordered diagnostic messages from the report.
+        violations: Vec<String>,
+    },
+    /// One or more processor functions have no supplied static cost summary.
+    MissingClassicalCosts {
+        /// Manifest names for which a summary is required.
+        functions: Vec<String>,
+    },
     /// The number of numeric arguments differs from the kernel signature.
     ArgumentCount {
         /// Number of numeric arguments required by the kernel.
@@ -216,15 +229,45 @@ pub enum CompileError {
 }
 
 impl CompileError {
+    /// Location of the recorded Rust operation that triggered the diagnostic.
+    #[doc = include_str!("python_links/CompileError/location.md")]
+    pub const fn location(&self) -> Option<&'static Location<'static>> {
+        match self {
+            Self::Native { location, .. } => *location,
+            _ => None,
+        }
+    }
+
+    /// Structured problems for declared kernel duration failures.
+    pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
+        match self {
+            Self::Native { error, .. } => Some(error),
+            _ => None,
+        }
+        .into_iter()
+        .flat_map(Error::timing_problems)
+    }
+
+    /// Structured usage for a schedule rejected by the classical processor checks.
+    pub fn controller_usage(&self) -> Option<&ControllerUsage> {
+        match self {
+            Self::ControllerUsageLimit { usage, .. } => Some(usage),
+            _ => None,
+        }
+    }
+
     /// Return the category of a compile or kernel argument failure.
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native { error, .. } => error.kind(),
+            Self::ControllerUsageLimit { .. } => ErrorKind::ControllerLimit,
             Self::ArgumentCount { .. }
             | Self::ArgumentType { .. }
             | Self::CarrierCount { .. }
             | Self::DuplicateCarrier { .. } => ErrorKind::InvalidType,
-            Self::InvalidCarrier { .. } => ErrorKind::InvalidValue,
+            Self::InvalidCarrier { .. } | Self::MissingClassicalCosts { .. } => {
+                ErrorKind::InvalidValue
+            }
         }
     }
 
@@ -233,6 +276,7 @@ impl CompileError {
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native { error, .. } => error.error_code(),
+            Self::ControllerUsageLimit { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,
         }
     }
@@ -249,6 +293,12 @@ impl fmt::Display for CompileError {
                 error,
                 location: None,
             } => error.fmt(f),
+            Self::ControllerUsageLimit { violations, .. } => f.write_str(&violations.join("\n")),
+            Self::MissingClassicalCosts { functions } => write!(
+                f,
+                "missing static classical costs for processor functions: {}",
+                functions.join(", ")
+            ),
             Self::ArgumentCount { expected, found } => {
                 write!(f, "kernel needs {expected} arguments, received {found}")
             }
@@ -628,6 +678,33 @@ impl Scheduled {
         crate::controller::report_usage(self, self.target(), observations, costs)
     }
 
+    /// Check the schedule's classical traffic and the supplied static function costs.
+    /// Every processor function needs a summary. Known violations are returned
+    /// with the ordered controller report, including when some summaries are missing.
+    pub fn check_controller_costs(&self, costs: &[FunctionCost]) -> Result<(), CompileError> {
+        let usage = self.controller_usage_with_costs(&[], costs)?;
+        let violations = usage.violations()?;
+        if !violations.is_empty() {
+            return Err(CompileError::ControllerUsageLimit {
+                usage: Box::new(usage),
+                violations,
+            });
+        }
+        let mut missing: Vec<_> = usage
+            .processors
+            .iter()
+            .flat_map(|processor| &processor.functions)
+            .filter(|function| function.static_cost.is_none())
+            .map(|function| function.function.clone())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        Err(CompileError::MissingClassicalCosts { functions: missing })
+    }
+
     /// Read drive, readout, coupling and idle exposure without expanding loops.
     #[doc = include_str!("python_links/compiler/Scheduled/exposure.md")]
     pub fn exposure(
@@ -883,9 +960,31 @@ pub fn compile(
     };
     let module = Module::from_recorded(kernel.packed_words(), &inputs, kernel.name.as_deref())
         .map_err(|error| {
-            let location = match &error {
-                Error::Native(error) => error.packed_word.and_then(|word| kernel.source_at(word)),
-                _ => None,
+            let Error::Native(native) = error else {
+                return CompileError::Native {
+                    error,
+                    location: None,
+                };
+            };
+            let location = native.packed_word.and_then(|word| kernel.source_at(word));
+            // Python reports a rejected sigma literal as a wrong argument to
+            // the kernel operation. Preserve the decoder's original code in
+            // the native diagnostic for callers that inspect the error chain.
+            let rejected_sigma = native.error_code() == Some(ErrorCode::InvalidWaveform)
+                && matches!(
+                    native
+                        .message
+                        .as_deref()
+                        .and_then(|message| message.split_once(" sigma must be positive, got ")),
+                    Some(("gaussian" | "drag" | "tanh_ramp" | "gaussian_square", _))
+                );
+            let error = if rejected_sigma {
+                Error::Compilation {
+                    error: native,
+                    code: ErrorCode::WrongArgument,
+                }
+            } else {
+                Error::Native(native)
             };
             CompileError::Native { error, location }
         })?;
@@ -1146,6 +1245,47 @@ impl CompiledKernel {
         self.lower_placed(arguments, &[])
     }
 
+    /// Lower a concrete call and check the selected controller's drive and
+    /// readout instruction limits using the supplied backend's flat program count.
+    pub fn lower_placed_with_backend<B: crate::backends::Backend>(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+        controller: usize,
+        backend: &B,
+    ) -> Result<Scheduled, CompileError> {
+        let scheduled = self.lower_placed(arguments, carriers)?;
+        if self.check_program_limits {
+            backend_limits::check(&scheduled, controller, backend)?;
+        }
+        Ok(scheduled)
+    }
+
+    /// Lower a concrete call and check the classical limits using supplied costs.
+    /// The additional check is enabled when `check_program_limits` is set.
+    pub fn lower_with_controller_costs(
+        &self,
+        arguments: &[Argument],
+        costs: &[FunctionCost],
+    ) -> Result<Scheduled, CompileError> {
+        self.lower_placed_with_controller_costs(arguments, &[], costs)
+    }
+
+    /// Bind runtime qudits and numeric arguments, schedule the call, and check
+    /// its classical limits using supplied costs when program limits are enabled.
+    pub fn lower_placed_with_controller_costs(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+        costs: &[FunctionCost],
+    ) -> Result<Scheduled, CompileError> {
+        let scheduled = self.lower_placed(arguments, carriers)?;
+        if self.check_program_limits {
+            scheduled.check_controller_costs(costs)?;
+        }
+        Ok(scheduled)
+    }
+
     /// Bind runtime qudits to physical carrier IDs in slot order, bind numeric
     /// arguments and schedule the call. Each slot must use a distinct carrier.
     /// Repeated calls reuse the native module.
@@ -1167,13 +1307,6 @@ impl CompiledKernel {
                 found: carriers.len(),
             });
         }
-        if let Some(slots) = &self.runtime_qudits {
-            for (slot, carrier) in carriers.iter().copied().enumerate() {
-                if slots.carrier_ids.binary_search(&carrier).is_err() {
-                    return Err(CompileError::InvalidCarrier { slot, carrier });
-                }
-            }
-        }
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
                 module: Arc::clone(&self.source),
@@ -1193,7 +1326,7 @@ impl CompiledKernel {
         }
 
         let mut cache = self.specialization_cache();
-        // Cached argument values have already been validated for this kernel.
+        // A cached call already validated these arguments and carriers.
         let cached_index = cache
             .calls
             .iter()
@@ -1209,6 +1342,13 @@ impl CompiledKernel {
                 concrete
             }
         } else {
+            if let Some(slots) = &self.runtime_qudits {
+                for (slot, carrier) in carriers.iter().copied().enumerate() {
+                    if slots.carrier_ids.binary_search(&carrier).is_err() {
+                        return Err(CompileError::InvalidCarrier { slot, carrier });
+                    }
+                }
+            }
             for (second, &carrier) in carriers.iter().enumerate().skip(1) {
                 if let Some(first) = carriers[..second]
                     .iter()

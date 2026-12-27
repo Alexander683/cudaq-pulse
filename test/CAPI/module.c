@@ -89,6 +89,13 @@ static void check_modules(void) {
   assert(strstr((const char *)emulator.data, "\"events\":[]"));
   cqp_buffer_free(emulator);
 
+  cqp_buffer classical = {0};
+  assert(cqp_module_classical_metadata(first, &classical) == CQP_OK);
+  assert(strstr((const char *)classical.data, "\"calls\":[]"));
+  assert(strstr((const char *)classical.data, "\"links\":{}"));
+  assert(strstr((const char *)classical.data, "\"functions\":[]"));
+  cqp_buffer_free(classical);
+
   cqp_event_table events = {0};
   events.size = sizeof(events);
   assert(cqp_module_events(first, 100, &events) == CQP_OK);
@@ -512,6 +519,11 @@ static void check_classical_declarations(void) {
   assert(cqp_export_emulator(source, &options, -1, &emulator) ==
          CQP_ERR_INVALID_VALUE);
   assert(!emulator.data && !emulator.size);
+
+  cqp_buffer metadata = {0};
+  assert(cqp_module_classical_metadata(source, &metadata) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(!metadata.data && !metadata.size);
 
   cqp_classical_declaration_table view = {0};
   assert(cqp_module_classical_declarations(source, &view) == CQP_ERR_ABI);

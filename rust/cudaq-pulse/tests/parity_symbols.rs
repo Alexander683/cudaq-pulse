@@ -111,26 +111,33 @@ pub use cudaq_pulse::system::QuditHandle as Symbol104;
 pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol105;
 pub use cudaq_pulse::system::Register as Symbol106;
 pub use cudaq_pulse::system::ResidualZZ as Symbol107;
-pub use cudaq_pulse::system::drift::ConstantRate as Symbol108;
-pub use cudaq_pulse::system::drift::LogWalk as Symbol109;
-pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol110;
-pub use cudaq_pulse::system::drift::ParameterDrift as Symbol111;
-pub use cudaq_pulse::system::drift::RandomWalk as Symbol112;
-pub use cudaq_pulse::system::drift::Telegraph as Symbol113;
-pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol114;
-pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol115;
-pub use cudaq_pulse::system::tuning::Table as Symbol116;
-pub use cudaq_pulse::units::MS as Symbol117;
-pub use cudaq_pulse::units::NS as Symbol118;
-pub use cudaq_pulse::units::RoundDirection as Symbol119;
-pub use cudaq_pulse::units::S as Symbol120;
-pub use cudaq_pulse::units::Time as Symbol121;
-pub use cudaq_pulse::units::US as Symbol122;
-pub use cudaq_pulse::wire::dispatch_key as Symbol123;
+pub use cudaq_pulse::system::available_quantum_systems as Symbol108;
+pub use cudaq_pulse::system::drift::ConstantRate as Symbol109;
+pub use cudaq_pulse::system::drift::LogWalk as Symbol110;
+pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol111;
+pub use cudaq_pulse::system::drift::ParameterDrift as Symbol112;
+pub use cudaq_pulse::system::drift::RandomWalk as Symbol113;
+pub use cudaq_pulse::system::drift::Telegraph as Symbol114;
+pub use cudaq_pulse::system::register_quantum_system as Symbol115;
+pub use cudaq_pulse::system::tuning::ChargeCoupledPair as Symbol116;
+pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol117;
+pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol118;
+pub use cudaq_pulse::system::tuning::FluxTuning as Symbol119;
+pub use cudaq_pulse::system::tuning::Table as Symbol120;
+pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol121;
+pub use cudaq_pulse::system::tuning::anchored_charge_coupling_hz as Symbol122;
+pub use cudaq_pulse::units::MS as Symbol123;
+pub use cudaq_pulse::units::NS as Symbol124;
+pub use cudaq_pulse::units::RoundDirection as Symbol125;
+pub use cudaq_pulse::units::S as Symbol126;
+pub use cudaq_pulse::units::Time as Symbol127;
+pub use cudaq_pulse::units::US as Symbol128;
+pub use cudaq_pulse::wire::dispatch_key as Symbol129;
 
 #[test]
 fn parity_value_symbols() {
     let _ = cudaq_pulse::CompileError::error_code;
+    let _ = cudaq_pulse::CompileError::location;
     let _ = cudaq_pulse::Error::ClassicalNotReady;
     let _ = cudaq_pulse::Error::error_code;
     let _ = cudaq_pulse::ErrorKind::Compilation;
@@ -241,6 +248,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::Scheduled::segments;
     let _ = cudaq_pulse::compiler::Scheduled::timing;
     let _ = cudaq_pulse::compiler::load;
+    let _ = cudaq_pulse::controller::ControllerUsage::limits_exceeded;
     let _ = cudaq_pulse::controller::FunctionCost::processor_cycles;
     let _ = cudaq_pulse::controller::FunctionCost::runs_on_processor;
     let _ = cudaq_pulse::controller::FunctionCost::total;
@@ -357,6 +365,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::SystemError::InvalidType;
     let _ = cudaq_pulse::system::SystemError::NoProcessSystem;
     let _ = cudaq_pulse::system::SystemError::UnknownSystem;
+    let _ = cudaq_pulse::system::SystemError::location;
     let _ = cudaq_pulse::system::SystemError::problems;
     let _ = cudaq_pulse::system::drift::ConstantRate::per;
     let _ = cudaq_pulse::system::drift::ConstantRate::sigma;
@@ -375,14 +384,47 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::drift::RandomWalk::sigma;
     let _ = cudaq_pulse::system::drift::Telegraph::dwell_time;
     let _ = cudaq_pulse::system::drift::Telegraph::low_fraction;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::a;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::b;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::dressed_spectrum;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::exchange_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::g_c_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::gap_11_02_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::hamiltonian;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::idle_zz_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::j2_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::j_qq_hz;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::level_count;
+    let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::splitting_11_02_hz;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::amplitudes;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::at;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::exchange_hz;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::source;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::unit;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::amplitude_for;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::anharmonicity_at;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::asymmetry;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::ec_hz;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::ej_max_hz;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::frequency_at;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::idle_flux;
+    let _ = cudaq_pulse::system::tuning::FluxTuning::source;
     let _ = cudaq_pulse::system::tuning::Table::amplitudes;
     let _ = cudaq_pulse::system::tuning::Table::source;
     let _ = cudaq_pulse::system::tuning::Table::values;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::anharmonicity_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::asymmetry;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::charge_matrix;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::ec_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::eigensystem;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::ej_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::ej_max_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::f01_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::f12_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::flux_curvature_hz;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::flux_for_f01;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::flux_for_f12;
+    let _ = cudaq_pulse::system::tuning::TransmonCircuit::label;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
     let _ = cudaq_pulse::wire::Request::decode;
@@ -649,6 +691,18 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::controller::LinkUsage| {
         let _ = &record.slots;
     };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_ops_per_function;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_ops_total;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_state_bytes_per_function;
+    };
+    let _ = |record: &cudaq_pulse::controller::ProcessorStaticLimits| {
+        let _ = &record.max_state_bytes_total;
+    };
     let _ = |record: &cudaq_pulse::controller::ProcessorTrafficLimits| {
         let _ = &record.max_bytes_per_shot;
     };
@@ -714,6 +768,12 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::controller::StaticFunctionCost| {
         let _ = &record.unrolled;
+    };
+    let _ = |record: &cudaq_pulse::controller::StaticProcessorCost| {
+        let _ = &record.op_count;
+    };
+    let _ = |record: &cudaq_pulse::controller::StaticProcessorCost| {
+        let _ = &record.state_bytes;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.due_cycles;
@@ -837,6 +897,15 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::system::FluorescenceReadout| {
         let _ = &record.error_1to0;
+    };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.column;
+    };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.file;
+    };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.line;
     };
     let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
         let _ = &record.anharmonicity_hz;

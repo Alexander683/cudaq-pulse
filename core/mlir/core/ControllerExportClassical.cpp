@@ -151,7 +151,7 @@ private:
 } // namespace
 
 void addClassicalData(mlir::ModuleOp module, Value &program,
-                      std::span<const double> depletion) {
+                      std::span<const double> depletion, bool includeExposure) {
   if (!classical::declaresClassicalCalls(module))
     return;
 
@@ -203,7 +203,7 @@ void addClassicalData(mlir::ModuleOp module, Value &program,
 
   auto found = readClassicalCalls(module);
   std::optional<Exposure> exposure;
-  if (found.hasFirstUse)
+  if (includeExposure && found.hasFirstUse)
     exposure.emplace(module, depletion);
   Value::Array calls;
   for (const auto &[name, link, iteration, start, duration, due, taken, use,
@@ -223,7 +223,8 @@ void addClassicalData(mlir::ModuleOp module, Value &program,
         {"deadline_cycles", optional(deadline)},
         {"segment", Value(segment)},
         {"link_name", optional(classical::linkModel(module, link).name)},
-        {"exposed_cycles", use ? optional(exposure->at(start, *use)) : Value{}},
+        {"exposed_cycles",
+         use && exposure ? optional(exposure->at(start, *use)) : Value{}},
     };
     if (owner)
       row.set("controller", Value(*owner));

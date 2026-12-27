@@ -12,6 +12,7 @@ _cqp_control_system_attributes_with_capabilities
 _cqp_definition_from_kernel
 _cqp_dispatch_key
 _cqp_error_code_name
+_cqp_evaluate_classical_cost
 _cqp_export_controller_v1
 _cqp_export_controller_v1_with_role
 _cqp_export_controller_v2
@@ -32,6 +33,7 @@ _cqp_module_check_drive_slew
 _cqp_module_check_program_limits
 _cqp_module_check_pulse_memory
 _cqp_module_classical_declarations
+_cqp_module_classical_metadata
 _cqp_module_controller_check
 _cqp_module_detail
 _cqp_module_duration_cycles
