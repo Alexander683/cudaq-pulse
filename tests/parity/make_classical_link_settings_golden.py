@@ -30,7 +30,9 @@ def main():
         per_controller=True,
     )
     record = {**explicit.cost(), "controllers": [0]}
-    source = json.loads((Path(__file__).with_name("systems") / "oscillator.system.json").read_text())
+    source = json.loads(
+        (Path(__file__).with_name("systems") / "oscillator.system.json").read_text()
+    )
     source["control_system"] = {"controllers": [{}], "links": {"readback": record}}
     control = QuantumSystem.from_dict(source).control_system
     loaded = control.links["readback"]
@@ -38,8 +40,13 @@ def main():
     assert describe(explicit, [0]) == describe(loaded, indices)
 
     errors = {}
-    for field, value in (("fixed_ns", -0.5), ("bytes_per_ns", -1.0), ("feedback_ns", -0.25),
-                         ("slots", 0), ("slot_bytes", 24)):
+    for field, value in (
+        ("fixed_ns", -0.5),
+        ("bytes_per_ns", -1.0),
+        ("feedback_ns", -0.25),
+        ("slots", 0),
+        ("slot_bytes", 24),
+    ):
         try:
             Link(**{field: value})
         except InvalidValueError as error:

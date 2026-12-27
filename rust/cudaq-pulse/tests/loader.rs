@@ -47,6 +47,7 @@ fn timed_load_matches_python_schedule_and_placement() {
     let options = LoadOptions::new("round", target.clock_ghz(), 2);
     let program = load(TIMED, &target, &[2, 0], &options).unwrap();
     assert!(program.carriers().is_empty());
+    assert_eq!(program.qudits(), [0, 2]);
     assert_events(
         &program,
         &[
