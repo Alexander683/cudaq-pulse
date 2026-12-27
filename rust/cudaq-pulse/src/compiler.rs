@@ -83,6 +83,21 @@ pub enum Pass {
     HoistLoopInvariants,
 }
 
+impl fmt::Display for Pass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Verify => "verify",
+            Self::FoldConstants => "fold_constants",
+            Self::RemoveUnused => "remove_unused",
+            Self::MergeWaits => "merge_waits",
+            Self::SimplifyControlFlow => "simplify_control_flow",
+            Self::FoldPhases => "fold_phases",
+            Self::FusePulses => "fuse_pulses",
+            Self::HoistLoopInvariants => "hoist_loop_invariants",
+        })
+    }
+}
+
 impl Pass {
     /// Pass name accepted by the native optimization pipeline.
     pub const fn as_str(self) -> &'static str {

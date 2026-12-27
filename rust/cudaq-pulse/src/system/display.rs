@@ -6,8 +6,8 @@ use std::fmt::{self, Display};
 use serde_json::Value;
 
 use super::{
-    Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, PhysicalQudit, Problem,
-    QuantumSystem, ReadoutChi, ReadoutCrosstalk, ResidualZZ,
+    Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, MeasurementCalibration,
+    PhysicalQudit, Problem, QuantumSystem, ReadoutChi, ReadoutCrosstalk, Register, ResidualZZ,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
 
@@ -16,6 +16,36 @@ impl Display for QuantumSystem {
         let count = self.layout().len();
         let units = if count == 1 { "qudit" } else { "qudits" };
         write!(f, "<QuantumSystem {} ({count} {units})>", self.name())
+    }
+}
+
+impl Display for Register<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Register([")?;
+        for (index, carrier) in self.carriers().iter().enumerate() {
+            let logical = self
+                .system
+                .layout()
+                .iter()
+                .position(|candidate| candidate == carrier)
+                .ok_or(fmt::Error)?;
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{logical}")?;
+        }
+        f.write_str("])")
+    }
+}
+
+impl Display for MeasurementCalibration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "<Calibration {} ({})>",
+            self.name(),
+            self.measurement_run()
+        )
     }
 }
 

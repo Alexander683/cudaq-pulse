@@ -3,6 +3,8 @@
 
 use std::{cmp::Ordering, fmt};
 
+use crate::formatting::{PythonFloat, write_python_tuple};
+
 const INVERSE_PHI: f64 = 0.618_033_988_749_894_9;
 
 /// Invalid bounds, dimensions, tolerance or packed state for a calibration search.
@@ -27,6 +29,22 @@ pub struct GoldenSection {
     fc: f64,
     fd: f64,
     tolerance: f64,
+}
+
+impl fmt::Display for GoldenSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "GoldenSection(lo={}, hi={}, c={}, d={}, fc={}, fd={}, tolerance={})",
+            PythonFloat(self.lo),
+            PythonFloat(self.hi),
+            PythonFloat(self.c),
+            PythonFloat(self.d),
+            PythonFloat(self.fc),
+            PythonFloat(self.fd),
+            PythonFloat(self.tolerance),
+        )
+    }
 }
 
 impl GoldenSection {
@@ -182,6 +200,38 @@ pub struct NelderMead {
     trial: Vec<f64>,
     trial_cost: f64,
     tolerance: f64,
+}
+
+struct FloatTuple<'a>(&'a [f64]);
+
+impl fmt::Display for FloatTuple<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_python_tuple(f, self.0.iter().copied().map(PythonFloat))
+    }
+}
+
+impl fmt::Display for NelderMead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NelderMead(simplex=")?;
+        write_python_tuple(
+            f,
+            self.simplex.iter().map(|vertex| FloatTuple(&vertex.point)),
+        )?;
+        f.write_str(", costs=")?;
+        write_python_tuple(
+            f,
+            self.simplex.iter().map(|vertex| PythonFloat(vertex.cost)),
+        )?;
+        write!(
+            f,
+            ", stage={}, index={}, trial={}, trial_cost={}, tolerance={})",
+            self.stage as u8,
+            self.index,
+            FloatTuple(&self.trial),
+            PythonFloat(self.trial_cost),
+            PythonFloat(self.tolerance),
+        )
+    }
 }
 
 impl NelderMead {

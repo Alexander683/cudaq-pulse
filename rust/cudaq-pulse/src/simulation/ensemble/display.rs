@@ -3,8 +3,17 @@
 
 use std::fmt;
 
-use super::{Measurement, SimulationResult, SweepResult};
+use super::{BranchCoverage, Measurement, SimulationResult, SweepResult};
 use crate::formatting::{PythonFloat, PythonGeneral, PythonTuple};
+
+impl fmt::Display for BranchCoverage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::All => "all",
+            Self::Sampled => "sampled",
+        })
+    }
+}
 
 impl fmt::Display for Measurement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

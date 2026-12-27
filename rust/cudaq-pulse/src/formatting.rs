@@ -105,18 +105,26 @@ pub(crate) struct PythonTuple<'a, T>(pub &'a [T]);
 
 impl<T: fmt::Display> fmt::Display for PythonTuple<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("(")?;
-        for (index, entry) in self.0.iter().enumerate() {
-            if index != 0 {
-                f.write_str(", ")?;
-            }
-            entry.fmt(f)?;
-        }
-        if self.0.len() == 1 {
-            f.write_str(",")?;
-        }
-        f.write_str(")")
+        write_python_tuple(f, self.0.iter())
     }
+}
+
+pub(crate) fn write_python_tuple(
+    f: &mut fmt::Formatter<'_>,
+    entries: impl ExactSizeIterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    let singleton = entries.len() == 1;
+    f.write_str("(")?;
+    for (index, entry) in entries.enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
+        }
+        entry.fmt(f)?;
+    }
+    if singleton {
+        f.write_str(",")?;
+    }
+    f.write_str(")")
 }
 
 /// An optional value using Python's spelling for the missing case.
