@@ -5,7 +5,9 @@ use std::{collections::BTreeMap, time::Duration};
 
 use cudaq_pulse::{
     ClassicalFunction, ClassicalType, IrLevel,
-    classical::emulation::{CallTrace, EmulationResult, InProcess, Transport, UdpChannel},
+    classical::emulation::{
+        CallTrace, EmulationResult, InProcess, LinkSelector, Transport, UdpChannel,
+    },
     controller::LinkUsage,
     export::EventKind,
     simulation::ClassicalHandler,
@@ -114,6 +116,10 @@ fn report_and_channel_display_match_python() {
         min_slack_cycles: Some(12),
         ..numbered.clone()
     };
+    assert_eq!(numbered.selector(), LinkSelector::Id(3));
+    assert_eq!(named.selector(), LinkSelector::Name("log \"écho's\"\\\t"));
+    assert_eq!(numbered.controller, None);
+    assert_eq!(named.controller, Some(1));
     let late = CallTrace {
         function: "decode".into(),
         submit_ns: 0.0,

@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{OpClass, OpCounts, OpCycles};
 use crate::{
     Error, Scheduled, Target,
-    classical::emulation::read_metadata,
+    classical::emulation::{LinkSelector, read_metadata},
     export::ManifestFunction,
     formatting::{PythonOption, PythonString},
 };
@@ -36,12 +36,14 @@ pub struct ControllerUsage {
 
 /// Requests, replies, and reservations for one link or controller instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[doc = include_str!("../python_links/controller/LinkUsage.md")]
 pub struct LinkUsage {
     /// Link ID recorded in the call manifest.
     pub link: i64,
     /// Link name when the control system assigns one.
     pub name: Option<String>,
     /// Controller instance for calls on this link, when recorded.
+    #[doc = include_str!("../python_links/controller/LinkUsage/controller.md")]
     pub controller: Option<usize>,
     /// Number of scheduled calls on the link in one shot.
     #[doc = include_str!("../python_links/controller/LinkUsage/calls_per_shot.md")]
@@ -72,9 +74,9 @@ pub struct LinkUsage {
 impl fmt::Display for LinkUsage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LinkUsage(link=")?;
-        match self.name.as_deref() {
-            Some(name) => write!(f, "{}", PythonString(name))?,
-            None => write!(f, "{}", self.link)?,
+        match self.selector() {
+            LinkSelector::Name(name) => write!(f, "{}", PythonString(name))?,
+            LinkSelector::Id(id) => write!(f, "{id}")?,
         }
         write!(
             f,
@@ -91,6 +93,16 @@ impl fmt::Display for LinkUsage {
     }
 }
 
+impl LinkUsage {
+    /// The configured name of this link, or its numeric ID when unnamed.
+    #[doc = include_str!("../python_links/controller/LinkUsage/selector.md")]
+    pub fn selector(&self) -> LinkSelector<'_> {
+        self.name
+            .as_deref()
+            .map_or(LinkSelector::Id(self.link), LinkSelector::Name)
+    }
+}
+
 /// Functions scheduled on a processor, with observed compute costs when supplied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessorUsage {
@@ -104,13 +116,39 @@ pub struct ProcessorUsage {
     #[doc = include_str!("../python_links/controller/ProcessorUsage/clock_ghz.md")]
     pub clock_ghz: f64,
     /// Classical functions with calls assigned to this processor.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/functions.md")]
     pub functions: Vec<FunctionUsage>,
+}
+
+impl ProcessorUsage {
+    /// Total calls to functions assigned to this processor in one shot.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/calls_per_shot.md")]
+    pub fn calls_per_shot(&self) -> Result<usize, Error> {
+        self.functions
+            .iter()
+            .try_fold(0_usize, |total, row| total.checked_add(row.calls_per_shot))
+            .ok_or(OVERFLOW)
+    }
+
+    /// Total bytes of all requests and answers on this processor in one shot.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/bytes_per_shot.md")]
+    pub fn bytes_per_shot(&self) -> Result<usize, Error> {
+        self.functions
+            .iter()
+            .try_fold(0_usize, |total, row| {
+                let requests = row.request_bytes.checked_mul(row.calls_per_shot)?;
+                let answers = row.answer_bytes.checked_mul(row.calls_per_shot)?;
+                total.checked_add(requests)?.checked_add(answers)
+            })
+            .ok_or(OVERFLOW)
+    }
 }
 
 /// Resource usage of a classical function on one link instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FunctionUsage {
     /// Function name recorded in the call manifest.
+    #[doc = include_str!("../python_links/controller/FunctionUsage/function.md")]
     pub function: String,
     /// Classical link ID used by the function.
     pub link: i64,

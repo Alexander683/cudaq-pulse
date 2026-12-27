@@ -101,6 +101,8 @@ enum ReferenceInput {
 #[derive(Deserialize)]
 struct UsageReference {
     clock_ghz: f64,
+    processor_calls_per_shot: usize,
+    processor_bytes_per_shot: usize,
     cycles_per_op: BTreeMap<String, usize>,
     functions: Vec<FunctionUsage>,
     links: Vec<LinkReference>,
@@ -794,6 +796,8 @@ fn verify_measured_usage(report: &ControllerUsage, oracle: &UsageReference) -> E
     };
     assert_eq!(processor.clock_ghz, oracle.clock_ghz);
     assert_eq!((processor.controller, processor.processor), (0, 0));
+    assert_eq!(processor.calls_per_shot()?, oracle.processor_calls_per_shot);
+    assert_eq!(processor.bytes_per_shot()?, oracle.processor_bytes_per_shot);
     assert!(report.off_board.is_empty());
     for row in &processor.functions {
         let expected = oracle
