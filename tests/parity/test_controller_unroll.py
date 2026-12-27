@@ -290,6 +290,30 @@ def symbolic_probe(qudit: pulse.Qudit, amplitude: float, step: float):
         shift_phase(line.tone, step)
 
 
+@pulse.kernel(unroll_threshold=0)
+def symbolic_vector_probe(qudit: pulse.Qudit, controls: list[float]):
+    line = get_drive_line(qudit)
+    for _ in range(3):
+        drive(line, square(16, controls[0]))
+        shift_phase(line.tone, controls[1])
+
+
+@pytest.mark.parametrize(
+    ("case", "kernel", "arguments"),
+    [
+        ("scalar", symbolic_probe, (0.125, -0.25)),
+        ("vector", symbolic_vector_probe, ([0.125, -0.25],)),
+    ],
+)
+def test_controller_v2_bound_symbol_writer_oracle(case, kernel, arguments):
+    path = Path(__file__).parent / "fixtures" / "controller_v2_roles.json"
+    fixture = json.loads(path.read_bytes())
+    system = pulse.quantum_system(fixture["quantum_system"])
+    scheduled = kernel.lower(system.qudits[1], *arguments)
+    expected = fixture["cases"][case]["expected"]
+    assert canonical(scheduled.export_to_controller(version=2)).decode() == expected
+
+
 def test_bound_symbol_standalone_unroll_oracle():
     path = Path(__file__).parent / "fixtures" / "controller_unroll_symbols.json"
     expected = json.loads(path.read_bytes())
