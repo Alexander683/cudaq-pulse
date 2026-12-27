@@ -48,7 +48,7 @@ status = "pending"
 [constructs.capture_guards]
 python = "A changed global is seen on the next call (guards re-specialize)"
 source = "kernels.rst:1033-1035, kernel/_guard.py"
-rust = "Build-time inputs remain fixed in each kernel. Kernel::rebuild records refreshed host values, and StaticKernelCache reuses compilations by explicit key. The larger Python guard corpus still needs equivalent cases."
+rust = "Kernel::rebuild records refreshed host values. StaticKernelCache uses explicit keys and exposes cumulative compile and eviction counts. Nested amplitude changes and signed zero match the Python packed recordings, with runtime parameters still bound separately. The remaining Python guard cases need equivalent Rust tests."
 status = "pending"
 
 [constructs.durations]

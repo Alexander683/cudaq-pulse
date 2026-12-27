@@ -3,7 +3,7 @@
 
 use std::{collections::VecDeque, fmt, hash::Hash, num::NonZeroUsize};
 
-use super::{CompileError, CompileOptions, CompiledKernel, compile};
+use super::{CacheInfo, CompileError, CompileOptions, CompiledKernel, compile};
 use crate::{BuildError, BuildResult, Kernel, Target};
 
 /// Host inputs that specialize a Rust kernel at recording time.
@@ -59,6 +59,9 @@ pub struct StaticKernelCache<'a, T: Eq + Hash, F> {
     capacity: NonZeroUsize,
     record: F,
     calls: VecDeque<(Static<T>, CompiledKernel)>,
+    hits: usize,
+    misses: usize,
+    evictions: usize,
 }
 
 impl<'a, T, F> StaticKernelCache<'a, T, F>
@@ -80,7 +83,26 @@ where
             capacity,
             record,
             calls: VecDeque::new(),
+            hits: 0,
+            misses: 0,
+            evictions: 0,
         }
+    }
+
+    /// Return the number of cached programs and the cumulative activity of this cache.
+    pub fn cache_info(&self) -> CacheInfo {
+        CacheInfo {
+            size: self.calls.len(),
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+            capacity: self.capacity.get(),
+        }
+    }
+
+    /// Drop cached compilations and preserve the cumulative counters.
+    pub fn cache_clear(&mut self) {
+        self.calls.clear();
     }
 
     /// Reuse a compiled kernel or record and compile the new host inputs.
@@ -89,6 +111,7 @@ where
     /// Failed recordings and compiles leave the existing cache entries available.
     pub fn compile(&mut self, inputs: Static<T>) -> Result<&CompiledKernel, StaticCompileError> {
         if let Some(index) = self.calls.iter().position(|(key, _)| key == &inputs) {
+            self.hits += 1;
             if index != 0 {
                 let retained = self.calls.remove(index).expect("a matching index exists");
                 self.calls.push_front(retained);
@@ -102,8 +125,10 @@ where
                 )));
             }
             let compiled = compile(&kernel, &self.options).map_err(StaticCompileError::Compile)?;
+            self.misses += 1;
             if self.calls.len() == self.capacity.get() {
                 self.calls.pop_back();
+                self.evictions += 1;
             }
             self.calls.push_front((inputs, compiled));
         }

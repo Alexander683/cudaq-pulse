@@ -1230,3 +1230,13 @@ default, keyword-only, ``*args`` and ``**kwargs`` parameters. Any other
 Python call, such as ``math.sin`` or ``len``, is evaluated at trace time on
 concrete values; if one of them calls a ``cudaq_pulse`` op, say through
 ``map``, the error names the op and the call.
+
+.. lang-only:: rust
+
+   A recorded kernel keeps the host values it used when it was built.
+   Pass changing host inputs as a ``Static<T>`` key to ``StaticKernelCache`` to
+   record and compile a specialization for each distinct key. Include every
+   host value that affects the recording, and use float bits if signed zero
+   distinguishes two values. Runtime parameters still bind when you lower the
+   compiled kernel. ``cache_info()`` reports activity and ``cache_clear()``
+   releases the cached compilations while retaining the running totals.

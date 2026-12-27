@@ -320,18 +320,18 @@ struct ConcreteSchedule {
 type CachedCall = (Vec<ArgumentKey>, ConcreteSchedule);
 const CACHE_CAPACITY: usize = 8;
 
-/// Statistics for the concrete schedules cached by a compiled Rust kernel.
+/// Statistics for cached kernel specializations or concrete schedules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CacheInfo {
-    /// The number of schedules currently held.
+    /// The number of entries currently held.
     pub size: usize,
-    /// Calls that reused a cached schedule.
+    /// Calls that reused a cached entry.
     pub hits: usize,
-    /// Concrete specializations built successfully on cache misses.
+    /// Specializations built successfully on cache misses.
     pub misses: usize,
-    /// Schedules removed to make space for more recent calls.
+    /// Entries removed to make space for more recent calls.
     pub evictions: usize,
-    /// The maximum number of schedules held.
+    /// The maximum number of entries held.
     pub capacity: usize,
 }
 
