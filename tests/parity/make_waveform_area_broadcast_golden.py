@@ -20,6 +20,14 @@ def rotate_on_broadcast(a, chosen):
 
 
 @pulse.kernel
+def rotate_selected_shapes(a, chosen):
+    line = get_drive_line(a, line="shared")
+    drive(line, square(40, area=1.0, tone=line.tone, qudit=chosen))
+    drive(line, cosine(40, area=1.0, tone=line.tone, qudit=chosen))
+    drive(line, tanh_ramp(40, area=1.0, tone=line.tone, qudit=chosen))
+
+
+@pulse.kernel
 def rotate_in_expanded_loop(a, chosen):
     line = get_drive_line(a, line="shared")
     envelope = gaussian(40, area=2.0, tone=line.tone, qudit=chosen)
@@ -164,6 +172,7 @@ def fixture(shared_scale, rates=(0.5, 0.6, 0.7)):
         "subset_rejected": subset_rejected,
         "combined": {"count": len(combined), "drive": combined[0]},
         "selected": describe_drives(rotate_selected.lower(qudits[0], qudits[1])),
+        "selected_shapes": describe_drives(rotate_selected_shapes.lower(qudits[0], qudits[1]), 1),
     }
 
 

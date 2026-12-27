@@ -34,6 +34,21 @@ def named(q):
 
 
 @pulse.kernel
+def retarget_shapes(q):
+    line = get_drive_line(q)
+    alternate = line.tones[(1, 2)]
+    square_area = square(40, area=0.5, tone=alternate)
+    cosine_area = cosine(40, area=0.5, tone=alternate)
+    ramp_area = tanh_ramp(40, area=0.5, tone=alternate)
+    drive(line, square_area)
+    drive(line, square_area, tone=alternate)
+    drive(line, cosine_area)
+    drive(line, cosine_area, tone=alternate)
+    drive(line, ramp_area)
+    drive(line, ramp_area, tone=alternate)
+
+
+@pulse.kernel
 def wrong_carrier(a, b):
     line = get_drive_line(a)
     drive(get_drive_line(b), gaussian(40, area=1.0, tone=line.tone))
@@ -167,6 +182,7 @@ def fixture():
         "retargeted": runs,
         "named_system": named_source,
         "named": samples(named.lower(machine.qudits[0])),
+        "retargeted_shapes": samples(retarget_shapes.lower(carrier)),
         "expanded": samples(expanded_feedback.lower(carrier, system.qudits[1], False)),
         "rejected": rejected,
     }

@@ -20,6 +20,7 @@ struct Fixture {
     retargeted: Vec<Run>,
     named_system: serde_json::Value,
     named: Vec<Pulse>,
+    retargeted_shapes: Vec<Pulse>,
     expanded: Vec<Pulse>,
     rejected: BTreeMap<String, String>,
 }
@@ -81,6 +82,22 @@ fn named() {
     let mut destination = drive_line_named(&carrier, "ef")?;
     let waveform = gaussian_area_with_sigma(&source, 40, 10.0, 0.5)?;
     drive(&mut destination, waveform)?;
+}
+
+#[kernel]
+fn retarget_shape(envelope: AreaEnvelope) {
+    let carrier = qudit(0)?;
+    let mut line = drive_line(&carrier)?;
+    let alternate = transition_tone(&carrier, LineRole::Drive, [1, 2])?;
+    let waveform = area_pulse_with_tone(
+        &line,
+        alternate,
+        envelope,
+        AreaLength::Fixed(40.into()),
+        0.5,
+    )?;
+    drive(&mut line, waveform)?;
+    drive_with_tone(&mut line, waveform, alternate)?;
 }
 
 #[kernel]
@@ -151,6 +168,29 @@ fn tone_and_same_carrier_named_line_retargeting_match_python() -> Result<(), Box
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let export = ExportOptions::new(system.name(), &target);
     check_pulses(&program, &export, &fixture.sample_indices, &fixture.named)?;
+    Ok(())
+}
+
+#[test]
+fn area_envelope_family_uses_the_selected_transition_tone() -> Result<(), Box<dyn Error>> {
+    let fixture = fixture()?;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let export = ExportOptions::new(system.name(), &target);
+    let shapes = [
+        AreaEnvelope::Square,
+        AreaEnvelope::Cosine,
+        AreaEnvelope::TanhRamp,
+    ];
+    assert_eq!(fixture.retargeted_shapes.len(), shapes.len() * 2);
+    for (shape, expected) in shapes
+        .into_iter()
+        .zip(fixture.retargeted_shapes.chunks_exact(2))
+    {
+        let kernel = retarget_shape(&target, shape)?;
+        let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        check_pulses(&program, &export, &fixture.sample_indices, expected)?;
+    }
     Ok(())
 }
 

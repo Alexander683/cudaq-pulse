@@ -23,6 +23,7 @@ struct Fixture {
     subset_rejected: Option<String>,
     combined: RepeatedCase,
     selected: Vec<Case>,
+    selected_shapes: Vec<Case>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -60,6 +61,15 @@ fn rotate_on_broadcast(selected: i64) {
         AreaLength::Fixed(40.into()),
         2.0,
     )?;
+    drive(&mut line, waveform)?;
+}
+
+#[kernel]
+fn rotate_selected_shape(envelope: AreaEnvelope) {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut line = broadcast_drive_line(&[a, b])?;
+    let waveform = area_pulse_for_qudit(&line, &b, envelope, AreaLength::Fixed(40.into()), 1.0)?;
     drive(&mut line, waveform)?;
 }
 
@@ -249,6 +259,31 @@ fn combined_broadcast_area_keeps_each_rate_through_loops_and_choices()
         let selected =
             compile(&rotate_selected(&target)?, &CompileOptions::default())?.lower(&[])?;
         check_drives(&selected, &export, &fixture.selected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn area_envelope_family_selects_the_broadcast_calibration() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+        "../../../tests/parity/waveform_area_broadcast.json"
+    ))?;
+    for fixture in fixtures {
+        let system = QuantumSystem::from_dict(&fixture.system)?;
+        let target = system.target()?;
+        let export = ExportOptions::new(system.name(), &target);
+        let shapes = [
+            AreaEnvelope::Square,
+            AreaEnvelope::Cosine,
+            AreaEnvelope::TanhRamp,
+        ];
+        assert_eq!(fixture.selected_shapes.len(), shapes.len());
+        for (shape, case) in shapes.into_iter().zip(fixture.selected_shapes) {
+            let kernel = rotate_selected_shape(&target, shape)?;
+            let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+            check_drives(&program, &export, &[case])?;
+        }
     }
     Ok(())
 }
