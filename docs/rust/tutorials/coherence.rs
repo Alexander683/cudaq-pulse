@@ -7,7 +7,7 @@ use cudaq_pulse::{
     Argument, BuildError, BuildResult, CompileOptions, CompiledKernel, DriveCalibration, Expr,
     Gate, GateCalibration, NS, NumericType, Param, Target, US, compile, kernel,
     simulation::{
-        Complex64, CpuProgramOptions, SimOptions, SweepResult, qubit_gate_metrics, simulate,
+        Complex64, CpuProgramOptions, SimOptions, SweepResult, simulate, simulate_for_gate_metrics,
         simulate_sweep,
     },
 };
@@ -379,24 +379,24 @@ fn transmons() -> Result<(), Box<dyn std::error::Error>> {
         dt_ns: Some(0.05),
         ..options
     };
-    let zero = Complex64::default();
-    let one = Complex64::new(1.0, 0.0);
-    let ideal_x = [[zero, one], [one, zero]];
-    let gate = qubit_gate_metrics(&x_gate, &gate_options, ideal_x, 0.0)?;
-    println!("error {:.2e}, leakage {:.2e}", gate.error, gate.leakage);
-    for (label, probability) in ["X", "Y", "Z"].into_iter().zip(gate.pauli_errors) {
+    let gate = simulate_for_gate_metrics(&x_gate, &gate_options)?;
+    let gate_error = gate.gate_error(Gate::X)?;
+    let leakage = gate.leakage()?;
+    println!("error {gate_error:.2e}, leakage {leakage:.2e}");
+    let pauli = gate.pauli_error(Gate::X)?;
+    for (label, probability) in &pauli {
         println!("{label}: {probability:.2e}");
     }
     // [/docs:gate_error]
 
     // [docs:gate_process]
     docs_snippets::region("gate_process"); // docs:hide
-    let survival = 1.0 - gate.leakage;
-    let process = survival - gate.pauli_errors.iter().sum::<f64>();
+    let survival = 1.0 - leakage;
+    let process = survival - pauli.values().sum::<f64>();
     let error = 1.0 - (2.0 * process + survival) / 3.0;
     println!("F_pro {process:.6}, 1 - F {error:.2e}");
     // [/docs:gate_process]
-    assert!((process - gate.process_fidelity).abs() < 1e-12);
+    assert!((error - gate_error).abs() < 1e-12);
 
     // [docs:gate_sweep]
     docs_snippets::region("gate_sweep"); // docs:hide
@@ -414,7 +414,7 @@ fn transmons() -> Result<(), Box<dyn std::error::Error>> {
     let mut errors = Vec::with_capacity(amplitudes.len());
     for amplitude in amplitudes {
         let program = flip.lower(&[Argument::Float(amplitude)])?;
-        errors.push(qubit_gate_metrics(&program, &gate_options, ideal_x, 0.0)?.error);
+        errors.push(simulate_for_gate_metrics(&program, &gate_options)?.gate_error(Gate::X)?);
     }
     let (best, error) = errors
         .iter()
@@ -437,7 +437,6 @@ fn transmons() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let idle = compile(&idle(&target)?, &compile_options)?.lower(&[])?;
-    let tone_hz = target.qudit_frequencies_hz()[0];
     // Dressed values after moving the physical qudit 100 kHz above calibration.
     let moved_hz = 3_885_068_863.657_022;
     let moved = SimOptions {
@@ -449,6 +448,7 @@ fn transmons() -> Result<(), Box<dyn std::error::Error>> {
         ..gate_options
     };
     let half = Complex64::new(FRAC_1_SQRT_2, 0.0);
+    let zero = Complex64::default();
     let reported = simulate(
         &idle,
         &SimOptions {
@@ -460,14 +460,14 @@ fn transmons() -> Result<(), Box<dyn std::error::Error>> {
     let phase = coherence.imaginary.atan2(coherence.real);
     let rounded = (phase * 1000.0).round() / 1000.0 + 0.0;
     println!("as simulate reports it: {rounded:+.3} rad");
-    let radians_per_ns = TAU * (moved_hz - tone_hz) * 1e-9;
-    let idle_turn = radians_per_ns * idle.duration()?.as_nanoseconds();
+    let one = Complex64::new(1.0, 0.0);
     let identity = [[one, zero], [zero, one]];
-    let waited = qubit_gate_metrics(&idle, &moved, identity, idle_turn)?;
-    println!("the wait against the identity: error {:.2e}", waited.error);
-    let x_turn = radians_per_ns * x_gate.duration()?.as_nanoseconds();
-    let x_moved = qubit_gate_metrics(&x_gate, &moved, ideal_x, x_turn)?;
-    println!("X at +100 kHz: error {:.2e}", x_moved.error);
+    let waited = simulate_for_gate_metrics(&idle, &moved)?;
+    let error = waited.gate_error(identity)?;
+    println!("the wait against the identity: error {error:.2e}");
+    let x_moved = simulate_for_gate_metrics(&x_gate, &moved)?;
+    let error = x_moved.gate_error(Gate::X)?;
+    println!("X at +100 kHz: error {error:.2e}");
     // [/docs:gate_drift]
 
     Ok(())
