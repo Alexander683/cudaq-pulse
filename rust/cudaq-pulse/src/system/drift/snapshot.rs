@@ -16,6 +16,8 @@ use crate::{
     },
 };
 
+mod simulation;
+
 /// A drift law to bind to one calibrated parameter.
 #[derive(Clone, Debug)]
 #[non_exhaustive]

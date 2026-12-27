@@ -311,6 +311,73 @@ fn drifted_truth_matches_the_python_system_without_changing_the_compile_target()
     Ok(())
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn drifted_simulation_uses_true_frequencies_with_the_same_recorded_ramsey_pulses()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::f64::consts::PI;
+
+    use cudaq_pulse::{
+        CompileOptions, compile, kernel,
+        simulation::{CpuProgramOptions, SimOptions},
+    };
+
+    #[kernel]
+    fn ramsey() {
+        let mut control = drive_line(&qudit(0)?)?;
+        let half_pi = square(40, PI / 40.0)?;
+        drive(&mut control, half_pi)?;
+        wait(&mut control, 2000)?;
+        drive(&mut control, half_pi)?;
+    }
+
+    let reference = nested_fixture().guide;
+    let calibrated = QuantumSystem::from_dict(&serde_json::json!({
+        "name": "drift-probe",
+        "model": {"kind": "transmon"},
+        "qudits": [{
+            "index": 0, "frequency_hz": reference.calibrated[0], "anharmonicity_hz": -184e6,
+            "t1_us": 0.0, "t2_star_us": 0.0,
+            "drive": {"kind": "microwave", "amplitude_scale_rad_per_ns": 1.0}
+        }]
+    }))?;
+    let target = calibrated.target()?;
+    let program = compile(&ramsey(&target)?, &CompileOptions::default())?.lower(&[])?;
+    let drift = Drift::new(
+        [(
+            DriftParameter::Qudit(0, QuditParameter::FrequencyHz),
+            DriftLaw::OrnsteinUhlenbeck {
+                sigma: 200e3,
+                correlation_time: S.checked_scale(10.0)?,
+            },
+        )],
+        5,
+    )?;
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            drive_scale_rad_per_ns: &[1.0],
+            ..Default::default()
+        },
+        shots_count: Some(400),
+        dt_ns: Some(0.25),
+        seed: Some(5),
+        ..Default::default()
+    };
+    for index in [0, 20, 47, 90] {
+        let [seconds, _, _, _, expected] = reference.points[index];
+        let snapshot = drift.at(&calibrated, &S.checked_scale(seconds)?)?;
+        let result = snapshot.simulate(&program, &options)?;
+        let excited = result.level_population(0, 1).unwrap();
+        assert!(
+            (excited - expected).abs() < 1e-5,
+            "{seconds} s: {excited} vs {expected}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn brownian_walks_and_constant_rate_match_python_in_any_order() {
     let reference = nested_fixture();
