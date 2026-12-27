@@ -790,13 +790,25 @@ fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
     if !kernel.broadcast_drive_lines.is_empty() {
         return true;
     }
-    let mut saw_drive = false;
+    let mut drive_count = 0;
+    let mut square = None;
+    let mut square_drives = 0;
+    let mut multiple_squares = false;
     for &(start, _) in &kernel.sources {
         match kernel.words[start] & packed::OPCODE_MASK {
-            packed::OP_DRIVE if !saw_drive => saw_drive = true,
+            packed::OP_DRIVE => {
+                drive_count += 1;
+                // The drive's second payload word is the waveform ID.
+                if square == Some(kernel.words[start + 2]) {
+                    square_drives += 1;
+                }
+            }
+            packed::OP_WF_SQUARE => {
+                // The square's first payload word is its result ID.
+                multiple_squares |= square.replace(kernel.words[start + 1]).is_some();
+            }
             packed::OP_ALLOC_DRIVE
             | packed::OP_ALLOC_READOUT
-            | packed::OP_WF_SQUARE
             | packed::OP_WF_GAUSSIAN
             | packed::OP_READOUT
             | packed::OP_SYNC
@@ -807,6 +819,9 @@ fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
             | packed::OP_NUM_BINARY
             | packed::OP_NUM_CAST => {}
             _ => return true,
+        }
+        if square_drives > 1 || (multiple_squares && drive_count > 1) {
+            return true;
         }
     }
     false
@@ -875,8 +890,9 @@ pub fn compile(
     };
     let specialize = !parameters.is_empty() || kernel.slot_count > 0;
     // Specialization already folds and erases unused operations. A straight
-    // line program with no phase changes and at most one drive cannot match
-    // the remaining default Pulse rewrites after that canonicalization.
+    // line program with no phase changes and at most one square drive
+    // cannot match the remaining default Pulse rewrites after that
+    // canonicalization.
     let simple_binding =
         specialize && options.passes == DEFAULT_PASSES && !binding_needs_pulse_rewrites(kernel);
     let selected_passes = if simple_binding {
