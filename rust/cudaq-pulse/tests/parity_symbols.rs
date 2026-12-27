@@ -308,6 +308,16 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::gpu::GpuRuntimeError::DeviceUnavailable;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::Load;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::SupportNotBuilt;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsResult::gate_error;
+    let _ = cudaq_pulse::simulation::GateMetricsResult::leakage;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsResult::pauli_error;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsSweep::gate_error;
+    let _ = cudaq_pulse::simulation::GateMetricsSweep::leakage;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsSweep::pauli_error;
     let _ = cudaq_pulse::simulation::SimulationResult::code_state;
     let _ = cudaq_pulse::system::CatModel::alpha;
     let _ = cudaq_pulse::system::CatModel::buffer;
