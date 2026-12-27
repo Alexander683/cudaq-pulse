@@ -46,11 +46,12 @@ jobs:
         run: |
           uv run --no-sync python tests/parity/make_system_model_spectra_golden.py
           uv run --no-sync python tests/parity/make_controller_scalar_settings_golden.py
-          git diff --exit-code -- tests/parity/system_model_spectra.json tests/parity/controller_scalar_settings.json
+          uv run --no-sync python tests/parity/make_system_description_metadata_golden.py
+          git diff --exit-code -- tests/parity/system_model_spectra.json tests/parity/controller_scalar_settings.json tests/parity/system_description_metadata.json
           uv run --no-sync python tools/check-rust-parity.py --strict
       - name: Verify the Rust model, controller, and loader batch
         working-directory: rust
         run: |
           cargo fmt --all --check
-          cargo clippy --locked -p cudaq-pulse --test system_model_spectra --test system_model_display --test controller_scalar_settings --test loader --test parity_symbols -- -D warnings
-          cargo test --locked -p cudaq-pulse --test system_model_spectra --test system_model_display --test controller_scalar_settings --test loader --test system_corpus --test parity_symbols
+          cargo clippy --locked -p cudaq-pulse --test system_model_spectra --test system_model_display --test system_description_metadata --test controller_scalar_settings --test loader --test parity_symbols -- -D warnings
+          cargo test --locked --no-fail-fast -p cudaq-pulse --test system_model_spectra --test system_model_display --test system_description_metadata --test controller_scalar_settings --test loader --test system_corpus --test parity_symbols
