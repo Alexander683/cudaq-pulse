@@ -28,7 +28,9 @@ pub fn dispatch_key(name: &str) -> Result<u32, Error> {
 /// Which fields of the function signature a payload carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Part {
+    /// Fields in a request's argument payload.
     Arguments,
+    /// Fields in a response's result payload.
     Results,
 }
 
@@ -41,42 +43,61 @@ impl Part {
     }
 }
 
-/// Scalar storage of one wire field, also used for arrays and bit strings.
+/// Type of the host-side elements used to pack or unpack a wire field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scalar {
+    /// Unsigned 8-bit elements, also used as one byte per bit for packed fields.
     U8,
+    /// Signed 32-bit integer elements.
     I32,
+    /// Signed 64-bit integer elements.
     I64,
+    /// 32-bit floating-point elements.
     F32,
+    /// 64-bit floating-point elements.
     F64,
 }
 
 /// Borrowed values for encoding. Bit fields use one byte per bit.
 #[derive(Clone, Copy, Debug)]
 pub enum Field<'a> {
+    /// Bytes, or one byte per bit for a bit-packed field.
     U8(&'a [u8]),
+    /// Signed 32-bit integer elements.
     I32(&'a [i32]),
+    /// Signed 64-bit integer elements.
     I64(&'a [i64]),
+    /// 32-bit floating-point elements.
     F32(&'a [f32]),
+    /// 64-bit floating-point elements.
     F64(&'a [f64]),
 }
 
 /// Owned values read from an encoded payload.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// Bytes, with bit-packed values expanded to one byte per bit.
     U8(Vec<u8>),
+    /// Signed 32-bit integer elements.
     I32(Vec<i32>),
+    /// Signed 64-bit integer elements.
     I64(Vec<i64>),
+    /// 32-bit floating-point elements.
     F32(Vec<f32>),
+    /// 64-bit floating-point elements.
     F64(Vec<f64>),
 }
 
 /// The native type and bounds of one field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldType {
+    /// Native wire type ID, which distinguishes scalar, array, and packed types.
     pub type_id: u8,
+    /// Type of the host-side elements accepted or returned by this schema.
     pub scalar: Scalar,
+    /// Encoded payload bytes occupied by this field, after bit packing.
     pub size_bytes: u32,
+    /// Element count passed to pack or unpack, counting each bit individually.
     pub num_elements: u32,
 }
 
@@ -220,6 +241,7 @@ impl Schema {
         })
     }
 
+    /// Return the selected argument or result field types in signature order.
     pub fn fields(&self, part: Part) -> &[FieldType] {
         match part {
             Part::Arguments => &self.arguments,
@@ -301,18 +323,26 @@ impl Schema {
 /// A request header and its already packed payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request<'a> {
+    /// Dispatch key identifying the classical function.
     pub dispatch_key: u32,
+    /// Request identifier used to correlate the response.
     pub request_id: u32,
+    /// Timestamp carried in the request header.
     pub timestamp: u64,
+    /// Encoded argument payload following the header.
     pub payload: &'a [u8],
 }
 
 /// A response header and its already packed payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Response<'a> {
+    /// Handler status code, with zero indicating success.
     pub status: i32,
+    /// Identifier of the request this response answers.
     pub request_id: u32,
+    /// Timestamp carried in the response header.
     pub timestamp: u64,
+    /// Encoded result payload following the header, when present.
     pub payload: &'a [u8],
 }
 

@@ -13,14 +13,18 @@ use crate::{
 /// Executed operation paths for one function in the call manifest.
 #[derive(Clone, Copy, Debug)]
 pub struct OperationObservations<'a> {
+    /// Function name as it appears in the program's call manifest.
     pub function: &'a str,
+    /// Operation counts measured for each observed execution path.
     pub paths: &'a [OpCounts],
 }
 
 /// Scheduled classical traffic and measured paths through Rust callbacks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ControllerUsage {
+    /// Traffic and slot usage for each link instance with scheduled calls.
     pub links: Vec<LinkUsage>,
+    /// Function usage grouped by the assigned controller and processor.
     pub processors: Vec<ProcessorUsage>,
     /// Calls whose link has no resolved processor assignment.
     pub off_board: Vec<FunctionUsage>,
@@ -29,47 +33,76 @@ pub struct ControllerUsage {
 /// Requests, replies, and reservations for one link or controller instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LinkUsage {
+    /// Link ID recorded in the call manifest.
     pub link: i64,
+    /// Link name when the control system assigns one.
     pub name: Option<String>,
+    /// Controller instance for calls on this link, when recorded.
     pub controller: Option<usize>,
+    /// Number of scheduled calls on the link in one shot.
     pub calls_per_shot: usize,
+    /// Sum of the scheduled submit durations in controller clock cycles.
     pub busy_cycles: i64,
+    /// Maximum concurrent slot reservations, from submit until the answer is due
+    /// with a minimum reservation of one cycle.
     pub peak_slots_used: i64,
+    /// Number of slots configured for the link.
     pub slots: usize,
+    /// Largest request or answer size in bytes among calls on this link.
     pub largest_message_bytes: usize,
+    /// Capacity of one configured link slot in bytes.
     pub slot_bytes: usize,
+    /// Sum of request and answer sizes for every scheduled call in one shot.
     pub bytes_per_shot: usize,
+    /// Smallest difference between an answer's first use and its due cycle,
+    /// when at least one call has a known first-use cycle.
     pub min_slack_cycles: Option<i64>,
 }
 
 /// Functions scheduled on a processor, with observed compute costs when supplied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessorUsage {
+    /// Index into the target's controllers.
     pub controller: usize,
+    /// Index into the controller's processors.
     pub processor: usize,
+    /// Processor clock frequency in GHz used to convert cycles to nanoseconds.
     pub clock_ghz: f64,
+    /// Classical functions with calls assigned to this processor.
     pub functions: Vec<FunctionUsage>,
 }
 
 /// Resource usage of a classical function on one link instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FunctionUsage {
+    /// Function name recorded in the call manifest.
     pub function: String,
+    /// Classical link ID used by the function.
     pub link: i64,
+    /// Controller instance for these calls, when recorded.
     pub controller: Option<usize>,
+    /// Number of calls to this function on this link instance in one shot.
     pub calls_per_shot: usize,
+    /// Encoded request size in bytes recorded in the manifest.
     pub request_bytes: usize,
+    /// Encoded answer size in bytes recorded in the manifest.
     pub answer_bytes: usize,
+    /// Maximum latency in nanoseconds from the manifest's latency budget.
     pub max_latency_ns: Option<f64>,
+    /// Compute cost when a processor was resolved and at least one path was observed.
     pub observed: Option<ObservedFunctionCost>,
 }
 
 /// The most expensive observed path using the assigned processor's cost table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservedFunctionCost {
+    /// Number of observed execution paths evaluated using the cost table.
     pub paths: usize,
+    /// Operation counts for the highest-cost path.
     pub operations: OpCounts,
+    /// Estimated processor cycles for the highest-cost path.
     pub compute_cycles: u128,
+    /// Estimated duration of those processor cycles in nanoseconds.
     pub compute_ns: f64,
 }
 
