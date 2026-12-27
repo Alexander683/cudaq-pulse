@@ -22,43 +22,57 @@ pub struct ReadOptions<'a> {
 /// Replacement for a named value in a loaded function.
 #[derive(Clone, Copy, Debug)]
 pub enum LoadValue<'a> {
+    /// A floating-point value.
     Float(f64),
+    /// An integer value.
     Integer(i64),
+    /// Real waveform samples at one sample per program cycle.
     WaveformSamples(&'a [f64]),
 }
 
 /// A value type retained by the native entry loader.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoadedArgumentKind {
+    /// A remaining floating-point argument.
     Float,
+    /// A remaining waveform argument.
     Waveform,
 }
 
 /// One named argument remaining after the entry loader folds schedule inputs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoadedArgument {
+    /// Argument name from the module.
     pub name: String,
+    /// Type of value the argument accepts.
     pub kind: LoadedArgumentKind,
 }
 
 /// Load one entry from a verified module and apply its overrides.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadOptions<'a> {
+    /// Name of the entry function to load.
     pub entry: &'a str,
+    /// Program clock rate on the target in gigahertz.
     pub clock_ghz: f64,
+    /// Number of physical carriers on the target.
     pub qudit_count: i64,
     /// Optional schedule policy for an entry that is not already timed.
     pub schedule: Option<&'a str>,
+    /// Copy called functions into the loaded module.
     pub copy_called_functions: bool,
+    /// Replacement values keyed by argument name.
     pub values: &'a [(&'a str, LoadValue<'a>)],
     /// Minimum, nominal, and maximum classical latency in nanoseconds.
     pub latencies: &'a [(&'a str, [f64; 3])],
+    /// Classical dispatch key overrides keyed by function name.
     pub dispatch_keys: &'a [(&'a str, i64)],
     /// Pairs of IDs present in the source module and on the target.
     pub link_ids: &'a [(i64, i64)],
 }
 
 impl<'a> LoadOptions<'a> {
+    /// Create load options for the named entry and target, with no overrides.
     pub fn new(entry: &'a str, clock_ghz: f64, qudit_count: i64) -> Self {
         Self {
             entry,
@@ -180,6 +194,7 @@ impl Module {
         Self::from_raw(out, "swap loaded calibration definitions")
     }
 
+    /// Load the selected entry and apply its overrides in an independently owned module.
     pub fn load_function(&self, options: &LoadOptions<'_>) -> Result<Self, Error> {
         let values = options
             .values

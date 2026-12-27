@@ -15,9 +15,13 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/Detail.md")]
 pub struct Detail {
+    /// Program clock rate in gigahertz.
     pub clock_ghz: f64,
+    /// Controller lines indexed by [`Pulse::line`].
     pub lines: Vec<DetailLine>,
+    /// Drive, readout, and probe occurrences in controller walk order.
     pub pulses: Vec<Pulse>,
+    /// Acquisition windows associated with the probe occurrences.
     pub acquisitions: Vec<Acquisition>,
     waveforms: Vec<Option<Waveform>>,
 }
@@ -32,16 +36,22 @@ impl Detail {
 /// A line in the schedule's controller walk.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DetailLine {
+    /// Role of the line in the controller walk.
     pub role: String,
+    /// Physical carrier ID, if bound.
     pub qudit: Option<i64>,
+    /// Runtime carrier slot index, if the line was allocated from a slot.
     pub slot: Option<i64>,
 }
 
 /// The operation that produces a pulse envelope on a control line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PulseKind {
+    /// A waveform on a drive line.
     Drive,
+    /// A readout pulse with an associated measurement.
     Readout,
+    /// A probe pulse that can anchor separate acquisition windows.
     Probe,
 }
 
@@ -51,14 +61,23 @@ pub enum PulseKind {
 pub struct Pulse {
     /// Original event index in the controller walk.
     pub index: usize,
+    /// The operation that produced the pulse.
     pub kind: PulseKind,
+    /// Index into [`Detail::lines`], when the pulse is associated with a line.
     pub line: Option<usize>,
+    /// Physical carrier ID, if bound.
     pub qudit: Option<i64>,
+    /// Iteration of each enclosing loop, in outermost-first order.
     pub iteration: Vec<i64>,
+    /// Start of the pulse in program cycles, when known.
     pub start_cycles: Option<i64>,
+    /// Pulse duration in program cycles, when known.
     pub duration_cycles: Option<i64>,
+    /// Tone frequency at the pulse start in hertz, when known.
     pub frequency_hz: Option<f64>,
+    /// Tone phase at the pulse start in radians, when known.
     pub phase_rad: Option<f64>,
+    /// Envelope index accepted by [`Detail::waveform`], if one is present.
     pub waveform: Option<usize>,
 }
 
@@ -70,13 +89,16 @@ pub struct Acquisition {
     pub probe: usize,
     /// The measurement number in kernel order.
     pub index: i64,
+    /// Window start relative to the probe start, in program cycles.
     pub offset_cycles: Option<i64>,
     /// When the input opens the window, in program cycles. Scheduled details
     /// include the detector return delay where the quantum system specifies one.
     pub window_start_cycles: Option<i64>,
+    /// Acquisition window length in program cycles, when known.
     pub window_cycles: Option<i64>,
     /// Detector assigned to the acquired carrier by a single-controller target.
     pub detector: Option<i64>,
+    /// Index of the integration weights in [`Detail::waveform`].
     pub weights: usize,
     /// One row of discriminator coefficients per level, in I, Q, offset order.
     pub levels: Vec<[f64; 3]>,

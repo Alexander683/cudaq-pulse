@@ -11,9 +11,13 @@ use crate::Error;
 /// Role of an allocated channel in the scheduled site tree.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SiteLineRole {
+    /// A drive channel for a physical carrier.
     Drive,
+    /// A readout channel for a physical carrier.
     Readout,
+    /// A coupling channel for a physical carrier.
     Coupling,
+    /// A channel that moves carriers between sites.
     Move,
 }
 
@@ -36,16 +40,26 @@ pub enum SiteKind {
     /// A blocking classical reply boundary.
     Barrier,
     /// A counted loop with its trip count and body in the site table.
-    Loop { trips: i64, body: Range<usize> },
+    Loop {
+        /// Number of iterations.
+        trips: i64,
+        /// Range of site table entries in the loop body.
+        body: Range<usize>,
+    },
     /// A conditional region with the two arms in the site table.
     Branch {
+        /// Range of entries in the true arm.
         then_arm: Range<usize>,
+        /// Range of entries in the false arm.
         else_arm: Range<usize>,
     },
     /// A move with its carriers and the source and destination sites.
     Move {
+        /// Physical carrier IDs of the moved carriers, when known.
         qudits: Vec<Option<i64>>,
+        /// Source site index for each moved carrier, when known.
         from_sites: Vec<Option<i64>>,
+        /// Destination site index for each moved carrier, when known.
         to_sites: Vec<Option<i64>>,
     },
 }
@@ -78,7 +92,9 @@ pub struct Site {
 /// An owned site table in preorder. Its lines and operations outlive the module.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SiteTree {
+    /// Lines referenced by the operations in this tree.
     pub lines: Vec<SiteLine>,
+    /// Scheduled operations in preorder, including nested sites.
     pub sites: Vec<Site>,
 }
 
@@ -86,7 +102,9 @@ pub struct SiteTree {
 /// each tone update. The amount is absent for other sites and unknown values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackendTree {
+    /// The underlying site tree with line and timing information.
     pub sites: SiteTree,
+    /// One optional tone amount per site, in hertz for frequency and radians for phase.
     pub tone_amounts: Vec<Option<f64>>,
 }
 
