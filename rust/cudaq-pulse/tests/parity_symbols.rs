@@ -249,6 +249,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::Scheduled::timing;
     let _ = cudaq_pulse::compiler::load;
     let _ = cudaq_pulse::controller::ControllerUsage::limits_exceeded;
+    let _ = cudaq_pulse::controller::ControllerUsage::violations;
+    let _ = cudaq_pulse::controller::ControllerUsage::within_limits;
     let _ = cudaq_pulse::controller::FunctionCost::processor_cycles;
     let _ = cudaq_pulse::controller::FunctionCost::runs_on_processor;
     let _ = cudaq_pulse::controller::FunctionCost::total;
