@@ -327,6 +327,37 @@ impl Module {
         Self::from_raw(out, "specialize module")
     }
 
+    pub(crate) fn amplitude_argument(&self) -> Result<Option<(usize, usize)>, Error> {
+        let mut index = -1;
+        let mut plays = 0;
+        // SAFETY: The module and writable outputs live through the call.
+        check_status(unsafe {
+            sys::cqp_module_amplitude_argument(self.raw.as_ptr(), &mut index, &mut plays)
+        })?;
+        Ok(usize::try_from(index).ok().map(|index| (index, plays)))
+    }
+
+    pub(crate) fn rebind_amplitude(
+        &self,
+        previous: f64,
+        replacement: f64,
+        expected_plays: usize,
+    ) -> Result<Option<Self>, Error> {
+        let mut out = ptr::null_mut();
+        // SAFETY: The module and writable output slot live through the call.
+        // A non-null result is an independently owned module.
+        check_status(unsafe {
+            sys::cqp_module_rebind_amplitude(
+                self.raw.as_ptr(),
+                previous,
+                replacement,
+                expected_plays,
+                &mut out,
+            )
+        })?;
+        Ok(ptr::NonNull::new(out).map(|raw| Self { raw }))
+    }
+
     /// Place the runtime qudits on a copy, retaining its numeric arguments.
     pub(crate) fn place_qudits(
         &self,
