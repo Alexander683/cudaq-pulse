@@ -587,6 +587,7 @@ impl Scheduled {
     /// Read the scheduled instances of classical calls in program order.
     ///
     /// Each occurrence includes its request dispatch key, iteration and timing.
+    #[doc = include_str!("python_links/Scheduled/classical_report.md")]
     pub fn classical_report(&self) -> Result<Vec<crate::export::ClassicalReportEntry>, Error> {
         let mut report = self
             .module
