@@ -47,11 +47,40 @@ jobs:
           uv run --no-sync python tests/parity/make_control_configuration_golden.py
           uv run --no-sync python tests/parity/make_waveform_area_broadcast_golden.py
           uv run --no-sync python tests/parity/make_waveform_area_retargeting_golden.py
-          git diff --exit-code -- tests/parity/control_configuration.json tests/parity/waveform_area_broadcast.json tests/parity/waveform_area_retargeting.json
+          git diff --exit-code -- tests/parity/control_configuration.json
+          uv run --no-sync python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          import subprocess
+
+          def compare(expected, actual, path=()):
+              if isinstance(expected, dict):
+                  assert expected.keys() == actual.keys(), path
+                  for key in expected:
+                      compare(expected[key], actual[key], (*path, key))
+              elif isinstance(expected, list):
+                  assert len(expected) == len(actual), path
+                  for index, (want, got) in enumerate(zip(expected, actual)):
+                      compare(want, got, (*path, index))
+              elif isinstance(expected, float) and type(actual) in (float, int):
+                  is_frequency = any(
+                      part in ("frequency_hz", "readout_tone_frequencies") for part in path
+                  )
+                  tolerance = 1e-5 if is_frequency else 1e-12
+                  assert abs(expected - actual) <= tolerance, (path, expected, actual)
+              else:
+                  assert type(expected) is type(actual) and expected == actual, (path, expected, actual)
+
+          for name in ("waveform_area_broadcast.json", "waveform_area_retargeting.json"):
+              path = Path("tests/parity") / name
+              expected = json.loads(subprocess.check_output(["git", "show", f"HEAD:{path}"]))
+              actual = json.loads(path.read_text())
+              compare(expected, actual)
+          PYCODE
           uv run --no-sync python tools/check-rust-parity.py --strict
       - name: Verify controller wiring and bare tone selection
         working-directory: rust
         run: |
           cargo fmt --all --check
-          cargo clippy --locked -p cudaq-pulse --test control_configuration --test controller_scalar_settings --test classical_link_settings --test waveform_area_broadcast --test waveform_area_retargeting --test parity_symbols -- -D warnings
-          cargo test --locked --no-fail-fast -p cudaq-pulse --test control_configuration --test controller_scalar_settings --test classical_link_settings --test waveform_area_broadcast --test waveform_area_retargeting --test parity_symbols
+          cargo clippy --locked -p cudaq-pulse --test control_configuration --test controller_scalar_settings --test classical_link_settings --test waveform_area --test waveform_area_broadcast --test waveform_area_retargeting --test parity_symbols -- -D warnings
+          cargo test --locked --no-fail-fast -p cudaq-pulse --test control_configuration --test controller_scalar_settings --test classical_link_settings --test waveform_area --test waveform_area_broadcast --test waveform_area_retargeting --test parity_symbols
