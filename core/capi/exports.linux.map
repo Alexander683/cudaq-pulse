@@ -61,6 +61,7 @@
     cqp_module_readout_signals;
     cqp_module_rebind_amplitude;
     cqp_module_resolve_definitions;
+    cqp_module_root_event_count;
     cqp_module_run_passes;
     cqp_module_schedule;
     cqp_module_schedule_with_placed;

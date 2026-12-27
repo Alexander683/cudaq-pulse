@@ -780,6 +780,7 @@ module {
         let target = system.target().unwrap();
         let options = LoadOptions::new("shot", target.clock_ghz(), 2);
         let inline = load(RETAINED_READOUTS.as_bytes(), &target, &[0, 1], &options).unwrap();
+        assert_eq!(inline.metrics().op_count, 2_000_001);
         let expected = inline.shot_timing(&ShotTimingOptions::default()).unwrap();
         assert_eq!(expected.readouts, 2_000_001);
         assert_eq!(expected.depletion.as_nanoseconds(), 400.0);
@@ -796,6 +797,11 @@ module {
         retained.module = Arc::new(raw);
         let events = retained.events(-1).unwrap();
         assert_eq!(events.layout, crate::EventLayout::Calls);
+        assert_eq!(events.root_operation_count(), 1_000_001);
+        assert_eq!(
+            retained.module.root_operation_count().unwrap(),
+            events.root_operation_count()
+        );
         let counts = readouts(&events, false).unwrap().counts;
         assert_eq!(counts.get(&(Some(0), 0)), Some(&1));
         assert_eq!(counts.get(&(Some(1), 1)), Some(&2_000_000));

@@ -469,6 +469,19 @@ impl Module {
         check_status(status)?;
         copy_event_table(&table, &storage)
     }
+
+    pub(crate) fn root_operation_count(&self) -> Result<usize, Error> {
+        let mut count = 0;
+        let mut available = 0;
+        // SAFETY: The module is live and both output pointers are writable.
+        check_status(unsafe {
+            sys::cqp_module_root_event_count(self.raw.as_ptr(), &mut count, &mut available)
+        })?;
+        if available == 0 {
+            return Ok(self.events(-1)?.root_operation_count());
+        }
+        Ok(count)
+    }
 }
 
 fn qudit_placement(

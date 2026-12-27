@@ -101,6 +101,11 @@ static void check_modules(void) {
   assert(cqp_module_events(first, 100, &events) == CQP_OK);
   assert(events.root_end == 0);
   cqp_buffer_free(events.storage);
+  size_t op_count = 1;
+  uint8_t count_available = 0;
+  assert(cqp_module_root_event_count(first, &op_count, &count_available) ==
+         CQP_OK);
+  assert(count_available == 1 && op_count == 0);
 
   cqp_site_table sites = {.size = sizeof(sites) - 1};
   assert(cqp_module_site_tree(first, &sites) == CQP_ERR_ABI);
@@ -150,6 +155,12 @@ static void check_simulation_stops(void) {
       "}";
   cqp_module module = NULL;
   assert(cqp_module_read(ir, sizeof(ir) - 1, NULL, &module) == CQP_OK);
+
+  size_t op_count = 0;
+  uint8_t count_available = 0;
+  assert(cqp_module_root_event_count(module, &op_count, &count_available) ==
+         CQP_OK);
+  assert(count_available == 1 && op_count == 1);
 
   cqp_site_table sites = {.size = sizeof(sites)};
   assert(cqp_module_site_tree(module, &sites) == CQP_OK);

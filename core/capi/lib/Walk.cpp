@@ -692,6 +692,22 @@ cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
   });
 }
 
+cqp_status cqp_module_root_event_count(cqp_module module, size_t *out,
+                                       uint8_t *available) {
+  return capi::protect([&] {
+    if (!out || !available)
+      throw std::invalid_argument("out and available must be provided");
+    *out = 0;
+    *available = 0;
+    if (!module)
+      throw std::invalid_argument("module must be provided");
+    if (const auto count = readModule(module, countRootEventsWithoutCalls)) {
+      *out = *count;
+      *available = 1;
+    }
+  });
+}
+
 cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out) {
   return capi::protect([&] {
     cqp_site_table view{};
