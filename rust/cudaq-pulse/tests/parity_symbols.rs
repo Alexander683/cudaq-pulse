@@ -448,6 +448,30 @@ fn parity_value_symbols() {
 
 #[test]
 fn parity_public_fields() {
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.detector;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.index;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.levels;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.offset_cycles;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.probe;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.weights;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.window_cycles;
+    };
+    let _ = |record: &cudaq_pulse::Acquisition| {
+        let _ = &record.window_start_cycles;
+    };
     let _ = |record: &cudaq_pulse::Detail| {
         let _ = &record.acquisitions;
     };

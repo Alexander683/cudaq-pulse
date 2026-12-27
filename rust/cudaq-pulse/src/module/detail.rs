@@ -234,21 +234,29 @@ pub struct Pulse {
 #[doc = include_str!("../python_links/Acquisition.md")]
 pub struct Acquisition {
     /// Index into `Detail::pulses`.
+    #[doc = include_str!("../python_links/Acquisition/probe.md")]
     pub probe: usize,
     /// The measurement number in kernel order.
+    #[doc = include_str!("../python_links/Acquisition/index.md")]
     pub index: i64,
     /// Window start relative to the probe start, in program cycles.
+    #[doc = include_str!("../python_links/Acquisition/offset_cycles.md")]
     pub offset_cycles: Option<i64>,
     /// When the input opens the window, in program cycles. Scheduled details
     /// include the detector return delay where the quantum system specifies one.
+    #[doc = include_str!("../python_links/Acquisition/window_start_cycles.md")]
     pub window_start_cycles: Option<i64>,
     /// Acquisition window length in program cycles, when known.
+    #[doc = include_str!("../python_links/Acquisition/window_cycles.md")]
     pub window_cycles: Option<i64>,
     /// Detector assigned to the acquired carrier by a single-controller target.
+    #[doc = include_str!("../python_links/Acquisition/detector.md")]
     pub detector: Option<i64>,
     /// Index of the integration weights in [`Detail::waveform`].
+    #[doc = include_str!("../python_links/Acquisition/weights.md")]
     pub weights: usize,
     /// One row of discriminator coefficients per level, in I, Q, offset order.
+    #[doc = include_str!("../python_links/Acquisition/levels.md")]
     pub levels: Vec<[f64; 3]>,
 }
 
