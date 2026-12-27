@@ -1474,6 +1474,7 @@ cqp_status cqp_module_with_result_waits(cqp_module module,
     std::map<int64_t, std::vector<int64_t>> byReadout;
     for (const auto &wait : inputSpan(waits, wait_count, "waits")) {
       if (wait.readout_operation < 0 || wait.qudit < -1 || wait.cycles < 0 ||
+          wait.cycles > pulse::kScheduleCycleLimit ||
           (wait.line_kind != CQP_RESULT_WAIT_DRIVE &&
            wait.line_kind != CQP_RESULT_WAIT_READOUT &&
            wait.line_kind != CQP_RESULT_WAIT_OTHER))

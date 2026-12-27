@@ -49,6 +49,39 @@ impl ScheduleOptions<'_> {
     }
 }
 
+/// The line on which a branch waits for a readout result.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ResultWaitLine {
+    /// A drive line for the given carrier.
+    Drive(i64),
+    /// A readout line for the given carrier.
+    Readout(i64),
+    /// Another kind of line, optionally associated with a carrier.
+    Other(Option<i64>),
+}
+
+impl ResultWaitLine {
+    const fn native(self) -> (sys::cqp_result_wait_line_kind, i64) {
+        match self {
+            Self::Drive(qudit) => (sys::CQP_RESULT_WAIT_DRIVE, qudit),
+            Self::Readout(qudit) => (sys::CQP_RESULT_WAIT_READOUT, qudit),
+            Self::Other(Some(qudit)) => (sys::CQP_RESULT_WAIT_OTHER, qudit),
+            Self::Other(None) => (sys::CQP_RESULT_WAIT_OTHER, -1),
+        }
+    }
+}
+
+/// A lower bound on when a line may branch on a particular readout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReadoutResultWait {
+    /// Native operation ID assigned by the result-wait preparation.
+    pub readout_operation: i64,
+    /// Affected branch line.
+    pub line: ResultWaitLine,
+    /// Delay after the readout ends, in program cycles.
+    pub cycles: i64,
+}
+
 /// How the native schedule represents loops and definitions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventLayout {
@@ -192,6 +225,37 @@ impl EventTable {
 }
 
 impl Module {
+    /// Prepare an unscheduled copy with a new set of readout result waits.
+    ///
+    /// Pass an empty slice to number operations without imposing any waits.
+    /// Schedule the returned copy to apply the constraints.
+    pub fn with_result_waits(&self, waits: &[ReadoutResultWait]) -> Result<Self, Error> {
+        let waits: Vec<_> = waits
+            .iter()
+            .map(|wait| {
+                let (line_kind, qudit) = wait.line.native();
+                sys::cqp_result_wait {
+                    readout_operation: wait.readout_operation,
+                    line_kind,
+                    qudit,
+                    cycles: wait.cycles,
+                }
+            })
+            .collect();
+        let mut out = ptr::null_mut();
+        // SAFETY: The module and wait records remain live through the call.
+        // The output slot receives a separately owned handle on success.
+        check_status(unsafe {
+            sys::cqp_module_with_result_waits(
+                self.raw.as_ptr(),
+                waits.as_ptr(),
+                waits.len(),
+                &mut out,
+            )
+        })?;
+        Self::from_raw(out, "prepare readout result waits")
+    }
+
     /// Schedule this module in place with the selected native policy.
     pub fn schedule(&self, options: &ScheduleOptions<'_>) -> Result<(), Error> {
         self.schedule_native(options, false).map(|_| ())

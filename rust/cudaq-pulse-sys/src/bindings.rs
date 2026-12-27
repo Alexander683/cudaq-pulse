@@ -57,6 +57,7 @@ pub const CQP_CONTROL_PEER_LATENCY_STATED: u32 = 1;
 pub const CQP_CONTROL_PERSISTENT_FRAMES: u32 = 2;
 pub const CQP_CONTROL_BLOCKS_ON_CALLS: u32 = 4;
 pub const CQP_CONTROL_PER_CONTROLLER_LINK: u32 = 1;
+pub const CQP_DETAIL_ROLLED_LOOPS: u32 = 2;
 pub const CQP_CODE_NONE: cqp_error_code = 0;
 pub const CQP_CODE_UNKNOWN_NAME: cqp_error_code = 1;
 pub const CQP_CODE_UNKNOWN_ATTRIBUTE: cqp_error_code = 2;
@@ -1199,7 +1200,7 @@ pub type cqp_result_wait_line_kind = ::std::os::raw::c_uint;
 #[derive(Debug, Copy, Clone)]
 pub struct cqp_result_wait {
     pub readout_operation: i64,
-    pub line_kind: cqp_result_wait_line_kind,
+    pub line_kind: u32,
     pub qudit: i64,
     pub cycles: i64,
 }

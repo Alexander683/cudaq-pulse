@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod backend_limits;
+mod backend_readiness;
 mod idle;
 mod load;
 mod schedule_usage;
@@ -143,6 +144,9 @@ pub struct CompileOptions<'a> {
     pub runtime_selects: &'a [&'a str],
     /// Whether to check the attached program limits after scheduling.
     pub check_program_limits: bool,
+    /// Let a backend adjust readout-result timing during
+    /// [`CompiledKernel::lower_placed_with_backend`].
+    pub backend_result_ready: bool,
 }
 
 impl Default for CompileOptions<'_> {
@@ -152,6 +156,7 @@ impl Default for CompileOptions<'_> {
             passes: DEFAULT_PASSES,
             runtime_selects: &["amplitude", "phase", "frequency"],
             check_program_limits: true,
+            backend_result_ready: false,
         }
     }
 }
@@ -833,12 +838,19 @@ struct RuntimeQudits {
     readout_frequencies_hz: Vec<f64>,
 }
 
+#[derive(Debug)]
+enum BackendTimingSource {
+    Concrete(Arc<Module>),
+    NeedsBinding,
+}
+
 /// The native module before specialization and its recently lowered calls.
 #[derive(Debug)]
 #[doc = include_str!("python_links/compiler/CompiledKernel.md")]
 pub struct CompiledKernel {
     source: Arc<Module>,
     callback_source: Option<Arc<Module>>,
+    backend_timing_source: Option<BackendTimingSource>,
     has_rolled_classical_calls: bool,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
@@ -1047,12 +1059,29 @@ pub fn compile(
         .check_program_limits
         .then(|| TargetControllerLimits::for_target(kernel.target))
         .flatten();
+    let backend_timing_source = if !options.backend_result_ready {
+        None
+    } else if specialize {
+        Some(BackendTimingSource::NeedsBinding)
+    } else {
+        if !passes.is_empty() {
+            module.run_prepared_passes(&passes)?;
+        }
+        Some(BackendTimingSource::Concrete(Arc::new(
+            module.bind_values(&[])?,
+        )))
+    };
     let callback_source = if specialize {
         None
     } else {
+        let passes = if backend_timing_source.is_some() {
+            &[]
+        } else {
+            passes.as_slice()
+        };
         optimize_and_schedule(
             &module,
-            &passes,
+            passes,
             &schedule,
             options.check_program_limits,
             controller_limits.as_ref(),
@@ -1066,6 +1095,7 @@ pub fn compile(
     Ok(CompiledKernel {
         source: Arc::new(module),
         callback_source,
+        backend_timing_source,
         has_rolled_classical_calls: kernel.has_rolled_classical_calls,
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
@@ -1245,8 +1275,10 @@ impl CompiledKernel {
         self.lower_placed(arguments, &[])
     }
 
-    /// Lower a concrete call and check the selected controller's drive and
-    /// readout instruction limits using the supplied backend's flat program count.
+    /// Lower a concrete call with the selected controller backend.
+    ///
+    /// With [`CompileOptions::backend_result_ready`], apply the backend's
+    /// readout timing before checking its instruction counts.
     pub fn lower_placed_with_backend<B: crate::backends::Backend>(
         &self,
         arguments: &[Argument],
@@ -1254,11 +1286,56 @@ impl CompiledKernel {
         controller: usize,
         backend: &B,
     ) -> Result<Scheduled, CompileError> {
-        let scheduled = self.lower_placed(arguments, carriers)?;
+        let mut scheduled = self.lower_placed(arguments, carriers)?;
+        if let Some(source) = &self.backend_timing_source {
+            scheduled = backend_readiness::settle(scheduled, controller, backend, || {
+                self.prepare_backend_timing_source(source, arguments, carriers)
+            })?;
+            if self.check_program_limits {
+                check_schedule(
+                    &scheduled.module,
+                    self.schedule.readout_latency,
+                    self.controller_limits.as_ref(),
+                )?;
+            }
+        }
         if self.check_program_limits {
             backend_limits::check(&scheduled, controller, backend)?;
         }
         Ok(scheduled)
+    }
+
+    fn prepare_backend_timing_source(
+        &self,
+        source: &BackendTimingSource,
+        arguments: &[Argument],
+        carriers: &[i64],
+    ) -> Result<Arc<Module>, Error> {
+        if let BackendTimingSource::Concrete(module) = source {
+            return Ok(Arc::clone(module));
+        }
+        let mut floats = Vec::new();
+        let mut integers = Vec::new();
+        for argument in arguments {
+            match *argument {
+                Argument::Float(value) => floats.push(value),
+                Argument::Integer(value) => integers.push(value),
+            }
+        }
+        let module = match &self.runtime_qudits {
+            Some(slots) => self.source.specialize_placed(
+                &floats,
+                &integers,
+                carriers,
+                &slots.drive_frequencies_hz,
+                &slots.readout_frequencies_hz,
+            )?,
+            None => self.source.specialize(&floats, &integers)?,
+        };
+        if !self.passes.is_empty() {
+            module.run_prepared_passes(&self.passes)?;
+        }
+        Ok(Arc::new(module))
     }
 
     /// Lower a concrete call and check the classical limits using supplied costs.

@@ -197,13 +197,17 @@ private:
 
 ControllerDetail readDetail(mlir::ModuleOp module,
                             const ControllerDetailOptions &options) {
-  ControllerWalk walk(module, options.sampleLoops
-                                  ? ControllerWalk::Walk::Sampled
-                                  : ControllerWalk::Walk::Every);
+  const auto mode = options.rolledLoops ? ControllerWalk::Walk::Rolled
+                    : options.sampleLoops ? ControllerWalk::Walk::Sampled
+                                          : ControllerWalk::Walk::Every;
+  ControllerWalk walk(module, mode);
   walk.holdsProbe = holdsProbe(module);
   walk.runTime = options.runtime;
   walk.persistent = pulse::persistentFrames(module);
-  if (options.segments) {
+  walk.splitLoops = options.rolledLoops;
+  walk.boundWrittenOut = options.rolledLoops;
+  if (options.segments ||
+      (options.rolledLoops && classical::declaresClassicalCalls(module))) {
     walk.segments.emplace(module);
     walk.followSegments();
   }

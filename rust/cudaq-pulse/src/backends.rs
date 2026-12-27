@@ -37,6 +37,9 @@ pub const STRUCTURED_FORMAT: &str = "cudaq-pulse.controller/2";
 #[doc = include_str!("python_links/backends/GROUP.md")]
 pub const GROUP: &str = "cudaq_pulse.backends";
 
+/// Result-ready cycle by (readout event index, branch line index).
+pub type ResultReadyCycles = BTreeMap<(i64, i64), i64>;
+
 /// A caller-supplied backend with explicit artifact and run-result types.
 #[doc = include_str!("python_links/backends/Backend.md")]
 pub trait Backend {
@@ -76,6 +79,18 @@ pub trait Backend {
         Err(BackendError::Incompatible(
             "the backend does not read structured controller exports".into(),
         ))
+    }
+
+    /// Return the cycle when each readout result becomes usable on a branch line.
+    ///
+    /// Keys are (readout event index, branch line index) in the supplied
+    /// controller document. Cycles use that document's clock. Omitted pairs
+    /// retain the controller's normal feedback timing.
+    fn result_ready_cycles(
+        &self,
+        _program: &Value,
+    ) -> Result<Option<ResultReadyCycles>, BackendError> {
+        Ok(None)
     }
 
     /// Count native instructions by flat export line ID when the backend

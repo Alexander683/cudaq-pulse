@@ -25,7 +25,10 @@ pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
 pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadOptions};
 pub use readout::{ClassicalCallTiming, ClassicalIqCall, IqInputSource, ReadoutSignal};
-pub use schedule::{Event, EventDefinition, EventKind, EventLayout, EventTable, ScheduleOptions};
+pub use schedule::{
+    Event, EventDefinition, EventKind, EventLayout, EventTable, ReadoutResultWait, ResultWaitLine,
+    ScheduleOptions,
+};
 pub use sites::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use timing::{
     AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,

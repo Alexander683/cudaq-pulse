@@ -101,7 +101,8 @@ typedef enum {
 
 typedef struct {
   int64_t readout_operation;
-  cqp_result_wait_line_kind line_kind;
+  /* One cqp_result_wait_line_kind, validated even for foreign callers. */
+  uint32_t line_kind;
   int64_t qudit;
   int64_t cycles;
 } cqp_result_wait;
