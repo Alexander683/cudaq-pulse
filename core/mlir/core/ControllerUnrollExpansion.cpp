@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <set>
 #include <span>
 #include <string_view>
 
@@ -94,35 +95,178 @@ void copy(Value &destination, const Value &source, const char *name) {
     destination.set(name, *value);
 }
 
-struct Lines {
-  Value::Array rows;
-  std::map<int64_t, int64_t> carriers;
+struct LineHandles {
+  int64_t firstQudit;
+  std::map<int64_t, int64_t> byQudit;
+  std::vector<int64_t> inOrder;
 };
 
-Lines flatLines(const Value &document) {
+std::optional<int64_t> requestedQudit(const Value &record) {
+  const auto &qudits = items(record, "qudits");
+  if (qudits.size() > 1)
+    throw UnrollUnsupported("unroll() needs single-carrier events and frames");
+  return qudits.empty() ? std::nullopt : std::optional(integer(qudits.front()));
+}
+
+struct Lines {
+  Value::Array rows;
+  bool shared = false;
+  std::map<int64_t, LineHandles> handles;
+
+  std::pair<int64_t, int64_t> event(const Value &event) const {
+    const auto found = handles.find(integer(field(event, "line")));
+    if (found == handles.end())
+      throw std::invalid_argument("unroll() refers to an unknown line");
+    const auto &group = found->second;
+    const auto qudit = requestedQudit(event).value_or(group.firstQudit);
+    return {handle(group, qudit), qudit};
+  }
+
+  Value::Array synchronized(const Value &record) const {
+    Value::Array result;
+    for (const auto &line : array(field(record, "lines"))) {
+      const auto found = handles.find(integer(line));
+      if (found == handles.end())
+        throw std::invalid_argument("unroll() synchronizes an unknown line");
+      for (const auto id : found->second.inOrder)
+        result.emplace_back(id);
+    }
+    return result;
+  }
+
+  Value remapFrames(Value frames) const {
+    if (!shared)
+      return frames;
+    if (auto *list = std::get_if<Value::Array>(&frames.data))
+      for (auto &frame : *list)
+        remapFrame(frame);
+    else
+      for (auto &[id, frame] : std::get<Value::Object>(frames.data))
+        remapFrame(frame);
+    return frames;
+  }
+
+  Value remapSegments(const Value &source, const Value::Array &events) const {
+    if (!shared)
+      return source;
+    std::vector<int64_t> barriers;
+    for (const auto &event : events) {
+      const auto kind = text(field(event, "kind"));
+      if ((kind == "wait" && event.find("length")) ||
+          (kind == "answer" && text(field(event, "wait")) == "blocking"))
+        barriers.push_back(integer(field(event, "line")));
+    }
+    auto segments = array(source);
+    for (auto &segment : segments) {
+      const auto *opened = segment.find("opened_by");
+      if (!opened || text(*opened) != "wait")
+        continue;
+      const auto found = handles.find(integer(field(segment, "line")));
+      if (found == handles.end())
+        continue;
+      const auto &group = found->second.inOrder;
+      const auto offset = integer(field(segment, "index"));
+      int64_t id = group.front();
+      if (offset > 0 && static_cast<uint64_t>(offset) <= barriers.size()) {
+        const auto barrier = barriers[static_cast<std::size_t>(offset - 1)];
+        if (std::ranges::find(group, barrier) != group.end())
+          id = barrier;
+      }
+      segment.set("line", Value(id));
+    }
+    return segments;
+  }
+
+private:
+  static int64_t handle(const LineHandles &group, int64_t qudit) {
+    const auto found = group.byQudit.find(qudit);
+    if (found == group.byQudit.end())
+      throw std::invalid_argument(
+          "unroll() has no line handle for its carrier");
+    return found->second;
+  }
+
+  void remapFrame(Value &frame) const {
+    const auto &line = field(frame, "line");
+    if (isNull(line))
+      return;
+    const auto group = handles.find(integer(line));
+    if (group == handles.end())
+      return;
+    const auto qudit = requestedQudit(frame);
+    const auto id =
+        qudit ? handle(group->second, *qudit) : group->second.inOrder.front();
+    frame.set("line", Value(id));
+    std::erase_if(std::get<Value::Object>(frame.data),
+                  [](const auto &entry) { return entry.first == "qudits"; });
+  }
+};
+
+Lines flatLines(const Value &document, const UnrollPlan &plan) {
   Lines result;
-  for (const auto &line : array(field(document, "lines"))) {
+  const auto &wires = array(field(document, "lines"));
+  result.shared = std::ranges::any_of(wires, [](const Value &line) {
+    return line.find("max_concurrent_tones");
+  });
+  std::set<std::pair<int64_t, int64_t>> used;
+  if (result.shared) {
+    const auto mark = [&](const Value &record) {
+      if (const auto qudit = requestedQudit(record))
+        used.emplace(integer(field(record, "line")), *qudit);
+    };
+    for (const auto &event : plan.events)
+      mark(*event.source);
+    for (const auto &frame : items(document, "frame_state"))
+      mark(frame);
+    if (const auto *tones = document.find("runtime_tones"))
+      for (const auto &[id, tone] : object(*tones))
+        mark(tone);
+  }
+  for (const auto &line : wires) {
     const auto &qudits = array(field(line, "qudits"));
     const auto role = text(field(line, "role"));
-    if ((role != "drive" && role != "readout") || qudits.size() != 1 ||
-        line.find("broadcast") || line.find("max_concurrent_tones"))
+    if ((role != "drive" && role != "readout") || line.find("broadcast"))
       throw UnrollUnsupported(
-          "unroll() needs single-carrier drive and readout lines");
+          "unroll() does not support coupling or broadcast lines");
+    const auto *tones = line.find("max_concurrent_tones");
+    if (qudits.empty() || (!tones && qudits.size() != 1))
+      throw std::invalid_argument(
+          "unroll() found an invalid line carrier table");
     const int64_t id = integer(field(line, "line"));
-    const int64_t qudit = integer(qudits.front());
-    if (id < 0 || qudit < 0 || !result.carriers.emplace(id, qudit).second)
+    const int64_t first = integer(qudits.front());
+    auto [slot, inserted] =
+        result.handles.try_emplace(id, LineHandles{first, {}, {}});
+    if (id < 0 || first < 0 || !inserted)
       throw std::invalid_argument("unroll() found an invalid or repeated line");
-    Value row = Value::Object{{"line", Value(id)},
-                              {"role", std::string(role)},
-                              {"qudit", Value(qudit)}};
-    if (const auto *frequencies = line.find("native_frequencies_hz")) {
-      const auto &values = array(*frequencies);
-      if (values.size() != 1)
+    const auto *frequencies = line.find("native_frequencies_hz");
+    if (frequencies && array(*frequencies).size() != qudits.size())
+      throw std::invalid_argument(
+          "unroll() expects one native frequency per carrier");
+    auto &group = slot->second;
+    const auto add = [&](std::size_t position, int64_t qudit) {
+      const auto handle = result.shared ? eventIndex(result.rows.size()) : id;
+      if (qudit < 0 || !group.byQudit.emplace(qudit, handle).second)
         throw std::invalid_argument(
-            "unroll() expects one native line frequency");
-      row.set("native_frequency_hz", values.front());
+            "unroll() found an invalid or repeated carrier");
+      group.inOrder.push_back(handle);
+      Value row = Value::Object{{"line", Value(handle)},
+                                {"role", std::string(role)},
+                                {"qudit", Value(qudit)}};
+      if (tones) {
+        row.set("qudits", qudits);
+        row.set("max_concurrent_tones", *tones);
+      }
+      if (frequencies)
+        row.set("native_frequency_hz", array(*frequencies)[position]);
+      result.rows.push_back(std::move(row));
+    };
+    for (std::size_t position = 0; position < qudits.size(); ++position) {
+      const auto qudit = integer(qudits[position]);
+      if (!tones || used.contains({id, qudit}))
+        add(position, qudit);
     }
-    result.rows.push_back(std::move(row));
+    if (group.inOrder.empty())
+      add(0, first);
   }
   return result;
 }
@@ -415,15 +559,9 @@ private:
       line = Value(integer(field(source, "link")));
       qudit = Value(int64_t(-1));
     } else if (!sync) {
-      line = Value(integer(field(source, "line")));
-      const auto found = lines.carriers.find(integer(line));
-      if (found == lines.carriers.end())
-        throw std::invalid_argument("unroll() refers to an unknown line");
-      const auto &qudits = items(source, "qudits");
-      if (!qudits.empty() &&
-          (qudits.size() != 1 || integer(qudits.front()) != found->second))
-        throw UnrollUnsupported("unroll() needs single-carrier events");
-      qudit = Value(found->second);
+      const auto [handle, carrier] = lines.event(source);
+      line = Value(handle);
+      qudit = Value(carrier);
     }
 
     const auto shift = scopes.back().shift;
@@ -475,13 +613,8 @@ private:
       flat.set("min_cycles", field(source, "min_cycles"));
       flat.set("max_cycles", field(source, "max_cycles"));
     }
-    if (sync) {
-      const auto &synchronized = array(field(source, "lines"));
-      for (const auto &handle : synchronized)
-        if (!lines.carriers.contains(integer(handle)))
-          throw std::invalid_argument("unroll() synchronizes an unknown line");
-      flat.set("lines", synchronized);
-    }
+    if (sync)
+      flat.set("lines", lines.synchronized(source));
     if (played || kind == "frame_update") {
       const auto &tones = array(field(source, "tones"));
       if (tones.size() != 1)
@@ -562,13 +695,16 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
     if (const auto *value = document.find(key);
         value && !object(*value).empty())
       throw UnrollUnsupported("unroll() needs a standalone program");
-  auto lines = flatLines(document);
+  auto lines = flatLines(document, plan);
   auto rate = flatSampleRate(document);
   const auto waveforms = flatWaveforms(document);
   Expansion expansion(
       plan, lines, waveforms,
       std::max<std::size_t>(1, items(document, "segments").size()));
   auto events = expansion.run();
+  Value segments;
+  if (const auto *rows = document.find("segments"))
+    segments = lines.remapSegments(*rows, events);
   Value::Object fields;
   for (const auto &[name, value] : object(document)) {
     if (name == "controller") {
@@ -580,7 +716,12 @@ Value unrollController(const Value &document, std::size_t maxEvents) {
     } else if (name == "events") {
       fields.emplace_back(name, std::move(events));
     } else if (name == "frame_state") {
-      fields.emplace_back(name, expansion.finalFrames(value));
+      fields.emplace_back(name,
+                          lines.remapFrames(expansion.finalFrames(value)));
+    } else if (name == "runtime_tones") {
+      fields.emplace_back(name, lines.remapFrames(value));
+    } else if (name == "segments") {
+      fields.emplace_back(name, std::move(segments));
     } else if (name == "format") {
       fields.emplace_back(name, "cudaq-pulse.controller/1");
     } else if (name != "programs" && name != "bindings" && name != "samples" &&

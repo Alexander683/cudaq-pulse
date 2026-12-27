@@ -54,6 +54,9 @@ def test_standalone_unroll_oracle():
         ("controller_unroll_symbols", None),
         ("controller_unroll_runtime", "waveform"),
         ("controller_unroll_runtime", "frame"),
+        ("controller_unroll_shared", None),
+        ("controller_unroll_shared_metadata", "frame"),
+        ("controller_unroll_shared_metadata", "segment"),
     ],
 )
 def test_native_standalone_unroll_matches_the_python_reference(name, case):
