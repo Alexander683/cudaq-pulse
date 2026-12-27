@@ -107,6 +107,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol99;
 #[test]
 fn parity_value_symbols() {
     let _ = cudaq_pulse::CompileError::error_code;
+    let _ = cudaq_pulse::Error::ClassicalNotReady;
     let _ = cudaq_pulse::ErrorKind::Compilation;
     let _ = cudaq_pulse::ErrorKind::ControllerLimit;
     let _ = cudaq_pulse::ErrorKind::Execution;
@@ -244,6 +245,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::replace_mlir_definitions;
     let _ = cudaq_pulse::system::QuantumSystem::residual_zz;
     let _ = cudaq_pulse::system::SystemError::Definition;
+    let _ = cudaq_pulse::system::SystemError::NoProcessSystem;
     let _ = cudaq_pulse::system::SystemError::problems;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::wire::Request::decode;

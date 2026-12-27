@@ -180,7 +180,13 @@
     ]
   },
   "cudaq_pulse.classical._NotReadyError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Error::ClassicalNotReady",
+        "test": "rust/cudaq-pulse/tests/qec_decoder.rs::decoder_replays_only_the_selected_branch_and_wire_id"
+      }
+    ]
   },
   "cudaq_pulse.classical._infer.InferenceError": {
     "status": "pending"
@@ -244,7 +250,13 @@
     "status": "pending"
   },
   "cudaq_pulse.quantum_systems._registry.NoProcessQuantumSystemError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::system::SystemError::NoProcessSystem",
+        "test": "rust/cudaq-pulse/tests/doctor.rs::compiler_only_doctor_reports_unconfigured_gpu_and_process_system"
+      }
+    ]
   },
   "cudaq_pulse.quantum_systems._registry.UnknownQuantumSystemError": {
     "status": "pending"
@@ -281,7 +293,7 @@
     "rust": [
       {
         "path": "cudaq_pulse::gpu::GpuRuntimeError::SupportNotBuilt",
-        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::missing_explicit_gpu_runtime_is_a_load_error"
+        "test": "rust/cudaq-pulse/tests/doctor.rs::compiler_only_doctor_reports_unconfigured_gpu_and_process_system"
       }
     ]
   },

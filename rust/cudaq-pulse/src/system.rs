@@ -74,6 +74,7 @@ pub struct Problem {
 #[non_exhaustive]
 pub enum SystemError {
     /// No process quantum system was configured.
+    #[doc = include_str!("python_links/system/SystemError/NoProcessSystem.md")]
     NoProcessSystem,
     /// Reading the system file failed.
     Io(io::Error),

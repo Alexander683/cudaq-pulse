@@ -432,6 +432,7 @@ pub enum Error {
     /// A classical service could not execute a request.
     ClassicalExecution(String),
     /// A decoder has no answer ready for the current request.
+    #[doc = include_str!("python_links/Error/ClassicalNotReady.md")]
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),

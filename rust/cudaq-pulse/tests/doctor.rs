@@ -29,6 +29,38 @@ fn doctor_checks_compilation_cpu_and_the_process_system() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn compiler_only_doctor_reports_unconfigured_gpu_and_process_system() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cudaq-pulse-doctor"))
+        .arg("--json")
+        .env_remove("CUDM_RUNTIME_LIB")
+        .env_remove("CUDAQ_PULSE_CUDA")
+        .env_remove("CUDAQ_PULSE_QUANTUM_SYSTEM")
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["compiler"]["ok"], true);
+    assert_eq!(report["cpu_simulation"]["ok"], true);
+
+    let gpu = &report["gpu_simulation"];
+    assert_eq!(gpu["checked"], true);
+    assert_eq!(gpu["ok"], true);
+    assert_eq!(gpu["available"], false);
+    assert!(
+        gpu["message"]
+            .as_str()
+            .unwrap()
+            .contains("this build has no GPU runtime")
+    );
+    assert_eq!(
+        report["process_quantum_system"],
+        serde_json::json!({ "ok": true, "name": null })
+    );
+}
+
 #[test]
 fn doctor_reads_system_files_and_reports_missing_paths() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
