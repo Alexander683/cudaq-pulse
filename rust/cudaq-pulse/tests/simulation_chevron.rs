@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Kernel, NS, Param, Target, compile,
+    Argument, BuildResult, CompileOptions, NS, Param, Target, compile, kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate_sweep},
 };
 use serde::Deserialize;
@@ -38,16 +38,17 @@ fn scheduled_rabi_chevron_matches_python() {
         "/../../tests/parity/simulation_chevron.json"
     )))
     .unwrap();
-    let kernel = Kernel::new("chevron", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
+    #[kernel]
+    fn chevron() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
         let detuning = Param::<f64>::new(1, "detuning_hz");
-        builder.shift_frequency(drive.tone(), &detuning)?;
-        let wave = builder.gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
-        builder.drive(&mut drive, wave)
-    })
-    .unwrap();
+        shift_frequency(line.tone(), &detuning)?;
+        let wave = gaussian(NS.checked_scale(32.0)?, &amplitude, NS.checked_scale(8.0)?)?;
+        drive(&mut line, wave)
+    }
+    let kernel = chevron(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let shape = [fixture.amplitudes.len(), fixture.detunings_hz.len()];
 

@@ -4,7 +4,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use cudaq_pulse::{
-    CompileOptions, Error, IrLevel, Kernel, Scheduled, Target, compile,
+    BuildResult, CompileOptions, Error, IrLevel, Scheduled, Target, compile, kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
     system::{QuantumSystem, ReadoutChi},
 };
@@ -29,43 +29,40 @@ struct Case {
 fn ramsey(target: &Target, case: &Case, read_out: bool) -> Scheduled {
     // Exercise both concrete compilation and runtime carrier specialization.
     let runtime = case.resonator_of == 2;
-    let kernel = Kernel::new("ramsey", target, |builder| {
-        let data = builder.qudit(0)?;
+    #[kernel]
+    fn ramsey(case: &Case, read_out: bool, runtime: bool) -> BuildResult<()> {
+        let data = qudit(0)?;
         let sensed = if runtime {
-            builder.runtime_qudit(0)?
+            runtime_qudit(0)?
         } else {
-            builder.qudit(case.resonator_of)?
+            qudit(case.resonator_of)?
         };
-        let mut data = builder.drive_line(&data)?;
-        let mut ancilla = builder.drive_line(&sensed)?;
-        let mut readout = builder.readout_line(&sensed)?;
+        let mut data = drive_line(&data)?;
+        let mut ancilla = drive_line(&sensed)?;
+        let mut probe = readout_line(&sensed)?;
         if case.flip {
-            let flip = builder.square(40, 1.0)?;
-            builder.drive(&mut ancilla, flip)?;
+            let flip = square(40, 1.0)?;
+            drive(&mut ancilla, flip)?;
         }
-        builder.sync(&mut [
-            (&mut data).into(),
-            (&mut ancilla).into(),
-            (&mut readout).into(),
-        ])?;
-        let half = builder.square(40, 0.5)?;
-        builder.drive(&mut data, half)?;
-        builder.sync(&mut [(&mut data).into(), (&mut readout).into()])?;
-        builder.shift_frequency(readout.tone(), 0.9e6)?;
+        sync(&mut data, &mut ancilla, &mut probe)?;
+        let half = square(40, 0.5)?;
+        drive(&mut data, half)?;
+        sync(&mut data, &mut probe)?;
+        shift_frequency(probe.tone(), 0.9e6)?;
         if read_out {
-            let envelope = builder.square(200, 0.2)?;
-            builder.readout(&mut readout, envelope)?;
+            let envelope = square(200, 0.2)?;
+            readout(&mut probe, envelope)?;
         } else {
-            builder.wait(&mut readout, 200)?;
+            wait(&mut probe, 200)?;
         }
-        builder.wait(&mut readout, 120)?;
-        builder.sync(&mut [(&mut data).into(), (&mut readout).into()])?;
+        wait(&mut probe, 120)?;
+        sync(&mut data, &mut probe)?;
         if case.quarter {
-            builder.shift_phase(data.tone(), FRAC_PI_2)?;
+            shift_phase(data.tone(), FRAC_PI_2)?;
         }
-        builder.drive(&mut data, half)
-    })
-    .unwrap();
+        drive(&mut data, half)
+    }
+    let kernel = ramsey(target, case, read_out, runtime).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     if runtime {
         compiled.lower_placed(&[], &[case.resonator_of]).unwrap()
