@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildInputs, CacheInfo, ClassicalAnswer, ClassicalFunction, ClassicalType,
-    CompileError, CompileOptions, Definition, DefinitionLines, EventKind, IrLevel, Kernel,
-    KernelBuilder, LineRole, Module, NS, Param, ScheduleOptions, SiteMove, Target, Time, compile,
+    Argument, BuildInputs, BuildResult, CacheInfo, ClassicalAnswer, ClassicalFunction,
+    ClassicalType, CompileError, CompileOptions, Definition, DefinitionLines, EventKind, IrLevel,
+    LineRole, LoopMode, Module, NS, Param, ScheduleOptions, SiteMove, Target, Time, compile,
     export::{ControllerProgram, EventKind as ExportEvent, ExportOptions},
+    kernel,
 };
 
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
@@ -13,14 +14,15 @@ const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surfac
 #[test]
 fn compile_and_lower_reuses_a_concrete_schedule() {
     let target = Target::from_json(TARGET).unwrap();
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("rabi", &target, |builder| {
-        let carrier = builder.qudit(0)?;
-        let mut line = builder.drive_line(&carrier)?;
-        let waveform = builder.square(NS.checked_scale(40.0)?, amplitude.expr())?;
-        builder.drive(&mut line, waveform)
-    })
-    .unwrap();
+    #[kernel]
+    fn rabi() -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(NS.checked_scale(40.0)?, amplitude.expr())?;
+        drive(&mut line, waveform)
+    }
+    let kernel = rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     assert_eq!(compiled.metrics().parameter_count, 1);
     assert_eq!(compiled.parameters()[0].name.as_ref(), "amplitude");
@@ -57,14 +59,15 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
 #[test]
 fn specializing_a_waveform_length_updates_the_drive_schedule() {
     let target = Target::from_json(TARGET).unwrap();
-    let duration = Param::<i64>::new(0, "duration");
-    let kernel = Kernel::new("duration_sweep", &target, |builder| {
-        let carrier = builder.qudit(0)?;
-        let mut line = builder.drive_line(&carrier)?;
-        let waveform = builder.square(duration.expr(), 0.125)?;
-        builder.drive(&mut line, waveform)
-    })
-    .unwrap();
+    #[kernel]
+    fn duration_sweep() -> BuildResult<()> {
+        let duration = Param::<i64>::new(0, "duration");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(duration.expr(), 0.125)?;
+        drive(&mut line, waveform)
+    }
+    let kernel = duration_sweep(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     for cycles in [20, 32] {
         let scheduled = compiled.lower(&[Argument::Integer(cycles)]).unwrap();
@@ -79,14 +82,15 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
 #[test]
 fn specialization_cache_tracks_numeric_values_placements_and_evictions() {
     let target = Target::from_json(TARGET).unwrap();
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("cached_rabi", &target, |builder| {
-        let carrier = builder.runtime_qudit(0)?;
-        let mut line = builder.drive_line(&carrier)?;
-        let waveform = builder.square(40, amplitude.expr())?;
-        builder.drive(&mut line, waveform)
-    })
-    .unwrap();
+    #[kernel]
+    fn cached_rabi() -> BuildResult<()> {
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let carrier = runtime_qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, amplitude.expr())?;
+        drive(&mut line, waveform)
+    }
+    let kernel = cached_rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let lower = |carrier, value| {
         compiled
@@ -175,22 +179,23 @@ fn specialization_cache_tracks_numeric_values_placements_and_evictions() {
 #[test]
 fn one_compiled_kernel_places_and_exports_runtime_qudits() {
     let target = Target::from_json(TARGET).unwrap();
-    let frequency = Param::<f64>::new(0, "f12_hz");
-    let kernel = Kernel::new("excite_to_two", &target, |builder| {
-        let runtime = builder.runtime_qudit(0)?;
-        let mut drive = builder.drive_line(&runtime)?;
-        let first = builder.gaussian(NS.checked_scale(40.0)?, 0.25, NS.checked_scale(10.0)?)?;
-        builder.drive(&mut drive, first)?;
-        builder.set_frequency(drive.tone(), frequency.expr())?;
-        let second = builder.gaussian(NS.checked_scale(40.0)?, 0.18, NS.checked_scale(10.0)?)?;
-        builder.drive(&mut drive, second)?;
-        let mut readout = builder.readout_line(&runtime)?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let wave = builder.square(NS.checked_scale(400.0)?, 0.05)?;
-        builder.readout(&mut readout, wave)?;
+    #[kernel]
+    fn excite_to_two() -> BuildResult<()> {
+        let frequency = Param::<f64>::new(0, "f12_hz");
+        let runtime = runtime_qudit(0)?;
+        let mut output = drive_line(&runtime)?;
+        let first = gaussian(NS.checked_scale(40.0)?, 0.25, NS.checked_scale(10.0)?)?;
+        drive(&mut output, first)?;
+        set_frequency(output.tone(), frequency.expr())?;
+        let second = gaussian(NS.checked_scale(40.0)?, 0.18, NS.checked_scale(10.0)?)?;
+        drive(&mut output, second)?;
+        let mut input = readout_line(&runtime)?;
+        sync(&mut output, &mut input)?;
+        let wave = square(NS.checked_scale(400.0)?, 0.05)?;
+        readout(&mut input, wave)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = excite_to_two(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     assert!(compiled.mlir().unwrap().contains("pulse.slot"));
     let argument = [Argument::Float(4.0e9)];
@@ -254,14 +259,15 @@ fn one_compiled_kernel_places_and_exports_runtime_qudits() {
 #[test]
 fn places_runtime_qudits_without_numeric_arguments() {
     let target = Target::from_json(TARGET).unwrap();
-    let kernel = Kernel::new("read_runtime_qudit", &target, |builder| {
-        let qudit = builder.runtime_qudit(0)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let wave = builder.square(NS.checked_scale(400.0)?, 0.05)?;
-        builder.readout(&mut readout, wave)?;
+    #[kernel]
+    fn read_runtime_qudit() -> BuildResult<()> {
+        let qudit = runtime_qudit(0)?;
+        let mut input = readout_line(&qudit)?;
+        let wave = square(NS.checked_scale(400.0)?, 0.05)?;
+        readout(&mut input, wave)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = read_runtime_qudit(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let lowered = compiled.lower_placed(&[], &[3]).unwrap();
     assert!(matches!(&lowered.events(10).unwrap().root_events()[0].kind,
@@ -285,15 +291,16 @@ fn compile_resolves_named_target_calibrations() {
         measurements: 0,
         readouts: 0,
     };
-    let kernel = Kernel::new("calibrated", &target, |builder| {
-        let carrier = builder.qudit(0)?;
-        builder.call(&definition, &[carrier], &[])?;
+    #[kernel]
+    fn calibrated(definition: &Definition<'_>) -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        call(definition, &[carrier], &[])?;
         let amplitude = Param::<f64>::new(0, "amplitude");
-        let mut line = builder.drive_line(&carrier)?;
-        let pulse = builder.square(20, amplitude.expr())?;
-        builder.drive(&mut line, pulse)
-    })
-    .unwrap();
+        let mut line = drive_line(&carrier)?;
+        let pulse = square(20, amplitude.expr())?;
+        drive(&mut line, pulse)
+    }
+    let kernel = calibrated(&target, &definition).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let scheduled = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     let events = scheduled.events(10).unwrap();
@@ -306,16 +313,17 @@ fn compile_resolves_named_target_calibrations() {
 #[test]
 fn timing_preserves_loop_periods_and_the_initial_segment() {
     let target = Target::from_json(TARGET).unwrap();
-    let kernel = Kernel::new("rounds", &target, |kernel| {
-        let carrier = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&carrier)?;
-        let waveform = kernel.square(40, 0.1)?;
-        kernel.repeat(0, 1000, 1, |kernel| {
-            kernel.round_period(100)?;
-            kernel.drive(&mut line, waveform)
+    #[kernel]
+    fn rounds() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, 0.1)?;
+        repeat(0..1000, LoopMode::Recorded, {
+            round_period(100)?;
+            drive(&mut line, waveform)?;
         })
-    })
-    .unwrap();
+    }
+    let kernel = rounds(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -354,12 +362,16 @@ fn timing_preserves_loop_periods_and_the_initial_segment() {
 
 #[test]
 fn duration_includes_rolled_motion_and_trailing_move_line_waits() {
-    let mut kernel = KernelBuilder::new(1.0).unwrap();
-    let qudit = kernel.qudit(0).unwrap();
-    let mut line = kernel.move_line(0).unwrap();
-    kernel
-        .repeat(0, 1000, 1, |kernel| {
-            kernel.move_qudits(
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/atom_array.json"
+    ))
+    .unwrap();
+    #[kernel]
+    fn back_and_forth() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = move_line(0)?;
+        repeat(0..1000, LoopMode::Recorded, {
+            move_qudits(
                 &mut line,
                 &[SiteMove {
                     qudit,
@@ -368,7 +380,7 @@ fn duration_includes_rolled_motion_and_trailing_move_line_waits() {
                 }],
                 100,
             )?;
-            kernel.move_qudits(
+            move_qudits(
                 &mut line,
                 &[SiteMove {
                     qudit,
@@ -376,12 +388,13 @@ fn duration_includes_rolled_motion_and_trailing_move_line_waits() {
                     destination: 0,
                 }],
                 100,
-            )
-        })
-        .unwrap();
-    kernel.wait(&mut line, 40).unwrap();
+            )?;
+        })?;
+        wait(&mut line, 40)
+    }
+    let kernel = back_and_forth(&target).unwrap();
     let module =
-        Module::from_packed(kernel.words().unwrap(), &BuildInputs::new(1.0, 1, &[5.0e9])).unwrap();
+        Module::from_packed(kernel.packed_words(), &BuildInputs::new(1.0, 1, &[5.0e9])).unwrap();
     module.schedule(&ScheduleOptions::default()).unwrap();
     assert_eq!(module.duration_cycles().unwrap(), 200_040);
 }
@@ -391,21 +404,22 @@ fn timing_segments_accumulate_bounded_wait_shifts() {
     let target = Target::from_json(TARGET).unwrap();
     let mut delay = ClassicalFunction::new("delay", 10.0);
     delay.results = vec![ClassicalType::F64];
-    let kernel = Kernel::new("variable", &target, |kernel| {
-        let carrier = kernel.qudit(0)?;
-        let mut line = kernel.drive_line(&carrier)?;
-        let waveform = kernel.square(40, 0.1)?;
-        let mut call = kernel.submit_classical(&delay, &[])?;
-        let reply = kernel.wait_classical(&mut call, None)?;
+    #[kernel]
+    fn variable(delay: &ClassicalFunction) -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, 0.1)?;
+        let mut pending = submit_classical(delay, &[])?;
+        let reply = wait_classical(&mut pending, None)?;
         let [ClassicalAnswer::Number(cycles)] = reply.answers.as_slice() else {
             unreachable!("delay has one numeric answer");
         };
-        kernel.variable_wait(&mut line, cycles.clone(), 8, Some(100))?;
-        kernel.drive(&mut line, waveform)?;
-        kernel.variable_wait(&mut line, cycles.clone(), 10, Some(80))?;
-        kernel.drive(&mut line, waveform)
-    })
-    .unwrap();
+        variable_wait(&mut line, cycles.clone(), 8, Some(100))?;
+        drive(&mut line, waveform)?;
+        variable_wait(&mut line, cycles.clone(), 10, Some(80))?;
+        drive(&mut line, waveform)
+    }
+    let kernel = variable(&target, &delay).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
