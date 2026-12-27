@@ -121,6 +121,7 @@ impl TimingBreak {
     /// The Rust file containing the wait in the program that produced this break.
     ///
     /// Blocking answers and programs loaded from MLIR have no recorded Rust file.
+    #[doc = include_str!("../python_links/TimingBreak/source_file.md")]
     pub fn source_file(&self, program: &Scheduled) -> Option<&'static str> {
         program
             .timing_break_source(self.site?)
@@ -130,6 +131,7 @@ impl TimingBreak {
     /// The one-based Rust line of the wait in the program that produced this break.
     ///
     /// Blocking answers and programs loaded from MLIR have no recorded Rust line.
+    #[doc = include_str!("../python_links/TimingBreak/source_line.md")]
     pub fn source_line(&self, program: &Scheduled) -> Option<u32> {
         program
             .timing_break_source(self.site?)
