@@ -57,6 +57,12 @@ fn backend_registry_diagnostics_match_python() -> Result<(), BackendError> {
         "../../../tests/parity/fixtures/backend_registry_diagnostics.json"
     ))
     .unwrap();
+    let failure = &oracle["execution"];
+    assert_eq!(
+        BackendError::Execution(failure["message"].as_str().unwrap().into()).to_string(),
+        failure["display"].as_str().unwrap()
+    );
+
     let registry = BackendRegistry::default();
     for case in oracle["invalid_names"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();

@@ -75,7 +75,13 @@ def capture():
             )
         finally:
             backends.unregister(name)
-    return {"invalid_names": invalid_names, "formats": diagnostics, "missing": missing_backends()}
+    message = "backend execution failed on a device"
+    return {
+        "invalid_names": invalid_names,
+        "formats": diagnostics,
+        "missing": missing_backends(),
+        "execution": {"message": message, "display": str(backends.BackendError(message))},
+    }
 
 
 def test_backend_registry_diagnostics_match_oracle():
