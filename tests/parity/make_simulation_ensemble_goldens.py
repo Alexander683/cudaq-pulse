@@ -11,10 +11,11 @@ import cudaq_pulse as pulse
 import numpy as np
 from cudaq_pulse import _target
 from cudaq_pulse.ops import expectation  # noqa: F401 - resolved by the kernel tracer
-from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
+from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit, TransmonModel
 
 GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
 OPTIONS_GOLDEN = Path(__file__).with_name("simulation_options.json")
+DEFAULTS_GOLDEN = Path(__file__).with_name("simulation_defaults.json")
 SYSTEM = pulse.quantum_system(
     name="simulation-ensemble",
     clock_ghz=2.0,
@@ -103,6 +104,47 @@ def option_case(result):
     }
 
 
+@pulse.kernel
+def wait_on_two_carriers(high, low):
+    wait(get_drive_line(high), 32)
+    wait(get_drive_line(low), 32)
+
+
+def default_options_oracle():
+    system = pulse.quantum_system(
+        name="scheduled-simulation-defaults",
+        clock_ghz=2.0,
+        qudits={
+            carrier: PhysicalQudit(
+                carrier,
+                4.0e9 + carrier * 1.0e8,
+                0.0,
+                0.0,
+                anharmonicity_hz=-2.0e8,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                thermal_population=population,
+            )
+            for carrier, population in ((0, 0.4), (2, 0.2), (5, 0.25))
+        },
+        layout=[5, 0, 2],
+        model=TransmonModel(levels={0: 4, 2: 2, 5: 3}),
+    )
+    high, low = system.qudits[0], system.qudits[2]
+    program = wait_on_two_carriers.lower(high, low)
+    results = {
+        "defaults": pulse.simulate(program),
+        "override_level": pulse.simulate(program, levels={high: 2}),
+        "override_state": pulse.simulate(program, initial_state=[0, 1, 0, 0, 0, 0]),
+    }
+    return {
+        "system": system.as_dict(),
+        "cases": {
+            name: {"qudits": list(result.qudits), "options": option_case(result)}
+            for name, result in results.items()
+        },
+    }
+
+
 if __name__ == "__main__":
     fixture = {
         "target": _target.export(SYSTEM),
@@ -114,4 +156,7 @@ if __name__ == "__main__":
     }
     OPTIONS_GOLDEN.write_text(
         json.dumps(option_cases, sort_keys=True, separators=(",", ":")) + "\n"
+    )
+    DEFAULTS_GOLDEN.write_text(
+        json.dumps(default_options_oracle(), sort_keys=True, separators=(",", ":")) + "\n"
     )
