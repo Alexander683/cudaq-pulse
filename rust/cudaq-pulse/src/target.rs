@@ -362,7 +362,7 @@ impl Target {
         line: &Value,
     ) -> Option<LineSpecification> {
         line["name"].as_str()?;
-        if line["qudit"].as_i64() != Some(qudit) {
+        if line["broadcast"] == true {
             return None;
         }
         let data = NamedDriveData::deserialize(line).ok()?;
@@ -531,11 +531,9 @@ impl Target {
         Some(data.amplitude_scale_rad_per_ns)
     }
 
-    pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(i64, f64)> {
-        let [first, rest @ ..] = members else {
-            return None;
-        };
-        let mut lines = self.drive_lines_on(*first).enumerate().filter(|(_, line)| {
+    pub(crate) fn broadcast_drive_line(&self, members: &[i64]) -> Option<(LineSpecification, f64)> {
+        let first = *members.first()?;
+        let mut lines = self.drive_lines_on(first).enumerate().filter(|(_, line)| {
             line["broadcast"] == true
                 && line["qudits"].as_array().is_some_and(|qudits| {
                     qudits
@@ -545,26 +543,105 @@ impl Target {
                 })
         });
         let (number, line) = lines.next()?;
-        let number = i64::try_from(number).ok()?;
         if lines.next().is_some() {
             return None;
         }
+        self.resolve_broadcast_drive_line(members, number, line)
+    }
+
+    pub(crate) fn named_broadcast_drive_line(
+        &self,
+        name: &str,
+    ) -> Option<(Vec<i64>, LineSpecification, f64)> {
+        let lines = controller_lines(self.export_control_system(), "drive_lines")?;
+        let (index, line) = lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line["broadcast"] == true && line["name"].as_str() == Some(name))?;
+        let members = self.broadcast_members(line)?;
+        let number = lines[..index]
+            .iter()
+            .filter(|line| line_carriers(line).any(|qudit| qudit == members[0]))
+            .count();
+        let (placement, frequency_hz) =
+            self.resolve_broadcast_drive_line(&members, number, line)?;
+        Some((members, placement, frequency_hz))
+    }
+
+    fn broadcast_members(&self, line: &Value) -> Option<Vec<i64>> {
+        let mut members = Vec::<i64>::deserialize(&line["qudits"]).ok()?;
+        members.sort_unstable();
+        (members.len() >= 2
+            && !members.windows(2).any(|pair| pair[0] == pair[1])
+            && members
+                .iter()
+                .all(|member| self.data.carrier_ids.binary_search(member).is_ok()))
+        .then_some(members)
+    }
+
+    fn resolve_broadcast_drive_line(
+        &self,
+        members: &[i64],
+        number: usize,
+        line: &Value,
+    ) -> Option<(LineSpecification, f64)> {
+        let [first, rest @ ..] = members else {
+            return None;
+        };
+        let data = NamedDriveData::deserialize(line).ok()?;
+        let placement = LineSpecification {
+            number: i64::try_from(number).ok()?,
+            frequency_hz: None,
+            amplitude_scale_rad_per_ns: data.amplitude_scale_rad_per_ns,
+            transition: data.transition,
+        };
+        if data.transition.is_some_and(|[lower, upper]| {
+            !(0..=0x3fff).contains(&lower)
+                || !(lower + 1..=0xffff).contains(&upper)
+                || members.iter().any(|&carrier| {
+                    self.line_tones(carrier, LineRole::Drive)
+                        .is_none_or(|tones| !tones.frequencies_hz.contains_key(&[lower, upper]))
+                })
+        }) || data
+            .amplitude_scale_rad_per_ns
+            .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
+        {
+            return None;
+        }
         if self.data.own_carrier {
-            return line["frequency_hz"].is_null().then_some((number, 0.0));
+            return line["frequency_hz"].is_null().then_some((placement, 0.0));
         }
         if let Some(frequency) = line["frequency_hz"].as_f64() {
-            return Some((number, frequency));
+            return (frequency.is_finite() && frequency > 0.0).then_some((placement, frequency));
         }
         let frequency_at = |carrier: i64| {
-            self.data
-                .qudit_frequencies_hz
-                .get(usize::try_from(carrier).ok()?)
-                .copied()
+            if let Some(transition) = data.transition {
+                self.line_tones(carrier, LineRole::Drive)?
+                    .frequencies_hz
+                    .get(&transition)
+                    .copied()
+            } else {
+                self.data
+                    .qudit_frequencies_hz
+                    .get(usize::try_from(carrier).ok()?)
+                    .copied()
+            }
         };
         let frequency = frequency_at(*first)?;
         rest.iter()
             .all(|&carrier| frequency_at(carrier) == Some(frequency))
-            .then_some((number, frequency))
+            .then_some((placement, frequency))
+    }
+
+    pub(crate) fn configured_drive_transition(
+        &self,
+        carrier: i64,
+        number: i64,
+    ) -> Option<[i64; 2]> {
+        let line = self
+            .drive_lines_on(carrier)
+            .nth(usize::try_from(number).ok()?)?;
+        <[i64; 2]>::deserialize(&line["transition"]).ok()
     }
 
     pub(crate) fn single_controller_detectors(&self) -> Option<BTreeMap<i64, i64>> {

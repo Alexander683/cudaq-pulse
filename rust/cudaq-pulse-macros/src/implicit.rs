@@ -334,6 +334,7 @@ impl VisitMut for Operations<'_> {
             | "area_pulse_with_tone"
             | "bound_qudit"
             | "broadcast_drive_line"
+            | "broadcast_drive_line_named"
             | "call"
             | "compare_classical"
             | "cosine"
