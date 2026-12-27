@@ -931,10 +931,10 @@ impl CompiledKernel {
             cache.placed_source = Some((carriers.to_vec(), placed));
         }
         let (_, placed) = cache.placed_source.as_ref().expect("placed binding source");
-        let module = placed.bind_values(values)?;
+        let module = placed.specialize(values, &[])?;
         let callback_source = optimize_and_schedule(
             &module,
-            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
+            &self.passes,
             &self.schedule,
             self.check_program_limits,
             self.controller_limits.as_ref(),
