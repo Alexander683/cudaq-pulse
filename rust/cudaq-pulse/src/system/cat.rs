@@ -12,7 +12,9 @@ use super::{Problem, ProblemKind, QuantumSystem, SystemError};
 /// Whether the lossy buffer is modeled as a qudit or eliminated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CatBuffer {
+    /// Keep the buffer as an explicit oscillator in the simulation.
     Modeled,
+    /// Use effective storage dissipation after eliminating the buffer.
     Eliminated,
 }
 

@@ -27,6 +27,7 @@ impl MeasurementCalibration {
         &self.name
     }
 
+    /// Identifier of the measurement run selected from the calibration document.
     pub fn measurement_run(&self) -> &str {
         &self.run
     }

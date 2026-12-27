@@ -49,10 +49,15 @@ impl fmt::Display for Frequency {
 /// The model assigned to a Rust quantum system.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelKind {
+    /// A cat-state storage oscillator with a lossy buffer.
     Cat,
+    /// A generic system with no model-specific coupling operator.
     Generic,
+    /// Neutral atoms with configurable internal levels.
     NeutralAtom,
+    /// Oscillators with a harmonic or anharmonic ladder and exchange coupling.
     Oscillator,
+    /// Transmons with an anharmonic ladder and exchange coupling.
     Transmon,
 }
 

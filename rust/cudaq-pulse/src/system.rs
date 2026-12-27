@@ -42,35 +42,48 @@ const CALIBRATION_FORMAT: &str = "cudaq-pulse.system/2";
 const BACKEND_FORMAT: &str = "cudaq-pulse.system/3";
 const PROCESS_SYSTEM_ENV: &str = "CUDAQ_PULSE_QUANTUM_SYSTEM";
 
+/// The reason a quantum system entry was rejected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProblemKind {
+    /// The entry fails system validation.
     Invalid,
+    /// The entry uses a feature outside the Rust reader's supported set.
     Unsupported,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("python_links/system/Problem.md")]
 pub struct Problem {
+    /// Location of the entry in the system document.
     pub path: String,
+    /// Category of the validation failure.
     pub kind: ProblemKind,
+    /// Explanation of the problem at this path.
     pub message: String,
+    /// A suggested correction, when one is available.
     pub fix: Option<String>,
 }
 
+/// An error loading or validating a system or deriving its compile target.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SystemError {
     /// No process quantum system was configured.
     NoProcessSystem,
+    /// Reading the system file failed.
     Io(io::Error),
+    /// The system file could not be decoded as JSON.
     Json(serde_json::Error),
     #[doc = include_str!("python_links/system/SystemError/Definition.md")]
     Definition(Vec<Problem>),
+    /// The system could not be converted into a compile target.
     Target(crate::TargetError),
+    /// The native library rejected a calibration definition.
     Native(crate::Error),
 }
 
 impl SystemError {
+    /// Return the validation problems, or an empty slice for other errors.
     pub fn problems(&self) -> &[Problem] {
         match self {
             Self::Definition(problems) => problems,
@@ -150,6 +163,7 @@ impl Amplifier {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/DispersiveReadout.md")]
 pub struct DispersiveReadout {
+    /// The resonator frequency when the system specifies it.
     pub frequency: Option<Frequency>,
     fields: Map<String, Value>,
 }
@@ -177,9 +191,12 @@ impl DispersiveReadout {
     }
 }
 
+/// A calibrated pulse for a gate on a qudit or coupling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calibration {
+    /// Name of the gate the pulse implements.
     pub gate: String,
+    /// The two levels of the calibrated transition, when given.
     pub transition: Option<[usize; 2]>,
     fields: Map<String, Value>,
 }
@@ -203,27 +220,39 @@ impl Calibration {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/PhysicalQudit.md")]
 pub struct PhysicalQudit {
+    /// The physical carrier ID in the system.
     pub index: i64,
+    /// Frequency of the transition from level zero to level one.
     pub frequency: Frequency,
+    /// Deviation from equally spaced levels, in hertz.
     pub anharmonicity_hz: Option<f64>,
+    /// The qudit's human-readable label.
     pub label: String,
+    /// The drive component, when the system provides one.
     pub drive: Option<Drive>,
+    /// The dispersive readout component, when the system provides one.
     pub readout: Option<DispersiveReadout>,
     /// Assignment errors for a fluorescence image, when the qudit uses imaging.
     pub fluorescence_readout: Option<FluorescenceReadout>,
+    /// Pulse calibrations in system-file order.
     pub calibrations: Vec<Calibration>,
     /// The index of the site where this carrier starts, when stated.
     pub site: Option<i64>,
-    /// The decay and dephasing specifications preserve their scalar or
-    /// per-transition form.
+    /// Energy relaxation time in microseconds, as a scalar or per-transition map.
     pub t1_us: Value,
+    /// Ramsey coherence time in microseconds, as a scalar or per-transition map.
     pub t2_star_us: Value,
+    /// Echo coherence time in microseconds, as a scalar or per-transition map.
     pub t2_echo_us: Value,
+    /// Equilibrium population of the first excited state for a two-level qudit.
     pub thermal_population: f64,
+    /// User-supplied JSON metadata for this qudit.
     pub metadata: Map<String, Value>,
 }
 
 impl PhysicalQudit {
+    /// Find the last calibration for the gate and transition. An omitted
+    /// transition in a calibration applies to levels zero and one.
     pub fn gate(&self, gate: &str, transition: [usize; 2]) -> Option<&Calibration> {
         self.calibrations
             .iter()
@@ -275,8 +304,11 @@ impl PhysicalQudit {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/Coupling.md")]
 pub struct Coupling {
+    /// The physical carrier IDs of the two coupled qudits.
     pub qudits: [i64; 2],
+    /// Coupling strength in hertz, when the system specifies it.
     pub strength_hz: Option<f64>,
+    /// Gate calibrations for this pair, in system-file order.
     pub calibrations: Vec<Calibration>,
 }
 
@@ -298,8 +330,12 @@ impl Coupling {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/system/ResidualZZ.md")]
 pub struct ResidualZZ {
+    /// The physical carrier IDs in the order used by `levels`.
     pub qudits: [i64; 2],
+    /// The residual frequency shift in hertz.
     pub rate_hz: f64,
+    /// Restrict the shift to this pair of levels. `None` applies the product
+    /// of the two qudits' occupation numbers.
     pub levels: Option<[usize; 2]>,
 }
 
@@ -313,15 +349,20 @@ impl ResidualZZ {
     }
 }
 
+/// The system's model and its level counts for simulation and spectral data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemModel {
+    /// The model selected in the system document, if any.
     pub kind: Option<ModelKind>,
+    /// Level counts explicitly supplied for individual physical carrier IDs.
     pub levels: BTreeMap<i64, usize>,
     pub(super) neutral_atom: Option<NeutralAtomModel>,
     pub(super) cat: Option<CatModel>,
 }
 
 impl SystemModel {
+    /// Return the qudit's level count, using the model's default if omitted.
+    /// A system with no model uses the generic default.
     pub fn levels_of(&self, qudit: i64) -> usize {
         self.levels
             .get(&qudit)
@@ -464,14 +505,17 @@ impl QuantumSystem {
         Self::from_dict_with_backends(&value, backends)
     }
 
+    /// The system's name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// The program clock rate in gigahertz.
     pub fn clock_ghz(&self) -> f64 {
         self.clock_ghz
     }
 
+    /// The model and level counts attached to this system.
     pub fn model(&self) -> &SystemModel {
         &self.model
     }
@@ -481,6 +525,7 @@ impl QuantumSystem {
         &self.qudits
     }
 
+    /// Look up a qudit by physical carrier ID.
     pub fn qudit(&self, index: i64) -> Option<&PhysicalQudit> {
         self.qudits.get(&index)
     }
@@ -498,6 +543,7 @@ impl QuantumSystem {
         )
     }
 
+    /// Physical carrier IDs in logical layout order.
     pub fn layout(&self) -> &[i64] {
         &self.layout
     }
@@ -512,6 +558,8 @@ impl QuantumSystem {
         &self.geometry.zones
     }
 
+    /// Select qudits by their positions in the layout and preserve the requested
+    /// order. Return `None` if any position or its carrier is missing.
     pub fn register(&self, layout_indices: &[usize]) -> Option<Register<'_>> {
         let carriers = layout_indices
             .iter()
@@ -545,6 +593,7 @@ impl QuantumSystem {
         &self.readout_crosstalk
     }
 
+    /// The validated controller configuration in its system-file form, if present.
     pub fn control_system(&self) -> Option<&Value> {
         self.control_system.as_ref()
     }
@@ -701,6 +750,7 @@ impl QuantumSystem {
         .map_err(|error| spectral_problem(id, error))
     }
 
+    /// Build a compile target from the system's spectral data, layout, and calibrations.
     pub fn target(&self) -> Result<crate::Target, SystemError> {
         let linear_drives = self
             .qudits
@@ -874,10 +924,12 @@ pub struct Register<'a> {
 }
 
 impl<'a> Register<'a> {
+    /// The physical carrier IDs in register order.
     pub fn carriers(&self) -> &[i64] {
         &self.carriers
     }
 
+    /// Iterate through the physical qudits in register order.
     pub fn qudits(&self) -> impl ExactSizeIterator<Item = &'a PhysicalQudit> + '_ {
         let system = self.system;
         self.carriers.iter().map(move |id| &system.qudits[id])

@@ -32,8 +32,11 @@ impl ReadoutChi {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/system/ReadoutCrosstalk.md")]
 pub struct ReadoutCrosstalk {
+    /// Carrier ID of the qudit whose readout resonator causes the shift.
     pub resonator_of: i64,
+    /// Carrier ID of the qudit that experiences the shift.
     pub qudit: i64,
+    /// Shift in hertz per photon, either constant or indexed by the readout qudit's level.
     pub chi_hz: ReadoutChi,
 }
 
