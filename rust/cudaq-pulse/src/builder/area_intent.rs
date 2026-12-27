@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::Arc;
+use std::{cmp::Ordering, sync::Arc};
 
 use super::{
     BuildError, BuildResult, KernelBuilder, LineKind, LineState, Tone, ToneOrigin, Waveform,
@@ -37,7 +37,7 @@ impl AreaCarriers {
 #[derive(Clone)]
 pub(super) struct AreaIntent {
     carriers: AreaCarriers,
-    rate: Option<AreaRate>,
+    rates: AreaRates,
     scalable: bool,
     peak: Option<(f64, f64)>,
 }
@@ -46,6 +46,56 @@ pub(super) struct AreaIntent {
 pub(super) enum AreaRate {
     Linear(f64),
     Nonlinear([i64; 2]),
+}
+
+impl AreaRate {
+    fn order(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Linear(left), Self::Linear(right)) => left.total_cmp(right),
+            (Self::Nonlinear(left), Self::Nonlinear(right)) => left.cmp(right),
+            (Self::Linear(_), Self::Nonlinear(_)) => Ordering::Less,
+            (Self::Nonlinear(_), Self::Linear(_)) => Ordering::Greater,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum AreaRates {
+    One(AreaRate),
+    Several(Arc<[AreaRate]>),
+}
+
+impl AreaRates {
+    fn as_slice(&self) -> &[AreaRate] {
+        match self {
+            Self::One(rate) => std::slice::from_ref(rate),
+            Self::Several(rates) => rates,
+        }
+    }
+
+    fn from_rates(mut rates: Vec<AreaRate>) -> Self {
+        rates.sort_unstable_by(AreaRate::order);
+        rates.dedup();
+        match rates.as_slice() {
+            [rate] => Self::One(*rate),
+            _ => Self::Several(rates.into()),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        if self == other {
+            return self;
+        }
+        let mut rates = self.as_slice().to_vec();
+        rates.extend_from_slice(other.as_slice());
+        Self::from_rates(rates)
+    }
+
+    fn has_nonlinear(&self) -> bool {
+        self.as_slice()
+            .iter()
+            .any(|rate| matches!(rate, AreaRate::Nonlinear(_)))
+    }
 }
 
 impl From<f64> for AreaRate {
@@ -106,7 +156,7 @@ impl KernelBuilder<'_> {
                 waveform.value.id,
                 AreaIntent {
                     carriers,
-                    rate: Some(rate.into()),
+                    rates: AreaRates::One(rate.into()),
                     scalable: true,
                     peak,
                 },
@@ -146,11 +196,14 @@ impl KernelBuilder<'_> {
         let right = diagnostics.area_intents.get(&right).cloned();
         let intent = match (left, right) {
             (Some(left), Some(right)) => {
-                let rate = left.rate.filter(|rate| Some(*rate) == right.rate);
+                let rates = left.rates.union(right.rates);
                 AreaIntent {
                     carriers: left.carriers.union(right.carriers),
-                    rate,
-                    scalable: keeps_scaling && rate.is_some() && left.scalable && right.scalable,
+                    scalable: keeps_scaling
+                        && matches!(rates, AreaRates::One(_))
+                        && left.scalable
+                        && right.scalable,
+                    rates,
                     peak: None,
                 }
             }
@@ -353,37 +406,31 @@ impl KernelBuilder<'_> {
                 "an area waveform must play on a drive line reaching all its physical carriers",
             ));
         }
-        let (&first, rest) = carriers
-            .split_first()
-            .expect("an area has physical carriers");
-        let rate = self
-            .area_drive_response(line, tone, first)?
-            .response
-            .identity();
-        for &carrier in rest {
-            if self
-                .area_drive_response(line, tone, carrier)?
-                .response
-                .identity()
-                != rate
-            {
-                return Err(BuildError::InvalidInput(
-                    "the drive line has different Rabi responses for the waveform's physical carriers",
-                ));
-            }
-        }
-        if intent.rate == Some(rate) {
+        let response = |carrier| {
+            self.area_drive_response(line, tone, carrier)
+                .map(|calibration| calibration.response.identity())
+        };
+        let rates = if let [carrier] = carriers {
+            AreaRates::One(response(*carrier)?)
+        } else {
+            AreaRates::from_rates(
+                carriers
+                    .iter()
+                    .copied()
+                    .map(response)
+                    .collect::<BuildResult<_>>()?,
+            )
+        };
+        if intent.rates == rates {
             return Ok(id);
         }
-        if matches!(intent.rate, Some(AreaRate::Nonlinear(_)))
-            || matches!(rate, AreaRate::Nonlinear(_))
-        {
+        if intent.rates.has_nonlinear() || rates.has_nonlinear() {
             return Err(BuildError::InvalidInput(
                 "an area waveform cannot be retargeted across nonlinear drive responses",
             ));
         }
-        let (Some(AreaRate::Linear(prior)), AreaRate::Linear(rate), true) =
-            (intent.rate, rate, intent.scalable)
+        let (AreaRates::One(AreaRate::Linear(prior)), AreaRates::One(AreaRate::Linear(rate)), true) =
+            (intent.rates, rates, intent.scalable)
         else {
             return Err(BuildError::InvalidInput(
                 "an area waveform with mixed terms or rates cannot be moved to another Rabi rate",

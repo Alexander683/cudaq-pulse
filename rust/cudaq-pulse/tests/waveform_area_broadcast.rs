@@ -4,7 +4,7 @@
 #![cfg(feature = "macros")]
 
 use cudaq_pulse::{
-    AreaEnvelope, AreaLength, BuildError, CompileOptions, Scheduled, compile,
+    AreaEnvelope, AreaLength, BuildError, CompileOptions, LoopMode, Scheduled, compile,
     export::{ExportOptions, Waveform, sample_waveform},
     kernel,
     system::QuantumSystem,
@@ -21,15 +21,23 @@ struct Fixture {
     implicit: Vec<ImplicitCase>,
     implicit_rejected: Option<String>,
     subset_rejected: Option<String>,
+    combined: RepeatedCase,
+    selected: Vec<Case>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Case {
     selected: Option<i64>,
     members: Vec<i64>,
     frequency_hz: f64,
     duration: i64,
     center_amplitude: f64,
+}
+
+#[derive(Deserialize)]
+struct RepeatedCase {
+    count: usize,
+    drive: Case,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +113,34 @@ fn rotate_subset() {
     )?;
     let mut direct = drive_line_named(&a, "direct")?;
     drive(&mut direct, waveform)?;
+}
+
+#[kernel]
+fn rotate_combined() {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut line = broadcast_drive_line(&[a, b])?;
+    let length = AreaLength::Fixed(40.into());
+    let first = area_pulse_for_qudit(&line, &a, AreaEnvelope::Gaussian, length.clone(), 0.5)?;
+    let second = area_pulse_for_qudit(&line, &b, AreaEnvelope::Gaussian, length, 1.0)?;
+    let waveform = wf_add(first, second)?;
+    repeat(0..10, LoopMode::Recorded, {
+        drive(&mut line, waveform)?;
+    })?;
+}
+
+#[kernel]
+fn rotate_selected() {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut line = broadcast_drive_line(&[a, b])?;
+    let length = AreaLength::Fixed(40.into());
+    let first = area_pulse_for_qudit(&line, &a, AreaEnvelope::Gaussian, length.clone(), 0.5)?;
+    let other = area_pulse_for_qudit(&line, &b, AreaEnvelope::Gaussian, length, 1.0)?;
+    let mut probe = readout_line(&a)?;
+    let condition = readout(&mut probe, square(16, 0.05)?)?;
+    let waveform = select_waveform(condition, other, first)?;
+    drive(&mut line, waveform)?;
 }
 
 fn check_drives(
@@ -188,6 +224,31 @@ fn broadcast_area_calibration_uses_the_selected_member() -> Result<(), Box<dyn s
             Some(BuildError::InvalidInput(message))
                 if message.contains("reaching all its physical carriers")
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn combined_broadcast_area_keeps_each_rate_through_loops_and_choices()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+        "../../../tests/parity/waveform_area_broadcast.json"
+    ))?;
+    for fixture in fixtures {
+        let system = QuantumSystem::from_dict(&fixture.system)?;
+        let target = system.target()?;
+        let export = ExportOptions::new(system.name(), &target);
+        let compiled = compile(&rotate_combined(&target)?, &CompileOptions::default())?;
+        assert!(compiled.mlir()?.contains("scf.for"));
+        let program = compiled.lower(&[])?;
+        check_drives(
+            &program,
+            &export,
+            &vec![fixture.combined.drive; fixture.combined.count],
+        )?;
+        let selected =
+            compile(&rotate_selected(&target)?, &CompileOptions::default())?.lower(&[])?;
+        check_drives(&selected, &export, &fixture.selected)?;
     }
     Ok(())
 }

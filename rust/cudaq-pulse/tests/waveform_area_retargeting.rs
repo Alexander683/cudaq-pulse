@@ -20,6 +20,7 @@ struct Fixture {
     retargeted: Vec<Run>,
     named_system: serde_json::Value,
     named: Vec<Pulse>,
+    expanded: Vec<Pulse>,
     rejected: BTreeMap<String, String>,
 }
 
@@ -82,6 +83,24 @@ fn named() {
     drive(&mut destination, waveform)?;
 }
 
+#[kernel]
+fn expanded_feedback(wrong: bool) {
+    let carrier = qudit(0)?;
+    let mut line = drive_line(&carrier)?;
+    let mut waveform = gaussian_area_with_sigma(&line, 40, 10.0, 1.0)?;
+    for _ in 0..9 {
+        waveform = wf_neg(waveform)?;
+        drive(&mut line, waveform)?;
+    }
+    if wrong {
+        let mut destination = drive_line(&qudit(1)?)?;
+        drive(&mut destination, waveform)?;
+    } else {
+        let alternate = transition_tone(&carrier, LineRole::Drive, [1, 2])?;
+        drive_with_tone(&mut line, waveform, alternate)?;
+    }
+}
+
 fn check_pulses(
     program: &Scheduled,
     options: &ExportOptions<'_>,
@@ -132,6 +151,32 @@ fn tone_and_same_carrier_named_line_retargeting_match_python() -> Result<(), Box
     let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
     let export = ExportOptions::new(system.name(), &target);
     check_pulses(&program, &export, &fixture.sample_indices, &fixture.named)?;
+    Ok(())
+}
+
+#[test]
+fn expanded_waveform_feedback_preserves_area_intent() -> Result<(), Box<dyn Error>> {
+    let fixture = fixture()?;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let export = ExportOptions::new(system.name(), &target);
+    let compiled = compile(
+        &expanded_feedback(&target, false)?,
+        &CompileOptions::default(),
+    )?;
+    assert!(!compiled.mlir()?.contains("scf.for"));
+    let program = compiled.lower(&[])?;
+    check_pulses(
+        &program,
+        &export,
+        &fixture.sample_indices,
+        &fixture.expanded,
+    )?;
+    assert_eq!(fixture.rejected["expanded_feedback"], "wrong_argument");
+    assert!(matches!(
+        expanded_feedback(&target, true),
+        Err(BuildError::InvalidInput(message)) if message.contains("reaching all its physical carriers")
+    ));
     Ok(())
 }
 

@@ -58,6 +58,19 @@ def selected_wrong_carrier(a, b):
 
 
 @pulse.kernel
+def expanded_feedback(a, b, wrong):
+    line = get_drive_line(a)
+    waveform = gaussian(40, area=1.0, tone=line.tone)
+    for _ in range(9):
+        waveform = -waveform
+        drive(line, waveform)
+    if wrong:
+        drive(get_drive_line(b), waveform)
+    else:
+        drive(line, waveform, tone=line.tones[(1, 2)])
+
+
+@pulse.kernel
 def wrong_readout(q):
     line = get_drive_line(q)
     readout(get_readout_line(q), gaussian(40, area=1.0, tone=line.tone))
@@ -138,6 +151,7 @@ def fixture():
         ),
         (wrong_readout, (carrier,), "a readout line"),
         (ceiling, (carrier,), "above its amplitude= ceiling"),
+        (expanded_feedback, (carrier, system.qudits[1], True), "drive line of qudit 1"),
     ):
         try:
             kernel.lower(*arguments)
@@ -152,6 +166,7 @@ def fixture():
         "retargeted": runs,
         "named_system": named_source,
         "named": samples(named.lower(machine.qudits[0])),
+        "expanded": samples(expanded_feedback.lower(carrier, system.qudits[1], False)),
         "rejected": rejected,
     }
 

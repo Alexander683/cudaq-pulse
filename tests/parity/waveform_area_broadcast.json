@@ -128,7 +128,39 @@
     "rejected": "wrong_argument",
     "implicit": [],
     "implicit_rejected": "wrong_argument",
-    "subset_rejected": null
+    "subset_rejected": null,
+    "combined": {
+      "count": 10,
+      "drive": {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.22291176012540515
+      }
+    },
+    "selected": [
+      {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.13931985007837822
+      },
+      {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08359191004702692
+      }
+    ]
   },
   {
     "system": {
@@ -300,7 +332,39 @@
       }
     ],
     "implicit_rejected": null,
-    "subset_rejected": "wrong_argument"
+    "subset_rejected": "wrong_argument",
+    "combined": {
+      "count": 10,
+      "drive": {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.15673483133817548
+      }
+    },
+    "selected": [
+      {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.10448988755878365
+      },
+      {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.052244943779391824
+      }
+    ]
   },
   {
     "system": {
@@ -471,6 +535,38 @@
       }
     ],
     "implicit_rejected": null,
-    "subset_rejected": "wrong_argument"
+    "subset_rejected": "wrong_argument",
+    "combined": {
+      "count": 10,
+      "drive": {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.25077573014108073
+      }
+    },
+    "selected": [
+      {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.16718382009405383
+      },
+      {
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08359191004702692
+      }
+    ]
   }
 ]

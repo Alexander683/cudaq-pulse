@@ -823,6 +823,10 @@ make it with ``tone=`` of the tone it is driven at.
    rotation. Play the waveform at the transition used to solve it, and
    select its physical carrier when using a broadcast line.
 
+   A recorded loop can reuse a waveform from outside the loop. When each
+   round transforms the waveform from the previous round, use a Rust
+   ``for`` loop with an assignment to expand the rounds during recording.
+
 Waveform Arithmetic
 -------------------
 

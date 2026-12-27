@@ -35,6 +35,26 @@ def rotate_all(a, area: float, duration):
 
 
 @pulse.kernel
+def rotate_combined(a, b):
+    line = get_drive_line(a, line="shared")
+    first = gaussian(40, area=0.5, tone=line.tone, qudit=a)
+    second = gaussian(40, area=1.0, tone=line.tone, qudit=b)
+    waveform = first + second
+    for _ in range(10):
+        drive(line, waveform)
+
+
+@pulse.kernel
+def rotate_selected(a, b):
+    line = get_drive_line(a, line="shared")
+    waveform = gaussian(40, area=0.5, tone=line.tone, qudit=a)
+    other = gaussian(40, area=1.0, tone=line.tone, qudit=b)
+    if readout(get_readout_line(a), square(16, 0.05)):
+        waveform = other
+    drive(line, waveform)
+
+
+@pulse.kernel
 def rotate_subset(a):
     shared = get_drive_line(a, line="shared")
     direct = get_drive_line(a, line="direct")
@@ -132,6 +152,8 @@ def fixture(shared_scale, rates=(0.5, 0.6, 0.7)):
             subset_rejected = str(error.code)
         else:
             raise AssertionError("a broadcast rotation unexpectedly played on one carrier")
+    combined = describe_drives(rotate_combined.lower(qudits[0], qudits[1]))
+    assert len(combined) == 10 and all(event == combined[0] for event in combined)
     return {
         "system": source,
         "cases": cases,
@@ -140,6 +162,8 @@ def fixture(shared_scale, rates=(0.5, 0.6, 0.7)):
         "implicit": implicit,
         "implicit_rejected": implicit_rejected,
         "subset_rejected": subset_rejected,
+        "combined": {"count": len(combined), "drive": combined[0]},
+        "selected": describe_drives(rotate_selected.lower(qudits[0], qudits[1])),
     }
 
 
