@@ -44,6 +44,6 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --all --check
-          cargo clippy --locked -p cudaq-pulse --test controller_line_records --test parity_symbols --test waveform_area_broadcast --test export --test scheduled_clocks --test scheduled_fine_delays --test timing_display --test compiler --test loader -- -D warnings
+          cargo clippy --locked -p cudaq-pulse --test controller_line_records --test parity_symbols --test waveform_area_broadcast --test export --test scheduled_clocks --test scheduled_fine_delays --test timing_display --test compiler --test loader --test export_emulation_display --test controller_unroll -- -D warnings
           cargo test --locked -p cudaq-pulse --lib
-          cargo test --locked -p cudaq-pulse --test controller_line_records --test parity_symbols --test waveform_area_broadcast --test export --test scheduled_clocks --test scheduled_fine_delays --test timing_display --test compiler --test loader
+          cargo test --locked -p cudaq-pulse --test controller_line_records --test parity_symbols --test waveform_area_broadcast --test export --test scheduled_clocks --test scheduled_fine_delays --test timing_display --test compiler --test loader --test export_emulation_display --test controller_unroll
