@@ -120,6 +120,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings -D missing-docs"
         run: |
           cargo doc --locked --no-deps -p cudaq-pulse
+          uv run --no-sync python ../tools/check-rust-parity.py --rustdoc-dir target/doc
           mkdir -p ../build/docs/docs/html/api/rust
           cp -R target/doc/. ../build/docs/docs/html/api/rust/
 

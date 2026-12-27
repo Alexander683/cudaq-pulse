@@ -13,6 +13,7 @@ import sys
 import tomllib
 from collections import Counter
 from collections.abc import Iterator, Set
+from functools import cache
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
@@ -743,6 +744,84 @@ def check_rustdoc_links(root: Path, symbols: dict[str, Any], *, write: bool = Fa
     return failures
 
 
+def check_rustdoc_pages(directory: Path, symbols: dict[str, Any]) -> list[str]:
+    """Resolve completed Rust ledger entries in the HTML published by Rustdoc."""
+    item_kinds = (
+        "struct",
+        "enum",
+        "trait",
+        "type",
+        "fn",
+        "constant",
+        "macro",
+        "union",
+        "static",
+        "attr",
+        "derive",
+    )
+    anchor_kinds = (
+        "structfield",
+        "method",
+        "tymethod",
+        "variant",
+        "associatedconstant",
+        "associatedtype",
+    )
+
+    @cache
+    def html(path: Path) -> str:
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    @cache
+    def entries(path: Path) -> set[str]:
+        return {entry.name for entry in path.iterdir()} if path.is_dir() else set()
+
+    def item_page(module: Path, name: str, visited: frozenset[Path]) -> Path | None:
+        if module in visited:
+            return None
+        # Rust paths are case-sensitive even when the build host's filesystem is not.
+        names = entries(module)
+        for kind in item_kinds:
+            direct = f"{kind}.{name}.html"
+            if direct in names:
+                return module / direct
+        direct = module / name / "index.html"
+        if name in names and direct.is_file():
+            return direct
+
+        index = html(module / "index.html")
+        exported = re.search(rf'<dt id="reexport\.{re.escape(name)}">(.*?)</dt>', index)
+        if exported:
+            target = re.search(r'href="([^"#]+)"', exported[1])
+            if target and (module / target[1]).is_file():
+                return module / target[1]
+        # Rustdoc uses a single row for glob exports and links it to the source module.
+        for target in re.findall(
+            r'<dt><code>pub use <a[^>]+href="([^"#]+)"[^>]*>[^<]+</a>::\*;', index
+        ):
+            source_module = (module / target).parent.resolve()
+            if page := item_page(source_module, name, visited | {module}):
+                return page
+        return None
+
+    unresolved = []
+    for name, row in symbols.items():
+        if row["status"] != "done":
+            continue
+        parts = row["rust"].split("::")
+        module = directory.joinpath(*parts[:-1]).resolve()
+        if item_page(module, parts[-1], frozenset()):
+            continue
+        if len(parts) > 2:
+            owner = item_page(directory.joinpath(*parts[:-2]).resolve(), parts[-2], frozenset())
+            if owner:
+                page = html(owner)
+                if any(f'id="{kind}.{parts[-1]}"' in page for kind in anchor_kinds):
+                    continue
+        unresolved.append(f"{name}: {row['rust']} does not resolve in the Rust API documentation.")
+    return unresolved
+
+
 def print_summary(symbols: dict[str, Any], pending_opcodes: list[str]) -> None:
     totals: dict[str, Counter[str]] = {}
     for entry in symbols.values():
@@ -768,6 +847,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--write-symbols", action="store_true", help="regenerate parity tables")
     parser.add_argument("--summary", action="store_true", help="print a Markdown status table")
+    parser.add_argument(
+        "--rustdoc-dir", type=Path, help="check completed ledger items in the built Rustdoc HTML"
+    )
     parser.add_argument(
         "--strict", action="store_true", help="include methods, options and waivers"
     )
@@ -806,6 +888,8 @@ def main(argv: list[str] | None = None) -> int:
                 ):
                     errors.append(f"{path} is out of date. Run this tool with --write-symbols.")
             errors.extend(check_rustdoc_links(root, symbols, write=args.write_symbols))
+            if args.rustdoc_dir:
+                errors.extend(check_rustdoc_pages(args.rustdoc_dir, symbols))
         if args.summary and (root / PACKED_SCHEMA).is_file():
             pending_opcodes = read_toml(root / PACKED_SCHEMA)["rust_pending"]
     except (OSError, SyntaxError, ValueError) as error:

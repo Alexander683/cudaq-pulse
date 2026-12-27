@@ -119,3 +119,29 @@ def test_strict_inventory_records_generated_dataclass_api(tmp_path):
         "cudaq_pulse.Problem.message",
     }
     assert inventory["repr"] == {"cudaq_pulse.Options", "cudaq_pulse.Usage", "cudaq_pulse.Problem"}
+
+
+def test_rustdoc_check_resolves_reexports_and_rejects_missing_fields(tmp_path):
+    crate = tmp_path / "cudaq_pulse"
+    module = crate / "report"
+    module.mkdir(parents=True)
+    (crate / "index.html").write_text(
+        '<dt id="reexport.report"><code>pub use <a href="report/index.html">report</a>;</code></dt>'
+        '<dt><code>pub use <a class="mod" href="report/index.html">report</a>::*;</code></dt>'
+    )
+    (module / "index.html").write_text(
+        '<dt id="reexport.Summary"><code>pub use <a href="struct.Report.html">'
+        "Report</a> as Summary;</code></dt>"
+    )
+    (module / "struct.Report.html").write_text(
+        '<span id="structfield.shots">shots</span><section id="method.samples">samples</section>'
+    )
+    symbols = {
+        "Report.shots": {"status": "done", "rust": "cudaq_pulse::Report::shots"},
+        "Report.samples": {"status": "done", "rust": "cudaq_pulse::report::Summary::samples"},
+        "Report.hidden": {"status": "done", "rust": "cudaq_pulse::Report::hidden"},
+        "Report.extra": {"status": "pending"},
+    }
+    assert checker()["check_rustdoc_pages"](tmp_path, symbols) == [
+        "Report.hidden: cudaq_pulse::Report::hidden does not resolve in the Rust API documentation."
+    ]
