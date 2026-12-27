@@ -679,7 +679,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ensemble
             .branches
             .iter()
-            .all(|branch| branch.probability == 0.5)
+            .all(|branch| (branch.probability - 0.5).abs() < 1e-12)
     );
     // [/docs:random_index]
 

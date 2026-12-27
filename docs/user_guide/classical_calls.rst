@@ -738,9 +738,22 @@ uniformly from ``0 .. n - 1``. The manifest records the range size in
 1/n. With shots, each shot draws one value. A later call can use that answer
 to compute a randomized-benchmarking sequence's recovery gate.
 
-.. lang-only:: python
+.. code-block:: python
 
-   Use ``cudaq_pulse.classical.random_index(n)`` to declare the source.
+   import cudaq_pulse as pulse
+   from cudaq_pulse.classical import random_index
+
+   coin = random_index(2)
+
+   @pulse.kernel
+   def maybe_flip(q):
+       if coin.submit().result() == 1:
+           drive(get_drive_line(q), square(20, 0.1))
+
+   q = pulse.quantum_system("transmon_surface17").qudits[0]
+   ensemble = pulse.simulate(maybe_flip, q, levels=2)
+   assert len(ensemble.branches) == 2
+   assert all(abs(branch.probability - 0.5) < 1e-12 for branch in ensemble.branches)
 
 .. rust-code:: user_guide/classical_calls.rs
    :region: random_index
