@@ -41,3 +41,21 @@ def test_standalone_unroll_oracle():
     structured = scheduled.export_to_controller(version=2)
     assert structured == expected["structured"]
     assert unroll(structured) == expected["flat"]
+
+
+@pulse.kernel(unroll_threshold=0)
+def sampled_probe(qudit):
+    line = get_drive_line(qudit)
+    for _ in range(2):
+        drive(line, square(8, 0.125))
+
+
+def test_sampled_standalone_unroll_oracle():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_sampled.json"
+    expected = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    scheduled = sampled_probe.lower(system.qudits[0])
+    structured = scheduled.export_to_controller(version=2, sample_rate_ghz=4.0)
+    assert structured == expected["structured"]
+    assert unroll(structured) == expected["flat"]
+    assert expected["flat"] == scheduled.export_to_controller(sample_rate_ghz=4.0)

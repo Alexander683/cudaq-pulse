@@ -52,8 +52,9 @@ impl std::error::Error for UnrollError {
 }
 
 /// Expand a concrete /2 program with fixed-period loops and non-shared drive
-/// and readout lines. Measurements used in branch conditions are renumbered
-/// for each iteration, and phase steps are applied in program order.
+/// and readout lines. Sample tables use whole samples per program cycle.
+/// Measurements used in branch conditions are renumbered for each iteration,
+/// and phase steps are applied in program order.
 ///
 /// `max_events` bounds expansion. A /1 input is returned as a copy.
 pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
@@ -97,8 +98,28 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             "tracked runtime or end-of-shot frame state",
         ));
     }
-    if decoded.samples.is_some() || program.get("samples").is_some() {
-        return Err(UnrollError::Unsupported("sample tables"));
+    let sample_rate = if program.get("samples").is_some() {
+        if !matches!(
+            crate::system::controller_ratio(decoded.sample_rate_ghz, decoded.clock_ghz),
+            Some([_, 1])
+        ) {
+            return Err(UnrollError::Invalid(
+                "format /1 samples at a whole multiple of the program clock",
+            ));
+        }
+        program["sample_rate_ghz"].clone()
+    } else {
+        Value::Null
+    };
+    let samples = program
+        .get("samples")
+        .filter(|samples| !samples.is_null())
+        .map(array)
+        .transpose()?;
+    if samples.is_some_and(|samples| samples.len() != decoded.waveforms.len()) {
+        return Err(UnrollError::Invalid(
+            "sample table does not match the waveform table",
+        ));
     }
     if !decoded.calls.is_empty() || decoded.segments.len() > 1 {
         return Err(UnrollError::Unsupported(
@@ -115,7 +136,8 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
     let waveforms = array(&program["waveforms"])?
         .iter()
         .zip(&decoded.waveforms)
-        .map(|(raw, waveform)| {
+        .enumerate()
+        .map(|(index, (raw, waveform))| {
             if has_runtime_waveform(waveform, raw) {
                 return Err(UnrollError::Unsupported("runtime waveform parameters"));
             }
@@ -126,7 +148,13 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
             raw.remove("id");
             raw.remove("shape_id");
             let gain = export_gain(waveform).map(|[real, imag]| json!({"re": real, "im": imag}));
-            Ok((Value::Object(raw), gain))
+            Ok(FlatWaveform {
+                tree: Value::Object(raw),
+                gain,
+                samples: samples
+                    .map(|table| &table[index])
+                    .filter(|samples| !samples.is_null()),
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut state = Expansion {
@@ -170,6 +198,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
                     | "programs"
                     | "bindings"
                     | "waveforms"
+                    | "samples"
                     | "parameters"
                     | "lines"
                     | "events"
@@ -209,7 +238,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
     }
     flat.insert("format".into(), json!(FORMAT));
     flat.insert("limits".into(), controller);
-    flat.insert("sample_rate_ghz".into(), Value::Null);
+    flat.insert("sample_rate_ghz".into(), sample_rate);
     flat.insert("lines".into(), json!(lines));
     flat.insert("events".into(), Value::Array(state.events));
     Ok(Value::Object(flat))
@@ -302,8 +331,14 @@ struct Round<'a> {
     conditions: &'a [Condition],
 }
 
+struct FlatWaveform<'a> {
+    tree: Value,
+    gain: Option<Value>,
+    samples: Option<&'a Value>,
+}
+
 struct Expansion<'a> {
-    waveforms: Vec<(Value, Option<Value>)>,
+    waveforms: Vec<FlatWaveform<'a>>,
     carriers: BTreeMap<usize, i64>,
     stack: Vec<Round<'a>>,
     latest: Vec<Option<usize>>,
@@ -495,12 +530,15 @@ impl<'a> Expansion<'a> {
                 flat["op"] = wire["op"].clone();
                 flat["value"] = wire["value"].clone();
             } else {
-                let (waveform, gain) = event
+                let waveform = event
                     .waveform
                     .and_then(|id| self.waveforms.get(id))
                     .ok_or(UnrollError::Invalid("event refers to an unknown waveform"))?;
-                flat["waveform"] = waveform.clone();
-                flat["amplitude"] = gain.clone().unwrap_or(Value::Null);
+                flat["waveform"] = waveform.tree.clone();
+                flat["amplitude"] = waveform.gain.clone().unwrap_or(Value::Null);
+                if let Some(samples) = waveform.samples {
+                    flat["samples"] = samples.clone();
+                }
             }
         }
         if event.kind == EventKind::Readout {

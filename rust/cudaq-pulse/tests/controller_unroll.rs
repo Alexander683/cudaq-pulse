@@ -63,3 +63,20 @@ fn rejects_dangling_references_and_shared_lines() {
         ))
     ));
 }
+
+#[test]
+fn whole_cycle_sample_tables_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_sampled.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    assert_eq!(unroll(&structured, 2).unwrap(), fixture["flat"]);
+    structured["sample_rate_ghz"] = json!(3.0);
+    assert!(matches!(
+        unroll(&structured, 2),
+        Err(UnrollError::Invalid(
+            "format /1 samples at a whole multiple of the program clock"
+        ))
+    ));
+}
