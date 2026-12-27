@@ -228,5 +228,6 @@ test = "rust/cudaq-pulse/src/lib.rs::kernel and rust/cudaq-pulse/src/builder/mod
 [constructs.interpreter]
 python = "Bytecode tracing itself; UnsupportedInterpreterError"
 source = "compiler.py:83, kernel/_bytecode_normalize.py"
-rust = "No counterpart"
-status = "pending"
+rust = "The pinned Rust toolchain expands the public #[kernel] macro at compile time. The full-parity plan approves the Python interpreter diagnostic waiver."
+status = "done"
+test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::bare_kernel_records_branches_and_nested_operations"
