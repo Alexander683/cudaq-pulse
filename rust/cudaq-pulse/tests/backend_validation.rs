@@ -231,3 +231,169 @@ fn generated_corpus_uses_the_controller_override_and_partitions() {
     assert!(programs[16].1.iter().any(|event| event.kind == "readout"));
     assert!(programs[17].1.iter().all(|event| event.kind != "readout"));
 }
+
+#[cfg(feature = "macros")]
+#[test]
+fn structured_validation_checks_retained_loops_and_shared_physical_lines() {
+    use cudaq_pulse::{
+        backends::{Backend, STRUCTURED_FORMAT, validate},
+        export::{ControllerEvent, ControllerProgram, EventKind, LineRole},
+    };
+
+    struct Structured {
+        flat: bool,
+        shift_readouts: bool,
+    }
+
+    fn expand(events: &[ControllerEvent], shift: i64, readback: &mut Vec<ValidationEvent>) {
+        for event in events {
+            if event.kind == EventKind::Loop {
+                let period = event.period_cycles.unwrap();
+                for trip in 0..event.trips.unwrap() {
+                    expand(&event.body, shift + trip * period, readback);
+                }
+            } else if let (Some(line), Some(start)) = (
+                event.line.map(|line| line as i64).or(event.link),
+                event.start_cycles,
+            ) {
+                readback.push(ValidationEvent {
+                    kind: event.kind.to_string(),
+                    line,
+                    start_cycles: start + shift,
+                    duration_cycles: event.duration_cycles,
+                });
+            }
+        }
+    }
+
+    impl Backend for Structured {
+        type Artifact = Vec<ValidationEvent>;
+        type Output = ();
+
+        fn name(&self) -> &str {
+            "structured"
+        }
+
+        fn control_system(&self) -> Value {
+            json!({"controllers": [{"clock_ghz": 1.0, "instruction_cycles": 4}]})
+        }
+
+        fn formats(&self) -> &[&str] {
+            if self.flat {
+                &[FORMAT, STRUCTURED_FORMAT]
+            } else {
+                &[STRUCTURED_FORMAT]
+            }
+        }
+
+        fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError> {
+            assert!(
+                self.flat,
+                "structured-only backends never receive a flat program"
+            );
+            FlatProgram::check_format(&program.format)?;
+            if program
+                .events
+                .iter()
+                .any(|event| event.kind == "forward_outcome")
+            {
+                return Err(BackendError::Incompatible("unsupported forwarding".into()));
+            }
+            Ok(program
+                .events
+                .iter()
+                .filter_map(|event| {
+                    Some(ValidationEvent {
+                        kind: event.kind.clone(),
+                        line: event.line.or(event.link)?,
+                        start_cycles: event.start_cycles?,
+                        duration_cycles: event.duration_cycles,
+                    })
+                })
+                .collect())
+        }
+
+        fn emit_structured(&self, program: &Value) -> Result<Self::Artifact, BackendError> {
+            let program: ControllerProgram = serde_json::from_value(program.clone())
+                .map_err(|error| BackendError::Incompatible(error.to_string()))?;
+            let mut readback = Vec::new();
+            expand(&program.events, 0, &mut readback);
+            if self.shift_readouts
+                && let Some(line) = program
+                    .lines
+                    .iter()
+                    .find(|line| line.role == LineRole::Readout && line.qudits.len() == 2)
+                && let Some(event) = readback
+                    .iter_mut()
+                    .find(|event| event.kind == "readout" && event.line == line.line as i64)
+            {
+                event.start_cycles += 1;
+            }
+            Ok(readback)
+        }
+
+        fn run(&self, _artifact: &Self::Artifact, _shots_count: usize) -> Result<(), BackendError> {
+            panic!("validation should only emit and read back")
+        }
+
+        fn validation_events(
+            &self,
+            artifact: &Self::Artifact,
+        ) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError> {
+            Ok(Some(vec![artifact.clone()]))
+        }
+    }
+
+    let report = validate(
+        &Structured {
+            flat: true,
+            shift_readouts: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        report.summary(),
+        "backend 'structured': 36 passed",
+        "{report}"
+    );
+    assert!(report.rows().iter().any(|row| row.name == "loop (/2)"));
+    assert!(
+        report
+            .rows()
+            .iter()
+            .any(|row| row.name == "several_controllers[1] (/1)")
+    );
+
+    let report = validate(
+        &Structured {
+            flat: false,
+            shift_readouts: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        report.summary(),
+        "backend 'structured': 17 passed, 1 failed",
+        "{report}"
+    );
+    assert!(
+        report
+            .rows()
+            .iter()
+            .all(|row| !row.name.starts_with("several_controllers"))
+    );
+    let failed = report
+        .rows()
+        .iter()
+        .find(|row| row.status == ValidationStatus::Fail)
+        .unwrap();
+    assert_eq!(failed.name, "shared_line");
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("event 0"))
+    );
+}

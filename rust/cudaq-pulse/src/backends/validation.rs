@@ -8,6 +8,8 @@ use std::{
 
 use super::{Backend, BackendError, FlatLimits, FlatProgram, TimedInstruction};
 use crate::formatting::PythonString;
+#[cfg(feature = "macros")]
+use serde_json::Value;
 
 /// The result of one backend validation case.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
@@ -194,6 +196,78 @@ impl BackendValidator {
         emission: Result<A, BackendError>,
         events: impl FnOnce(&A) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError>,
     ) -> Option<A> {
+        self.check_timing(name, emission, events, |programs| {
+            let expected = expected_events(program, &BTreeMap::new());
+            check_events(
+                expected,
+                program.limits.as_ref(),
+                &BTreeSet::new(),
+                1,
+                programs,
+            )
+        })
+    }
+
+    #[cfg(feature = "macros")]
+    pub(super) fn check_structured_program<B: Backend>(
+        &mut self,
+        backend: &B,
+        name: &str,
+        flat: &FlatProgram,
+        program: &Value,
+    ) {
+        self.check_timing(
+            name,
+            backend.emit_structured(program),
+            |artifact| backend.validation_events(artifact),
+            |readback| {
+                let Some(lines) = program["lines"].as_array() else {
+                    return Some("structured export has no line table".into());
+                };
+                let mut compact = BTreeMap::new();
+                for flat_line in &flat.lines {
+                    let qudits = flat_line
+                        .qudits
+                        .as_deref()
+                        .unwrap_or_else(|| std::slice::from_ref(&flat_line.qudit));
+                    let matched = lines.iter().find(|line| {
+                        line["role"] == flat_line.role
+                            && line["qudits"].as_array().is_some_and(|indices| {
+                                indices
+                                    .iter()
+                                    .map(Value::as_i64)
+                                    .eq(qudits.iter().copied().map(Some))
+                            })
+                    });
+                    let Some(line) = matched.and_then(|line| line["line"].as_i64()) else {
+                        return Some(format!(
+                            "structured export is missing the physical line for {}",
+                            flat_line.line
+                        ));
+                    };
+                    compact.insert(flat_line.line, line);
+                }
+                let expected = expected_events(flat, &compact);
+                let toned = lines
+                    .iter()
+                    .filter(|line| line["max_concurrent_tones"].as_u64().unwrap_or(1) > 1)
+                    .filter_map(|line| line["line"].as_i64().map(Place::Line))
+                    .collect();
+                let count = program["programs"]
+                    .as_object()
+                    .map_or(1, |programs| programs.len().max(1));
+                check_events(expected, flat.limits.as_ref(), &toned, count, readback)
+            },
+        );
+    }
+
+    fn check_timing<A>(
+        &mut self,
+        name: &str,
+        emission: Result<A, BackendError>,
+        events: impl FnOnce(&A) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError>,
+        compare: impl FnOnce(Vec<Vec<ValidationEvent>>) -> Option<String>,
+    ) -> Option<A> {
         let artifact = match emission {
             Ok(artifact) => artifact,
             Err(BackendError::Incompatible(detail)) => {
@@ -211,7 +285,7 @@ impl BackendValidator {
         };
         self.emitted = true;
         let problem = match events(&artifact) {
-            Ok(Some(programs)) => check_events(program, programs),
+            Ok(Some(programs)) => compare(programs),
             Ok(None) => None,
             Err(error) => Some(format!("events() failed: {error}")),
         };
@@ -321,20 +395,40 @@ fn by_place(events: impl IntoIterator<Item = ValidationEvent>) -> BTreeMap<Place
     groups
 }
 
-fn check_events(program: &FlatProgram, mut programs: Vec<Vec<ValidationEvent>>) -> Option<String> {
-    if programs.len() != 1 {
-        let count = programs.len();
-        return Some(format!("emitted {count} programs, expected 1"));
-    }
-    let expected = by_place(program.events.iter().filter_map(|event| {
+fn expected_events(
+    program: &FlatProgram,
+    remap: &BTreeMap<i64, i64>,
+) -> BTreeMap<Place, Vec<Timing>> {
+    by_place(program.events.iter().filter_map(|event| {
+        let line = event.line.or(event.link)?;
+        let line = match event.kind.as_str() {
+            "drive" | "play" | "readout" => remap.get(&line).copied().unwrap_or(line),
+            _ => line,
+        };
         Some(ValidationEvent {
             kind: event.kind.clone(),
-            line: event.line.or(event.link)?,
+            line,
             start_cycles: event.start_cycles?,
             duration_cycles: event.duration_cycles,
         })
-    }));
-    let emitted = by_place(programs.pop().expect("one program"));
+    }))
+}
+
+fn check_events(
+    expected: BTreeMap<Place, Vec<Timing>>,
+    limits: Option<&FlatLimits>,
+    toned: &BTreeSet<Place>,
+    expected_count: usize,
+    programs: Vec<Vec<ValidationEvent>>,
+) -> Option<String> {
+    if programs.len() != expected_count {
+        let count = programs.len();
+        let suffix = if count == 1 { "" } else { "s" };
+        return Some(format!(
+            "emitted {count} program{suffix}, expected {expected_count}"
+        ));
+    }
+    let emitted = by_place(programs.into_iter().flatten());
     let places = expected
         .keys()
         .chain(emitted.keys())
@@ -366,13 +460,14 @@ fn check_events(program: &FlatProgram, mut programs: Vec<Vec<ValidationEvent>>) 
             ));
         }
     }
-    program
-        .limits
-        .as_ref()
-        .and_then(|limits| check_limits(limits, &emitted))
+    limits.and_then(|limits| check_limits(limits, &emitted, toned))
 }
 
-fn check_limits(limits: &FlatLimits, emitted: &BTreeMap<Place, Vec<Timing>>) -> Option<String> {
+fn check_limits(
+    limits: &FlatLimits,
+    emitted: &BTreeMap<Place, Vec<Timing>>,
+    toned: &BTreeSet<Place>,
+) -> Option<String> {
     let runs_loops = limits
         .supports
         .as_ref()
@@ -391,6 +486,9 @@ fn check_limits(limits: &FlatLimits, emitted: &BTreeMap<Place, Vec<Timing>>) -> 
     }
     let instruction = limits.instruction_cycles.unwrap_or(1);
     for (place, events) in emitted {
+        if toned.contains(place) {
+            continue;
+        }
         let mut starts = events
             .iter()
             .filter(|event| event.pulse())

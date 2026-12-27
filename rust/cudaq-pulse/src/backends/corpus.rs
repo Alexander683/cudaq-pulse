@@ -3,7 +3,10 @@
 
 use serde_json::{Value, json};
 
-use super::{Backend, BackendError, BackendValidator, FlatProgram, ValidationReport};
+use super::{
+    Backend, BackendError, BackendValidator, FORMAT, FlatProgram, STRUCTURED_FORMAT,
+    ValidationReport,
+};
 use crate::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
     CompileError, CompileOptions, ErrorKind, Kernel, LatencyMode, LoopMode, Target, compile,
@@ -263,16 +266,44 @@ fn parallel_pulses(s: i64, align_drives: bool) {
     readout(&mut b, probe)?;
 }
 
-/// Generate the pulse conformance corpus for the supplied controller, then
-/// check its flat exports against the artifact's timing readback.
+/// Generate the pulse conformance corpus and validate each export format
+/// that the backend advertises.
 ///
 /// With no override, use the backend's control system. The override is one
 /// controller record in the quantum-system JSON format. Controller-limit
 /// failures are reported as skips.
+pub fn validate(
+    backend: &impl Backend,
+    controller: Option<&Value>,
+) -> Result<ValidationReport, BackendError> {
+    let formats = backend.formats();
+    validate_formats(
+        backend,
+        controller,
+        formats.contains(&FORMAT),
+        formats.contains(&STRUCTURED_FORMAT),
+    )
+}
+
+/// Run the pulse conformance corpus using flat controller exports only.
 pub fn validate_flat(
     backend: &impl Backend,
     controller: Option<&Value>,
 ) -> Result<ValidationReport, BackendError> {
+    validate_formats(backend, controller, true, false)
+}
+
+fn validate_formats(
+    backend: &impl Backend,
+    controller: Option<&Value>,
+    flat: bool,
+    structured: bool,
+) -> Result<ValidationReport, BackendError> {
+    if !flat && !structured {
+        return Err(BackendError::Incompatible(
+            "the backend reads none of the supported controller formats".into(),
+        ));
+    }
     let mut control = backend.control_system();
     if !control.is_object() {
         return Err(BackendError::Execution(
@@ -298,6 +329,8 @@ pub fn validate_flat(
         validator: BackendValidator::new(backend.name()),
         backend,
         probe_source: None,
+        flat,
+        structured,
     };
     for (name, record) in CASES {
         check.check(name, &target, record(&target, stretch), split)?;
@@ -358,7 +391,9 @@ fn feedline() -> Value {
 struct CorpusCheck<'a, B> {
     validator: BackendValidator,
     backend: &'a B,
-    probe_source: Option<Value>,
+    probe_source: Option<(bool, Value)>,
+    flat: bool,
+    structured: bool,
 }
 
 impl<B: Backend> CorpusCheck<'_, B> {
@@ -369,6 +404,9 @@ impl<B: Backend> CorpusCheck<'_, B> {
         recorded: BuildResult<Kernel<'_>>,
         split: Option<usize>,
     ) -> Result<(), BackendError> {
+        if split.is_some() && !self.flat {
+            return Ok(());
+        }
         let kernel = recorded.map_err(execution_error)?;
         let result =
             compile(&kernel, &CompileOptions::default()).and_then(|compiled| compiled.lower(&[]));
@@ -408,41 +446,70 @@ impl<B: Backend> CorpusCheck<'_, B> {
                 .map_err(execution_error)?;
             let value: Value =
                 serde_json::from_slice(&bytes).map_err(BackendError::InvalidProgram)?;
-            if split.is_none() && self.probe_source.is_none() {
-                self.probe_source = Some(value.clone());
+            if self.flat && split.is_none() && self.probe_source.is_none() {
+                self.probe_source = Some((false, value.clone()));
             }
-            let program = FlatProgram::from_value(value)?;
+            let flat = FlatProgram::from_value(value)?;
             let name = split.map_or_else(|| name.to_owned(), |_| format!("{name}[{index}]"));
-            self.validator
-                .check_backend_program(self.backend, &name, &program);
+            if self.flat {
+                let name = self.tagged_name(&name, 1);
+                self.validator
+                    .check_backend_program(self.backend, &name, &flat);
+            }
+            if self.structured && split.is_none() {
+                let bytes = scheduled.export_v2(&export).map_err(execution_error)?;
+                let value: Value =
+                    serde_json::from_slice(&bytes).map_err(BackendError::InvalidProgram)?;
+                if self.probe_source.is_none() {
+                    self.probe_source = Some((true, value.clone()));
+                }
+                let name = self.tagged_name(&name, 2);
+                self.validator
+                    .check_structured_program(self.backend, &name, &flat, &value);
+            }
         }
         Ok(())
     }
 
+    fn tagged_name(&self, name: &str, version: u8) -> String {
+        if self.flat && self.structured {
+            format!("{name} (/{version})")
+        } else {
+            name.into()
+        }
+    }
+
     fn finish(mut self) -> Result<ValidationReport, BackendError> {
-        if let Some(mut source) = self.probe_source {
+        if let Some((structured, mut source)) = self.probe_source.take() {
             let mut newer = source.clone();
             newer["format"] = json!("cudaq-pulse.controller/3");
-            let program = serde_json::from_value(newer).map_err(BackendError::InvalidProgram)?;
             if let Some(events) = source["events"].as_array_mut()
                 && let Some(mut extra) = events.last().cloned()
             {
                 extra["kind"] = json!("forward_outcome");
                 events.push(extra);
-                let unsupported = FlatProgram::from_value(source)?;
-                self.validator.check_probe(
-                    "unsupported_event",
-                    "'forward_outcome'",
-                    self.backend.emit(&unsupported),
-                );
+                let emitted = emit_probe(self.backend, structured, source)?;
+                self.validator
+                    .check_probe("unsupported_event", "'forward_outcome'", emitted);
             }
-            self.validator.check_probe(
-                "newer_format",
-                "a format it does not read",
-                self.backend.emit(&program),
-            );
+            let emitted = emit_probe(self.backend, structured, newer)?;
+            self.validator
+                .check_probe("newer_format", "a format it does not read", emitted);
         }
         Ok(self.validator.finish())
+    }
+}
+
+fn emit_probe<B: Backend>(
+    backend: &B,
+    structured: bool,
+    document: Value,
+) -> Result<Result<B::Artifact, BackendError>, BackendError> {
+    if structured {
+        Ok(backend.emit_structured(&document))
+    } else {
+        let program = serde_json::from_value(document).map_err(BackendError::InvalidProgram)?;
+        Ok(backend.emit(&program))
     }
 }
 

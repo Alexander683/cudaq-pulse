@@ -20,7 +20,7 @@ mod corpus;
 mod validation;
 
 #[cfg(feature = "macros")]
-pub use corpus::validate_flat;
+pub use corpus::{validate, validate_flat};
 pub use validation::{
     BackendValidator, ValidationEvent, ValidationReport, ValidationResult, ValidationStatus,
 };
@@ -28,6 +28,9 @@ pub use validation::{
 /// The flat controller format read by this interface.
 #[doc = include_str!("python_links/backends/FORMAT.md")]
 pub const FORMAT: &str = "cudaq-pulse.controller/1";
+
+/// The structured controller format with retained loops and physical lines.
+pub const STRUCTURED_FORMAT: &str = "cudaq-pulse.controller/2";
 
 /// A caller-supplied backend with explicit artifact and run-result types.
 #[doc = include_str!("python_links/backends/Backend.md")]
@@ -53,6 +56,22 @@ pub trait Backend {
     /// Return [`BackendError::Incompatible`] if the backend cannot represent
     /// an instruction or other feature used by the program.
     fn emit(&self, program: &FlatProgram) -> Result<Self::Artifact, BackendError>;
+
+    /// Controller export formats consumed by this backend.
+    fn formats(&self) -> &[&str] {
+        &[FORMAT]
+    }
+
+    /// Encode a structured controller document.
+    ///
+    /// A backend advertising the structured format implements this method.
+    /// The document retains unknown event kinds so the backend can explicitly
+    /// refuse them during validation.
+    fn emit_structured(&self, _program: &Value) -> Result<Self::Artifact, BackendError> {
+        Err(BackendError::Incompatible(
+            "the backend does not read structured controller exports".into(),
+        ))
+    }
 
     /// Execute an emitted artifact for `shots_count` shots.
     fn run(
