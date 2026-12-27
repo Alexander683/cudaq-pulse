@@ -63,6 +63,7 @@ pub(super) enum Location {
 
 enum Snapshot {
     Single { line: i64, tone: i64 },
+    Pair { lines: [i64; 2], tones: [i64; 2] },
     Many { lines: Vec<i64>, tones: Vec<i64> },
 }
 
@@ -78,6 +79,7 @@ impl Snapshot {
     fn lines(&self) -> &[i64] {
         match self {
             Self::Single { line, .. } => std::slice::from_ref(line),
+            Self::Pair { lines, .. } => lines,
             Self::Many { lines, .. } => lines,
         }
     }
@@ -85,6 +87,7 @@ impl Snapshot {
     fn tones(&self) -> &[i64] {
         match self {
             Self::Single { tone, .. } => std::slice::from_ref(tone),
+            Self::Pair { tones, .. } => tones,
             Self::Many { tones, .. } => tones,
         }
     }
@@ -510,15 +513,19 @@ impl KernelBuilder<'_> {
     }
 
     fn snapshot(&self) -> Snapshot {
-        if let ([line], [tone]) = (self.lines.as_slice(), self.tones.as_slice()) {
-            return Snapshot::Single {
+        match (self.lines.as_slice(), self.tones.as_slice()) {
+            ([line], [tone]) => Snapshot::Single {
                 line: line.id,
                 tone: tone.id,
-            };
-        }
-        Snapshot::Many {
-            lines: self.lines.iter().map(|line| line.id).collect(),
-            tones: self.tones.iter().map(|tone| tone.id).collect(),
+            },
+            ([left, right], [low, high]) => Snapshot::Pair {
+                lines: [left.id, right.id],
+                tones: [low.id, high.id],
+            },
+            _ => Snapshot::Many {
+                lines: self.lines.iter().map(|line| line.id).collect(),
+                tones: self.tones.iter().map(|tone| tone.id).collect(),
+            },
         }
     }
 

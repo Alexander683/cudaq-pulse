@@ -554,40 +554,51 @@ impl KernelBuilder<'_> {
             return Ok(reply.reply());
         }
         let has_time = timeout_ns.is_some() || matches!(function.mode, LatencyMode::Timeout(_));
-        let mut answer_count = usize::from(has_time);
-        for ty in &function.results {
-            let copies = if matches!(ty, ClassicalType::Iq(_)) {
-                2
-            } else {
-                1
-            };
-            answer_count = ty
-                .count()
-                .checked_mul(copies)
-                .and_then(|count| answer_count.checked_add(count))
-                .ok_or(BuildError::ValueOverflow)?;
-        }
+        let single = match function.results.as_slice() {
+            [ty] if !matches!(ty, ClassicalType::Iq(_)) && ty.count() == 1 => Some(*ty),
+            _ => None,
+        };
+        let answer_count = if single.is_some() {
+            1 + usize::from(has_time)
+        } else {
+            function
+                .results
+                .iter()
+                .try_fold(usize::from(has_time), |total, ty| {
+                    let copies = if matches!(ty, ClassicalType::Iq(_)) {
+                        2
+                    } else {
+                        1
+                    };
+                    ty.count()
+                        .checked_mul(copies)
+                        .and_then(|count| total.checked_add(count))
+                        .ok_or(BuildError::ValueOverflow)
+                })?
+        };
         let start = self.reserve(answer_count)?;
         let end = start + word(answer_count)?;
         let mut ids = start..end;
         let in_time =
             has_time.then(|| ClassicalBit(self.value(ids.next().expect("timeout result"))));
-        let mut answers = Vec::with_capacity(answer_count - usize::from(has_time));
-        for &ty in &self.classical_functions[call.index].results {
-            let count = if matches!(ty, ClassicalType::Iq(_)) {
-                ty.count() * 2
-            } else {
-                ty.count()
-            };
-            for id in ids.by_ref().take(count) {
-                let value = self.value(id);
-                let answer = match ty.answer_type() {
-                    Some(dtype) => ClassicalAnswer::Number(Expr::answer(value, dtype)),
-                    None => ClassicalAnswer::Bit(ClassicalBit(value)),
+        let answers = if let Some(ty) = single {
+            vec![self.classical_answer(ids.next().expect("single result"), ty)]
+        } else {
+            let mut answers = Vec::with_capacity(answer_count - usize::from(has_time));
+            for &ty in &self.classical_functions[call.index].results {
+                let count = if matches!(ty, ClassicalType::Iq(_)) {
+                    ty.count() * 2
+                } else {
+                    ty.count()
                 };
-                answers.push(answer);
+                answers.extend(
+                    ids.by_ref()
+                        .take(count)
+                        .map(|id| self.classical_answer(id, ty)),
+                );
             }
-        }
+            answers
+        };
         let mut inline = [0; 8];
         let mut heap = Vec::new();
         let len = 5_usize
@@ -608,6 +619,14 @@ impl KernelBuilder<'_> {
         let reply = ClassicalReply { in_time, answers };
         call.reply = Some((timeout_ns, CachedReply::save(&reply)));
         Ok(reply)
+    }
+
+    fn classical_answer(&self, id: i64, ty: ClassicalType) -> ClassicalAnswer {
+        let value = self.value(id);
+        match ty.answer_type() {
+            Some(dtype) => ClassicalAnswer::Number(Expr::answer(value, dtype)),
+            None => ClassicalAnswer::Bit(ClassicalBit(value)),
+        }
     }
 
     /// Record a comparison after lowering both operands to the requested numeric type.
