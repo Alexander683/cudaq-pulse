@@ -161,7 +161,7 @@ mod tests {
         coherent.density.density = vec![
             Complex64::new(0.75, 0.0),
             Complex64::new(0.0, 0.25),
-            Complex64::new(0.0, -0.25),
+            Complex64::new(-0.0, -0.25),
             Complex64::new(0.25, 0.0),
         ];
         let grid = SweepResult {
