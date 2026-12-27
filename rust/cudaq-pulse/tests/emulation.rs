@@ -334,6 +334,10 @@ fn custom_channel_applies_service_time_and_measures_wall_time_like_python() {
         });
         assert!(channel.elapsed > Duration::ZERO);
         assert!(channel.elapsed.as_secs_f64() <= result.wall_s && result.wall_s <= elapsed);
+        assert_eq!(
+            result.calls_per_second(),
+            expected.exchanges.len() as f64 / result.wall_s
+        );
     }
 }
 

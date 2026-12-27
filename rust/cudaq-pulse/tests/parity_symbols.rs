@@ -574,6 +574,9 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::classical::emulation::EmulationResult| {
         let _ = &record.outcomes;
     };
+    let _ = |record: &cudaq_pulse::classical::emulation::EmulationResult| {
+        let _ = &record.wall_s;
+    };
     let _ = |record: &cudaq_pulse::classical::emulation::Transport| {
         let _ = &record.bytes_per_ns;
     };
