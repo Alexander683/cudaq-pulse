@@ -255,6 +255,22 @@ fn check_calls(actual: &[Vec<CallTrace>], expected: &[Vec<Trace>], answer: impl 
 }
 
 #[test]
+fn classical_manifest_matches_python() {
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/emulator_artifacts.json"
+    ))
+    .unwrap();
+    let artifact: serde_json::Value = serde_json::from_str(
+        reference["cases"]["bounded_wait"]["artifact"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let program = bounded_wait(&oracle().wait);
+    assert_eq!(program.classical_manifest().unwrap(), artifact["manifest"]);
+}
+
+#[test]
 fn custom_channel_applies_service_time_and_measures_wall_time_like_python() {
     struct TimedChannel {
         answer: f64,
