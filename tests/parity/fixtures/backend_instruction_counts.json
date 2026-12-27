@@ -1,0 +1,6 @@
+{
+  "kind": "ControllerLimitError",
+  "code": "controller_limit",
+  "line_diagnostic": "drive line of qudit 0: 8 instructions, as backend 'station' counts them; the line holds at most 7",
+  "invalid_line": "backend 'station': count_instructions() counts line 9, and the program has 1 lines"
+}

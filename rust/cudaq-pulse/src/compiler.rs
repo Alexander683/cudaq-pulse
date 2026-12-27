@@ -20,6 +20,7 @@ use crate::{
     TimingProblem, UnitWarning,
 };
 
+mod backend_limits;
 mod idle;
 mod load;
 mod schedule_usage;
@@ -1185,6 +1186,22 @@ impl CompiledKernel {
     #[doc = include_str!("python_links/compiler/CompiledKernel/lower.md")]
     pub fn lower(&self, arguments: &[Argument]) -> Result<Scheduled, CompileError> {
         self.lower_placed(arguments, &[])
+    }
+
+    /// Lower a concrete call and check the selected controller's drive and
+    /// readout instruction limits using the supplied backend's flat program count.
+    pub fn lower_placed_with_backend<B: crate::backends::Backend>(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+        controller: usize,
+        backend: &B,
+    ) -> Result<Scheduled, CompileError> {
+        let scheduled = self.lower_placed(arguments, carriers)?;
+        if self.check_program_limits {
+            backend_limits::check(&scheduled, controller, backend)?;
+        }
+        Ok(scheduled)
     }
 
     /// Bind runtime qudits to physical carrier IDs in slot order, bind numeric

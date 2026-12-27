@@ -78,6 +78,15 @@ pub trait Backend {
         ))
     }
 
+    /// Count native instructions by flat export line ID when the backend
+    /// provides its own instruction accounting.
+    fn count_instructions(
+        &self,
+        _program: &FlatProgram,
+    ) -> Result<Option<BTreeMap<i64, u64>>, BackendError> {
+        Ok(None)
+    }
+
     /// Execute an emitted artifact for `shots_count` shots.
     fn run(
         &self,

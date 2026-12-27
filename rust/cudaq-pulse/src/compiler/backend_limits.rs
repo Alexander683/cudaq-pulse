@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use crate::backends::{Backend, FlatLine, FlatProgram};
+use crate::export::ExportOptions;
+use crate::formatting::PythonString;
+use crate::{Error, Scheduled, target::line_carriers};
+
+const LINE_ROLES: [(&str, &str); 2] = [("drive", "drive_lines"), ("readout", "readout_lines")];
+
+struct PhysicalLine<'a> {
+    role: &'a str,
+    index: usize,
+    record: &'a Value,
+    limit: u64,
+}
+
+impl PhysicalLine<'_> {
+    fn label(&self) -> String {
+        let role = self.role;
+        if let Some(name) = self.record["name"].as_str() {
+            return format!("{role} line {}", PythonString(name));
+        }
+        let qudits = line_carriers(self.record)
+            .map(|qudit| qudit.to_string())
+            .collect::<Vec<_>>();
+        match qudits.as_slice() {
+            [only] => format!("{role} line of qudit {only}"),
+            _ => format!("{role} line of qudits {}", qudits.join(", ")),
+        }
+    }
+}
+
+fn physical_limit<'a>(line: &'a FlatLine, limits: &'a Value) -> Option<PhysicalLine<'a>> {
+    let &(_, field) = LINE_ROLES.iter().find(|(role, _)| *role == line.role)?;
+    let carrier = line
+        .qudits
+        .as_deref()
+        .and_then(|qudits| qudits.first())
+        .copied()
+        .unwrap_or(line.qudit);
+    let (index, record) = limits[field]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| line_carriers(item).any(|qudit| qudit == carrier))
+        .min_by_key(|(_, item)| item["name"].is_string())?;
+    let limit = record["max_instructions"]
+        .as_u64()
+        .or_else(|| limits["max_line_instructions"][line.role.as_str()].as_u64())?;
+    Some(PhysicalLine {
+        role: &line.role,
+        index,
+        record,
+        limit,
+    })
+}
+
+pub(super) fn check(
+    scheduled: &Scheduled,
+    controller: usize,
+    backend: &impl Backend,
+) -> Result<(), Error> {
+    let target = scheduled.target();
+    let controllers = target.export_control_system()["controllers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let Some(row) = controllers.get(controller) else {
+        return Err(Error::IndexOutOfRange(format!(
+            "controller {controller} is out of range for {} controllers",
+            controllers.len()
+        )));
+    };
+    let limits = &row["limits"];
+    let stated = LINE_ROLES.into_iter().any(|(role, field)| {
+        limits["max_line_instructions"][role].is_u64()
+            || limits[field]
+                .as_array()
+                .is_some_and(|lines| lines.iter().any(|line| line["max_instructions"].is_u64()))
+    });
+    if !stated {
+        return Ok(());
+    }
+    let partition = (controllers.len() > 1).then_some(controller);
+    let bytes = scheduled.export_v1(&ExportOptions::new("", target), partition)?;
+    let backend_failure = |error| {
+        Error::InvalidBackendInstructionCounts(format!(
+            "backend {}: count_instructions(): {error}",
+            PythonString(backend.name())
+        ))
+    };
+    let program = FlatProgram::from_bytes(&bytes).map_err(backend_failure)?;
+    let limited = program
+        .lines
+        .iter()
+        .filter_map(|line| Some((line.line, physical_limit(line, limits)?)))
+        .collect::<Vec<_>>();
+    if limited.is_empty() {
+        return Ok(());
+    }
+    let Some(reported) = backend
+        .count_instructions(&program)
+        .map_err(backend_failure)?
+    else {
+        return Ok(());
+    };
+    if let Some(line) = reported
+        .keys()
+        .find(|&&line| usize::try_from(line).map_or(true, |line| line >= program.lines.len()))
+    {
+        return Err(Error::InvalidBackendInstructionCounts(format!(
+            "backend {}: count_instructions() counts line {line}, and the program has {} lines",
+            PythonString(backend.name()),
+            program.lines.len()
+        )));
+    }
+
+    let mut physical = BTreeMap::new();
+    for (line, limit) in limited {
+        let count = reported.get(&line).copied().unwrap_or(0);
+        let (_, total) = physical
+            .entry((limit.role, limit.index))
+            .or_insert((limit, 0u64));
+        *total = total.checked_add(count).ok_or_else(|| {
+            Error::InvalidBackendInstructionCounts(format!(
+                "backend {}: count_instructions() total overflows a physical line",
+                PythonString(backend.name())
+            ))
+        })?;
+    }
+    let violations = physical
+        .into_values()
+        .filter(|(line, count)| *count > line.limit)
+        .map(|(line, count)| {
+            format!(
+                "{}: {count} instructions, as backend {} counts them; the line holds at most {}",
+                line.label(),
+                PythonString(backend.name()),
+                line.limit
+            )
+        })
+        .collect::<Vec<_>>();
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::ControllerLimit { violations })
+    }
+}

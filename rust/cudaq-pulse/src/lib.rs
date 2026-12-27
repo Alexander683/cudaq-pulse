@@ -428,6 +428,8 @@ pub enum Error {
         /// Counts and bounded diagnostics for minimum-pulse violations.
         minimum_pulses: controller::MinimumPulseReport,
     },
+    /// The backend supplied invalid native instruction counts.
+    InvalidBackendInstructionCounts(String),
     /// The schedule or requested policy cannot describe a bounded shot.
     InvalidShotTiming(String),
     /// The schedule cannot be represented in a controller report.
@@ -541,6 +543,7 @@ impl fmt::Display for Error {
                     minimum_pulses.violation_count
                 )
             }
+            Self::InvalidBackendInstructionCounts(reason) => f.write_str(reason),
             Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
             Self::UnsupportedControllerReport(reason) => f.write_str(reason),
             Self::InteriorNul { argument, position } => {
@@ -630,6 +633,7 @@ impl Error {
             | Self::UnsupportedReadoutCrosstalk { .. }
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
+            | Self::InvalidBackendInstructionCounts(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
             | Self::InvalidSimulationInput(_)
