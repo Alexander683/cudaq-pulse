@@ -9,35 +9,45 @@ use super::{
 };
 use crate::packed_schema as packed;
 
+/// Recorded control line for driving a carrier interaction.
 #[derive(Debug)]
 pub struct CouplingLine {
     pub(super) key: LineKey,
     carriers: Vec<i64>,
 }
 
+/// Recorded control line for moving a carrier between sites.
 #[derive(Debug)]
 pub struct MoveLine(pub(super) LineKey);
 
 /// Placement already resolved in program-clock cycles.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CouplingPlacement {
+    /// Index of the controller driving the line, when explicitly assigned.
     pub controller: Option<i64>,
+    /// Line delay expressed in program clock cycles.
     pub delay_cycles: i64,
+    /// Line scheduling grid in program cycles. Zero leaves the grid unspecified.
     pub grid_cycles: u64,
 }
 
 /// A coupling tone and its signed phase multipliers in coupling order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CouplingPump {
+    /// Resolved pump carrier frequency in hertz.
     pub frequency_hz: f64,
+    /// Physical carrier IDs and signed phase multipliers in coupling order.
     pub followers: [(i64, i64); 2],
 }
 
 /// A carrier's motion between sites. An unresolved source is `None`.
 #[derive(Clone, Copy, Debug)]
 pub struct SiteMove {
+    /// Carrier to move.
     pub qudit: Qudit,
+    /// Source site, when specified.
     pub source: Option<i64>,
+    /// Destination site.
     pub destination: i64,
 }
 
@@ -98,6 +108,8 @@ impl KernelBuilder<'_> {
         self.coupling_line_with_placement(qudits, CouplingPlacement::default())
     }
 
+    /// Acquire a coupling line for these qudits using resolved placement.
+    /// An existing line must have the same placement.
     #[track_caller]
     pub fn coupling_line_with_placement(
         &mut self,
@@ -227,6 +239,7 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Drive a coupling line at baseband with a real waveform.
     #[track_caller]
     pub fn drive_coupling(
         &mut self,
@@ -256,6 +269,7 @@ impl KernelBuilder<'_> {
         Ok(())
     }
 
+    /// Drive a coupling line with its allocated pump tone and waveform.
     #[track_caller]
     pub fn drive_coupling_with_tone(
         &mut self,

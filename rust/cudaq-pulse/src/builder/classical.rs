@@ -13,17 +13,29 @@ use crate::packed_schema as packed;
 /// A fixed classical wire descriptor used by the native compiler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClassicalType {
+    /// Fixed number of bits, packed on the wire.
     Bits(usize),
+    /// Fixed number of measured levels, with one unsigned byte per level.
     Levels(usize),
+    /// Fixed number of readout IQ points, with two 32-bit floats per point.
     Iq(usize),
+    /// Unsigned 8-bit integer.
     U8,
+    /// Signed 32-bit integer.
     I32,
+    /// Signed 64-bit integer.
     I64,
+    /// 32-bit floating-point number.
     F32,
+    /// 64-bit floating-point number.
     F64,
+    /// Fixed-length array of unsigned 8-bit integers.
     U8Array(usize),
+    /// Fixed-length array of signed 32-bit integers.
     I32Array(usize),
+    /// Fixed-length array of 32-bit floating-point numbers.
     F32Array(usize),
+    /// Fixed-length array of 64-bit floating-point numbers.
     F64Array(usize),
 }
 
@@ -76,11 +88,15 @@ impl ClassicalType {
     }
 }
 
+/// How the schedule waits for a classical answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LatencyMode {
+    /// Schedule the answer using the declared maximum latency.
     #[default]
     Bounded,
+    /// Give up after the specified number of nanoseconds.
     Timeout(f64),
+    /// Suspend the waiting lines until the answer arrives.
     Blocking,
 }
 
@@ -88,21 +104,36 @@ pub enum LatencyMode {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/builder/ClassicalFunction.md")]
 pub struct ClassicalFunction {
+    /// Compiled function identifier.
     pub name: String,
+    /// Wire descriptors in argument order.
     pub args: Vec<ClassicalType>,
+    /// Wire descriptors in result order.
     pub results: Vec<ClassicalType>,
+    /// ID of the classical link that carries calls.
     pub link: u32,
+    /// Lower bound of the declared service latency, in nanoseconds.
     pub minimum_ns: f64,
+    /// Typical service latency and mode of the simulated latency distribution.
     pub nominal_ns: f64,
+    /// Upper bound of the declared service latency, in nanoseconds.
     pub maximum_ns: f64,
+    /// Strategy for waiting for the answer.
     pub mode: LatencyMode,
+    /// Schedule submission as late as the answer budget allows.
     pub lazy_submit: bool,
+    /// Maximum time in nanoseconds from submission until the answer is due.
     pub deadline_ns: Option<f64>,
+    /// Maximum time in nanoseconds from the source measurement to the usable answer.
+    /// A call carrying no measurements uses its submission time.
     pub reaction_deadline_ns: Option<f64>,
+    /// Dispatch key assigned explicitly by the service, when supplied.
     pub fixed_dispatch_key: Option<u32>,
 }
 
 impl ClassicalFunction {
+    /// Create a bounded declaration on link zero with an empty wire signature.
+    /// The nominal latency equals the given maximum and the minimum is zero.
     pub fn new(name: impl Into<String>, maximum_ns: f64) -> Self {
         Self {
             name: name.into(),
@@ -120,6 +151,7 @@ impl ClassicalFunction {
         }
     }
 
+    /// Return the fixed dispatch key or calculate it from the function name.
     pub fn dispatch_key(&self) -> Result<u32, crate::Error> {
         self.fixed_dispatch_key
             .map_or_else(|| crate::wire::dispatch_key(&self.name), Ok)
@@ -225,8 +257,11 @@ impl ClassicalFunction {
     }
 }
 
+/// Values supplying one declared argument field of a classical call.
 pub enum ClassicalArgument<'a> {
+    /// Readouts passed as bits, levels, or IQ points according to the signature.
     Measurements(&'a [Measurement]),
+    /// Scalar or array elements passed as numeric expressions.
     Numbers(&'a [Expr]),
 }
 
@@ -239,6 +274,7 @@ pub struct ClassicalCall {
     reply: Option<(Option<f64>, ClassicalReply)>,
 }
 
+/// Boolean value recorded from a measurement, comparison, or classical answer.
 #[derive(Clone, Copy, Debug)]
 pub struct ClassicalBit(Value);
 
@@ -248,26 +284,38 @@ impl From<ClassicalBit> for Condition {
     }
 }
 
+/// One scalar from the flattened reply of a classical call.
 #[derive(Clone, Debug)]
 pub enum ClassicalAnswer {
+    /// A bit that can be used as a branch condition.
     Bit(ClassicalBit),
+    /// A numeric value that can be used in a recorded expression.
     Number(Expr),
 }
 
+/// Values produced by waiting for a classical call.
 #[derive(Clone, Debug)]
 pub struct ClassicalReply {
+    /// Whether the answer arrived in time, available for calls with a timeout.
     pub in_time: Option<ClassicalBit>,
     /// The flattened answer values. Each IQ point is two numbers in I, Q order.
     pub answers: Vec<ClassicalAnswer>,
 }
 
+/// Predicate to record when comparing two classical numeric expressions.
 #[derive(Clone, Copy, Debug)]
 pub enum Comparison {
+    /// Left operand equals the right operand.
     Equal = packed::COMPARE_EQ as isize,
+    /// Left operand differs from the right operand.
     NotEqual = packed::COMPARE_NE as isize,
+    /// Left operand is strictly smaller.
     Less = packed::COMPARE_LT as isize,
+    /// Left operand is smaller or equal.
     LessEqual = packed::COMPARE_LE as isize,
+    /// Left operand is strictly larger.
     Greater = packed::COMPARE_GT as isize,
+    /// Left operand is larger or equal.
     GreaterEqual = packed::COMPARE_GE as isize,
 }
 
@@ -281,6 +329,7 @@ impl KernelBuilder<'_> {
         Ok(ClassicalBit(self.value(result)))
     }
 
+    /// Record the classical function's route and signature without scheduling a call.
     #[track_caller]
     pub fn declare_classical(&mut self, function: &ClassicalFunction) -> BuildResult<()> {
         let function = self.resolve_classical_function(function)?;
@@ -289,6 +338,7 @@ impl KernelBuilder<'_> {
         self.record_classical_function(function, payload)
     }
 
+    /// Record a submission with one argument group per declared wire field.
     #[track_caller]
     pub fn submit_classical(
         &mut self,
@@ -352,6 +402,9 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Record the wait in the loop iteration that submitted the call,
+    /// optionally overriding the timeout.
+    /// Repeated waits with the same timeout reuse the reply.
     #[track_caller]
     pub fn wait_classical(
         &mut self,
@@ -433,6 +486,7 @@ impl KernelBuilder<'_> {
         Ok(reply)
     }
 
+    /// Record a comparison after lowering both operands to the requested numeric type.
     #[track_caller]
     pub fn compare_classical(
         &mut self,
