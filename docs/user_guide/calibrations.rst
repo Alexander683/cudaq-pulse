@@ -121,7 +121,7 @@ at, and one that gives it 24 plays 24:
 .. lang-only:: rust
 
    ``Definition`` declares the argument types in order. Pass both the
-   amplitude and the width to ``KernelBuilder::call``.
+   amplitude and the width to ``call`` inside ``#[kernel]``.
 
 .. code-block:: python
 

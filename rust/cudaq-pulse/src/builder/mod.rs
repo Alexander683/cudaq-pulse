@@ -947,8 +947,8 @@ impl<'a> KernelBuilder<'a> {
     }
 }
 
-/// A Rust closure's recorded pulse program and its compile target.
-#[doc = include_str!("../python_links/builder/Kernel.md")]
+/// A recorded Rust pulse program and its compilation target.
+#[doc = include_str!("../python_links/Kernel.md")]
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,

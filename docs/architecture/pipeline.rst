@@ -32,8 +32,9 @@ the bytecode and writes each operation into a flat ``numpy.ndarray``
 of ``int64`` values. This packed buffer encodes operation types,
 arguments, and waveform attributes in a compact binary format.
 
-In Rust, ``Kernel::new`` runs a builder closure that writes the same packed
-operation records. A branch on a measurement is traced with ``KernelBuilder::if_``.
+In Rust, ``#[kernel]`` records the same packed operations from a Rust
+function. A branch on a measurement records the pulse operations in its
+reachable arms.
 
 Stage 2: FFI to C++
 --------------------

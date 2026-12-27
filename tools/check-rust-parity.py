@@ -31,6 +31,7 @@ PYTHON_LINKS = RUST_DOCS / "python_links"
 PYTHON_LINK_INDEX = RUST_DOCS / "python_links.rs"
 PYTHON_DOCS_URL = "https://nvidia.github.io/cudaq-pulse/"
 KERNEL_MACRO = "cudaq_pulse::kernel"
+KERNEL_MACRO_DOC = PYTHON_LINKS / "kernel_macro.md"
 
 _CORE_CLASSES = {
     "_device.py": ("QuantumSystem",),
@@ -739,9 +740,11 @@ def render_rustdoc_links(root: Path, symbols: dict[str, Any]) -> dict[Path, str]
         index.append(f"- `{rust}`: " + ", ".join(links))
         segments = rust.split("::")[1:]
         fragment = PYTHON_LINKS.joinpath(*segments).with_suffix(".md")
+        if rust == KERNEL_MACRO:
+            fragment = KERNEL_MACRO_DOC
         files[fragment] = preamble + "\nPython: " + ", ".join(links) + "\n"
     if operations:
-        fragment = PYTHON_LINKS / "kernel.md"
+        fragment = KERNEL_MACRO_DOC
         operation_docs = ["", "## Bare operations with Python counterparts", ""]
         for operation, names in sorted(operations.items()):
             links = [f"[{name}]({_python_doc_url(name, pages)})" for name in names]

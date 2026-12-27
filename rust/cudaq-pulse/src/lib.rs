@@ -192,7 +192,7 @@ pub mod __rt;
 ///     Ok(Param::<f64>::new(0, "amplitude").expr())
 /// }
 /// ```
-#[doc = include_str!("python_links/kernel.md")]
+#[doc = include_str!("python_links/kernel_macro.md")]
 pub use cudaq_pulse_macros::kernel;
 
 /// Check a host condition while recording a kernel.

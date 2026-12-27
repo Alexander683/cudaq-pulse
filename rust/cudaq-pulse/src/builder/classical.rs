@@ -102,7 +102,7 @@ pub enum LatencyMode {
 
 /// A declaration with a resolved wire signature and link index.
 #[derive(Clone, Debug, PartialEq)]
-#[doc = include_str!("../python_links/builder/ClassicalFunction.md")]
+#[doc = include_str!("../python_links/ClassicalFunction.md")]
 pub struct ClassicalFunction {
     /// Compiled function identifier.
     pub name: String,
@@ -266,7 +266,7 @@ pub enum ClassicalArgument<'a> {
 }
 
 /// An unresolved submission. Wait for it in the loop iteration that submitted it.
-#[doc = include_str!("../python_links/builder/ClassicalCall.md")]
+#[doc = include_str!("../python_links/ClassicalCall.md")]
 pub struct ClassicalCall {
     value: Value,
     index: usize,

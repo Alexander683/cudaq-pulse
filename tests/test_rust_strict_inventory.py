@@ -51,9 +51,9 @@ def test_language_waiver_requires_a_compiled_rust_alternative():
     entry = {"status": "waived", "category": "language", "test": "kernel::test_port"}
     approvals = {name: "Owner approval"}
     assert tools["check_language_waiver"](name, entry, approvals)
-    entry["alternative"] = "cudaq_pulse::builder::Kernel"
+    entry["alternative"] = "cudaq_pulse::Kernel"
     assert tools["check_language_waiver"](name, entry, approvals) == []
-    assert "pub use cudaq_pulse::builder::Kernel" in tools["render_rust_symbols"]({name: entry})
+    assert "pub use cudaq_pulse::Kernel" in tools["render_rust_symbols"]({name: entry})
 
 
 def test_public_field_parity_compiles_the_field_access():
@@ -113,10 +113,15 @@ def test_kernel_operation_parity_requires_compile_and_rustdoc_evidence(tmp_path)
     assert tools["check_rustdoc_pages"](tmp_path, symbols) == [
         f"{name}: cudaq_pulse::kernel does not document the bare `drive` operation."
     ]
-    fragment = tools["render_rustdoc_links"](tmp_path, symbols)[tools["PYTHON_LINKS"] / "kernel.md"]
+    symbols["cudaq_pulse.Kernel"] = {"status": "done", "rust": "cudaq_pulse::Kernel"}
+    symbols["cudaq_pulse.kernel"] = {"status": "done", "rust": "cudaq_pulse::kernel"}
+    fragments = tools["render_rustdoc_links"](tmp_path, symbols)
+    fragment = fragments[tools["KERNEL_MACRO_DOC"]]
     assert f"[{name}]" in fragment
+    assert "[cudaq_pulse.kernel]" in fragment
+    assert "[cudaq_pulse.Kernel]" in fragments[tools["PYTHON_LINKS"] / "Kernel.md"]
     page.write_text(fragment)
-    assert tools["check_rustdoc_pages"](tmp_path, symbols) == []
+    assert tools["check_rustdoc_pages"](tmp_path, {name: entry}) == []
 
 
 def test_strict_inventory_records_generated_dataclass_api(tmp_path):
