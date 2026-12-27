@@ -134,6 +134,130 @@ impl KernelBuilder<'_> {
         }
     }
 
+    /// Construct a Gaussian square for a signed rotation in radians.
+    /// With a fixed length, sigma is one eighth of that length. Otherwise the
+    /// target's anharmonicity defines the edges, and the solver sets the flat top.
+    #[track_caller]
+    pub fn gaussian_square_area(
+        &mut self,
+        line: &DriveLine,
+        length: AreaLength,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carrier, drive) = self.linear_area_drive(line)?;
+        let area = area.into();
+        let (duration, sigma, edge, amplitude) = match length {
+            AreaLength::Fixed(duration) => {
+                self.warn_duration("gaussian_square_area", "duration", &duration);
+                let cycles = self.known_duration(duration, 2)?;
+                let sigma = cycles as f64 / 8.0;
+                let edge = gaussian_square_edge(sigma)?.min(cycles / 2);
+                let ns = self.gaussian_square_area_ns(cycles as f64, sigma, edge);
+                let response = drive.scale * ns;
+                if !response.is_finite() || !response.recip().is_finite() {
+                    return Err(BuildError::InvalidWaveform(
+                        "the Gaussian-square area pulse's amplitude scale must be finite",
+                    ));
+                }
+                let amplitude = match area.literal_float()? {
+                    Some(value) => (value / response).into(),
+                    None => area * response.recip(),
+                };
+                (Duration::Cycles(cycles), sigma, edge, amplitude)
+            }
+            length @ (AreaLength::PeakCeiling(_) | AreaLength::Automatic) => {
+                let ceiling = if let AreaLength::PeakCeiling(peak) = length {
+                    Some(peak)
+                } else {
+                    self.target
+                        .and_then(|target| target.drive_amplitude_limit(carrier))
+                };
+                let alpha = drive
+                    .anharmonicity_rad_per_ns
+                    .ok_or(BuildError::Calibration(
+                        "solving Gaussian-square edges needs the drive's anharmonicity",
+                    ))?;
+                let sigma =
+                    AreaEnvelope::Gaussian.leakage_crossing() / alpha.abs() * self.clock_ghz / 4.0;
+                let edge = gaussian_square_edge(sigma)?;
+                let (duration, amplitude) =
+                    self.solve_gaussian_square(drive.scale, ceiling, sigma, edge, area)?;
+                (duration, sigma, edge, amplitude)
+            }
+        };
+        self.waveform(
+            packed::write_wf_gauss_square,
+            duration,
+            &[amplitude, sigma.into()],
+            &[edge],
+        )
+    }
+
+    fn gaussian_square_area_ns(&self, cycles: f64, sigma: f64, edge: i64) -> f64 {
+        let edge_pair = 2.0 * edge as f64;
+        (cycles - edge_pair) / self.clock_ghz
+            + gaussian_area_ns(edge_pair / self.clock_ghz, sigma / self.clock_ghz)
+    }
+
+    fn solve_gaussian_square(
+        &self,
+        rate: f64,
+        ceiling: Option<f64>,
+        sigma: f64,
+        edge: i64,
+        area: Expr,
+    ) -> BuildResult<(Duration, Expr)> {
+        const MAX_SOLVED_LENGTH: f64 = (1 << 22) as f64;
+        const TOO_LONG: BuildError = BuildError::InvalidDuration(
+            "no Gaussian-square pulse of up to 4194304 cycles makes this rotation",
+        );
+        let edges = 2.0 * edge as f64;
+        if edges > MAX_SOLVED_LENGTH {
+            return Err(TOO_LONG);
+        }
+        let rise = self.gaussian_square_area_ns(edges, sigma, edge);
+        let response = rise * rate;
+        let cycles_per_radian = ceiling.map(|peak| self.clock_ghz / (rate.abs() * peak));
+        if !response.is_finite()
+            || !response.recip().is_finite()
+            || ceiling.is_some_and(|peak| !peak.is_finite() || peak <= 0.0)
+            || cycles_per_radian.is_some_and(|cycles| !cycles.is_finite())
+        {
+            return Err(BuildError::InvalidWaveform(
+                "the Gaussian-square area pulse's amplitude scale and positive ceiling must be finite",
+            ));
+        }
+        let rise_cycles = rise * self.clock_ghz;
+        let literal = area.literal_float()?;
+        if let (None, Some(peak), Some(cycles_per_radian)) = (literal, ceiling, cycles_per_radian) {
+            let need = area.clone().max(-area.clone());
+            let top = (need * cycles_per_radian - rise_cycles).ceil().max(0.0);
+            let amplitude = area * rate.recip() / (top.clone() * self.clock_ghz.recip() + rise);
+            let duration = (top + edges).cast(NumericType::I64).into();
+            return Ok((duration, -(-amplitude.max(-peak)).max(-peak)));
+        }
+        let top = literal
+            .zip(cycles_per_radian)
+            .map_or(0.0, |(area, per_radian)| {
+                (area.abs() * per_radian - rise_cycles).ceil().max(0.0)
+            });
+        let cycles = edges + top;
+        if cycles > MAX_SOLVED_LENGTH {
+            return Err(TOO_LONG);
+        }
+        let response = rate * self.gaussian_square_area_ns(cycles, sigma, edge);
+        let amplitude = match literal {
+            Some(value) => {
+                let amplitude = value / response;
+                ceiling
+                    .map_or(amplitude, |peak| amplitude.clamp(-peak, peak))
+                    .into()
+            }
+            None => area * response.recip(),
+        };
+        Ok((Duration::Cycles(cycles as i64), amplitude))
+    }
+
     #[track_caller]
     #[doc = include_str!("../python_links/builder/KernelBuilder/gaussian.md")]
     pub fn gaussian(
@@ -1220,4 +1344,14 @@ impl KernelBuilder<'_> {
         self.tones[tone.index].id = result;
         Ok(())
     }
+}
+
+fn gaussian_square_edge(sigma: f64) -> BuildResult<i64> {
+    let both = (sigma * 4.0 - 1e-9).ceil().max(2.0);
+    if !sigma.is_finite() || sigma <= 0.0 || both >= i64::MAX as f64 {
+        return Err(BuildError::InvalidDuration(
+            "Gaussian-square edges must have a positive finite length in cycles",
+        ));
+    }
+    Ok((both as i64 + 1) / 2)
 }

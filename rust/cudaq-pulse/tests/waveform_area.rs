@@ -93,22 +93,26 @@ fn linear_envelope(envelope: AreaEnvelope, length: AreaLength) {
 }
 
 #[test]
-fn square_cosine_and_ramp_area_sweeps_match_python() -> Result<(), Box<dyn std::error::Error>> {
+fn linear_area_envelope_sweeps_match_python() -> Result<(), Box<dyn std::error::Error>> {
     let fixture: Fixture =
         serde_json::from_str(include_str!("../../../tests/parity/waveform_area.json"))?;
     let fixture = fixture.linear_envelopes;
     let target = QuantumSystem::from_dict(&fixture.system)?.target()?;
     for (shape, envelope) in [
-        ("square", AreaEnvelope::Square),
-        ("cosine", AreaEnvelope::Cosine),
-        ("tanh_ramp", AreaEnvelope::TanhRamp),
+        ("square", Some(AreaEnvelope::Square)),
+        ("cosine", Some(AreaEnvelope::Cosine)),
+        ("tanh_ramp", Some(AreaEnvelope::TanhRamp)),
+        ("gaussian_square", None),
     ] {
         for (mode, length) in [
             ("fixed", AreaLength::Fixed(80_i64.into())),
             ("ceiling", AreaLength::PeakCeiling(0.025)),
             ("auto", AreaLength::Automatic),
         ] {
-            let kernel = linear_envelope(&target, envelope, length)?;
+            let kernel = match envelope {
+                Some(envelope) => linear_envelope(&target, envelope, length)?,
+                None => flat_top_envelope(&target, length)?,
+            };
             let compiled = compile(&kernel, &CompileOptions::default())?;
             assert_eq!(compiled.parameters()[0].name.as_ref(), "area");
             let expected = &fixture.families[shape][mode];
@@ -133,6 +137,15 @@ fn square_cosine_and_ramp_area_sweeps_match_python() -> Result<(), Box<dyn std::
         }
     }
     Ok(())
+}
+
+#[kernel]
+fn flat_top_envelope(length: AreaLength) {
+    let qudit = qudit(0)?;
+    let mut line = drive_line(&qudit)?;
+    let area = Param::<f64>::new(0, "area");
+    let pulse = gaussian_square_area(&line, length, area.expr())?;
+    drive(&mut line, pulse)?;
 }
 
 #[kernel]

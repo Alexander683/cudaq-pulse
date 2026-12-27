@@ -571,7 +571,9 @@ shape parameters on a dedicated physical drive with a linear response.
 
    Use ``area_pulse`` with ``AreaEnvelope`` for a square, raised cosine,
    Gaussian, or tanh ramp. ``AreaLength`` selects a fixed duration, an
-   explicit peak ceiling, or the target's automatic limits.
+   explicit peak ceiling, or the target's automatic limits. Use
+   ``gaussian_square_area`` to solve a flat-topped Gaussian under the same
+   duration choices.
 
 The rotation of a pulse is the Rabi rate integrated over it, ``integral
 Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives

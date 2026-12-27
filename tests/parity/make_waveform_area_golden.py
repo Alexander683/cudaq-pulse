@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.ops import cosine, square, tanh_ramp
+from cudaq_pulse.ops import cosine, gaussian_square, square, tanh_ramp
 
 GOLDEN = Path(__file__).with_name("waveform_area.json")
 
@@ -110,7 +110,7 @@ def linear_envelopes():
         return (("fixed", fixed), ("ceiling", under_ceiling), ("auto", automatic))
 
     families = {}
-    for shape in (square, cosine, tanh_ramp):
+    for shape in (square, cosine, tanh_ramp, gaussian_square):
         modes = {}
         for name, kernel in kernels(shape):
             compiled = pulse.compile(kernel, quantum_system=system)

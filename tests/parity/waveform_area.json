@@ -868,6 +868,86 @@
             "sigma": 79.25
           }
         ]
+      },
+      "gaussian_square": {
+        "fixed": [
+          {
+            "duration": 80.0,
+            "amplitude": -0.030375040746047268,
+            "sigma": 10.0,
+            "risefall": 20.0
+          },
+          {
+            "duration": 80.0,
+            "amplitude": 0.0,
+            "sigma": 10.0,
+            "risefall": 20.0
+          },
+          {
+            "duration": 80.0,
+            "amplitude": 0.0009492200233139771,
+            "sigma": 10.0,
+            "risefall": 20.0
+          },
+          {
+            "duration": 80.0,
+            "amplitude": 0.030375040746047268,
+            "sigma": 10.0,
+            "risefall": 20.0
+          }
+        ],
+        "ceiling": [
+          {
+            "duration": 106.0,
+            "amplitude": -0.02486472627597705,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          },
+          {
+            "duration": 68.0,
+            "amplitude": 0.0,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          },
+          {
+            "duration": 68.0,
+            "amplitude": 0.001513491960055352,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          },
+          {
+            "duration": 106.0,
+            "amplitude": 0.02486472627597705,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          }
+        ],
+        "auto": [
+          {
+            "duration": 68.0,
+            "amplitude": -0.04843174272177126,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          },
+          {
+            "duration": 68.0,
+            "amplitude": 0.0,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          },
+          {
+            "duration": 68.0,
+            "amplitude": 0.001513491960055352,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          },
+          {
+            "duration": 68.0,
+            "amplitude": 0.04843174272177126,
+            "sigma": 16.68929474178696,
+            "risefall": 34.0
+          }
+        ]
       }
     }
   }
