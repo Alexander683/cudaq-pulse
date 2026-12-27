@@ -234,8 +234,7 @@ fn external_list_versions_and_length_diagnostics_match_python()
                 ..options
             },
         )
-        .err()
-        .expect("simulation must reject the short reply"),
+        .expect_err("simulation must reject the short reply"),
         &fixture.answer_errors.simulation,
     );
     check_short_answer(
@@ -247,8 +246,7 @@ fn external_list_versions_and_length_diagnostics_match_python()
                 ..Default::default()
             },
         )
-        .err()
-        .expect("emulation must reject the short reply"),
+        .expect_err("emulation must reject the short reply"),
         &fixture.answer_errors.emulation,
     );
     Ok(())
