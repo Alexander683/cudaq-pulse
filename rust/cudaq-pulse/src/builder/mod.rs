@@ -101,6 +101,7 @@ pub enum BuildError {
     /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
     /// A fixed qudit's system differs from the kernel's compile target.
+    #[doc = include_str!("../python_links/BuildError/QuantumSystemMismatch.md")]
     QuantumSystemMismatch {
         /// The qudit's system.
         system: String,

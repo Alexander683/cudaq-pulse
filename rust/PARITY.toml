@@ -254,7 +254,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.QuantumSystem.true_qudits" = { status = "waived", reason = "Drift is outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b" }
 "cudaq_pulse.QuantumSystem.zones" = { status = "waived", reason = "Zones are outside the Rust system-definition subset", approval = "decision 4, 2026-12-25", milestone = "M4b" }
 "cudaq_pulse.QuantumSystemDefinitionError" = { status = "done", rust = "cudaq_pulse::system::SystemError::Definition", test = "rust/cudaq-pulse/tests/system_corpus.rs::inline_system_problem_paths_match_python", rust_kind = "value", milestone = "M4b", display = "pending", options = { "message" = { status = "pending" }, "problems" = { status = "done", rust = "cudaq_pulse::system::SystemError::problems", test = "rust/cudaq-pulse/tests/system_corpus.rs::inline_system_problem_paths_match_python" } } }
-"cudaq_pulse.QuantumSystemMismatchError" = { status = "pending", milestone = "M4b", display = "pending", options = { "problems" = { status = "pending" } } }
+"cudaq_pulse.QuantumSystemMismatchError" = { status = "done", rust = "cudaq_pulse::BuildError::QuantumSystemMismatch", test = "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets", milestone = "M4b", display = "pending", options = { "problems" = { status = "pending" } } }
 "cudaq_pulse.Qudit" = { status = "pending", milestone = "M4b", display = "pending", options = { "index" = { status = "pending" }, "logical" = { status = "pending" }, "quantum_system" = { status = "pending" } } }
 "cudaq_pulse.Register" = { status = "done", rust = "cudaq_pulse::system::Register", test = "rust/cudaq-pulse/tests/calibration_register_display.rs::calibration_and_register_display_match_python; rust/cudaq-pulse/src/kernel_macro_corpus.rs::fixed_and_runtime_registers_match_python_in_carrier_order", milestone = "M4b", display = "done", options = { "qudits" = { status = "done" } } }
 # Electronics composition is in M14. P17 checks derived dictionaries, wiring
@@ -602,7 +602,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._controller_cost._NotAnalyzableError" = { status = "pending" }
 "cudaq_pulse._coupling_limits._NotSummarizedError" = { status = "pending" }
 "cudaq_pulse._device.NoQuantumSystemError" = { status = "pending" }
-"cudaq_pulse._device.QuantumSystemMismatchError" = { status = "pending" }
+"cudaq_pulse._device.QuantumSystemMismatchError" = { status = "done", rust = "cudaq_pulse::BuildError::QuantumSystemMismatch", test = "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets", milestone = "M4b" }
 "cudaq_pulse._editor_setup._NoTomlHeaderError" = { status = "pending" }
 "cudaq_pulse._errors.CompilationError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Compilation", test = "rust/cudaq-pulse/tests/error_kinds.rs::load_diagnostic_kinds_and_codes_match_python", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse._errors.ExecutionError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Execution", test = "rust/cudaq-pulse/tests/emulation.rs::decoder_not_ready_uses_timeout_and_requires_one_for_an_answer", rust_kind = "value", milestone = "M2" }

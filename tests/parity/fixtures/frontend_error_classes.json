@@ -15,7 +15,13 @@
     "status": "pending"
   },
   "cudaq_pulse._device.QuantumSystemMismatchError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::BuildError::QuantumSystemMismatch",
+        "test": "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets"
+      }
+    ]
   },
   "cudaq_pulse._editor_setup._NoTomlHeaderError": {
     "status": "pending"
