@@ -375,7 +375,7 @@ def export(
         _line_delays(machine, quantum_system, clocks) if machine._line_delays else ({}, None)
     )
     native_control = {
-        "lines": _control_line_facts(machine, shifts, fine_delays),
+        "lines": _control_line_facts(machine, shifts, fine_delays, include_drive_fine=True),
         "controllers": _control_controller_facts(machine, clocks, clock),
         "program_limits": _control_program_limit_facts(machine),
         "links": _control_link_facts(machine, [link["id"] for link in links], clock),

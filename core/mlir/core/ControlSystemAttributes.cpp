@@ -207,18 +207,20 @@ void applyControlSystemAttributes(mlir::ModuleOp module,
   // The scheduler rounds readout fine delays to cycles. Export needs the
   // original hardware delay in nanoseconds for both drive and readout lines.
   llvm::SmallVector<mlir::NamedAttribute> fineDelays;
-  for (const auto &line : inputs.lines) {
-    if (line.fineDelayNs <= 0.0)
-      continue;
-    if (!std::isfinite(line.fineDelayNs))
-      throw std::invalid_argument("the controller fine delay must be finite");
-    fineDelays.push_back(
-        builder.getNamedAttr(controllerFineDelayKey(line.readout, line.qudit),
-                             builder.getF64FloatAttr(line.fineDelayNs)));
+  if (inputs.preserveFineDelayNs) {
+    for (const auto &line : inputs.lines) {
+      if (line.fineDelayNs <= 0.0)
+        continue;
+      if (!std::isfinite(line.fineDelayNs))
+        throw std::invalid_argument("the controller fine delay must be finite");
+      fineDelays.push_back(
+          builder.getNamedAttr(controllerFineDelayKey(line.readout, line.qudit),
+                               builder.getF64FloatAttr(line.fineDelayNs)));
+    }
+    if (!fineDelays.empty())
+      entries.push_back(builder.getNamedAttr(
+          kControllerFineDelaysAttr, builder.getDictionaryAttr(fineDelays)));
   }
-  if (!fineDelays.empty())
-    entries.push_back(builder.getNamedAttr(
-        kControllerFineDelaysAttr, builder.getDictionaryAttr(fineDelays)));
   const auto &tolerances = inputs.unclockedAlignmentTolerances;
   if (tolerances && !tolerances->empty()) {
     if (tolerances->size() < 2 ||
@@ -243,7 +245,7 @@ void applyControlSystemAttributes(mlir::ModuleOp module,
                                            builder.getArrayAttr(labels)));
   }
   mergeModuleAttributes(module, builder.getDictionaryAttr(entries));
-  if (hasPulse && fineDelays.empty())
+  if (inputs.preserveFineDelayNs && hasPulse && fineDelays.empty())
     module->removeAttr(kControllerFineDelaysAttr);
   if (tolerances && tolerances->empty())
     module->removeAttr(kUnclockedAlignmentAttr);

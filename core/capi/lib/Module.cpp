@@ -1705,6 +1705,7 @@ static cqp_status exportControllerV1(cqp_module module,
     for (auto &line : std::get<Value::Array>(program.find("lines")->data)) {
       const auto qudit = std::get<int64_t>(line.find("qudit")->data);
       const auto &role = std::get<std::string>(line.find("role")->data);
+      const bool isReadout = role == "readout";
       const auto frequencies = role == "drive" ? drive : readout;
       if (qudit < 0 || static_cast<size_t>(qudit) >= frequencies.size())
         throw InvalidValue(
@@ -1716,8 +1717,7 @@ static cqp_status exportControllerV1(cqp_module module,
         double delay = 0.0;
         if (fineDelays)
           if (auto fine = fineDelays.getAs<mlir::FloatAttr>(
-                  cudaq_pulse::controllerFineDelayKey(role == "readout",
-                                                      qudit)))
+                  cudaq_pulse::controllerFineDelayKey(isReadout, qudit)))
             delay = fine.getValueAsDouble();
         if (delay < 0.0 || !std::isfinite(delay))
           throw InvalidValue(
