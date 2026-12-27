@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::{
     BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Kernel, KernelBuilder,
-    LoopMode, Measurement, Target,
+    KernelReturn, LoopMode, Measurement, ReturningKernel, Target,
 };
 
 pub use crate::builder::KernelBuilder as Recorder;
@@ -20,6 +20,15 @@ pub fn record<'a>(
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
 ) -> BuildResult<Kernel<'a>> {
     Kernel::new(name, target, body)
+}
+
+/// Record a kernel with a return value projected from later shots.
+pub fn record_returning<'a, R: KernelReturn>(
+    name: &str,
+    target: &'a Target,
+    body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<R>,
+) -> BuildResult<ReturningKernel<'a, R>> {
+    ReturningKernel::record(name, target, body)
 }
 
 /// Use the default tracing threshold to record or unroll a fixed-shape range.

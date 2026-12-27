@@ -14,8 +14,9 @@
 [constructs.kernel_calls]
 python = "A decorated function is a kernel; calling it runs one shot"
 source = "kernel/decorator.py:25, kernel/_kernel.py:941"
-rust = "#[pulse::kernel] fn f(...); call f with its target and declared arguments to record it. One-shot call parity is pending."
-status = "pending"
+rust = "A bare #[pulse::kernel] with a typed return records its program. run_shot compiles, binds, and runs one shot, then resolves the return from that shot."
+status = "done"
+test = "rust/cudaq-pulse/tests/kernel_macro.rs::kernel_returns_follow_authored_readouts_with_out_of_order_measurements"
 
 [constructs.qudit_registers]
 python = "Qudit arguments, registers, qs.qudits[0:4], qs.qudits[[0, 2]]"
@@ -191,8 +192,9 @@ test = "rust/cudaq-pulse/tests/kernel_macro.rs::bare_helper_methods_match_python
 [constructs.returned_values]
 python = "Values a kernel returns (results, records)"
 source = "compilation.rst:79-147, kernel/_returned.py"
-rust = "The closure's return type (Readout, tuples, Vec), surfaced as records"
-status = "pending"
+rust = "BuildResult<T> describes the return. Rust resolves top-level measurements and measured choices in tuples, lists, arrays, and maps. simulate_returned preserves the Rust shape for each shot."
+status = "done"
+test = "rust/cudaq-pulse/tests/kernel_macro.rs::kernel_returns_follow_authored_readouts_with_out_of_order_measurements; rust/cudaq-pulse/src/lib.rs compile-fail doctest"
 
 [constructs.waveform_area]
 python = "area= waveforms (gaussian(40*ns, area=pi, tone=d.tone))"
