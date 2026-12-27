@@ -88,6 +88,7 @@ CONTROLLER = f"{PACKAGE}/controller.py"
 CLOCKS = f"{PACKAGE}/_clocks.py"
 IDLE = f"{PACKAGE}/_idle_windows.py"
 BINDINGS = "core/mlir/bindings/bindings.cpp"
+CONTROLLER_DETAIL = "core/mlir/core/ControllerDetail.cpp"
 PACKED_CPP = "core/mlir/core/Packed.cpp"
 CPP_SCHEMA = "core/mlir/include/cudaq-pulse/Packed/Schema.h.inc"
 SPEC = "core/schema/packed.toml"
@@ -1004,7 +1005,7 @@ def _operands(root: Path, out: list[str]) -> None:
                 )
     listed = _one(
         r"std::map<std::string, std::set<unsigned>> amplitudes = \{(.*?)\};",
-        _text(root, BINDINGS),
+        _text(root, CONTROLLER_DETAIL),
         "the amplitudes of parameter_roles",
         re.S,
     )
@@ -1013,20 +1014,20 @@ def _operands(root: Path, out: list[str]) -> None:
         for name, at in re.findall(r'\{"pulse\.(\w+)",\s*\{([\d,\s]*)\}\}', listed[1])
     }
     if not native:
-        raise UnreadableError(f"{BINDINGS}: cannot read the amplitudes of parameter_roles")
+        raise UnreadableError(f"{CONTROLLER_DETAIL}: cannot read the amplitudes of parameter_roles")
     ours = {shape: tuple(sorted(at)) for shape, at in amplitudes.items()}
     for shape in sorted(set(ours) | set(native) | set(_NATIVE_ONLY_AMPLITUDES)):
         if shape in _NATIVE_ONLY_AMPLITUDES and shape not in ours:
             if native.get(shape) != _NATIVE_ONLY_AMPLITUDES[shape]:
                 out.append(
-                    f"_AMPLITUDES[{shape!r}]: {BINDINGS} (parameter_roles) says "
+                    f"_AMPLITUDES[{shape!r}]: {CONTROLLER_DETAIL} (parameter_roles) says "
                     f"{native.get(shape)}, this tool expects {_NATIVE_ONLY_AMPLITUDES[shape]} "
                     f"of an op that is not a shape of {CONTROLLER}"
                 )
         elif ours.get(shape) != native.get(shape):
             out.append(
                 f"_AMPLITUDES[{shape!r}]: {CONTROLLER} says {ours.get(shape)}, "
-                f"{BINDINGS} (parameter_roles) says {native.get(shape)}"
+                f"{CONTROLLER_DETAIL} (parameter_roles) says {native.get(shape)}"
             )
     for shape, names in times.items():
         unknown = [name for name in names if name not in parameters.get(shape, ())]
