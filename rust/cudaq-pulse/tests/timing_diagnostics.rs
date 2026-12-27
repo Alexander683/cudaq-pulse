@@ -23,7 +23,8 @@ module attributes {pulse.control_system = #pulse.control_system<clock_period_fs 
     let accepted = program.replace("slot_bytes = 32", "slot_bytes = 40");
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle["classical_link_slot_overflow"];
-    let entry_points: [fn(&Module) -> Result<(), Error>; 2] = [
+    type ModuleCheck = fn(&Module) -> Result<(), Error>;
+    let entry_points: [ModuleCheck; 2] = [
         |module| module.schedule(&ScheduleOptions::default()),
         |module| module.run_passes(&["pulse-classical-check"]),
     ];
