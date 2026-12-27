@@ -20,6 +20,12 @@ inline constexpr char kUnclockedAlignmentAttr[] =
     "pulse.unclocked_alignment_tolerances";
 inline constexpr char kOutcomeForwardingRefusalsAttr[] =
     "pulse.outcome_forwarding_refusals";
+inline constexpr char kControllerFineDelaysAttr[] =
+    "pulse.controller_fine_delays_ns";
+
+inline std::string controllerFineDelayKey(bool readout, int64_t qudit) {
+  return (readout ? "readout." : "drive.") + std::to_string(qudit);
+}
 
 struct ControlLineInput {
   bool readout;

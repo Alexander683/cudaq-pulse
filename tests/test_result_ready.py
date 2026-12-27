@@ -13,7 +13,7 @@ from __future__ import annotations
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import InvalidTypeError, backends
-from cudaq_pulse.controller import DriveLine
+from cudaq_pulse.controller import DriveLine, ReadoutLine
 
 QS = pulse.quantum_system("transmon_surface17")
 A, B = QS.qudit("X1"), QS.qudit("X2")
@@ -306,6 +306,32 @@ def _delayed(name):
             )
         ]
     )
+
+
+def test_fine_delays_survive_flat_export_and_target_data():
+    from cudaq_pulse._target import export
+
+    control = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=[DriveLine(A.index, delay_ns=0.125), B.index],
+                readout_lines=[ReadoutLine(A.index, delay_ns=0.25)],
+                max_fine_delay_ns=0.375,
+            )
+        ]
+    )
+    program = pulse.compile(reset_both, quantum_system=QS, control_system=control).lower(A, B)
+    lines = program.export_to_controller(version=1)["lines"]
+    assert {(line["role"], line["qudit"]): line["fine_delay_ns"] for line in lines} == {
+        ("drive", A.index): 0.125,
+        ("drive", B.index): 0.0,
+        ("readout", A.index): 0.25,
+    }
+    stored = export(QS, control)["control_system"]["native"]["lines"]
+    assert {(readout, qudit): delay for readout, qudit, _, _, delay in stored if delay} == {
+        (False, A.index): 0.125,
+        (True, A.index): 0.25,
+    }
 
 
 def test_a_backend_reading_both_formats_gets_the_flat_one_where_the_structured_cannot_be_written(

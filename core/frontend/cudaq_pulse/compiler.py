@@ -3079,9 +3079,7 @@ def _control_line_facts(
 ) -> list[tuple[bool, int, int, int, float]]:
     system = machine._system if machine.controller is None else None
     owners = {} if system is None else system._line_owners
-    fine = {
-        key: float(ns) for key, ns in (fine_delays or {}).items() if key[0] == "readout" and ns > 0
-    }
+    fine = {key: float(ns) for key, ns in (fine_delays or {}).items() if ns > 0}
     rows: list[tuple[bool, int, int, int, float]] = []
     for role, qudit in sorted({*owners, *shifts, *fine}):
         key = (role, qudit)

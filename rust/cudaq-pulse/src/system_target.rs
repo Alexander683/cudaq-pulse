@@ -313,7 +313,6 @@ fn native_line_delays(
             if !cycles.is_finite() || cycles > (1_u64 << 60) as f64 {
                 return Err(fail(&path(), "delay_ns is more than 2**60 program cycles"));
             }
-            let fine = if readout { fine.max(0.0) } else { 0.0 };
             if cycles > 0.0 || fine > 0.0 {
                 for carrier in crate::target::line_carriers(line) {
                     rows.insert(

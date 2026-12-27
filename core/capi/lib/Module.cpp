@@ -8,6 +8,7 @@
 
 #include "CheckedArithmetic.h"
 #include "Contexts.h"
+#include "ControlSystemAttributes.h"
 #include "ControllerExport.h"
 #include "ControllerExportClassical.h"
 #include "EventTiming.h"
@@ -1648,13 +1649,20 @@ static cqp_status exportControllerV1(cqp_module module,
         (controller_index >= 0 &&
          static_cast<uint64_t>(controller_index) >= std::max<size_t>(1, count)))
       throw InvalidValue("controller index is outside the control system");
-    bool delayedLines = false;
+    auto fineDelays = ir->getAttrOfType<mlir::DictionaryAttr>(
+        cudaq_pulse::kControllerFineDelaysAttr);
+    bool delayedLines = static_cast<bool>(fineDelays);
     if (control && llvm::any_of(control.getLines(), [&](auto row) {
           delayedLines |= row.getDelayCycles() != 0;
-          return row.getFineCycles() != 0;
+          return row.getFineCycles() != 0 &&
+                 (!fineDelays ||
+                  llvm::any_of(row.getQudits(), [&](int64_t qudit) {
+                    return !fineDelays.getAs<mlir::FloatAttr>(
+                        cudaq_pulse::controllerFineDelayKey(true, qudit));
+                  }));
         }))
       throw cudaq_pulse::Unsupported(
-          "format /1 does not carry fractional line delays");
+          "format /1 needs exact nanoseconds for fractional line delays");
 
     auto metadata =
         exportMetadata(ir, systemName, schedule,
@@ -1704,8 +1712,18 @@ static cqp_status exportControllerV1(cqp_module module,
       if (!provenance || provenance->carriers.empty())
         line.set("native_frequency_hz",
                  Value(frequencies[static_cast<size_t>(qudit)]));
-      if (delayedLines)
-        line.set("fine_delay_ns", Value(0.0));
+      if (delayedLines) {
+        double delay = 0.0;
+        if (fineDelays)
+          if (auto fine = fineDelays.getAs<mlir::FloatAttr>(
+                  cudaq_pulse::controllerFineDelayKey(role == "readout",
+                                                      qudit)))
+            delay = fine.getValueAsDouble();
+        if (delay < 0.0 || !std::isfinite(delay))
+          throw InvalidValue(
+              "the exported line fine delay must be finite and nonnegative");
+        line.set("fine_delay_ns", Value(delay));
+      }
       used.insert(qudit);
     }
     Value::Array carriers;
@@ -1845,7 +1863,8 @@ static cqp_status exportControllerV2(cqp_module module,
       throw cudaq_pulse::Unsupported(
           "this program holds a coupling line, which is not exported");
     if (auto control = pulse::controlSystemOf(ir)) {
-      if (control.getControllers().size() > 1 ||
+      if (ir->hasAttr(cudaq_pulse::kControllerFineDelaysAttr) ||
+          control.getControllers().size() > 1 ||
           llvm::any_of(control.getControllers(),
                        [](auto controller) {
                          return controller.getClockRatioNumerator() !=
