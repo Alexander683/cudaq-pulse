@@ -943,6 +943,12 @@ fn parity_public_fields() {
         let _ = &record.state_bytes;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.controller;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.deadline_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.due_cycles;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
@@ -953,6 +959,9 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.function;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.iteration;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.link;
