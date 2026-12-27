@@ -4,10 +4,11 @@
 use std::array;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Gate, compile, kernel,
+    Argument, BuildResult, CompileOptions, Gate, compile, kernel,
     simulation::{
         Complex64, CpuProgramOptions, GateUnitary, SimOptions, TwoQubitGateMetrics,
-        gate_reference_turns, simulate_for_gate_metrics, two_qubit_gate_metrics,
+        gate_reference_turns, simulate_for_gate_metrics, simulate_sweep_for_gate_metrics,
+        two_qubit_gate_metrics,
     },
     system::QuantumSystem,
 };
@@ -22,6 +23,7 @@ struct Fixture {
     cases: Vec<Case>,
     branched: BranchedFrames,
     single_qubit: SingleQubit,
+    swept_qubit: SweptQubit,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +39,14 @@ struct SingleQubit {
     pauli_errors: std::collections::BTreeMap<String, f64>,
     x90_error: f64,
     x90_pauli_errors: std::collections::BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct SweptQubit {
+    shape: Vec<usize>,
+    errors: Vec<f64>,
+    leakage: Vec<f64>,
+    pauli_errors: std::collections::BTreeMap<String, Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +203,62 @@ fn single_qubit_result_metrics_match_python_and_refuse_postselection() {
         cudaq_pulse::ErrorKind::Unsupported
     );
     near(result.leakage().unwrap(), expected.leakage);
+}
+
+#[test]
+fn gate_metric_sweep_shape_and_values_match_python() {
+    #[kernel]
+    fn swept(phase: f64) -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut output = drive_line(&q)?;
+        drive(&mut output, square(16, 1e-8)?)?;
+        shift_phase(output.tone(), phase)
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/two_qubit_gate_metrics.json"
+    ))
+    .unwrap();
+    let system = QuantumSystem::from_dict(&fixture.system).unwrap();
+    let target = system.target().unwrap();
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[3],
+            ..Default::default()
+        },
+        dt_ns: Some(fixture.dt_ns),
+        ..Default::default()
+    };
+    let sweep = {
+        let program = compile(&swept(&target, 0.0).unwrap(), &CompileOptions::default()).unwrap();
+        simulate_sweep_for_gate_metrics(
+            &program,
+            &[2, 2],
+            [0.0, 0.2, 0.5, 0.7].map(|phase| [Argument::Float(phase)]),
+            &options,
+        )
+        .unwrap()
+    };
+    let expected = fixture.swept_qubit;
+    assert_eq!(sweep.shape(), expected.shape);
+    assert_eq!(sweep.ndim(), 2);
+    assert_eq!(sweep.size(), 4);
+    assert!(sweep.get(&[0, 2]).is_none());
+    let gate = Gate::X90;
+    let near = |actual: &[f64], reference: &[f64]| {
+        assert_eq!(actual.len(), reference.len());
+        for (&a, &b) in actual.iter().zip(reference) {
+            assert!((a - b).abs() < 1e-8, "{a} vs {b}");
+        }
+    };
+    near(&sweep.gate_error(gate).unwrap(), &expected.errors);
+    near(&sweep.leakage().unwrap(), &expected.leakage);
+    for (label, values) in sweep.pauli_error(gate).unwrap() {
+        near(&values, &expected.pauli_errors[label]);
+    }
+    let member = sweep.get(&[1, 0]).unwrap();
+    near(&[member.gate_error(gate).unwrap()], &expected.errors[2..3]);
 }
 
 #[test]
