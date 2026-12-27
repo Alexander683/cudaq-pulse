@@ -4,11 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use serde_json::Value;
+
 use super::{CompileMetrics, Schedule, ScheduleTarget, Scheduled};
 use crate::module::TargetControllerLimits;
 use crate::{
-    Error, ErrorCode, ErrorKind, LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind,
-    Module, ReadOptions, ScheduleOptions, Target,
+    ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, LatencyMode, LoadOptions,
+    LoadValue, LoadedArgument, LoadedArgumentKind, Module, ReadOptions, ScheduleOptions, Target,
+    export::ExportOptions,
 };
 
 /// Load a Pulse MLIR entry on the target's physical carrier IDs, in qudit
@@ -27,6 +30,122 @@ pub fn load(
     target: &Target,
     carriers: &[i64],
     options: &LoadOptions<'_>,
+) -> Result<Scheduled, Error> {
+    load_program(bytes, target, carriers, options, BTreeMap::new())
+}
+
+/// Load an MLIR entry with typed overrides for named classical declarations.
+///
+/// Each override must match the compiled name, wire signature, latency mode
+/// and submission policy. Its service latency replaces the MLIR's latency.
+/// Explicit load options still provide link and dispatch-key routing. A
+/// declaration made with [`classical::random_index`](crate::classical::random_index)
+/// also restores the range for simulation, emulation, and controller export.
+pub fn load_with_classical(
+    bytes: &[u8],
+    target: &Target,
+    carriers: &[i64],
+    options: &LoadOptions<'_>,
+    classical: &[ClassicalFunction],
+) -> Result<Scheduled, Error> {
+    if classical.is_empty() {
+        return load(bytes, target, carriers, options);
+    }
+    let mut latencies = options.latencies.to_vec();
+    let mut named: BTreeSet<_> = latencies.iter().map(|&(name, _)| name).collect();
+    let mut random_indices = BTreeMap::new();
+    for function in classical {
+        let name = function.name.as_str();
+        if !named.insert(name) {
+            return Err(Error::InvalidLoadInput(
+                "a classical override was given twice",
+            ));
+        }
+        let latency = [
+            function.minimum_ns,
+            function.nominal_ns,
+            function.maximum_ns,
+        ];
+        latencies.push((name, latency));
+        if let Some(count) = function.random_count {
+            if !function.args.is_empty() || function.results.as_slice() != [ClassicalType::I64] {
+                return Err(Error::InvalidLoadInput(
+                    "a random index takes no arguments and returns one i64",
+                ));
+            }
+            random_indices.insert(name.to_owned(), count);
+        }
+    }
+
+    let options = LoadOptions {
+        latencies: &latencies,
+        ..*options
+    };
+    let program = load_program(bytes, target, carriers, &options, random_indices)?;
+    validate_classical_overrides(&program, classical)?;
+    Ok(program)
+}
+
+fn validate_classical_overrides(
+    program: &Scheduled,
+    classical: &[ClassicalFunction],
+) -> Result<(), Error> {
+    let options = ExportOptions {
+        target: None,
+        ..ExportOptions::new("", &program.target.target)
+    };
+    let bytes = program.module.export_emulator(&options, None)?;
+    let manifest: Value =
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidNativeOutput {
+            operation: "load classical declarations",
+            reason: "the native writer returned an invalid manifest",
+        })?;
+    let functions = manifest["manifest"]["functions"].as_array();
+    for given in classical {
+        let stated = functions
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["name"] == given.name.as_str())
+            .ok_or(Error::InvalidLoadInput(
+                "the loaded program declares no classical function with this name",
+            ))?;
+        let matches_signature = |key, signature: &[ClassicalType]| {
+            stated[key].as_array().is_some_and(|fields| {
+                fields.len() == signature.len()
+                    && fields
+                        .iter()
+                        .zip(signature)
+                        .all(|(field, ty)| field == ty.descriptor().as_str())
+            })
+        };
+        if !matches_signature("argument_types", &given.args)
+            || !matches_signature("result_types", &given.results)
+        {
+            return Err(Error::InvalidLoadInput(
+                "the classical override has a different wire signature",
+            ));
+        }
+        let mode = match given.mode {
+            LatencyMode::Bounded => "bounded",
+            LatencyMode::Timeout(_) => "timeout",
+            LatencyMode::Blocking => "blocking",
+        };
+        let submit = if given.lazy_submit { "lazy" } else { "eager" };
+        if stated["latency_mode"] != mode || stated["submit"] != submit {
+            return Err(Error::InvalidLoadInput(
+                "the classical override has a different latency mode or submission policy",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn load_program(
+    bytes: &[u8],
+    target: &Target,
+    carriers: &[i64],
+    options: &LoadOptions<'_>,
+    random_indices: BTreeMap<String, i64>,
 ) -> Result<Scheduled, Error> {
     if carriers.is_empty() {
         return Err(Error::InvalidLoadInput("at least one carrier is required"));
@@ -63,7 +182,8 @@ pub fn load(
     };
     let parsed = Module::read(bytes, &read)
         .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
-    let (mut program, bindings) = load_entry(&parsed, target, carriers, options, policy)?;
+    let schedule_target = ScheduleTarget::new(target, random_indices);
+    let (mut program, bindings) = load_entry(&parsed, schedule_target, carriers, options, policy)?;
     if !options.values.is_empty() || !target.calibration_definitions().is_empty() {
         let config = LoadConfig {
             entry: options.entry.to_owned(),
@@ -104,11 +224,12 @@ pub fn load(
 
 fn load_entry(
     parsed: &Module,
-    target: &Target,
+    schedule_target: Arc<ScheduleTarget>,
     carriers: &[i64],
     options: &LoadOptions<'_>,
     policy: Schedule,
 ) -> Result<(Scheduled, ArgumentBindings), Error> {
+    let target = &schedule_target.target;
     let loaded = parsed
         .load_function(options)
         .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
@@ -187,7 +308,6 @@ fn load_entry(
             schedule,
             clock_ghz: target.clock_ghz(),
             detectors: target.single_controller_detectors().map(Arc::new),
-            target: ScheduleTarget::new(target, BTreeMap::new()),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
             acquisition_timing: target.acquisition_timing.clone(),
@@ -198,6 +318,7 @@ fn load_entry(
                 .filter(|hardware| hardware.has_relaxation())
                 .map(|_| Arc::from(carriers)),
             loaded: None,
+            target: schedule_target,
         },
         ArgumentBindings {
             arguments,
@@ -346,7 +467,7 @@ pub(super) struct LoadedRequest {
 }
 
 impl LoadedRequest {
-    fn reload(mut self) -> Result<Scheduled, Error> {
+    fn reload(mut self, target: Arc<ScheduleTarget>) -> Result<Scheduled, Error> {
         let source = &self.source;
         let config = &source.config;
         let values = self
@@ -379,7 +500,7 @@ impl LoadedRequest {
         };
         let (mut program, bindings) = load_entry(
             &self.parsed,
-            &source.target,
+            target,
             &source.carriers,
             &options,
             config.policy,
@@ -455,7 +576,7 @@ impl Scheduled {
                 return Ok(rebound);
             }
         }
-        updated.reload()
+        updated.reload(Arc::clone(&self.target))
     }
 
     /// Reload with replacements for definitions invoked by the loaded program.
@@ -547,7 +668,7 @@ impl Scheduled {
                 return Ok(rebound);
             }
         }
-        updated.reload()
+        updated.reload(Arc::clone(&self.target))
     }
 }
 

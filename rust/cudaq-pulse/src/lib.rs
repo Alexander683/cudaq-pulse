@@ -294,6 +294,7 @@ pub use compiler::{
     DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
     IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled, ShotReset,
     ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
+    load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};

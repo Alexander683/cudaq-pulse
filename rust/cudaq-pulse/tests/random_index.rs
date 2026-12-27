@@ -3,14 +3,14 @@
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalFunction, Comparison, CompileOptions,
-    NumericType, Target,
+    LoadOptions, LoadValue, NumericType, Param, Target,
     classical::{
         emulation::{EmulationOptions, Transport, emulate},
         random_index,
     },
     compile,
-    export::ExportOptions,
-    kernel,
+    export::{ControllerProgram, ExportOptions},
+    kernel, load, load_with_classical,
     simulation::{BranchCoverage, CpuProgramOptions, SimOptions, simulate},
     wire::Value,
 };
@@ -192,5 +192,89 @@ fn controller_random_index_emulates_send_only_and_timed_calls_locally()
         }
     }
     assert!(counts.iter().all(|&count| count > 96), "{counts:?}");
+    Ok(())
+}
+
+#[test]
+fn a_loaded_random_source_keeps_its_range_after_rebind() -> Result<(), Box<dyn std::error::Error>> {
+    #[kernel]
+    fn loaded_choice(source: &ClassicalFunction) -> BuildResult<()> {
+        let carrier = runtime_qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let width = Param::<i64>::new(0, "width");
+        let amplitude = Param::<f64>::new(1, "amplitude");
+        let mut call = submit_classical(source, &[])?;
+        let result = wait_classical(&mut call, None)?;
+        let [ClassicalAnswer::Number(value)] = result.answers.as_slice() else {
+            return Err(BuildError::InvalidInput("expected an index"));
+        };
+        if compare_classical(Comparison::Equal, value.clone(), 1_i64, NumericType::I64)? {
+            drive(&mut line, square(width.expr(), amplitude.expr())?)?;
+        }
+        Ok(())
+    }
+
+    let target = target();
+    let source = random_index(4)?;
+    let kernel = loaded_choice(&target, &source)?;
+    let bytes = compile(&kernel, &CompileOptions::default())?.mlir()?;
+    let options = LoadOptions {
+        schedule: Some("alap"),
+        values: &[
+            ("width", LoadValue::Integer(16)),
+            ("amplitude", LoadValue::Float(0.1)),
+        ],
+        link_ids: &[(0, 0)],
+        ..LoadOptions::new("main", target.clock_ghz(), 1)
+    };
+    let export = ExportOptions::new("transmon_surface17", &target);
+    let unadorned = load(bytes.as_bytes(), &target, &[0], &options)?;
+    let read_manifest =
+        |program: &cudaq_pulse::Scheduled| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(ControllerProgram::from_bytes(&program.export_v2(&export)?)?.manifest)
+        };
+    assert_eq!(read_manifest(&unadorned)?.functions[0].random, None);
+
+    let mut source = source;
+    source.maximum_ns = 20.0;
+    source.nominal_ns = 20.0;
+    let program = load_with_classical(
+        bytes.as_bytes(),
+        &target,
+        &[0],
+        &options,
+        std::slice::from_ref(&source),
+    )?;
+    let rebound = program.rebind(&[("amplitude", LoadValue::Float(0.3))])?;
+    let longer = rebound.rebind(&[("width", LoadValue::Integer(24))])?;
+    assert_eq!(program.duration_cycles()?, rebound.duration_cycles()?);
+    assert_eq!(longer.duration_cycles()? - program.duration_cycles()?, 8);
+    for program in &[program, rebound, longer] {
+        let manifest = read_manifest(program)?;
+        let entry = &manifest.functions[0];
+        assert_eq!(entry.random, Some(4));
+        assert_eq!(entry.latency_ns.unwrap().nominal, 20.0);
+        let result = emulate(
+            program,
+            &EmulationOptions {
+                shots_count: 1,
+                seed: Some(29),
+                ..Default::default()
+            },
+        )?;
+        assert!((0..4).contains(&answer(&result.calls[0][0].answer)));
+        assert_eq!(result.calls[0][0].latency_ns, 20.0);
+    }
+
+    let unknown = ClassicalFunction::new("missing_random_source", 0.0);
+    let wrong_results = ClassicalFunction::new("random_index", 0.0);
+    for (function, diagnostic) in [
+        (unknown, "no classical function with this name"),
+        (wrong_results, "different wire signature"),
+    ] {
+        let error = load_with_classical(bytes.as_bytes(), &target, &[0], &options, &[function])
+            .unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
     Ok(())
 }

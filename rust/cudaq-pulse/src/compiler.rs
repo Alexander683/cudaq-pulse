@@ -30,7 +30,7 @@ pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
 };
-pub use load::load;
+pub use load::{load, load_with_classical};
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};

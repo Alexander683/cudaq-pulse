@@ -40,7 +40,7 @@ pub enum ClassicalType {
 }
 
 impl ClassicalType {
-    fn descriptor(self) -> String {
+    pub(crate) fn descriptor(self) -> String {
         match self {
             Self::Bits(count) => format!("bits:{count}"),
             Self::Levels(count) => format!("levels:{count}"),
