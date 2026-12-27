@@ -1196,7 +1196,7 @@ unsafe extern "C" {
     pub fn cqp_module_amplitude_argument(
         module: cqp_module,
         out_index: *mut i64,
-        out_plays: *mut usize,
+        out_uses: *mut usize,
     ) -> cqp_status;
 }
 unsafe extern "C" {
@@ -1204,7 +1204,7 @@ unsafe extern "C" {
         module: cqp_module,
         previous: f64,
         replacement: f64,
-        expected_plays: usize,
+        expected_uses: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
 }

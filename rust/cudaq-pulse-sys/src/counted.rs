@@ -306,13 +306,13 @@ counted_functions! {
     pub fn cqp_module_amplitude_argument(
         module: cqp_module,
         out_index: *mut i64,
-        out_plays: *mut usize,
+        out_uses: *mut usize,
     ) -> cqp_status;
     pub fn cqp_module_rebind_amplitude(
         module: cqp_module,
         previous: f64,
         replacement: f64,
-        expected_plays: usize,
+        expected_uses: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
     pub fn cqp_definition_from_kernel(
