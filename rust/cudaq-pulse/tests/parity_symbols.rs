@@ -104,6 +104,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
     let _ = cudaq_pulse::Scheduled::shot_duration;
+    let _ = cudaq_pulse::SimulationResult::true_records;
+    let _ = cudaq_pulse::SweepResult::shape;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _: fn(_, _, _, i64, _) -> _ = cudaq_pulse::builder::KernelBuilder::acquire;
@@ -308,6 +310,30 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::Segment| {
         let _ = &record.start_cycles;
     };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.acceptance;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.branches;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.density;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.dims;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.measurements;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.qudits;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.records;
+    };
+    let _ = |record: &cudaq_pulse::SimulationResult| {
+        let _ = &record.times_ns;
+    };
     let _ = |record: &cudaq_pulse::classical::calibration_loop::Estimate| {
         let _ = &record.iteration;
     };
@@ -394,6 +420,30 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::exposure::QuditExposure| {
         let _ = &record.rounds;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Branch| {
+        let _ = &record.levels;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Branch| {
+        let _ = &record.probability;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Branch| {
+        let _ = &record.values;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Measurement| {
+        let _ = &record.end_ns;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Measurement| {
+        let _ = &record.iteration;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Measurement| {
+        let _ = &record.qudit;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Measurement| {
+        let _ = &record.readout;
+    };
+    let _ = |record: &cudaq_pulse::simulation::Measurement| {
+        let _ = &record.start_ns;
     };
     let _ = |record: &cudaq_pulse::system::Amplifier| {
         let _ = &record.gain_db;

@@ -100,14 +100,19 @@ pub struct SimOptions<'a> {
 #[doc = include_str!("../python_links/simulation/Measurement.md")]
 pub struct Measurement {
     /// Readout number in the kernel.
+    #[doc = include_str!("../python_links/simulation/Measurement/readout.md")]
     pub readout: i64,
     /// Loop rounds from outermost to innermost.
+    #[doc = include_str!("../python_links/simulation/Measurement/iteration.md")]
     pub iteration: Vec<i64>,
     /// Physical carrier on which the readout occurred.
+    #[doc = include_str!("../python_links/simulation/Measurement/qudit.md")]
     pub qudit: i64,
     /// Readout start in nanoseconds.
+    #[doc = include_str!("../python_links/simulation/Measurement/start_ns.md")]
     pub start_ns: f64,
     /// Readout end in nanoseconds.
+    #[doc = include_str!("../python_links/simulation/Measurement/end_ns.md")]
     pub end_ns: f64,
 }
 
@@ -155,12 +160,15 @@ pub struct CallbackIqShot {
 #[doc = include_str!("../python_links/simulation/Branch.md")]
 pub struct Branch {
     /// One reported outcome per result measurement. A skipped readout is `-1`.
+    #[doc = include_str!("../python_links/simulation/Branch/levels.md")]
     pub levels: Vec<i64>,
     /// Exact probability, or shot fraction when sampling the ensemble.
+    #[doc = include_str!("../python_links/simulation/Branch/probability.md")]
     pub probability: f64,
     /// Classical calls in execution order.
     pub calls: Vec<CallRecord>,
     /// The operator values evaluated on this path, by expectation number.
+    #[doc = include_str!("../python_links/simulation/Branch/values.md")]
     pub values: BTreeMap<i64, Complex64>,
     true_levels: Vec<i64>,
     state: Arc<DensityResult>,
@@ -211,20 +219,28 @@ impl PartialEq for Branch {
 #[doc = include_str!("../python_links/SimulationResult.md")]
 pub struct SimulationResult {
     /// Final ensemble density in row-major order.
+    #[doc = include_str!("../python_links/SimulationResult/density.md")]
     pub density: DensityResult,
     /// Levels per qudit, in least-to-most significant basis order.
+    #[doc = include_str!("../python_links/SimulationResult/dims.md")]
     pub dims: Vec<usize>,
     /// Physical carrier IDs in basis order.
+    #[doc = include_str!("../python_links/SimulationResult/qudits.md")]
     pub qudits: Vec<i64>,
     /// Distinct readouts in order of their earliest ends across the simulated paths.
+    #[doc = include_str!("../python_links/SimulationResult/measurements.md")]
     pub measurements: Vec<Measurement>,
     /// Paths included in the ensemble.
+    #[doc = include_str!("../python_links/SimulationResult/branches.md")]
     pub branches: Vec<Branch>,
     /// Shot outcomes, one row per shot in measurement column order.
+    #[doc = include_str!("../python_links/SimulationResult/records.md")]
     pub records: Option<Vec<Vec<i64>>>,
     /// Start and latest branch end of evolution in nanoseconds.
+    #[doc = include_str!("../python_links/SimulationResult/times_ns.md")]
     pub times_ns: [f64; 2],
     /// Cumulative probability of the branches retained by postselection.
+    #[doc = include_str!("../python_links/SimulationResult/acceptance.md")]
     pub acceptance: f64,
     true_records: Option<Vec<Vec<i64>>>,
     callback_iq: Option<Vec<CallbackIqShot>>,
@@ -355,6 +371,7 @@ impl SimulationResult {
     }
 
     /// Shot outcomes before assignment errors, in the same order as the reported records.
+    #[doc = include_str!("../python_links/SimulationResult/true_records.md")]
     pub fn true_records(&self) -> Option<&[Vec<i64>]> {
         self.true_records.as_deref().or(self.records.as_deref())
     }
@@ -444,6 +461,7 @@ pub struct SweepResult {
 
 impl SweepResult {
     /// Extent of each sweep axis.
+    #[doc = include_str!("../python_links/SweepResult/shape.md")]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }

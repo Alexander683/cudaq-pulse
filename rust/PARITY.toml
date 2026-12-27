@@ -395,7 +395,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.runtime.simulate.Branch" = { status = "done", rust = "cudaq_pulse::simulation::Branch", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::active_reset_follows_either_readout_path", milestone = "M6", display = "pending", options = { "calls" = { status = "pending" }, "levels" = { status = "pending" }, "probability" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.BranchCoverage" = { status = "done", rust = "cudaq_pulse::simulation::BranchCoverage", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::active_reset_follows_either_readout_path", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.CallRecord" = { status = "pending", milestone = "M6", display = "pending", options = { "answer" = { status = "pending" }, "compiled_name" = { status = "pending" }, "function" = { status = "pending" }, "in_time" = { status = "pending" }, "inputs" = { status = "pending" }, "start_ns" = { status = "pending" } } }
-"cudaq_pulse.runtime.simulate.Measurement" = { status = "done", rust = "cudaq_pulse::simulation::Measurement", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", milestone = "M6", display = "done", options = { "end_ns" = { status = "pending" }, "iteration" = { status = "pending" }, "qudit" = { status = "pending" }, "readout" = { status = "pending" }, "start_ns" = { status = "pending" } } }
+"cudaq_pulse.runtime.simulate.Measurement" = { status = "done", rust = "cudaq_pulse::simulation::Measurement", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", milestone = "M6", display = "done", options = { "end_ns" = { status = "done" }, "iteration" = { status = "done" }, "qudit" = { status = "done" }, "readout" = { status = "done" }, "start_ns" = { status = "done" } } }
 "cudaq_pulse.runtime.simulate.SimulationResult" = { status = "done", rust = "cudaq_pulse::SimulationResult", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", milestone = "M6", display = "done", options = { "_origin" = { status = "pending" }, "_states" = { status = "pending" }, "acceptance" = { status = "pending" }, "branches" = { status = "pending" }, "density_matrix" = { status = "pending" }, "dims" = { status = "pending" }, "measurements" = { status = "pending" }, "qudits" = { status = "pending" }, "records" = { status = "pending" }, "times_ns" = { status = "pending" }, "true_records" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.simulate" = { status = "done", rust = "cudaq_pulse::simulate", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", milestone = "M6", options = { "accuracy" = { status = "pending" }, "backend" = { status = "pending" }, "branches" = { status = "pending" }, "dephasing" = { status = "pending" }, "dt_ns" = { status = "pending" }, "handlers" = { status = "pending" }, "initial_state" = { status = "pending" }, "integrator" = { status = "pending" }, "iq" = { status = "pending" }, "latency_branching" = { status = "pending" }, "levels" = { status = "pending" }, "quantum_system" = { status = "pending" }, "readout" = { status = "pending" }, "seed" = { status = "pending" }, "shots_count" = { status = "pending" }, "t_end" = { status = "pending" } } }
 "cudaq_pulse.simulate" = { status = "done", rust = "cudaq_pulse::simulate", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", milestone = "M6", options = { "accuracy" = { status = "pending" }, "backend" = { status = "pending" }, "branches" = { status = "pending" }, "dephasing" = { status = "pending" }, "dt_ns" = { status = "pending" }, "handlers" = { status = "pending" }, "initial_state" = { status = "pending" }, "integrator" = { status = "pending" }, "iq" = { status = "pending" }, "latency_branching" = { status = "pending" }, "levels" = { status = "pending" }, "quantum_system" = { status = "pending" }, "readout" = { status = "pending" }, "seed" = { status = "pending" }, "shots_count" = { status = "pending" }, "t_end" = { status = "pending" } } }
@@ -550,12 +550,12 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.ScheduledKernel.carriers" = { status = "pending" }
 "cudaq_pulse.ScheduledKernel.clocks" = { status = "pending" }
 "cudaq_pulse.ScheduledKernel.fine_delays" = { status = "pending" }
-"cudaq_pulse.SimulationResult.acceptance" = { status = "pending" }
-"cudaq_pulse.SimulationResult.branches" = { status = "pending" }
+"cudaq_pulse.SimulationResult.acceptance" = { status = "done", rust = "cudaq_pulse::SimulationResult::acceptance", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.SimulationResult.branches" = { status = "done", rust = "cudaq_pulse::SimulationResult::branches", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.code_state" = { status = "done", rust = "cudaq_pulse::simulation::SimulationResult::code_state", test = "examples/rust/cat/stabilized_cat.rs::main", rust_kind = "value", milestone = "M6", options = { "qudit" = { status = "pending" } } }
 "cudaq_pulse.SimulationResult.counts" = { status = "pending" }
-"cudaq_pulse.SimulationResult.density_matrix" = { status = "pending" }
-"cudaq_pulse.SimulationResult.dims" = { status = "pending" }
+"cudaq_pulse.SimulationResult.density_matrix" = { status = "done", rust = "cudaq_pulse::SimulationResult::density", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.SimulationResult.dims" = { status = "done", rust = "cudaq_pulse::SimulationResult::dims", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.errors" = { status = "pending" }
 "cudaq_pulse.SimulationResult.gate_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
 "cudaq_pulse.SimulationResult.iq" = { status = "pending" }
@@ -563,14 +563,14 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.SimulationResult.leakage" = { status = "pending" }
 "cudaq_pulse.SimulationResult.level_population" = { status = "pending", options = { "level" = { status = "pending" }, "qudit" = { status = "pending" } } }
 "cudaq_pulse.SimulationResult.level_populations" = { status = "pending", options = { "qudit" = { status = "pending" } } }
-"cudaq_pulse.SimulationResult.measurements" = { status = "pending" }
+"cudaq_pulse.SimulationResult.measurements" = { status = "done", rust = "cudaq_pulse::SimulationResult::measurements", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.pauli_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
 "cudaq_pulse.SimulationResult.postselect" = { status = "pending" }
-"cudaq_pulse.SimulationResult.qudits" = { status = "pending" }
-"cudaq_pulse.SimulationResult.records" = { status = "pending" }
+"cudaq_pulse.SimulationResult.qudits" = { status = "done", rust = "cudaq_pulse::SimulationResult::qudits", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.SimulationResult.records" = { status = "done", rust = "cudaq_pulse::SimulationResult::records", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.SimulationResult.returned" = { status = "pending" }
-"cudaq_pulse.SimulationResult.times_ns" = { status = "pending" }
-"cudaq_pulse.SimulationResult.true_records" = { status = "pending" }
+"cudaq_pulse.SimulationResult.times_ns" = { status = "done", rust = "cudaq_pulse::SimulationResult::times_ns", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.SimulationResult.true_records" = { status = "done", rust = "cudaq_pulse::SimulationResult::true_records", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::active_reset_follows_either_readout_path; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.SweepResult.density_matrix" = { status = "pending" }
 "cudaq_pulse.SweepResult.dims" = { status = "pending" }
 "cudaq_pulse.SweepResult.gate_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
@@ -580,7 +580,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.SweepResult.ndim" = { status = "pending" }
 "cudaq_pulse.SweepResult.pauli_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
 "cudaq_pulse.SweepResult.qudits" = { status = "pending" }
-"cudaq_pulse.SweepResult.shape" = { status = "pending" }
+"cudaq_pulse.SweepResult.shape" = { status = "done", rust = "cudaq_pulse::SweepResult::shape", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.SweepResult.size" = { status = "pending" }
 "cudaq_pulse.Time.exact_ns" = { status = "pending" }
 "cudaq_pulse.TimingError.code" = { status = "pending" }
@@ -1349,26 +1349,26 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.runtime.gpu.GpuSupportNotBuiltError.problems" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.Branch.answers" = { status = "pending", options = { "function" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.Branch.calls" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Branch.levels" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Branch.probability" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Branch.values" = { status = "pending" }
+"cudaq_pulse.runtime.simulate.Branch.levels" = { status = "done", rust = "cudaq_pulse::simulation::Branch::levels", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.Branch.probability" = { status = "done", rust = "cudaq_pulse::simulation::Branch::probability", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.Branch.values" = { status = "done", rust = "cudaq_pulse::simulation::Branch::values", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.CallRecord.answer" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.CallRecord.compiled_name" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.CallRecord.function" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.CallRecord.in_time" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.CallRecord.inputs" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.CallRecord.start_ns" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Measurement.end_ns" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Measurement.iteration" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Measurement.qudit" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Measurement.readout" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.Measurement.start_ns" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.acceptance" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.branches" = { status = "pending" }
+"cudaq_pulse.runtime.simulate.Measurement.end_ns" = { status = "done", rust = "cudaq_pulse::simulation::Measurement::end_ns", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.Measurement.iteration" = { status = "done", rust = "cudaq_pulse::simulation::Measurement::iteration", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.Measurement.qudit" = { status = "done", rust = "cudaq_pulse::simulation::Measurement::qudit", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.Measurement.readout" = { status = "done", rust = "cudaq_pulse::simulation::Measurement::readout", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.Measurement.start_ns" = { status = "done", rust = "cudaq_pulse::simulation::Measurement::start_ns", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.SimulationResult.acceptance" = { status = "done", rust = "cudaq_pulse::SimulationResult::acceptance", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.SimulationResult.branches" = { status = "done", rust = "cudaq_pulse::SimulationResult::branches", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.SimulationResult.code_state" = { status = "done", rust = "cudaq_pulse::simulation::SimulationResult::code_state", test = "examples/rust/cat/stabilized_cat.rs::main", rust_kind = "value", milestone = "M6", options = { "qudit" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.SimulationResult.counts" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.density_matrix" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.dims" = { status = "pending" }
+"cudaq_pulse.runtime.simulate.SimulationResult.density_matrix" = { status = "done", rust = "cudaq_pulse::SimulationResult::density", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.SimulationResult.dims" = { status = "done", rust = "cudaq_pulse::SimulationResult::dims", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.SimulationResult.errors" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.SimulationResult.gate_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.SimulationResult.iq" = { status = "pending" }
@@ -1376,14 +1376,14 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.runtime.simulate.SimulationResult.leakage" = { status = "pending" }
 "cudaq_pulse.runtime.simulate.SimulationResult.level_population" = { status = "pending", options = { "level" = { status = "pending" }, "qudit" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.SimulationResult.level_populations" = { status = "pending", options = { "qudit" = { status = "pending" } } }
-"cudaq_pulse.runtime.simulate.SimulationResult.measurements" = { status = "pending" }
+"cudaq_pulse.runtime.simulate.SimulationResult.measurements" = { status = "done", rust = "cudaq_pulse::SimulationResult::measurements", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.SimulationResult.pauli_error" = { status = "pending", options = { "gate" = { status = "pending" } } }
 "cudaq_pulse.runtime.simulate.SimulationResult.postselect" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.qudits" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.records" = { status = "pending" }
+"cudaq_pulse.runtime.simulate.SimulationResult.qudits" = { status = "done", rust = "cudaq_pulse::SimulationResult::qudits", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.SimulationResult.records" = { status = "done", rust = "cudaq_pulse::SimulationResult::records", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.SimulationResult.returned" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.times_ns" = { status = "pending" }
-"cudaq_pulse.runtime.simulate.SimulationResult.true_records" = { status = "pending" }
+"cudaq_pulse.runtime.simulate.SimulationResult.times_ns" = { status = "done", rust = "cudaq_pulse::SimulationResult::times_ns", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
+"cudaq_pulse.runtime.simulate.SimulationResult.true_records" = { status = "done", rust = "cudaq_pulse::SimulationResult::true_records", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::active_reset_follows_either_readout_path; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.runtime.simulate._DivergedError" = { status = "pending" }
 "cudaq_pulse.runtime.simulate._ExpectationsHeldError" = { status = "pending" }
 "cudaq_pulse.runtime.simulate._UnbatchedError" = { status = "pending" }
