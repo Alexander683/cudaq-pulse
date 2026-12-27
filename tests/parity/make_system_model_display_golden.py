@@ -13,6 +13,14 @@ from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, Neutra
 
 
 def run():
+    directory = Path(__file__).with_name("systems")
+    oscillator = json.loads((directory / "oscillator.system.json").read_text())
+    oscillator["qudits"][0]["metadata"] = {
+        "sample": [True, None, "lab's Ω", 0.0],
+        "nested": {"error": False},
+    }
+    atom = json.loads((directory / "neutral-atom.system.json").read_text())
+    offset = json.loads((directory / "offset.system.json").read_text())
     cases = {
         "cats with unequal photons": CatModel(
             {2: 3, 0: 1}, {2: 2.25, 0: 4.0}, {0: 5, 1: 3, 2: 5, 3: 4}, 64, "eliminated"
@@ -28,6 +36,12 @@ def run():
         "fluorescence with bright error": FluorescenceReadout(error_0to1=0.01),
         "fluorescence with both errors": FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
         "registered system": pulse.quantum_system("transmon_surface17"),
+        "registered physical qudit": pulse.quantum_system("transmon_surface17").physical_qudits[0],
+        "oscillator with transition decay": pulse.QuantumSystem.from_dict(
+            oscillator
+        ).physical_qudits[0],
+        "physical qudit on a site": pulse.QuantumSystem.from_dict(atom).physical_qudits[0],
+        "physical qudit with an offset": pulse.QuantumSystem.from_dict(offset).physical_qudits[0],
         "inline system with a subset of carriers": pulse.quantum_system(
             name="lab Ω",
             qudits={0: PhysicalQudit(0, 5e9, 0.0, 0.0), 1: PhysicalQudit(1, 5.2e9, 0.0, 0.0)},
