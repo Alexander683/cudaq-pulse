@@ -375,6 +375,11 @@ counted_functions! {
         out: *mut cqp_detail_table,
     ) -> cqp_status;
     pub fn cqp_module_timing(module: cqp_module, out: *mut cqp_timing_table) -> cqp_status;
+    pub fn cqp_module_classical_report(
+        module: cqp_module,
+        depletion: cqp_span_f64,
+        out: *mut cqp_classical_report,
+    ) -> cqp_status;
     pub fn cqp_module_segments(module: cqp_module, out: *mut cqp_segment_table) -> cqp_status;
     pub fn cqp_module_line_places(module: cqp_module, out: *mut cqp_buffer) -> cqp_status;
     pub fn cqp_control_system_attributes_with_capabilities(

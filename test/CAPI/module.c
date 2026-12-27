@@ -237,6 +237,16 @@ static void check_simulation_stops(void) {
          CQP_ERR_INVALID_VALUE);
   assert(!bound);
 
+  cqp_classical_report classical = {.size = 0};
+  assert(cqp_module_classical_report(module, empty, &classical) == CQP_ERR_ABI);
+  classical.size = sizeof(classical);
+  assert(cqp_module_classical_report(module, empty, &classical) == CQP_OK);
+  assert(!classical.count && !classical.storage.data);
+  const double invalid_depletion = -1.0;
+  assert(cqp_module_classical_report(module,
+                                     (cqp_span_f64){&invalid_depletion, 1},
+                                     &classical) == CQP_ERR_INVALID_VALUE);
+
   cqp_expectation_stop_table expectations = {.size = sizeof(expectations)};
   assert(cqp_module_expectation_stops(module, &expectations) == CQP_OK);
   cqp_module_free(module);
