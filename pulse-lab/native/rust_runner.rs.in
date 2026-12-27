@@ -2,6 +2,8 @@ use cudaq_pulse::{Argument, CompileOptions, Error as PulseError, EventKind, IrLe
 use cudaq_pulse::export::ExportOptions;
 use cudaq_pulse::simulation::{ClassicalHandler, Complex64, CpuProgramOptions, SimOptions, simulate};
 use cudaq_pulse::system::QuantumSystem;
+#[cfg(feature = "readout-iq")]
+use cudaq_pulse::simulation::{IqCallbackModel, IqReceiver, IqResonator, SimulationResult};
 use cudaq_pulse::wire::Value as WireValue;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, error::Error, fs, io, path::Path};
@@ -243,6 +245,74 @@ fn write_artifacts(
     Ok((files, diagnostics))
 }
 
+#[cfg(feature = "readout-iq")]
+const IQ_SAMPLE_LIMIT: usize = 32_768;
+
+#[cfg(feature = "readout-iq")]
+fn iq_models(system: &QuantumSystem, modes: &[i64]) -> Result<Vec<IqCallbackModel<'static>>> {
+    let mut models = Vec::new();
+    for &carrier in modes {
+        let qudit = system.qudit(carrier).ok_or_else(|| format!("Missing IQ carrier {carrier}"))?;
+        let Some(readout) = &qudit.readout else { continue; };
+        let fields = readout.fields();
+        let number = |name: &str| fields.get(name).and_then(Value::as_f64);
+        let required = |name: &str| number(name)
+            .ok_or_else(|| format!("Rust readout IQ for carrier {carrier} requires {name}"));
+        if readout.amplifiers().next().is_some() {
+            return Err("Rust readout IQ currently requires a receiver without amplifiers".into());
+        }
+        let integration_cycles = qudit.gate("readout", [0, 1])
+            .and_then(|pulse| pulse.fields().get("integration_ns"))
+            .and_then(Value::as_f64)
+            .map(|duration| (duration * system.clock_ghz()).round_ties_even().max(1.0) as i64);
+        models.push(IqCallbackModel {
+            qudit: carrier,
+            resonator: IqResonator {
+                dispersive_shift_hz: required("dispersive_shift_hz")?,
+                linewidth_hz: required("linewidth_hz")?,
+                photons_at_unit_amplitude: required("photons_at_unit_amplitude")?,
+                efficiency: number("efficiency").unwrap_or(0.5),
+            },
+            receiver: IqReceiver {
+                resonator_frequency_hz: readout.frequency.map(|frequency| frequency.compiler_hz()),
+                phase_rad: number("phase_rad").unwrap_or(0.0),
+                delay_ns: number("delay_ns").unwrap_or(0.0),
+                loss_db: number("loss_db").unwrap_or(0.0),
+                integration_cycles,
+                ..IqReceiver::default()
+            },
+        });
+    }
+    Ok(models)
+}
+
+#[cfg(feature = "readout-iq")]
+fn readout_iq(result: &SimulationResult, measurements: &Value) -> Result<Value> {
+    let records = result.records.as_ref().ok_or("Readout IQ requires sampled shots")?;
+    if records.len().saturating_mul(result.measurements.len()) > IQ_SAMPLE_LIMIT {
+        return Err("Readout IQ supports at most 32,768 shot × measurement entries per point".into());
+    }
+    let iq = result.iq()?;
+    if iq.len() != records.len() {
+        return Err("Rust SDK IQ and shot record counts do not match".into());
+    }
+    let mut shots = Vec::with_capacity(records.len());
+    for (samples, levels) in iq.iter().zip(records) {
+        if samples.len() != result.measurements.len() || levels.len() != samples.len() {
+            return Err("Rust SDK IQ and shot records do not match the measurement windows".into());
+        }
+        let shot = samples.iter().zip(levels).map(|(sample, level)| match sample {
+            Some(point) if point.real.is_finite() && point.imaginary.is_finite() && *level >= 0 => {
+                Ok(json!([point.real, point.imaginary, level]))
+            }
+            None if *level == -1 => Ok(Value::Null),
+            _ => Err("The Rust SDK returned an invalid readout IQ sample"),
+        }).collect::<std::result::Result<Vec<_>, _>>()?;
+        shots.push(shot);
+    }
+    Ok(json!({"format": "pulse-lab.readout-iq/1", "measurements": measurements, "shots": shots}))
+}
+
 fn perform(request: &Value) -> Result<Value> {
     let project = Path::new(request["project_root"].as_str().ok_or("missing project root")?);
     let target_name = request["target"].as_str().unwrap_or("pulse-lab");
@@ -383,6 +453,23 @@ fn perform(request: &Value) -> Result<Value> {
             handlers.push(ClassicalHandler { function, handle });
         }
     }
+    let seed = options["seed"].as_u64();
+    #[cfg(feature = "readout-iq")]
+    let (iq_models, seed) = {
+        if shots == 0 || shots > IQ_SAMPLE_LIMIT as u64 {
+            return Err("Readout IQ requires 1 to 32,768 shots per point".into());
+        }
+        let simulation = &options["simulation"];
+        if !simulation["shots_count"].is_null() && simulation["shots_count"].as_u64() != Some(shots) {
+            return Err("Rust readout IQ uses Shots per point from the experiment".into());
+        }
+        if !simulation["readout"].is_null() && simulation["readout"].as_str() != Some("ideal") {
+            return Err("Rust readout IQ currently supports ideal level assignment".into());
+        }
+        let system = system.as_ref().ok_or("Rust readout IQ requires a captured system_file without a control composition")?;
+        let models = iq_models(system, &modes)?;
+        (models, seed.or(simulation["seed"].as_u64()).or(Some(0)))
+    };
     let sim_options = SimOptions {
         program: CpuProgramOptions {
             modes: &modes, level_counts: &level_counts, anharmonicity_hz: &anharmonicity,
@@ -393,7 +480,11 @@ fn perform(request: &Value) -> Result<Value> {
         dt_ns: options["dt_ns"].as_f64().or(Some(0.025)),
         shots_count: (shots > 0 && observations.is_empty()).then_some(shots as usize),
         expectations: &expectations,
-        seed: options["seed"].as_u64(),
+        seed,
+        #[cfg(feature = "readout-iq")]
+        iq: true,
+        #[cfg(feature = "readout-iq")]
+        iq_callbacks: &iq_models,
         handlers: &handlers,
         latency_branching: options["latency_branching"].as_bool().unwrap_or(false),
         ..SimOptions::default()
@@ -440,6 +531,8 @@ fn perform(request: &Value) -> Result<Value> {
         let program = compiled.lower_placed(&arguments, &runtime_carriers)?;
         let schedule = schedule_json(&program, clock, source_name, motion_target)?;
         let mut row = json!({"point": point, "schedule": schedule});
+        #[cfg(feature = "readout-iq")]
+        let mut iq = None;
         if run {
             let result = simulate(&program, &sim_options)?;
             let population = result.level_population(population_qudit, population_level)
@@ -473,6 +566,10 @@ fn perform(request: &Value) -> Result<Value> {
                     }
                     summary
                 }).collect::<Vec<_>>());
+                #[cfg(feature = "readout-iq")]
+                if !result.measurements.is_empty() {
+                    iq = Some(readout_iq(&result, &row["measurements"])?);
+                }
                 if let Some(records) = result.records {
                     row["record_count"] = json!(records.len());
                     row["records"] = json!(records);
@@ -498,6 +595,12 @@ fn perform(request: &Value) -> Result<Value> {
                 let shots = json!({"measurements": row["measurements"], "records": records});
                 fs::write(path.join(&relative), serde_json::to_vec(&shots)?)?;
                 files["shot_records"] = json!(relative);
+            }
+            #[cfg(feature = "readout-iq")]
+            if let Some(iq) = iq {
+                let relative = format!("{prefix}/iq-samples.json");
+                fs::write(path.join(&relative), serde_json::to_vec(&iq)?)?;
+                files["iq_samples"] = json!(relative);
             }
             row["artifacts"] = files;
             row["diagnostics"] = json!(diagnostics);

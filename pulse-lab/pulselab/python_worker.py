@@ -278,6 +278,25 @@ def wire_value(value):
     return value
 
 
+IQ_SAMPLE_LIMIT = 32_768
+
+
+def write_readout_iq(simulation, measurements, artifact):
+    records = simulation.records
+    if len(records) * len(measurements) > IQ_SAMPLE_LIMIT:
+        raise ValueError("Readout IQ supports at most 32,768 shot × measurement entries per point")
+    iq = simulation.iq
+    shots = [
+        [
+            None if level == -1 else [float(point.real), float(point.imag), int(level)]
+            for point, level in zip(samples, levels, strict=True)
+        ]
+        for samples, levels in zip(iq, records, strict=True)
+    ]
+    document = {"format": "pulse-lab.readout-iq/1", "measurements": measurements, "shots": shots}
+    artifact.write_text(json.dumps(document, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
 def run(request):
     if request.get("version") != 1:
         raise ValueError("Pulse Lab worker protocol version 1 is required")
@@ -326,8 +345,15 @@ def run(request):
         if "handlers" in sim_options:
             raise ValueError("Use routine.options.classical_handlers for named simulation callbacks")
         sim_options["handlers"] = handlers
-    if request.get("shots", 1) > 1:
-        sim_options.setdefault("shots_count", request["shots"])
+    keep_iq = request["action"] == "run" and sim_options.get("iq") is True
+    if keep_iq and sim_options.get("backend", "cpu") != "cpu":
+        raise ValueError("Readout IQ requires the CPU simulator")
+    if keep_iq or request.get("shots", 1) > 1:
+        sim_options.setdefault("shots_count", request.get("shots", 1))
+    if keep_iq:
+        shots = sim_options["shots_count"]
+        if type(shots) is not int or not 1 <= shots <= IQ_SAMPLE_LIMIT:
+            raise ValueError("Readout IQ requires 1 to 32,768 shots per point")
     if sim_options.get("shots_count") is not None:
         sim_options.setdefault("seed", 0)
     metric_qudit = options.get("metric_qudit")
@@ -386,6 +412,10 @@ def run(request):
                 artifact.parent.mkdir(exist_ok=True)
                 artifact.write_text(json.dumps(simulation.records.tolist()) + "\n", encoding="utf-8")
                 result.setdefault("artifacts", {})["shot_records"] = relative.as_posix()
+            if keep_iq and simulation.measurements:
+                relative = Path(f"point-{index:05d}") / "iq-samples.json"
+                write_readout_iq(simulation, result["measurements"], directory / relative)
+                result["artifacts"]["iq_samples"] = relative.as_posix()
         results.append(result)
         if action == "run" and (path := request.get("partial_results_path")):
             line = json.dumps({"index": index, "metrics": result["metrics"]}, allow_nan=False)

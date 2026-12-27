@@ -628,6 +628,22 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
         </Field>}
       </fieldset>
       {browserRuntime && adapter === "mlir" && options && <BrowserSimulationFields options={options} change={setOption} busy={busy} />}
+      {!browserRuntime && (adapter === "rust" || adapter === "python" && options?.mode !== "protocol") && options &&
+        <fieldset disabled={busy} className="min-w-0 space-y-1.5 rounded-md border border-[var(--border)] p-3">
+          <legend className="px-1 text-xs font-semibold">Simulator readout</legend>
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={objectValue(options.simulation).iq === true} onChange={event => {
+              const simulation = { ...objectValue(options.simulation) };
+              if (event.target.checked) simulation.iq = true;
+              else delete simulation.iq;
+              setOption("simulation", Object.keys(simulation).length ? simulation : undefined);
+            }} />
+            Record simulated I/Q samples
+          </label>
+          <p className="text-xs text-[var(--muted)]">{adapter === "rust"
+            ? "Use a captured quantum system with a calibrated dispersive readout and ideal level assignment."
+            : "The Python SDK uses the selected system’s calibrated readout model."}</p>
+        </fieldset>}
       {adapter === "mlir" && options && <SimulationTerms options={options} change={setOption} disabled={busy} />}
       <ParameterFields draft={parameters} busy={busy} add={addParameter}
         update={replacement => updateParameterRows(parameters.rows.map(row => row.id === replacement.id ? replacement : row))}

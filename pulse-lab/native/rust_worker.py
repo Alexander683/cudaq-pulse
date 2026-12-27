@@ -83,6 +83,10 @@ def execute(request):
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entry):
         raise ValueError("The Rust worker requires the name of a public Rust entry function")
     options = routine.get("options", {})
+    simulation = options.get("simulation")
+    iq = isinstance(simulation, dict) and simulation.get("iq", False)
+    if request["action"] == "run" and type(iq) is not bool:
+        raise ValueError("routine.options.simulation.iq must be a boolean")
     system_file = options.get("system_file")
     target_json = options.get("target_json")
     if not system_file and not target_json:
@@ -108,6 +112,7 @@ def execute(request):
         (package / "src").mkdir()
         manifest = (
             '[package]\nname = "pulse-lab-rust-kernel"\nversion = "0.0.0"\nedition = "2024"\n'
+            '[features]\nreadout-iq = []\n'
             '[dependencies]\nserde = "1"\nserde_json = "1"\n'
             f'cudaq-pulse = {{ path = {json.dumps(str(crate), ensure_ascii=False)} }}\n'
         )
@@ -118,6 +123,8 @@ def execute(request):
         ), template)
         (package / "src" / "main.rs").write_text(harness, encoding="utf-8")
         command = [cargo, "run", "--manifest-path", str(package / "Cargo.toml"), "--quiet"]
+        if request["action"] == "run" and iq:
+            command.extend(("--features", "readout-iq"))
         if profile.get("offline", True):
             command.append("--offline")
         target_directory = environment.get("CARGO_TARGET_DIR")
@@ -146,6 +153,13 @@ def execute(request):
             )):
                 detail = ("The selected CUDA-Q Pulse Rust crate lacks named readout support. "
                           "Select a crate with Recorder::readout_line_named in the workspace environment.\n\n" + detail)
+            if iq and any(pattern in completed.stderr for pattern in (
+                "unresolved imports `cudaq_pulse::simulation::Iq",
+                "no method named `iq`",
+                "has no field named `iq`",
+            )):
+                detail = ("The selected CUDA-Q Pulse Rust crate lacks simulator IQ support. "
+                          "Select a crate with SimOptions::iq and SimulationResult::iq in the workspace environment.\n\n" + detail)
             raise ValueError(f"Cargo run failed ({completed.returncode}): {detail}")
         try:
             result = json.loads(result_file.read_text(encoding="utf-8"))

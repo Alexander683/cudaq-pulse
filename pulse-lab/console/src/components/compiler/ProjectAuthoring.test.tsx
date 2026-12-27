@@ -160,6 +160,23 @@ it("saves the complete recorded MLIR as an editable project source", async () =>
 });
 
 describe("project target profiles in the experiment dialog", () => {
+  it("toggles simulator I/Q capture without changing other SDK simulation options", () => {
+    const existing: Recipe = {
+      path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
+      recipe: { version: 1, name: "Readout", target: "q0", axes: [], routine: {
+        source: "routines/readout.rs", kind: "rust", entry: "readout",
+        options: { system_file: "targets/known.system.json", simulation: { seed: 7, dt_ns: 0.05 } },
+      } },
+    };
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/readout.rs" onSaved={vi.fn()} />);
+    const toggle = screen.getByRole("checkbox", { name: "Record simulated I/Q samples" });
+    const options = screen.getByLabelText<HTMLTextAreaElement>("Routine options (JSON object)");
+    fireEvent.click(toggle);
+    expect(JSON.parse(options.value).simulation).toEqual({ seed: 7, dt_ns: 0.05, iq: true });
+    fireEvent.click(toggle);
+    expect(JSON.parse(options.value).simulation).toEqual({ seed: 7, dt_ns: 0.05 });
+  });
+
   it("saves visually authored simulation couplings with the existing routine options", async () => {
     const existing: Recipe = {
       path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",

@@ -61,7 +61,7 @@ To get started with a simulator, choose **Transmons**, **Neutral Atoms**, or **C
 Python kernels use the project's Python extension. Rust kernels and compatible Pulse MLIR use the project compiler and C ABI profile. Compiler, Run, and Calibration check the relevant interpreter, crate, Cargo, and library paths for the selected recipe and link to the corresponding Project environment field.
 
 - **Compiler** edits workspace source, binds routines to experiments, and displays compiled MLIR and controller output. Set **System file** or **Rust target JSON** in the experiment dialog to attach a saved device profile.
-- **Run** executes the selected recipe and displays the recorded schedule, readouts, and artifacts. **Analyze in Calibration** opens a completed run's results.
+- **Run** executes the selected recipe and displays the recorded schedule, readouts, and artifacts. Local Python and Rust CPU runs can retain simulated readout IQ for plotting and download. **Analyze in Calibration** opens a completed run's results.
 - **Calibration** combines sweep setup, results, fits, and revision history with a qubit-by-qubit view of MLIR calibration definitions.
 - **Device** shows topology and control resources. Use it to compose electronics, connect control paths, and configure hardware adapters.
 - **QEC** includes four simulated detector rounds for each starter. Transmons use the rotated surface code, Neutral Atoms use Steane checks, and Cat Qubits adapt the stock repetition check supports to the X basis. Select a check in the diagram to inspect its Pauli support and syndrome change. The tab also opens recorded decoder evidence from native, command, or hardware adapters at specific runs and points.
@@ -153,6 +153,8 @@ Open a compatible direct Pulse MLIR simulation or a visual simulation lowered to
 For Python or Rust, select a recorded point with **Scheduled MLIR** and use **Download browser point**. The export checks for a supported single-carrier drive and wait schedule and a reproducible CPU simulation configuration. The bundle recreates that selected point using its compiled program.
 
 In **Edit experiment → Simulator interactions** for a Pulse MLIR experiment, configure exchange, static ZZ, two-photon exchange, and sampled flux response. The fields are stored as routine options and captured with the run.
+
+For calibrated SDK readout on the local Lab, enable **Edit experiment → Simulator readout → Record simulated I/Q samples**. Run records per-shot I/Q for each executed measurement. Open the selected point in Run to inspect its clusters and download `iq-samples.json`. Rust requires a captured system file with a supported dispersive readout model and ideal level assignment.
 
 ## Parity and current coverage
 

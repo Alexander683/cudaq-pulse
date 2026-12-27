@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Link, useSearchParams } from "react-router-dom";
 import SectionHeader from "../common/SectionHeader";
 import { rpc, scopedUrl } from "../../pulse/rpc";
+import RecordedIqScatter from "./RecordedIqScatter";
 import RecordedMeasurements from "./RecordedMeasurements";
 import RecordedReadoutRouting from "./RecordedReadoutRouting";
 import RecordedPulseTimeline from "./RecordedPulseTimeline";
@@ -21,6 +22,7 @@ const linkStyle = "text-[var(--accent)] underline underline-offset-2 hover:text-
 const PAGE_SIZE = 100;
 const MEASUREMENT_ARTIFACT = "measurement_branches";
 const SHOT_ARTIFACT = "shot_records";
+const IQ_ARTIFACT = "iq_samples";
 
 const message = (error: unknown) => error instanceof Error ? error.message : typeof error === "string" ? error : formatValue(record(error).message ?? error);
 
@@ -230,15 +232,19 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
   const selectedArtifact = pickedArtifact && names.includes(pickedArtifact) ? pickedArtifact : defaultArtifact;
   const measurementName = names.includes(MEASUREMENT_ARTIFACT) ? MEASUREMENT_ARTIFACT : undefined;
   const shotsName = names.includes(SHOT_ARTIFACT) ? SHOT_ARTIFACT : undefined;
+  const iqName = names.includes(IQ_ARTIFACT) ? IQ_ARTIFACT : undefined;
   const shotKey = shotsName && run ? JSON.stringify([run.id, point?.index]) : undefined;
   const [requestedShots, setRequestedShots] = useState<string>();
   const shotsOpen = shotKey !== undefined && shotKey === requestedShots;
   const controller = useArtifact(run?.id, names.includes("controller") ? "controller" : undefined, point?.index);
   const measurements = useArtifact(run?.id, measurementName, point?.index);
   const shots = useArtifact(run?.id, shotsOpen || selectedArtifact === shotsName ? shotsName : undefined, point?.index);
-  const sharedArtifact = selectedArtifact === "controller" || selectedArtifact === measurementName || selectedArtifact === shotsName;
+  const iq = useArtifact(run?.id, iqName, point?.index);
+  const sharedArtifact = selectedArtifact === "controller" || selectedArtifact === measurementName || selectedArtifact === shotsName ||
+    selectedArtifact === iqName;
   const inspected = useArtifact(run?.id, sharedArtifact ? undefined : selectedArtifact, point?.index);
-  const artifact = selectedArtifact === "controller" ? controller : selectedArtifact === measurementName ? measurements : selectedArtifact === shotsName ? shots : inspected;
+  const artifact = selectedArtifact === "controller" ? controller : selectedArtifact === measurementName ? measurements :
+    selectedArtifact === shotsName ? shots : selectedArtifact === iqName ? iq : inspected;
   const controllerProgram = useMemo(() => {
     if (controller.value?.encoding !== "utf-8") return;
     try { return JSON.parse(controller.value.text) as unknown; } catch { return undefined; }
@@ -368,6 +374,8 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
             loading={snapshotsLoading || measurements.loading} error={measurements.error}
             download={run && measurementName ? artifactHref(run, measurementName, point?.index) : undefined}
             shotsDownload={run && shotsName ? artifactHref(run, shotsName, point?.index) : undefined} />
+          {run && iqName && <RecordedIqScatter key={`${run.id}:${point?.index}`} artifact={iq.value}
+            loading={iq.loading} error={iq.error} download={artifactHref(run, iqName, point?.index)} />}
           {shotKey && <div className="space-y-2 text-xs">
             <button type="button" className={controlStyle} aria-expanded={shotsOpen} aria-controls="shot-counts"
               onClick={() => setRequestedShots(shotsOpen ? undefined : shotKey)}>{shotsOpen ? "Hide shot counts" : "Show shot counts"}</button>

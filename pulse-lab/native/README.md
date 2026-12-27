@@ -22,6 +22,16 @@ Set `environment.rust_crate` to the selected `cudaq-pulse` Cargo package directo
 
 The stock Rust worker generates a harness in a temporary Cargo project and loads the captured Rust file as a module. It records and compiles once through the Rust frontend, lowers each point, and simulates the resulting Rust program. It captures traced generic Pulse MLIR, each concrete schedule, scheduled MLIR and bytecode, and controller JSON when the exporter supports that program. Set `routine.options.packed_schema` to the selected crate's `[major, minor]` packed schema tuple to also retain the raw recording for simple kernels. This recording needs compatible target options when imported. The worker forwards the project's logs to stderr and includes Cargo diagnostics in a failed response.
 
+## Recorded readout IQ
+
+Set `routine.options.simulation.iq` to `true` in a Python or Rust experiment using the local CPU simulator. Set **Shots per point** to the number of samples. The worker accepts up to 32,768 shot and measurement combinations per point. Set `routine.options.simulation.seed` for a reproducible run. A supported Python SDK uses the configured system's dispersive readout model and simulation options.
+
+The Rust worker uses a captured `system_file` and a crate with `SimOptions::iq` and `SimulationResult::iq`. Each dispersive readout in the simulation register needs explicit `dispersive_shift_hz`, `linewidth_hz`, and `photons_at_unit_amplitude`. This path uses ideal level assignment and supports the configured dispersive receiver frequency, phase, delay, loss, and efficiency. It requires a system without an electronics composition or an amplifier chain. For an acquisition with custom weights, omit the carrier's readout calibration `integration_ns` so the window comes from its weights. For ordinary readouts, the receiver uses `integration_ns` when supplied.
+
+Select a run point in **Run** and inspect **IQ samples**. Use **Measurement** to choose a readout window and inspect counts by reported level. The `pulse-lab.readout-iq/1` download lists measurement coordinates followed by shot rows. Each cell is `[I, Q, reported_level]` or `null` for a skipped measurement. These samples come from the simulator's modeled readout. Controller waveform I/Q is available separately from the controller program.
+
+Run `python3 -m tests.check_readout_iq --profile /path/to/pulse-lab.json` to verify both SDK paths, including conditional readout, calibrated integration, seeded repeatability, and shot alignment.
+
 ## Rabi reference
 
 `rabi.mlir` and `rust-example/chevron.rs` describe the same Surface-17 D1 drive, a 32 ns Gaussian with 8 ns sigma on a 2 GHz clock. `rust-example/target.json` is the CUDA-Q Pulse Surface-17 tutorial target. For a three-level model, the example options are:

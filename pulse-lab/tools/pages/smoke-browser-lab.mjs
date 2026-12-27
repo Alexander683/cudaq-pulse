@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -211,6 +211,37 @@ try {
   assert.deepEqual(wait.realizedDurations, [206.5, 218.5]);
   const visualWait = await runTransmon("browser-visual-wait", "visual adaptive delay sweep");
   assert.deepEqual(visualWait.realizedDurations, wait.realizedDurations);
+
+  const workspaceModule = (await readdir(join(root, "assets"))).find(name => /^workspace-.*\.js$/.test(name));
+  assert(workspaceModule, "Missing browser workspace module");
+  const motionSource = `module attributes {pulse.moves, pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>, pulse.qudit_count = 1 : i64} {
+    func.func @main() {
+      %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+      %line = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
+      %ticks = arith.constant 40000 : i64
+      %time = pulse.duration_from_int %ticks : (i64) -> !pulse.duration
+      %moved = pulse.move %line, %time, %q {from_sites = array<i64: 0>, to_sites = array<i64: 4>} : (!pulse.move_line, !pulse.duration, !pulse.qudit) -> !pulse.move_line
+      return
+    }
+  }`;
+  const motionRecipe = {
+    name: "Browser transport boundary", target: "transport", axes: [],
+    routine: { kind: "mlir", source: "routines/transport-proof.mlir", entry: "main",
+      options: { place_qudits: false, clock_ghz: 1, carriers: [0], modes: [0], level_counts: [2], dt_ns: 1 } },
+  };
+  const motionPath = "experiments/transport-proof.lab.json";
+  await evaluate(`(async () => {
+    const { browserRpc } = await import(${JSON.stringify(base + "assets/" + workspaceModule)});
+    await browserRpc("create_file", {path: ${JSON.stringify(motionRecipe.routine.source)}, text: ${JSON.stringify(motionSource)}});
+    const recipe = await browserRpc("create_recipe", {path: ${JSON.stringify(motionPath)}, recipe: ${JSON.stringify(motionRecipe)}});
+    await browserRpc("submit", {path: recipe.path, revision: recipe.revision, action: "run"});
+  })()`);
+  const motion = await until(async () => {
+    const job = await evaluate(recentJob(motionPath));
+    return job && job.status.status !== "running" && job;
+  }, "the qudit transport simulation diagnostic");
+  assert.equal(motion.status.status, "failed");
+  assert.match(motion.status.error, /cannot evolve qudit motion/);
 
   const resetRecipe = "experiments/browser-visual-reset.lab.json";
   const resetGraph = "routines/visual_active_reset.pulse.json";

@@ -8,7 +8,11 @@ interface EngineModule {
 }
 
 interface JobRequest { action: string; points: unknown[]; shots?: number; point_offset?: number }
-interface JobResponse { ok: boolean; results?: unknown[]; error?: string }
+interface JobResponse {
+  ok: boolean;
+  results?: Array<{ diagnostics?: Array<{ message: string }> }>;
+  error?: string;
+}
 
 let engine: Promise<EmscriptenModule> | undefined;
 
@@ -22,7 +26,14 @@ function execute(runtime: EmscriptenModule, request: JobRequest): JobResponse {
   const address = runtime.ccall("pulse_engine_run_json", "number", ["string"], [JSON.stringify(request)]);
   if (!address) throw new Error("The Pulse runtime returned no result.");
   try {
-    return JSON.parse(runtime.UTF8ToString(address));
+    const response: JobResponse = JSON.parse(runtime.UTF8ToString(address));
+    // The pinned engine can schedule allocated transport but its CPU simulator
+    // does not evolve site occupation. Refuse to publish those populations.
+    if (request.action === "run" && response.results?.some(point =>
+      point.diagnostics?.some(item => item.message === "format /1 does not carry qudit moves"))) {
+      return { ok: false, error: "Browser simulation cannot evolve qudit motion. Inspect scheduled MLIR in Compile or use a motion-capable host integration." };
+    }
+    return response;
   } finally {
     runtime.ccall("pulse_engine_free_json", null, ["number"], [address]);
   }
@@ -38,7 +49,7 @@ self.onmessage = async (message: MessageEvent<{ base: string; request: JobReques
       self.postMessage(execute(runtime, request));
       return;
     }
-    const results: unknown[] = [];
+    const results: NonNullable<JobResponse["results"]> = [];
     for (let start = 0; start < request.points.length; start += batchSize) {
       const points = request.points.slice(start, start + batchSize);
       const part = execute(runtime, { ...request, points, point_offset: (request.point_offset ?? 0) + start });

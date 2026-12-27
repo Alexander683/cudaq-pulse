@@ -244,6 +244,7 @@ export function artifactLabel(name: string) {
     case "controller": return "Controller program";
     case "measurement_branches": return "Measurement branches";
     case "shot_records": return "Shot records";
+    case "iq_samples": return "IQ samples";
     case "schedule": return "Schedule";
     case "scheduled_mlir": return "Scheduled MLIR";
     case "scheduled_bytecode": return "Scheduled bytecode";
