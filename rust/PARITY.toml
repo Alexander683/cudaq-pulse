@@ -34,9 +34,9 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.systems" = { status = "pending", milestone = "M2" }
 "cudaq_pulse.systems.UnknownQuantumSystemError" = { status = "done", rust = "cudaq_pulse::system::SystemError::UnknownSystem", test = "rust/cudaq-pulse/tests/system_data_diagnostics.rs::unknown_system_name_matches_python", rust_kind = "value", milestone = "M2", display = "done", display_test = "rust/cudaq-pulse/tests/quantum_system_display.rs::unknown_system_diagnostic_display_matches_python", options = { "problems" = { status = "pending" } } }
 "cudaq_pulse.systems.atom_array" = { status = "pending", milestone = "M2", options = { "atom_count" = { status = "pending" }, "grid" = { status = "pending" } } }
-"cudaq_pulse.systems.available_quantum_systems" = { status = "pending", milestone = "M2" }
+"cudaq_pulse.systems.available_quantum_systems" = { status = "done", rust = "cudaq_pulse::system::available_quantum_systems", test = "rust/cudaq-pulse/tests/system_registry.rs::registry_names_and_arguments_round_trip", milestone = "M12" }
 "cudaq_pulse.systems.cat_chain" = { status = "pending", milestone = "M2", options = { "cat_count" = { status = "pending" } } }
-"cudaq_pulse.systems.register_quantum_system" = { status = "waived", reason = "The quantum-system registry stays in Python", approval = "plan \u00a71.4, 2026-12-25", milestone = "M2", options = { "factory" = { status = "pending" }, "name" = { status = "pending" } } }
+"cudaq_pulse.systems.register_quantum_system" = { status = "done", rust = "cudaq_pulse::system::register_quantum_system", test = "rust/cudaq-pulse/tests/system_registry.rs::registry_names_and_arguments_round_trip", milestone = "M12", options = { "factory" = { status = "done" }, "name" = { status = "done" } } }
 "cudaq_pulse.systems.transmon_lattice" = { status = "pending", milestone = "M2", options = { "qudit_count" = { status = "pending" }, "topology" = { status = "pending" } } }
 "cudaq_pulse.systems.transmon_surface17" = { status = "pending", milestone = "M2", options = { "calibration" = { status = "pending" } } }
 

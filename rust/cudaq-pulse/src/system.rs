@@ -11,6 +11,7 @@ mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
 mod register;
+mod registry;
 pub(crate) mod stagger;
 pub mod tuning;
 
@@ -32,6 +33,7 @@ pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
+pub use registry::{available_quantum_systems, register_quantum_system};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -141,9 +143,10 @@ impl fmt::Display for SystemError {
                 write!(f, "quantum system data must be a mapping, got {input_type}")
             }
             Self::UnknownSystem(spec) => {
-                let names = target::registered_names();
+                let names = available_quantum_systems();
+                let candidates: Vec<_> = names.iter().map(String::as_str).collect();
                 let name = spec.split_once(':').map_or(spec.as_str(), |(name, _)| name);
-                let hint = reader::closest(name, &names).map_or(String::new(), |near| {
+                let hint = reader::closest(name, &candidates).map_or(String::new(), |near| {
                     format!("did you mean {}? ", PythonString(near))
                 });
                 write!(
@@ -652,6 +655,7 @@ enum CompileData {
 #[derive(Clone)]
 pub struct QuantumSystem {
     name: String,
+    factory_reference: bool,
     attribution: String,
     model: SystemModel,
     qudits: BTreeMap<i64, PhysicalQudit>,
@@ -752,23 +756,29 @@ impl QuantumSystem {
 
     /// Read the system named by `CUDAQ_PULSE_QUANTUM_SYSTEM`.
     ///
-    /// Set it to an embedded preset name or to the path of a system file
-    /// before running the Rust program. An unset or empty variable is an error.
+    /// Set it to a registered name or to the path of a system file before
+    /// running the Rust program. An unset or empty variable is an error.
     pub fn from_env() -> Result<Self, SystemError> {
         let spec = env::var_os(PROCESS_SYSTEM_ENV)
             .filter(|spec| !spec.is_empty())
             .ok_or(SystemError::NoProcessSystem)?;
+        if let Some(result) = spec.to_str().and_then(|name| registry::resolve(name, true)) {
+            return result;
+        }
         Self::from_spec(spec)
     }
 
-    /// Resolve an embedded preset or read a quantum-system file.
+    /// Resolve a registered factory, an embedded preset, or a quantum-system file.
     ///
-    /// An embedded preset takes precedence over a same-named file. All other
-    /// existing files and paths with a `.json` extension use the file reader.
+    /// A registered factory or embedded preset takes precedence over a
+    /// same-named file. Other existing files and `.json` paths use the file reader.
     pub fn from_spec(spec: impl AsRef<OsStr>) -> Result<Self, SystemError> {
         let spec = spec.as_ref();
         let path = Path::new(spec);
         if let Some(name) = spec.to_str() {
+            if let Some(result) = registry::resolve(name, false) {
+                return result;
+            }
             let json_path = path
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
@@ -1245,6 +1255,14 @@ impl QuantumSystem {
     /// Return the inline definition or registered reference as system-file data.
     #[doc = include_str!("python_links/system/QuantumSystem/as_dict.md")]
     pub fn as_dict(&self) -> Value {
+        if self.factory_reference {
+            let mut fields =
+                json!({"format": SYSTEM_FORMAT, "name": self.name, "layout": self.layout});
+            if let Some(writer) = &self.written_by {
+                fields["written_by"] = json!(writer);
+            }
+            return fields;
+        }
         if let CompileData::Registered {
             layout_explicit,
             ref calibration,

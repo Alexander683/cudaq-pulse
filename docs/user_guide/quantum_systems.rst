@@ -698,9 +698,10 @@ argument after the colon as its argument:
 .. lang-only:: rust
 
    Rust ships four embedded presets with compile targets and physical qudit
-   descriptions. Resolve any of these names with ``QuantumSystem::from_dict``
-   and optionally supply a layout. For another registered configuration,
-   export it from Python and open the resulting file with ``Target::from_file``.
+   descriptions. Resolve these names with ``QuantumSystem::from_spec`` or
+   use ``QuantumSystem::from_dict`` to supply a layout. Add a process-wide
+   name with ``register_quantum_system``. The factory gets the argument
+   after the colon, and the name can be used as ``CUDAQ_PULSE_QUANTUM_SYSTEM``.
 
 .. code-block:: python
 

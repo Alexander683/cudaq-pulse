@@ -308,6 +308,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let target = system.target()?;
         println!("{} {}", system.name(), target.carrier_count());
     }
+
+    use cudaq_pulse::system::{available_quantum_systems, register_quantum_system};
+
+    register_quantum_system("lab-surface", |_| {
+        QuantumSystem::from_spec("transmon_surface17")
+    })?;
+    let lab = QuantumSystem::from_spec("lab-surface")?;
+    assert_eq!(lab.name(), "lab-surface");
+    assert!(
+        available_quantum_systems()
+            .iter()
+            .any(|name| name == "lab-surface")
+    );
     // [/docs:embedded]
 
     // [docs:measurement_calibration]

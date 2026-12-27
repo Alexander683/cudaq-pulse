@@ -6,7 +6,7 @@ use super::{
     DispersiveReadout, Drive, FluorescenceReadout, Frequency, MeasurementCalibration, ModelKind,
     NeutralAtomModel, PhysicalQudit, Problem, ProblemKind, QuantumSystem, ReadoutChi,
     ReadoutCrosstalk, RegisteredMeasurement, ResidualZZ, SYSTEM_FORMAT, SiteGeometry,
-    SourceCalibration, SystemError, SystemModel, derive_spectrum, frequency_value,
+    SourceCalibration, SystemError, SystemModel, derive_spectrum, frequency_value, registry,
 };
 use crate::{
     controller::acquisition::{return_delay_file_value, return_delays_ns},
@@ -2002,6 +2002,24 @@ fn read_definition(
                 "name" | "format" | "written_by" | "layout" | "calibration" | "measurement_run"
             )
         }) {
+            if let Some(system) = registry::resolve(&name, false) {
+                let mut system = system?;
+                if let Some(layout) = fields.get("layout").filter(|layout| !layout.is_null()) {
+                    system.layout = reader.layout(Some(layout), &system.qudits);
+                }
+                if let Some(writer) = fields.get("written_by").and_then(Value::as_str) {
+                    system.written_by = Some(writer.to_owned());
+                }
+                for key in ["calibration", "measurement_run"] {
+                    if fields.get(key).is_some_and(|value| !value.is_null()) {
+                        reader.invalid(key, "set calibration overrides in the registered factory");
+                    }
+                }
+                if !reader.problems.is_empty() {
+                    return Err(SystemError::Definition(reader.problems));
+                }
+                return Ok(system);
+            }
             if let Some(preset) = super::target::registered(&name) {
                 let mut target =
                     crate::Target::from_json(preset.target).map_err(SystemError::Target)?;
@@ -2244,6 +2262,7 @@ fn read_definition(
         .unwrap_or_default();
     let mut system = QuantumSystem {
         name,
+        factory_reference: false,
         model,
         qudits,
         layout,
