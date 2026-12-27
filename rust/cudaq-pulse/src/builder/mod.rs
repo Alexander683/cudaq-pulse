@@ -71,7 +71,7 @@ use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
 pub use pulse::{AreaEnvelope, AreaLength, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
-use regions::{Location, LoopState};
+use regions::{BranchEntry, Location, LoopState};
 pub use returns::{
     KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
 };
@@ -485,6 +485,7 @@ pub struct KernelBuilder<'a> {
     classical_functions: Vec<ClassicalFunction>,
     stand_ins: BTreeSet<i64>,
     branch_facts: BTreeMap<i64, bool>,
+    branch_entries: Vec<BranchEntry>,
     compound_facts: Vec<CompoundFact>,
     parameters: BTreeMap<usize, (ParameterInfo, i64)>,
     numeric_values: HashMap<NumericKey, (Expr, i64)>,
@@ -540,6 +541,7 @@ impl<'a> KernelBuilder<'a> {
             classical_functions: Vec::new(),
             stand_ins: BTreeSet::new(),
             branch_facts: BTreeMap::new(),
+            branch_entries: Vec::new(),
             compound_facts: Vec::new(),
             parameters: BTreeMap::new(),
             numeric_values: HashMap::new(),
