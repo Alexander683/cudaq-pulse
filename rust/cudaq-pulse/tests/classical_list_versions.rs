@@ -253,3 +253,76 @@ fn external_list_versions_and_length_diagnostics_match_python()
     );
     Ok(())
 }
+
+#[test]
+fn classical_list_and_fixed_external_signatures_match_python() -> BuildResult<()> {
+    #[kernel]
+    fn classical_signatures(
+        flip_one: &ClassicalFunction,
+        flip_three: &ClassicalFunction,
+        external: &ClassicalFunction,
+        wrong_length: bool,
+    ) -> BuildResult<()> {
+        let mut line = readout_line(&qudit(0)?)?;
+        let probe = square(40, 0.05)?;
+        let first = readout(&mut line, probe)?;
+        let second = readout(&mut line, probe)?;
+        let third = readout(&mut line, probe)?;
+        submit_classical(flip_one, &[ClassicalArgument::Measurements(&[first])])?;
+        let mut flip = submit_classical(
+            flip_three,
+            &[ClassicalArgument::Measurements(&[first, second, third])],
+        )?;
+        wait_classical(&mut flip, None)?;
+        let measurements = [first, second];
+        let length = usize::from(wrong_length) + 1;
+        let mut remote = submit_classical(
+            external,
+            &[
+                ClassicalArgument::Measurements(&measurements[..length]),
+                ClassicalArgument::Numbers(&[7.into(), 11.into()]),
+            ],
+        )?;
+        wait_classical(&mut remote, None)?;
+        Ok(())
+    }
+
+    let [flip_one, flip_three] = [1, 3].map(|length| {
+        let mut function = ClassicalFunction::new(format!("flip__{length}"), 100.0);
+        function.args = vec![ClassicalType::Bits(length)];
+        function.results = vec![ClassicalType::Bits(length)];
+        function
+    });
+    let mut external = ClassicalFunction::new("external_pair", 80.0);
+    external.args = vec![ClassicalType::Bits(1), ClassicalType::I32Array(2)];
+    external.results = vec![ClassicalType::F64, ClassicalType::Bits(1)];
+    assert_eq!(flip_one.dispatch_key()?, 1_448_911_591);
+    assert_eq!(flip_three.dispatch_key()?, 1_482_466_829);
+    assert_eq!(external.dispatch_key()?, 1_331_398_431);
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .expect("Surface-17 target");
+    let oracle: Json = serde_json::from_str(include_str!("builder_oracle.json")).unwrap();
+    let kernel = classical_signatures(&target, &flip_one, &flip_three, &external, false)?;
+    assert_eq!(
+        json!(kernel.packed_words()),
+        oracle["classical_signatures"]["packed_words"]
+    );
+    let error = classical_signatures(&target, &flip_one, &flip_three, &external, true).err();
+    assert_eq!(
+        oracle["classical_signature_wrong_length"]["error"]["code"],
+        "wrong_argument"
+    );
+    assert_eq!(
+        error,
+        Some(BuildError::ClassicalArgumentLength {
+            function: "external_pair".into(),
+            argument: 1,
+            expected: ClassicalType::Bits(1),
+            actual: 2,
+        })
+    );
+    Ok(())
+}
