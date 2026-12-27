@@ -9,8 +9,11 @@ use serde_json::Value;
 /// A scalar from an exported runtime expression.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scalar {
+    /// Boolean value.
     Bool(bool),
+    /// Signed 64-bit integer.
     Int(i64),
+    /// 64-bit floating-point value.
     Float(f64),
 }
 
@@ -72,59 +75,111 @@ impl<'de> Deserialize<'de> for Scalar {
     }
 }
 
+/// Scalar type used to interpret expression operands.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScalarKind {
+    /// Boolean values, using truth conversion for numeric operands.
     Bool,
+    /// Signed 64-bit integer values.
     Int,
+    /// 64-bit floating-point values.
     Float,
 }
 
+/// Opcode of a runtime expression term in a controller program.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpressionOp {
+    /// Add two operands.
     Add,
+    /// Subtract the second operand from the first.
     Sub,
+    /// Multiply two operands.
     Mul,
+    /// Divide two operands, truncating toward zero for signed integers.
     Div,
+    /// Negate the operand.
     Neg,
+    /// Take the larger of two operands.
     Max,
+    /// Take the smaller of two operands.
     Min,
+    /// Test whether the operands are equal.
     Eq,
+    /// Test whether the operands differ.
     Ne,
+    /// Test whether the first operand is smaller.
     Lt,
+    /// Test whether the first operand is smaller or equal.
     Le,
+    /// Test whether the first operand is larger.
     Gt,
+    /// Test whether the first operand is larger or equal.
     Ge,
+    /// Divide signed integers, rounding the quotient down.
     FloorDiv,
+    /// Take the signed integer remainder from truncated division.
     Rem,
+    /// Convert an integer operand to a floating-point value.
     ToFloat,
+    /// Convert the operand to an integer, truncating fractional parts toward zero.
     ToInt,
+    /// Convert program cycles to controller cycles using the term's ratio.
     ControllerCycles,
+    /// Choose between the second and third operands using the first as a condition.
     Select,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[doc = include_str!("../python_links/export/ExpressionTerm.md")]
 pub struct ExpressionTerm {
+    /// Operation applied to the term's operands.
     pub op: ExpressionOp,
+    /// Declared scalar type used to interpret the operands.
     #[serde(rename = "type")]
     pub kind: ScalarKind,
+    /// Ordered operands of the operation.
     pub of: Vec<Expression>,
+    /// Shared terms of a whole expression, indexed by references in its body.
     #[serde(default)]
     pub terms: Vec<Self>,
+    /// Numerator of the controller-clock conversion ratio.
     pub num: Option<i64>,
+    /// Denominator of the controller-clock conversion ratio.
     pub den: Option<i64>,
+    /// Required alignment of the input time in program clock cycles.
     pub timestep: Option<i64>,
 }
 
+/// Runtime value or operation encoded in a controller document.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expression {
+    /// An inline scalar operand.
     Scalar(Scalar),
-    Constant { value: Scalar },
-    Readout { readout: usize },
-    Answer { answer: usize, result: usize },
-    Shared { term: usize },
+    /// An explicitly tagged scalar constant.
+    Constant {
+        /// Scalar stored by the constant.
+        value: Scalar,
+    },
+    /// A reference to a measured level.
+    Readout {
+        /// Exported readout event index.
+        readout: usize,
+    },
+    /// A reference to an element of a classical reply.
+    Answer {
+        /// Exported classical reply event index.
+        answer: usize,
+        /// Zero-based result index within the reply.
+        result: usize,
+    },
+    /// A reference to an earlier shared term.
+    Shared {
+        /// Index of the earlier term in the whole expression's term table.
+        term: usize,
+    },
+    /// An operation with one or more operands.
     Operation(Box<ExpressionTerm>),
 }
 
@@ -166,11 +221,21 @@ impl<'de> Deserialize<'de> for Expression {
     }
 }
 
+/// Failure encountered when evaluating a controller expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExpressionError {
+    /// Malformed expression or unsupported operation.
     Invalid(&'static str),
+    /// No measured level supplied for the given readout event.
     MissingReadout(usize),
-    MissingAnswer { event: usize, result: usize },
+    /// No value supplied for an element of a classical reply.
+    MissingAnswer {
+        /// Exported classical reply event index.
+        event: usize,
+        /// Zero-based result index within the reply.
+        result: usize,
+    },
+    /// An evaluation error that causes the controller to fail the run.
     Execution(String),
 }
 
