@@ -181,12 +181,7 @@ impl BackendValidator {
         program: &FlatProgram,
     ) -> Option<B::Artifact> {
         self.check_program(name, program, backend.emit(program), |artifact| {
-            Ok(backend.events(artifact).map(|programs| {
-                programs
-                    .into_iter()
-                    .map(|events| events.into_iter().map(Into::into).collect())
-                    .collect()
-            }))
+            backend.validation_events(artifact)
         })
     }
 

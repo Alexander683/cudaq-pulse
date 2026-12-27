@@ -7,11 +7,12 @@ use super::{Backend, BackendError, BackendValidator, FlatProgram, ValidationRepo
 use crate::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
     CompileError, CompileOptions, ErrorKind, Kernel, LatencyMode, LoopMode, Target, compile,
-    export::ExportOptions, kernel, system::QuantumSystem,
+    export::ExportOptions, kernel,
 };
 
-const CORPUS_STEP: u64 = 4;
-const SHORTEST_PULSE: u128 = 16;
+mod target;
+
+use target::{make_target, stretch};
 
 type RecordKernel = for<'a> fn(&'a Target, i64) -> BuildResult<Kernel<'a>>;
 const CASES: [(&str, RecordKernel); 13] = [
@@ -284,7 +285,13 @@ pub fn validate_flat(
         control["controllers"] = json!([{}]);
     }
     let base = &control["controllers"][0];
-    let clock = base["clock_ghz"].as_f64().unwrap_or(1.0);
+    let count = control["controllers"].as_array().map_or(0, Vec::len);
+    let clock = if count == 1 {
+        base["clock_ghz"].as_f64().unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    let split = (count > 1).then_some(count);
     let target = make_target(&control, clock, 1.5e8)?;
     let stretch = stretch(&target)?;
     let mut check = CorpusCheck {
@@ -293,7 +300,7 @@ pub fn validate_flat(
         probe_source: None,
     };
     for (name, record) in CASES {
-        check.check(name, &target, record(&target, stretch), None)?;
+        check.check(name, &target, record(&target, stretch), split)?;
     }
 
     let mut wired = base.clone();
@@ -319,7 +326,18 @@ pub fn validate_flat(
         check.check(name, &target, parallel_pulses(&target, stretch, true), None)?;
     }
 
-    let target = split_target(base, clock)?;
+    let mut first = base.clone();
+    first["drive_lines"] = json!([0]);
+    first["readout_lines"] = feedline();
+    let mut second = base.clone();
+    second["drive_lines"] = json!([1]);
+    second["readout_lines"] = json!([]);
+    let reference = base["clock_ghz"].as_f64().unwrap_or(1.0);
+    let target = make_target(
+        &json!({"controllers": [first, second], "reference_clock_ghz": reference}),
+        clock,
+        1.5e8,
+    )?;
     check.check(
         "several_controllers",
         &target,
@@ -333,119 +351,8 @@ fn execution_error(error: impl std::fmt::Display) -> BackendError {
     BackendError::Execution(error.to_string())
 }
 
-fn make_target(control: &Value, clock: f64, spacing: f64) -> Result<Target, BackendError> {
-    let qudits = [0, 1].map(|index| {
-        json!({
-            "index": index,
-            "frequency_hz": 5.0e9 + spacing * f64::from(index),
-            "anharmonicity_hz": -2.5e8,
-            "t1_us": 50.0,
-            "t2_star_us": 30.0,
-        })
-    });
-    QuantumSystem::from_dict(&json!({
-        "format": "cudaq-pulse.system/1",
-        "name": if spacing == 0.0 { "validation-one-frequency" } else { "validation" },
-        "clock_ghz": clock,
-        "qudits": qudits,
-        "control_system": control,
-    }))
-    .and_then(|system| system.target())
-    .map_err(execution_error)
-}
-
-fn stretch(target: &Target) -> Result<i64, BackendError> {
-    let controller = &target.export_control_system()["controllers"][0];
-    let ratio = &controller["clock_ratio"];
-    let numerator = u128::from(ratio[0].as_u64().unwrap_or(1));
-    let denominator = u128::from(ratio[1].as_u64().unwrap_or(1));
-    let min_cycles = u128::from(
-        controller["limits"]["min_pulse_cycles"]
-            .as_u64()
-            .unwrap_or(0),
-    );
-    let shortest = (min_cycles * denominator)
-        .div_ceil(numerator)
-        .div_ceil(SHORTEST_PULSE)
-        .max(1);
-    let grid = controller["grid_cycles"].as_u64().unwrap_or(1);
-    let mut a = grid;
-    let mut b = CORPUS_STEP;
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    let whole = u128::from(grid / a);
-    let factor = shortest.div_ceil(whole) * whole;
-    i64::try_from(factor)
-        .ok()
-        .filter(|factor| *factor <= i64::MAX / 200)
-        .ok_or_else(|| BackendError::Execution("validation pulse lengths exceed i64 cycles".into()))
-}
-
 fn feedline() -> Value {
     json!([{"qudits": [0, 1], "max_concurrent_tones": 2}])
-}
-
-fn split_target(base: &Value, clock: f64) -> Result<Target, BackendError> {
-    let mut first = base.clone();
-    first["drive_lines"] = json!([0]);
-    first["readout_lines"] = feedline();
-    let mut second = base.clone();
-    second["drive_lines"] = json!([1]);
-    second["readout_lines"] = json!([]);
-    let first = make_target(&json!({"controllers": [first]}), clock, 1.5e8)?;
-    let second = make_target(&json!({"controllers": [second]}), clock, 1.5e8)?;
-    let second_control = second.export_control_system();
-    let mut document: Value =
-        serde_json::from_str(&first.canonical_json()).map_err(execution_error)?;
-    let control = &mut document["control_system"];
-
-    let mut second_row = second_control["controllers"][0].clone();
-    second_row["index"] = json!(1);
-    let old_name = second_row["name"].as_str().unwrap_or("controllers[0]");
-    second_row["name"] = json!(old_name.replacen("controllers[0]", "controllers[1]", 1));
-    control["controllers"] = json!([control["controllers"][0], second_row]);
-    control["reference_clock_ghz"] = json!(clock);
-    control["line_owners"] = json!([
-        {"controller": 0, "qudit": 0, "role": "drive"},
-        {"controller": 1, "qudit": 1, "role": "drive"},
-        {"controller": 0, "qudit": 0, "role": "readout"},
-        {"controller": 0, "qudit": 1, "role": "readout"},
-    ]);
-
-    // These controllers are clones on the same reference clock. Their line
-    // specifications above use the corpus wiring's zero propagation delays.
-    let native_default = json!([1, 1, 1, 0, null, [], 0, false, false]);
-    let mut native_controllers = [
-        control["native"]["controllers"][0].clone(),
-        second_control["native"]["controllers"][0].clone(),
-    ];
-    for row in &mut native_controllers {
-        if row.is_null() {
-            *row = native_default.clone();
-        }
-    }
-    let mut program_limits = Vec::new();
-    for (index, description) in [&control["native"], &second_control["native"]]
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(limits) = description["program_limits"].as_array() {
-            for limit in limits {
-                let mut limit = limit.clone();
-                limit[0] = json!(index);
-                limit[2] = control["controllers"][index]["name"].clone();
-                program_limits.push(limit);
-            }
-        }
-    }
-    control["native"] = json!({
-        "controllers": native_controllers,
-        "lines": [[false, 0, 0, 0, 0.0], [false, 1, 1, 0, 0.0], [true, 0, 0, 0, 0.0], [true, 1, 0, 0, 0.0]],
-        "links": [],
-        "program_limits": program_limits,
-    });
-    Target::from_json(document.to_string()).map_err(execution_error)
 }
 
 struct CorpusCheck<'a, B> {
@@ -490,6 +397,10 @@ impl<B: Backend> CorpusCheck<'_, B> {
         } else {
             "validation"
         };
+        if let Some(detail) = missing_runtime_capability(name, target) {
+            self.validator.skip(name, detail);
+            return Ok(());
+        }
         let export = ExportOptions::new(system, target);
         for index in 0..split.unwrap_or(1) {
             let bytes = scheduled
@@ -533,4 +444,31 @@ impl<B: Backend> CorpusCheck<'_, B> {
         }
         Ok(self.validator.finish())
     }
+}
+
+fn missing_runtime_capability(name: &str, target: &Target) -> Option<String> {
+    let capability = match name {
+        "runtime" => "runtime_phase",
+        "runtime_frequency" => "runtime_frequency",
+        _ => return None,
+    };
+    let control = target.export_control_system();
+    let owner = control["line_owners"]
+        .as_array()?
+        .iter()
+        .find(|owner| owner["role"] == "drive" && owner["qudit"] == 0)
+        .and_then(|owner| owner["controller"].as_u64())
+        .unwrap_or(0);
+    let controller = &control["controllers"][usize::try_from(owner).ok()?];
+    let supports = controller["limits"]["supports"].as_array()?;
+    if supports
+        .iter()
+        .any(|item| item == capability || item == "runtime_frame_update")
+    {
+        return None;
+    }
+    let label = controller["name"].as_str()?;
+    Some(format!(
+        "exceeds the controller's limits: {label}: the drive of qudit 0 needs '{capability}', which the controller does not support"
+    ))
 }

@@ -807,41 +807,20 @@ impl ToyBackend {
             "../../../tests/parity/toy_backend_validation.json"
         ))?;
         let mut validator = BackendValidator::new("toy");
-        let emit = |program: &Program| {
-            lower_program(program).map_err(|error| {
-                let detail = error.to_string();
-                if error
-                    .downcast_ref::<Error>()
-                    .is_some_and(|reason| reason.kind() == ErrorKind::InvalidData)
-                {
-                    BackendError::Incompatible(detail)
-                } else {
-                    BackendError::Execution(detail)
-                }
-            })
-        };
         for ValidationCase { name, outcome } in fixture.cases {
             match outcome {
                 ValidationOutcome::Pass { program } => {
                     let program = Program::from_value(program)?;
-                    validator.check_program(&name, &program, emit(&program), |artifact| {
-                        let events = self
-                            .events(artifact)
-                            .map_err(|error| BackendError::Execution(error.to_string()))?
-                            .into_iter()
-                            .map(|event| ValidationEvent {
-                                kind: event.kind.into(),
-                                line: event.line,
-                                start_cycles: event.start_cycles,
-                                duration_cycles: event.duration_cycles,
-                            })
-                            .collect();
-                        Ok(Some(vec![events]))
-                    });
+                    validator.check_program(
+                        &name,
+                        &program,
+                        emit_for_validation(&program),
+                        |artifact| read_for_validation(self, artifact),
+                    );
                 }
                 ValidationOutcome::Refused { program, detail } => {
                     let program = serde_json::from_value(program)?;
-                    let emitted = emit(&program);
+                    let emitted = emit_for_validation(&program);
                     if let Err(BackendError::Incompatible(actual)) = &emitted {
                         assert!(detail.ends_with(actual), "{name}: {actual}");
                     }
@@ -853,5 +832,128 @@ impl ToyBackend {
         let report = validator.finish();
         assert_eq!(report.summary(), fixture.summary, "{report}");
         Ok(report)
+    }
+}
+
+fn emit_for_validation(program: &Program) -> Result<ToyProgram, BackendError> {
+    lower_program(program).map_err(|error| {
+        let detail = error.to_string();
+        if error
+            .downcast_ref::<Error>()
+            .is_some_and(|reason| reason.kind() == ErrorKind::InvalidData)
+        {
+            BackendError::Incompatible(detail)
+        } else {
+            BackendError::Execution(detail)
+        }
+    })
+}
+
+fn read_for_validation(
+    backend: &ToyBackend,
+    artifact: &ToyProgram,
+) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError> {
+    let events = backend
+        .events(artifact)
+        .map_err(|error| BackendError::Execution(error.to_string()))?
+        .into_iter()
+        .map(|event| ValidationEvent {
+            kind: event.kind.into(),
+            line: event.line,
+            start_cycles: event.start_cycles,
+            duration_cycles: event.duration_cycles,
+        })
+        .collect();
+    Ok(Some(vec![events]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cudaq_pulse::backends::{Backend, ValidationStatus, validate_flat};
+    use serde_json::{Value, json};
+
+    struct ValidatorBackend(ToyBackend);
+
+    impl Backend for ValidatorBackend {
+        type Artifact = ToyProgram;
+        type Output = Vec<Vec<String>>;
+
+        fn name(&self) -> &str {
+            "toy"
+        }
+
+        fn control_system(&self) -> Value {
+            let document: Value =
+                serde_json::from_str(include_str!("../../../docs/rust/targets/isa_limits.json"))
+                    .unwrap();
+            let control = &document["clocked"]["control_system"];
+            let controllers = control["controllers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|controller| &controller["limits"])
+                .collect::<Vec<_>>();
+            json!({
+                "controllers": controllers,
+                "reference_clock_ghz": control["reference_clock_ghz"],
+                "links": {"decoder": {"fixed_ns": 4, "feedback_ns": 8}},
+            })
+        }
+
+        fn emit(&self, program: &Program) -> Result<ToyProgram, BackendError> {
+            emit_for_validation(program)
+        }
+
+        fn run(
+            &self,
+            program: &ToyProgram,
+            shots_count: usize,
+        ) -> Result<Self::Output, BackendError> {
+            let trace = self
+                .0
+                .run(program)
+                .map_err(|error| BackendError::Execution(error.to_string()))?
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            Ok(vec![trace; shots_count])
+        }
+
+        fn validation_events(
+            &self,
+            artifact: &ToyProgram,
+        ) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError> {
+            read_for_validation(&self.0, artifact)
+        }
+    }
+
+    #[test]
+    fn generated_toy_isa_report_matches_the_python_corpus() {
+        let reference: ValidationFixture = serde_json::from_str(include_str!(
+            "../../../tests/parity/toy_backend_validation.json"
+        ))
+        .unwrap();
+        let report = validate_flat(&ValidatorBackend(ToyBackend), None).unwrap();
+        let expected: Vec<_> = reference
+            .cases
+            .iter()
+            .map(|case| {
+                let status = match case.outcome {
+                    ValidationOutcome::Pass { .. } | ValidationOutcome::Refused { .. } => {
+                        ValidationStatus::Pass
+                    }
+                    ValidationOutcome::Skip { .. } => ValidationStatus::Skip,
+                };
+                (case.name.as_str(), status)
+            })
+            .collect();
+        let actual: Vec<_> = report
+            .rows()
+            .iter()
+            .map(|row| (row.name.as_str(), row.status))
+            .collect();
+        assert_eq!(report.summary(), reference.summary, "{report}");
+        assert_eq!(actual, expected, "{report}");
     }
 }

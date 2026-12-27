@@ -65,6 +65,20 @@ pub trait Backend {
     fn events(&self, _artifact: &Self::Artifact) -> Option<Vec<Vec<TimedInstruction>>> {
         None
     }
+
+    /// Timing readback for validation, including formats that omit durations.
+    /// The default uses the backend's ordinary event reader.
+    fn validation_events(
+        &self,
+        artifact: &Self::Artifact,
+    ) -> Result<Option<Vec<Vec<ValidationEvent>>>, BackendError> {
+        Ok(self.events(artifact).map(|programs| {
+            programs
+                .into_iter()
+                .map(|events| events.into_iter().map(Into::into).collect())
+                .collect()
+        }))
+    }
 }
 
 struct RegisteredBackend<B> {
