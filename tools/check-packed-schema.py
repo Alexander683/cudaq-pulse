@@ -613,7 +613,17 @@ def decoder_source(root: Path) -> str:
 
 def sources(root: Path) -> list[str]:
     """Every file the check reads."""
-    fixed = [BUILDER, IR_BUILDER, CONTROLLER, CLOCKS, IDLE, BINDINGS, CPP_SCHEMA, DIALECT]
+    fixed = [
+        BUILDER,
+        IR_BUILDER,
+        CONTROLLER,
+        CLOCKS,
+        IDLE,
+        BINDINGS,
+        CONTROLLER_DETAIL,
+        CPP_SCHEMA,
+        DIALECT,
+    ]
     fixed.append(decoder_source(root))
     return sorted({*fixed, *writers(root)})
 
@@ -645,10 +655,12 @@ class Read:
     problems: list[str] = field(default_factory=list)
 
 
-def _one(pattern: str, text: str, what: str, flags: int = 0) -> re.Match[str]:
+def _one(
+    pattern: str, text: str, what: str, flags: int = 0, *, source: str = BINDINGS
+) -> re.Match[str]:
     found = re.search(pattern, text, flags)
     if found is None:
-        raise UnreadableError(f"{BINDINGS}: cannot find {what}")
+        raise UnreadableError(f"{source}: cannot find {what}")
     return found
 
 
@@ -1008,6 +1020,7 @@ def _operands(root: Path, out: list[str]) -> None:
         _text(root, CONTROLLER_DETAIL),
         "the amplitudes of parameter_roles",
         re.S,
+        source=CONTROLLER_DETAIL,
     )
     native = {
         name: tuple(sorted(int(n) for n in re.findall(r"\d+", at)))

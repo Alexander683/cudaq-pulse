@@ -259,7 +259,7 @@ _BROKEN = {
         ["_AMPLITUDES['drag']: ", "says (2,)", "(parameter_roles) says (1,)"],
     ),
     "an amplitude operand of the native module": (
-        check.BINDINGS,
+        check.CONTROLLER_DETAIL,
         '{"pulse.cosine", {1}}',
         '{"pulse.cosine", {0}}',
         ["_AMPLITUDES['cosine']: ", "(parameter_roles) says (0,)"],
