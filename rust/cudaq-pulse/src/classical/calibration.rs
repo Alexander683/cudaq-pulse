@@ -10,6 +10,7 @@ use std::{
 
 #[cfg(feature = "macros")]
 use crate::controller::OpCounts;
+use crate::{ErrorKind, formatting::PythonFloat};
 #[cfg(feature = "macros")]
 use cudaq_pulse_macros::operation_profile;
 
@@ -33,14 +34,30 @@ pub enum CalibrationError {
     },
 }
 
+impl CalibrationError {
+    /// Return the frontend diagnostic category for an invalid prior.
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::InvalidValue
+    }
+}
+
 impl fmt::Display for CalibrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::GammaPrior { alpha, beta } => {
-                write!(f, "alpha and beta must be positive, got {alpha}, {beta}")
+                write!(
+                    f,
+                    "alpha and beta must be positive, got {}, {}",
+                    PythonFloat(*alpha),
+                    PythonFloat(*beta),
+                )
             }
             Self::GaussianPrior { sigma_hz } => {
-                write!(f, "sigma_hz must be positive, got {sigma_hz}")
+                write!(
+                    f,
+                    "sigma_hz must be positive, got {}",
+                    PythonFloat(*sigma_hz)
+                )
             }
         }
     }

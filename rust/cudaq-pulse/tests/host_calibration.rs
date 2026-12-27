@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use cudaq_pulse::ErrorKind;
 use cudaq_pulse::classical::calibration::*;
 use cudaq_pulse::controller::{OpClass, OpCycles};
 use serde::Deserialize;
@@ -53,6 +54,28 @@ fn adaptive_t1_observation_preserves_early_return_and_short_circuiting() {
             .cycles_for(&operations),
         Some(19)
     );
+}
+
+#[test]
+fn calibration_prior_diagnostics_match_python() {
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    for (name, error) in [
+        (
+            "calibration_gamma_prior",
+            t1_update(-0.0, 10.0, true, 5.0).unwrap_err(),
+        ),
+        (
+            "calibration_gaussian_prior",
+            frequency_update(0.0, -1e-5, true, 5.0, 0.0).unwrap_err(),
+        ),
+    ] {
+        assert_eq!(oracle[name]["kind"], "InvalidValueError");
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert_eq!(error.to_string(), oracle[name]["message"].as_str().unwrap());
+    }
 }
 
 #[track_caller]

@@ -8,6 +8,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.classical import calibration
 from cudaq_pulse.ops import (
     custom,
     custom_samples,
@@ -24,6 +25,14 @@ from tests.test_load import MODULE
 
 FIXTURES = Path(__file__).with_name("fixtures")
 EXPECTED = json.loads((FIXTURES / "frontend_diagnostics.json").read_bytes())
+
+
+def calibration_gamma_prior(_system):
+    calibration.t1_update(-0.0, 10.0, True, 5.0)
+
+
+def calibration_gaussian_prior(_system):
+    calibration.frequency_update(0.0, -1e-5, 1, 5.0, 0.0)
 
 
 def compile_missing_value(system):
@@ -176,6 +185,8 @@ def record_incomplete_calibration(system):
 @pytest.mark.parametrize(
     "case",
     [
+        calibration_gamma_prior,
+        calibration_gaussian_prior,
         compile_missing_value,
         compile_duplicate_qudit,
         compile_minimum_pulse,
