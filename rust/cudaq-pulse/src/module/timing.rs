@@ -114,6 +114,30 @@ pub struct TimingBreak {
     pub moved_lines: Vec<i64>,
 }
 
+impl TimingBreak {
+    /// The control line of a variable wait.
+    pub fn wait_line(&self) -> Option<i64> {
+        if self.cause == "wait" {
+            self.line_or_link
+        } else {
+            None
+        }
+    }
+
+    /// The shortest and longest durations of a variable wait, in program cycles.
+    pub fn bounds_cycles(&self) -> Option<(i64, Option<i64>)> {
+        (self.cause == "wait").then_some((self.min_duration_cycles, self.max_duration_cycles))
+    }
+
+    /// The minimum and maximum shift introduced by one execution of the break.
+    pub fn shift_cycles(&self) -> (i64, Option<i64>) {
+        let maximum = self
+            .bounds_cycles()
+            .and_then(|(lowest, highest)| highest.and_then(|highest| highest.checked_sub(lowest)));
+        (0, maximum)
+    }
+}
+
 /// The timing of a counted loop retained in the module.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/LoopTiming.md")]
