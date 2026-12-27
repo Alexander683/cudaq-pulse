@@ -3,7 +3,7 @@
 
 use cudaq_pulse::{
     CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event, EventKind,
-    EventLayout, PulseKind, Schedule, Target, compile, export::sample_waveform, kernel,
+    EventLayout, LoopMode, PulseKind, Schedule, Target, compile, export::sample_waveform, kernel,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -262,4 +262,46 @@ fn schedule_and_pulse_views_match_python() {
         };
         assert_eq!(event_fields(&event), *fields);
     }
+}
+
+#[test]
+fn recorded_waits_and_pulses_keep_their_python_iteration_coordinates() {
+    #[kernel]
+    fn repeated() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        repeat(0..3, LoopMode::Recorded, {
+            drive(&mut d, square(20, 0.2)?)?;
+            shift_phase(d.tone(), -0.25)?;
+            wait(&mut d, 4)?;
+        })?;
+    }
+
+    let detail = compile(&repeated(&target()).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap()
+        .detail()
+        .unwrap();
+    let mut events = detail.events();
+    for iteration in 0..3 {
+        let Some(DetailEvent::Pulse(pulse)) = events.next() else {
+            panic!("round {iteration} is missing its pulse");
+        };
+        let Some(DetailEvent::Wait(wait)) = events.next() else {
+            panic!("round {iteration} is missing its wait");
+        };
+        assert_eq!(pulse.iteration, [iteration]);
+        assert_eq!(wait.iteration, [iteration]);
+        assert_eq!(pulse.start_cycles, Some(24 * iteration));
+        assert_eq!(wait.start_cycles, Some(24 * iteration + 20));
+        assert_eq!(pulse.phase_rad, Some(-0.25 * iteration as f64));
+    }
+    let Some(DetailEvent::ToneChange(change)) = events.next() else {
+        panic!("the retained loop is missing its final tone change");
+    };
+    assert!(change.iteration.is_empty());
+    assert_eq!(change.start_cycles, Some(68));
+    assert_eq!(change.phase_rad, Some(-0.75));
+    assert!(events.next().is_none());
 }
