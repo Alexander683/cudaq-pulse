@@ -1166,7 +1166,7 @@ impl Reader {
 }
 
 /// Rank short field names by the matching-block score used by the Python reader.
-fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
+pub(super) fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
     let name_len = name.chars().count();
     let mut best = None::<(f64, &str)>;
     for &key in known {

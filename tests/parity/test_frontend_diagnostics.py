@@ -70,6 +70,18 @@ def load_unscheduled_entry(system):
     )
 
 
+def lookup_qudit_index(system):
+    pulse.quantum_system(system.name, layout=[4, 5]).qudits[2]
+
+
+def lookup_qudit_label(system):
+    pulse.quantum_system(system.name, layout=[4, 5]).qudit("d6")
+
+
+def lookup_omitted_qudit(system):
+    pulse.quantum_system(system.name, layout=[4, 5]).qudit("D1")
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -80,6 +92,9 @@ def load_unscheduled_entry(system):
         load_missing_entry,
         load_overlapping_events,
         load_unscheduled_entry,
+        lookup_qudit_index,
+        lookup_qudit_label,
+        lookup_omitted_qudit,
     ],
     ids=lambda case: case.__name__,
 )

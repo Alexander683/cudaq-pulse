@@ -39,6 +39,8 @@ use std::{
     sync::Arc,
 };
 
+use crate::{Error, formatting::PythonString};
+
 const SYSTEM_FORMAT: &str = "cudaq-pulse.system/1";
 const CALIBRATION_FORMAT: &str = "cudaq-pulse.system/2";
 const BACKEND_FORMAT: &str = "cudaq-pulse.system/3";
@@ -553,6 +555,76 @@ impl QuantumSystem {
     /// Look up a qudit by physical carrier ID.
     pub fn qudit(&self, index: i64) -> Option<&PhysicalQudit> {
         self.qudits.get(&index)
+    }
+
+    /// Look up a qudit by its logical index. Negative indices count from the end.
+    pub fn qudit_at(&self, index: isize) -> Result<&PhysicalQudit, Error> {
+        let count = self.layout.len();
+        let position = if index < 0 {
+            count.checked_sub(index.unsigned_abs())
+        } else {
+            Some(index as usize)
+        };
+        if let Some(carrier) = position.and_then(|position| self.layout.get(position)) {
+            return Ok(&self.qudits[carrier]);
+        }
+
+        let owner = if count == 0 {
+            "the quantum system has no qudits".to_owned()
+        } else {
+            let noun = if count == 1 { "qudit" } else { "qudits" };
+            format!(
+                "quantum system {} has {count} {noun}, indexed 0 to {} (or -{count} to -1)",
+                PythonString(&self.name),
+                count - 1
+            )
+        };
+        Err(Error::IndexOutOfRange(format!(
+            "qudit index {index} is out of range: {owner}"
+        )))
+    }
+
+    /// Look up a labelled qudit in the logical layout.
+    #[doc = include_str!("python_links/system/QuantumSystem/qudit_by_label.md")]
+    pub fn qudit_by_label(&self, label: &str) -> Result<&PhysicalQudit, Error> {
+        let qudits = self.layout.iter().map(|carrier| &self.qudits[carrier]);
+        if !label.is_empty() {
+            if let Some(qudit) = qudits.clone().find(|qudit| qudit.label == label) {
+                return Ok(qudit);
+            }
+            if let Some(qudit) = self.qudits.values().find(|qudit| qudit.label == label) {
+                return Err(Error::NotFound(format!(
+                    "qudit {} is carrier {} of {}, which the layout of quantum system {} leaves out",
+                    PythonString(label),
+                    qudit.index,
+                    self.name,
+                    PythonString(&self.name)
+                )));
+            }
+        }
+        let labels: Vec<_> = qudits
+            .map(|qudit| qudit.label.as_str())
+            .filter(|label| !label.is_empty())
+            .collect();
+        let wanted = label.to_lowercase();
+        let hint = labels
+            .iter()
+            .copied()
+            .find(|candidate| candidate.to_lowercase() == wanted)
+            .or_else(|| reader::closest(label, &labels))
+            .map_or(String::new(), |near| {
+                format!("did you mean {}? ", PythonString(near))
+            });
+        let known = if labels.is_empty() {
+            "its qudits have no labels".to_owned()
+        } else {
+            format!("its labels are {}", labels.join(", "))
+        };
+        Err(Error::NotFound(format!(
+            "quantum system {} has no qudit labelled {}; {hint}{known}",
+            PythonString(&self.name),
+            PythonString(label)
+        )))
     }
 
     /// Whether each transition of the drive line uses its own carrier.

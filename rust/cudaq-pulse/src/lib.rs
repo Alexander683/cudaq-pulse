@@ -366,8 +366,10 @@ pub enum ErrorKind {
     /// An argument has the wrong type.
     InvalidType,
     /// The requested item could not be found.
+    #[doc = include_str!("python_links/ErrorKind/NotFound.md")]
     NotFound,
     /// An index is outside the supported range.
+    #[doc = include_str!("python_links/ErrorKind/IndexOutOfRange.md")]
     IndexOutOfRange,
     #[doc = include_str!("python_links/ErrorKind/Compilation.md")]
     Compilation,
@@ -400,6 +402,10 @@ pub enum ErrorKind {
 pub enum Error {
     /// Failure reported by the native C library.
     Native(NativeError),
+    /// No item matched the requested name or key.
+    NotFound(String),
+    /// A requested index is outside the collection.
+    IndexOutOfRange(String),
     /// A native diagnostic reported at a frontend compilation boundary.
     Compilation {
         /// Native error at the compilation boundary.
@@ -491,6 +497,7 @@ impl fmt::Display for Error {
                 }
             }
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
+            Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
             Self::ControllerLimit { violations } => f.write_str(&violations.join("\n")),
             Self::SummarizedControllerLimit {
                 violations,
@@ -551,6 +558,8 @@ impl Error {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native(error) => error.kind(),
+            Self::NotFound(_) => ErrorKind::NotFound,
+            Self::IndexOutOfRange(_) => ErrorKind::IndexOutOfRange,
             Self::Compilation {
                 code: ErrorCode::Timing,
                 ..

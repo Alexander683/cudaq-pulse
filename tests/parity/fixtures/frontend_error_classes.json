@@ -39,7 +39,13 @@
     ]
   },
   "cudaq_pulse._errors.IndexOutOfRangeError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::IndexOutOfRange",
+        "test": "rust/cudaq-pulse/tests/qudit_lookup.rs::checked_qudit_lookups_match_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.InternalError": {
     "status": "pending"
@@ -57,7 +63,13 @@
     ]
   },
   "cudaq_pulse._errors.NotFoundError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::NotFound",
+        "test": "rust/cudaq-pulse/tests/qudit_lookup.rs::checked_qudit_lookups_match_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.PulseError": {
     "status": "done",

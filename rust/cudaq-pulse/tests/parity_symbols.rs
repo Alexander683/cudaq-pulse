@@ -112,7 +112,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::Compilation;
     let _ = cudaq_pulse::ErrorKind::ControllerLimit;
     let _ = cudaq_pulse::ErrorKind::Execution;
+    let _ = cudaq_pulse::ErrorKind::IndexOutOfRange;
     let _ = cudaq_pulse::ErrorKind::InvalidValue;
+    let _ = cudaq_pulse::ErrorKind::NotFound;
     let _ = cudaq_pulse::ErrorKind::Timing;
     let _ = cudaq_pulse::ErrorKind::Unsupported;
     let _ = cudaq_pulse::Scheduled::export_emulator;
@@ -241,6 +243,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::from_dict;
     let _: fn(std::path::PathBuf) -> _ = cudaq_pulse::system::QuantumSystem::load;
     let _ = cudaq_pulse::system::QuantumSystem::mlir_definitions;
+    let _ = cudaq_pulse::system::QuantumSystem::qudit_by_label;
     let _ = cudaq_pulse::system::QuantumSystem::qudit_freq;
     let _ = cudaq_pulse::system::QuantumSystem::qudits;
     let _ = cudaq_pulse::system::QuantumSystem::readout_return_delays_ns;

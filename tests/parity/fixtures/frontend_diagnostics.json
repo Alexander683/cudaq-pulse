@@ -25,5 +25,20 @@
     "kind": "CompilationError",
     "code": "wrong_argument",
     "message": "load: shot is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or \"alap_rcp\") to schedule it, or a function whose operations all have their start and duration"
+  },
+  "lookup_qudit_index": {
+    "kind": "IndexOutOfRangeError",
+    "code": null,
+    "message": "qudit index 2 is out of range: quantum system 'transmon_surface17' has 2 qudits, indexed 0 to 1 (or -2 to -1)"
+  },
+  "lookup_qudit_label": {
+    "kind": "NotFoundError",
+    "code": null,
+    "message": "quantum system 'transmon_surface17' has no qudit labelled 'd6'; did you mean 'D6'? its labels are D5, D6"
+  },
+  "lookup_omitted_qudit": {
+    "kind": "NotFoundError",
+    "code": null,
+    "message": "qudit 'D1' is carrier 0 of transmon_surface17, which the layout of quantum system 'transmon_surface17' leaves out"
   }
 }
