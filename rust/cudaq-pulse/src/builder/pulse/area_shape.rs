@@ -96,6 +96,7 @@ impl KernelBuilder<'_> {
                 (carrier, drive, drive.scale)
             }
         };
+        let explicit_ceiling = matches!(length, AreaLength::PeakCeiling(_));
         let (ceiling, detuning, longest) = match length {
             AreaLength::PeakCeiling(peak) if peak.is_finite() && peak > 0.0 => {
                 (Some(peak), None, MAX_PEAK_CYCLES)
@@ -147,7 +148,7 @@ impl KernelBuilder<'_> {
         })?;
         let amplitude = area / (rate * unit_area(cycles));
         let amplitude = ceiling.map_or(amplitude, |peak| amplitude.clamp(-peak, peak));
-        match shape {
+        let waveform = match shape {
             AreaShape::Gaussian(_) => self.gaussian(cycles, amplitude, sigma),
             AreaShape::TanhRamp(_) => self.tanh_ramp(cycles, amplitude, sigma),
             AreaShape::Drag { .. } => self.drag(
@@ -156,7 +157,11 @@ impl KernelBuilder<'_> {
                 sigma,
                 beta.expect("DRAG coefficient was prepared"),
             ),
-        }
+        }?;
+        let peak = ceiling
+            .filter(|_| explicit_ceiling)
+            .map(|ceiling| (amplitude.abs(), ceiling));
+        Ok(self.record_area_intent(waveform, carrier, rate, peak))
     }
 }
 
