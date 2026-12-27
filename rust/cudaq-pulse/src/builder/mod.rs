@@ -408,7 +408,7 @@ struct RecordingDiagnostics {
     static_parameter_uses: Vec<StaticParameterUse>,
 }
 
-/// Rust authoring state for a single packed pulse kernel.
+/// Recording state shared by the kernel macro and internal parity tests.
 pub struct KernelBuilder<'a> {
     owner: u64,
     target: Option<&'a Target>,
@@ -443,16 +443,17 @@ pub struct KernelBuilder<'a> {
     aborted: bool,
 }
 
+#[cfg(test)]
 impl KernelBuilder<'static> {
     /// Start a recording with the given positive clock frequency in GHz.
-    pub fn new(clock_ghz: f64) -> BuildResult<Self> {
+    pub(crate) fn new(clock_ghz: f64) -> BuildResult<Self> {
         Self::with_clock(clock_ghz, None)
     }
 }
 
 impl<'a> KernelBuilder<'a> {
     /// Start a recording using the target's clock and physical line metadata.
-    pub fn for_target(target: &'a Target) -> Self {
+    pub(crate) fn for_target(target: &'a Target) -> Self {
         Self::with_clock(target.clock_ghz(), Some(target)).expect("validated target clock")
     }
 
@@ -971,7 +972,7 @@ pub struct Kernel<'a> {
 
 impl<'a> Kernel<'a> {
     /// Record a closure once using the target's carriers, calibrations, and clock.
-    pub fn new(
+    pub(crate) fn new(
         name: impl Into<String>,
         target: &'a Target,
         record: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,

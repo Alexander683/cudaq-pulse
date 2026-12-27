@@ -7,8 +7,8 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::{
-    Error, Expr, ExprForLoop, ExprMatch, FnArg, Ident, ItemFn, Pat, ReturnType, Stmt, Type,
-    parse_macro_input, parse_quote_spanned,
+    Error, Expr, ExprForLoop, ExprMatch, Ident, ItemFn, ReturnType, Stmt, parse_macro_input,
+    parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -70,62 +70,21 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
             "only a pulse kernel helper can take a self receiver",
         ));
     }
-    let takes_builder = function
-        .sig
-        .inputs
-        .first()
-        .is_some_and(legacy_builder_argument);
-    if !option.is_empty() || !takes_builder {
-        let builder = Ident::new("__pulse_builder", Span::mixed_site());
-        implicit::lower_calls(&mut function.block, &builder);
-        let unit_body = matches!(function.sig.output, ReturnType::Default);
-        lower_body(&mut function.block, &builder, true, unit_body)?;
-        if option == "helper" {
-            implicit::wrap_helper(function, &builder);
-        } else {
-            implicit::wrap(function, &builder);
-        }
-        return Ok(());
+    let builder = Ident::new("__pulse_builder", Span::mixed_site());
+    implicit::lower_calls(&mut function.block, &builder);
+    let unit_body = matches!(function.sig.output, ReturnType::Default);
+    lower_body(&mut function.block, &builder, unit_body)?;
+    if option == "helper" {
+        implicit::wrap_helper(function, &builder);
+    } else {
+        implicit::wrap(function, &builder);
     }
-    let builder_error = || {
-        Error::new_spanned(
-            &function.sig,
-            "the first pulse kernel argument must be a named &mut KernelBuilder",
-        )
-    };
-    let Some(FnArg::Typed(first)) = function.sig.inputs.first() else {
-        return Err(builder_error());
-    };
-    let Pat::Ident(builder) = first.pat.as_ref() else {
-        return Err(builder_error());
-    };
-    if builder.by_ref.is_some() || builder.subpat.is_some() {
-        return Err(builder_error());
-    }
-    lower_body(&mut function.block, &builder.ident, false, false)
+    Ok(())
 }
 
-fn legacy_builder_argument(argument: &FnArg) -> bool {
-    let FnArg::Typed(argument) = argument else {
-        return false;
-    };
-    let Type::Reference(reference) = argument.ty.as_ref() else {
-        return false;
-    };
-    reference.mutability.is_some()
-        && matches!(reference.elem.as_ref(), Type::Path(path) if path.path.segments.last()
-            .is_some_and(|segment| segment.ident == "KernelBuilder"))
-}
-
-fn lower_body(
-    body: &mut syn::Block,
-    builder: &Ident,
-    implicit: bool,
-    unit_body: bool,
-) -> syn::Result<()> {
+fn lower_body(body: &mut syn::Block, builder: &Ident, unit_body: bool) -> syn::Result<()> {
     let mut lower = Lower {
         builder,
-        implicit,
         recorded_arm: false,
         error: None,
     };
@@ -140,7 +99,6 @@ fn lower_body(
 
 struct Lower<'a> {
     builder: &'a Ident,
-    implicit: bool,
     recorded_arm: bool,
     error: Option<Error>,
 }
@@ -274,7 +232,7 @@ impl Lower<'_> {
     }
 
     fn counted_loop(&mut self, loop_: &mut ExprForLoop) -> Option<Stmt> {
-        let calls = counted::builder_calls(loop_, self.builder, self.implicit)?;
+        let calls = counted::builder_calls(loop_, self.builder)?;
         let builder = self.builder;
         let range = &loop_.expr;
         let body = &loop_.body;
@@ -292,7 +250,7 @@ impl Lower<'_> {
     }
 
     fn measurement_exit_loop(&self, loop_: &ExprForLoop) -> Option<Stmt> {
-        let exit = counted::measurement_exit(loop_, self.builder, self.implicit)?;
+        let exit = counted::measurement_exit(loop_, self.builder)?;
         let builder = self.builder;
         let measurement = &exit.measurement;
         let name = measurement.to_string();
@@ -313,7 +271,7 @@ impl Lower<'_> {
                 let #saved = #measurement;
             },
         );
-        counted::builder_calls(&recorded, builder, self.implicit)?;
+        counted::builder_calls(&recorded, builder)?;
         let statements = &recorded.body.stmts;
         let range = &recorded.expr;
         let temp = Ident::new("__pulse_range", Span::mixed_site());
@@ -483,34 +441,30 @@ impl VisitMut for Lower<'_> {
     fn visit_expr_mut(&mut self, expression: &mut Expr) {
         match expression {
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("block")) =>
             {
                 self.timing_block(expression);
             }
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat")) =>
             {
                 self.repeat_block(expression, false);
             }
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat_measurement")) =>
             {
                 self.repeat_block(expression, true);
             }
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat_condition")) =>
             {
                 self.repeat_condition(expression);
             }
-            Expr::ForLoop(loop_) if self.implicit => {
+            Expr::ForLoop(loop_) => {
                 self.visit_expr_mut(&mut loop_.expr);
                 joined::join_local_bindings(&mut loop_.body.stmts);
                 self.visit_arm(&mut loop_.body);

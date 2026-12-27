@@ -66,8 +66,8 @@ pub mod __rt;
 /// on the caller's lines and can return a measurement or other Rust value.
 /// Call a helper method with `inline(value.helper(arguments))?`.
 ///
-/// A function whose first argument is a mutable [KernelBuilder] keeps
-/// the explicit builder form. Other mutable references are host arguments.
+/// A mutable reference in a kernel's argument list is an ordinary Rust
+/// host argument.
 ///
 /// A statement branch records the reachable arms for a measured condition.
 /// An expression such
@@ -251,7 +251,9 @@ pub enum LoopMode {
 }
 
 pub mod backends;
-pub mod builder;
+mod builder;
+#[cfg(all(doctest, feature = "macros"))]
+mod builder_api_refusals;
 #[cfg(test)]
 mod builder_corpus;
 pub mod classical;
@@ -277,7 +279,16 @@ pub mod units;
 pub mod viz;
 pub mod wire;
 
-pub use builder::*;
+pub use builder::{
+    AreaEnvelope, AreaLength, BlockPolicy, BuildError, BuildResult, Chosen, ClassicalAnswer,
+    ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction, ClassicalReply,
+    ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement, CouplingPump,
+    Definition, DefinitionLines, DriveLine, Duration, ExitWhen, Expr, Kernel, KernelReturn,
+    KernelRunError, LatencyMode, Line, LoopExit, Measurement, MoveLine, NumericType, Param,
+    ParameterInfo, Probe, Qudit, ReadoutLine, ReturnSources, ReturnedSimulation, ReturningKernel,
+    ShapeTime, ShotRecord, SiteMove, SpecializationWarning, StandInCondition, Tone, UnitWarning,
+    Waveform,
+};
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
     DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,

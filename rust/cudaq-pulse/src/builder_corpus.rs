@@ -44,8 +44,11 @@ fn recording_assertions_match_python_diagnostics() -> BuildResult<()> {
 #[test]
 fn decoder_messages_match_python_packed_words() -> BuildResult<()> {
     use crate::classical::qec::{
-        DecoderEndpoint, enqueue_syndromes, enqueue_syndromes_mapped, get_corrections,
-        get_logical_measurements, reset_decoder,
+        DecoderEndpoint,
+        recording::{
+            enqueue_syndromes, enqueue_syndromes_mapped, get_corrections, get_logical_measurements,
+            reset_decoder,
+        },
     };
 
     let mut builder = KernelBuilder::new(2.0)?;

@@ -280,7 +280,7 @@ impl VisitMut for Operations<'_> {
             | "qec_reset_decoder" => {
                 let function = Ident::new(operation.trim_start_matches("qec_"), span);
                 let call = parse_quote_spanned! {span=> #(#attrs)*
-                    inline(::cudaq_pulse::classical::qec::#function(#args))
+                    inline(::cudaq_pulse::__rt::qec::#function(#args))
                 };
                 *expression = self.lower_inline(&call, before);
                 self.lowered += 1;
