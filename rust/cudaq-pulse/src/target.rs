@@ -248,6 +248,7 @@ struct TargetData {
     grids: BTreeMap<(i64, LineRole), LineGrid>,
     schedule: ScheduleSettings,
     native_control: ControlAttributes,
+    processor_dispatch_keys: BTreeMap<u32, BTreeMap<String, u32>>,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
@@ -269,11 +270,11 @@ impl Target {
     }
 
     pub(crate) fn processor_dispatch_key(&self, link: u32, function: &str) -> Option<u32> {
-        let row = self.export_control_system()["links"]
-            .as_array()?
-            .iter()
-            .find(|row| row["id"].as_u64() == Some(u64::from(link)))?;
-        u32::try_from(row["dispatch_keys"][function]["key"].as_u64()?).ok()
+        self.data
+            .processor_dispatch_keys
+            .get(&link)?
+            .get(function)
+            .copied()
     }
 
     pub(crate) fn line_availability(&self, carriers: &[i64]) -> Vec<(bool, bool)> {
@@ -615,6 +616,7 @@ impl Target {
         // Keep the key for canonical serialization and share the rest of the
         // target when a caller replaces its definitions.
         document["calibration_definitions"] = Value::Null;
+        let processor_dispatch_keys = processor_dispatch_keys(&document["control_system"]);
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -642,6 +644,7 @@ impl Target {
                 grids,
                 schedule,
                 native_control: native,
+                processor_dispatch_keys,
                 first_transition_gates,
                 gate_calibrations,
             }),
@@ -1044,6 +1047,28 @@ fn validate_document(document: &Value) -> Result<(), TargetError> {
         }
     }
     validate_numbers(document)
+}
+
+fn processor_dispatch_keys(control: &Value) -> BTreeMap<u32, BTreeMap<String, u32>> {
+    let mut keys = BTreeMap::new();
+    for row in control["links"].as_array().into_iter().flatten() {
+        let Some(link) = row["id"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
+            continue;
+        };
+        keys.entry(link).or_insert_with(|| {
+            row["dispatch_keys"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, value)| {
+                    let key = u32::try_from(value["key"].as_u64()?).ok()?;
+                    Some((name.clone(), key))
+                })
+                .collect::<BTreeMap<_, _>>()
+        });
+    }
+    keys.retain(|_, routes| !routes.is_empty());
+    keys
 }
 
 fn validate_numbers(value: &Value) -> Result<(), TargetError> {
