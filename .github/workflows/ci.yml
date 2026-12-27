@@ -36,6 +36,10 @@ jobs:
         run: |
           uv run --no-sync cmake --preset dev -DCUDAQ_PULSE_BUILD_CAPI=ON
           uv run --no-sync cmake --build build/dev --target cudaq_pulse_c
+      - uses: ./.github/actions/ccache
+        with:
+          step: save
+          key: linux-x86_64-rust
       - name: Format, lint and test the controller line records
         working-directory: rust
         run: |
