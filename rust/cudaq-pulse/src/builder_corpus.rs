@@ -3,8 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-#[path = "../tests/support/packed_opcodes.rs"]
-mod packed_opcodes;
+use crate::packed_opcodes;
 
 use crate::{
     BlockPolicy, BuildError, BuildResult, Chosen, ClassicalAnswer, ClassicalArgument,

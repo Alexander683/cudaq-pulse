@@ -266,6 +266,9 @@ pub mod gates;
 pub mod gpu;
 #[cfg(all(test, feature = "macros"))]
 mod kernel_macro_corpus;
+#[cfg(test)]
+#[path = "../tests/support/packed_opcodes.rs"]
+mod packed_opcodes;
 pub mod simulation;
 pub mod system;
 mod target;

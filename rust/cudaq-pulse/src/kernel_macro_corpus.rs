@@ -3,8 +3,7 @@
 
 use crate::{self as pulse, BuildResult, Chosen, Cond, builder::KernelBuilder};
 
-#[path = "../tests/support/packed_opcodes.rs"]
-mod packed_opcodes;
+use crate::packed_opcodes;
 
 fn words(record: impl FnOnce(&mut KernelBuilder<'_>) -> BuildResult<()>) -> BuildResult<Vec<i64>> {
     let mut builder = KernelBuilder::new(2.0)?;
