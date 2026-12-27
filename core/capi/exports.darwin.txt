@@ -32,6 +32,7 @@ _cqp_module_check_drive_slew
 _cqp_module_check_program_limits
 _cqp_module_check_pulse_memory
 _cqp_module_classical_declarations
+_cqp_module_classical_metadata
 _cqp_module_controller_check
 _cqp_module_detail
 _cqp_module_duration_cycles

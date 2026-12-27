@@ -1743,6 +1743,28 @@ cqp_status cqp_export_emulator(cqp_module module,
   });
 }
 
+cqp_status cqp_module_classical_metadata(cqp_module module, cqp_buffer *out) {
+  using namespace controller_export;
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = {};
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    if (auto fn = ir.lookupSymbol<mlir::func::FuncOp>("main");
+        !fn || fn.getNumArguments())
+      throw InvalidValue("classical metadata takes a scheduled module with "
+                         "concrete arguments");
+    Value metadata = Value::Object{
+        {"calls", Value::Array{}},
+        {"links", Value::Object{}},
+        {"manifest", Value::Object{{"format", "cudaq-pulse.call-manifest/1"},
+                                   {"functions", Value::Array{}}}}};
+    addClassicalData(ir, metadata, {}, /*includeExposure=*/false);
+    giveBuffer(canonicalJson(metadata), result);
+  });
+}
+
 cqp_status cqp_export_controller_v2(cqp_module module,
                                     const cqp_export_options *options,
                                     cqp_buffer *out, cqp_buffer *line_places) {

@@ -81,6 +81,7 @@ counted_functions! {
         controller_index: i64,
         out: *mut cqp_buffer,
     ) -> cqp_status;
+    pub fn cqp_module_classical_metadata(module: cqp_module, out: *mut cqp_buffer) -> cqp_status;
     pub fn cqp_sample_waveform(
         nodes: *const cqp_waveform_input_node,
         node_count: usize,

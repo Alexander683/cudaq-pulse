@@ -16,7 +16,8 @@ namespace cudaq_pulse::controller_export {
 
 /// Add call timing, link costs and dispatcher metadata to a controller export.
 void addClassicalData(mlir::ModuleOp module, Value &program,
-                      std::span<const double> depletion);
+                      std::span<const double> depletion,
+                      bool includeExposure = true);
 
 } // namespace cudaq_pulse::controller_export
 
