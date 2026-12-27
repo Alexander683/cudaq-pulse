@@ -9,23 +9,33 @@ use super::{
 };
 use crate::packed_schema as packed;
 
+/// Ordinary lines of one qudit argument used by a calibration definition.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DefinitionLines {
+    /// The definition uses the qudit's drive line and tone.
     pub drive: bool,
+    /// The definition uses the qudit's readout line and tone.
     pub readout: bool,
 }
 
 /// A definition's resolved signature in argument order.
 pub struct Definition<'a> {
+    /// Definition symbol published by the compile target.
     pub name: &'a str,
+    /// Types of the numeric arguments in declaration order.
     pub value_types: &'a [NumericType],
+    /// Line requirements of each qudit argument in declaration order.
     pub qudit_lines: &'a [DefinitionLines],
+    /// For each required coupling line, the positions it reaches in the qudit argument list.
     pub coupling_lines: &'a [&'a [usize]],
+    /// Number of measurement values returned to the calling kernel.
     pub measurements: usize,
+    /// Number of readouts the definition records, including internal readouts.
     pub readouts: usize,
 }
 
 impl KernelBuilder<'_> {
+    /// Whether the recorded kernel calls any calibration definitions.
     pub fn has_definition_calls(&self) -> bool {
         self.has_definition_calls
     }

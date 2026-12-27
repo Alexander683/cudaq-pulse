@@ -55,6 +55,7 @@ impl ReadoutLine {
 }
 
 impl KernelBuilder<'_> {
+    /// Apply the drive calibration using the line's default tone.
     #[track_caller]
     pub fn drive_calibrated(
         &mut self,
@@ -65,6 +66,7 @@ impl KernelBuilder<'_> {
         self.drive_calibrated_with_tone(line, calibration, tone)
     }
 
+    /// Play the calibrated DRAG waveform or apply the calibrated phase shift on the supplied tone.
     #[track_caller]
     pub fn drive_calibrated_with_tone(
         &mut self,
@@ -90,6 +92,11 @@ impl KernelBuilder<'_> {
         }
     }
 
+    /// Play the calibrated readout pulse on the line's default tone and return its measurement.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the calibration has no pulse duration or its waveform is invalid.
     #[track_caller]
     pub fn readout_calibrated(
         &mut self,

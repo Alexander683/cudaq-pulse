@@ -419,6 +419,7 @@ impl KernelBuilder<'_> {
         self.square_complex(duration, amplitude, 0.0)
     }
 
+    /// Create a square waveform of the given duration with real and imaginary amplitudes.
     #[track_caller]
     pub fn square_complex(
         &mut self,
@@ -580,6 +581,7 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Select `then` for a true condition and `other` for a false condition.
     #[track_caller]
     pub fn select_waveform(
         &mut self,
@@ -695,6 +697,7 @@ impl KernelBuilder<'_> {
         })
     }
 
+    /// Multiply the waveform's complex envelope by the given complex scalar.
     #[track_caller]
     pub fn wf_scale_complex(
         &mut self,
@@ -725,6 +728,7 @@ impl KernelBuilder<'_> {
         self.drive_with_tone(line, waveform, tone)
     }
 
+    /// Play a waveform on the specified drive line with the supplied tone.
     #[track_caller]
     pub fn drive_with_tone(
         &mut self,
@@ -765,6 +769,7 @@ impl KernelBuilder<'_> {
         self.readout_with_tone(line, waveform, tone)
     }
 
+    /// Play a readout waveform with the supplied tone and return its measurement.
     #[track_caller]
     pub fn readout_with_tone(
         &mut self,
@@ -1042,6 +1047,7 @@ impl KernelBuilder<'_> {
     pub fn shift_phase(&mut self, tone: Tone, radians: impl Into<Expr>) -> BuildResult<()> {
         self.update_tone(packed::write_shift_phase, tone, radians.into())
     }
+    /// Set the tone's absolute phase in radians for subsequent pulses.
     #[track_caller]
     pub fn set_phase(&mut self, tone: Tone, radians: impl Into<Expr>) -> BuildResult<()> {
         self.update_tone(packed::write_set_phase, tone, radians.into())

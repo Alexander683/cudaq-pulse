@@ -9,21 +9,30 @@ use super::{
 };
 use crate::packed_schema as packed;
 
+/// Scheduling policy for the body of a recorded block.
 #[derive(Clone, Copy, Debug)]
 pub enum BlockPolicy {
+    /// Place each operation at its earliest allowed cycle.
     Asap,
+    /// Place each operation as late as dependencies and the block duration allow.
     Alap,
 }
 
+/// The value of a condition that triggers a recorded loop exit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExitWhen {
+    /// Leave when the condition is true.
     True,
+    /// Leave when the condition is false.
     False,
 }
 
+/// How a counted loop handles its remaining time when an exit triggers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoopExit {
+    /// Finish the loop at the exit point.
     Leave,
+    /// Idle through the remaining scheduled budget of the loop.
     RunOut,
 }
 
@@ -34,6 +43,7 @@ pub struct StandInCondition {
 }
 
 impl StandInCondition {
+    /// Return the condition under its temporary name for use at the loop boundary.
     pub fn condition(&self) -> Condition {
         self.alias
     }

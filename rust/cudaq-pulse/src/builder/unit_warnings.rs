@@ -11,7 +11,9 @@ use super::{Duration, Expr, KernelBuilder, ShapeTime};
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/UnitWarning.md")]
 pub struct UnitWarning {
+    /// Explanation of the value that may use unintended units.
     pub message: String,
+    /// Recorded source location of the kernel operation that uses the value.
     pub location: &'static Location<'static>,
 }
 
