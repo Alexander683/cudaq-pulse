@@ -5,7 +5,7 @@ use proc_macro2::Span;
 use quote::format_ident;
 use syn::{
     Attribute, Block, Expr, ExprCall, ExprPath, FnArg, GenericArgument, Ident, Item, ItemFn,
-    Lifetime, LitStr, Macro, PathArguments, ReturnType, Stmt, Type,
+    Lifetime, Lit, LitStr, Macro, PathArguments, ReturnType, Stmt, Type, UnOp,
     ext::IdentExt,
     parse_quote, parse_quote_spanned,
     spanned::Spanned,
@@ -75,6 +75,18 @@ fn returned_type(output: &ReturnType) -> Option<&Type> {
         return None;
     };
     (!matches!(value, Type::Tuple(tuple) if tuple.elems.is_empty())).then_some(value)
+}
+
+fn is_f64_literal(expression: &Expr) -> bool {
+    match expression {
+        Expr::Lit(literal) => {
+            matches!(&literal.lit, Lit::Float(float) if matches!(float.suffix(), "" | "f64"))
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => is_f64_literal(&unary.expr),
+        Expr::Paren(paren) => is_f64_literal(&paren.expr),
+        Expr::Group(group) => is_f64_literal(&group.expr),
+        _ => false,
+    }
 }
 
 pub(super) fn lower_calls(body: &mut Block, builder: &Ident) {
@@ -326,6 +338,12 @@ impl VisitMut for Operations<'_> {
                 *expression = parse_quote_spanned! {span=> #(#attrs)* #builder.sync(&mut [#((#lines).into()),*]) };
                 self.lowered += 1;
                 return;
+            }
+            "gaussian" if args.len() == 3 && args.iter().skip(1).all(is_f64_literal) => {
+                Ident::new("__literal_gaussian", span)
+            }
+            "drag" if args.len() == 4 && args.iter().skip(1).all(is_f64_literal) => {
+                Ident::new("__literal_drag", span)
             }
             "acquire"
             | "acquire_with_level_expressions"

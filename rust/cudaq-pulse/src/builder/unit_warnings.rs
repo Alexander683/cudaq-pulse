@@ -122,12 +122,26 @@ impl KernelBuilder<'_> {
 
     #[track_caller]
     pub(super) fn warn_shape(&mut self, op: &str, name: &str, time: &ShapeTime) {
-        let unit = self
+        if let ShapeTime::Cycles(expr) = time {
+            self.warn_shape_value(op, name, || Number::from_expr(expr));
+        }
+    }
+
+    #[track_caller]
+    pub(super) fn warn_literal_shape(&mut self, op: &str, name: &str, cycles: f64) {
+        self.warn_shape_value(op, name, || {
+            cycles.is_finite().then_some(Number::Float(cycles))
+        });
+    }
+
+    #[track_caller]
+    fn warn_shape_value(&mut self, op: &str, name: &str, number: impl FnOnce() -> Option<Number>) {
+        if let Some(checks) = self
             .diagnostics
             .as_mut()
-            .and_then(|state| state.unit.as_mut());
-        if let (Some(checks), ShapeTime::Cycles(expr)) = (unit, time) {
-            checks.warn_time(op, name, Number::from_expr(expr), self.clock_ghz);
+            .and_then(|state| state.unit.as_mut())
+        {
+            checks.warn_time(op, name, number(), self.clock_ghz);
         }
     }
 
