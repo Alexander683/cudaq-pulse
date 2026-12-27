@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 from cudaq_pulse import Controller, ControlSystem, _validation, backends
 from cudaq_pulse.controller import _EVENT_KINDS, _FORMATS, ReadoutLine, unroll
+from cudaq_pulse.ops import drive, get_drive_line, square
 
 _PLUGINS = Path(__file__).resolve().parent / "plugins"
 _KNOWN = _EVENT_KINDS | {"drive", "readout", "submit"}
@@ -460,6 +462,47 @@ def test_emitted_pulses_must_respect_the_declared_limits():
     unrolled = Controller(instruction_cycles=4, max_pulses=2, supports=no_loop)
     assert _validation._limits(unrolled, many) == "emitted 3 pulses; the controller plays at most 2"
     assert _validation._limits(None, many) is None
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_spacing_reports_the_first_emitted_line(version):
+    fixture = Path(__file__).with_name("parity") / "fixtures/backend_validation_spacing.json"
+    oracle = json.loads(fixture.read_text(encoding="utf-8"))
+    cycles = oracle["pulse_cycles"]
+
+    @pulse.kernel
+    def pair(q: pulse.Qudit, r: pulse.Qudit):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        drive(d, square(cycles, 0.1))
+        drive(d, square(cycles, 0.2))
+        drive(e, square(cycles, 0.1))
+        drive(e, square(cycles, 0.2))
+
+    system = ControlSystem(controllers=[Controller(clock_ghz=1.0)])
+    dev = _validation._device(system)
+    lowered = pulse.compile(pair, quantum_system=dev, control_system=system).lower(*dev.qudits)
+    program = lowered.export_to_controller(version=version)
+    limits = Controller(instruction_cycles=oracle["instruction_cycles"])
+
+    class Reordered(ToyBackend):
+        def __init__(self, lines):
+            super().__init__()
+            self.lines = lines
+
+        def events(self, artifact):
+            return [
+                sorted(events, key=lambda event: self.lines.index(event["line"]))
+                for events in artifact
+            ]
+
+    for case in oracle["cases"]:
+        backend = Reordered(case["lines"])
+        report = _validation._Report(backend.name)
+        assert _validation._emit(
+            report, backend, "spacing", program, lowered, limits, 1, 0.0, emulated=False
+        )
+        assert report.lines == [("FAIL", "spacing", case["detail"])]
 
 
 def test_an_emulator_that_disagrees_with_the_simulator_fails(monkeypatch):

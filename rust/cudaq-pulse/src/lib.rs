@@ -320,6 +320,7 @@ mod kernel_macro_corpus;
 #[cfg(test)]
 #[path = "../tests/support/packed_opcodes.rs"]
 mod packed_opcodes;
+pub mod prelude;
 pub mod simulation;
 pub mod system;
 mod target;
@@ -363,7 +364,7 @@ pub use module::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use module::{
     BuildInputs, Context, Event, EventDefinition, EventKind, EventLayout, EventTable, IrLevel,
     LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, Module, NativeError,
-    PackedParameter, ReadOptions, ScheduleOptions,
+    PackedParameter, ReadOptions, ReadoutResultWait, ResultWaitLine, ScheduleOptions,
 };
 pub use module::{ControllerLimitReport, ControllerLimits};
 
@@ -476,6 +477,15 @@ pub enum Error {
     },
     /// The backend supplied invalid native instruction counts.
     InvalidBackendInstructionCounts(String),
+    /// The backend supplied invalid readout result timing.
+    InvalidBackendResultTiming(String),
+    /// Readout result timing could not be applied during scheduling.
+    BackendResultTiming {
+        /// Diagnostic describing the backend failure or unresolved constraint.
+        message: String,
+        /// Stable compilation diagnostic code.
+        code: ErrorCode,
+    },
     /// The schedule or requested policy cannot describe a bounded shot.
     InvalidShotTiming(String),
     /// The schedule cannot be represented in a controller report.
@@ -500,6 +510,8 @@ pub enum Error {
     InvalidLoadInput(&'static str),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
+    /// The simulation window ended before a measurement the kernel returns.
+    MissingReturnMeasurement(i64),
     /// A classical UDP service did not answer before the channel timed out.
     #[doc = include_str!("python_links/Error/ClassicalCallTimeout.md")]
     ClassicalCallTimeout {
@@ -515,6 +527,8 @@ pub enum Error {
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),
+    /// Postselection rejected all branches with positive probability.
+    EmptyPostselection(usize),
     /// A simulated crosstalk source has no usable dispersive resonator.
     UnsupportedReadoutCrosstalk {
         /// Index of the crosstalk entry in the model.
@@ -589,7 +603,9 @@ impl fmt::Display for Error {
                     minimum_pulses.violation_count
                 )
             }
-            Self::InvalidBackendInstructionCounts(reason) => f.write_str(reason),
+            Self::InvalidBackendInstructionCounts(reason)
+            | Self::InvalidBackendResultTiming(reason) => f.write_str(reason),
+            Self::BackendResultTiming { message, .. } => f.write_str(message),
             Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
             Self::UnsupportedControllerReport(reason) => f.write_str(reason),
             Self::InteriorNul { argument, position } => {
@@ -599,6 +615,10 @@ impl fmt::Display for Error {
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
+            Self::MissingReturnMeasurement(number) => write!(
+                f,
+                "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
+            ),
             Self::ClassicalCallTimeout {
                 function,
                 address,
@@ -612,6 +632,10 @@ impl fmt::Display for Error {
             ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
+            Self::EmptyPostselection(branches) => write!(
+                f,
+                "the test keeps none of the {branches} branches, or only branches of probability 0; nothing is left to post-select"
+            ),
             Self::UnsupportedReadoutCrosstalk {
                 entry,
                 resonator_of,
@@ -667,11 +691,12 @@ impl Error {
                 code: ErrorCode::Timing,
                 ..
             } => ErrorKind::Timing,
-            Self::Compilation { .. } => ErrorKind::Compilation,
+            Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 ErrorKind::ControllerLimit
             }
             Self::ClassicalExecution(_)
+            | Self::MissingReturnMeasurement(_)
             | Self::ClassicalCallTimeout { .. }
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
@@ -680,9 +705,11 @@ impl Error {
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
             | Self::InvalidBackendInstructionCounts(_)
+            | Self::InvalidBackendResultTiming(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
             | Self::InvalidSimulationInput(_)
+            | Self::EmptyPostselection(_)
             | Self::InvalidExport(_) => ErrorKind::InvalidValue,
             Self::InvalidNativeOutput { .. } | Self::InvalidBuildStamp => ErrorKind::Internal,
             Self::AbiMismatch { .. } => ErrorKind::AbiMismatch,
@@ -694,7 +721,7 @@ impl Error {
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native(error) => error.error_code(),
-            Self::Compilation { code, .. } => Some(*code),
+            Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 Some(ErrorCode::ControllerLimit)
             }

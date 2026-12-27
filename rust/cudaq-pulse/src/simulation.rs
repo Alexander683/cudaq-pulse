@@ -21,6 +21,7 @@ mod crosstalk;
 mod ensemble;
 mod iq;
 mod qubit_gate;
+mod two_qubit_gate;
 
 pub use cat::{TwoPhotonCoupling, eliminated_cat_jump};
 pub(crate) use classical::ClassicalStop;
@@ -35,15 +36,16 @@ pub(crate) use crosstalk::readout_crosstalk_attributes;
 pub(crate) use ensemble::Sampler;
 
 pub use ensemble::{
-    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Measurement,
-    ReadoutAssignment, SimOptions, SimulationBackend, SimulationResult, SweepResult, simulate,
-    simulate_sweep,
+    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, ExpectationStatistics,
+    ExpectationWeight, Measurement, ReadoutAssignment, SimOptions, SimulationBackend,
+    SimulationResult, SweepResult, simulate, simulate_sweep,
 };
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,
 };
 pub use qubit_gate::{QubitGateMetrics, qubit_gate_metrics};
+pub use two_qubit_gate::{TwoQubitGateMetrics, two_qubit_gate_metrics};
 
 /// A complex-valued element of a density matrix or operator.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

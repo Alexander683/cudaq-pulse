@@ -75,6 +75,48 @@ void addSchedulePasses(mlir::PassManager &pm,
   addAfterSchedulePasses(pm, hasToneChanges, readoutLatency);
 }
 
+void annotateResultWaits(mlir::ModuleOp module,
+                         const std::map<int64_t, std::vector<int64_t>> &waits,
+                         bool requireAllReadouts) {
+  auto *context = module.getContext();
+  auto i64 = mlir::IntegerType::get(context, 64);
+  auto opId = mlir::StringAttr::get(context, "pulse.op_id");
+  auto resultWaits = mlir::StringAttr::get(context, "pulse.result_waits");
+  int64_t next = 0;
+  size_t found = 0;
+  module.walk([&](mlir::Operation *op) {
+    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::ShiftPhaseOp,
+                   pulse::SetPhaseOp, pulse::ShiftFrequencyOp,
+                   pulse::SetFrequencyOp>(op))
+      return;
+    int64_t id = next++;
+    op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
+    if (!mlir::isa<pulse::ReadoutOp>(op))
+      return;
+    auto wait = waits.find(id);
+    if (wait == waits.end() || wait->second.empty()) {
+      op->removeAttr(resultWaits);
+      return;
+    }
+    if (wait->second.size() % 3 != 0)
+      throw std::invalid_argument(
+          "with_result_waits: each readout's waits are (kind, qudit, "
+          "cycles) triples");
+    op->setAttr(resultWaits,
+                mlir::DenseI64ArrayAttr::get(context, wait->second));
+    ++found;
+  });
+  if (requireAllReadouts && found != waits.size())
+    throw std::invalid_argument(
+        "with_result_waits: a wait names an operation that is not a readout");
+  if (found) {
+    pulse::noteResultWaits();
+    module->setAttr(resultWaits, mlir::UnitAttr::get(context));
+  } else {
+    module->removeAttr(resultWaits);
+  }
+}
+
 void scheduleModuleCalls(mlir::ModuleOp module, const std::string &policy,
                          int64_t maxDrives, int64_t maxReadouts,
                          int64_t readoutLatency, int64_t switchPenalty) {

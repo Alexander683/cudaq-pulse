@@ -339,6 +339,87 @@ impl<T: Copy> CouplingPoint<T> {
     }
 }
 
+impl fmt::Display for CouplingPoint<f64> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_coupling_point(f, self, |&value| PythonFloat(value))
+    }
+}
+
+impl fmt::Display for CouplingPoint<Complex64> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_coupling_point(f, self, |&value| PythonComplex(value))
+    }
+}
+
+fn write_coupling_point<T, D: fmt::Display>(
+    f: &mut fmt::Formatter<'_>,
+    point: &CouplingPoint<T>,
+    number: impl Fn(&T) -> D,
+) -> fmt::Result {
+    f.write_str("CouplingPoint(frequencies_hz=")?;
+    write_mapping(
+        f,
+        point.frequencies_hz.iter().map(|(id, hz)| (id, number(hz))),
+    )?;
+    f.write_str(", anharmonicities_hz=")?;
+    write_mapping(
+        f,
+        point
+            .anharmonicities_hz
+            .iter()
+            .map(|(id, hz)| (id, number(hz))),
+    )?;
+    write!(
+        f,
+        ", exchange_hz={}, exchanges_hz=",
+        number(&point.exchange_hz)
+    )?;
+    write_mapping(
+        f,
+        point
+            .exchanges_hz
+            .iter()
+            .map(|(([a, b], [c, d]), hz)| (format!("(({a}, {b}), ({c}, {d}))"), number(hz))),
+    )?;
+    f.write_str(")")
+}
+
+fn write_mapping(
+    f: &mut fmt::Formatter<'_>,
+    entries: impl Iterator<Item = (impl fmt::Display, impl fmt::Display)>,
+) -> fmt::Result {
+    f.write_str("{")?;
+    for (index, (key, value)) in entries.enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{key}: {value}")?;
+    }
+    f.write_str("}")
+}
+
+struct PythonComplex(Complex64);
+
+impl fmt::Display for PythonComplex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn component(value: f64) -> String {
+            let mut text = PythonFloat(value).to_string();
+            if text.ends_with(".0") {
+                text.truncate(text.len() - 2);
+            }
+            text
+        }
+
+        let Complex64 { real, imaginary } = self.0;
+        let imag = component(imaginary);
+        if real == 0.0 && !real.is_sign_negative() {
+            return write!(f, "{imag}j");
+        }
+        let sign = if imag.starts_with('-') { "" } else { "+" };
+        write!(f, "({}{sign}{imag}j)", component(real))
+    }
+}
+
 /// A coupling control in the form given by the quantum-system file.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

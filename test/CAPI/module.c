@@ -329,6 +329,50 @@ static void check_unclocked_alignment(void) {
   cqp_module_free(module);
 }
 
+static void check_readout_result_starts(cqp_module module,
+                                        int64_t expected_drive_start) {
+  cqp_detail_table detail = {.size = sizeof(detail)};
+  assert(cqp_module_detail(module, 0, &detail) == CQP_OK);
+  int64_t starts[] = {-1, -1};
+  for (size_t event = 0; event < detail.count; ++event) {
+    int64_t id = detail.operation_ids[event];
+    if (id >= 0) {
+      assert(id < 2 && starts[id] == -1 && (detail.present[event] & 1));
+      starts[id] = detail.starts[event];
+    }
+  }
+  assert(starts[0] == 0 && starts[1] == expected_drive_start);
+  cqp_buffer_free(detail.storage);
+}
+
+static void check_readout_result_waits(cqp_module source) {
+  const cqp_schedule_options schedule = {.size = sizeof(schedule),
+                                         .policy = "asap"};
+  cqp_module numbered = NULL, delayed = NULL;
+  assert(cqp_module_with_result_waits(source, NULL, 0, &numbered) == CQP_OK);
+  assert(cqp_module_schedule(numbered, &schedule) == CQP_OK);
+  check_readout_result_starts(numbered, 20);
+
+  cqp_result_wait wait = {.readout_operation = 1,
+                          .line_kind = CQP_RESULT_WAIT_DRIVE,
+                          .qudit = 1,
+                          .cycles = 105};
+  assert(cqp_module_with_result_waits(source, &wait, 1, &delayed) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(delayed == NULL);
+  wait.readout_operation = 0;
+  wait.cycles = INT64_MAX;
+  assert(cqp_module_with_result_waits(source, &wait, 1, &delayed) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(delayed == NULL);
+  wait.cycles = 105;
+  assert(cqp_module_with_result_waits(source, &wait, 1, &delayed) == CQP_OK);
+  assert(cqp_module_schedule(delayed, &schedule) == CQP_OK);
+  check_readout_result_starts(delayed, 125);
+  cqp_module_free(delayed);
+  cqp_module_free(numbered);
+}
+
 static void check_outcome_forwarding(void) {
   const char ir[] =
       "module attributes {pulse.qudit_count = 2 : i64} {"
@@ -364,6 +408,7 @@ static void check_outcome_forwarding(void) {
       "}";
   cqp_module module = NULL;
   assert(cqp_module_read(ir, sizeof(ir) - 1, NULL, &module) == CQP_OK);
+  check_readout_result_waits(module);
   cqp_control_line_input lines[] = {
       {.kind = CQP_CONTROL_LINE_READOUT, .qudit = 0, .owner = 0},
       {.kind = CQP_CONTROL_LINE_DRIVE, .qudit = 1, .owner = 1},

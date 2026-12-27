@@ -25,7 +25,10 @@ pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
 pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadOptions};
 pub use readout::{ClassicalCallTiming, ClassicalIqCall, IqInputSource, ReadoutSignal};
-pub use schedule::{Event, EventDefinition, EventKind, EventLayout, EventTable, ScheduleOptions};
+pub use schedule::{
+    Event, EventDefinition, EventKind, EventLayout, EventTable, ReadoutResultWait, ResultWaitLine,
+    ScheduleOptions,
+};
 pub use sites::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use timing::{
     AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,
@@ -516,13 +519,23 @@ impl Module {
 
     /// Write the scheduled module as canonical controller /2 bytes.
     pub fn export_v2(&self, options: &crate::export::ExportOptions<'_>) -> Result<Vec<u8>, Error> {
-        self.export_with_schedule(options, options.schedule.as_str())
+        self.export_with_schedule(options, options.schedule.as_str(), None)
+    }
+
+    /// Write controller /2 with the symbolic provenance of a specialization.
+    pub fn export_v2_with_role(
+        &self,
+        options: &crate::export::ExportOptions<'_>,
+        role: &crate::export::ExportRole<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        self.export_with_schedule(options, options.schedule.as_str(), Some(role))
     }
 
     pub(crate) fn export_with_schedule(
         &self,
         options: &crate::export::ExportOptions<'_>,
         schedule: &str,
+        role: Option<&crate::export::ExportRole<'_>>,
     ) -> Result<Vec<u8>, Error> {
         use crate::export::metadata;
         metadata::qualify(options)?;
@@ -542,17 +555,34 @@ impl Module {
         } else {
             ptr::null_mut()
         };
-        // SAFETY: The borrowed module and all the input slices and strings
-        // outlive the call. The native function initializes the output guard.
-        check_status(unsafe {
-            sys::cqp_export_controller_v2(self.raw.as_ptr(), &native, &mut out.0, place_out)
-        })?;
+        if let Some(role) = role {
+            Self::with_export_role(role, |role| {
+                // SAFETY: Both modules, role inputs and output buffers
+                // remain live through the native call.
+                check_status(unsafe {
+                    sys::cqp_export_controller_v2_with_role(
+                        self.raw.as_ptr(),
+                        &native,
+                        role,
+                        &mut out.0,
+                        place_out,
+                    )
+                })
+            })?;
+        } else {
+            // SAFETY: The borrowed module and all the input slices and strings
+            // outlive the call. The native function initializes the output guard.
+            check_status(unsafe {
+                sys::cqp_export_controller_v2(self.raw.as_ptr(), &native, &mut out.0, place_out)
+            })?;
+        }
         let places = places
             .bytes()?
             .chunks_exact(8)
             .map(|value| i64::from_ne_bytes(value.try_into().expect("native line place width")))
             .collect::<Vec<_>>();
-        metadata::finish(options, out.bytes()?, &places)
+        let write_frequencies = role.is_none_or(|role| role.slot_carriers.is_empty());
+        metadata::finish(options, out.bytes()?, &places, write_frequencies)
     }
 
     /// Write every event occurrence as canonical controller /1 bytes.
@@ -620,7 +650,19 @@ impl Module {
             size: 0,
         });
         if let Some(role) = role {
-            self.export_with_role(&native, selector, role, &mut out.0)?;
+            Self::with_export_role(role, |role| {
+                // SAFETY: Both modules, role inputs and the output buffer
+                // remain live through the native call.
+                check_status(unsafe {
+                    sys::cqp_export_controller_v1_with_role(
+                        self.raw.as_ptr(),
+                        &native,
+                        selector,
+                        role,
+                        &mut out.0,
+                    )
+                })
+            })?;
         } else {
             // SAFETY: The module and the inputs remain live through the call.
             check_status(unsafe {
@@ -630,12 +672,9 @@ impl Module {
         metadata::finish_flat(options, out.bytes()?)
     }
 
-    fn export_with_role(
-        &self,
-        options: &sys::cqp_export_options,
-        selector: i64,
+    fn with_export_role(
         role: &crate::export::ExportRole<'_>,
-        out: &mut sys::cqp_buffer,
+        export: impl FnOnce(&sys::cqp_export_role) -> Result<(), Error>,
     ) -> Result<(), Error> {
         use crate::export::ExportSymbolValue;
         let program_id = c_string(role.program_id, "program ID")?;
@@ -687,17 +726,7 @@ impl Module {
             symbols: symbols.as_ptr(),
             symbol_count: symbols.len(),
         };
-        // SAFETY: Both modules, the strings and the input arrays remain
-        // alive through the native call, which initializes `out`.
-        check_status(unsafe {
-            sys::cqp_export_controller_v1_with_role(
-                self.raw.as_ptr(),
-                options,
-                selector,
-                &input,
-                out,
-            )
-        })
+        export(&input)
     }
 
     /// Acquire a context and build a module from the supplied packed words.

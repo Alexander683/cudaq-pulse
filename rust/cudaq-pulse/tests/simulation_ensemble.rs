@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Scheduled, Target, compile, kernel,
+    BuildResult, CompileOptions, ErrorKind, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, Complex64, CpuProgramOptions, ReadoutAssignment, SimOptions,
         SimulationResult, qubit_gate_metrics, simulate,
@@ -383,8 +383,15 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
 #[derive(Deserialize)]
 struct Postselection {
     acceptance: f64,
+    expectation: [f64; 3],
     density: Vec<[f64; 2]>,
     branches: Vec<(Vec<i64>, f64, Vec<f64>)>,
+}
+
+#[derive(Deserialize)]
+struct PostselectionFixture {
+    cases: std::collections::BTreeMap<String, Postselection>,
+    empty_message: String,
 }
 
 fn postselection_program(record_expectation: bool) -> Scheduled {
@@ -439,32 +446,31 @@ fn check_postselection(actual: &SimulationResult, expected: &Postselection) {
 
 #[test]
 fn postselection_matches_python_conditional_states_and_acceptance() {
-    let expected: std::collections::BTreeMap<String, Postselection> = serde_json::from_str(
-        include_str!("../../../tests/parity/simulation_postselect.json"),
-    )
+    let fixture: PostselectionFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_postselect.json"
+    ))
     .unwrap();
+    let expected = &fixture.cases;
     let z = [
         Complex64::new(1.0, 0.0),
         Complex64::default(),
         Complex64::default(),
         Complex64::new(-1.0, 0.0),
     ];
-    let result = simulate(
-        &postselection_program(true),
-        &SimOptions {
-            program: CpuProgramOptions {
-                modes: &[0],
-                level_counts: &[2],
-                ..CpuProgramOptions::default()
-            },
-            shots_count: Some(96),
-            seed: Some(7),
-            dt_ns: Some(0.05),
-            expectations: &[(0, &z)],
-            ..SimOptions::default()
+    let program = postselection_program(true);
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            ..CpuProgramOptions::default()
         },
-    )
-    .unwrap();
+        shots_count: Some(96),
+        seed: Some(7),
+        dt_ns: Some(0.05),
+        expectations: &[(0, &z)],
+        ..SimOptions::default()
+    };
+    let result = simulate(&program, &options).unwrap();
     let first = result.postselect(|branch| branch.levels[0] == 1).unwrap();
     check_postselection(&first, &expected["first"]);
     let both = first.postselect(|branch| branch.levels[1] == 0).unwrap();
@@ -483,10 +489,41 @@ fn postselection_matches_python_conditional_states_and_acceptance() {
         .cloned()
         .collect();
     assert!(!records.is_empty());
+    let sampled = both.expectation_statistics(0).unwrap();
+    close(sampled.value.real, expected["both"].expectation[0]);
+    assert_eq!(sampled.error, expected["both"].expectation[1]);
+    assert_eq!(
+        sampled.weight,
+        cudaq_pulse::simulation::ExpectationWeight::Shots(records.len())
+    );
     assert_eq!(both.records, Some(records));
     assert_eq!(both.true_records(), both.records.as_deref());
     assert_eq!(result.acceptance, 1.0);
-    assert!(both.postselect(|_| false).is_err());
+    let empty = both.postselect(|_| false).unwrap_err();
+    assert_eq!(empty.kind(), ErrorKind::InvalidValue);
+    assert_eq!(empty.to_string(), fixture.empty_message);
+
+    let exact = simulate(
+        &program,
+        &SimOptions {
+            shots_count: None,
+            ..options
+        },
+    )
+    .unwrap();
+    let first = exact.postselect(|branch| branch.levels[0] == 1).unwrap();
+    let both = first.postselect(|branch| branch.levels[1] == 0).unwrap();
+    for (result, case) in [(&first, "first"), (&both, "both")] {
+        let stats = result.expectation_statistics(0).unwrap();
+        let [value, error, probability] = expected[case].expectation;
+        close(stats.value.real, value);
+        assert_eq!(stats.error, error);
+        let cudaq_pulse::simulation::ExpectationWeight::Probability(weight) = stats.weight else {
+            panic!("expected the probability of reaching the statement");
+        };
+        close(weight, probability);
+        assert_eq!(result.expectation_statistics(1), None);
+    }
 }
 
 #[test]

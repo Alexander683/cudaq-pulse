@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, fmt, ops::Deref};
+use std::{cell::Cell, collections::BTreeMap, fmt, ops::Deref};
 
 #[cfg(feature = "macros")]
 use super::KernelBuilder;
@@ -80,17 +80,23 @@ pub struct ShotRecord<'a> {
     sources: &'a ReturnSources,
     columns: &'a BTreeMap<i64, usize>,
     row: &'a [i64],
+    missing: Cell<Option<i64>>,
 }
 
 impl ShotRecord<'_> {
     pub(super) fn measurement(&self, measurement: Measurement) -> i64 {
-        self.sources
-            .readouts
-            .get(&measurement.0.id)
-            .and_then(|number| self.columns.get(number))
+        let Some(&number) = self.sources.readouts.get(&measurement.0.id) else {
+            return -1;
+        };
+        let level = self
+            .columns
+            .get(&number)
             .and_then(|&column| self.row.get(column))
-            .copied()
-            .unwrap_or(-1)
+            .copied();
+        if level.is_none() && self.missing.get().is_none() {
+            self.missing.set(Some(number));
+        }
+        level.unwrap_or(-1)
     }
 }
 
@@ -311,6 +317,8 @@ impl<'a, R: KernelReturn> ReturningKernel<'a, R> {
     }
 
     /// Compile, bind, and simulate the kernel with a positive requested shot count.
+    ///
+    /// The simulation window must reach measurements used in the returned value.
     pub fn simulate_returned(
         &self,
         options: &CompileOptions,
@@ -335,13 +343,21 @@ impl<'a, R: KernelReturn> ReturningKernel<'a, R> {
             .ok_or_else(shots_required)?
             .iter()
             .map(|row| {
-                self.result.resolve(&ShotRecord {
+                let shot = ShotRecord {
                     sources: &self.sources,
                     columns: &columns,
                     row,
-                })
+                    missing: Cell::new(None),
+                };
+                let value = self.result.resolve(&shot);
+                match shot.missing.get() {
+                    Some(number) => Err(KernelRunError::Simulation(
+                        Error::MissingReturnMeasurement(number),
+                    )),
+                    None => Ok(value),
+                }
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(ReturnedSimulation {
             simulation,
             returned,

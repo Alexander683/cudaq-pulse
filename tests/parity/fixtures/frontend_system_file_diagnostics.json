@@ -135,5 +135,109 @@
         "column": 22
       }
     ]
+  },
+  "trailing object comma": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\n \"calibration\":\"measured\", }",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 28,
+        "message": "not valid JSON: Expecting property name enclosed in double quotes",
+        "python_3_13_or_later": {
+          "column": 26,
+          "message": "not valid JSON: Illegal trailing comma before end of object"
+        }
+      }
+    ]
+  },
+  "trailing array comma": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\n \"layout\":[0, 1, ]}",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 18,
+        "message": "not valid JSON: Expecting value",
+        "python_3_13_or_later": {
+          "column": 16,
+          "message": "not valid JSON: Illegal trailing comma before end of array"
+        }
+      }
+    ]
+  },
+  "unterminated string": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\n \"calibration\":\"Ω \\\" quoted",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 16,
+        "message": "not valid JSON: Unterminated string starting at"
+      }
+    ]
+  },
+  "invalid short escape": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"chip Ω\",\"calibration\":\"path\\\\root\\q\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 43,
+        "message": "not valid JSON: Invalid \\escape"
+      }
+    ]
+  },
+  "invalid Unicode escape": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\"calibration\":\"Ω\\u02z1\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 47,
+        "message": "not valid JSON: Invalid \\uXXXX escape"
+      }
+    ]
+  },
+  "truncated Unicode escape": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\"calibration\":\"Ω\\u02",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 47,
+        "message": "not valid JSON: Invalid \\uXXXX escape"
+      }
+    ]
+  },
+  "literal newline in string": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\r\n \"calibration\":\"Ω\r\nquoted\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 18,
+        "message": "not valid JSON: Invalid control character at"
+      }
+    ]
+  },
+  "invalid escape in key": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\"calib\\q\":\"lab\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 36,
+        "message": "not valid JSON: Invalid \\escape"
+      }
+    ]
   }
 }

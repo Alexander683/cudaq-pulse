@@ -43,6 +43,31 @@ fn phases_preserve_signed_zero_and_negative_pi() {
 }
 
 #[test]
+fn frame_updates_without_a_line_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_symbols.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    let update = structured["events"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    assert_eq!(update["kind"], "frame_update");
+    update["line"] = Value::Null;
+    let mut expected = fixture["flat"].clone();
+    let flat_update = expected["events"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    flat_update["line"] = Value::Null;
+    flat_update["qudit"] = json!(-1);
+    assert_eq!(unroll(&structured, 4).unwrap(), expected);
+}
+
+#[test]
 fn rejects_dangling_references_and_broadcast_lines() {
     let fixture = fixture();
     let mut broken = fixture["structured"].clone();

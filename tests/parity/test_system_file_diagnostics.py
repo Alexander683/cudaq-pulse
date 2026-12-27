@@ -4,6 +4,7 @@
 """Python oracle for file-based system diagnostics checked by Rust."""
 
 import json
+import sys
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -23,6 +24,8 @@ def test_system_file_diagnostics_match_rust_oracle(tmp_path, case):
     error = caught.value
     assert error.location == error.problems[0]
     for problem, expected in zip(error.problems, case["problems"], strict=True):
+        if sys.version_info >= (3, 13):
+            expected = expected | expected.get("python_3_13_or_later", {})
         assert problem.file == str(path)
         assert problem.path == expected["path"]
         assert problem.line == expected["line"]

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Run scheduled pulse programs against classical services in virtual time.
-//! Supply [`EmulationRandom`] to replay Python measurement levels and jitter
-//! draws exactly. A seed reproduces the Rust sampler's stream.
+//! Supply [`NumpyEmulationRandom`] to reproduce a Python seed, or implement
+//! [`EmulationRandom`] to supply recorded measurements and jitter.
 
 use std::{
     collections::BTreeMap,
@@ -21,8 +21,10 @@ use crate::{
     wire::{Part, Request, Response, Schema, Value},
 };
 
+mod numpy;
 mod udp;
 
+pub use numpy::NumpyEmulationRandom;
 pub use udp::UdpChannel;
 
 const NOT_READY: i32 = 4;
@@ -188,6 +190,7 @@ pub struct EmulationResult {
     #[doc = include_str!("../python_links/classical/emulation/EmulationResult/ends_ns.md")]
     pub ends_ns: Vec<f64>,
     /// Measured wall-clock time of the run, in seconds.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/wall_s.md")]
     pub wall_s: f64,
 }
 

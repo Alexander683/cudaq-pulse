@@ -62,6 +62,11 @@
       0.2499999995343387
     ]
   },
+  "coupling_point_display": {
+    "complex": "CouplingPoint(frequencies_hz={0: (-0-0j), 2: (1e-05-2e-05j)}, anharmonicities_hz={2: 2j}, exchange_hz=(2000000-3000000j), exchanges_hz={((0, 1), (1, 0)): (2000000-3000000j), ((1, 1), (2, 0)): (1e+16+nanj)})",
+    "interpolated": "CouplingPoint(frequencies_hz={}, anharmonicities_hz={}, exchange_hz=2000000.0, exchanges_hz={((0, 1), (1, 0)): 2000000.0})",
+    "scalar": "CouplingPoint(frequencies_hz={0: 5000000000.0, 2: 5200000000.0}, anharmonicities_hz={0: -200000000.0, 2: -0.0}, exchange_hz=0.25, exchanges_hz={((0, 1), (1, 0)): 0.25, ((1, 1), (2, 0)): -1e-05})"
+  },
   "display": [
     "Table(amplitudes=(-1.0, 0.0, 0.5, 1.0), values=(-2000000.0, 0.25, 2000000.0, 6000000.0), source=\"room 'A'\")",
     "ExchangeControl(unit='volt', amplitudes=(-1.0, 0.0, 0.5, 1.0), exchange_hz=(-2000000.0, 0.25, 2000000.0, 6000000.0), source=\"room 'A'\")"

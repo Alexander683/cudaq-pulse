@@ -17,6 +17,7 @@ GOLDEN = Path(__file__).with_name("simulation_postselect.json")
 def _snapshot(result):
     return {
         "acceptance": result.acceptance,
+        "expectation": [float(result.returned), float(result.errors), float(result.counts)],
         "density": [[float(value.real), float(value.imag)] for value in result.density_matrix.flat],
         "branches": [
             [list(branch.levels), branch.probability, list(branch.values)]
@@ -44,7 +45,16 @@ def oracle():
     )
     first = result.postselect(lambda branch: branch.levels[0] == 1)
     both = first.postselect(lambda branch: branch.levels[1] == 0)
-    return {"first": _snapshot(first), "both": _snapshot(both)}
+    try:
+        both.postselect(lambda _: False)
+    except pulse.InvalidValueError as error:
+        empty_message = str(error)
+    else:
+        raise AssertionError("postselection kept a branch that the predicate rejected")
+    return {
+        "cases": {"first": _snapshot(first), "both": _snapshot(both)},
+        "empty_message": empty_message,
+    }
 
 
 if __name__ == "__main__":

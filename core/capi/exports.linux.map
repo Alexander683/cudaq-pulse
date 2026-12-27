@@ -20,6 +20,7 @@
     cqp_export_controller_v1;
     cqp_export_controller_v1_with_role;
     cqp_export_controller_v2;
+    cqp_export_controller_v2_with_role;
     cqp_export_emulator;
     cqp_gpu_runtime_free;
     cqp_gpu_runtime_load;
@@ -76,6 +77,7 @@
     cqp_module_swap_definitions;
     cqp_module_swap_placed;
     cqp_module_timing;
+    cqp_module_with_result_waits;
     cqp_module_without_coupling_lines;
     cqp_sample_waveform;
     cqp_simulate_cpu;

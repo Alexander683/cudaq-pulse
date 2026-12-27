@@ -122,6 +122,7 @@
 #include "ControlSystemAttributes.h"
 #include "ControllerDetail.h"
 #include "ControllerExport.h"
+#include "ControllerUnroll.h"
 #include "CoupledSites.h"
 #include "DetectorLeases.h"
 #include "Diagnostics.h"
@@ -5700,88 +5701,7 @@ public:
   /// other (anything else, such as a classical call or a branch).
   std::vector<std::vector<std::string>> parameter_roles() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    std::vector<std::vector<std::string>> out;
-    auto func = mainFunction(writtenSource());
-    if (!func || func.getBody().empty())
-      return out;
-    static const std::map<std::string, std::set<unsigned>> amplitudes = {
-        {"pulse.square", {1, 2}},       {"pulse.gaussian", {1}},
-        {"pulse.gaussian_square", {1}}, {"pulse.drag", {1}},
-        {"pulse.cosine", {1}},          {"pulse.tanh_ramp", {1}},
-        {"pulse.scale", {0}},
-    };
-    // Whether waveform `value` is an operand of a sum, whose operands'
-    // amplitudes are no overall factor of what plays.
-    // A waveform that only pulses take, as most are, is answered from its
-    // users alone: the ones seen are kept only for what is built from it.
-    auto summed = [](mlir::Value value) {
-      llvm::SmallVector<mlir::Value, 4> work{value};
-      llvm::SmallDenseSet<mlir::Value, 4> seen;
-      while (!work.empty()) {
-        mlir::Value waveform = work.pop_back_val();
-        for (mlir::Operation *user : waveform.getUsers()) {
-          if (mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp>(user))
-            return true;
-          if (user->getNumResults() == 1 &&
-              mlir::isa<pulse::WaveformType>(user->getResult(0).getType()) &&
-              seen.insert(user->getResult(0)).second)
-            work.push_back(user->getResult(0));
-        }
-      }
-      return false;
-    };
-    for (mlir::BlockArgument arg : func.getBody().front().getArguments()) {
-      if (!mlir::isa<mlir::FloatType>(arg.getType()))
-        continue;
-      std::set<std::string> roles;
-      llvm::SmallVector<mlir::Value> work{arg};
-      llvm::DenseSet<mlir::Value> seen;
-      while (!work.empty()) {
-        mlir::Value value = work.pop_back_val();
-        if (!seen.insert(value).second)
-          continue;
-        for (mlir::OpOperand &use : value.getUses()) {
-          mlir::Operation *user = use.getOwner();
-          std::string name = user->getName().getStringRef().str();
-          if (user->getNumResults() == 1 &&
-              mlir::isa<pulse::WaveformType>(user->getResult(0).getType())) {
-            // The index among the operands that are numbers.
-            unsigned index = 0;
-            for (unsigned i = 0; i < use.getOperandNumber(); ++i)
-              if (!mlir::isa<pulse::WaveformType>(
-                      user->getOperand(i).getType()))
-                ++index;
-            auto found = amplitudes.find(name);
-            if (found != amplitudes.end() && found->second.count(index))
-              roles.insert(summed(user->getResult(0)) ? "shape" : "amplitude");
-            else
-              roles.insert(index == 0 ? "timing" : "shape");
-          } else if (name == "pulse.shift_phase" || name == "pulse.set_phase") {
-            roles.insert("phase");
-          } else if (name == "pulse.shift_frequency" ||
-                     name == "pulse.set_frequency") {
-            roles.insert("frequency");
-          } else if (name == "pulse.tone") {
-            roles.insert(use.getOperandNumber() == 0 ? "frequency" : "phase");
-          } else if (name == "pulse.wait" ||
-                     name == "pulse.duration_from_int") {
-            roles.insert("timing");
-          } else if (user->getNumRegions() == 0 &&
-                     !user->hasTrait<mlir::OpTrait::IsTerminator>() &&
-                     user->getNumResults() > 0 &&
-                     llvm::all_of(user->getResultTypes(), [](mlir::Type t) {
-                       return t.isIntOrIndexOrFloat();
-                     })) {
-            for (mlir::Value result : user->getResults())
-              work.push_back(result);
-          } else {
-            roles.insert("other");
-          }
-        }
-      }
-      out.emplace_back(roles.begin(), roles.end());
-    }
-    return out;
+    return cudaq_pulse::controller_export::parameterRoles(writtenSource());
   }
 
   using ClassicalCall = cudaq_pulse::ClassicalCall;
@@ -6176,40 +6096,7 @@ public:
                     int64_t switchPenalty) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
-    auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
-    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
-    mlir::StringAttr resultWaits;
-    int64_t next = 0;
-    bool any = false;
-    copy->walk([&](mlir::Operation *op) {
-      if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::ShiftPhaseOp,
-                     pulse::SetPhaseOp, pulse::ShiftFrequencyOp,
-                     pulse::SetFrequencyOp>(op))
-        return;
-      int64_t id = next++;
-      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
-      if (!mlir::isa<pulse::ReadoutOp>(op))
-        return;
-      if (!resultWaits)
-        resultWaits = mlir::StringAttr::get(ctx_.get(), "pulse.result_waits");
-      auto found = waits.find(id);
-      if (found != waits.end() && !found->second.empty()) {
-        if (found->second.size() % 3 != 0)
-          throw std::invalid_argument(
-              "with_result_waits: each readout's waits are (kind, qudit, "
-              "cycles) triples");
-        op->setAttr(resultWaits,
-                    mlir::DenseI64ArrayAttr::get(ctx_.get(), found->second));
-        any = true;
-      } else {
-        op->removeAttr(resultWaits);
-      }
-    });
-    if (any) {
-      pulse::noteResultWaits();
-      (*copy)->setAttr("pulse.result_waits", mlir::UnitAttr::get(ctx_.get()));
-    } else
-      (*copy)->removeAttr("pulse.result_waits");
+    cudaq_pulse::annotateResultWaits(*copy, waits);
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
@@ -11105,6 +10992,17 @@ NB_MODULE(_cudaq_pulse_native, m) {
     auto serialized = cudaq_pulse::controller_export::canonicalJson(data);
     return nb::bytes(serialized.data(), serialized.size());
   });
+
+  m.def(
+      "_controller_unroll_canonical",
+      [](nb::dict program, size_t maxEvents) {
+        namespace controller = cudaq_pulse::controller_export;
+        auto data = controller_export_objects::fromPython(program);
+        auto serialized = controller::canonicalJson(
+            controller::unrollController(data, maxEvents));
+        return nb::bytes(serialized.data(), serialized.size());
+      },
+      nb::arg("program"), nb::arg("max_events"));
 
   m.def(
       "sample_envelope",
