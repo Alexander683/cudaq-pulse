@@ -81,7 +81,13 @@
     ]
   },
   "cudaq_pulse._errors.TimingError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Timing",
+        "test": "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.UnsupportedError": {
     "status": "done",

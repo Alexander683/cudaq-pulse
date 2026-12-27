@@ -25,7 +25,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.PulseError" = { status = "done", rust = "cudaq_pulse::Error", test = "rust/cudaq-pulse/tests/module.rs::native_error_survives_the_temporary_context_and_the_next_call", milestone = "M2", display = "pending", options = { "problems" = { status = "pending" } } }
 "cudaq_pulse.PulseWarning" = { status = "pending", milestone = "M2" }
 "cudaq_pulse.ScheduledKernel" = { status = "done", rust = "cudaq_pulse::compiler::Scheduled", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", milestone = "M2", display = "pending", options = { "metrics" = { status = "pending" }, "module" = { status = "pending" }, "options" = { status = "pending" }, "parameters" = { status = "pending" }, "quantum_system" = { status = "pending" }, "qudits" = { status = "pending" }, "scheduled" = { status = "pending" }, "waits" = { status = "pending" } } }
-"cudaq_pulse.TimingError" = { status = "pending", milestone = "M2", display = "pending", options = { "code" = { status = "pending" }, "did_you_mean" = { status = "pending" }, "fix" = { status = "pending" }, "misspelled" = { status = "pending" }, "problems" = { status = "pending" } } }
+"cudaq_pulse.TimingError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Timing", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python", rust_kind = "value", milestone = "M2", display = "pending", options = { "code" = { status = "pending" }, "did_you_mean" = { status = "pending" }, "fix" = { status = "pending" }, "misspelled" = { status = "pending" }, "problems" = { status = "pending" } } }
 "cudaq_pulse.UnsupportedError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Unsupported", test = "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime", rust_kind = "value", milestone = "M2", display = "pending", options = { "problems" = { status = "pending" } } }
 "cudaq_pulse.UpgradeNotice" = { status = "pending", milestone = "M2" }
 "cudaq_pulse.classical.dispatch_key" = { status = "done", rust = "cudaq_pulse::wire::dispatch_key", test = "rust/cudaq-pulse/tests/wire.rs::requests_and_responses_match_python_wire_bytes", milestone = "M2", options = { "name" = { status = "done", rust = "name", test = "rust/cudaq-pulse/tests/wire.rs::requests_and_responses_match_python_wire_bytes" } } }
@@ -592,7 +592,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.SweepResult.shape" = { status = "done", rust = "cudaq_pulse::SweepResult::shape", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.SweepResult.size" = { status = "pending" }
 "cudaq_pulse.Time.exact_ns" = { status = "pending" }
-"cudaq_pulse.TimingError.code" = { status = "pending" }
+"cudaq_pulse.TimingError.code" = { status = "done", rust = "cudaq_pulse::Error::error_code", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse.TimingError.location" = { status = "pending" }
 "cudaq_pulse.TimingError.problems" = { status = "pending" }
 "cudaq_pulse.UnsupportedError.location" = { status = "pending" }
@@ -614,7 +614,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._errors.PulseError" = { status = "done", rust = "cudaq_pulse::Error", test = "rust/cudaq-pulse/tests/module.rs::native_error_survives_the_temporary_context_and_the_next_call", milestone = "M2" }
 "cudaq_pulse._errors.PulseWarning" = { status = "pending" }
 "cudaq_pulse._errors.QuantumSystemDefinitionError" = { status = "done", rust = "cudaq_pulse::system::SystemError::Definition", test = "rust/cudaq-pulse/tests/system_corpus.rs::inline_system_problem_paths_match_python", rust_kind = "value", milestone = "M4b" }
-"cudaq_pulse._errors.TimingError" = { status = "pending" }
+"cudaq_pulse._errors.TimingError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Timing", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse._errors.UnsupportedError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Unsupported", test = "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime", rust_kind = "value", milestone = "M2" }
 "cudaq_pulse._errors.UpgradeNotice" = { status = "pending" }
 "cudaq_pulse._errors._CallTimeoutError" = { status = "pending" }

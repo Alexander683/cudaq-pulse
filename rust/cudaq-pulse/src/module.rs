@@ -83,6 +83,24 @@ impl NativeError {
     pub fn error_code(&self) -> Option<crate::ErrorCode> {
         crate::ErrorCode::try_from(self.code).ok()
     }
+
+    pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, &str)> {
+        let mut lines = self
+            .message
+            .as_deref()?
+            .strip_prefix("pulse scheduling failed\n")?
+            .lines();
+        let (_, diagnostic) = lines.next()?.strip_prefix("  loc(")?.split_once("): ")?;
+        let (kernel, reason) = diagnostic.strip_prefix("kernel '")?.split_once("' ")?;
+        let (what, _) = reason.split_once("; ")?;
+        // Controller max_program_duration uses a different diagnostic and code.
+        let declared_budget = what.starts_with("has max_duration_cycles=")
+            || (what.starts_with("takes ") && what.contains("max_duration_cycles="));
+        if !declared_budget || lines.any(|line| line.starts_with("  loc(")) {
+            return None;
+        }
+        Some((kernel, diagnostic))
+    }
 }
 
 pub(crate) fn check_status(status: sys::cqp_status) -> Result<(), Error> {

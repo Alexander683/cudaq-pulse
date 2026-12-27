@@ -108,10 +108,12 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol99;
 fn parity_value_symbols() {
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::Error::ClassicalNotReady;
+    let _ = cudaq_pulse::Error::error_code;
     let _ = cudaq_pulse::ErrorKind::Compilation;
     let _ = cudaq_pulse::ErrorKind::ControllerLimit;
     let _ = cudaq_pulse::ErrorKind::Execution;
     let _ = cudaq_pulse::ErrorKind::InvalidValue;
+    let _ = cudaq_pulse::ErrorKind::Timing;
     let _ = cudaq_pulse::ErrorKind::Unsupported;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;

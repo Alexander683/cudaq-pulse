@@ -6,7 +6,7 @@ use std::{mem, ops::Range, ptr};
 use cudaq_pulse_sys as sys;
 
 use super::{Buffer, Module, c_string, check_status};
-use crate::{Error, Target};
+use crate::{Error, ErrorCode, Target};
 
 /// Policy and resource limits for native pulse scheduling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -212,7 +212,15 @@ impl Module {
                 sys::cqp_module_schedule(self.raw.as_ptr(), &raw_options)
             }
         };
-        check_status(status)?;
+        check_status(status).map_err(|error| match error {
+            Error::Native(error) if error.declared_duration_diagnostic().is_some() => {
+                Error::Compilation {
+                    error,
+                    code: ErrorCode::Timing,
+                }
+            }
+            error => error,
+        })?;
         if placed.is_null() {
             Ok(None)
         } else {

@@ -372,6 +372,7 @@ pub enum ErrorKind {
     #[doc = include_str!("python_links/ErrorKind/Compilation.md")]
     Compilation,
     /// A timing operation could not produce a valid schedule.
+    #[doc = include_str!("python_links/ErrorKind/Timing.md")]
     Timing,
     /// A program exceeds a limit declared by the controller.
     #[doc = include_str!("python_links/ErrorKind/ControllerLimit.md")]
@@ -476,6 +477,19 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Compilation {
+                error,
+                code: ErrorCode::Timing,
+            } => {
+                if let Some((kernel, diagnostic)) = error.declared_duration_diagnostic() {
+                    write!(
+                        f,
+                        "kernel '{kernel}' cannot meet a timing it declares:\n  {diagnostic}"
+                    )
+                } else {
+                    error.fmt(f)
+                }
+            }
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
             Self::ControllerLimit { violations } => f.write_str(&violations.join("\n")),
             Self::SummarizedControllerLimit {
@@ -537,6 +551,10 @@ impl Error {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native(error) => error.kind(),
+            Self::Compilation {
+                code: ErrorCode::Timing,
+                ..
+            } => ErrorKind::Timing,
             Self::Compilation { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 ErrorKind::ControllerLimit
@@ -557,6 +575,7 @@ impl Error {
     }
 
     /// Return a stable diagnostic code when the frontend or library assigns one.
+    #[doc = include_str!("python_links/Error/error_code.md")]
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native(error) => error.error_code(),

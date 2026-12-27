@@ -36,6 +36,16 @@ def compile_minimum_pulse(system):
     pulse.compile(short, control_system=machine).lower(system.qudits[0])
 
 
+def compile_duration_budget(system):
+    @pulse.kernel(max_duration_cycles=100)
+    def run(qudit: pulse.Qudit):
+        line = get_drive_line(qudit)
+        drive(line, square(80, 0.1))
+        drive(line, square(80, 0.1))
+
+    run.lower(system.qudits[0])
+
+
 def load_duplicate_carrier(system):
     pulse.load(MODULE, entry="round", qudits=[system.qudits[0], system.qudits[0]])
 
@@ -65,6 +75,7 @@ def load_unscheduled_entry(system):
     [
         compile_missing_value,
         compile_minimum_pulse,
+        compile_duration_budget,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,

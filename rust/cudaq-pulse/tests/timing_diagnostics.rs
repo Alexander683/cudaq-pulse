@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::error::Error as _;
+
+use cudaq_pulse::{ErrorCode, ErrorKind, Module, NativeError, ReadOptions, ScheduleOptions};
+
+const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
+
+#[test]
+fn schedule_duration_budget_matches_python() {
+    let program = br#"
+module @run {
+  func.func @main(%line: !pulse.drive_line, %tone: !pulse.tone) {
+    %width = arith.constant 80 : i64
+    %amplitude = arith.constant 0.1 : f64
+    %phase = arith.constant 0.0 : f64
+    %square = pulse.square %width, %amplitude, %phase : i64, f64, f64 -> !pulse.waveform
+    %line1, %tone1 = pulse.drive %line, %square, %tone :
+      !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    %line2, %tone2 = pulse.drive %line1, %square, %tone1 :
+      !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    return
+  }
+}
+"#;
+    let module = Module::read(program, &ReadOptions::default()).unwrap();
+    module
+        .set_attributes(
+            "{pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, \
+             controllers = [#pulse.controller<max_duration_cycles = 100>]>}",
+        )
+        .unwrap();
+    let schedule = ScheduleOptions::default();
+    let error = module.schedule(&schedule).unwrap_err();
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["compile_duration_budget"];
+    assert_eq!(expected["kind"], "TimingError");
+    assert_eq!(error.kind(), ErrorKind::Timing);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
+    let raw = error
+        .source()
+        .unwrap()
+        .downcast_ref::<NativeError>()
+        .unwrap();
+    assert!(
+        raw.message
+            .as_deref()
+            .unwrap()
+            .starts_with("pulse scheduling failed\n")
+    );
+
+    let controller_limit = r#"{pulse.program_limits = [{controller = 0 : i64,
+        cycles = 100 : i64, name = "controllers[0]", duration = "100 ns"}]}"#;
+    let module = Module::read(program, &ReadOptions::default()).unwrap();
+    module.schedule(&schedule).unwrap();
+    module.set_attributes(controller_limit).unwrap();
+    let error = module.check_program_limits(0).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Compilation);
+    assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
+    assert!(error.to_string().contains("max_program_duration"));
+}
