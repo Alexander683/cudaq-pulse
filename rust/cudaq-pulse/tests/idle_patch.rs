@@ -217,28 +217,34 @@ fn surface17_fill_keeps_the_decoder_answer_and_correction_at_the_authored_cycles
         let base = export(&plain);
         assert_eq!(outcome.schedule.duration_cycles().unwrap(), 14228);
         assert_eq!(filled.calls, written.calls);
-        assert_eq!(filled.calls.first(), base.calls.first());
         assert_eq!(filled.calls.last(), base.calls.last());
         let decode = &filled.calls[0];
+        let mut authored_decode = base.calls[0].clone();
+        assert_eq!(authored_decode.exposed_cycles, Some(10300));
+        // The inserted rounds use part of the decoder's existing wait.
+        authored_decode.exposed_cycles = Some(1660);
+        assert_eq!(decode, &authored_decode);
         assert_eq!(decode.function, "decode");
         assert_eq!(decode.submit_cycles, Some(ROUND));
         assert_eq!(decode.due_cycles, Some(12124));
         assert_eq!(decode.taken_cycles, Some(12124));
         assert_eq!(decode.first_use_cycles, Some(12124));
         let pulses = |program: &ControllerProgram| {
-            program
+            let mut pulses = program
                 .events
                 .iter()
                 .filter(|event| matches!(event.kind, EventKind::Drive | EventKind::Readout))
                 .map(|event| {
                     (
-                        event.kind,
+                        event.kind == EventKind::Readout,
                         event.line,
                         event.start_cycles,
                         event.duration_cycles,
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            pulses.sort_unstable();
+            pulses
         };
         assert_eq!(pulses(&filled), pulses(&written));
     }

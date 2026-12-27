@@ -1970,6 +1970,7 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
             "an idle fill changed an authored classical request");
     }
     result = derivedModule(handle, std::move(candidate));
+    result->decoded.runTime |= sends;
   });
 }
 
