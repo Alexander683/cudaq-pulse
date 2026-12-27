@@ -3,6 +3,7 @@
 
 use std::{
     env,
+    path::Path,
     process::Command,
     sync::{
         Arc,
@@ -103,6 +104,37 @@ fn process_registry_uses_cached_factory() -> Result<(), Box<dyn std::error::Erro
     register_quantum_system(SPEC, |_| inline_system(5.2e9))?;
     let replaced = QuantumSystem::from_env()?;
     assert_eq!(replaced.qudit(0).unwrap().frequency.compiler_hz(), 5.2e9);
+    Ok(())
+}
+
+#[test]
+fn process_system_can_resolve_an_absolute_file_from_another_directory()
+-> Result<(), Box<dyn std::error::Error>> {
+    const CHILD: &str = "CUDAQ_PULSE_TEST_PROCESS_SYSTEM_FILE";
+    if env::var_os(CHILD).is_some() {
+        let system = QuantumSystem::from_env()?;
+        assert_eq!(system.name(), "transmon_surface17");
+        assert_eq!(system.layout().len(), 17);
+        return Ok(());
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/parity/systems/surface17-inline.json")
+        .canonicalize()?;
+    let result = Command::new(env::current_exe()?)
+        .args([
+            "--exact",
+            "process_system_can_resolve_an_absolute_file_from_another_directory",
+        ])
+        .current_dir(env::temp_dir())
+        .env(CHILD, "1")
+        .env("CUDAQ_PULSE_QUANTUM_SYSTEM", path)
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
     Ok(())
 }
 

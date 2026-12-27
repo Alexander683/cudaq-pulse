@@ -12,9 +12,11 @@ Set Up Your Editor
 
 .. lang-only:: rust
 
-   Open the Cargo workspace in an editor with rust-analyzer. It resolves
-   kernel builder methods and expands the ``#[cudaq_pulse::kernel]`` attribute.
-   Use ``cargo clippy`` to run the compiler lints in the workspace.
+   Open the Cargo workspace in an editor with rust-analyzer. It expands
+   the ``#[cudaq_pulse::kernel]`` attribute so the editor can check bare
+   pulse operations. Import the kernel macro and common types with
+   ``use cudaq_pulse::prelude::*;``. Use ``cargo clippy`` to run the compiler
+   lints in the workspace.
 
    In a source checkout, run the Rust doctor to check the C API, compiler,
    and available simulation runtimes:
@@ -24,7 +26,8 @@ Set Up Your Editor
       cargo run --manifest-path rust/Cargo.toml --bin cudaq-pulse-doctor -- --json
 
    Use ``--system NAME`` or ``--system FILE`` to inspect a system's layout,
-   clock and controller declarations.
+   clock and controller declarations. Use ``--setup-editor`` to print the
+   Rust editor setup.
 
 Inside a ``@pulse.kernel`` the operations (``drive``, ``gaussian``,
 ``get_drive_line``, ...) are used by bare name, as extensions of the
