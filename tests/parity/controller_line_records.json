@@ -267,5 +267,15 @@
       "code": "control_system",
       "message": "get_readout_line(): qudit 0 has no readout line named 'missing'; its readout line has no name (get_readout_line(q) takes it); the control system's readout lines are named 'feed'"
     }
-  ]
+  ],
+  "unnamed_binding": {
+    "drive": {
+      "kind": "LineKeywordError",
+      "code": "control_system"
+    },
+    "readout": {
+      "kind": "LineKeywordError",
+      "code": "control_system"
+    }
+  }
 }

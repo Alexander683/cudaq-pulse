@@ -712,6 +712,10 @@ impl Reader {
 
     fn fluorescence_readout(&mut self, data: &Value, path: &str) -> Option<FluorescenceReadout> {
         let fields = self.object(data, path)?;
+        if fields.get("kind").and_then(Value::as_str) != Some("fluorescence") {
+            self.invalid(&format!("{path}.kind"), "expected a fluorescence readout");
+            return None;
+        }
         self.keys(fields, path, &["kind", "error_1to0", "error_0to1"]);
         let mut probability = |name: &str| {
             let Some(value) = fields.get(name) else {
@@ -2044,7 +2048,14 @@ pub(super) fn check_definitions(
     }
     crate::check_abi().map_err(SystemError::Native)?;
     for (name, module) in definitions {
-        let input = crate::module::load_definition(name, module);
+        let slice = |text: &str| sys::cqp_load_text {
+            data: text.as_ptr().cast(),
+            size: text.len(),
+        };
+        let input = sys::cqp_load_definition {
+            name: slice(name),
+            module: slice(module),
+        };
         // SAFETY: Input and both byte slices are borrowed only for this call.
         let status = unsafe { sys::cqp_check_calibration_definition(&input, clock_ghz) };
         match crate::module::check_status(status) {
@@ -2197,6 +2208,15 @@ pub(super) fn read_coupling_replacement(input: &Value) -> Result<Coupling, Syste
 pub(super) fn read_dispersive(input: &Value) -> Result<DispersiveReadout, SystemError> {
     let mut reader = Reader::default();
     let readout = reader.readout(input, "readout");
+    match readout {
+        Some(readout) if reader.problems.is_empty() => Ok(readout),
+        _ => Err(SystemError::Definition(reader.problems)),
+    }
+}
+
+pub(super) fn read_fluorescence(input: &Value) -> Result<FluorescenceReadout, SystemError> {
+    let mut reader = Reader::default();
+    let readout = reader.fluorescence_readout(input, "readout");
     match readout {
         Some(readout) if reader.problems.is_empty() => Ok(readout),
         _ => Err(SystemError::Definition(reader.problems)),
@@ -2541,7 +2561,7 @@ fn read_definition(
         name,
         factory_reference: false,
         model,
-        qudits,
+        qudits: Arc::new(qudits),
         layout,
         geometry,
         couplings,

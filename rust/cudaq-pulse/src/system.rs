@@ -466,7 +466,45 @@ pub enum Readout<'a> {
     Fluorescence(&'a FluorescenceReadout),
 }
 
+/// An owned, file-backed readout component that can be applied to a qudit.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OwnedReadout {
+    /// A dispersive receiver with a readout resonator.
+    Dispersive(DispersiveReadout),
+    /// Fluorescence imaging with assignment errors.
+    Fluorescence(FluorescenceReadout),
+}
+
+impl OwnedReadout {
+    /// Borrow this component through the ordinary readout view.
+    pub fn as_readout(&self) -> Readout<'_> {
+        match self {
+            Self::Dispersive(readout) => Readout::Dispersive(readout),
+            Self::Fluorescence(readout) => Readout::Fluorescence(readout),
+        }
+    }
+
+    /// Write the component in the form accepted by [`PhysicalQudit::replace`].
+    pub fn as_value(&self) -> Value {
+        match self {
+            Self::Dispersive(readout) => Value::Object(readout.input_fields()),
+            Self::Fluorescence(readout) => readout.as_value(),
+        }
+    }
+}
+
 impl Readout<'_> {
+    /// Validate an owned copy with the given system-file fields replaced.
+    /// The result keeps the receiver's readout modality.
+    #[doc = include_str!("python_links/system/Readout/replace.md")]
+    pub fn replace(self, fields: &Map<String, Value>) -> Result<OwnedReadout, SystemError> {
+        match self {
+            Self::Dispersive(readout) => readout.replace(fields).map(OwnedReadout::Dispersive),
+            Self::Fluorescence(readout) => readout.replace(fields).map(OwnedReadout::Fluorescence),
+        }
+    }
+
     /// The default readout frequency, preserving absolute and offset values.
     /// An absent frequency lets the readout line use the qudit's frequency.
     #[doc = include_str!("python_links/system/Readout/frequency.md")]
@@ -838,7 +876,9 @@ pub struct QuantumSystem {
     factory_reference: bool,
     attribution: String,
     model: SystemModel,
-    qudits: BTreeMap<i64, PhysicalQudit>,
+    // Physical qudits are fully initialized by the reader. Copies used for
+    // calibration definition replacement can share this map.
+    qudits: Arc<BTreeMap<i64, PhysicalQudit>>,
     layout: Vec<i64>,
     geometry: SiteGeometry,
     couplings: Vec<Coupling>,
@@ -1627,7 +1667,7 @@ impl QuantumSystem {
         let (qudits, couplings) = self
             .source_calibration
             .as_ref()
-            .map_or((&self.qudits, &self.couplings), |source| {
+            .map_or((self.qudits(), &self.couplings), |source| {
                 (&source.qudits, &source.couplings)
             });
         let mut fields = json!({
@@ -1866,7 +1906,8 @@ mod tests {
     #[test]
     fn checks_calibration_callees_and_replaces_definitions_atomically() {
         let mut input = calibration_input();
-        let mut system = QuantumSystem::from_dict(&input).unwrap();
+        let original = QuantumSystem::from_dict(&input).unwrap();
+        let mut system = original.clone();
         let definitions = system.mlir_definitions().clone();
         assert!(definitions.contains_key("gate"));
         let rejects = BTreeMap::from([
@@ -1888,6 +1929,9 @@ mod tests {
         );
         assert_eq!(system.mlir_definitions(), &definitions);
         system.replace_mlir_definitions(BTreeMap::new()).unwrap();
+        assert!(std::ptr::eq(system.qudits(), original.qudits()));
+        assert!(system.mlir_definitions().is_empty());
+        assert_eq!(original.mlir_definitions(), &definitions);
         assert_eq!(system.as_dict()["format"], SYSTEM_FORMAT);
 
         let wrong_clock = definitions["gate"].replacen(

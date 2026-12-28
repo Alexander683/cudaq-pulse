@@ -1440,6 +1440,32 @@ fn float_lexeme(number: &Number) -> bool {
     number.as_str().contains(['.', 'e', 'E'])
 }
 
+fn validate_drive_bounds(fields: &Value, path: impl fmt::Display) -> Result<(), TargetError> {
+    for (key, allows_zero) in [
+        ("max_slew_per_ns", false),
+        ("max_frequency_offset_hz", true),
+    ] {
+        let value = &fields[key];
+        // The Python writer uses "inf" for a stated, unlimited bound.
+        if value.is_null() || value.as_str() == Some("inf") {
+            continue;
+        }
+        if !value.as_f64().is_some_and(|bound| {
+            bound.is_finite() && (bound > 0.0 || (allows_zero && bound == 0.0))
+        }) {
+            let bound = if allows_zero {
+                "nonnegative"
+            } else {
+                "positive"
+            };
+            return Err(invalid(format!(
+                "{path}.{key} must be a {bound} number, \"inf\", or null"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_document(document: &Value) -> Result<(), TargetError> {
     for key in ["move_lines", "sites"] {
         if !document.get(key).is_some_and(Value::is_array) {
@@ -1477,7 +1503,10 @@ fn validate_document(document: &Value) -> Result<(), TargetError> {
         }
     }
     let control = &document["control_system"];
-    for key in ["controllers", "links", "line_owners"] {
+    let controllers = control["controllers"]
+        .as_array()
+        .ok_or_else(|| invalid("control_system.controllers must be an array"))?;
+    for key in ["links", "line_owners"] {
         if !control.get(key).is_some_and(Value::is_array) {
             return Err(invalid(format!("control_system.{key} must be an array")));
         }
@@ -1498,6 +1527,23 @@ fn validate_document(document: &Value) -> Result<(), TargetError> {
             return Err(invalid(format!(
                 "control_system.{key} must be a positive integer"
             )));
+        }
+    }
+    for (controller, row) in controllers.iter().enumerate() {
+        let limits = &row["limits"];
+        validate_drive_bounds(
+            limits,
+            format_args!("control_system.controllers[{controller}].limits"),
+        )?;
+        if let Some(lines) = limits["drive_lines"].as_array() {
+            for (line, row) in lines.iter().enumerate() {
+                validate_drive_bounds(
+                    row,
+                    format_args!(
+                        "control_system.controllers[{controller}].limits.drive_lines[{line}]"
+                    ),
+                )?;
+            }
         }
     }
     if !document.get("zones").is_some_and(Value::is_object) {

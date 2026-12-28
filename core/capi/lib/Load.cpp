@@ -53,9 +53,8 @@ std::string text(const char *data, size_t size, const char *name) {
   return {bytes.data(), bytes.size()};
 }
 
-std::string text(const cqp_load_text &value, const char *name) {
-  capi::checkTextLayout(value, name);
-  return text(value.data, value.length, name);
+std::string text(cqp_load_text value, const char *name) {
+  return text(value.data, value.size, name);
 }
 
 template <typename T>
@@ -80,20 +79,17 @@ Reading readingOptions(const cqp_read_options *options) {
                   "cqp_read_options");
   result.entry = text(options->entry, "entry");
   for (const auto &definition :
-       input(options->definitions, options->definition_count, "definitions")) {
-    capi::checkFixedLayout(definition, "load definition");
+       input(options->definitions, options->definition_count, "definitions"))
     if (!result.definitions
              .emplace(text(definition.name, "definition name"),
                       text(definition.module, "definition module"))
              .second)
       throw std::invalid_argument("load: duplicate definition name");
-  }
-  for (const auto &line :
+  for (const auto &[drive, readout] :
        input(options->lines, options->line_count, "qudit lines")) {
-    capi::checkFixedLayout(line, "load qudit line");
-    if (line.drive > 1 || line.readout > 1)
+    if (drive > 1 || readout > 1)
       throw std::invalid_argument("load: qudit line flags must be 0 or 1");
-    result.lines.emplace_back(line.drive != 0, line.readout != 0);
+    result.lines.emplace_back(drive != 0, readout != 0);
   }
   return result;
 }
@@ -157,8 +153,8 @@ loader::GivenValue argument(const cqp_load_value &value) {
     break;
   case CQP_LOAD_WAVEFORM: {
     result.listed = true;
-    const auto count = capi::spanCount(value.samples, "waveform samples");
-    const auto samples = input(value.samples.data, count, "samples");
+    const auto samples =
+        input(value.samples.data, value.samples.size, "samples");
     if (!samples.empty())
       result.samples.assign(samples.begin(), samples.end());
     break;
@@ -182,37 +178,28 @@ loader::LoadFunctionInputs functionOptions(const cqp_load_options &options) {
   result.qudits = options.qudit_count;
   result.copyCalledFunctions =
       (options.flags & CQP_LOAD_COPY_CALLED_FUNCTIONS) != 0;
-  for (const auto &value :
-       input(options.values, options.value_count, "values")) {
-    capi::checkFixedLayout(value, "load value");
+  for (const auto &value : input(options.values, options.value_count, "values"))
     if (!result.values.emplace(text(value.name, "value name"), argument(value))
              .second)
       throw std::invalid_argument("load: duplicate value name");
-  }
   for (const auto &latency :
-       input(options.latencies, options.latency_count, "latencies")) {
-    capi::checkFixedLayout(latency, "load latency");
+       input(options.latencies, options.latency_count, "latencies"))
     if (!result.latencies
              .emplace(text(latency.name, "latency name"),
                       std::array{latency.minimum_ns, latency.nominal_ns,
                                  latency.maximum_ns})
              .second)
       throw std::invalid_argument("load: duplicate latency name");
-  }
   for (const auto &key : input(options.dispatch_keys,
-                               options.dispatch_key_count, "dispatch keys")) {
-    capi::checkFixedLayout(key, "load dispatch key");
+                               options.dispatch_key_count, "dispatch keys"))
     if (!result.dispatchKeys
              .emplace(text(key.name, "dispatch key name"), key.key)
              .second)
       throw std::invalid_argument("load: duplicate dispatch key name");
-  }
-  for (const auto &link :
-       input(options.link_ids, options.link_id_count, "link ids")) {
-    capi::checkFixedLayout(link, "load link ID");
-    if (!result.linkIds.emplace(link.written_id, link.device_id).second)
+  for (const auto &[written, device] :
+       input(options.link_ids, options.link_id_count, "link ids"))
+    if (!result.linkIds.emplace(written, device).second)
       throw std::invalid_argument("load: duplicate written link id");
-  }
   return result;
 }
 
@@ -276,8 +263,7 @@ void packNames(Table &out, const Source &source, Name name, Entry entry) {
   for (const auto &item : source) {
     const std::string &spelling = name(item);
     std::memcpy(nextName, spelling.c_str(), spelling.size() + 1);
-    const Row row =
-        entry(item, {sizeof(cqp_load_text), nextName, spelling.size()});
+    const Row row = entry(item, {nextName, spelling.size()});
     std::memcpy(nextEntry, &row, sizeof(row));
     nextEntry += sizeof(row);
     nextName += spelling.size() + 1;
@@ -326,7 +312,7 @@ void packClassicalDeclarations(
   char *nextDescriptor = nextRow + rowBytes;
   char *nextText = nextDescriptor + descriptorBytes;
   auto writeText = [&](const std::string &spelling) -> cqp_load_text {
-    const cqp_load_text view{sizeof(cqp_load_text), nextText, spelling.size()};
+    const cqp_load_text view{nextText, spelling.size()};
     std::memcpy(nextText, spelling.c_str(), spelling.size() + 1);
     nextText += spelling.size() + 1;
     return view;
@@ -334,14 +320,14 @@ void packClassicalDeclarations(
   auto writeDescriptors =
       [&](const std::vector<std::string> &fields) -> cqp_load_text_span {
     if (fields.empty())
-      return {sizeof(cqp_load_text_span), nullptr, 0};
+      return {};
     const auto view = reinterpret_cast<const cqp_load_text *>(nextDescriptor);
     for (const auto &field : fields) {
       const auto spelling = writeText(field);
       std::memcpy(nextDescriptor, &spelling, sizeof(spelling));
       nextDescriptor += sizeof(spelling);
     }
-    return {sizeof(cqp_load_text_span), view, fields.size()};
+    return {view, fields.size()};
   };
   for (const auto &item : source) {
     const cqp_classical_declaration row{
@@ -524,7 +510,6 @@ cqp_check_calibration_definition(const cqp_load_definition *definition,
   return capi::protect([&] {
     if (!definition)
       throw std::invalid_argument("calibration definition must be provided");
-    capi::checkFixedLayout(*definition, "calibration definition");
     if (!std::isfinite(clock_ghz) || clock_ghz <= 0)
       throw std::invalid_argument(
           "calibration clock must be finite and positive");
@@ -549,15 +534,13 @@ cqp_calibration_definition_signature(const cqp_load_definition *definition,
     *out = {};
     if (!definition)
       throw std::invalid_argument("calibration definition must be provided");
-    capi::checkFixedLayout(*definition, "calibration definition");
     auto given = input(lines, line_count, "qudit lines");
     std::vector<std::pair<bool, bool>> flags;
     flags.reserve(given.size());
-    for (const auto &line : given) {
-      capi::checkFixedLayout(line, "load qudit line");
-      if (line.drive > 1 || line.readout > 1)
+    for (const auto &[drive, readout] : given) {
+      if (drive > 1 || readout > 1)
         throw std::invalid_argument("qudit line flags must be 0 or 1");
-      flags.emplace_back(line.drive != 0, line.readout != 0);
+      flags.emplace_back(drive != 0, readout != 0);
     }
     const auto signature = definitions::signature(
         text(definition->name, "definition name"),

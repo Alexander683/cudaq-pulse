@@ -29,20 +29,16 @@ std::span<const T> entries(const T *data, size_t count, const char *name) {
     return {};
   if (!data)
     throw std::invalid_argument(std::string(name) + " must be provided");
-  if (count > static_cast<size_t>(PTRDIFF_MAX) / sizeof(T))
-    throw std::invalid_argument(std::string(name) + " is too large");
   return {data, count};
 }
 
 std::set<std::pair<bool, int64_t>>
 memoryLines(const cqp_pulse_memory_line *lines, size_t count) {
   std::set<std::pair<bool, int64_t>> selected;
-  for (const auto &line : entries(lines, count, "memory lines")) {
-    capi::checkFixedLayout(line, "memory line");
-    if (line.qudit < 0 || line.readout > 1 ||
-        !selected.emplace(line.readout != 0, line.qudit).second)
+  for (const auto &[qudit, readout] : entries(lines, count, "memory lines"))
+    if (qudit < 0 || readout > 1 ||
+        !selected.emplace(readout != 0, qudit).second)
       throw std::invalid_argument("invalid or duplicate memory line");
-  }
   return selected;
 }
 
@@ -100,18 +96,16 @@ ControllerLimitSpec nativeLimits(const cqp_controller_limits &input) {
   limits.detectorRecovery = input.detector_recovery_cycles;
   limits.feedbackLatency = input.feedback_latency_cycles;
   limits.answerTimeouts = (input.flags & CQP_LIMIT_NO_ANSWER_TIMEOUTS) == 0;
-  for (const auto &row :
+  for (const auto &[qudit, detector] :
        entries(input.detectors, input.detector_count, "detectors")) {
-    capi::checkFixedLayout(row, "detector assignment");
-    if (row.qudit < 0 || row.value < 0 ||
-        !limits.detectors.emplace(row.qudit, row.value).second)
+    if (qudit < 0 || detector < 0 ||
+        !limits.detectors.emplace(qudit, detector).second)
       throw std::invalid_argument("invalid or duplicate detector assignment");
   }
-  for (const auto &row : entries(input.detector_late, input.detector_late_count,
-                                 "detector_late")) {
-    capi::checkFixedLayout(row, "detector delay");
-    if (row.qudit < 0 || row.value < 0 ||
-        !limits.detectorLate.emplace(row.qudit, row.value).second)
+  for (const auto &[qudit, delay] : entries(
+           input.detector_late, input.detector_late_count, "detector_late")) {
+    if (qudit < 0 || delay < 0 ||
+        !limits.detectorLate.emplace(qudit, delay).second)
       throw std::invalid_argument("invalid or duplicate detector delay");
   }
   for (const char *name :
@@ -210,7 +204,6 @@ cqp_status cqp_module_check_drive_slew(cqp_module module,
                          input->sample_rate_ghz,
                          {input->max_slew_per_ns, {}}};
     for (const auto &line : entries(input->lines, input->line_count, "lines")) {
-      capi::checkFixedLayout(line, "drive slew line");
       if (!(line.max_slew_per_ns > 0))
         throw std::invalid_argument("invalid drive slew limit");
       addDriveLine(limits.bounds, line.qudit, line.place, line.line_override,
@@ -243,14 +236,11 @@ cqp_status cqp_module_check_drive_frequency_offset(
       throw capi::AbiError("cqp_drive_frequency_offset_limits is too small");
     if (!(input->max_frequency_offset_hz >= 0))
       throw std::invalid_argument("invalid drive frequency-offset limit");
-    const auto &references = input->reference_hz_by_qudit;
-    const auto count =
-        capi::spanCount(references, "qudit reference frequencies");
-    DriveFrequencyOffsetSpec limits{
-        {input->max_frequency_offset_hz, {}},
-        entries(references.data, count, "qudit reference frequencies")};
+    DriveFrequencyOffsetSpec limits{{input->max_frequency_offset_hz, {}},
+                                    entries(input->reference_hz_by_qudit.data,
+                                            input->reference_hz_by_qudit.size,
+                                            "qudit reference frequencies")};
     for (const auto &line : entries(input->lines, input->line_count, "lines")) {
-      capi::checkFixedLayout(line, "drive frequency-offset line");
       if (!(line.max_frequency_offset_hz >= 0) || std::isinf(line.reference_hz))
         throw std::invalid_argument(
             "invalid drive frequency-offset limit or reference");
@@ -285,14 +275,13 @@ cqp_module_check_coupling_voltage(cqp_module module,
       throw capi::AbiError("cqp_coupling_voltage_limits is too small");
     CouplingVoltageSpec limits;
     for (const auto &line : entries(input->lines, input->line_count, "lines")) {
-      capi::checkFixedLayout(line, "coupling voltage line");
       if (!std::isfinite(line.amplitude_per_volt) ||
           line.amplitude_per_volt == 0 || !(line.max_volts > 0) ||
           !(line.max_volts_per_ns > 0) || line.samples_num < 1 ||
           line.samples_den < 1 || line.clock_num < 1 || line.clock_den < 1)
         throw std::invalid_argument("invalid coupling voltage limit or clock");
-      const auto count = capi::spanCount(line.qudits, "coupling qudits");
-      const auto carriers = entries(line.qudits.data, count, "coupling qudits");
+      const auto carriers =
+          entries(line.qudits.data, line.qudits.size, "coupling qudits");
       std::vector<int64_t> qudits(carriers.begin(), carriers.end());
       std::sort(qudits.begin(), qudits.end());
       if (qudits.empty() || qudits.front() < 0 ||

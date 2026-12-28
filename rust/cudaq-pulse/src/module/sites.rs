@@ -190,9 +190,9 @@ fn copy_tree(raw: &sys::cqp_site_table, storage: &Buffer) -> Result<SiteTree, Er
         (
             storage.column(raw.lines, raw.line_count, OPERATION)?,
             storage.column(raw.rows, raw.row_count, OPERATION)?,
-            storage.column(raw.shifts.data, raw.shifts.count, OPERATION)?,
-            storage.column(raw.shift_present, raw.shifts.count, OPERATION)?,
-            storage.column(raw.operands.data, raw.operands.count, OPERATION)?,
+            storage.column(raw.shifts.data, raw.shifts.size, OPERATION)?,
+            storage.column(raw.shift_present, raw.shifts.size, OPERATION)?,
+            storage.column(raw.operands.data, raw.operands.size, OPERATION)?,
             storage.table_strings(raw.strings, OPERATION)?,
         )
     };

@@ -253,9 +253,8 @@ fn flatten<'a>(
 
 fn f64_span(values: &[f64]) -> sys::cqp_span_f64 {
     sys::cqp_span_f64 {
-        size: std::mem::size_of::<sys::cqp_span_f64>(),
         data: values.as_ptr(),
-        count: values.len(),
+        size: values.len(),
     }
 }
 
@@ -276,7 +275,6 @@ pub fn sample_waveform(
             node.parameters
                 .iter()
                 .map(|(name, value)| sys::cqp_waveform_parameter {
-                    size: std::mem::size_of::<sys::cqp_waveform_parameter>(),
                     name: name.as_ptr(),
                     value: *value,
                 })
@@ -287,7 +285,6 @@ pub fn sample_waveform(
         .iter()
         .zip(&params)
         .map(|(node, params)| sys::cqp_waveform_input_node {
-            size: std::mem::size_of::<sys::cqp_waveform_input_node>(),
             shape: node.shape.as_ptr(),
             name: node.name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
             parameters: params.as_ptr(),
@@ -295,9 +292,8 @@ pub fn sample_waveform(
             values: f64_span(&node.values),
             samples: f64_span(node.samples),
             children: sys::cqp_span_i64 {
-                size: std::mem::size_of::<sys::cqp_span_i64>(),
                 data: node.children.as_ptr(),
-                count: node.children.len(),
+                size: node.children.len(),
             },
         })
         .collect();

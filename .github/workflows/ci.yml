@@ -1,120 +1,137 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-name: C ABI 1.0 CPU qualification
+name: ci
 
-# This qualification branch uses the existing ci.yml dispatch entry point.
 on:
   workflow_dispatch:
+
+concurrency:
+  group: rust-wave-16-audit-combined-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: abi-1-cpu-${{ github.ref }}
-  cancel-in-progress: false
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  cpu:
-    name: C ABI 1.0 CPU (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - platform: linux-x86_64
-            runner: ubuntu-24.04
-            extension: so
-            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae # 2026.10.09-1
-          - platform: linux-aarch64
-            runner: ubuntu-24.04-arm
-            extension: so
-            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:abd1230aa9e4058a74b89d27cd14ba18c0db036d7bfe6e6f219a29ea63c24eb6 # 2026.10.09-1
-          - platform: macos-aarch64
-            runner: macos-15
-            extension: dylib
-    env:
-      ABI_CANDIDATE: 56fd10b121b5b8c0eb7d449338b32614ca314ee9
-      ABI_BASE: b53798065c8c56271a0cfc5940eafb38c972055e
-      CAPI_PLATFORM: ${{ matrix.platform }}
-      CAPI_EXTENSION: ${{ matrix.extension }}
-      CAPI_VERSION: "1.0.0"
-      CMAKE_BUILD_PARALLEL_LEVEL: "1"
-      CARGO_BUILD_JOBS: "1"
-      RUST_TEST_THREADS: "1"
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
+  schedule-calibration-controller-and-pulses:
+    name: Combined Rust parity and ABI audit (Linux CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the exact product candidate
-        run: |
-          test "$(git rev-parse HEAD^)" = "$ABI_CANDIDATE"
-          test "$(git diff --name-only "$ABI_CANDIDATE" HEAD)" = ".github/workflows/ci.yml"
-          printf 'Qualifying product commit %s\n' "$ABI_CANDIDATE"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
-      - run: uv sync --locked --only-group build
+      - run: uv sync --locked
       - uses: ./.github/actions/mlir-toolchain
+      - uses: ./.github/actions/ccache
         with:
-          unpack: ${{ runner.os == 'macOS' }}
-      - name: Build and smoke-test the Linux archive
-        if: runner.os == 'Linux'
+          step: setup
+          key: linux-x86_64-rust
+      - name: Build the C API and staged Python package
+        id: native
+        run: |
+          uv run --no-sync cmake --preset dev -DCUDAQ_PULSE_BUILD_CAPI=ON
+          uv run --no-sync cmake --build build/dev --target pulse cqp-capi-test --parallel 4
+          uv run --no-sync lit -v build/dev/test/CAPI
+          uv run --no-sync python tools/check-capi-abi.py build/dev/core/capi/libcudaq_pulse_c.so --base e0d9d8a7a96986d470c60589e1e270ef9e444f45
+      - uses: ./.github/actions/ccache
+        with:
+          step: save
+          key: linux-x86_64-rust
+      - name: Check the packed-program oracle
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         env:
-          MANYLINUX_IMAGE: ${{ matrix.image }}
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/build/dev/python
+        run: uv run --no-sync python tools/gen-rust-builder-oracle.py --check
+      - name: Recompute the Python references
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/build/dev/python
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: |
-          docker run --rm --workdir /workspace -v "$GITHUB_WORKSPACE:/workspace" \
-            --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory \
-            --env GIT_CONFIG_VALUE_0=/workspace \
-            --env CAPI_PLATFORM --env CAPI_VERSION --env CMAKE_BUILD_PARALLEL_LEVEL \
-            "$MANYLINUX_IMAGE" bash -euc '
-              export PATH="/opt/python/cp312-cp312/bin:$PATH"
-              python -m pip install "cmake>=3.30" ninja "setuptools-scm>=9"
-              bash tools/ci/build-capi-artifact.sh "$CAPI_PLATFORM" "$CAPI_VERSION"
-            '
-      - name: Build and smoke-test the macOS archive
-        if: runner.os == 'macOS'
-        run: uv run --no-sync bash tools/ci/build-capi-artifact.sh "$CAPI_PLATFORM" "$CAPI_VERSION"
-      - name: Compare native C and Rust layouts
-        run: uv run --no-sync python tools/gen-rust-bindings.py --check-layouts
-      - name: Check installed exports and run linked C and Rust tests
+          set -o pipefail
+          uv run --no-sync python -m pytest -q \
+            tests/parity/test_frontend_diagnostics.py \
+            tests/parity/test_control_display_goldens.py \
+            tests/parity/test_control_configuration_goldens.py \
+            tests/parity/test_waveform_goldens.py \
+            tests/parity/test_timing_placement_goldens.py \
+            tests/parity/test_system_model_goldens.py \
+            tests/parity/test_runtime_fixtures.py \
+            tests/parity/test_simulation_ensemble_goldens.py \
+            tests/parity/test_simulation_chevron.py \
+            tests/kernel/test_iteration.py tests/parity/test_kernel_signature.py \
+            tests/parity/test_controller_v1_goldens.py \
+            tests/runtime/test_gpu_guard.py \
+            tests/classical/test_bringup_patterns.py::test_random_index_options_match_the_shared_manifest \
+            tests/classical/test_emulation.py::test_serve_udp_matches_the_shared_loopback_packets_and_stops \
+            2>&1 | tee "$RUNNER_TEMP/rust-parity-python.log"
+      - name: Check Rust formatting
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        run: cargo fmt --all --check
+      - name: Run linked Rust diagnostics and API tests
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        working-directory: rust
         run: |
-          prefix="$(mktemp -d "$RUNNER_TEMP/cudaq-pulse-c.XXXXXXXX")"
-          tar -xzf "capi-artifacts/cudaq-pulse-c-$CAPI_VERSION-$CAPI_PLATFORM.tar.gz" -C "$prefix"
-          library="$prefix/lib/libcudaq_pulse_c.$CAPI_EXTENSION"
-          uv run --no-sync python tools/check-capi-abi.py "$library" --base "$ABI_BASE"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            install_name="$(otool -D "$library" | sed -n '2p')"
-            [[ "$install_name" == */libcudaq_pulse_c.1.dylib ]]
-          else
-            readelf -d "$library" | grep -E '\(SONAME\).*\[libcudaq_pulse_c\.so\.1\]'
-          fi
-
-          # Use the installed headers and the same archive binary for every consumer.
-          for test in version module; do
-            cc -std=c11 -UNDEBUG -Wall -Wextra -Werror -pedantic -pthread \
-              -I "$prefix/include" "test/CAPI/$test.c" -L "$prefix/lib" \
-              -Wl,-rpath,"$prefix/lib" -lcudaq_pulse_c -lm -o "$prefix/test-$test"
-            "$prefix/test-$test"
-          done
-
-          cd rust
-          export CUDAQ_PULSE_C_DIR="$prefix"
-          cargo test --locked -p cudaq-pulse --features linked-backends \
-            --lib --test wire --test target --test loader --test readout_paths \
-            --test controller_scalar_settings --test controller_memory --test controller_unroll \
-            --test scheduled_detail --test cpu_simulation --test idle_patch --test waveform_area
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          set -o pipefail
+          cargo test --locked --no-fail-fast -p cudaq-pulse --features linked-backends --lib \
+            --test module --test exposure --test gpu_runtime --test calibration_loop \
+            --test emulation --test parity_symbols --test compiler --test loader \
+            --test controller_detail_parts --test scheduled_detail --test readout_paths \
+            --test timing_display --test timeline --test host_calibration \
+            --test system_data_diagnostics --test simulation_ensemble --test simulation_chevron \
+            --test control_configuration --test controller_line_records --test system_corpus \
+            --test emulation_udp --test random_index --test static_cache \
+            --test controller_pulse_length --test controller_function_cost \
+            --test classical_callbacks --test doctor --test drift --test error_kinds \
+            --test register_target_inference --test controller_memory --test controller_unroll \
+            --test export --test simulation_iq --test export_emulation_display \
+            --test program_split --test system_component_replacements --test prelude \
+            --test transmon_calibration_selectors --test kernel_error_locations \
+            --test kernel_signature --test units --test target \
+            2>&1 | tee "$RUNNER_TEMP/rust-parity-linked.log"
+      - name: Preserve Python and linked Rust test results
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: abi-1-cpu-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
-          path: capi-artifacts/*.tar.gz
-          if-no-files-found: error
-          retention-days: 7
+          name: rust-parity-linked-results
+          path: |
+            ${{ runner.temp }}/rust-parity-python.log
+            ${{ runner.temp }}/rust-parity-linked.log
+      - name: Verify native layouts and checked-in ABI bindings
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: |
+          uv run --no-sync python tools/gen-rust-bindings.py --check-layouts
+          sudo apt-get update
+          sudo apt-get install -y libclang-18-dev
+          cargo install bindgen-cli --version 0.72.1 --locked
+          uv run --no-sync python tools/gen-rust-bindings.py --check
+      - name: Run the linked toy controller and waveform examples
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        working-directory: rust
+        run: |
+          cargo test --locked -p cudaq-pulse-examples --examples
+          cargo test --locked -p cudaq-pulse-docs-snippets --test snippets
+      - name: Use the installed versioned C API from Rust
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: |
+          export CUDAQ_PULSE_C_DIR="$RUNNER_TEMP/cqp-install"
+          export CUDAQ_PULSE_SYS_RPATH=0
+          export LD_LIBRARY_PATH="$CUDAQ_PULSE_C_DIR/lib"
+          uv run --no-sync cmake --install build/dev --prefix "$CUDAQ_PULSE_C_DIR" --component CudaqPulseCAPI
+          readelf -d "$LD_LIBRARY_PATH/libcudaq_pulse_c.so" | grep -F 'libcudaq_pulse_c.so.0.50'
+          cd rust
+          cargo run --locked -p cudaq-pulse-docs-snippets --example getting_started
+      - name: Check the strict parity inventory and documentation
+        if: ${{ !cancelled() }}
+        run: |
+          uv run --no-sync python tools/check-rust-parity.py --strict
+          uv run --no-sync python tools/docs-rust.py --check --strict

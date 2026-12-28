@@ -13,7 +13,6 @@
 #include <stdexcept>
 #include <string>
 
-namespace capi = cudaq_pulse::capi;
 using cudaq_pulse::simulation::CpuPropagator;
 using cudaq_pulse::simulation::DenseMatrix;
 
@@ -28,10 +27,9 @@ std::span<const T> input(const T *data, size_t count, const char *name) {
   return {data, count};
 }
 
-DenseMatrix matrix(const cqp_span_complex_f64 &span, const char *name) {
+DenseMatrix matrix(cqp_span_complex_f64 span, const char *name) {
   DenseMatrix result;
-  const auto count = capi::spanCount(span, name);
-  const auto data = input(span.data, count, name);
+  const auto data = input(span.data, span.size, name);
   result.reserve(data.size());
   for (const auto &[real, imaginary] : data)
     result.emplace_back(real, imaginary);
@@ -57,8 +55,7 @@ cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
           "CPU simulation supports registers with one to four levels");
     if (!result || result_count < dim * dim)
       throw std::invalid_argument("CPU simulation result span is too small");
-    if (capi::spanCount(inputs->initial_density, "initial density") !=
-        dim * dim)
+    if (inputs->initial_density.size != dim * dim)
       throw std::invalid_argument("CPU simulation requires one density matrix");
 
     DenseMatrix state = matrix(inputs->initial_density, "initial density");
@@ -72,10 +69,8 @@ cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
         matrix(inputs->drive_operators, "drive operator"));
     for (const auto &interval :
          input(inputs->intervals, inputs->interval_count, "interval")) {
-      capi::checkFixedLayout(interval, "simulation interval");
-      const auto count = capi::spanCount(interval.coefficients, "coefficients");
-      auto coefficients =
-          input(interval.coefficients.data, count, "coefficient");
+      auto coefficients = input(interval.coefficients.data,
+                                interval.coefficients.size, "coefficient");
       DenseMatrix map;
       switch (interval.kind) {
       case CQP_CPU_CONSTANT:

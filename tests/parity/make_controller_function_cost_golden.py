@@ -55,6 +55,11 @@ def estimate(value: int) -> int:
     return value
 
 
+@pulse.classical(max_latency_ns=85, link=9)
+def has_signal(value: int) -> bool:
+    return value > 7
+
+
 @pulse.kernel
 def two_calls(q):
     first = accumulate.submit(5)
@@ -96,6 +101,26 @@ def profile(cost):
         "uses": {operation.value: source for operation, source in cost.uses.items()},
         "total": cost.total,
         "runs_on_processor": cost.runs_on_processor,
+    }
+
+
+def standalone_usage(usage):
+    return {
+        key: getattr(usage, key)
+        for key in (
+            "function",
+            "link",
+            "op_count",
+            "unrolled",
+            "state_bytes",
+            "request_bytes",
+            "answer_bytes",
+            "compute_cycles",
+            "compute_ns",
+            "max_latency_ns",
+            "calls_per_shot",
+            "slack_ns",
+        )
     }
 
 
@@ -318,20 +343,17 @@ def main():
             },
             "exceeded": exceeded,
             "static_exceeded": [limit for limit in exceeded if limit["limit"] not in traffic],
-            "cost": {
-                key: getattr(usage, key)
-                for key in (
-                    "op_count",
-                    "unrolled",
-                    "state_bytes",
-                    "compute_cycles",
-                    "compute_ns",
-                    "slack_ns",
-                )
-            },
+            "cost": standalone_usage(usage),
         }
+    processor = pulse.Processor(links=(9,))
+    usage = processor.usage(has_signal)
     data = {
         "cases": cases,
+        "standalone_without_clock": {
+            "processor": processor.as_dict(),
+            "profile": profile(usage.cost),
+            "cost": standalone_usage(usage),
+        },
         "dynamic_profile": profile(pulse.Processor().usage(dynamic).cost),
         "feasibility": feasibility_cases(system),
         "mixed_report": mixed_report(system),

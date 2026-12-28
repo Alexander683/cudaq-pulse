@@ -98,6 +98,7 @@ pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
     /// The requested named line does not reach the carrier.
+    #[doc = include_str!("../python_links/BuildError/UnknownNamedLine.md")]
     UnknownNamedLine(String),
     /// A classical argument has a different element count than its declaration.
     ClassicalArgumentLength {
@@ -1434,6 +1435,18 @@ impl<'a> Kernel<'a> {
     /// Numeric parameters in declaration order.
     pub fn parameters(&self) -> &[ParameterInfo] {
         &self.parameters
+    }
+
+    /// Borrow the named runtime numeric arguments in declaration order.
+    pub fn runtime_parameter_names(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.parameters
+            .iter()
+            .map(|parameter| parameter.name.as_ref())
+    }
+
+    /// Number of physical carrier bindings required by the recorded runtime slots.
+    pub const fn runtime_qudit_count(&self) -> i64 {
+        self.slot_count
     }
 
     /// Unit warnings captured while recording the kernel.

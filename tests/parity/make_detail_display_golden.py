@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Capture the Python representation of a schedule with a probe and tone update."""
+"""Capture Python schedule representations with concrete and runtime pulse values."""
 
 import json
 from pathlib import Path
@@ -35,6 +35,29 @@ def snapshot(qudit):
     acquire(signal, 4, square(8, 1.0), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
 
 
+@pulse.classical(max_latency_ns=20)
+def gain() -> float:
+    return 0.125
+
+
+@pulse.kernel
+def symbolic_snapshot(qudit):
+    line = get_drive_line(qudit)
+    offset = gain.submit().result() + 0.125
+    shift_phase(line.tone, offset * 2.0)
+    drive(line, square(40, offset * 0.25))
+    drive(line, square(40, offset * offset + 0.25))
+    drive(line, gaussian(40, offset * 0.125, 8.0) + square(40, 0.05))
+
+
+def display_cases(detail):
+    return {
+        "detail": repr(detail),
+        "events": [repr(event) for event in detail.events],
+        "acquisitions": [repr(window) for window in detail.acquisitions],
+    }
+
+
 def fixture():
     source = {
         "format": "cudaq-pulse.system/1",
@@ -52,14 +75,13 @@ def fixture():
         ],
     }
     system = pulse.QuantumSystem.from_dict(source)
-    compiled = pulse.compile(snapshot, quantum_system=system, schedule="asap")
-    lowered = compiled.lower(system.qudits[0])
-    detail = lowered.detail()
+    qudit = system.qudits[0]
+    concrete = pulse.compile(snapshot, quantum_system=system, schedule="asap").lower(qudit)
+    symbolic = pulse.compile(symbolic_snapshot, quantum_system=system, schedule="asap").lower(qudit)
     return {
         "system": source,
-        "detail": repr(detail),
-        "events": [repr(event) for event in detail.events],
-        "acquisitions": [repr(window) for window in detail.acquisitions],
+        **display_cases(concrete.detail()),
+        "symbolic": display_cases(symbolic.detail()),
     }
 
 

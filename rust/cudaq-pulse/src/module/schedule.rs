@@ -298,7 +298,6 @@ impl Module {
             .map(|wait| {
                 let (line_kind, qudit) = wait.line.native();
                 sys::cqp_result_wait {
-                    size: mem::size_of::<sys::cqp_result_wait>(),
                     readout_operation: wait.readout_operation,
                     line_kind,
                     qudit,
@@ -425,7 +424,6 @@ impl Module {
         let rows: Vec<_> = defaults
             .iter()
             .map(|(name, cycles)| sys::cqp_calibration_length {
-                size: mem::size_of::<sys::cqp_calibration_length>(),
                 name: name.as_ptr(),
                 cycles: *cycles,
             })
@@ -442,9 +440,8 @@ impl Module {
             size: mem::size_of::<sys::cqp_kernel_definition_options>(),
             name: name.as_ptr(),
             returned_readouts: sys::cqp_span_i64 {
-                size: mem::size_of::<sys::cqp_span_i64>(),
                 data: returned_readouts.as_ptr(),
-                count: returned_readouts.len(),
+                size: returned_readouts.len(),
             },
             length_defaults: rows.as_ptr(),
             length_default_count: rows.len(),
@@ -486,14 +483,12 @@ impl Module {
     /// Bind numeric arguments and fold a copy before scheduling its durations.
     pub fn specialize(&self, floats: &[f64], integers: &[i64]) -> Result<Self, Error> {
         let real = sys::cqp_span_f64 {
-            size: mem::size_of::<sys::cqp_span_f64>(),
             data: floats.as_ptr(),
-            count: floats.len(),
+            size: floats.len(),
         };
         let integer = sys::cqp_span_i64 {
-            size: mem::size_of::<sys::cqp_span_i64>(),
             data: integers.as_ptr(),
-            count: integers.len(),
+            size: integers.len(),
         };
         let mut out = ptr::null_mut();
         // SAFETY: The module and both slices stay live through the call.
@@ -564,14 +559,12 @@ impl Module {
         readout_frequencies_hz: &[f64],
     ) -> Result<Self, Error> {
         let real = sys::cqp_span_f64 {
-            size: mem::size_of::<sys::cqp_span_f64>(),
             data: floats.as_ptr(),
-            count: floats.len(),
+            size: floats.len(),
         };
         let integer = sys::cqp_span_i64 {
-            size: mem::size_of::<sys::cqp_span_i64>(),
             data: integers.as_ptr(),
-            count: integers.len(),
+            size: integers.len(),
         };
         let placement = qudit_placement(carriers, drive_frequencies_hz, readout_frequencies_hz);
         let mut out = ptr::null_mut();
@@ -626,19 +619,16 @@ fn qudit_placement(
     sys::cqp_qudit_placement {
         size: mem::size_of::<sys::cqp_qudit_placement>(),
         carriers: sys::cqp_span_i64 {
-            size: mem::size_of::<sys::cqp_span_i64>(),
             data: carriers.as_ptr(),
-            count: carriers.len(),
+            size: carriers.len(),
         },
         drive_frequencies_hz: sys::cqp_span_f64 {
-            size: mem::size_of::<sys::cqp_span_f64>(),
             data: drive_frequencies_hz.as_ptr(),
-            count: drive_frequencies_hz.len(),
+            size: drive_frequencies_hz.len(),
         },
         readout_frequencies_hz: sys::cqp_span_f64 {
-            size: mem::size_of::<sys::cqp_span_f64>(),
             data: readout_frequencies_hz.as_ptr(),
-            count: readout_frequencies_hz.len(),
+            size: readout_frequencies_hz.len(),
         },
     }
 }
@@ -699,7 +689,7 @@ fn copy_event_table(raw: &sys::cqp_event_table, storage: &Buffer) -> Result<Even
             storage.column(raw.shift_offsets, offset_count, OPERATION)?,
             storage.column(raw.call_line_offsets, offset_count, OPERATION)?,
             storage.column(raw.definitions, raw.definition_count, OPERATION)?,
-            storage.column(raw.qudits_by_line.data, raw.qudits_by_line.count, OPERATION)?,
+            storage.column(raw.qudits_by_line.data, raw.qudits_by_line.size, OPERATION)?,
             storage.table_strings(raw.strings, OPERATION)?,
         )
     };

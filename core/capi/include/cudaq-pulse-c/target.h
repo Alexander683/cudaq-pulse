@@ -19,13 +19,11 @@ extern "C" {
 #define CQP_CONTROL_PER_CONTROLLER_LINK 1U
 
 typedef struct {
-  size_t size;
   const char *data;
-  size_t length;
+  size_t size;
 } cqp_control_text;
 
 typedef struct {
-  size_t size;
   uint8_t kind;
   int64_t qudit;
   int64_t owner;
@@ -34,13 +32,11 @@ typedef struct {
 } cqp_control_line_input;
 
 typedef struct {
-  size_t size;
   int64_t controller;
   int64_t latency_cycles;
 } cqp_control_peer_input;
 
 typedef struct {
-  size_t size;
   int64_t grid_cycles;
   int64_t clock_ratio_numerator;
   int64_t clock_ratio_denominator;
@@ -53,14 +49,12 @@ typedef struct {
 } cqp_control_controller_input;
 
 typedef struct {
-  size_t size;
   int64_t controller;
   double duration_ns;
   cqp_control_text name;
 } cqp_control_program_limit_input;
 
 typedef struct {
-  size_t size;
   int64_t id;
   double fixed_ns;
   double bytes_per_ns;
@@ -89,18 +83,16 @@ typedef struct {
   size_t used_link_count;
   const cqp_control_link_input *links;
   size_t link_count;
-  /* For an unclocked system, an optional nonnegative alignment tolerance
-   * in each controller's own cycles, in index order.
+  /* Optional ABI 0.10 field. For an unclocked system, one nonnegative
+   * alignment tolerance in each controller's own cycles, in index order.
    * An empty span disables the unclocked alignment check. */
   cqp_span_i64 unclocked_alignment_tolerances;
 } cqp_control_system_input;
 
-/* Set the request's version and set size to sizeof(record) for the request,
- * each supplied row and each name. Name length counts UTF-8 bytes. Omit a
- * name with an all-zero record. The input carries derived scheduler
- * facts, with clocks and delays in the units of the named field. The library
- * derives the exact MLIR program clock period from clock_ghz and commits the
- * Pulse and Classical attributes together. Unlisted used links take native
+/* Set size and version. The input carries derived scheduler facts, with
+ * clocks and delays in the units of the named field. The library derives
+ * the exact MLIR program clock period from clock_ghz and commits the Pulse
+ * and Classical attributes together. Unlisted used links take native
  * default costs. Input buffers are borrowed only for this call. */
 CQP_API cqp_status cqp_control_system_attributes(
     cqp_module module, const cqp_control_system_input *input);

@@ -20,12 +20,9 @@ typedef struct {
   double imaginary;
 } cqp_complex_f64;
 
-/* A span of complex scalars uses the same size and count rules as
- * cqp_span_i64 and cqp_span_f64. */
 typedef struct {
-  size_t size;
   const cqp_complex_f64 *data;
-  size_t count;
+  size_t size;
 } cqp_span_complex_f64;
 
 typedef enum {
@@ -34,7 +31,6 @@ typedef enum {
 } cqp_cpu_interval_kind;
 
 typedef struct {
-  size_t size;
   cqp_cpu_interval_kind kind;
   /* Total duration for a constant interval, step size for sampled RK4. */
   double time_ns;
@@ -60,16 +56,14 @@ typedef struct {
   size_t interval_count;
 } cqp_cpu_simulation;
 
-/* Propagate one density matrix through the supplied dense intervals. Set
- * size to sizeof(record) for the simulation input and each interval. The
- * caller owns all inputs and a result array of at least dimension squared
+/* Propagate one density matrix through the supplied dense intervals.
+ * The caller owns all inputs and a result span of at least dimension squared
  * elements. The library writes the final row-major density on success. */
 CQP_API cqp_status cqp_simulate_cpu(const cqp_cpu_simulation *inputs,
                                     cqp_complex_f64 *result,
                                     size_t result_count);
 
 typedef struct {
-  size_t size;
   double start_ns;
   double end_ns;
 } cqp_cpu_window;
@@ -107,7 +101,6 @@ typedef struct {
 } cqp_exchange_coupling;
 
 typedef struct {
-  size_t size;
   double amplitude;
   double frequency_hz;
   double anharmonicity_hz;
@@ -117,9 +110,7 @@ typedef struct {
   size_t size;
   int64_t carrier;
   /* Strictly increasing finite amplitude samples spanning zero and every
-   * played amplitude. Initialize each point's size to
-   * sizeof(cqp_flux_tuning_point). Values are linearly interpolated
-   * and referred to zero. */
+   * played amplitude. Values are linearly interpolated and referred to zero. */
   const cqp_flux_tuning_point *points;
   size_t point_count;
 } cqp_flux_tuning;
@@ -146,8 +137,7 @@ typedef struct {
   cqp_span_f64 t1_ns;
   cqp_span_f64 t2_ns;
   cqp_span_f64 drive_scale_rad_per_ns;
-  /* An optional interval. Set its size to sizeof(cqp_cpu_window).
-   * If absent, use the lowered schedule bounds. */
+  /* An optional interval. If absent, use the lowered schedule bounds. */
   const cqp_cpu_window *window;
   /* A path entry is [readout index, loop iterations..., outcome]. */
   const cqp_span_i64 *path;
@@ -257,8 +247,6 @@ CQP_API cqp_status cqp_module_next_measurement(cqp_module module,
                                                size_t path_count,
                                                cqp_measurement_stop *out);
 
-/* Fixed layout for the ABI major because cqp_classical_call_iq_stop
- * embeds this record. */
 typedef struct {
   size_t size;
   /* All views point into storage. Free it with cqp_buffer_free. */
@@ -291,8 +279,6 @@ typedef struct {
   cqp_span_i64 iteration;
 } cqp_classical_iq_input;
 
-/* Fixed layout for the ABI major because cqp_classical_call_iq_stop
- * embeds this record. */
 typedef struct {
   double minimum_ns;
   double nominal_ns;
@@ -310,8 +296,7 @@ typedef struct {
   cqp_classical_call_stop call;
   const cqp_classical_iq_input *iq_inputs;
   size_t iq_count;
-  /* When the caller provides this field, bounded timeout calls can
-   * also be reported. */
+  /* ABI 0.20. Also reports calls that have a timeout if provided. */
   cqp_classical_call_timing timing;
 } cqp_classical_call_iq_stop;
 

@@ -175,7 +175,6 @@ impl ControllerSlew {
             .iter()
             .zip(&names)
             .map(|(line, name)| sys::cqp_drive_slew_line {
-                size: mem::size_of::<sys::cqp_drive_slew_line>(),
                 qudit: line.qudit,
                 place: line.place,
                 output: line.output,
@@ -235,7 +234,6 @@ impl ControllerFrequencyOffset {
             .iter()
             .zip(&names)
             .map(|(line, name)| sys::cqp_drive_frequency_offset_line {
-                size: mem::size_of::<sys::cqp_drive_frequency_offset_line>(),
                 qudit: line.qudit,
                 place: line.place,
                 max_frequency_offset_hz: line.maximum,
@@ -248,9 +246,8 @@ impl ControllerFrequencyOffset {
             size: mem::size_of::<sys::cqp_drive_frequency_offset_limits>(),
             max_frequency_offset_hz: self.0.maximum,
             reference_hz_by_qudit: sys::cqp_span_f64 {
-                size: mem::size_of::<sys::cqp_span_f64>(),
                 data: references_hz.as_ptr(),
-                count: references_hz.len(),
+                size: references_hz.len(),
             },
             lines: lines.as_ptr(),
             line_count: lines.len(),

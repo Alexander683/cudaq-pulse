@@ -98,47 +98,20 @@ impl<'a> LoadOptions<'a> {
 
 fn text(value: &str) -> sys::cqp_load_text {
     sys::cqp_load_text {
-        size: mem::size_of::<sys::cqp_load_text>(),
         data: value.as_ptr().cast(),
-        length: value.len(),
+        size: value.len(),
     }
-}
-
-pub(crate) fn load_definition(name: &str, module: &str) -> sys::cqp_load_definition {
-    sys::cqp_load_definition {
-        size: mem::size_of::<sys::cqp_load_definition>(),
-        name: text(name),
-        module: text(module),
-    }
-}
-
-// SAFETY: The native text view refers to initialized bytes in storage.
-unsafe fn load_text_bytes<'a>(
-    storage: &'a Buffer,
-    text: sys::cqp_load_text,
-    operation: &'static str,
-) -> Result<&'a [u8], Error> {
-    if text.size != mem::size_of::<sys::cqp_load_text>() {
-        return Err(Error::InvalidNativeOutput {
-            operation,
-            reason: "a loader text record has the wrong size",
-        });
-    }
-    // SAFETY: The caller guarantees the bytes were initialized by the library.
-    unsafe { storage.column(text.data.cast::<u8>(), text.length, operation) }
 }
 
 fn load_value(name: &str, value: LoadValue<'_>) -> sys::cqp_load_value {
     let mut row = sys::cqp_load_value {
-        size: mem::size_of::<sys::cqp_load_value>(),
         name: text(name),
         kind: sys::CQP_LOAD_FLOAT,
         floating: 0.0,
         integer: 0,
         samples: sys::cqp_span_f64 {
-            size: mem::size_of::<sys::cqp_span_f64>(),
             data: ptr::null(),
-            count: 0,
+            size: 0,
         },
     };
     match value {
@@ -150,9 +123,8 @@ fn load_value(name: &str, value: LoadValue<'_>) -> sys::cqp_load_value {
         LoadValue::WaveformSamples(samples) => {
             row.kind = sys::CQP_LOAD_WAVEFORM;
             row.samples = sys::cqp_span_f64 {
-                size: mem::size_of::<sys::cqp_span_f64>(),
                 data: samples.as_ptr(),
-                count: samples.len(),
+                size: samples.len(),
             };
         }
     }
@@ -165,13 +137,15 @@ impl ReadOptions<'_> {
             .definitions
             .into_iter()
             .flatten()
-            .map(|(name, module)| load_definition(name, module))
+            .map(|(name, module)| sys::cqp_load_definition {
+                name: text(name),
+                module: text(module),
+            })
             .collect::<Vec<_>>();
         let lines = self
             .lines
             .iter()
             .map(|&(drive, readout)| sys::cqp_load_qudit_lines {
-                size: mem::size_of::<sys::cqp_load_qudit_lines>(),
                 drive: drive.into(),
                 readout: readout.into(),
             })
@@ -240,7 +214,6 @@ impl Module {
             .iter()
             .map(
                 |&(name, [minimum_ns, nominal_ns, maximum_ns])| sys::cqp_load_latency {
-                    size: mem::size_of::<sys::cqp_load_latency>(),
                     name: text(name),
                     minimum_ns,
                     nominal_ns,
@@ -252,7 +225,6 @@ impl Module {
             .dispatch_keys
             .iter()
             .map(|&(name, key)| sys::cqp_load_dispatch_key {
-                size: mem::size_of::<sys::cqp_load_dispatch_key>(),
                 name: text(name),
                 key,
             })
@@ -261,7 +233,6 @@ impl Module {
             .link_ids
             .iter()
             .map(|&(written_id, device_id)| sys::cqp_load_link_id {
-                size: mem::size_of::<sys::cqp_load_link_id>(),
                 written_id,
                 device_id,
             })
@@ -315,7 +286,7 @@ impl Module {
         let rows = unsafe { storage.column(out.declarations, out.count, OPERATION)? };
         let spelling = |text: sys::cqp_load_text| -> Result<String, Error> {
             // SAFETY: Each spelling is an initialized byte string in the buffer.
-            let bytes = unsafe { load_text_bytes(&storage, text, OPERATION)? };
+            let bytes = unsafe { storage.column(text.data.cast::<u8>(), text.size, OPERATION)? };
             str::from_utf8(bytes)
                 .map(str::to_owned)
                 .map_err(|_| Error::InvalidNativeOutput {
@@ -324,14 +295,8 @@ impl Module {
                 })
         };
         let descriptors = |span: sys::cqp_load_text_span| -> Result<Vec<String>, Error> {
-            if span.size != mem::size_of::<sys::cqp_load_text_span>() {
-                return Err(Error::InvalidNativeOutput {
-                    operation: OPERATION,
-                    reason: "a descriptor span has the wrong record size",
-                });
-            }
             // SAFETY: Each descriptor span contains initialized views in the buffer.
-            let fields = unsafe { storage.column(span.data, span.count, OPERATION)? };
+            let fields = unsafe { storage.column(span.data, span.size, OPERATION)? };
             fields.iter().copied().map(spelling).collect()
         };
         rows.iter()
@@ -368,7 +333,9 @@ impl Module {
         rows.iter()
             .map(|row| {
                 // SAFETY: Each name is an initialized byte string in the same buffer.
-                let name = unsafe { load_text_bytes(&storage, row.name, OPERATION)? };
+                let name = unsafe {
+                    storage.column(row.name.data.cast::<u8>(), row.name.size, OPERATION)?
+                };
                 let name = str::from_utf8(name).map_err(|_| Error::InvalidNativeOutput {
                     operation: OPERATION,
                     reason: "argument name is not UTF-8",
@@ -413,7 +380,7 @@ impl Module {
         rows.iter()
             .map(|row| {
                 // SAFETY: Each name is an initialized byte string in the same buffer.
-                let name = unsafe { load_text_bytes(&storage, *row, OPERATION)? };
+                let name = unsafe { storage.column(row.data.cast::<u8>(), row.size, OPERATION)? };
                 str::from_utf8(name)
                     .map(str::to_owned)
                     .map_err(|_| Error::InvalidNativeOutput {

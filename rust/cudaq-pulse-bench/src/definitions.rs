@@ -164,7 +164,6 @@ mod tests {
             .iter()
             .zip(&default_names)
             .map(|(&(_, cycles), name)| sys::cqp_calibration_length {
-                size: size_of::<sys::cqp_calibration_length>(),
                 name: name.as_ptr(),
                 cycles,
             })
@@ -181,9 +180,8 @@ mod tests {
             size: size_of::<sys::cqp_kernel_definition_options>(),
             name: name.as_ptr(),
             returned_readouts: sys::cqp_span_i64 {
-                size: size_of::<sys::cqp_span_i64>(),
                 data: readouts.as_ptr(),
-                count: readouts.len(),
+                size: readouts.len(),
             },
             length_defaults: length_defaults.as_ptr(),
             length_default_count: length_defaults.len(),

@@ -23,19 +23,14 @@ typedef struct {
   size_t size;
 } cqp_buffer;
 
-/* Set size to sizeof(record). Count is in elements. An optional input span
- * can be omitted with an all-zero record. Returned spans carry their
- * record size even when empty. */
 typedef struct {
-  size_t size;
   const int64_t *data;
-  size_t count;
+  size_t size;
 } cqp_span_i64;
 
 typedef struct {
-  size_t size;
   const double *data;
-  size_t count;
+  size_t size;
 } cqp_span_f64;
 
 typedef enum {

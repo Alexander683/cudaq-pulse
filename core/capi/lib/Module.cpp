@@ -17,6 +17,7 @@
 #include "Handle.h"
 #include "Loader.h"
 #include "Lowering.h"
+#include "MainFunction.h"
 #include "Module.h"
 #include "Packed.h"
 #include "PassPipeline.h"
@@ -99,15 +100,7 @@ template <typename T>
 std::span<const T> inputSpan(const T *data, size_t count, const char *name) {
   if (!count)
     return {};
-  if (count > static_cast<size_t>(PTRDIFF_MAX) / sizeof(T))
-    throw std::invalid_argument(std::string(name) + " is too large");
   return {&require(data, name), count};
-}
-
-template <typename Span>
-auto inputSpan(const Span &span, const char *name) {
-  const size_t count = capi::spanCount(span, name);
-  return inputSpan(span.data, count, name);
 }
 
 std::vector<std::string> strings(const char *const *data, size_t count,
@@ -1435,9 +1428,11 @@ static cqp_status scheduleModule(cqp_module module,
     std::lock_guard guard(handle.mutex);
     handle.clearCachedModuleState();
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
-    if (handle.decoded.kernelCalls ||
-        (main && main->hasAttr("pulse.loaded_entry"))) {
+    auto hasLoadedEntry = [&] {
+      auto main = mainFunction(ir);
+      return main && main->hasAttr("pulse.loaded_entry");
+    };
+    if (handle.decoded.kernelCalls || hasLoadedEntry()) {
       scheduleDefinitions(handle, opts, placed);
       return;
     }
@@ -1476,7 +1471,6 @@ cqp_status cqp_module_with_result_waits(cqp_module module,
     auto &handle = require(module, "module");
     std::map<int64_t, std::vector<int64_t>> byReadout;
     for (const auto &wait : inputSpan(waits, wait_count, "waits")) {
-      capi::checkFixedLayout(wait, "result wait");
       if (wait.readout_operation < 0 || wait.qudit < -1 || wait.cycles < 0 ||
           wait.cycles > pulse::kScheduleCycleLimit ||
           (wait.line_kind != CQP_RESULT_WAIT_DRIVE &&
@@ -1542,13 +1536,11 @@ cqp_status cqp_module_program_window(cqp_module module, int64_t start_cycles,
           "a program window restart must be finite and nonnegative");
     std::map<int64_t, double> phases;
     for (const auto &phase :
-         inputSpan(gap_phases, gap_phase_count, "gap_phases")) {
-      capi::checkFixedLayout(phase, "program window gap phase");
+         inputSpan(gap_phases, gap_phase_count, "gap_phases"))
       if (phase.tone < 0 || !std::isfinite(phase.phase_rad) ||
           !phases.try_emplace(phase.tone, phase.phase_rad).second)
         throw InvalidValue("program window gap phases need distinct tone "
                            "indices and finite phases");
-    }
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
     std::string error;
@@ -1602,7 +1594,8 @@ public:
     symbolicGuard = std::unique_lock(symbolic.mutex, std::defer_lock);
     std::lock(concreteGuard, symbolicGuard);
     const char *id = &require(role->program_id, "program ID");
-    auto carriers = inputSpan(role->slot_carriers, "slot carriers");
+    auto carriers = inputSpan(role->slot_carriers.data,
+                              role->slot_carriers.size, "slot carriers");
     if (!*id ||
         llvm::any_of(carriers, [](int64_t carrier) { return carrier < 0; }))
       throw InvalidValue(
@@ -1611,7 +1604,6 @@ public:
     std::set<int64_t> slots;
     for (const auto &symbol :
          inputSpan(role->symbols, role->symbol_count, "symbols")) {
-      capi::checkFixedLayout(symbol, "controller export symbol");
       const char *name = &require(symbol.name, "symbol name");
       const char *parameter = &require(symbol.parameter, "symbol parameter");
       if (!*name || !*parameter || symbol.position < -1 ||
@@ -1677,12 +1669,16 @@ static cqp_status exportControllerV1(cqp_module module,
           "cqp_export_options is smaller than this ABI requires");
     const auto *systemName = &require(input.quantum_system, "quantum_system");
     const auto *schedule = &require(input.schedule, "schedule");
-    auto qudits = inputSpan(input.qudits, "qudits");
-    auto drive = inputSpan(input.drive_frequencies_hz, "drive_frequencies_hz");
+    auto qudits = inputSpan(input.qudits.data, input.qudits.size, "qudits");
+    auto drive =
+        inputSpan(input.drive_frequencies_hz.data,
+                  input.drive_frequencies_hz.size, "drive_frequencies_hz");
     auto readout =
-        inputSpan(input.readout_frequencies_hz, "readout_frequencies_hz");
+        inputSpan(input.readout_frequencies_hz.data,
+                  input.readout_frequencies_hz.size, "readout_frequencies_hz");
     auto depletion =
-        inputSpan(input.readout_depletion_ns, "readout_depletion_ns");
+        inputSpan(input.readout_depletion_ns.data,
+                  input.readout_depletion_ns.size, "readout_depletion_ns");
     ControllerExportSource source(handle, role, drive, readout);
     const auto *provenance = source.role();
     auto ir = *handle.decoded.module;
@@ -1821,7 +1817,8 @@ cqp_status cqp_export_emulator(cqp_module module,
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     auto depletion =
-        inputSpan(input.readout_depletion_ns, "readout_depletion_ns");
+        inputSpan(input.readout_depletion_ns.data,
+                  input.readout_depletion_ns.size, "readout_depletion_ns");
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
     if (auto fn = ir.lookupSymbol<mlir::func::FuncOp>("main");
@@ -1908,12 +1905,16 @@ static cqp_status exportControllerV2(cqp_module module,
           "cqp_export_options is smaller than this ABI requires");
     const auto *systemName = &require(input.quantum_system, "quantum_system");
     const auto *schedule = &require(input.schedule, "schedule");
-    auto qudits = inputSpan(input.qudits, "qudits");
-    auto drive = inputSpan(input.drive_frequencies_hz, "drive_frequencies_hz");
+    auto qudits = inputSpan(input.qudits.data, input.qudits.size, "qudits");
+    auto drive =
+        inputSpan(input.drive_frequencies_hz.data,
+                  input.drive_frequencies_hz.size, "drive_frequencies_hz");
     auto readout =
-        inputSpan(input.readout_frequencies_hz, "readout_frequencies_hz");
+        inputSpan(input.readout_frequencies_hz.data,
+                  input.readout_frequencies_hz.size, "readout_frequencies_hz");
     auto depletion =
-        inputSpan(input.readout_depletion_ns, "readout_depletion_ns");
+        inputSpan(input.readout_depletion_ns.data,
+                  input.readout_depletion_ns.size, "readout_depletion_ns");
     ControllerExportSource source(handle, role, drive, readout);
     const auto *provenance = source.role();
     auto ir = *handle.decoded.module;
@@ -2031,35 +2032,32 @@ cqp_status cqp_sample_waveform(const cqp_waveform_input_node *nodes,
       throw InvalidValue("waveform tree is empty");
     std::vector<Value> trees;
     trees.reserve(source.size());
-    auto array = [](std::span<const double> data) {
+    auto array = [](cqp_span_f64 slice, const char *name) {
       Value::Array values;
-      for (double value : data)
+      for (double value : inputSpan(slice.data, slice.size, name))
         values.emplace_back(value);
       return values;
     };
     for (const auto &node : source) {
-      capi::checkFixedLayout(node, "waveform node");
       Value item = Value::Object{{"shape", &require(node.shape, "shape")}};
       if (node.name)
         item.set("name", Value(node.name));
       if (node.parameter_count) {
         Value::Object parameters;
         for (const auto &parameter :
-             inputSpan(node.parameters, node.parameter_count, "parameters")) {
-          capi::checkFixedLayout(parameter, "waveform parameter");
+             inputSpan(node.parameters, node.parameter_count, "parameters"))
           parameters.emplace_back(&require(parameter.name, "parameter name"),
                                   Value(parameter.value));
-        }
         item.set("params", std::move(parameters));
       }
-      if (auto values = inputSpan(node.values, "values"); !values.empty())
-        item.set("values", array(values));
-      if (auto samples = inputSpan(node.samples, "samples"); !samples.empty())
-        item.set("samples", array(samples));
-      const auto childIndices = inputSpan(node.children, "children");
-      if (!childIndices.empty()) {
+      if (node.values.size)
+        item.set("values", array(node.values, "values"));
+      if (node.samples.size)
+        item.set("samples", array(node.samples, "samples"));
+      if (node.children.size) {
         Value::Array children;
-        for (int64_t child : childIndices) {
+        for (int64_t child :
+             inputSpan(node.children.data, node.children.size, "children")) {
           if (child < 0 || static_cast<size_t>(child) >= trees.size())
             throw InvalidValue("waveform child is not earlier than its parent");
           if (std::holds_alternative<std::monostate>(trees[child].data))
@@ -2211,7 +2209,8 @@ static cqp_status bindClassicalCall(cqp_module module, int64_t index,
     auto &result = require(out, "out");
     result = nullptr;
     auto &handle = require(module, "module");
-    const auto numbers = inputSpan(values, "classical answers");
+    const auto numbers =
+        inputSpan(values.data, values.size, "classical answers");
     std::lock_guard guard(handle.mutex);
     result = derivedModule(
         handle,
@@ -2238,8 +2237,9 @@ cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
     auto &result = require(out, "out");
     result = nullptr;
     auto &handle = require(module, "module");
-    const auto real = inputSpan(floats, "floating values");
-    const auto integer = inputSpan(integers, "integer values");
+    const auto real = inputSpan(floats.data, floats.size, "floating values");
+    const auto integer =
+        inputSpan(integers.data, integers.size, "integer values");
     std::lock_guard guard(handle.mutex);
     result = derivedModule(
         handle, specializeModuleArguments(*handle.decoded.module,
@@ -2256,10 +2256,14 @@ quditPlacement(const cqp_qudit_placement *placement) {
       CQP_ABI_SIZE_THROUGH(cqp_qudit_placement, readout_frequencies_hz))
     throw capi::AbiError(
         "cqp_qudit_placement is smaller than the ABI requires");
-  const auto carriers = inputSpan(input.carriers, "carriers");
-  const auto drive = inputSpan(input.drive_frequencies_hz, "drive frequencies");
+  const auto carriers =
+      inputSpan(input.carriers.data, input.carriers.size, "carriers");
+  const auto drive =
+      inputSpan(input.drive_frequencies_hz.data,
+                input.drive_frequencies_hz.size, "drive frequencies");
   const auto readout =
-      inputSpan(input.readout_frequencies_hz, "readout frequencies");
+      inputSpan(input.readout_frequencies_hz.data,
+                input.readout_frequencies_hz.size, "readout frequencies");
   return {{carriers.data(), carriers.size()},
           {drive.data(), drive.size()},
           {readout.data(), readout.size()}};
@@ -2300,8 +2304,9 @@ cqp_status cqp_module_specialize_placed(cqp_module module, cqp_span_f64 floats,
     auto &result = require(out, "out");
     result = nullptr;
     auto &handle = require(module, "module");
-    const auto real = inputSpan(floats, "floating values");
-    const auto integer = inputSpan(integers, "integer values");
+    const auto real = inputSpan(floats.data, floats.size, "floating values");
+    const auto integer =
+        inputSpan(integers.data, integers.size, "integer values");
     const auto slots = quditPlacement(placement);
     std::lock_guard guard(handle.mutex);
     result = derivedModule(
@@ -2342,7 +2347,7 @@ cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
     auto &handle = require(module, "module");
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(ir);
     if (!main || !main.getBody().hasOneBlock() ||
         !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
         pulse::saysCouplingLines(ir))
@@ -2380,7 +2385,7 @@ cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
       return;
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(ir);
     if (!handle.scheduledIrVerified || !main || !main.getBody().hasOneBlock() ||
         main.getNumArguments() ||
         !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
@@ -2446,7 +2451,6 @@ cqp_definition_from_kernel(cqp_module module,
     for (const auto &row :
          inputSpan(input.length_defaults, input.length_default_count,
                    "length defaults")) {
-      capi::checkFixedLayout(row, "calibration length default");
       if (row.cycles <= 0)
         throw std::invalid_argument("a calibration default must be positive");
       const auto *argument = &require(row.name, "length argument name");
@@ -2455,7 +2459,8 @@ cqp_definition_from_kernel(cqp_module module,
     }
     std::vector<int64_t> returned;
     for (int64_t readout :
-         inputSpan(input.returned_readouts, "returned readouts"))
+         inputSpan(input.returned_readouts.data, input.returned_readouts.size,
+                   "returned readouts"))
       returned.push_back(readout);
 
     std::lock_guard guard(source.mutex);

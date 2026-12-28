@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, mem,
+    fmt,
 };
 
 use cudaq_pulse_sys as sys;
@@ -16,7 +16,7 @@ use super::{
 use crate::{
     Error,
     formatting::PythonString,
-    module::{Buffer, check_status, load_definition},
+    module::{Buffer, check_status},
     packed_schema as packed,
 };
 
@@ -100,13 +100,22 @@ struct Signature {
     defaults: BTreeMap<String, i64>,
 }
 
+fn span(text: &str) -> sys::cqp_load_text {
+    sys::cqp_load_text {
+        data: text.as_ptr().cast(),
+        size: text.len(),
+    }
+}
+
 fn signature(name: &str, source: &str, lines: &[(bool, bool)]) -> BuildResult<Signature> {
     crate::check_abi()?;
-    let input = load_definition(name, source);
+    let input = sys::cqp_load_definition {
+        name: span(name),
+        module: span(source),
+    };
     let lines = lines
         .iter()
         .map(|&(drive, readout)| sys::cqp_load_qudit_lines {
-            size: mem::size_of::<sys::cqp_load_qudit_lines>(),
             drive: u8::from(drive),
             readout: u8::from(readout),
         })

@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event,
-    EventKind, EventLayout, LoopMode, Param, PulseKind, Schedule, Target, compile,
-    export::sample_waveform, kernel,
+    Argument, BuildError, BuildResult, ClassicalAnswer, ClassicalFunction, ClassicalType,
+    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event, EventKind,
+    EventLayout, LoopMode, Param, PulseKind, Schedule, Target, compile, export::sample_waveform,
+    kernel,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,24 +35,56 @@ fn scheduled_detail_display_matches_python() {
         acquire(signal, weights, 4, &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]])?;
     }
 
+    #[kernel]
+    fn symbolic_snapshot(gain: &ClassicalFunction) -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        let mut call = submit_classical(gain, &[])?;
+        let reply = wait_classical(&mut call, None)?;
+        let [ClassicalAnswer::Number(value)] = reply.answers.as_slice() else {
+            return Err(BuildError::InvalidInput("expected a real gain"));
+        };
+        let offset = value.clone() + 0.125;
+        shift_phase(line.tone(), offset.clone() * 2.0)?;
+        drive(&mut line, square(40, offset.clone() * 0.25)?)?;
+        drive(
+            &mut line,
+            square(40, offset.clone() * offset.clone() + 0.25)?,
+        )?;
+        let nested = wf_add(gaussian(40, offset * 0.125, 8.0)?, square(40, 0.05)?)?;
+        drive(&mut line, nested)
+    }
+
     let expected: Value =
         serde_json::from_str(include_str!("../../../tests/parity/detail_display.json")).unwrap();
     let target = QuantumSystem::from_dict(&expected["system"])
         .unwrap()
         .target()
         .unwrap();
-    let detail = compile(
-        &snapshot(&target).unwrap(),
-        &CompileOptions {
-            schedule: Schedule::Asap,
-            ..CompileOptions::default()
-        },
-    )
-    .unwrap()
-    .lower(&[])
-    .unwrap()
-    .detail()
-    .unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+    let mut gain = ClassicalFunction::new("gain", 20.0);
+    gain.results = vec![ClassicalType::F64];
+    for (program, expected) in [
+        (snapshot(&target).unwrap(), &expected),
+        (
+            symbolic_snapshot(&target, &gain).unwrap(),
+            &expected["symbolic"],
+        ),
+    ] {
+        let detail = compile(&program, &options)
+            .unwrap()
+            .lower(&[])
+            .unwrap()
+            .detail()
+            .unwrap();
+        check_display(&detail, expected);
+    }
+}
+
+fn check_display(detail: &Detail, expected: &Value) {
     let events: Vec<_> = detail
         .events()
         .map(|event| detail.display_event(event).to_string())

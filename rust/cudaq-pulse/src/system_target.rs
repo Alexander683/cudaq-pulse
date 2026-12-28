@@ -904,7 +904,7 @@ fn drag(q: &PhysicalQudit, name: &str, at: [usize; 2]) -> Result<Option<Drag>, S
 
 fn gate_rows(system: &QuantumSystem) -> Result<Vec<Value>, SystemError> {
     let mut rows = Vec::new();
-    for (id, qudit) in &system.qudits {
+    for (id, qudit) in system.qudits() {
         let mut transitions = BTreeSet::from([[0, 1]]);
         transitions.extend(qudit.calibrations.iter().filter_map(|c| c.transition));
         for gate in ["readout", "s", "t", "x", "x90", "y", "y90", "z"] {
@@ -1059,7 +1059,7 @@ pub(super) fn registered_measurements(
 fn measured_couplings(system: &QuantumSystem) -> Vec<Value> {
     let calibration = system.measurement_calibration();
     let mut reached = BTreeSet::new();
-    for (&qudit, physical) in &system.qudits {
+    for (&qudit, physical) in system.qudits() {
         if system.tuning_curves.qudits.contains_key(&qudit)
             || calibration.is_some_and(|calibration| calibration.has_flux_qudit(&physical.label))
         {
