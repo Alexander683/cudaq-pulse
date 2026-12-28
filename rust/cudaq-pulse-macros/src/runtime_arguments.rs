@@ -45,7 +45,7 @@ impl RuntimeArguments {
                 retained.push(arg);
                 continue;
             };
-            if !matches!(marker.meta, Meta::Path) || markers.next().is_some() {
+            if !matches!(marker.meta, Meta::Path(_)) || markers.next().is_some() {
                 return Err(Error::new_spanned(
                     marker,
                     "expected one bare #[runtime] attribute",
