@@ -225,6 +225,7 @@ impl BuildError {
         match self {
             Self::InvalidDuration(_) => Some(crate::ErrorCode::InvalidDuration),
             Self::InvalidWaveform(_) => Some(crate::ErrorCode::InvalidWaveform),
+            Self::UnknownNamedLine(_) => Some(crate::ErrorCode::ControlSystem),
             Self::LimitExceeded(_) | Self::TraceLimitExceeded { .. } => {
                 Some(crate::ErrorCode::LimitExceeded)
             }

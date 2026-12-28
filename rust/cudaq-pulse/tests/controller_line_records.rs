@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn missing_named_line_diagnostics_match_python() {
-    use cudaq_pulse::{BuildError, BuildResult, kernel};
+    use cudaq_pulse::{BuildError, BuildResult, ErrorCode, kernel};
 
     #[kernel]
     fn missing_drive(carrier: i64, name: &str) -> BuildResult<()> {
@@ -56,6 +56,10 @@ fn missing_named_line_diagnostics_match_python() {
         assert_eq!(case["kind"], "CompilationError");
         assert_eq!(case["code"], "control_system");
         assert!(matches!(error, BuildError::UnknownNamedLine(_)));
+        assert_eq!(
+            error.error_code().map(ErrorCode::as_str),
+            case["code"].as_str()
+        );
         assert_eq!(error.to_string(), case["message"]);
     }
 }
