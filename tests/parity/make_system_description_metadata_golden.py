@@ -50,7 +50,7 @@ def describe(system):
     }
 
 
-def main():
+def metadata_fixture():
     directory = Path(__file__).with_name("systems")
     files = ("oscillator.system.json", "offset.system.json", "neutral-atom.system.json")
     inputs = {file: json.loads((directory / file).read_text()) for file in files}
@@ -67,8 +67,12 @@ def main():
     result["missing_coupling"] = error_message(system.coupling, system.qudits[0], system.qudits[0])
     result["isolated_coupling"] = error_message(atoms.coupling, atoms.qudits[0], atoms.qudits[1])
     result["missing_drive"] = error_message(system.drive_amplitude_scale, 7)
+    return result
+
+
+def main():
     Path(__file__).with_name("system_description_metadata.json").write_text(
-        json.dumps(result, allow_nan=False, indent=2, sort_keys=True) + "\n"
+        json.dumps(metadata_fixture(), allow_nan=False, indent=2, sort_keys=True) + "\n"
     )
 
 

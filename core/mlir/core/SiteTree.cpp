@@ -127,6 +127,13 @@ private:
         auto node = timed(op);
         if (played || wait)
           node.line = indexOf(op.getOperand(0));
+        if (mlir::isa<pulse::DriveOp>(op) &&
+            mlir::isa<pulse::CouplingLineType>(op.getOperand(0).getType())) {
+          auto *root = trace(op.getOperand(0));
+          if (mlir::isa_and_nonnull<pulse::GetCouplingLineOp>(root))
+            llvm::append_range(node.operands,
+                               pulse::coupled::couplingQudits(root));
+        }
         if (!wait)
           node.tone = indexOf(op.getOperand(played ? 2 : 0));
         if (readToneAmounts && !played && !wait) {
@@ -188,6 +195,8 @@ private:
     auto node = timed(op);
     node.operation = "readout";
     node.site.reset();
+    llvm::append_range(node.operands,
+                       pulse::coupled::couplingQudits(allocation));
     for (unsigned qudit = 0; qudit < allocation->getNumOperands(); ++qudit) {
       node.line = first + qudit;
       out.push_back(node);
