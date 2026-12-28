@@ -408,7 +408,6 @@ def test_emulation_host_failure_diagnostic(expected):
     assert str(error) == expected["exact_message"]
 
 
-@pytest.mark.level0
 def test_emulation_response_mismatch_diagnostic():
     from cudaq_pulse.classical import emulation
 
@@ -428,12 +427,11 @@ def test_emulation_response_mismatch_diagnostic():
     assert str(raised.value) == expected["exact_message"]
 
 
-@pytest.mark.level0
 def test_emulation_decoder_without_timeout_diagnostic():
     from cudaq_pulse.classical import emulation
 
     from tests.classical.fake_cudaq_qec import Decoders, answering
-    from tests.classical.test_emulation import _Status, _decoded
+    from tests.classical.test_emulation import _decoded, _Status
 
     with answering(Decoders(d0=lambda bits: [1])):
         lowered, inner, name = _decoded(timeout=False)
@@ -448,7 +446,6 @@ def test_emulation_decoder_without_timeout_diagnostic():
     assert str(raised.value) == expected["message_template"].format(request_id=1)
 
 
-@pytest.mark.level0
 def test_unsupported_emulation_interoperation_diagnostics():
     from cudaq_pulse.classical import emulation
 
@@ -468,7 +465,6 @@ def test_unsupported_emulation_interoperation_diagnostics():
         assert str(raised.value) == expected["exact_message"]
 
 
-@pytest.mark.level0
 def test_idle_active_reset_diagnostics_match_python():
     fixture = Path(__file__).with_name("idle_active_reset.json")
     expected = json.loads(fixture.read_text(encoding="utf-8"))

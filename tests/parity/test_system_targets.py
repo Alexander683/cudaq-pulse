@@ -35,7 +35,6 @@ from .make_system_goldens import (
 TARGETS = Path(__file__).with_name("targets")
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize("is_line", [False, True], ids=["controller", "drive-line"])
 def test_target_drive_bounds_match_python_constructors(is_line):
     fixture = json.loads((Path(__file__).parent / "fixtures/target_drive_bounds.json").read_bytes())
@@ -60,7 +59,6 @@ def test_target_drive_bounds_match_python_constructors(is_line):
                 construct(**{field: value})
 
 
-@pytest.mark.level0
 def test_target_controller_timing_rejects_invalid_physical_values():
     path = Path(__file__).with_name("fixtures") / "target_controller_timing.json"
     fixture = json.loads(path.read_bytes())

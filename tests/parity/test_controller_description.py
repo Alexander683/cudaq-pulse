@@ -10,7 +10,6 @@ import cudaq_pulse as pulse
 import pytest
 
 
-@pytest.mark.level0
 def test_controller_description_matches_python(tmp_path):
     fixture = Path(__file__).with_name("controller_description.json")
     expected = json.loads(fixture.read_bytes())

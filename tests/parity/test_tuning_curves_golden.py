@@ -19,7 +19,6 @@ def compare_tuning_results(actual, expected, fields, *, tolerance, relative=0.0)
         )
 
 
-@pytest.mark.level0
 def test_tuning_curves_fixture_matches_python():
     path = Path(__file__).with_name("tuning_curves.json")
     expected = json.loads(path.read_text(encoding="utf-8"))

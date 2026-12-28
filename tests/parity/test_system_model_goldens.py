@@ -24,8 +24,6 @@ from tests.parity.make_transmon_surface17_reference import reference_source
 from tests.parity.make_tuning_curves_golden import system_case as tuning_system_case
 from tests.parity.test_system_targets import _compare_derived_rows
 
-pytestmark = pytest.mark.level0
-
 
 def reference(name):
     return json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))

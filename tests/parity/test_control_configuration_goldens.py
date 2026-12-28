@@ -43,7 +43,6 @@ FIXTURES = (
 )
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(("name", "regenerate"), FIXTURES, ids=[name for name, _ in FIXTURES])
 def test_control_configuration_fixture_matches_python(name, regenerate):
     expected = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))

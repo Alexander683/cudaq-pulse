@@ -74,7 +74,6 @@ def _assert_reference(actual, expected, path=()):
         assert actual == expected, path
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(("name", "regenerate"), FIXTURES, ids=[name for name, _ in FIXTURES])
 def test_timing_placement_fixture_matches_python(name, regenerate):
     expected = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
@@ -82,7 +81,6 @@ def test_timing_placement_fixture_matches_python(name, regenerate):
     _assert_reference(actual, expected)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize("duration", [100, 50 * pulse.ns], ids=["cycles", "time"])
 def test_round_period_accepts_cycles_and_physical_time(duration):
     @pulse.kernel

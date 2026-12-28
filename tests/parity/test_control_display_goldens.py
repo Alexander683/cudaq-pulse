@@ -35,7 +35,6 @@ def _canonical(value):
     return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(("name", "regenerate"), FIXTURES, ids=[name for name, _ in FIXTURES])
 def test_control_display_fixture_matches_python(name, regenerate):
     expected = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))

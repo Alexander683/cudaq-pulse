@@ -68,7 +68,6 @@ def _assert_reference(actual, expected, tolerances, path=()):
         assert actual == expected, path
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     ("name", "regenerate", "tolerances"), FIXTURES, ids=[name for name, _, _ in FIXTURES]
 )
@@ -88,7 +87,6 @@ def test_waveform_fixture_matches_python(name, regenerate, tolerances):
         _assert_reference(json.loads(actual), expected, tolerances)
 
 
-@pytest.mark.level0
 def test_waveform_sample_offsets_match_python():
     fixture = Path(__file__).with_name("waveform_sample_offsets.json")
     for case in json.loads(fixture.read_bytes()):

@@ -65,7 +65,6 @@ def _assert_iq_reference(actual, expected, path=()):
         assert actual == expected, path
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(("path", "regenerate"), IQ_CASES, ids=[path.stem for path, _ in IQ_CASES])
 def test_simulation_iq_matches_python(path, regenerate):
     expected = json.loads(path.read_bytes())
@@ -73,7 +72,6 @@ def test_simulation_iq_matches_python(path, regenerate):
     _assert_iq_reference(actual, expected)
 
 
-@pytest.mark.level0
 def test_simulation_display_matches_python():
     actual = json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n"
     assert actual == DISPLAY_GOLDEN.read_text(encoding="utf-8")
