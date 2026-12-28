@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Keep the Rust system factory, metadata, and Display references fresh."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from cudaq_pulse._target import canonical_bytes
+
+from tests.parity.make_parameterized_system_factories_golden import factory_fixture
+from tests.parity.make_system_description_metadata_golden import metadata_fixture
+from tests.parity.make_system_model_spectra_golden import spectra_fixture
+
+pytestmark = pytest.mark.level0
+
+
+def reference(name):
+    return json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
+
+
+def test_parameterized_system_factory_fixture_matches_python():
+    expected = reference("parameterized_system_factories.json")
+    assert canonical_bytes(factory_fixture()) == canonical_bytes(expected)
+
+
+def test_system_description_metadata_fixture_matches_python():
+    expected = reference("system_description_metadata.json")
+    actual = metadata_fixture()
+    assert actual.pop("calibrated_drive_scale") == pytest.approx(
+        expected.pop("calibrated_drive_scale"), rel=1e-12, abs=0.0
+    )
+    assert canonical_bytes(actual) == canonical_bytes(expected)
+
+
+def test_system_model_display_fixture_matches_python():
+    expected = reference("system_model_display.json")
+    # Pytest registers an additional system. The fixture uses the shipped registry.
+    script = (
+        "import json\n"
+        "from tests.parity.make_system_model_display_golden import display_fixture\n"
+        "print(json.dumps(display_fixture()))\n"
+    )
+    actual = json.loads(
+        subprocess.check_output(
+            [sys.executable, "-B", "-c", script], cwd=Path(__file__).resolve().parents[2]
+        )
+    )
+    # The registered handle's dressed frequency is derived using LAPACK.
+    attrs = "qudit handle attributes"
+    handle = "registered qudit handle"
+    assert actual[attrs][handle].pop("hz") == pytest.approx(
+        expected[attrs][handle].pop("hz"), rel=1e-12, abs=0.0
+    )
+    assert actual == expected
+
+
+def test_system_model_spectra_fixture_matches_python():
+    expected = reference("system_model_spectra.json")
+    actual = spectra_fixture()
+    tolerance = {"rel": 1e-12, "abs": 1e-12}
+    for name, cases in expected["spectra"].items():
+        for carrier, spectra in cases.items():
+            for seen, saved in zip(actual["spectra"][name][carrier], spectra, strict=True):
+                if "energies_hz" not in saved:
+                    continue
+                assert seen.pop("energies_hz") == pytest.approx(
+                    saved.pop("energies_hz"), **tolerance
+                )
+                actual_transitions = seen.pop("transitions_hz")
+                expected_transitions = saved.pop("transitions_hz")
+                for (pair, hz), (expected_pair, expected_hz) in zip(
+                    actual_transitions, expected_transitions, strict=True
+                ):
+                    assert pair == expected_pair
+                    assert hz == pytest.approx(expected_hz, **tolerance)
+
+    for seen, saved in zip(actual["transition_tables"], expected["transition_tables"], strict=True):
+        assert seen.pop("values") == pytest.approx(saved.pop("values"), **tolerance)
+    assert canonical_bytes(actual) == canonical_bytes(expected)
