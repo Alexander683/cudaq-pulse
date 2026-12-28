@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem;
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 use cudaq_pulse_sys as sys;
+use serde::Deserialize;
 
 use super::{Buffer, Module, TableStrings, check_status};
 use crate::{
@@ -28,9 +29,23 @@ pub struct Detail {
     waveforms: Vec<Option<Waveform>>,
     records: Vec<DetailRecord>,
     expressions: Vec<DetailExpression>,
+    selected_lines: Option<Arc<BTreeMap<usize, Option<f64>>>>,
 }
 
 impl Detail {
+    /// Lines served by this detail's controller, with their global indices and
+    /// native frequencies when present in the controller export. A whole-program
+    /// detail enumerates every acquired line.
+    pub fn controller_lines(&self) -> impl Iterator<Item = (usize, &DetailLine, Option<f64>)> {
+        self.lines.iter().enumerate().filter_map(|(index, line)| {
+            let frequency = match &self.selected_lines {
+                Some(lines) => *lines.get(&index)?,
+                None => None,
+            };
+            Some((index, line, frequency))
+        })
+    }
+
     /// Look up a pulse envelope or a set of acquisition weights by index.
     pub fn waveform(&self, index: usize) -> Option<&Waveform> {
         self.waveforms.get(index)?.as_ref()
@@ -50,6 +65,120 @@ impl Detail {
     pub fn expression(&self, index: usize) -> Option<&DetailExpression> {
         self.expressions.get(index)
     }
+
+    pub(crate) fn select_controller(mut self, bytes: &[u8]) -> Result<Self, Error> {
+        let part: DetailPart = serde_json::from_slice(bytes)
+            .map_err(|_| Error::InvalidExport("invalid controller detail export"))?;
+        self.clock_ghz = part.clock_ghz;
+        self.selected_lines = Some(Arc::new(
+            part.lines
+                .into_iter()
+                .map(|line| (line.line, line.native_frequency_hz))
+                .collect(),
+        ));
+        let events: BTreeMap<_, _> = part
+            .events
+            .into_iter()
+            .map(|event| (event.index, event))
+            .collect();
+        let original_pulses = mem::take(&mut self.pulses);
+        let mut pulse_indices = vec![None; original_pulses.len()];
+        let mut records = Vec::new();
+        for record in mem::take(&mut self.records) {
+            let index = match &record {
+                DetailRecord::Pulse(pulse) => original_pulses[*pulse].index,
+                DetailRecord::Wait(wait) => wait.index,
+                DetailRecord::ToneChange(change) => change.index,
+            };
+            let Some(event) = events.get(&index) else {
+                continue;
+            };
+            records.push(match record {
+                DetailRecord::Pulse(old_index) => {
+                    let mut pulse = original_pulses[old_index].clone();
+                    pulse.start_cycles = event.start_cycles;
+                    pulse.duration_cycles = event.duration_cycles;
+                    pulse.frequency_hz = event.frequency_hz;
+                    pulse.phase_rad = event.phase_rad;
+                    pulse.waveform = event.waveform.clone().map(|waveform| {
+                        let index = self.waveforms.len();
+                        self.waveforms.push(Some(waveform));
+                        index
+                    });
+                    let index = self.pulses.len();
+                    pulse_indices[old_index] = Some(index);
+                    self.pulses.push(pulse);
+                    DetailRecord::Pulse(index)
+                }
+                DetailRecord::Wait(mut wait) => {
+                    wait.start_cycles = event.start_cycles;
+                    wait.duration_cycles = event.duration_cycles;
+                    DetailRecord::Wait(wait)
+                }
+                DetailRecord::ToneChange(mut change) => {
+                    change.start_cycles = event.start_cycles;
+                    change.frequency_hz = event.frequency_hz;
+                    change.phase_rad = event.phase_rad;
+                    DetailRecord::ToneChange(change)
+                }
+            });
+        }
+        self.records = records;
+        self.acquisitions.retain_mut(|acquisition| {
+            let Some(probe) = pulse_indices[acquisition.probe] else {
+                return false;
+            };
+            let event = &events[&self.pulses[probe].index];
+            let Some(window) = event
+                .acquisitions
+                .iter()
+                .find(|window| window.index == acquisition.index)
+            else {
+                return false;
+            };
+            acquisition.probe = probe;
+            acquisition.offset_cycles = window.offset_cycles;
+            acquisition.window_cycles = window.window_cycles;
+            acquisition.window_start_cycles = window
+                .offset_cycles
+                .zip(event.start_cycles)
+                .and_then(|(offset, start)| start.checked_add(offset));
+            true
+        });
+        Ok(self)
+    }
+}
+
+#[derive(Deserialize)]
+struct DetailPart {
+    clock_ghz: f64,
+    lines: Vec<DetailPartLine>,
+    events: Vec<DetailPartEvent>,
+}
+
+#[derive(Deserialize)]
+struct DetailPartLine {
+    line: usize,
+    native_frequency_hz: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct DetailPartEvent {
+    index: usize,
+    start_cycles: Option<i64>,
+    duration_cycles: Option<i64>,
+    frequency_hz: Option<f64>,
+    phase_rad: Option<f64>,
+    waveform: Option<Waveform>,
+    #[serde(default)]
+    acquisitions: Vec<DetailPartAcquisition>,
+}
+
+#[derive(Deserialize)]
+struct DetailPartAcquisition {
+    index: i64,
+    offset_cycles: Option<i64>,
+    window_cycles: Option<i64>,
 }
 
 /// A record in the program's typed controller walk.
@@ -701,6 +830,7 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         });
     }
     Ok(Detail {
+        selected_lines: None,
         clock_ghz: raw.clock_ghz,
         lines,
         pulses,

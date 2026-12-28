@@ -732,6 +732,17 @@ impl Target {
         else {
             return None;
         };
+        Self::detectors_of(controller)
+    }
+
+    pub(crate) fn controller_detectors(&self, index: usize) -> Option<BTreeMap<i64, i64>> {
+        let controller = self.export_control_system()["controllers"]
+            .as_array()?
+            .get(index)?;
+        Self::detectors_of(controller)
+    }
+
+    fn detectors_of(controller: &Value) -> Option<BTreeMap<i64, i64>> {
         let assignments = controller["limits"]["detectors"].as_object()?;
         let detectors: BTreeMap<_, _> = assignments
             .iter()

@@ -896,6 +896,11 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    system's name with ``quantum_system_name()`` or print ``compile_report()``
    to read the counts, name, and timings together.
 
+   For a multi-controller schedule, use ``detail_for_controller(index)``
+   to inspect one controller's events in its own clock cycles.
+   ``controller_lines()`` lists the selected controller's lines by their
+   original schedule index.
+
 ``.arguments`` and ``.generic``
    The call's float values, and the module without them, in which the float
    parameters are function arguments: ``generic.bind(values)`` makes a call
