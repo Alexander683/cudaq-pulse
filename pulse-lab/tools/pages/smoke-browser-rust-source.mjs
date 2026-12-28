@@ -255,7 +255,7 @@ serde_json = "1.0"
   console.log("Chrome reused the same browser Rust guest to build and simulate a standalone recorder.");
 }
 
-export async function smokeRustStarters({ clickButton, evaluate, navigate, rpc, until, url }) {
+export async function smokeRustStarters({ clickButton, evaluate, openWorkspace, rpc, until, url }) {
   const starters = [
     { workspace: "transmon-rabi", routines: [["transmon-drive", 7], ["transmon-ramsey", 9]],
       target: "surface17-d1-target", inventory: "surface17-system", carriers: 17, levels: 3 },
@@ -264,7 +264,7 @@ export async function smokeRustStarters({ clickButton, evaluate, navigate, rpc, 
     { workspace: "cat-qubits", routines: [["storage-displacement", 7], ["displacement-cancellation", 9]],
       target: "cat-chain5-target", inventory: "cat-chain5-system", carriers: 14, levels: 20 },
   ];
-  for (const starter of starters) {
+  for (const [familyIndex, starter] of starters.entries()) {
     const route = new URL(url);
     route.searchParams.set("workspace", starter.workspace);
     const targetPath = `devices/${starter.target}.json`;
@@ -272,10 +272,12 @@ export async function smokeRustStarters({ clickButton, evaluate, navigate, rpc, 
     for (const [index, [name, count]] of starter.routines.entries()) {
       const path = `routines/${name}.rs`;
       const hash = "/?" + new URLSearchParams({ source: path });
-      if (index === 0) {
+      if (familyIndex > 0 && index === 0) {
         route.hash = hash;
-        await navigate(route.href);
+        console.log(`Opening the ${starter.workspace} workspace in a fresh Chrome tab.`);
+        await openWorkspace(route.href);
       } else {
+        // The two standalone recorder checks already ran in the default Transmons workspace.
         await evaluate(`location.hash = ${JSON.stringify(hash)}`);
       }
       await until(() => evaluate(`Boolean(document.querySelector('.pulse-compiler-source button[title=${JSON.stringify(path)}][aria-pressed="true"]'))`),
@@ -285,6 +287,7 @@ export async function smokeRustStarters({ clickButton, evaluate, navigate, rpc, 
       await clickButton("Rust source");
       await until(() => evaluate(`[...document.querySelectorAll('dialog[open] select')].map(field => field.value).join(',') === ${JSON.stringify(`${path},${targetPath}`)}`),
         `${name} Rust source and target automatically selected`);
+      console.log(`Building stock Rust kernel ${name} in the packaged browser guest.`);
       await clickButton("Build and import");
       const importedPath = await until(async () => {
         const error = await evaluate('document.querySelector("dialog[open] [role=alert]")?.textContent');
@@ -319,6 +322,7 @@ export async function smokeRustStarters({ clickButton, evaluate, navigate, rpc, 
         const snapshot = await rpc("read_snapshot_file", { id, path: input.path, source_input: true });
         assert.equal(snapshot.text, input.text, input.path);
       }
+      console.log(`Chrome verified the ${name} single-carrier sweep (${count} points).`);
     }
     console.log(`Chrome built both stock ${starter.workspace} Rust kernels, ran their calibration sweeps on one carrier, and captured the full ${starter.carriers}-carrier device.`);
   }

@@ -135,10 +135,10 @@ chrome.stdio[4].setEncoding("utf8").on("data", data => {
     const message = JSON.parse(line);
     if (message.method === "Runtime.exceptionThrown") {
       const { exceptionId, exception, text } = message.params.exceptionDetails;
-      exceptions.set(exceptionId, exception?.description ?? text);
+      exceptions.set(`${message.sessionId}:${exceptionId}`, exception?.description ?? text);
     } else if (message.method === "Runtime.exceptionRevoked") {
       // Chrome revokes a reported rejection when the application handles it asynchronously.
-      exceptions.delete(message.params.exceptionId);
+      exceptions.delete(`${message.sessionId}:${message.params.exceptionId}`);
     }
     pending.get(message.id)?.(message);
   }
@@ -171,7 +171,9 @@ async function until(callback, label, timeout = 18_000) {
       if (value) return value;
     } catch (error) {
       // Navigation can retire the previous document between CDP calls.
-      if (!/^Runtime\.evaluate: (Inspected target navigated or closed|Cannot find context with specified id|Execution context was destroyed)/.test(error.message)) throw error;
+      if (!/^Runtime\.evaluate: (Inspected target navigated or closed|Cannot find context with specified id|Execution context was destroyed)/.test(error.message)) {
+        throw new Error(`While waiting for ${label}: ${error.message}`, { cause: error });
+      }
     }
     await delay(80);
   }
@@ -205,10 +207,20 @@ const recentJob = (recipe, workspace = "", index = 0, action = "run", allPoints 
   };
 })`;
 
-try {
+async function openPage() {
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
-  const page = (method, params) => cdp(method, params, sessionId);
+  await cdp("Runtime.enable", {}, sessionId);
+  await cdp("Page.enable", {}, sessionId);
+  await cdp("Emulation.setDeviceMetricsOverride", {
+    width: 1440, height: 960, deviceScaleFactor: 1, mobile: false,
+  }, sessionId);
+  return { targetId, sessionId };
+}
+
+try {
+  let tab = await openPage();
+  const page = (method, params) => cdp(method, params, tab.sessionId);
   const evaluate = async expression => {
     const { result, exceptionDetails } = await page("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
@@ -217,9 +229,14 @@ try {
   // Each caller waits for its own readiness condition. Schedule navigation
   // after the CDP reply so the old document cannot retire the command mid-call.
   const navigate = target => evaluate(`setTimeout(() => location.assign(${JSON.stringify(target)}), 0)`);
-  await page("Runtime.enable");
-  await page("Page.enable");
-  await page("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
+  const openWorkspace = async target => {
+    // Release the current Rust VM before starting another workspace's guest.
+    const { success } = await cdp("Target.closeTarget", { targetId: tab.targetId });
+    assert(success, "Chrome could not close the previous workspace");
+    tab = await openPage();
+    const result = await page("Page.navigate", { url: target });
+    assert(!result.errorText, result.errorText);
+  };
   const clickButton = label => until(() => evaluate(`(() => {
     const button = [...document.querySelectorAll("button")].find(el => el.textContent.trim() === ${JSON.stringify(label)} && !el.disabled && el.getClientRects().length);
     if (!button) return false;
@@ -1798,7 +1815,7 @@ def independent_register(
     await smokeRustSource({ clickButton, evaluate, page, rpc, until });
     const loads = rustRequests().filter(({ path }) => path === base + "rust-runtime/toolchain.tar.gz");
     assert.equal(loads.length, 1, "An explicit Rust build should load the toolchain once");
-    await smokeRustStarters({ clickButton, evaluate, navigate, rpc, until, url });
+    await smokeRustStarters({ clickButton, evaluate, openWorkspace, rpc, until, url });
   } else if (!rustSource) {
     assert(!await evaluate('[...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Rust source")'));
   }
