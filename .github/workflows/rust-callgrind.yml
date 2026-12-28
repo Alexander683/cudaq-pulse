@@ -84,7 +84,7 @@ jobs:
         env:
           PYTHONPATH: build/dev/python
         run: uv run --no-sync python -m pytest tests/test_rust_perf_twins.py -q
-      - name: Measure the same cached-bind entry at three exact revisions
+      - name: Compare cached binding across ABI-matched Wave 12 revisions
         id: measure
         working-directory: rust
         env:
@@ -93,7 +93,10 @@ jobs:
         run: |
           result="$RUNNER_TEMP/rust-callgrind"
           mkdir -p "$result"
-          for rev in 74ee4834867f6c494626f0a8982a0c2ffe91cadb dd87f89e5 6caa94260; do
+          control=0999cb7ef
+          for rev in "$control" dd87f89e5 6caa94260; do
+            git diff --exit-code "$control" "$rev" -- ../core ../CMakeLists.txt \
+              ../CMakePresets.json Cargo.lock rust-toolchain.toml cudaq-pulse-bench
             git switch --detach "$rev"
             cargo bench --locked --no-run -p cudaq-pulse-bench --bench instructions \
               --message-format=json > "$result/$rev.build.jsonl"
@@ -122,9 +125,11 @@ jobs:
           def count(name):
               result = (root / f"{name}.callgrind").read_text().splitlines()
               return int(next(line.split()[1] for line in result if line.startswith("summary:")))
-          baseline = count("74ee4834867f6c494626f0a8982a0c2ffe91cadb")
-          if baseline != 71_118:
-              raise SystemExit(f"direct run did not reproduce merged staging: {baseline:,} Ir")
+          control = count("0999cb7ef")
+          if control != 82_229:
+              raise SystemExit(f"direct run did not reproduce Wave 12: {control:,} Ir")
+          # Exact staging count captured by the pinned #1440 job 161446566366.
+          baseline = 71_118
           checked = {}
           for candidate in ("dd87f89e5", "6caa94260"):
               measured = count(candidate)
