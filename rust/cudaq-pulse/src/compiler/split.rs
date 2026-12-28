@@ -212,7 +212,8 @@ impl Scheduled {
     }
 
     fn controller_shot(&self, controller: usize) -> Option<Shot> {
-        self.shot_hardware
+        self.target()
+            .shot_hardware
             .as_ref()
             .and_then(|hardware| hardware.controller_shot(controller))
             .cloned()

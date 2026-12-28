@@ -320,8 +320,6 @@ fn load_entry(
             detectors: target.single_controller_detectors().map(Arc::new),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
-            acquisition_timing: target.acquisition_timing.clone(),
-            shot_hardware: target.shot_hardware.clone(),
             shot_qudits: target
                 .shot_hardware
                 .as_ref()

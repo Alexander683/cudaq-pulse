@@ -12,7 +12,7 @@ use std::{
 use cudaq_pulse_sys::packed_schema as packed;
 
 use crate::builder::ProgramQudits;
-use crate::controller::{ControllerUsage, FunctionCost, acquisition::AcquisitionTiming};
+use crate::controller::{ControllerUsage, FunctionCost};
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
@@ -449,8 +449,6 @@ pub struct Scheduled {
     target: Arc<ScheduleTarget>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
-    acquisition_timing: AcquisitionTiming,
-    shot_hardware: Option<Arc<ShotHardware>>,
     shot_qudits: Option<Arc<[i64]>>,
     loaded: Option<Arc<load::LoadedRequest>>,
     binding_arguments: Option<Arc<BindingKey>>,
@@ -675,12 +673,10 @@ impl Scheduled {
     /// Read each acquisition at the detector input, keeping its loops compact.
     pub fn acquisition_windows(&self) -> Result<Vec<crate::AcquisitionWindow>, Error> {
         let mut windows = self.module.acquisition_windows()?;
+        let timing = &self.target().acquisition_timing;
         for window in &mut windows {
-            window.end_cycles = self.acquisition_timing.shift_window_cycle(
-                window.end_cycles,
-                window.qudit,
-                self.clock_ghz,
-            )?;
+            window.end_cycles =
+                timing.shift_window_cycle(window.end_cycles, window.qudit, self.clock_ghz)?;
         }
         Ok(windows)
     }
@@ -697,7 +693,7 @@ impl Scheduled {
             latest = Some(latest.map_or(end, |previous: i64| previous.max(end)));
         }
         latest
-            .map(|end| self.acquisition_timing.stop_after(end))
+            .map(|end| self.target().acquisition_timing.stop_after(end))
             .transpose()
     }
 
@@ -705,6 +701,7 @@ impl Scheduled {
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
         let mut detail = self.module.detail()?;
+        let timing = &self.target().acquisition_timing;
         for acquisition in &mut detail.acquisitions {
             let probe = &detail.pulses[acquisition.probe];
             if let Some(detectors) = &self.detectors {
@@ -712,11 +709,7 @@ impl Scheduled {
             }
             if let Some(start) = acquisition.window_start_cycles {
                 acquisition.window_start_cycles =
-                    Some(self.acquisition_timing.shift_window_cycle(
-                        start,
-                        probe.qudit,
-                        self.clock_ghz,
-                    )?);
+                    Some(timing.shift_window_cycle(start, probe.qudit, self.clock_ghz)?);
             }
         }
         Ok(detail)
@@ -913,18 +906,16 @@ impl Scheduled {
         &self,
         limits: &crate::ControllerLimits<'_>,
     ) -> Result<crate::ControllerLimitReport, Error> {
+        let timing = &self.target().acquisition_timing;
         if !limits
             .detectors
             .iter()
-            .any(|&(qudit, _)| self.acquisition_timing.has_return(qudit))
+            .any(|&(qudit, _)| timing.has_return(qudit))
         {
             return self.module.check_controller(limits);
         }
-        let delays = self.acquisition_timing.detector_delays(
-            limits.detectors,
-            limits.detector_delays,
-            self.clock_ghz,
-        )?;
+        let delays =
+            timing.detector_delays(limits.detectors, limits.detector_delays, self.clock_ghz)?;
         self.module.check_controller(&crate::ControllerLimits {
             detector_delays: &delays,
             ..*limits
@@ -1021,8 +1012,7 @@ struct CompiledState {
     detectors: Option<Arc<BTreeMap<i64, i64>>>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
-    acquisition_timing: AcquisitionTiming,
-    shot_hardware: Option<Arc<ShotHardware>>,
+    has_shot_relaxation: bool,
     shot_qudits: Option<Arc<[i64]>>,
     passes: Vec<&'static CStr>,
     bind_placed_values: bool,
@@ -1265,8 +1255,11 @@ pub fn compile(
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
-        acquisition_timing: kernel.target.acquisition_timing.clone(),
-        shot_hardware: kernel.target.shot_hardware.clone(),
+        has_shot_relaxation: kernel
+            .target
+            .shot_hardware
+            .as_ref()
+            .is_some_and(|hardware| hardware.has_relaxation()),
         shot_qudits: (!kernel.shot_qudits.is_empty())
             .then(|| Arc::from(kernel.shot_qudits.as_slice())),
         passes,
@@ -1616,8 +1609,6 @@ impl CompiledKernel {
                 target: Arc::clone(&self.call_target),
                 cpu_only_model: self.state.cpu_only_model,
                 system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
-                acquisition_timing: self.state.acquisition_timing.clone(),
-                shot_hardware: self.state.shot_hardware.clone(),
                 shot_qudits: self.state.shot_qudits.clone(),
                 loaded: None,
                 binding_arguments: None,
@@ -1768,15 +1759,7 @@ impl CompiledKernel {
             target: Arc::clone(&self.call_target),
             cpu_only_model: self.state.cpu_only_model,
             system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
-            acquisition_timing: self.state.acquisition_timing.clone(),
-            shot_hardware: self.state.shot_hardware.clone(),
-            shot_qudits: if carriers.is_empty()
-                || !self
-                    .state
-                    .shot_hardware
-                    .as_ref()
-                    .is_some_and(|hardware| hardware.has_relaxation())
-            {
+            shot_qudits: if carriers.is_empty() || !self.state.has_shot_relaxation {
                 self.state.shot_qudits.clone()
             } else {
                 let fixed = self.state.shot_qudits.as_deref().unwrap_or_default();
