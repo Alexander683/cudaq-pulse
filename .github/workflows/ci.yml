@@ -167,7 +167,14 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast -p cudaq-pulse --features linked-backends \
             --test simulation_ensemble --test simulation_iq --test iq_callbacks \
-            --test two_qubit_gate_metrics --test gpu_runtime --test kernel_macro
+            --test two_qubit_gate_metrics --test gpu_runtime
+          CUDAQ_PULSE_REPORT_PACKED_OPCODES=1 cargo test --locked -p cudaq-pulse --lib \
+            kernel_macro_corpus:: -- --nocapture | tee "$RUNNER_TEMP/rust-macro-opcodes.log"
+          CUDAQ_PULSE_REPORT_PACKED_OPCODES=1 cargo test --locked -p cudaq-pulse --lib \
+            builder_corpus:: -- --nocapture | tee "$RUNNER_TEMP/rust-builder-opcodes.log"
+          uv run --no-sync python ../tools/check-kernel-language.py --strict \
+            --builder-log "$RUNNER_TEMP/rust-builder-opcodes.log" \
+            --macro-log "$RUNNER_TEMP/rust-macro-opcodes.log"
       - name: Verify checked-in ABI bindings
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         working-directory: rust
