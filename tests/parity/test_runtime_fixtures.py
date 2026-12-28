@@ -31,6 +31,16 @@ FIXTURES = (
 )
 
 
+def compare_calculated_values(actual, expected, *fields):
+    for field in fields:
+        value = actual.pop(field)
+        reference = expected.pop(field)
+        if reference is None:
+            assert value is None, field
+        else:
+            assert value == pytest.approx(reference, abs=1e-12, rel=1e-12), field
+
+
 @pytest.mark.level0
 @pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
 @pytest.mark.parametrize("name", FIXTURES)
@@ -41,6 +51,12 @@ def test_runtime_fixture_matches_python(name):
     fixture = getattr(generator, "GOLDEN", Path(__file__).with_name(f"{name}.json"))
     expected = json.loads(fixture.read_text(encoding="utf-8"))
     actual = json.loads(json.dumps(generator.fixture(), allow_nan=False))
+    if name == "adaptive_example":
+        compare_calculated_values(actual, expected, "tracking_error_hz", "check_population")
+        for branch, reference in zip(actual["branches"], expected["branches"], strict=True):
+            compare_calculated_values(branch, reference, "probability")
+        for estimate, reference in zip(actual["estimates"], expected["estimates"], strict=True):
+            compare_calculated_values(estimate, reference, "value", "uncertainty")
     if name == "classical_timeout":
         assert actual.pop("late_population") == pytest.approx(
             expected.pop("late_population"), abs=1e-12, rel=0.0
@@ -54,6 +70,15 @@ def test_runtime_fixture_matches_python(name):
                 assert tone.pop("frequency_hz") == pytest.approx(
                     saved.pop("frequency_hz"), rel=1e-12, abs=0.0
                 ), program
+    if name == "drift_following":
+        compare_calculated_values(actual["model"], expected["model"], "anharmonicity_hz")
+        for batch, reference in zip(actual["trace"], expected["trace"], strict=True):
+            compare_calculated_values(
+                batch, reference, "fixed_error", "tracking_error", "mean_hz", "sigma_hz"
+            )
+    if name == "system_crosstalk":
+        for case, reference in zip(actual["cases"], expected["cases"], strict=True):
+            compare_calculated_values(case, reference, "crossed")
     if name == "waveform_envelopes":
         for samples, reference in zip(actual, expected, strict=True):
             generated = samples.pop("samples")

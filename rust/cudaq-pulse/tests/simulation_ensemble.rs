@@ -560,8 +560,6 @@ fn check_simulation_options(result: &SimulationResult, case: &OptionCase) {
 fn simulation_call_records_match_python() -> Result<(), Box<dyn std::error::Error>> {
     #[derive(Deserialize)]
     struct RecordCase {
-        #[serde(flatten)]
-        options: OptionCase,
         qudits: Vec<i64>,
         acceptance: f64,
         records: Vec<Vec<i64>>,
@@ -598,9 +596,9 @@ fn simulation_call_records_match_python() -> Result<(), Box<dyn std::error::Erro
     let fixture: Fixture = serde_json::from_str(include_str!(
         "../../../tests/parity/simulation_ensemble.json"
     ))?;
-    let case: RecordCase = serde_json::from_str(include_str!(
-        "../../../tests/parity/simulation_records.json"
-    ))?;
+    let reference = include_str!("../../../tests/parity/simulation_records.json");
+    let case: RecordCase = serde_json::from_str(reference)?;
+    let expected_options: OptionCase = serde_json::from_str(reference)?;
     let target = Target::from_json(fixture.target.to_string())?;
     let [one, two] = [1, 2].map(|width| {
         let mut function = ClassicalFunction::new(format!("inspect_bits__{width}"), 20.0);
@@ -647,7 +645,7 @@ fn simulation_call_records_match_python() -> Result<(), Box<dyn std::error::Erro
             ..Default::default()
         },
     )?;
-    check_simulation_options(&result, &case.options);
+    check_simulation_options(&result, &expected_options);
     assert_eq!(result.qudits, case.qudits);
     close(result.acceptance, case.acceptance);
     assert_eq!(result.records.as_deref(), Some(case.records.as_slice()));
