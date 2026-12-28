@@ -56,8 +56,10 @@
 #include "mlir/Pass/Pass.h"
 
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -246,6 +248,7 @@ static bool testJumpChecks() {
 static const bool testCountSkips =
     std::getenv("CUDAQ_PULSE_TEST_COUNT_SKIPS") != nullptr;
 static thread_local int64_t skipCount = 0;
+static thread_local std::map<int64_t, std::array<int64_t, 4>> roundCounts;
 static void noteSkip() {
   if (testCountSkips) [[unlikely]]
     ++skipCount;
@@ -11713,6 +11716,8 @@ private:
     std::optional<Jump> jump;
     int64_t jumpTries = kJumpTries, crossings = 0, failedJumps = 0;
     bool jumped = false;
+    if (testCountSkips)
+      roundCounts[count][0] += count;
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
       if constexpr (Gridded) {
@@ -11778,6 +11783,8 @@ private:
                             (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
+      if (testCountSkips)
+        ++roundCounts[count][1];
       mlir::LogicalResult simulatedRound = forwardBlock(*loop.getBody());
       if (watchingGroups) [[unlikely]]
         marginWatch.pop_back();
@@ -12386,6 +12393,8 @@ private:
     // The lanes before a round, and before its groups moved: made once,
     // and set again each round only under resources.
     LaneState lanesBefore, groupLanes;
+    if (testCountSkips)
+      roundCounts[count][0] += count;
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
       if constexpr (Gridded)
@@ -12445,6 +12454,8 @@ private:
                             (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
+      if (testCountSkips)
+        ++roundCounts[count][1];
       mlir::LogicalResult simulated = InRound
                                           ? forwardRoundBlock(*loop.getBody())
                                           : forwardBlock(*loop.getBody());
@@ -14227,6 +14238,8 @@ private:
     std::optional<Jump> jump;
     int64_t jumpTries = kJumpTries, crossings = 0, failedJumps = 0;
     bool jumped = false;
+    if (testCountSkips)
+      roundCounts[count][2] += count;
     for (int64_t k = count - 1; k >= 0; --k) {
       iteration.back() = k;
       if constexpr (Gridded) {
@@ -14323,6 +14336,8 @@ private:
                             (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
+      if (testCountSkips)
+        ++roundCounts[count][3];
       mlir::LogicalResult simulated = backwardBlock(*loop.getBody());
       if (watchingGroups) [[unlikely]]
         marginWatch.pop_back();
@@ -18959,17 +18974,27 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
     return mlir::success();
   jumpCheckCounts = {};
   skipCount = 0;
+  roundCounts.clear();
   auto writeJumpChecks = llvm::make_scope_exit([&] {
     if (testJumpChecks()) [[unlikely]]
       function->setAttr("pulse.test_jump_checks",
                         mlir::DenseI64ArrayAttr::get(
                             function.getContext(),
                             {jumpCheckCounts.failed, jumpCheckCounts.redone}));
-    if (testCountSkips) [[unlikely]]
+    if (testCountSkips) [[unlikely]] {
       function->setAttr(
           "pulse.test_skips",
           mlir::IntegerAttr::get(
               mlir::IntegerType::get(function.getContext(), 64), skipCount));
+      llvm::errs() << "SCHEDULE " << function.getSymName()
+                   << " skips=" << skipCount
+                   << " failed_jumps=" << jumpCheckCounts.failed
+                   << " repeated_passes=" << jumpCheckCounts.redone << '\n';
+      for (const auto &[trips, rounds] : roundCounts)
+        llvm::errs() << "ROUND trips=" << trips << " forward=" << rounds[1]
+                     << '/' << rounds[0] << " backward=" << rounds[3] << '/'
+                     << rounds[2] << '\n';
+    }
   });
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is scheduled by the variant of this
