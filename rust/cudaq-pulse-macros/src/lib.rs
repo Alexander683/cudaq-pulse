@@ -7,8 +7,11 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::{
-    Error, Expr, ExprForLoop, ExprIf, ExprMatch, Ident, ItemFn, ReturnType, Stmt,
+    Error, Expr, ExprForLoop, ExprIf, ExprMatch, Ident, ItemFn, MetaNameValue, ReturnType, Stmt,
+    Token,
+    parse::Parser,
     parse_macro_input, parse_quote_spanned,
+    punctuated::Punctuated,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -60,19 +63,58 @@ pub fn component(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn kernel(attribute: TokenStream, input: TokenStream) -> TokenStream {
     let mut function = parse_macro_input!(input as ItemFn);
-    match expand(&mut function, &attribute.to_string()) {
+    match expand(&mut function, attribute) {
         Ok(()) => quote!(#function).into(),
         Err(error) => error.into_compile_error().into(),
     }
 }
 
-fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
-    if !matches!(option, "" | "implicit" | "helper") {
-        return Err(Error::new_spanned(
-            &function.sig.ident,
-            "the kernel attribute takes no arguments, `helper`, or `implicit`",
-        ));
+#[derive(Default)]
+struct RecordingOptions {
+    unroll_threshold: Option<usize>,
+    max_traced_operations: Option<usize>,
+}
+
+fn recording_options(attribute: TokenStream) -> syn::Result<RecordingOptions> {
+    let mut options = RecordingOptions::default();
+    for option in Punctuated::<MetaNameValue, Token![,]>::parse_terminated.parse(attribute)? {
+        let (setting, minimum) = if option.path.is_ident("unroll_threshold") {
+            (&mut options.unroll_threshold, 0)
+        } else if option.path.is_ident("max_traced_operations") {
+            (&mut options.max_traced_operations, 1)
+        } else {
+            return Err(Error::new_spanned(option.path, "unknown kernel option"));
+        };
+        let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(value),
+            ..
+        }) = &option.value
+        else {
+            return Err(Error::new_spanned(
+                &option.value,
+                "expected an unsigned integer",
+            ));
+        };
+        let count = value.base10_parse::<usize>()?;
+        if count < minimum {
+            return Err(Error::new_spanned(
+                value,
+                "max_traced_operations must be positive",
+            ));
+        }
+        if setting.replace(count).is_some() {
+            return Err(Error::new_spanned(option.path, "duplicate kernel option"));
+        }
     }
+    Ok(options)
+}
+
+fn expand(function: &mut ItemFn, attribute: TokenStream) -> syn::Result<()> {
+    let option = attribute.to_string();
+    let options = match option.as_str() {
+        "" | "implicit" | "helper" => RecordingOptions::default(),
+        _ => recording_options(attribute)?,
+    };
     if let Some(token) = function.sig.asyncness {
         return Err(Error::new(token.span, "pulse kernels cannot be async"));
     }
@@ -86,6 +128,22 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
     implicit::lower_calls(&mut function.block, &builder);
     let unit_body = matches!(function.sig.output, ReturnType::Default);
     lower_body(&mut function.block, &builder, unit_body)?;
+    if options.unroll_threshold.is_some() || options.max_traced_operations.is_some() {
+        let threshold = options.unroll_threshold.map_or(
+            quote!(::core::option::Option::None),
+            |threshold| quote!(::core::option::Option::Some(#threshold)),
+        );
+        let budget = options.max_traced_operations.map_or(
+            quote!(::core::option::Option::None),
+            |budget| quote!(::core::option::Option::Some(#budget)),
+        );
+        function.block.stmts.insert(
+            0,
+            syn::parse_quote! {
+                ::cudaq_pulse::__rt::set_recording_options(#builder, #threshold, #budget);
+            },
+        );
+    }
     if option == "helper" {
         implicit::wrap_helper(function, &builder);
     } else {

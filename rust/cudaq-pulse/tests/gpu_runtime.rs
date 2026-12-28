@@ -8,7 +8,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cudaq_pulse::gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions};
+use cudaq_pulse::{
+    Error, NativeError,
+    gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
+};
 
 struct FixtureDirectory(PathBuf);
 
@@ -24,11 +27,12 @@ impl FixtureDirectory {
         Self(path)
     }
 
-    fn build_runtime(&self, devices: i32) -> PathBuf {
+    fn build_runtime(&self, devices: i32, status: i32) -> PathBuf {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = self
-            .0
-            .join(format!("runtime-{devices}.{}", env::consts::DLL_EXTENSION));
+        let path = self.0.join(format!(
+            "runtime-{devices}-{status}.{}",
+            env::consts::DLL_EXTENSION
+        ));
         let shared = if cfg!(target_os = "macos") {
             "-dynamiclib"
         } else {
@@ -38,6 +42,7 @@ impl FixtureDirectory {
             .args(["-std=c++20", shared, "-fPIC", "-I"])
             .arg(manifest.join("../../core/runtime/cudm"))
             .arg(format!("-DMOCK_GPU_COUNT={devices}"))
+            .arg(format!("-DMOCK_GPU_STATUS={status}"))
             .arg(manifest.join("tests/fixtures/gpu_runtime.cpp"))
             .arg("-o")
             .arg(&path)
@@ -59,6 +64,32 @@ impl Drop for FixtureDirectory {
 }
 
 #[test]
+fn missing_gpu_support_displays_like_python() {
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let native = Error::Native(NativeError {
+        status: cudaq_pulse_sys::CQP_ERR_UNSUPPORTED,
+        code: 0,
+        packed_word: None,
+        message: Some("this build has no GPU runtime".into()),
+    });
+    let native_message = native.to_string();
+    let error = GpuRuntimeError::SupportNotBuilt(native);
+    assert_eq!(
+        error.to_string(),
+        oracle["gpu_support_not_built"]["exact_message"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        native_message
+    );
+}
+
+#[test]
 fn missing_explicit_gpu_runtime_is_a_load_error() {
     let path = Path::new("/cudaq-pulse/missing/test/runtime.so");
     let error = GpuRuntime::load_with(&GpuRuntimeOptions {
@@ -70,10 +101,11 @@ fn missing_explicit_gpu_runtime_is_a_load_error() {
 }
 
 #[test]
-fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
+fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     use cudaq_pulse::{
-        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, Target, compile, kernel,
-        simulation::CpuProgramOptions,
+        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, SimOptions, Target,
+        compile, kernel, simulate,
+        simulation::{CpuProgramOptions, SimulationBackend},
     };
 
     let mut document: serde_json::Value = serde_json::from_str(include_str!(
@@ -100,14 +132,40 @@ fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
     let error = program.check_gpu_support().unwrap_err();
     assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
     assert_eq!(error.kind(), ErrorKind::Unsupported);
-    let cpu = program
-        .propagate_cpu(&CpuProgramOptions {
+    let options = SimOptions {
+        program: CpuProgramOptions {
             modes: &[0],
             level_counts: &[2],
             ..CpuProgramOptions::default()
-        })
-        .unwrap();
-    assert_eq!(cpu.probability(0), Some(1.0));
+        },
+        backend: SimulationBackend::Cpu,
+        ..SimOptions::default()
+    };
+    let cpu = simulate(&program, &options).unwrap();
+    assert_eq!(cpu.density.probability(0), Some(1.0));
+    let runtime_directory = FixtureDirectory::new();
+    let library = runtime_directory.build_runtime(1, 0);
+    let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
+        library: Some(&library),
+        ..GpuRuntimeOptions::default()
+    })
+    .unwrap();
+    let error = simulate(
+        &program,
+        &SimOptions {
+            backend: SimulationBackend::Gpu(&runtime),
+            ..options
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let diagnostic = &oracle["simulate_cpu_only_model"];
+    assert_eq!(error.to_string(), diagnostic["message"].as_str().unwrap());
+    assert_eq!(error.error_code(), None);
 
     document.as_object_mut().unwrap().remove("simulation_model");
     let generic = Target::from_json(document.to_string()).unwrap();
@@ -118,17 +176,29 @@ fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
 #[test]
 fn runtime_abi_and_device_checks_do_not_require_cuda() {
     let fixtures = FixtureDirectory::new();
-    let unavailable = fixtures.build_runtime(0);
-    let available = fixtures.build_runtime(1);
-    let no_device = GpuRuntime::load_with(&GpuRuntimeOptions {
-        library: Some(&unavailable),
-        ..GpuRuntimeOptions::default()
-    })
-    .unwrap_err();
-    assert!(
-        matches!(no_device, GpuRuntimeError::DeviceUnavailable(_)),
-        "{no_device}"
-    );
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    for case in oracle["gpu_device_unavailable"].as_array().unwrap() {
+        assert_eq!(case["kind"], "GpuDeviceUnavailableError");
+        let status = i32::try_from(case["status"].as_i64().unwrap()).unwrap();
+        let library = fixtures.build_runtime(0, status);
+        let no_device = GpuRuntime::load_with(&GpuRuntimeOptions {
+            library: Some(&library),
+            ..GpuRuntimeOptions::default()
+        })
+        .unwrap_err();
+        assert!(matches!(no_device, GpuRuntimeError::DeviceUnavailable(_)));
+        assert_eq!(
+            no_device.to_string(),
+            case["message_template"]
+                .as_str()
+                .unwrap()
+                .replace("{path}", &library.to_string_lossy()),
+        );
+    }
+    let available = fixtures.build_runtime(1, 0);
 
     let mut options = GpuRuntimeOptions {
         library: Some(&available),

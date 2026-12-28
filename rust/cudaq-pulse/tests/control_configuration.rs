@@ -13,6 +13,40 @@ use cudaq_pulse::{
 use serde_json::{Value, json};
 
 #[test]
+fn control_system_and_controller_display_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/control_configuration.json"
+    ))
+    .unwrap();
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))
+    .unwrap();
+    for (name, case) in fixture["display"].as_object().unwrap() {
+        let mut document = source.clone();
+        if let Some(tunings) = case.get("tunings") {
+            document["tunings"] = tunings.clone();
+        }
+        document["control_system"] = case.get("record").unwrap_or(&fixture["control"]).clone();
+        let system = QuantumSystem::from_dict(&document).unwrap();
+        let control = system.control_configuration().unwrap();
+        assert_eq!(control.to_string(), case["control"], "{name}");
+        let controllers: Vec<_> = control
+            .controllers()
+            .map(|value| value.to_string())
+            .collect();
+        assert_eq!(json!(controllers), case["controllers"], "{name}");
+        for (link, expected) in case["unscoped_links"].as_object().unwrap() {
+            assert_eq!(
+                control.link(link).unwrap().unwrap().to_string(),
+                *expected,
+                "{name}/{link}"
+            );
+        }
+    }
+}
+
+#[test]
 fn typed_control_configuration_matches_python() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/control_configuration.json"
@@ -263,6 +297,64 @@ fn coupling_line_configuration_matches_python_through_compilation() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn controller_coupling_line_replacement_matches_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/coupling_line_configuration.json"
+    ))
+    .unwrap();
+    let declared = &fixture["cases"]["declared"];
+    let system = QuantumSystem::from_dict(&declared["system"]).unwrap();
+    let controller = system
+        .control_configuration()
+        .unwrap()
+        .controller(0)
+        .unwrap();
+    let mut original = controller.as_dict();
+    let mut lines = controller
+        .coupling_lines()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    let cleared = system.with_controller_coupling_lines(0, []).unwrap();
+    let clearing = original
+        .as_object_mut()
+        .unwrap()
+        .remove("coupling_lines")
+        .unwrap();
+    assert_eq!(
+        cleared
+            .control_configuration()
+            .unwrap()
+            .controller(0)
+            .unwrap()
+            .as_dict(),
+        original
+    );
+    assert_eq!(controller.as_dict()["coupling_lines"], clearing);
+
+    lines.reverse();
+    let restored = cleared
+        .with_controller_coupling_lines(0, lines.clone())
+        .unwrap();
+    assert_eq!(restored.control_system(), system.control_system());
+    assert_eq!(
+        restored.target().unwrap().canonical_json(),
+        system.target().unwrap().canonical_json()
+    );
+
+    let Err(duplicate) =
+        system.with_controller_coupling_lines(0, [lines[0].clone(), lines[0].clone()])
+    else {
+        panic!("duplicate coupling outputs were accepted");
+    };
+    assert_eq!(
+        duplicate.problems()[0].path,
+        "control_system.controllers[0].coupling_lines[1]"
+    );
+    assert!(system.with_controller_coupling_lines(1, []).is_err());
 }
 
 #[test]

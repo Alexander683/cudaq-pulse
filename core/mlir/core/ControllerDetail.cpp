@@ -907,6 +907,69 @@ void addRolledRole(controller_export::Value &program, RolledExport &exported,
 } // namespace
 
 controller_export::Value
+controller_export::detailPartFromModule(mlir::ModuleOp module, bool runtime,
+                                        int64_t selector) {
+  ControllerDetailOptions options;
+  options.runtime = runtime;
+  const auto detail = readControllerDetail(module, options);
+  const auto cycles = [](std::optional<int64_t> time) {
+    return time ? Value(*time) : Value();
+  };
+
+  Value::Array lines, events;
+  lines.reserve(detail.lines.size());
+  for (const auto &[role, qudit] : detail.lines)
+    lines.emplace_back(Value::Object{
+        {"line", Value(static_cast<int64_t>(lines.size()))},
+        {"role", Value(role)},
+        {"qudit", Value(qudit)},
+    });
+
+  for (size_t index = 0; index < detail.events.size(); ++index) {
+    const auto &event = detail.events[index];
+    if (event.kind != "drive" && event.kind != "readout" &&
+        event.kind != "probe" && event.kind != "wait" &&
+        event.kind != "frame_update")
+      continue;
+    Value row = Value::Object{
+        {"index", Value(static_cast<int64_t>(index))},
+        {"line", event.line < 0 ? Value() : Value(event.line)},
+        {"start_cycles", cycles(event.start)},
+        {"duration_cycles", cycles(event.duration)},
+    };
+    if (event.waveform)
+      row.set("waveform", waveformTree(detail.waveforms[*event.waveform]));
+    if (event.acquisitionCount) {
+      Value::Array windows;
+      windows.reserve(event.acquisitionCount);
+      for (auto position = event.acquisitionBegin;
+           position < event.acquisitionBegin + event.acquisitionCount;
+           ++position) {
+        const auto &window = detail.acquisitions[position];
+        windows.emplace_back(Value::Object{
+            {"index", Value(window.measurement)},
+            {"offset_cycles", cycles(window.offset)},
+            {"window_cycles", cycles(window.duration)},
+            {"weights", waveformTree(detail.waveforms[window.weights])},
+        });
+      }
+      row.set("acquisitions", std::move(windows));
+    }
+    events.push_back(std::move(row));
+  }
+
+  Value program = Value::Object{
+      {"clock_ghz", Value(detail.clockGHz)},
+      {"lines", std::move(lines)},
+      {"events", std::move(events)},
+      {"segments", Value::Array{}},
+      {"calls", Value::Array{}},
+  };
+  selectControllerDetailPart(module, program, selector);
+  return program;
+}
+
+controller_export::Value
 controller_export::flatFromModule(mlir::ModuleOp module, bool runtime,
                                   Value metadata, const FlatRole *role,
                                   bool emulator) {

@@ -13,6 +13,8 @@ use crate::controller::{
     ReadoutLine, UpdateBus, UpdateBusError,
 };
 
+mod display;
+
 /// The loaded control configuration and its controller and link order.
 #[derive(Clone, Copy)]
 #[doc = include_str!("../python_links/system/ControlSystem.md")]
@@ -43,6 +45,21 @@ impl QuantumSystem {
             record: self.control_system()?,
             link_order: &self.link_order,
         })
+    }
+
+    /// Copy an inline system with one controller's coupling outputs replaced.
+    ///
+    /// The outputs are ordered by carrier set. Passing an empty collection
+    /// clears the controller's explicit coupling lines.
+    #[doc = include_str!("../python_links/system/QuantumSystem/with_controller_coupling_lines.md")]
+    pub fn with_controller_coupling_lines(
+        &self,
+        controller: usize,
+        lines: impl IntoIterator<Item = CouplingLine>,
+    ) -> Result<Self, SystemError> {
+        let mut updated = self.clone();
+        super::reader::replace_coupling_lines(&mut updated, controller, lines)?;
+        Ok(updated)
     }
 }
 

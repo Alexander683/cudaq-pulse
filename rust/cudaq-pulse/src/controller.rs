@@ -23,6 +23,7 @@ use serde_json::Value;
 
 pub use coupling::{CouplingLine, CouplingLineOptions};
 pub use function_cost::FunctionCost;
+pub(crate) use lines::readout_drive_field_default;
 pub use lines::{
     DriveLine, DriveLineOptions, LineError, LineOptions, ReadoutLine, ReadoutReturnDelay,
     ReadoutSource,

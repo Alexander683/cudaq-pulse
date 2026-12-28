@@ -129,6 +129,10 @@
     "markers": [],
     "title": "Timing <demo> & feedback"
   },
+  "figure_size_inches": [
+    7.5,
+    3.25
+  ],
   "link_events": [
     [
       "answer",
@@ -377,5 +381,9 @@
       }
     ],
     "title": "Timing <demo> & feedback"
-  }
+  },
+  "saved_size_inches": [
+    7.384040805555555,
+    3.1399609305555556
+  ]
 }

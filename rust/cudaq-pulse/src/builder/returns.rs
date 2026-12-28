@@ -390,7 +390,7 @@ impl Kernel<'_> {
 impl<'a, R: KernelReturn> ReturningKernel<'a, R> {
     #[cfg(feature = "macros")]
     pub(crate) fn record(
-        name: &str,
+        name: &'static str,
         target: &'a Target,
         body: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<R>,
     ) -> BuildResult<Self> {

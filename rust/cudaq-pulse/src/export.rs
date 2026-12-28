@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, de};
 
+use crate::formatting::{PythonOption, PythonString, write_python_tuple};
 use crate::{Module, Schedule, Target};
 
 mod expression;
@@ -489,6 +490,37 @@ pub struct ClassicalReportEntry {
     /// Dispatch key stored in the classical declaration.
     #[doc = include_str!("python_links/export/ClassicalReportEntry/dispatch_key.md")]
     pub dispatch_key: u32,
+}
+
+impl fmt::Display for ClassicalReportEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let call = &self.call;
+        write!(
+            f,
+            "ClassicalCall(function={}, compiled_name={}, dispatch_key={}, link={}, iteration=",
+            PythonString(self.function()),
+            PythonString(&call.function),
+            self.dispatch_key,
+            call.link,
+        )?;
+        write_python_tuple(f, call.iteration.iter().copied().map(PythonOption))?;
+        write!(
+            f,
+            ", submit_cycles={}, submit_duration_cycles={}, due_cycles={}, taken_cycles={}, \
+             first_use_cycles={}, deadline_cycles={}, segment={}, link_name={}, exposed_cycles={}, \
+             controller={})",
+            PythonOption(call.submit_cycles),
+            PythonOption(call.submit_duration_cycles),
+            PythonOption(call.due_cycles),
+            PythonOption(call.taken_cycles),
+            PythonOption(call.first_use_cycles),
+            PythonOption(call.deadline_cycles),
+            call.segment,
+            PythonOption(call.link_name.as_deref().map(PythonString)),
+            PythonOption(call.exposed_cycles),
+            PythonOption(call.controller),
+        )
+    }
 }
 
 impl ClassicalReportEntry {
