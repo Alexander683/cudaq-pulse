@@ -10,7 +10,11 @@ use crate::export::ExportOptions;
 use crate::formatting::PythonString;
 use crate::{Error, Scheduled, target::line_carriers};
 
-const LINE_ROLES: [(&str, &str); 2] = [("drive", "drive_lines"), ("readout", "readout_lines")];
+const LINE_ROLES: [(&str, &str); 3] = [
+    ("drive", "drive_lines"),
+    ("readout", "readout_lines"),
+    ("coupling", "coupling_lines"),
+];
 
 pub(super) struct PhysicalLine<'a> {
     pub(super) role: &'a str,
@@ -37,7 +41,7 @@ impl PhysicalLine<'_> {
 
 pub(super) fn physical_limit<'a>(
     role: &'a str,
-    carrier: i64,
+    carriers: &[i64],
     limits: &'a Value,
 ) -> Option<PhysicalLine<'a>> {
     let &(_, field) = LINE_ROLES.iter().find(|(name, _)| *name == role)?;
@@ -45,7 +49,17 @@ pub(super) fn physical_limit<'a>(
         .as_array()?
         .iter()
         .enumerate()
-        .filter(|(_, item)| line_carriers(item).any(|qudit| qudit == carrier))
+        .filter(|(_, item)| {
+            if role == "coupling" {
+                let qudits = line_carriers(item).collect::<Vec<_>>();
+                qudits.len() == carriers.len()
+                    && qudits.iter().all(|qudit| carriers.contains(qudit))
+            } else {
+                carriers
+                    .first()
+                    .is_some_and(|carrier| line_carriers(item).any(|qudit| qudit == *carrier))
+            }
+        })
         .min_by_key(|(_, item)| item["name"].is_string())?;
     let limit = record["max_instructions"]
         .as_u64()
@@ -109,13 +123,12 @@ pub(super) fn backend_budget(
         .lines
         .iter()
         .filter_map(|line: &FlatLine| {
-            let carrier = line
+            let carriers = line
                 .qudits
                 .as_deref()
-                .and_then(|qudits| qudits.first())
-                .copied()
-                .unwrap_or(line.qudit);
-            Some((line.line, physical_limit(&line.role, carrier, limits)?))
+                .filter(|qudits| !qudits.is_empty())
+                .unwrap_or(std::slice::from_ref(&line.qudit));
+            Some((line.line, physical_limit(&line.role, carriers, limits)?))
         })
         .collect::<Vec<_>>();
     if limited.is_empty() {
