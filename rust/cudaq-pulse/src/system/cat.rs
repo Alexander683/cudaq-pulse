@@ -8,10 +8,55 @@ use serde_json::{Value, json};
 use crate::{
     Error,
     formatting::PythonFloat,
-    simulation::{Complex64, TwoPhotonCoupling, coherent_code_vectors, fock_code_vectors},
+    simulation::{
+        Complex64, TwoPhotonCoupling, coherent_code_vectors, conjugate, fock_code_vectors, multiply,
+    },
 };
 
 use super::{Problem, ProblemKind, QuantumSystem, SystemError};
+
+/// Calculate the two-photon exchange operator `a² b†`.
+///
+/// Both inputs are row-major matrices. The storage operator is square and
+/// the buffer operator has the same number of columns. The result is
+/// row-major, with one row per storage row and one column per buffer row.
+pub fn two_photon_exchange(a: &[Complex64], b: &[Complex64]) -> Result<Vec<Complex64>, Error> {
+    if a.is_empty() && b.is_empty() {
+        return Ok(Vec::new());
+    }
+    let width = a.len().isqrt();
+    if width == 0 || width * width != a.len() || b.len() % width != 0 {
+        return Err(Error::InvalidSimulationInput(
+            "two-photon exchange needs a square storage matrix and matching buffer columns".into(),
+        ));
+    }
+    let squared = operator_product(a, width, width, |row, col| a[row * width + col]);
+    let rows = b.len() / width;
+    Ok(operator_product(&squared, width, rows, |row, col| {
+        conjugate(b[col * width + row])
+    }))
+}
+
+fn operator_product(
+    left: &[Complex64],
+    width: usize,
+    columns: usize,
+    right: impl Fn(usize, usize) -> Complex64,
+) -> Vec<Complex64> {
+    let mut result = Vec::with_capacity(width * columns);
+    for row in left.chunks_exact(width) {
+        for col in 0..columns {
+            let mut sum = Complex64::default();
+            for (index, &value) in row.iter().enumerate() {
+                let term = multiply(value, right(index, col));
+                sum.real += term.real;
+                sum.imaginary += term.imaginary;
+            }
+            result.push(sum);
+        }
+    }
+    result
+}
 
 /// Whether the lossy buffer is modeled as a qudit or eliminated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

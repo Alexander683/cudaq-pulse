@@ -63,6 +63,7 @@ pub use iq::{
 pub use qubit_gate::{QubitGateMetrics, qubit_gate_metrics};
 pub(crate) use readout_model::SystemReadout;
 pub use two_qubit_gate::{TwoQubitGateMetrics, two_qubit_gate_metrics};
+pub(crate) use two_qubit_gate::{conjugate, multiply};
 
 /// A complex-valued element of a density matrix or operator.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

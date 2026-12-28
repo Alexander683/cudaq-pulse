@@ -19,6 +19,7 @@ FIXTURES = (
     "calibration_search",
     "calibration_search_constructors",
     "capture_guards",
+    "cat_exchange",
     "cat_pump_idle",
     "classical_declaration_options",
     "classical_list_versions",

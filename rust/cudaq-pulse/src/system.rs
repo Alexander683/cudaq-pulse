@@ -38,7 +38,7 @@ pub(crate) use target::controller_ratio;
 pub(crate) use cat::CatSimulation;
 #[cfg(feature = "macros")]
 pub use cat::pump_fill;
-pub use cat::{CatBuffer, CatModel};
+pub use cat::{CatBuffer, CatModel, two_photon_exchange};
 pub use controls::{BackendReference, ControlSystem, ControllerConfiguration};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
