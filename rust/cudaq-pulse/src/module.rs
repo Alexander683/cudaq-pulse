@@ -829,6 +829,63 @@ impl Module {
         unsafe { crate::simulation::expectation_stops(self.raw.as_ptr()) }
     }
 
+    pub(crate) fn evolve_cpu_trajectory(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &mut [crate::simulation::Complex64],
+        threshold: &mut f64,
+        random: &mut u64,
+    ) -> Result<(), Error> {
+        // SAFETY: Borrowing the module keeps the native handle live.
+        unsafe {
+            crate::simulation::evolve_cpu_trajectory(
+                self.raw.as_ptr(),
+                options,
+                state,
+                threshold,
+                random,
+            )
+        }
+    }
+
+    pub(crate) fn cpu_trajectory_first_jumps(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &[crate::simulation::Complex64],
+    ) -> Result<Vec<sys::cqp_cpu_first_jump>, Error> {
+        let values: Vec<_> = state.iter().copied().map(Into::into).collect();
+        let input = sys::cqp_span_complex_f64 {
+            data: values.as_ptr(),
+            size: values.len(),
+        };
+        let mut raw = sys::cqp_cpu_first_jumps {
+            size: mem::size_of::<sys::cqp_cpu_first_jumps>(),
+            storage: sys::cqp_buffer {
+                data: std::ptr::null(),
+                size: 0,
+            },
+            channels: std::ptr::null(),
+            count: 0,
+        };
+        let status = crate::simulation::with_program_options(options, false, |settings| {
+            // SAFETY: The module, settings, input and output live through the call.
+            unsafe {
+                sys::cqp_module_cpu_trajectory_first_jumps(
+                    self.raw.as_ptr(),
+                    settings,
+                    input,
+                    &mut raw,
+                )
+            }
+        });
+        check_status(status)?;
+        let storage = Buffer(raw.storage);
+        // SAFETY: The checked native result contains initialized records in storage.
+        let channels =
+            unsafe { storage.column(raw.channels, raw.count, "read CPU trajectory first jumps") }?;
+        Ok(channels.to_vec())
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,
