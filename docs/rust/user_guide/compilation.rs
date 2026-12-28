@@ -25,7 +25,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let rabi = rabi(&target)?;
     let compiled = compile(&rabi, &CompileOptions::default())?;
+    let timeline = compiled.schedule()?;
     let scheduled = compiled.lower(&[Argument::Float(0.3)])?;
+    assert_eq!(timeline.get(0), scheduled.schedule()?.get(0));
     print!("{}", scheduled.mlir(IrLevel::Pulse)?);
     // [/docs:lower]
     assert_eq!(scheduled.duration_cycles()?, 40);
