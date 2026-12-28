@@ -347,11 +347,6 @@ const AppShell = () => {
     <span className="pl-search__keys" aria-hidden="true"><kbd>⌘</kbd><kbd>K</kbd></span>
   </button>;
 
-  const status = <span className={`pl-status pl-status--${statusTone}`} title={error || "Local Pulse Lab connection"} role="status">
-    <span className="pl-status__dot" aria-hidden="true" />
-    <span className="pl-status__label">{connectionLabel}</span>
-  </span>;
-
   const topbar = <header className="pl-topbar">
     {brand}
     {workspace && <button type="button" aria-haspopup="dialog" onClick={() => setWorkspaceDialogOpen(true)} className="pl-context"
@@ -368,7 +363,6 @@ const AppShell = () => {
     <div className="pl-topbar__spacer" />
     {searchButton}
     {browserRuntime && workspace && <Suspense><BrowserShare path={workspaceRecipe || workspace.default_recipe} /></Suspense>}
-    {status}
     {workspace && assistantControl}
     {themeToggle}
     {settingsButton}
