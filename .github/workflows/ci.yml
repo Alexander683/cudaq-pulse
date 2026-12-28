@@ -97,7 +97,7 @@ jobs:
       # zizmor offline.
       - run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
       - name: Rust parity ledger and system reader keys
-        run: uv run --no-sync python tools/check-rust-parity.py
+        run: uv run --no-sync python tools/check-rust-parity.py --strict
       - name: Packed schema and generated tables
         run: uv run --no-sync python tools/check-packed-schema.py --check
       # pre-commit runs zizmor offline; online, it also checks that every
@@ -118,6 +118,7 @@ jobs:
       matrix:
         include:
           - { platform: linux-x86_64, runner: ubuntu-24.04 }
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
           - { platform: macos-aarch64, runner: macos-15 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,6 +157,8 @@ jobs:
               "$compiler" -x "$language" -std="$standard" -Wall -Werror -pedantic \
               -fsyntax-only -I core/capi/include -
           done
+      - name: Compare native C and Rust ABI layouts
+        run: uv run --no-sync python tools/gen-rust-bindings.py --check-layouts
       - name: Format, lint and test Rust
         working-directory: rust
         run: |
@@ -164,6 +167,9 @@ jobs:
           cargo test --locked --tests --features cudaq-pulse/linked-backends
           cargo test --locked --doc
           cargo test --locked -p cudaq-pulse-examples --examples
+      - name: Check the Rust crate without default features
+        working-directory: rust
+        run: cargo check --locked -p cudaq-pulse --no-default-features --lib
       - name: Check the Rust API reference
         if: runner.os == 'Linux'
         working-directory: rust
@@ -388,6 +394,12 @@ jobs:
       - name: Every pass has a lit test
         if: env.PART == 'checks' || env.PART == 'all'
         run: uv run --no-sync python tools/check-pass-lit-tests.py build/dev/bin/cudaq-pulse-opt
+
+      - name: Reproduce the Rust packed-program oracle in Python
+        if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12' && (env.PART == 'checks' || env.PART == 'all')
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/build/dev/python
+        run: uv run --no-sync python tools/gen-rust-builder-oracle.py --check
 
       # The extension's sources keep a form for the limited API, which no
       # build compiles.

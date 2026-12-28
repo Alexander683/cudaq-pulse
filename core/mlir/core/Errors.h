@@ -5,10 +5,14 @@
 #define CUDAQ_PULSE_CORE_ERRORS_H
 
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
 namespace cudaq_pulse {
+
+// Internal MLIR location carrying a packed record's 64-bit word offset.
+inline constexpr char kPackedTimingOrigin[] = "pulse.packed_timing";
 
 enum class PackedFailure {
   WrongArgument,
@@ -25,6 +29,13 @@ struct PackedValueError : std::invalid_argument {
       : std::invalid_argument(what), word(word), failure(failure) {}
   size_t word;
   PackedFailure failure;
+};
+
+/// A diagnostic after decoding that refers to the packed source record.
+struct PackedTimingError : std::runtime_error {
+  PackedTimingError(const std::string &what, int64_t word)
+      : std::runtime_error(what), word(word) {}
+  int64_t word;
 };
 
 /// What the exports cannot say yet.

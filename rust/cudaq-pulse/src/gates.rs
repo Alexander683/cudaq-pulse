@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[doc = include_str!("python_links/gates/Gate.md")]
 pub enum Gate {
     /// Controlled-Z on a calibrated pair of physical carriers.
+    #[doc = include_str!("python_links/gates/Gate/Cz.md")]
     Cz,
     #[doc = include_str!("python_links/gates/Gate/Readout.md")]
     Readout,
