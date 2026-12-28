@@ -149,7 +149,7 @@ def execute(request):
             if log:
                 print(log, end="", file=sys.stderr)
         if completed.returncode != 0:
-            detail = completed.stderr[-12000:].strip()
+            detail = (completed.stderr.strip() or completed.stdout.strip())[-12000:]
             if any(pattern in completed.stderr for pattern in (
                 "no method named `readout_line_named`",
                 "cannot find function `readout_line_named`",

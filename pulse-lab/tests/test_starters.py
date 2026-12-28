@@ -208,13 +208,18 @@ class StarterTests(unittest.TestCase):
             python = path.parent / ".venv/bin/python"
             python.parent.mkdir(parents=True)
             python.symlink_to(base_python)
+            cargo = path.parent / ".cargo/bin/cargo"
+            cargo.parent.mkdir(parents=True)
+            rustup = cargo.with_name("rustup")
+            rustup.touch()
+            cargo.symlink_to(rustup)
             profile = {"name": "My device", "default_recipe": "private.lab.json",
                        "environment": {"python": ".venv/bin/python", "qec_python": ".qec/bin/python",
-                                       "capi_library": "lib/pulse.dylib", "cargo": "cargo"}}
+                                       "capi_library": "lib/pulse.dylib", "cargo": ".cargo/bin/cargo"}}
             path.write_text(json.dumps(profile), encoding="utf-8")
             self.assertEqual(read_toolchain(path), {
                 "python": str(path.parent.resolve() / ".venv/bin/python"),
                 "qec_python": str(path.parent.resolve() / ".qec/bin/python"),
                 "capi_library": str(path.parent.resolve() / "lib/pulse.dylib"),
-                "cargo": "cargo",
+                "cargo": str(path.parent.resolve() / ".cargo/bin/cargo"),
             })

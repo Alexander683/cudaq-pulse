@@ -163,12 +163,16 @@ def main():
     if args.acceptance and os.environ.get("PYTHONPATH"):
         python_path += os.pathsep + os.environ["PYTHONPATH"]
     profile = work / "pulse-lab.json"
-    profile.write_text(json.dumps({"pulse_revision": revision, "environment": {
+    sdk_environment = {
         "python": str(python), "cargo": str(cargo), "capi_library": str(library),
         "rust_crate": str(source / "rust" / "cudaq-pulse"), "cargo_home": str(cargo_home),
         "cargo_target_dir": str(cargo_target), "offline": True,
         "variables": {"PYTHONPATH": python_path},
-    }}, indent=2) + "\n", encoding="utf-8")
+    }
+    if toolchain := os.environ.get("RUSTUP_TOOLCHAIN"):
+        sdk_environment["rustup_toolchain"] = toolchain
+    profile.write_text(json.dumps({"pulse_revision": revision, "environment": sdk_environment}, indent=2) + "\n",
+                       encoding="utf-8")
 
     flags = ["--profile", str(profile), "--scratch", str(work)]
     cases = [flag for case in args.case or () for flag in ("--case", case)]

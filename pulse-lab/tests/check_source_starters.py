@@ -32,7 +32,10 @@ def run_recipe(service, path, family, duration=None):
     for action in ("compile", "run"):
         job = service.call("submit", {"path": path, "revision": recipe["revision"], "action": action})
         result = service.runs.wait(job["id"], 90)
-        assert result["status"] == "succeeded", (path, action, result.get("error"))
+        if result["status"] != "succeeded":
+            log = service.workspace.root / ".pulse-lab" / "runs" / job["id"] / "worker.log"
+            detail = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+            raise AssertionError(f"{path} ({action}): {result.get('error')}\n{detail}")
         point = service.call("get_point", {"id": job["id"], "index": 0})
         if duration is not None:
             assert point["schedule"]["duration_ns"] == duration, (path, action, point["schedule"])

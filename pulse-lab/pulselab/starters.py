@@ -91,8 +91,8 @@ def read_toolchain(path: Path | None) -> dict:
         value = string(environment[field], f"Starter environment {field}")
         if field not in ("python", "qec_python", "cargo") or "/" in value or value.startswith("~"):
             executable = source.parent / Path(value).expanduser()
-            # Preserve a virtual environment's Python entry point.
-            environment[field] = str(executable if field in ("python", "qec_python") else executable.resolve())
+            # Virtual environments and rustup proxies dispatch through their entry points.
+            environment[field] = str(executable if field in ("python", "qec_python", "cargo") else executable.resolve())
     return environment
 
 
