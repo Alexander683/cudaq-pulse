@@ -92,29 +92,37 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
   }, [requested, requestedRun, workspace.default_recipe, selectionKey, setWorkspaceRecipe]);
 
   return <div className="min-w-0 space-y-4">
-    <div className="flex flex-wrap items-end justify-between gap-2">
-      <h1 className="text-lg font-black tracking-tight">Device</h1>
-      {(path || pinned) && <Link className="rounded border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--accent)]"
-        to={runLink}>{pinned ? "Return to recorded run" : "Open in Run"}</Link>}
-    </div>
-    {!!recipes.length && <label className="grid max-w-md gap-1 text-xs text-[var(--muted)]">
+    <header className="pl-page-head">
+      <div className="min-w-0">
+        <h1 className="pl-page-head__title">Device</h1>
+        <p className="pl-page-head__lede">Target profile, topology, control electronics and hardware adapters for the selected experiment.</p>
+      </div>
+      {(path || pinned) && <Link className="pl-button" to={runLink}>{pinned ? "Return to recorded run" : "Open in Run"}</Link>}
+    </header>
+    {!!recipes.length && <label className="grid max-w-md gap-1 text-xs text-[var(--pl-fg-muted)]">
       Experiment
       <select value={requested ?? path ?? ""} disabled={loading}
-        className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 py-1.5 text-xs text-[var(--text)]"
+        className="min-w-0 rounded-[var(--pl-radius-md)] border border-[var(--pl-line)] bg-[var(--pl-surface-1)] px-2 py-1.5 text-xs text-[var(--pl-fg)]"
         onChange={event => setQuery({ recipe: event.target.value })}>
         {(requested ?? path) && !recipes.some(item => item.path === (requested ?? path)) && <option value={requested ?? path}>Choose an experiment</option>}
         {recipes.map(recipe => <option key={recipe.path} value={recipe.path}>{recipe.name}</option>)}
       </select>
     </label>}
-    {needsRackRecipe && <p className="text-xs text-[var(--muted)]">
+    {needsRackRecipe && <p className="text-xs text-[var(--pl-fg-muted)]">
       Attaching a rack needs an experiment that still runs the scheduler.{" "}
-      {alternate ? <Link className="font-semibold text-[var(--accent)] hover:underline"
+      {alternate ? <Link className="font-semibold text-[var(--pl-accent-fg)] hover:underline"
         to={{ pathname: "/device", search: new URLSearchParams({ recipe: alternate.path }).toString(), hash: "control-composition" }}>
         Open {alternate.name}
-      </Link> : <Link className="font-semibold text-[var(--accent)] hover:underline" to="/">Create a visual experiment in Compiler</Link>}
+      </Link> : <Link className="font-semibold text-[var(--pl-accent-fg)] hover:underline" to="/">Create a visual experiment in Compiler</Link>}
     </p>}
-    {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}
-    {loading && <p role="status" className="text-xs text-[var(--muted)]">Loading device…</p>}
+    {error && <p role="alert" className="text-xs text-[var(--pl-danger-fg)]">{error}</p>}
+    {loading && <div role="status" className="grid gap-3">
+      <span className="sr-only">Loading device…</span>
+      {!current && <>
+        {!recipes.length && <div aria-hidden="true" className="pl-skeleton h-8 w-full max-w-md" />}
+        <div aria-hidden="true" className="pl-skeleton h-24" />
+      </>}
+    </div>}
     <WorkspaceHardwareTab workspace={workspace} experiment={experiment ?? null} run={run ?? null}
       targetEditor={browserRuntime && browserDeviceEditable && experiment && experiment.path === (requested ?? path) &&
         <BrowserDeviceSetup key={experiment.path} experiment={experiment} onSaved={reload} />}

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
+import { history, recordChange } from "../../design/history";
 import { rpc } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import type { Workspace } from "../../pulse/Workspace";
@@ -11,6 +12,7 @@ import { formatValue, record, requestedControllerPartition, scalar, sharedOutput
 import type { RecipeFile } from "../sweeps/sweepData";
 import ControlWiringCanvas from "./ControlWiringCanvas";
 import type { WiringSelection } from "./controlWiring";
+import { dacBadge, dacGridNs, formatDelayNs } from "./partCatalog";
 import {
   Field, LinesEditor, MeasurementsEditor, PartsEditor, WiresEditor,
   controlButton, controlInput, controlMuted, controlPrimary,
@@ -25,10 +27,14 @@ type TextFile = { path: string; text: string; revision: string };
 type Saved = { path: string; revision: string; contents: string };
 type Sheet = "parts" | "lines" | "wires" | "measurements";
 type PreviewState = { scope: string; attachedScope?: string; contents: string; value: CompositionPreview };
+type DiscardPrompt = { message: string; run: () => void };
 
 const sheets: [Sheet, string][] = [
   ["parts", "Parts"], ["lines", "Analog lines"], ["wires", "Feedback wires"], ["measurements", "Measured delays"],
 ];
+
+const historyPrefix = "electronics:";
+let historySerial = 0;
 
 function isCompositionPath(path: string) {
   return path.endsWith(compositionExtension) && !path.startsWith("/");
@@ -43,12 +49,12 @@ function recipeScope(experiment: RecipeFile | null) {
 }
 
 function ConnectionRow({ label, chain }: { label: string; chain: string[] }) {
-  return <li className="grid min-w-0 gap-1 rounded-md border border-[var(--border)] p-2 sm:grid-cols-[minmax(0,8rem)_minmax(0,1fr)]">
+  return <li className="grid min-w-0 gap-1 rounded-md border border-[var(--pl-line)] p-2 sm:grid-cols-[minmax(0,8rem)_minmax(0,1fr)]">
     <span className="break-words text-xs font-semibold">{label}</span>
     <ol className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label={label}>
       {chain.map((node, index) => <li key={`${node}:${index}`} className="flex min-w-0 items-center gap-1.5 text-xs">
-        {index > 0 && <span aria-hidden="true" className="text-[var(--accent)]">→</span>}
-        <span className="min-w-0 break-all rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono">{node}</span>
+        {index > 0 && <span aria-hidden="true" className="text-[var(--pl-accent-fg)]">→</span>}
+        <span className="min-w-0 break-all rounded border border-[var(--pl-line)] bg-[var(--pl-surface-2)] px-2 py-1 font-mono">{node}</span>
       </li>)}
     </ol>
   </li>;
@@ -74,7 +80,7 @@ function RackControllers({ controllers, experiment }: { controllers: unknown[]; 
   let selection = requested === undefined ? "Automatic" : `Controller ${requested}`;
   if (options?.controller_export === false) selection = "Disabled";
   else if (record(options?.controller).version === 2) selection = "v2 · Single controller required";
-  return <div className="space-y-2 border-y border-[var(--border)] py-2">
+  return <div className="space-y-2 border-y border-[var(--pl-line)] py-2">
     <ul aria-label="Controller sample rates" className="grid max-w-2xl gap-x-4 gap-y-1 sm:grid-cols-2">
       {controllers.map((value, index) => {
         const controller = record(value);
@@ -82,7 +88,7 @@ function RackControllers({ controllers, experiment }: { controllers: unknown[]; 
         const rate = scalar(controller.sample_rate_ghz ?? controller.clock_ghz);
         return <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs" key={index}>
           <span className="min-w-0 break-words">Controller {index}{model && ` · ${model}`}</span>
-          <span className="shrink-0 font-mono text-[var(--muted)]">
+          <span className="shrink-0 font-mono text-[var(--pl-fg-muted)]">
             {rate === undefined ? "Unreported" : `${formatValue(rate)} GSa/s`}
           </span>
         </li>;
@@ -90,10 +96,10 @@ function RackControllers({ controllers, experiment }: { controllers: unknown[]; 
     </ul>
     {experiment && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
       <dl className="flex flex-wrap gap-x-2">
-        <dt className="text-[var(--muted)]">Controller export</dt>
+        <dt className="text-[var(--pl-fg-muted)]">Controller export</dt>
         <dd>{selection}</dd>
       </dl>
-      <Link className="text-[var(--accent)] underline underline-offset-2" to={{
+      <Link className="text-[var(--pl-accent-fg)] underline underline-offset-2" to={{
         pathname: "/", search: new URLSearchParams({ recipe: experiment.path, edit: "experiment" }).toString(),
       }}>Edit in Compiler</Link>
     </div>}
@@ -119,31 +125,65 @@ function DerivedOutputs({ controllers, role }: { controllers: unknown[]; role: "
     });
   });
   if (!outputs.length) return null;
-  return <div className="space-y-1 border-y border-[var(--border)] py-2 text-xs">
+  return <div className="space-y-1 border-y border-[var(--pl-line)] py-2 text-xs">
     <h4 className="font-semibold">Shared {role} outputs</h4>
     <ul aria-label={`Derived shared ${role} outputs`} className="space-y-1">
       {outputs.map(output => <li className="flex min-w-0 flex-wrap items-baseline gap-x-3" key={`${output.controller}:${output.index}`}>
         <span className="min-w-0 break-words">Controller {output.controller} · {output.name}</span>
         <span className="min-w-0 break-words font-mono">{output.qudits.map(qudit => `q${qudit}`).join(", ")}</span>
-        <span className="text-[var(--muted)]">Up to {output.toneCapacity} {output.toneCapacity === 1 ? "tone" : "tones"} at once</span>
-        {output.delays.length > 0 && <span className="basis-full text-[var(--muted)]">Return delays · {output.delays.join(", ")}</span>}
+        <span className="text-[var(--pl-fg-muted)]">Up to {output.toneCapacity} {output.toneCapacity === 1 ? "tone" : "tones"} at once</span>
+        {output.delays.length > 0 && <span className="basis-full text-[var(--pl-fg-muted)]">Return delays · {output.delays.join(", ")}</span>}
       </li>)}
     </ul>
   </div>;
 }
 
-function DerivedSystem({ preview, experiment }: { preview: CompositionPreview; experiment: RecipeFile | null }) {
+type SummaryCard = { label: string; value: string; detail?: string };
+
+function plural(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function summaryCards(preview: CompositionPreview, document: Composition): SummaryCard[] {
+  const controllers = preview.control_system.controllers?.length;
+  const reference = preview.control_system.reference_clock_ghz;
+  const lineKinds = (Object.keys(lineLabels) as Array<keyof typeof lineLabels>).flatMap(kind => {
+    const count = document.lines.filter(line => line.kind === kind).length;
+    return count ? [`${count} ${lineLabels[kind].toLowerCase()}`] : [];
+  });
+  const dacs = document.parts.filter(part => part.kind === "DAC");
+  const grids = [...new Set(dacs.map(part => dacBadge(part.fields)))];
+  const steps = [...new Set(dacs.flatMap(part => dacGridNs(part.fields) ?? []))];
+  const measured = document.measurements.flatMap(item => typeof item.ns === "number" && Number.isFinite(item.ns) ? [item.ns] : []);
+  return [
+    { label: "Controllers", value: controllers === undefined ? "—" : String(controllers) },
+    { label: "Analog lines", value: String(document.lines.length), detail: lineKinds.join(" · ") || undefined },
+    { label: "Reference clock", value: reference === undefined ? "—" : `${reference} GHz`,
+      detail: preview.device ? `Device clock ${preview.device.clock_ghz} GHz` : undefined },
+    { label: "Sample rate / grid", value: grids.length === 1 ? grids[0] : grids.length ? plural(grids.length, "DAC setting") : "—",
+      detail: steps.length ? `Grid step ${steps.map(step => `${step} ns`).join(", ")}` : undefined },
+    { label: "Measured delays", value: measured.length ? measured.map(formatDelayNs).join(", ") : "None",
+      detail: document.measurements.length ? `${measured.length} of ${document.measurements.length} recorded` : undefined },
+  ];
+}
+
+function DerivedSystem({ preview, document, experiment }: {
+  preview: CompositionPreview; document: Composition; experiment: RecipeFile | null;
+}) {
   const [copyStatus, setCopyStatus] = useState("");
   const controllers = preview.control_system.controllers;
-  const controllerCount = controllers?.length;
   const device = preview.device;
-  return <div className="min-w-0 space-y-3 rounded-md border border-[var(--border)] bg-[var(--bg)] p-3">
+  return <div className="min-w-0 space-y-3 rounded-md border border-[var(--pl-line)] bg-[var(--pl-surface-2)] p-3">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h3 className="text-xs font-semibold">Derived control system</h3>
       {device && <p className={controlMuted}>{device.name} · {device.clock_ghz} GHz</p>}
     </div>
-    {controllerCount !== undefined && <p className={controlMuted}>{controllerCount} {controllerCount === 1 ? "controller" : "controllers"}
-      {preview.control_system.reference_clock_ghz !== undefined && ` · Shared reference ${preview.control_system.reference_clock_ghz} GHz`}</p>}
+    <dl className="control-summary" aria-label="Derived system summary">
+      {summaryCards(preview, document).map(card => <div key={card.label} className="control-summary__card">
+        <dt>{card.label}</dt>
+        <dd>{card.value}{card.detail && <span className="control-summary__detail">{card.detail}</span>}</dd>
+      </div>)}
+    </dl>
     {controllers && controllers.length > 1 && <RackControllers controllers={controllers} experiment={experiment} />}
     {controllers && <>
       <DerivedOutputs controllers={controllers} role="drive" />
@@ -188,6 +228,10 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   const [filesError, setFilesError] = useState("");
   const [preview, setPreview] = useState<PreviewState>();
   const [documentVersion, setDocumentVersion] = useState(0);
+  const [discard, setDiscard] = useState<DiscardPrompt>();
+  const discardReturn = useRef<HTMLElement | null>(null);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  const discardTitle = useId();
   const options = experiment?.recipe.routine.options;
   const attached = typeof options?.control_composition === "string" ? options.control_composition : "";
   const kind = experiment?.recipe.routine.kind;
@@ -221,10 +265,26 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     if (focusToken) editors.current?.focus({ preventScroll: true });
   }, [focusToken]);
 
+  useEffect(() => () => history.clear(historyPrefix), []);
+
+  useEffect(() => {
+    if (discard) keepEditing.current?.focus({ preventScroll: true });
+  }, [discard]);
+
   function edit(next: Composition) {
     setDocument(next);
+    setDiscard(undefined);
     setError("");
     setNotice("");
+  }
+
+  function change(label: string, next: Composition, key = `${historyPrefix}${++historySerial}`) {
+    recordChange(label, document, next, edit, key);
+  }
+
+  function replaceDocument(next: Composition) {
+    history.clear(historyPrefix);
+    edit(next);
   }
 
   async function work(action: NonNullable<typeof pending>, operation: () => Promise<void>) {
@@ -243,12 +303,41 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     }
   }
 
+  function confirmDiscard(message: string, run: () => void) {
+    if (!dirty) {
+      run();
+      return;
+    }
+    const active = window.document.activeElement;
+    discardReturn.current = active instanceof HTMLElement && active !== window.document.body ? active : null;
+    setDiscard({ message, run });
+  }
+
+  function closeDiscard(proceed: boolean) {
+    const prompt = discard;
+    setDiscard(undefined);
+    if (proceed) prompt?.run();
+    const target = discardReturn.current;
+    discardReturn.current = null;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }
+
+  function discardKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeDiscard(false);
+  }
+
   function open(file: string) {
-    if (!file || (dirty && !window.confirm("Open another composition and discard this draft?"))) return;
+    if (file) confirmDiscard(`Open ${file}? Unsaved changes to this draft will be lost.`, () => load(file));
+  }
+
+  function load(file: string) {
     void work("load", async () => {
       const opened = await rpc<TextFile>("read_file", { path: file });
       const next = parseComposition(opened.text);
-      edit(next);
+      replaceDocument(next);
       setPath(opened.path);
       setSaved({ path: opened.path, revision: opened.revision, contents: JSON.stringify(next) });
       setChosen(opened.path);
@@ -261,11 +350,14 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   }
 
   function importComposition(file: File) {
-    if (dirty && !window.confirm("Import a composition and discard this draft?")) return;
+    confirmDiscard(`Import ${file.name}? Unsaved changes to this draft will be lost.`, () => readImport(file));
+  }
+
+  function readImport(file: File) {
     void work("import", async () => {
       if (file.size > 2 * 1024 * 1024) throw new Error("Choose an electronics file of at most 2 MiB.");
       const next = parseComposition(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()));
-      edit(next);
+      replaceDocument(next);
       setPath(file.name.endsWith(compositionExtension) ? "devices/" + file.name : defaultCompositionPath);
       setSaved(undefined);
       setChosen("");
@@ -278,12 +370,16 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   }
 
   function useExample(shared = false) {
-    if (dirty && !window.confirm("Load the example and discard this draft?")) return;
+    const name = shared ? "shared readout" : "one-carrier feedback";
+    confirmDiscard(`Load the ${name} example? Unsaved changes to this draft will be lost.`, () => loadExample(shared));
+  }
+
+  function loadExample(shared: boolean) {
     const first = carriers[0] ?? 0;
     const second = carriers[1] ?? (first === 0 ? 1 : 0);
     const sample = shared ? sharedReadoutExample(first, second) : exampleComposition();
     if (!shared && first !== 0) sample.lines = sample.lines.map(line => ({ ...line, carrier: first }));
-    edit(sample);
+    replaceDocument(sample);
     setSaved(undefined);
     setChosen("");
     setPath(shared ? "devices/shared-readout.electronics.json" : "devices/one-carrier-feedback.electronics.json");
@@ -294,8 +390,11 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   }
 
   function startBlank() {
-    if (dirty && !window.confirm("Start a blank composition and discard this draft?")) return;
-    edit(blankComposition());
+    confirmDiscard("Start a blank composition? Unsaved changes to this draft will be lost.", resetBlank);
+  }
+
+  function resetBlank() {
+    replaceDocument(blankComposition());
     setSaved(undefined);
     setChosen("");
     setPath(defaultCompositionPath);
@@ -358,9 +457,19 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
 
   function addPart(kind: PartKind) {
     const id = nextId(kind.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(), document);
-    edit({ ...document, parts: [...document.parts, createPart(kind, id)] });
+    change(`add ${kind} ${id}`, { ...document, parts: [...document.parts, createPart(kind, id)] });
     choose({ kind: "parts", id });
     return id;
+  }
+
+  function removePart(id: string) {
+    change(`remove ${id}`, { ...document, parts: document.parts.filter(item => item.id !== id) });
+  }
+
+  function connected(next: Composition, selected: WiringSelection) {
+    const line = selected.kind === "lines" ? next.lines.find(item => item.id === selected.id) : undefined;
+    change(line ? `connect ${line.kind} line` : "connect feedback wire", next);
+    choose(selected);
   }
 
   function choose(next: WiringSelection, focus = false) {
@@ -381,7 +490,7 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
         </Field>
         <button type="button" className={controlButton} disabled={!chosen} onClick={() => open(chosen)}>Open composition</button>
       </div>
-      {filesError && <p className="text-xs text-[var(--danger)]" role="alert">{filesError}</p>}
+      {filesError && <p className="text-xs text-[var(--pl-danger-fg)]" role="alert">{filesError}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={controlButton} onClick={startBlank}>New blank composition</button>
         <button type="button" className={controlButton} onClick={() => useExample()}>Load one-carrier feedback example</button>
@@ -397,71 +506,86 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
         {attached && attached !== saved?.path && <button type="button" className={controlButton}
           onClick={() => open(attached)}>Open attached composition</button>}
       </div>
+      {discard && <div role="alertdialog" aria-modal="false" aria-labelledby={`${discardTitle}-title`} aria-describedby={`${discardTitle}-body`}
+        className="control-confirm" onKeyDown={discardKey}>
+        <div className="grid min-w-0 gap-0.5">
+          <p id={`${discardTitle}-title`} className="control-confirm__title">Discard unsaved draft?</p>
+          <p id={`${discardTitle}-body`} className="break-words text-[var(--pl-fg-muted)]">{discard.message}</p>
+        </div>
+        <div className="control-confirm__actions">
+          <button type="button" ref={keepEditing} className={controlButton} onClick={() => closeDiscard(false)}>Keep editing</button>
+          <button type="button" className={`${controlButton} control-confirm__discard`} onClick={() => closeDiscard(true)}>Discard draft</button>
+        </div>
+      </div>}
 
       <ControlWiringCanvas key={documentVersion} document={document} knownCarriers={carriers} busy={Boolean(pending)}
-        selection={selection} onAddPart={addPart} onSelect={next => choose(next, true)}
+        selection={selection} onAddPart={addPart} onRemovePart={removePart} onSelect={next => choose(next, true)}
         onCarrier={carrier => choose({ kind: "lines", id: document.lines.find(line => line.carrier === carrier)?.id ?? "" }, true)}
-        onConnect={(next, selected) => { edit(next); choose(selected); }} />
+        onConnect={connected} />
 
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Electronics editors">
+      <div className="pl-segmented flex-wrap" role="group" aria-label="Electronics editors">
         {sheets.map(([name, title]) => <button type="button" key={name} aria-pressed={sheet === name} onClick={() => {
           setSheet(name);
           setSelection(undefined);
-        }}
-          className={`${controlButton} ${sheet === name ? "border-[var(--accent)] text-[var(--accent)]" : "text-[var(--muted)]"}`}>
-          {title} ({document[name].length})
+        }}>
+          {title} <span className="tabular-nums">({document[name].length})</span>
         </button>)}
       </div>
       <div key={`${documentVersion}:${sheet}`} ref={editors} tabIndex={-1} role="region" aria-label="Selected electronics editor"
-        className="min-w-0 rounded-md focus:outline focus:outline-1 focus:outline-offset-4 focus:outline-[var(--accent)]">
+        className="min-w-0 rounded-md focus:outline focus:outline-1 focus:outline-offset-4 focus:outline-[var(--pl-accent)]">
         {sheet === "parts" && <PartsEditor parts={document.parts} selected={selection?.id} select={id => choose({ kind: "parts", id })}
-          change={part => edit({ ...document, parts: document.parts.map(item => item.id === part.id ? part : item) })}
+          change={(part, field) => change(`edit ${field.label}`,
+            { ...document, parts: document.parts.map(item => item.id === part.id ? part : item) }, `${historyPrefix}${part.id}:${field.name}`)}
           rename={(current, value) => {
             if (!checkId(value, document.parts)) return false;
-            edit(renamePart(document, current, value));
+            change(`rename ${current} to ${value}`, renamePart(document, current, value));
             return true;
-          }} remove={id => edit({ ...document, parts: document.parts.filter(item => item.id !== id) })} />}
+          }} remove={removePart} />}
         {sheet === "lines" && <LinesEditor document={document} carriers={carriers} selected={selection?.id} select={id => choose({ kind: "lines", id })}
           add={kind => {
             const id = nextId(kind, document);
-            edit({ ...document, lines: [...document.lines, { id, kind, carrier: carriers[0] ?? 0, terminal: "", stages: [] }] });
+            change(`add ${kind} line`, { ...document, lines: [...document.lines, { id, kind, carrier: carriers[0] ?? 0, terminal: "", stages: [] }] });
             choose({ kind: "lines", id });
           }}
-          replace={line => edit({ ...document, lines: document.lines.map(item => item.id === line.id ? line : item) })}
+          replace={(line, field, label) => change(label ?? `edit line ${line.id}`,
+            { ...document, lines: document.lines.map(item => item.id === line.id ? line : item) },
+            field ? `${historyPrefix}${line.id}:${field}` : undefined)}
           rename={(current, value) => {
             if (checkId(value, document.lines)) {
-              edit({ ...document, lines: document.lines.map(line => line.id === current ? { ...line, id: value } : line) });
+              change(`rename ${current} to ${value}`, { ...document, lines: document.lines.map(line => line.id === current ? { ...line, id: value } : line) });
               if (selection?.id === current) choose({ kind: "lines", id: value });
             }
-          }} remove={id => edit({ ...document, lines: document.lines.filter(line => line.id !== id) })} />}
+          }} remove={id => change(`remove ${id} line`, { ...document, lines: document.lines.filter(line => line.id !== id) })} />}
         {sheet === "wires" && <WiresEditor document={document} selected={selection?.id} select={id => choose({ kind: "wires", id })}
           add={() => {
             const id = nextId("feedback", document);
-            edit({ ...document, wires: [...document.wires, { id, source: "", target: "" }] });
+            change("add feedback wire", { ...document, wires: [...document.wires, { id, source: "", target: "" }] });
             choose({ kind: "wires", id });
           }}
-          replace={wire => edit({ ...document, wires: document.wires.map(item => item.id === wire.id ? wire : item) })}
+          replace={wire => change(`edit wire ${wire.id}`, { ...document, wires: document.wires.map(item => item.id === wire.id ? wire : item) })}
           rename={(current, value) => {
             if (!checkId(value, document.wires)) return;
-            edit({ ...document,
+            change(`rename ${current} to ${value}`, { ...document,
               wires: document.wires.map(wire => wire.id === current ? { ...wire, id: value } : wire),
               measurements: document.measurements.map(measurement => measurement.kind === "wire" && measurement.wire === current
                 ? { ...measurement, wire: value } : measurement),
             });
             if (selection?.id === current) choose({ kind: "wires", id: value });
-          }} remove={id => edit({ ...document, wires: document.wires.filter(wire => wire.id !== id) })} />}
+          }} remove={id => change(`remove ${id} wire`, { ...document, wires: document.wires.filter(wire => wire.id !== id) })} />}
         {sheet === "measurements" && <MeasurementsEditor document={document} carriers={carriers}
-          add={() => edit({ ...document, measurements: [...document.measurements,
+          add={() => change("add measured delay", { ...document, measurements: [...document.measurements,
             { kind: "wire", wire: document.wires[0]?.id ?? "", ns: null }] })}
-          replace={(index, measurement) => edit({ ...document, measurements: document.measurements.map((item, i) => i === index ? measurement : item) })}
-          remove={index => edit({ ...document, measurements: document.measurements.filter((_, i) => i !== index) })} />}
+          replace={(index, measurement, field) => change(field === "ns" ? "edit Measured time (ns)" : "edit measured delay",
+            { ...document, measurements: document.measurements.map((item, i) => i === index ? measurement : item) },
+            field ? `${historyPrefix}delay-${index + 1}:${field}` : undefined)}
+          remove={index => change("remove measured delay", { ...document, measurements: document.measurements.filter((_, i) => i !== index) })} />}
       </div>
 
       {(document.lines.length > 0 || document.wires.length > 0) && <details className="space-y-2">
         <summary className="cursor-pointer text-xs font-medium">Signal paths as text</summary>
         <Connections document={document} />
       </details>}
-      <div className="flex flex-wrap items-end gap-2 border-t border-[var(--border)] pt-3">
+      <div className="flex flex-wrap items-end gap-2 border-t border-[var(--pl-line)] pt-3">
         <Field label="Composition path" className="flex-1 basis-64">
           <input className={`${controlInput} font-mono`} value={path} placeholder={defaultCompositionPath}
             spellCheck={false} onChange={event => { setPath(event.target.value); setNotice(""); }} />
@@ -481,9 +605,9 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
       {pending && <p className={controlMuted} role="status">{
         { load: "Opening composition…", import: "Reading composition…", save: "Saving composition…", preview: "Deriving with CUDA-Q Pulse…", attach: "Validating and attaching…" }[pending]
       }</p>}
-      {notice && <p role="status" className="break-words text-xs text-[var(--accent)]">{notice}</p>}
-      {error && <p role="alert" className="whitespace-pre-wrap break-words text-xs text-[var(--danger)]">{error}</p>}
-      {result && <DerivedSystem preview={result} experiment={eligible ? experiment : null} />}
+      {notice && <p role="status" className="break-words text-xs text-[var(--pl-accent-fg)]">{notice}</p>}
+      {error && <p role="alert" className="whitespace-pre-wrap break-words text-xs text-[var(--pl-danger-fg)]">{error}</p>}
+      {result && <DerivedSystem preview={result} document={document} experiment={eligible ? experiment : null} />}
     </fieldset>
   </Panel>;
 }

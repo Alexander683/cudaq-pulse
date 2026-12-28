@@ -22,8 +22,9 @@ type RecipeHardware = {
   programError?: string;
 };
 
-const muted = "text-xs text-[var(--muted)]";
-const cardLink = "inline-block rounded-md border border-[var(--border)] px-3 py-2 text-xs hover:border-[var(--accent)]";
+const muted = "text-xs text-[var(--pl-fg-muted)]";
+const cardLink = "pl-button";
+const alertText = "break-words text-xs text-[var(--pl-danger-fg)]";
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 const joined = (values?: Array<number | string>) => values?.length ? values.join(", ") : undefined;
 
@@ -72,7 +73,7 @@ function Facts({ values }: { values: Record<string, unknown> }) {
       {Object.entries(values).filter(([, value]) => value !== undefined && value !== "").map(([title, value]) => (
         <div key={title} className="min-w-0">
           <dt className={muted}>{title}</dt>
-          <dd className="break-words text-sm font-medium">{String(value)}</dd>
+          <dd className="break-words text-sm font-medium tabular-nums">{String(value)}</dd>
         </div>
       ))}
     </dl>
@@ -91,16 +92,17 @@ function HardwareTable({ title, columns, rows }: { title: string; columns: strin
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{title} <span className={muted}>({rows.length})</span></h3>
         {rows.length > 12 && <input type="search" aria-label={`Filter ${title.toLowerCase()}`} placeholder="Filter" value={filter}
-          onChange={event => setFilter(event.target.value)} className="min-w-0 max-w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs" />}
+          onChange={event => setFilter(event.target.value)}
+          className="min-w-0 max-w-full rounded-[var(--pl-radius-sm)] border border-[var(--pl-line)] bg-[var(--pl-surface-2)] px-2 py-1 text-xs" />}
       </div>
       {visible.length > 0 ? (
-        <div className="max-h-72 overflow-auto rounded-md border border-[var(--border)]" tabIndex={0} role="region" aria-label={title}>
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-[var(--panel)]">
-              <tr>{columns.map(column => <th key={column} scope="col" className="px-2 py-1.5 text-[var(--muted)]">{column}</th>)}</tr>
+        <div className="max-h-72 overflow-auto rounded-[var(--pl-radius-md)] border border-[var(--pl-line)]" tabIndex={0} role="region" aria-label={title}>
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="sticky top-0 bg-[var(--pl-surface-2)]">
+              <tr>{columns.map(column => <th key={column} scope="col" className="border-b border-[var(--pl-line)] px-2 py-1.5 font-medium text-[var(--pl-fg-subtle)]">{column}</th>)}</tr>
             </thead>
             <tbody>{visible.map((row, index) => (
-              <tr key={index} className="bg-[var(--bg)] odd:bg-[var(--panel)]">
+              <tr key={index} className="border-b border-[var(--pl-line)] last:border-b-0 hover:bg-[var(--pl-surface-2)]">
                 {row.map((cell, column) => <td key={columns[column]} className="break-words px-2 py-1.5 align-top">{cell ?? "—"}</td>)}
               </tr>
             ))}</tbody>
@@ -186,9 +188,13 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
             to={`/calibration?${calibrationQuery}#calibration-database`}>Qubit calibrations</Link>}
         </div>}>
           <div className="min-w-0 space-y-3">
-            {current?.error && <p role="alert" className="break-words text-xs text-rose-400">{current.error}</p>}
-            {path && !current && <p role="status" className={muted}>Loading device profile…</p>}
-            {!recipe && <p className={muted}>Select an experiment to see its device profile.</p>}
+            {current?.error && <p role="alert" className={alertText}>{current.error}</p>}
+            {path && !current && <div role="status" className="grid gap-2">
+              <span className="sr-only">Loading device profile…</span>
+              <div aria-hidden="true" className="pl-skeleton h-4 w-2/3" />
+              <div aria-hidden="true" className="pl-skeleton h-4 w-1/2" />
+            </div>}
+            {!recipe && <p className="pl-empty">Select an experiment to see its device profile.</p>}
             {recipe && <Facts values={{
               Source: recipe.routine?.source,
               Calibration: recipe.calibration,
@@ -198,7 +204,7 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
               "Device name": target?.name,
               Clock: ghz(target?.clockGHz),
             }} />}
-            {profile?.error && <p role="alert" className="break-words text-xs text-rose-400">{profile.error}</p>}
+            {profile?.error && <p role="alert" className={alertText}>{profile.error}</p>}
             {targetEditor}
           </div>
         </Panel>
@@ -235,9 +241,9 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
               rows={(controllers ?? []).map(controller => [controller.name, controller.id, controller.kind])} />
             <HardwareTable title="Classical links" columns={["Name", "Source", "Target", "Controllers"]}
               rows={(links ?? []).map(link => [link.name, link.source, link.target, joined(link.controllers)])} />
-            {inventory?.error && <p role="alert" className="break-words text-xs text-rose-400">{inventory.error}</p>}
+            {inventory?.error && <p role="alert" className={alertText}>{inventory.error}</p>}
             {declaredChannels.length > 0 && <Channels title="Program channels" channels={declaredChannels} />}
-            {current?.value?.programError && <p role="alert" className="break-words text-xs text-rose-400">{current.value.programError}</p>}
+            {current?.value?.programError && <p role="alert" className={alertText}>{current.value.programError}</p>}
           </div>
         </Panel>
       </section>

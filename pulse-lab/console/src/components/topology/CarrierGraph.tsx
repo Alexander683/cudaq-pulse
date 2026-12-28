@@ -9,7 +9,7 @@ import type { HardwareCarrier, HardwareCoupling, HardwareId, HardwareSite } from
 const nodeId = (id: HardwareId) => JSON.stringify(id);
 const label = (id: HardwareId) => typeof id === "number" ? `q${id}` : id;
 const fitOptions = { maxZoom: 1.15, padding: 0.2 };
-const button = "min-h-8 min-w-8 rounded border border-[var(--border)] px-2 text-xs hover:border-[var(--accent)]";
+const button = "pl-button pl-button--sm min-w-[1.625rem]";
 
 function layout(ids: HardwareId[], carriers: HardwareCarrier[], sites: HardwareSite[]) {
   const siteById = new Map(sites.map(site => [site.id, site.coordinates]));
@@ -67,23 +67,25 @@ export default function CarrierGraph({
     return {
       id: nodeId(id), position: moved[nodeId(id)] ?? positions.points[index], dragHandle: ".pulse-carrier-grip",
       data: { label: <div className="flex items-stretch">
-        <span aria-hidden="true" title="Drag to arrange" className="pulse-carrier-grip flex cursor-grab items-center px-1 text-[var(--muted)]">⠿</span>
+        <span aria-hidden="true" title="Drag to arrange" className="pulse-carrier-grip flex cursor-grab items-center px-1 text-[var(--pl-fg-subtle)]">⠿</span>
         {onSelect
           ? <button type="button" aria-label={`Carrier ${id}`} aria-pressed={active}
               title={count ? `${count} calibration records` : undefined}
-              className="nodrag nopan flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1 px-1 font-mono text-xs font-semibold hover:bg-[var(--active)]"
+              className="nodrag nopan flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1 px-1 font-mono text-xs font-semibold tabular-nums hover:bg-[var(--pl-surface-3)]"
               onClick={() => onSelect([id])}>{label(id)}{count > 0 && <sup aria-hidden="true" className="text-[0.625rem]">{count}</sup>}</button>
           : <span className="flex min-h-8 min-w-0 flex-1 items-center justify-center font-mono text-xs">{label(id)}</span>}
       </div> },
-      style: { width: 76, padding: 0, background: active ? "var(--active)" : "var(--panel)",
-        borderColor: active ? "var(--accent)" : "var(--border)", color: active ? "var(--accent)" : "var(--text)" },
+      style: { width: 76, padding: 0, borderRadius: "var(--pl-radius-md)",
+        background: active ? "var(--pl-accent-soft)" : "var(--pl-surface-1)",
+        borderColor: active ? "var(--pl-accent)" : "var(--pl-line-strong)", color: active ? "var(--pl-accent-fg)" : "var(--pl-fg)",
+        boxShadow: active ? "0 0 0 2px var(--pl-accent-soft), 0 0 14px var(--pl-accent-soft)" : "var(--pl-shadow-1)" },
     };
   });
   const edges: Edge<HardwareId[]>[] = pairs.map((coupling, index) => ({
     id: `coupling-${index}`, source: nodeId(coupling.carriers[0]), target: nodeId(coupling.carriers[1]),
     data: coupling.carriers, type: "straight", interactionWidth: 18,
     ariaLabel: `${coupling.carriers.map(label).join("–")}${coupling.name ? ` · ${coupling.name}` : ""}`,
-    style: { stroke: isPair(coupling.carriers) ? "var(--accent)" : "var(--muted)",
+    style: { stroke: isPair(coupling.carriers) ? "var(--pl-accent)" : "var(--pl-fg-subtle)",
       strokeWidth: isPair(coupling.carriers) ? 3 : 1.5, cursor: onSelect ? "pointer" : undefined },
   }));
 
@@ -104,7 +106,7 @@ export default function CarrierGraph({
       <h3 className="text-xs font-semibold">{title ?? (edges.length ? "Carrier connectivity" : "Physical carriers")}</h3>
       <div className="flex flex-wrap gap-1" role="group" aria-label="Connectivity view controls">
         {onSelect && selected.length > 0 && <button type="button" className={button} onClick={() => onSelect([])}>All carriers</button>}
-        {onSelect && pairs.length > 0 && <select aria-label="Select a coupling" className={`${button} min-w-0 bg-[var(--bg)]`}
+        {onSelect && pairs.length > 0 && <select aria-label="Select a coupling" className={`${button} min-w-0 bg-[var(--pl-surface-2)]`}
           value={String(pairs.findIndex(pair => isPair(pair.carriers)))} onChange={event => {
             const pair = pairs[Number(event.target.value)];
             if (pair) onSelect(pair.carriers);
@@ -120,7 +122,7 @@ export default function CarrierGraph({
         }}>Reset arrangement</button>}
       </div>
     </div>
-    <div ref={container} className="h-56 overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg)]"
+    <div ref={container} className="h-56 overflow-hidden rounded-[var(--pl-radius-md)] border border-[var(--pl-line)] bg-[var(--pl-surface-0)]"
       role="region" aria-label={regionLabel}>
       <ReactFlow nodes={nodes} edges={edges} fitView fitViewOptions={fitOptions}
         onInit={instance => { flow.current = instance; }}
@@ -128,9 +130,9 @@ export default function CarrierGraph({
         onNodeDragStop={(_event, node) => setMoved(current => ({ ...current, [node.id]: node.position }))}
         nodesConnectable={false} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
         onlyRenderVisibleElements zoomOnScroll={false}>
-        <Background color="var(--grid)" gap={16} />
+        <Background color="var(--pl-line-strong)" gap={16} />
       </ReactFlow>
     </div>
-    {positions.physical && <p className="text-xs text-[var(--muted)]">Positions come from the device sites.</p>}
+    {positions.physical && <p className="text-xs text-[var(--pl-fg-muted)]">Positions come from the device sites.</p>}
   </div>;
 }

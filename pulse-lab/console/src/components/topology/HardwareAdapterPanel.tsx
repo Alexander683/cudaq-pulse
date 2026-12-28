@@ -37,10 +37,10 @@ interface AdapterDraft {
   dependencies: string;
 }
 
-const quiet = "text-xs text-[var(--muted)]";
-const field = "min-h-8 w-full min-w-0 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 text-xs";
-const button = "min-h-8 rounded-md border border-[var(--border)] px-2 text-xs hover:border-[var(--accent)] disabled:opacity-50";
-const primary = "min-h-8 rounded-md bg-[var(--accent)] px-3 text-xs font-semibold text-black disabled:opacity-50";
+const quiet = "text-xs text-[var(--pl-fg-muted)]";
+const field = "min-h-8 w-full min-w-0 rounded-[var(--pl-radius-sm)] border border-[var(--pl-line)] bg-[var(--pl-surface-2)] px-2 text-xs text-[var(--pl-fg)]";
+const button = "pl-button";
+const primary = "pl-button pl-button--primary";
 const note = (error: unknown) => error instanceof Error ? error.message : String(error);
 const lines = (value: string) => value.split("\n").map(line => line.trim()).filter(Boolean);
 const adapterName = /^[A-Za-z][A-Za-z0-9\-_]{0,63}$/;
@@ -176,7 +176,8 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
         const selected = active === `hardware:${name}`;
         const supports = target !== undefined && adapter.targets.includes(target);
         const source = profile ? profile.sources[name] : workspace.hardware_backends?.[name]?.source;
-        return <article key={name} className="space-y-2 rounded-md border border-[var(--border)] p-3">
+        return <article key={name} className={`space-y-2 rounded-[var(--pl-radius-md)] border p-3 ${selected
+          ? "border-[var(--pl-accent-line)] bg-[var(--pl-accent-soft)]" : "border-[var(--pl-line)] bg-[var(--pl-surface-2)]"}`}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h3 className="break-all font-mono text-xs font-semibold">{name}</h3>
             <span className={quiet}>{selected ? "Selected for experiment" : adapter.targets.join(", ")}</span>
@@ -193,13 +194,13 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
             <button type="button" className={button} disabled={busy} onClick={() => check(name)}>Check executable</button>
             <button type="button" className={button} disabled={busy || Boolean(draft)} onClick={() => open(name)}>Edit</button>
           </div>
-          {checked?.name === name && <p role="status" className={checked.status === "missing" ? "text-xs text-amber-400" : quiet}>
+          {checked?.name === name && <p role="status" className={checked.status === "missing" ? "text-xs text-[var(--pl-warning-fg)]" : quiet}>
             {checked.message}
           </p>}
         </article>;
       })}
       {active.startsWith("hardware:") && <button type="button" className={button} disabled={busy} onClick={() => select()}>Switch to simulator</button>}
-      {draft && <form aria-label="Hardware adapter settings" className="space-y-3 border-t border-[var(--border)] pt-3" onSubmit={save}>
+      {draft && <form aria-label="Hardware adapter settings" className="space-y-3 border-t border-[var(--pl-line)] pt-3" onSubmit={save}>
         <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
           <label className={`grid gap-1 ${quiet}`}>Adapter name
             <input required readOnly={Boolean(editing)} className={`${field} font-mono`} value={draft.name}
@@ -257,8 +258,8 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
           </div>
         </fieldset>
       </form>}
-      {notice && <p role="status" className="text-xs text-[var(--accent)]">{notice}</p>}
-      {error && <p role="alert" className="break-words text-xs text-rose-400">{error}</p>}
+      {notice && <p role="status" className="text-xs text-[var(--pl-accent-fg)]">{notice}</p>}
+      {error && <p role="alert" className="break-words text-xs text-[var(--pl-danger-fg)]">{error}</p>}
     </div>
   </Panel>;
 }

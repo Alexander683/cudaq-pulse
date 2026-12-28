@@ -1,23 +1,29 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
 import ReactFlow, {
   Background, BackgroundVariant, Handle, MarkerType, Position, useNodesInitialized, useReactFlow,
-  type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type XYPosition,
+  type Edge, type HandleType, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type XYPosition,
 } from "reactflow";
 import "reactflow/dist/style.css";
 import "./controlWiring.css";
 import { Field, controlButton, controlInput, controlMuted } from "./ControlCompositionFields";
 import { lineLabels, partFields, partKinds, type Composition, type Part, type PartKind } from "./controlComposition";
 import { applyConnection, carrierNode, connectionIntent, lineEnds, partNode, wireEnds, wiringPort, type WiringSelection } from "./controlWiring";
+import PartPalette from "./PartPalette";
+import { dacBadge, partAccent } from "./partCatalog";
 
 type Port = {
   id: string; label: string; type: "source" | "target"; position: Position; offset: string;
   signal: "drive" | "readout" | "feedback" | "reference";
 };
-type NodeData = { title: string; role: string; tone: string; ports: Port[]; note?: string; carrier?: number };
+type NodeData = {
+  title: string; role: string; tone: string; ports: Port[]; note?: string; carrier?: number; accent?: string;
+  fresh?: boolean; hints?: Record<string, "valid" | "invalid">; unreachable?: boolean;
+};
 type EdgeData = WiringSelection;
+type ActivePort = { node: string; handle: string; type: HandleType };
 
 const analogPorts: Record<string, Port[]> = {
   Output: [
@@ -46,13 +52,15 @@ const referencePorts: Port[] = [
 ];
 const fitOptions = { padding: 0.14, maxZoom: 1 };
 const portColors = {
-  drive: "var(--accent)", readout: "var(--accent-2)", feedback: "var(--control-feedback)", reference: "var(--muted)",
+  drive: "var(--pl-sig-drive)", readout: "var(--pl-sig-probe)", feedback: "var(--pl-sig-feedback)", reference: "var(--pl-fg-subtle)",
 };
 const dragType = "application/x-pulse-electronics";
+const formatNs = (value: number) => `${Number(value.toPrecision(6))} ns`;
 
 function WiringNode({ data, selected, isConnectable }: NodeProps<NodeData>) {
   const carrier = data.carrier !== undefined;
-  return <div className={`control-wiring__node control-wiring__node--${data.tone}${selected ? " is-selected" : ""}`}>
+  return <div className={`control-wiring__node control-wiring__node--${data.tone}${selected ? " is-selected" : ""}${data.fresh ? " is-fresh" : ""}${data.unreachable ? " is-unreachable" : ""}`}
+    style={data.accent ? { "--card-signal": data.accent } as CSSProperties : undefined}>
     <div className="control-wiring__role">{data.role}</div>
     <div className="control-wiring__name" title={data.title}>{data.title}</div>
     {data.note && <div className="control-wiring__note" title={data.note}>{data.note}</div>}
@@ -62,7 +70,9 @@ function WiringNode({ data, selected, isConnectable }: NodeProps<NodeData>) {
     {data.ports.map(port => {
       const horizontalSide = port.position === Position.Right || port.position === Position.Left;
       const style = { "--port-color": portColors[port.signal], [horizontalSide ? "top" : "left"]: port.offset } as CSSProperties;
-      return <Handle className={`control-wiring__port${port.signal === "reference" ? " control-wiring__port--reference" : ""}`}
+      const hint = data.hints?.[port.id];
+      return <Handle className={`control-wiring__port${port.signal === "reference" ? " control-wiring__port--reference" : ""}${
+        hint === "valid" ? " is-compatible" : hint === "invalid" ? " is-dimmed" : ""}`}
         key={port.id} id={port.id} style={style} type={port.type} position={port.position}
         title={port.label} aria-label={port.label} isConnectable={isConnectable && port.signal !== "reference"} />;
     })}
@@ -85,6 +95,7 @@ function FitAddedNodes({ request }: { request: number }) {
 }
 
 function partNote(part: Part) {
+  if (part.kind === "DAC") return dacBadge(part.fields);
   for (const [name, unit] of [["rate_ghz", "GHz"], ["clock_ghz", "GHz"], ["ghz", "GHz"], ["latency_ns", "ns"], ["delay_ns", "ns"]]) {
     const value = part.fields[name];
     if (typeof value === "number") return `${value} ${unit}`;
@@ -104,7 +115,8 @@ function edgeStyle(signal: keyof typeof portColors, caption: string, compact: bo
   return {
     type: "smoothstep" as const, label: reference ? undefined : caption, ariaLabel: caption,
     interactionWidth: 20, labelShowBg: true, labelBgPadding: [4, 3] as [number, number], labelBgBorderRadius: 4,
-    labelBgStyle: { fill: "var(--bg)" }, labelStyle: { fill: "var(--text)", fontSize: 11, fontWeight: 550 },
+    labelBgStyle: { fill: "var(--pl-surface-1)", stroke: "var(--pl-line)" },
+    labelStyle: { fill: "var(--pl-fg)", fontSize: 11, fontWeight: 550, fontVariantNumeric: "tabular-nums" },
     style: { stroke: color, strokeWidth: reference ? 1.2 : 1.9, opacity: reference ? 0.48 : 1,
       ...(reference || signal === "feedback" ? { strokeDasharray: reference ? "2 5" : "7 4" } : {}) },
     ...(signal === "feedback" ? { pathOptions: { offset: compact ? 24 : 132, borderRadius: 8 } } : {}),
@@ -137,7 +149,7 @@ function graph(document: Composition, carriers: number[], showParts: boolean, po
     return {
       id, type: "wiring", position: positions[id] ?? placement,
       selected: selection?.kind === "parts" && selection.id === part.id, ariaLabel: `${part.kind} ${part.id}`,
-      data: { title: part.id, role: part.kind, tone: partTone(part), note: partNote(part),
+      data: { title: part.id, role: part.kind, tone: partTone(part), note: partNote(part), accent: partAccent(part.kind),
         ports: [...(analogPorts[part.kind] ?? []), ...(showParts ? referencePorts : [])] },
     };
   }
@@ -169,9 +181,12 @@ function graph(document: Composition, carriers: number[], showParts: boolean, po
       !compact && line.stages.length ? `${lineLabels[line.kind]} · ${line.stages.join(" / ")}` : lineLabels[line.kind],
       { kind: "lines", id: line.id }, `line:${line.id}`);
   }
+  const delays = new Map(document.measurements.flatMap(measurement =>
+    measurement.kind === "wire" && typeof measurement.ns === "number" ? [[measurement.wire, measurement.ns] as const] : []));
   for (const wire of document.wires) {
-    add(wireEnds(wire), "feedback", !compact && wire.via ? `Feedback · ${wire.via}` : "Feedback",
-      { kind: "wires", id: wire.id }, `wire:${wire.id}`);
+    const delay = delays.get(wire.id);
+    const caption = ["Feedback", ...(!compact && wire.via ? [wire.via] : []), ...(delay === undefined ? [] : [formatNs(delay)])].join(" · ");
+    add(wireEnds(wire), "feedback", caption, { kind: "wires", id: wire.id }, `wire:${wire.id}`);
   }
   if (showParts) for (const part of document.parts) {
     for (const field of partFields[part.kind]) {
@@ -188,9 +203,26 @@ function graph(document: Composition, carriers: number[], showParts: boolean, po
   return { nodes, edges };
 }
 
-export default function ControlWiringCanvas({ document, knownCarriers, selection, busy, onAddPart, onSelect, onCarrier, onConnect }: {
+function withPortHints(nodes: Node<NodeData>[], document: Composition, carriers: number[], active?: ActivePort) {
+  if (!active) return nodes;
+  return nodes.map(node => {
+    const hints = Object.fromEntries(node.data.ports.flatMap(port => {
+      if (port.signal === "reference" || (node.id === active.node && port.id === active.handle)) return [];
+      const valid = port.type !== active.type && Boolean(connectionIntent(document, carriers, active.type === "source"
+        ? { source: active.node, sourceHandle: active.handle, target: node.id, targetHandle: port.id }
+        : { source: node.id, sourceHandle: port.id, target: active.node, targetHandle: active.handle }));
+      return [[port.id, valid ? "valid" : "invalid"] as const];
+    }));
+    const unreachable = node.id !== active.node && !Object.values(hints).includes("valid");
+    return { ...node, data: { ...node.data, hints, unreachable } };
+  });
+}
+
+export default function ControlWiringCanvas({
+  document, knownCarriers, selection, busy, onAddPart, onRemovePart, onSelect, onCarrier, onConnect,
+}: {
   document: Composition; knownCarriers: number[]; selection?: WiringSelection; busy: boolean;
-  onAddPart: (kind: PartKind) => string; onSelect: (selection: WiringSelection) => void;
+  onAddPart: (kind: PartKind) => string; onRemovePart: (id: string) => void; onSelect: (selection: WiringSelection) => void;
   onCarrier: (carrier: number) => void; onConnect: (document: Composition, selection: WiringSelection) => void;
 }) {
   const [positions, setPositions] = useState<{ compact: Record<string, XYPosition>; wide: Record<string, XYPosition> }>({ compact: {}, wide: {} });
@@ -198,7 +230,8 @@ export default function ControlWiringCanvas({ document, knownCarriers, selection
   const [kind, setKind] = useState<PartKind>("Sequencer");
   const [newCarrier, setNewCarrier] = useState("");
   const [extraCarriers, setExtraCarriers] = useState<number[]>([]);
-  const [activePort, setActivePort] = useState("");
+  const [activePort, setActivePort] = useState<ActivePort>();
+  const [fresh, setFresh] = useState("");
   const [fitRequest, setFitRequest] = useState(0);
   const [compact, setCompact] = useState(() => window.innerWidth < 640);
   const arrangement = compact ? "compact" : "wide";
@@ -206,8 +239,12 @@ export default function ControlWiringCanvas({ document, knownCarriers, selection
   const lastCompact = useRef(compact);
   const flow = useRef<ReactFlowInstance<NodeData, EdgeData>>();
   const carriers = useMemo(() => allCarriers(document, knownCarriers, extraCarriers), [document, knownCarriers, extraCarriers]);
-  const { nodes, edges } = useMemo(() => graph(document, carriers, showParts, positions[arrangement], compact, selection),
+  const layout = useMemo(() => graph(document, carriers, showParts, positions[arrangement], compact, selection),
     [document, carriers, showParts, positions, arrangement, compact, selection]);
+  const edges = layout.edges;
+  const nodes = useMemo(() => withPortHints(layout.nodes, document, carriers, activePort)
+    .map(node => node.id === fresh ? { ...node, data: { ...node.data, fresh: true } } : node),
+  [layout.nodes, document, carriers, activePort, fresh]);
   const addedCarrier = newCarrier.trim() ? Number(newCarrier) : NaN;
   const canAddCarrier = Number.isSafeInteger(addedCarrier) && addedCarrier >= 0 && !carriers.includes(addedCarrier);
 
@@ -237,9 +274,19 @@ export default function ControlWiringCanvas({ document, knownCarriers, selection
 
   function addPart(kind: PartKind, at?: XYPosition) {
     const id = onAddPart(kind);
+    setFresh(partNode(id));
     if (kind !== "Sequencer" && kind !== "Input" && kind !== "Output") setShowParts(true);
     if (at) position({ [partNode(id)]: at });
     else setFitRequest(request => request + 1);
+  }
+
+  function removeSelected(event: KeyboardEvent<HTMLDivElement>) {
+    if (busy || (event.key !== "Delete" && event.key !== "Backspace") || selection?.kind !== "parts") return;
+    if (event.target instanceof Element && event.target.closest("input, select, textarea, [contenteditable='true']")) return;
+    const id = selection.id;
+    if (!document.parts.some(part => part.id === id)) return;
+    event.preventDefault();
+    onRemovePart(id);
   }
 
   function startDrag(event: DragEvent<HTMLButtonElement>) {
@@ -256,9 +303,11 @@ export default function ControlWiringCanvas({ document, knownCarriers, selection
     addPart(carried, at);
   }
 
-  return <section className="control-wiring min-w-0 space-y-3" aria-label="Signal wiring">
-    <div className="flex flex-wrap items-end gap-2">
-      <Field label="Control unit constructor" className="min-w-[8rem] flex-1 sm:flex-none">
+  return <section className="control-wiring min-w-0" aria-label="Signal wiring">
+    <PartPalette busy={busy} dragType={dragType} onAdd={next => addPart(next)} />
+    <div className="control-inventory">
+      <h4 className="pl-eyebrow">Inventory</h4>
+      <Field label="Control unit constructor" className="min-w-[8rem]">
         <select className={controlInput} value={kind} onChange={event => setKind(event.target.value as PartKind)}>
           {partKinds.map(item => <option key={item}>{item}</option>)}
         </select>
@@ -281,23 +330,25 @@ export default function ControlWiringCanvas({ document, knownCarriers, selection
         {showParts ? "Hide component references" : "Show component references"}
       </button>
     </div>
-    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2">
+    <div className="control-wiring__frame">
+      <div className="control-wiring__bar">
         <h3 className="text-xs font-semibold">Signal wiring</h3>
         <div className="flex items-center gap-1" role="group" aria-label="Wiring view controls">
-          <button type="button" className={controlButton} aria-label="Zoom out wiring" onClick={() => { void flow.current?.zoomOut(); }}>−</button>
-          <button type="button" className={controlButton} aria-label="Zoom in wiring" onClick={() => { void flow.current?.zoomIn(); }}>+</button>
-          <button type="button" className={controlButton} onClick={() => { void flow.current?.fitView(fitOptions); }}>Fit wiring</button>
+          <button type="button" className={`${controlButton} pl-button--sm`} aria-label="Zoom out wiring" onClick={() => { void flow.current?.zoomOut(); }}>−</button>
+          <button type="button" className={`${controlButton} pl-button--sm`} aria-label="Zoom in wiring" onClick={() => { void flow.current?.zoomIn(); }}>+</button>
+          <button type="button" className={`${controlButton} pl-button--sm`} onClick={() => { void flow.current?.fitView(fitOptions); }}>Fit wiring</button>
         </div>
       </div>
-      <div ref={holder} className="relative h-[320px] overflow-hidden sm:h-[360px] lg:h-[400px]" role="region" aria-label="Wiring canvas"
+      <div ref={holder} className={`relative h-[320px] overflow-hidden sm:h-[360px] lg:h-[400px]${activePort ? " is-connecting" : ""}`}
+        role="region" aria-label="Wiring canvas" onKeyDown={removeSelected}
         onDragOver={event => { if (!busy && event.dataTransfer.types.includes(dragType)) event.preventDefault(); }} onDrop={drop}>
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onInit={instance => { flow.current = instance; }}
           fitView fitViewOptions={fitOptions} zoomOnScroll={false} nodeDragThreshold={4} deleteKeyCode={null} minZoom={0.18} maxZoom={2}
           nodesDraggable={!busy} nodesConnectable={!busy} edgesUpdatable={false} onNodesChange={onNodesChange}
           isValidConnection={connection => !busy && Boolean(connectionIntent(document, carriers, connection))}
-          onConnectStart={(_event, params) => setActivePort(params.handleId ?? "")}
-          onConnectEnd={() => setActivePort("")}
+          onConnectStart={(_event, { nodeId, handleId, handleType }) => setActivePort(nodeId && handleId && handleType
+            ? { node: nodeId, handle: handleId, type: handleType } : undefined)}
+          onConnectEnd={() => setActivePort(undefined)}
           onConnect={connection => {
             if (busy) return;
             const intent = connectionIntent(document, carriers, connection);
@@ -312,17 +363,18 @@ export default function ControlWiringCanvas({ document, knownCarriers, selection
             else onSelect({ kind: "parts", id: node.data.title });
           }}
           onEdgeClick={(_event, edge) => { if (!busy && edge.data) onSelect(edge.data); }}>
-          <Background color="var(--grid)" variant={BackgroundVariant.Dots} gap={18} size={1} />
+          <Background color="var(--pl-line-strong)" variant={BackgroundVariant.Dots} gap={18} size={1} />
           <FitAddedNodes request={fitRequest} />
         </ReactFlow>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-3 py-2 text-xs text-[var(--muted)]">
+      <div className="control-wiring__bar control-wiring__bar--foot">
         <ul className="flex flex-wrap gap-x-4 gap-y-1" aria-label="Signal types">
           <li className="control-wiring__key control-wiring__key--drive">Drive</li>
           <li className="control-wiring__key control-wiring__key--readout">Probe / return</li>
           <li className="control-wiring__key control-wiring__key--feedback">Feedback</li>
         </ul>
-        <p role="status">{activePort ? "Release on a compatible port." : "Drag from a port to connect. Select a node or wire to edit."}</p>
+        <p role="status">{activePort ? "Release on a compatible port." : selection?.kind === "parts"
+          ? "Drag from a port to connect. Delete removes the selected part." : "Drag from a port to connect. Select a node or wire to edit."}</p>
       </div>
     </div>
     {document.parts.length === 0 && <p className={controlMuted}>Add a control unit or load the feedback example to start wiring.</p>}
