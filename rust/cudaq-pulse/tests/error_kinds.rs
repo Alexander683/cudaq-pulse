@@ -32,6 +32,9 @@ fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, messa
     if let Some(expected) = expected["message"].as_str() {
         assert!(message.contains(expected), "{case}: {message:?}");
     }
+    if let Some(expected) = expected["exact_message"].as_str() {
+        assert_eq!(message, expected, "{case}");
+    }
 }
 
 #[test]

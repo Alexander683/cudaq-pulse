@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/limits.h"
 
+#include "AbiSize.h"
 #include "ControllerCouplingVoltage.h"
 #include "ControllerDetail.h"
 #include "ControllerDriveLimits.h"
@@ -131,14 +132,18 @@ cqp_buffer collectMessages(const ControllerLimitResult &result) {
   return {owner.release(), bytes.size()};
 }
 
+constexpr size_t limitResultSize =
+    CQP_ABI_SIZE_THROUGH(cqp_controller_limit_result, messages);
+
 size_t prepareResult(cqp_controller_limit_result *out) {
   if (!out)
     throw std::invalid_argument("out must be provided");
-  if (out->size < sizeof(*out))
+  if (out->size < limitResultSize)
     throw capi::AbiError("cqp_controller_limit_result is too small");
   const size_t size = out->size;
-  *out = {};
-  out->size = size;
+  cqp_controller_limit_result empty{};
+  empty.size = size;
+  capi::storeSizedOutput<limitResultSize>(out, empty, size);
   return size;
 }
 
@@ -174,8 +179,10 @@ cqp_status cqp_module_controller_check(cqp_module module,
                                     (input->flags & CQP_LIMIT_RESOLVE) != 0);
     }();
     cqp_buffer messages = collectMessages(result);
-    *out = {size, result.violations.size(), result.unresolved.size(),
-            result.needsSummary, messages};
+    const cqp_controller_limit_result output{size, result.violations.size(),
+                                             result.unresolved.size(),
+                                             result.needsSummary, messages};
+    capi::storeSizedOutput<limitResultSize>(out, output, size);
   });
 }
 
@@ -186,7 +193,7 @@ cqp_status cqp_module_check_drive_slew(cqp_module module,
     const size_t size = prepareResult(out);
     if (!module || !input)
       throw std::invalid_argument("module and slew limits must be provided");
-    if (input->size < sizeof(*input))
+    if (input->size < CQP_ABI_SIZE_THROUGH(cqp_drive_slew_limits, line_count))
       throw capi::AbiError("cqp_drive_slew_limits is too small");
     if (input->samples_num < 1 || input->samples_den < 1 ||
         !std::isfinite(input->sample_rate_ghz) || input->sample_rate_ghz <= 0 ||
@@ -211,7 +218,8 @@ cqp_status cqp_module_check_drive_slew(cqp_module module,
       return checkControllerDriveSlew(*module->decoded.module,
                                       module->decoded.runTime, limits);
     }();
-    *out = driveLimitResult(size, std::move(violations));
+    const auto output = driveLimitResult(size, std::move(violations));
+    capi::storeSizedOutput<limitResultSize>(out, output, size);
   });
 }
 
@@ -223,7 +231,8 @@ cqp_status cqp_module_check_drive_frequency_offset(
     if (!module || !input)
       throw std::invalid_argument(
           "module and frequency-offset limits must be provided");
-    if (input->size < sizeof(*input))
+    if (input->size <
+        CQP_ABI_SIZE_THROUGH(cqp_drive_frequency_offset_limits, line_count))
       throw capi::AbiError("cqp_drive_frequency_offset_limits is too small");
     if (!(input->max_frequency_offset_hz >= 0))
       throw std::invalid_argument("invalid drive frequency-offset limit");
@@ -247,7 +256,8 @@ cqp_status cqp_module_check_drive_frequency_offset(
       return checkControllerDriveFrequencyOffset(
           *module->decoded.module, module->decoded.runTime, limits);
     }();
-    *out = driveLimitResult(size, std::move(violations));
+    const auto output = driveLimitResult(size, std::move(violations));
+    capi::storeSizedOutput<limitResultSize>(out, output, size);
   });
 }
 
@@ -260,7 +270,8 @@ cqp_module_check_coupling_voltage(cqp_module module,
     if (!module || !input)
       throw std::invalid_argument(
           "module and coupling voltage limits must be provided");
-    if (input->size < sizeof(*input))
+    if (input->size <
+        CQP_ABI_SIZE_THROUGH(cqp_coupling_voltage_limits, line_count))
       throw capi::AbiError("cqp_coupling_voltage_limits is too small");
     CouplingVoltageSpec limits;
     for (const auto &line : entries(input->lines, input->line_count, "lines")) {
@@ -291,7 +302,8 @@ cqp_module_check_coupling_voltage(cqp_module module,
       return checkControllerCouplingVoltage(*module->decoded.module,
                                             module->decoded.runTime, limits);
     }();
-    *out = driveLimitResult(size, std::move(violations));
+    const auto output = driveLimitResult(size, std::move(violations));
+    capi::storeSizedOutput<limitResultSize>(out, output, size);
   });
 }
 
@@ -303,7 +315,7 @@ cqp_status cqp_module_check_pulse_memory(cqp_module module,
     if (!module || !input)
       throw std::invalid_argument(
           "module and pulse memory limits must be provided");
-    if (input->size < sizeof(*input))
+    if (input->size < CQP_ABI_SIZE_THROUGH(cqp_pulse_memory_limits, line_count))
       throw capi::AbiError("cqp_pulse_memory_limits is too small");
     if (input->max_pulses < 0 || input->clock_num < 1 || input->clock_den < 1 ||
         input->runs_loops > 1)

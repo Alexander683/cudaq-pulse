@@ -1,0 +1,12 @@
+{
+  "fixed": {
+    "static": ["q", "duration"],
+    "runtime": ["amplitude"],
+    "runtime_carriers": []
+  },
+  "placed": {
+    "static": ["duration"],
+    "runtime": ["carrier", "amplitude"],
+    "runtime_carriers": ["carrier"]
+  }
+}

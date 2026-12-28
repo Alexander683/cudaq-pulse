@@ -143,6 +143,7 @@ fn invalid_name(message: String) -> SystemError {
         path: "name".into(),
         kind: ProblemKind::Invalid,
         message,
+        value: None,
         fix: None,
     }])
 }

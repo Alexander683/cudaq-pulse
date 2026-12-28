@@ -5,7 +5,11 @@ use std::{collections::BTreeMap, fmt};
 
 use serde_json::{Value, json};
 
-use crate::{formatting::PythonFloat, simulation::TwoPhotonCoupling};
+use crate::{
+    Error,
+    formatting::PythonFloat,
+    simulation::{Complex64, TwoPhotonCoupling, coherent_code_vectors, fock_code_vectors},
+};
 
 use super::{Problem, ProblemKind, QuantumSystem, SystemError};
 
@@ -29,6 +33,41 @@ pub struct CatModel {
     pub(super) buffer: CatBuffer,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CatSimulation {
+    pub(crate) model: CatModel,
+    pub(crate) pairs: Vec<CatSimulationPair>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CatSimulationPair {
+    pub(crate) storage: i64,
+    pub(crate) buffer: i64,
+    pub(crate) strength_hz: Option<f64>,
+    pub(crate) control: Option<super::tuning::CouplingControl>,
+}
+
+impl CatSimulation {
+    pub(crate) fn new(system: &QuantumSystem, model: &CatModel) -> Self {
+        let pairs = model
+            .cats()
+            .iter()
+            .map(|(&storage, &buffer)| CatSimulationPair {
+                storage,
+                buffer,
+                strength_hz: system
+                    .coupling(storage, buffer)
+                    .and_then(|pair| pair.strength_hz),
+                control: system.coupling_control(storage, buffer).cloned(),
+            })
+            .collect();
+        Self {
+            model: model.clone(),
+            pairs,
+        }
+    }
+}
+
 impl CatModel {
     /// Storage carrier IDs mapped to their buffer carrier IDs.
     #[doc = include_str!("../python_links/system/CatModel/cats.md")]
@@ -46,6 +85,25 @@ impl CatModel {
     #[doc = include_str!("../python_links/system/CatModel/alpha.md")]
     pub fn alpha(&self, storage: i64) -> Option<f64> {
         self.photons.get(&storage).map(|photons| photons.sqrt())
+    }
+
+    /// Return the two truncated coherent code vectors for a storage carrier.
+    /// Other carriers use the first two Fock levels.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a buffer, whose code is defined by its storage.
+    #[doc = include_str!("../python_links/system/CatModel/code_states.md")]
+    pub fn code_states(&self, qudit: i64, levels: usize) -> Result<[Vec<Complex64>; 2], Error> {
+        if let Some(&photons) = self.photons.get(&qudit) {
+            return Ok(coherent_code_vectors(levels, photons));
+        }
+        if let Some((&storage, _)) = self.cats.iter().find(|&(_, &buffer)| buffer == qudit) {
+            return Err(Error::InvalidSimulationInput(format!(
+                "qudit {qudit} is a buffer; the qubit of its cat is in the storage {storage}"
+            )));
+        }
+        Ok(fock_code_vectors(levels))
     }
 
     /// Largest register dimension simulated by a density matrix.
@@ -128,6 +186,7 @@ impl QuantumSystem {
                             message: format!(
                                 "qudits {storage} and {buffer} have no measured exchange strength"
                             ),
+                            value: None,
                             fix: None,
                         }])
                     })?;

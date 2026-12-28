@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/gpu.h"
 
+#include "AbiSize.h"
 #include "GpuRuntime.h"
 #include "Status.h"
 
@@ -97,15 +98,21 @@ std::string cqp_gpu_runtime_s::errorMessage() const {
 cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
                                 cqp_gpu_runtime *out,
                                 cqp_gpu_runtime_info *info) {
+  constexpr size_t minimum =
+      CQP_ABI_SIZE_THROUGH(cqp_gpu_runtime_info, cudensitymat_version);
   const auto status = capi::protect([&] {
     if (!out || !info)
       throw InvalidValue(
           "GPU runtime load needs an output handle and runtime info");
     *out = nullptr;
-    if (info->size < sizeof(*info))
+    const size_t capacity = info->size;
+    if (capacity < minimum)
       throw capi::AbiError(
           "GPU runtime info is smaller than this ABI requires");
-    *info = {sizeof(*info), CQP_GPU_RUNTIME_OK, 0, 0};
+    const size_t written = std::min(capacity, sizeof(*info));
+    capi::storeSizedOutput<minimum>(
+        info, cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, 0, 0},
+        capacity);
     const cqp_gpu_runtime_options defaults{sizeof(cqp_gpu_runtime_options),
                                            CQP_GPU_RUNTIME_OPTIONS_VERSION,
                                            nullptr,
@@ -114,7 +121,8 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
                                            0};
     if (!options)
       options = &defaults;
-    if (options->size < sizeof(*options) ||
+    if (options->size < CQP_ABI_SIZE_THROUGH(cqp_gpu_runtime_options,
+                                             expected_cudensitymat_abi) ||
         options->version != CQP_GPU_RUNTIME_OPTIONS_VERSION)
       throw capi::AbiError("unsupported GPU runtime options layout");
 
@@ -162,16 +170,29 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
     info->problem = CQP_GPU_DEVICE_UNAVAILABLE;
     int devices = 0;
     const int status = getCount(&devices);
-    if (status || devices <= 0) {
-      const char *reason = status ? getError(status) : nullptr;
+    if (status != 0) {
+      const char *reason = getError(status);
       throw std::runtime_error(
-          std::string("no usable NVIDIA device: ") +
-          (reason ? reason : "CUDA reported zero devices"));
+          "The cudaq-pulse GPU runtime (" + runtime->paths.back() +
+          ") loaded, but CUDA reports no usable device: cudaGetDeviceCount "
+          "returned error " +
+          std::to_string(status) + " (" +
+          (reason && reason[0] ? reason : "unknown") +
+          "). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES.");
     }
-    *info = {sizeof(*info), CQP_GPU_RUNTIME_OK, devices, version};
+    if (devices <= 0) {
+      throw std::runtime_error(
+          "The cudaq-pulse GPU runtime (" + runtime->paths.back() +
+          ") loaded, but CUDA reports zero devices. Check the NVIDIA driver "
+          "and CUDA_VISIBLE_DEVICES.");
+    }
+    capi::storeSizedOutput<minimum>(
+        info,
+        cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, devices, version},
+        capacity);
     *out = runtime.release();
   });
-  if (status == CQP_ERR_INTERNAL && info && info->size >= sizeof(*info) &&
+  if (status == CQP_ERR_INTERNAL && info && info->size >= minimum &&
       info->problem != CQP_GPU_RUNTIME_OK)
     return capi::setError(CQP_ERR_EXECUTION, capi::lastError()->message);
   return status;

@@ -113,9 +113,10 @@ pub(super) fn read(
             Value::Null => "NoneType",
             Value::Object(_) => unreachable!("checked above"),
         };
-        vec![problem(format!(
-            "the file must hold a JSON object, got {kind}"
-        ))]
+        vec![problem(
+            format!("the file must hold a JSON object, got {kind}"),
+            Some(document),
+        )]
     } else {
         match decode(&document) {
             Err(SystemError::Definition(problems)) => problems,
@@ -131,11 +132,12 @@ pub(super) fn read(
     })))
 }
 
-fn problem(message: String) -> Problem {
+fn problem(message: String, value: Option<Value>) -> Problem {
     Problem {
         path: String::new(),
         kind: ProblemKind::Invalid,
         message,
+        value,
         fix: None,
     }
 }
@@ -200,7 +202,7 @@ fn syntax_error(path: &Path, text: &str, error: serde_json::Error) -> SystemErro
     };
     SystemError::FileDefinition(Box::new(FileDiagnostics {
         file: path.into(),
-        problems: vec![problem(message)],
+        problems: vec![problem(message, None)],
         positions: vec![position],
         json: Some(error),
     }))

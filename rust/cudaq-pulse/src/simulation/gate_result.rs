@@ -160,9 +160,18 @@ impl<'a> GateMetricsResult<'a> {
             )
         })?;
         let program = program.as_ref();
-        let prepared = super::ensemble::with_simulation_options(program, options, |options| {
-            GateMap::read(program, options, &self.result.dims)
-        })?;
+        let prepared = super::defaults::with_simulation_options(
+            program,
+            options,
+            |program, options, cat, _| {
+                if cat.is_some_and(|cat| cat.buffer() == crate::system::CatBuffer::Eliminated) {
+                    return Err(Error::UnsupportedGateMetrics(
+                        "gate metrics are unavailable with eliminated cat buffers".into(),
+                    ));
+                }
+                GateMap::read(program, options, &self.result.dims)
+            },
+        )?;
         let _ = self.map.set(prepared);
         Ok(self.map.get().expect("initialized gate process map"))
     }
@@ -182,13 +191,18 @@ pub fn simulate_sweep_for_gate_metrics<'a, A: AsRef<[Argument]>>(
     arguments: impl IntoIterator<Item = A>,
     options: &SimOptions<'a>,
 ) -> Result<GateMetricsSweep<'a>, CompileError> {
+    super::ensemble::validate_accuracy(options)?;
+    let options = SimOptions {
+        accuracy: None,
+        ..*options
+    };
     let members = sweep_rows(shape, arguments)?
         .into_iter()
         .map(|args| {
             let schedule = program.lower(args.as_ref())?;
             Ok(GateMetricsResult::simulate(
                 GateProgram::Owned(Box::new(schedule)),
-                options,
+                &options,
             )?)
         })
         .collect::<Result<_, CompileError>>()?;
