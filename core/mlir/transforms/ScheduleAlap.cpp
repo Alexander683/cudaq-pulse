@@ -11705,11 +11705,13 @@ private:
     // Rounds that move each value by a pace of its own (jumpRounds): the
     // last round's paces, and the jump the next round checks.
     // Under resources, the lanes move by paces of their own too, in a loop
-    // without calls (forward; backward, calls too).
+    // without calls (forward; backward, calls too). Value-dependent tone
+    // changes need the forward rounds for the answer-crossing checks.
     bool mayJumpHere =
         mayJump && !walkAll && !Gridded &&
         (!resources.enabled || !loopFacts.calls) &&
-        (classical ? !loopFacts.runTime && !links.empty() : links.empty()) &&
+        (classical ? !tonesWait && !loopFacts.runTime && !links.empty()
+                   : links.empty()) &&
         count >= kFewestJumped && (!unjumped || !unjumped->contains(loop)) &&
         !loopFacts.blocks;
     bool jumpOverLinks = mayJumpHere && !links.empty();
