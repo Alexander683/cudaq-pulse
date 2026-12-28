@@ -145,11 +145,10 @@ std::array<double, 3> stepTimes(double start, double step, Size index) {
 
 using Samples = std::array<std::vector<double>, 3>;
 
-Samples sampleStep(std::span<const DriveCallback> callbacks, Size drives,
-                   double start, double step, Size index) {
-  Samples result;
+void sampleStep(std::span<const DriveCallback> callbacks, Size drives,
+                double start, double step, Size index, Samples &result) {
   for (auto &values : result)
-    values.resize(drives);
+    values.assign(drives, 0.0);
   const auto times = stepTimes(start, step, index);
   for (const auto &callback : callbacks) {
     if (index < callback.steps.first || index >= callback.steps.second)
@@ -163,7 +162,6 @@ Samples sampleStep(std::span<const DriveCallback> callbacks, Size drives,
       result[sample][callback.drive] += value;
     }
   }
-  return result;
 }
 
 bool constant(const Samples &samples) {
@@ -505,9 +503,9 @@ void evolveDensity(Size n, const DenseMatrix &hamiltonian,
     for (Size i = 0; i < cells; ++i)
       intermediate[i] = state[i] + distance * slope[i];
   };
+  Samples samples;
   for (Size index = 0; index < steps; ++index) {
-    const auto samples =
-        sampleStep(callbacks, drives.size(), start, step, index);
+    sampleStep(callbacks, drives.size(), start, step, index, samples);
     derivative(state, samples[0], slopes[0]);
     advance(slopes[0], step * 0.5);
     derivative(intermediate, samples[1], slopes[1]);
@@ -572,13 +570,14 @@ void evolveDriven(const CpuPropagator &propagator,
     }
     heldSteps = 0;
   };
+  Samples samples;
   for (Size index = range.first; index < range.second; ++index) {
-    auto samples =
-        sampleStep(callbacks, propagator.driveCount(), start, step, index);
+    sampleStep(callbacks, propagator.driveCount(), start, step, index, samples);
     if (constant(samples)) {
       if (heldSteps && samples[0] != held)
         applyHeld();
-      held = std::move(samples[0]);
+      if (!heldSteps)
+        held = samples[0];
       ++heldSteps;
     } else {
       applyHeld();
