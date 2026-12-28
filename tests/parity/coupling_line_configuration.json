@@ -1,0 +1,361 @@
+{
+  "cases": {
+    "declared": {
+      "lines": [
+        {
+          "controller": 0,
+          "grid_cycles": 4,
+          "limits": {
+            "amplitude_per_volt": -0.25,
+            "cycles_per_timestep": 4,
+            "max_pulse_cycles": 80,
+            "max_volts": 2.0,
+            "max_volts_per_ns": 1.0,
+            "min_idle_cycles": 0,
+            "min_pulse_cycles": 8,
+            "sample_rate_ghz": 1.0,
+            "waveform_memory_samples": 512
+          },
+          "qudits": [
+            0
+          ],
+          "sample_rate": [
+            1,
+            2
+          ]
+        },
+        {
+          "controller": 0,
+          "grid_cycles": 0,
+          "limits": {},
+          "qudits": [
+            0,
+            1
+          ],
+          "sample_rate": [
+            1,
+            1
+          ]
+        }
+      ],
+      "schedule": [
+        [
+          "drive",
+          0,
+          0,
+          0,
+          40
+        ],
+        [
+          "drive",
+          1,
+          0,
+          0,
+          40
+        ]
+      ],
+      "system": {
+        "attribution": "",
+        "clock_ghz": 2.0,
+        "control_system": {
+          "controllers": [
+            {
+              "alignment_tolerance_cycles": 0,
+              "backend": null,
+              "clock_ghz": null,
+              "clock_skew_cycles": 0,
+              "coupling_lines": [
+                {
+                  "amplitude_per_volt": -0.25,
+                  "cycles_per_timestep": 4,
+                  "max_pulse_cycles": 80,
+                  "max_volts": 2.0,
+                  "max_volts_per_ns": 1.0,
+                  "min_idle_cycles": 0,
+                  "min_pulse_cycles": 8,
+                  "qudits": [
+                    0
+                  ],
+                  "sample_rate_ghz": 1.0,
+                  "waveform_memory_samples": 512
+                },
+                {
+                  "qudits": [
+                    0,
+                    1
+                  ]
+                }
+              ],
+              "cycles_per_timestep": 1,
+              "detector_recovery_cycles": 0,
+              "detectors": {},
+              "drive_lines": [],
+              "feedback_latency_cycles": 0,
+              "instruction_cycles": 1,
+              "max_fine_delay_ns": 0.0,
+              "max_frequencies_per_line": null,
+              "max_pulses": null,
+              "min_idle_cycles": 0,
+              "model": null,
+              "readout_lines": [],
+              "sample_rate_ghz": null,
+              "supports": null,
+              "supports_timeouts": true,
+              "version": null,
+              "waveform_memory_samples": null
+            }
+          ],
+          "line_switch_penalty_cycles": 0,
+          "links": {},
+          "max_concurrent_drives": null,
+          "max_concurrent_readouts": null
+        },
+        "controls": [
+          {
+            "amplitudes": [
+              -0.4,
+              0.0,
+              0.4
+            ],
+            "exchange_hz": [
+              9000000.0,
+              4000000.0,
+              9000000.0
+            ],
+            "kind": "exchange",
+            "qudits": [
+              0,
+              1
+            ],
+            "source": "",
+            "unit": "flux_quantum"
+          }
+        ],
+        "couplings": [
+          {
+            "qudits": [
+              0,
+              1
+            ],
+            "strength_hz": 4000000.0
+          }
+        ],
+        "format": "cudaq-pulse.system/1",
+        "layout": [
+          0,
+          1
+        ],
+        "model": {
+          "kind": "transmon"
+        },
+        "name": "coupling_lines",
+        "qudits": [
+          {
+            "anharmonicity_hz": -300000000.0,
+            "drive": null,
+            "frequency_hz": 5000000000.0,
+            "index": 0,
+            "label": "",
+            "readout": null,
+            "t1_us": 0.0,
+            "t2_echo_us": null,
+            "t2_star_us": 0.0,
+            "thermal_population": 0.0
+          },
+          {
+            "anharmonicity_hz": -300000000.0,
+            "drive": null,
+            "frequency_hz": 5100000000.0,
+            "index": 1,
+            "label": "",
+            "readout": null,
+            "t1_us": 0.0,
+            "t2_echo_us": null,
+            "t2_star_us": 0.0,
+            "thermal_population": 0.0
+          }
+        ],
+        "residual_zz": [],
+        "tunings": [
+          {
+            "asymmetry": 0.47,
+            "ec_hz": 165000000.0,
+            "ej_max_hz": 26000000000.0,
+            "idle_flux": 0.0,
+            "kind": "flux",
+            "qudit": 0,
+            "source": ""
+          },
+          {
+            "asymmetry": 0.47,
+            "ec_hz": 165000000.0,
+            "ej_max_hz": 26000000000.0,
+            "idle_flux": 0.0,
+            "kind": "flux",
+            "qudit": 1,
+            "source": ""
+          }
+        ],
+        "written_by": "cudaq-pulse 0.1.dev4444"
+      }
+    },
+    "implicit": {
+      "lines": [
+        {
+          "controller": null,
+          "grid_cycles": 0,
+          "limits": {},
+          "qudits": [
+            0
+          ],
+          "sample_rate": [
+            1,
+            1
+          ]
+        },
+        {
+          "controller": null,
+          "grid_cycles": 0,
+          "limits": {},
+          "qudits": [
+            0,
+            1
+          ],
+          "sample_rate": [
+            1,
+            1
+          ]
+        },
+        {
+          "controller": null,
+          "grid_cycles": 0,
+          "limits": {},
+          "qudits": [
+            1
+          ],
+          "sample_rate": [
+            1,
+            1
+          ]
+        }
+      ],
+      "schedule": [
+        [
+          "drive",
+          0,
+          0,
+          0,
+          40
+        ],
+        [
+          "drive",
+          1,
+          0,
+          0,
+          40
+        ]
+      ],
+      "system": {
+        "attribution": "",
+        "clock_ghz": 2.0,
+        "controls": [
+          {
+            "amplitudes": [
+              -0.4,
+              0.0,
+              0.4
+            ],
+            "exchange_hz": [
+              9000000.0,
+              4000000.0,
+              9000000.0
+            ],
+            "kind": "exchange",
+            "qudits": [
+              0,
+              1
+            ],
+            "source": "",
+            "unit": "flux_quantum"
+          }
+        ],
+        "couplings": [
+          {
+            "qudits": [
+              0,
+              1
+            ],
+            "strength_hz": 4000000.0
+          }
+        ],
+        "format": "cudaq-pulse.system/1",
+        "layout": [
+          0,
+          1
+        ],
+        "model": {
+          "kind": "transmon"
+        },
+        "name": "coupling_lines",
+        "qudits": [
+          {
+            "anharmonicity_hz": -300000000.0,
+            "drive": null,
+            "frequency_hz": 5000000000.0,
+            "index": 0,
+            "label": "",
+            "readout": null,
+            "t1_us": 0.0,
+            "t2_echo_us": null,
+            "t2_star_us": 0.0,
+            "thermal_population": 0.0
+          },
+          {
+            "anharmonicity_hz": -300000000.0,
+            "drive": null,
+            "frequency_hz": 5100000000.0,
+            "index": 1,
+            "label": "",
+            "readout": null,
+            "t1_us": 0.0,
+            "t2_echo_us": null,
+            "t2_star_us": 0.0,
+            "thermal_population": 0.0
+          }
+        ],
+        "residual_zz": [],
+        "tunings": [
+          {
+            "asymmetry": 0.47,
+            "ec_hz": 165000000.0,
+            "ej_max_hz": 26000000000.0,
+            "idle_flux": 0.0,
+            "kind": "flux",
+            "qudit": 0,
+            "source": ""
+          },
+          {
+            "asymmetry": 0.47,
+            "ec_hz": 165000000.0,
+            "ej_max_hz": 26000000000.0,
+            "idle_flux": 0.0,
+            "kind": "flux",
+            "qudit": 1,
+            "source": ""
+          }
+        ],
+        "written_by": "cudaq-pulse 0.1.dev4444"
+      }
+    }
+  },
+  "delayed": {
+    "delay_ns": 1.5,
+    "qudits": [
+      0
+    ]
+  },
+  "display": [
+    "CouplingLine(0, amplitude_per_volt=-0.25, max_volts=2.0, max_volts_per_ns=1.0, sample_rate_ghz=1.0, cycles_per_timestep=4, min_idle_cycles=0, min_pulse_cycles=8, max_pulse_cycles=80, waveform_memory_samples=512)",
+    "CouplingLine((0, 1))"
+  ]
+}

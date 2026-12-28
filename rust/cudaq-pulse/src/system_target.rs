@@ -857,24 +857,108 @@ pub(super) fn registered_measurements(
 }
 
 fn measured_couplings(system: &QuantumSystem) -> Vec<Value> {
-    let Some(calibration) = system
-        .measurement_calibration()
-        .filter(|_| system.control_system().is_none())
-    else {
-        return Vec::new();
-    };
-    system
-        .qudits
-        .iter()
-        .filter(|(_, physical)| calibration.has_flux_qudit(&physical.label))
-        .map(|(&qudit, _)| {
+    let calibration = system.measurement_calibration();
+    let mut reached = BTreeSet::new();
+    for (&qudit, physical) in &system.qudits {
+        if system.tuning_curves.qudits.contains_key(&qudit)
+            || calibration.is_some_and(|calibration| calibration.has_flux_qudit(&physical.label))
+        {
+            reached.insert(vec![qudit]);
+        }
+    }
+    for pair in system.tuning_curves.controls.keys() {
+        reached.insert(pair.to_vec());
+    }
+    reached
+        .into_iter()
+        .map(|qudits| {
             json!({
                 "controller": null,
-                "qudits": [qudit],
+                "qudits": qudits,
                 "grid_cycles": 0,
                 "sample_rate": [1, 1],
                 "limits": {},
             })
+        })
+        .collect()
+}
+
+fn coupling_lines(
+    system: &QuantumSystem,
+    sample_rate: [u64; 2],
+) -> Result<Vec<Value>, SystemError> {
+    let Some(control) = system.control_configuration() else {
+        return Ok(measured_couplings(system));
+    };
+    let Some(controller) = control.controller(0) else {
+        return Ok(Vec::new());
+    };
+    let settings = controller.settings()?;
+    let clock = settings.clock_ghz.unwrap_or(system.clock_ghz);
+    let ratio = controller_ratio(clock, system.clock_ghz).ok_or_else(|| {
+        fail(
+            "clock_ghz",
+            "controller and program clocks have no integral ratio",
+        )
+    })?;
+    controller
+        .coupling_lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let path = format!("control_system.controllers[0].coupling_lines[{index}]");
+            let line = line.map_err(|error| fail(&path, &error.to_string()))?;
+            let options = line.options();
+            let reached = match line.qudits() {
+                [qudit] => {
+                    system.tuning_curves.qudits.contains_key(qudit)
+                        || system
+                            .measurement_calibration()
+                            .zip(system.qudit(*qudit))
+                            .is_some_and(|(calibration, physical)| {
+                                calibration.has_flux_qudit(&physical.label)
+                            })
+                }
+                [a, b] => system.coupling_control(*a, *b).is_some(),
+                _ => false,
+            };
+            if !reached {
+                return Err(fail(
+                    &path,
+                    "no tuning or coupling control is defined for this output",
+                ));
+            }
+            if options.delay_ns != 0.0 {
+                return Err(fail(
+                    &path,
+                    "cudaq-pulse.target/1 cannot describe coupling line delays",
+                ));
+            }
+            let explicit_rate = options.sample_rate_ghz.or(settings.sample_rate_ghz);
+            let rate = match options.sample_rate_ghz {
+                Some(ghz) => controller_ratio(ghz, system.clock_ghz)
+                    .ok_or_else(|| fail(&path, "sample rate has no integral ratio"))?,
+                None => sample_rate,
+            };
+            let grid = if options.cycles_per_timestep.is_some() || options.sample_rate_ghz.is_some()
+            {
+                grid_of(
+                    ratio,
+                    options
+                        .cycles_per_timestep
+                        .unwrap_or(settings.cycles_per_timestep),
+                    explicit_rate.map_or(1, |_| rate[1]),
+                )
+                .ok_or_else(|| fail(&path, "invalid coupling-line timestep"))?
+            } else {
+                0
+            };
+            Ok(json!({
+                "controller": 0,
+                "qudits": line.qudits(),
+                "grid_cycles": grid,
+                "sample_rate": rate,
+                "limits": options,
+            }))
         })
         .collect()
 }
@@ -993,7 +1077,7 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
         "control_system": control,
         "calibration_definitions": system.definitions,
         "gate_calibrations": gate_rows(system)?,
-        "coupling_lines": measured_couplings(system),
+        "coupling_lines": coupling_lines(system, sample_rate)?,
         "move_lines": [],
         "derived_numeric": {
             "qudit_frequencies_hz": derived_frequencies,

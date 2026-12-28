@@ -7,8 +7,8 @@ use serde_json::Value;
 use super::{QuantumSystem, SystemError};
 use crate::classical::{Link, LinkError};
 use crate::controller::{
-    ControllerSettings, DriveLine, LineError, Processor, ProcessorError, ReadoutLine, UpdateBus,
-    UpdateBusError,
+    ControllerSettings, CouplingLine, DriveLine, LineError, Processor, ProcessorError, ReadoutLine,
+    UpdateBus, UpdateBusError,
 };
 
 /// The loaded control configuration and its controller and link order.
@@ -108,6 +108,12 @@ impl ControllerConfiguration<'_> {
     #[doc = include_str!("../python_links/system/ControllerConfiguration/readout_lines.md")]
     pub fn readout_lines(&self) -> impl Iterator<Item = Result<ReadoutLine, LineError>> + '_ {
         records(self.record, "readout_lines").map(ReadoutLine::from_dict)
+    }
+
+    /// Explicit coupling outputs in controller declaration order.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/coupling_lines.md")]
+    pub fn coupling_lines(&self) -> impl Iterator<Item = Result<CouplingLine, LineError>> + '_ {
+        records(self.record, "coupling_lines").map(CouplingLine::from_dict)
     }
 
     /// The controller's shared update buses in declaration order.

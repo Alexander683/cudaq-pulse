@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::controller::{OpClass, Processor, ProcessorLink, UpdateBus};
 use cudaq_pulse::system::QuantumSystem;
+use cudaq_pulse::{
+    BuildResult, CompileOptions, Schedule, compile,
+    controller::{CouplingLine, CouplingLineOptions, OpClass, Processor, ProcessorLink, UpdateBus},
+    kernel,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -133,4 +137,95 @@ fn typed_control_configuration_matches_python() {
         let error = UpdateBus::new(drive, readout, cycles).unwrap_err();
         assert_eq!(error.to_string(), fixture["failures"][name]);
     }
+}
+
+#[test]
+fn coupling_line_configuration_matches_python_through_compilation() {
+    #[kernel]
+    fn baseband() -> BuildResult<()> {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut local = coupling_line(&[first])?;
+        let mut pair = coupling_line(&[second, first])?;
+        drive_coupling(&mut local, square(40, 0.05)?)?;
+        drive_coupling(&mut pair, square(40, -0.025)?)
+    }
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/coupling_line_configuration.json"
+    ))
+    .unwrap();
+    for (name, case) in fixture["cases"].as_object().unwrap() {
+        let system = QuantumSystem::from_dict(&case["system"]).unwrap();
+        let target = system.target().unwrap();
+        let document: Value = serde_json::from_str(&target.canonical_json()).unwrap();
+        assert_eq!(document["coupling_lines"], case["lines"], "{name}");
+        let program = compile(
+            &baseband(&target).unwrap(),
+            &CompileOptions {
+                schedule: Schedule::Asap,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let schedule = program.events(100).unwrap();
+        let events = schedule
+            .root_events()
+            .iter()
+            .map(|event| {
+                json!([
+                    event.operation(),
+                    event.line(),
+                    event.qudit(),
+                    event.start(),
+                    event.duration_cycles()
+                ])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(json!(events), case["schedule"], "{name}");
+        if let Some(control) = system.control_configuration() {
+            let configured = control
+                .controller(0)
+                .unwrap()
+                .coupling_lines()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(
+                json!(
+                    configured
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                ),
+                fixture["display"]
+            );
+            let options = configured[0].options();
+            assert_eq!(options.amplitude_per_volt, Some(-0.25));
+            assert_eq!(options.max_volts, Some(2.0));
+            assert_eq!(options.max_volts_per_ns, Some(1.0));
+            assert_eq!(options.sample_rate_ghz, Some(1.0));
+            assert_eq!(options.cycles_per_timestep, Some(4));
+            assert_eq!(options.min_idle_cycles, Some(0));
+            assert_eq!(options.min_pulse_cycles, Some(8));
+            assert_eq!(options.max_pulse_cycles, Some(80));
+            assert_eq!(options.waveform_memory_samples, Some(512));
+            assert_eq!(configured[1].qudits(), &[0, 1]);
+        }
+    }
+    let delayed = CouplingLine::from_dict(&fixture["delayed"]).unwrap();
+    assert_eq!(delayed.options().delay_ns, 1.5);
+    assert_eq!(delayed.as_dict(), fixture["delayed"]);
+    assert!(CouplingLine::new([0, 0], CouplingLineOptions::default()).is_err());
+    assert!(
+        CouplingLine::new(
+            [0],
+            CouplingLineOptions {
+                max_volts: Some(2.0),
+                ..CouplingLineOptions::default()
+            }
+        )
+        .is_err()
+    );
 }

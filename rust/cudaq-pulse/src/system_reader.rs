@@ -126,6 +126,44 @@ pub(super) fn read_calibration(value: Value, coupling: bool) -> Result<Calibrati
 }
 
 impl Reader {
+    fn coupling_lines(
+        &mut self,
+        input: &Value,
+        path: &str,
+        qudits: &BTreeMap<i64, PhysicalQudit>,
+    ) -> Value {
+        let mut normalized = Vec::new();
+        let mut reached = BTreeSet::new();
+        for (index, item) in self.list(input, path).iter().enumerate() {
+            let path = format!("{path}[{index}]");
+            let line = match crate::controller::CouplingLine::from_dict(item) {
+                Ok(line) => line,
+                Err(error) => {
+                    self.invalid(&path, &error.to_string());
+                    continue;
+                }
+            };
+            if line.qudits().len() > 2 {
+                self.invalid(
+                    &path,
+                    "a coupling line must reach a qudit or a coupled pair",
+                );
+            }
+            if line
+                .qudits()
+                .iter()
+                .any(|id| !qudits.contains_key(id) && !self.rejected_qudits.contains(id))
+            {
+                self.invalid(&path, "a coupling line reaches a qudit outside the system");
+            }
+            if !reached.insert(line.qudits().to_vec()) {
+                self.invalid(&path, "the control is reached by another coupling line");
+            }
+            normalized.push(line.as_dict());
+        }
+        Value::Array(normalized)
+    }
+
     fn invalid(&mut self, path: &str, message: &str) {
         self.record(path, ProblemKind::Invalid, message, None);
     }
@@ -1407,8 +1445,9 @@ impl Reader {
                         self.invalid(&format!("{base}.shot"), &error.to_string());
                     }
                 }
-                if controller.contains_key("coupling_lines") {
-                    self.unsupported(&format!("{base}.coupling_lines"), "declared coupling lines");
+                if let Some(lines) = controller.get("coupling_lines") {
+                    normalized["controllers"][0]["coupling_lines"] =
+                        self.coupling_lines(lines, &format!("{base}.coupling_lines"), qudits);
                 }
                 if let Some(lines) = controller.get("move_lines") {
                     let path = format!("{base}.move_lines");

@@ -4,6 +4,7 @@
 //! Controller configuration and resource reports.
 
 pub(crate) mod acquisition;
+mod coupling;
 pub(crate) mod file;
 mod function_cost;
 mod line_display;
@@ -20,6 +21,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use coupling::{CouplingLine, CouplingLineOptions};
 pub use function_cost::FunctionCost;
 pub use lines::{
     DriveLine, DriveLineOptions, LineError, LineOptions, ReadoutLine, ReadoutReturnDelay,
