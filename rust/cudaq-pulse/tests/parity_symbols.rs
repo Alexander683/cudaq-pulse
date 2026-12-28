@@ -183,6 +183,7 @@ pub use cudaq_pulse::wire::native as Symbol174;
 fn parity_value_symbols() {
     let _ = cudaq_pulse::BuildError::UnknownNamedLine;
     let _: fn(String, f64) -> _ = cudaq_pulse::ClassicalFunction::new;
+    let _ = cudaq_pulse::ClassicalFunction::specialize;
     let _ = cudaq_pulse::ClassicalType::Bits;
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::CompileError::location;

@@ -205,6 +205,7 @@ impl ClassicalFunction {
     /// # Errors
     /// Returns an error for an unknown or repeated index, a scalar argument,
     /// or an invalid length. An unchanged version keeps the original schema.
+    #[doc = include_str!("../python_links/ClassicalFunction/specialize.md")]
     pub fn specialize(
         &self,
         lengths: &[(usize, usize)],
