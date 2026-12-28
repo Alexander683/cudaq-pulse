@@ -83,6 +83,7 @@ use unit_warnings::UnitDiagnostics;
 pub use unit_warnings::UnitWarning;
 
 const MAX_CYCLES: i64 = 1 << 53;
+const INITIAL_PACKED_WORD_CAPACITY: usize = 64;
 const BULK_QUDIT_BINDINGS: usize = 8;
 static NEXT_BUILDER: AtomicU64 = AtomicU64::new(1);
 
@@ -1198,6 +1199,9 @@ impl<'a> KernelBuilder<'a> {
     fn emit(&mut self, write: Writer, payload: &[i64], mask: u16) -> BuildResult<()> {
         self.ready()?;
         let start = self.words.len();
+        if start == 0 {
+            self.words.reserve(INITIAL_PACKED_WORD_CAPACITY);
+        }
         let result = write(&mut self.words, payload, mask).map_err(BuildError::Encoding);
         if result.is_err() {
             self.aborted = true;
