@@ -71,7 +71,7 @@ impl MotionSnapshot {
                             outcomes: BTreeMap::new(),
                         }]
                     },
-                    |paths| Arc::unwrap_or_clone(paths),
+                    Arc::unwrap_or_clone,
                 );
                 for path in &mut paths {
                     path.outcomes.insert(condition, taken);
