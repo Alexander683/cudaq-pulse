@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import cudaq_pulse as pulse
 from cudaq_pulse._op_tables import _COUNTED
 from cudaq_pulse._target import export
-from cudaq_pulse.controller import ControllerLimitError, OpCycles
+from cudaq_pulse.controller import ControllerLimitError, OpClass, OpCycles
 from cudaq_pulse.controller import usage as controller_usage
 
 
@@ -179,6 +179,7 @@ def mixed_report(system):
     return {
         "control_system": export(system, target)["control_system"],
         "display": str(report),
+        "usage_records": usage_records(report),
         "controllers": [
             [row.controller, row.model, [processor.index for processor in row.processors]]
             for row in report.controllers
@@ -193,6 +194,30 @@ def mixed_report(system):
         "violations": report.violations,
         "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
     }
+
+
+def usage_records(report):
+    controllers = []
+    for controller in report.controllers:
+        processors = []
+        for row in controller.processors:
+            functions = []
+            for function in row.functions:
+                # Rust's cost record iterates its source map in operation-class order.
+                sites = function.cost._used
+                ordered = {str(kind): sites[str(kind)] for kind in OpClass if str(kind) in sites}
+                functions.append(replace(function, cost=replace(function.cost, _used=ordered)))
+            processors.append(replace(row, functions=tuple(functions)))
+        controllers.append(
+            {
+                "display": repr(replace(controller, processors=tuple(processors))),
+                "processors": [
+                    {"display": repr(row), "configuration": row.processor.as_dict()}
+                    for row in processors
+                ],
+            }
+        )
+    return controllers
 
 
 def checked_lowering(system):
@@ -211,12 +236,20 @@ def checked_lowering(system):
             links={"controller": pulse.Link()},
         )
         compiled = pulse.compile(checked_calls, quantum_system=system, control_system=control)
+        diagnostic = None
         try:
             report = compiled.lower(system.qudits[0]).controller_usage
         except ControllerLimitError as error:
             assert name == "rejected"
             report = error.usage
             assert tuple(error.violations) == report.violations
+            diagnostic = {
+                "kind": type(error).__name__,
+                "code": error.code,
+                "location": None if error.location is None else str(error.location),
+                "problems": [str(problem) for problem in error.problems],
+                "exceeded": list(error.exceeded),
+            }
         else:
             assert name == "accepted"
         cost = processor.usage(estimate)
@@ -229,7 +262,10 @@ def checked_lowering(system):
             "slack_ns": cost.slack_ns,
             "op_count": cost.op_count,
             "state_bytes": cost.state_bytes,
+            "processor_configuration": report.controllers[0].processors[0].processor.as_dict(),
         }
+        if diagnostic is not None:
+            cases[name]["diagnostic"] = diagnostic
     return cases
 
 

@@ -12,7 +12,7 @@ from cudaq_pulse.summary import summary
 from tests.test_schedule_summary import LANES, POLICIES, SMALL, Q, compiled_lines, three_lines
 
 
-def main():
+def fixture():
     unlimited = pulse.ControlSystem()
     rows = {
         policy: summary(
@@ -22,10 +22,10 @@ def main():
         for policy in POLICIES
     }
     rows["refused"] = summary(compiled_lines(three_lines, "asap", SMALL), *Q)
-    Path(__file__).with_name("schedule_usage.json").write_text(
-        json.dumps(rows, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-    )
+    return rows
 
 
 if __name__ == "__main__":
-    main()
+    Path(__file__).with_name("schedule_usage.json").write_text(
+        json.dumps(fixture(), indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
