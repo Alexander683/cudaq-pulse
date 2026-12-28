@@ -636,10 +636,10 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._shared_lines._WalkedError" = { status = "pending" }
 "cudaq_pulse._slides.OrderError" = { status = "pending" }
 "cudaq_pulse._units.UnitError" = { status = "pending" }
-"cudaq_pulse.backends.Backend.control_system" = { status = "pending" }
-"cudaq_pulse.backends.Backend.emit" = { status = "pending", options = { "program" = { status = "pending" } } }
-"cudaq_pulse.backends.Backend.name" = { status = "pending" }
-"cudaq_pulse.backends.Backend.run" = { status = "pending", options = { "artifact" = { status = "pending" }, "shots_count" = { status = "pending" } } }
+"cudaq_pulse.backends.Backend.control_system" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main" }
+"cudaq_pulse.backends.Backend.emit" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main", options = { "program" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main" } } }
+"cudaq_pulse.backends.Backend.name" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main" }
+"cudaq_pulse.backends.Backend.run" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main", options = { "artifact" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main" }, "shots_count" = { status = "done", rust = "cudaq_pulse::backends::Backend", test = "examples/rust/controller_backend/toy_controller/main.rs::main" } } }
 "cudaq_pulse.backends.BackendError.location" = { status = "pending" }
 "cudaq_pulse.backends.BackendError.problems" = { status = "pending" }
 "cudaq_pulse.backends.BackendNotFoundError.location" = { status = "pending" }
