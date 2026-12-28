@@ -12,6 +12,7 @@ from cudaq_pulse.controller import ControllerLimitError, DriveLine
 from cudaq_pulse.ops import (
     acquire,
     drive,
+    gaussian,
     get_coupling_line,
     get_drive_line,
     get_readout_line,
@@ -193,6 +194,38 @@ def drive_analog_overrides():
     }
 
 
+@pulse.kernel
+def shared_capacity(a, b, c):
+    first, second, third = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    drive(first, square(32, 0.125))
+    sync(first, second, third)
+    drive(second, square(32, 0.25))
+    sync(first, second, third)
+    drive(third, gaussian(40, 0.125, 8))
+
+
+def shared_output_capacity():
+    control = pulse.ControlSystem(controllers=[pulse.Controller(drive_lines=[0, 1, 2])])
+    target = system(control, count=3)
+    placed = pulse.compile(
+        shared_capacity, quantum_system=target, schedule="asap", passes=()
+    ).lower(*target.qudits)
+    settings = {"drive_lines": [DriveLine([0, 1, 2])], "sample_rate_ghz": 1.0}
+    limited = pulse.Controller(waveform_memory_samples=35, max_frequencies_per_line=2, **settings)
+    fits = pulse.Controller(waveform_memory_samples=36, max_frequencies_per_line=3, **settings)
+    assert not pulse.controller.check(placed, limits=fits)
+    data = target.as_dict()
+    data.pop("written_by", None)
+    cases = {}
+    for name, controller in (("limited", limited), ("fits", fits)):
+        control = pulse.ControlSystem(controllers=[controller])
+        cases[name] = {
+            "controller": system(control, count=3).as_dict()["control_system"]["controllers"][0],
+            "violations": list(pulse.controller.check(placed, limits=controller)),
+        }
+    return {"system": data, "cases": cases}
+
+
 def fixture():
     slow = [
         capability for capability in pulse.Capability if capability is not pulse.Capability.LOOP
@@ -218,6 +251,7 @@ def fixture():
         "condition_readouts": condition_readouts(),
         "line_instruction_overrides": line_instruction_overrides(),
         "drive_analog_overrides": drive_analog_overrides(),
+        "shared_output_capacity": shared_output_capacity(),
     }
 
 

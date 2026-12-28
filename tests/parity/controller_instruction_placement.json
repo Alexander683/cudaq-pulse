@@ -762,5 +762,169 @@
       "line 1 (drive of qudit 1): the drive at 0 changes by 0.1 per ns from idle at its start; the line drives at most 0.05 per ns (Controller.max_slew_per_ns)",
       "line 1 (drive of qudit 1): the drive at 0 changes by 0.1 per ns into idle at its end; the line drives at most 0.05 per ns (Controller.max_slew_per_ns)"
     ]
+  },
+  "shared_output_capacity": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "instruction_placement",
+      "model": {
+        "kind": "transmon"
+      },
+      "attribution": "",
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        },
+        {
+          "index": 1,
+          "frequency_hz": 5100000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        },
+        {
+          "index": 2,
+          "frequency_hz": 5200000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        }
+      ],
+      "couplings": [],
+      "residual_zz": [],
+      "layout": [
+        0,
+        1,
+        2
+      ],
+      "clock_ghz": 2.0,
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ghz": null,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              0,
+              1,
+              2
+            ],
+            "readout_lines": [],
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "backend": null,
+            "model": null,
+            "version": null
+          }
+        ],
+        "links": {},
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "line_switch_penalty_cycles": 0
+      }
+    },
+    "cases": {
+      "limited": {
+        "controller": {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": 1.0,
+          "waveform_memory_samples": 35,
+          "max_frequencies_per_line": 2,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudits": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "readout_lines": [],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        },
+        "violations": [
+          "the drive line of qudits 0..2 (controllers[0].drive_lines[0]): 3 tone frequencies; the controller holds 2 per line",
+          "the drive line of qudits 0..2 (controllers[0].drive_lines[0]): its waveforms take 36 samples; the controller's waveform memory holds 35 per line"
+        ]
+      },
+      "fits": {
+        "controller": {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": 1.0,
+          "waveform_memory_samples": 36,
+          "max_frequencies_per_line": 3,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudits": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "readout_lines": [],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        },
+        "violations": []
+      }
+    }
   }
 }

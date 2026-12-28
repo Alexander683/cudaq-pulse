@@ -16,6 +16,7 @@ use crate::{
 
 mod coupling;
 mod drive;
+mod shared;
 use coupling::CouplingVoltage;
 use drive::{ControllerFrequencyOffset, ControllerSlew, diagnostic_line};
 
@@ -54,6 +55,10 @@ pub struct ControllerLimits<'a> {
     /// Supply these through [`crate::Scheduled::check_limits`] so the program's
     /// clock and carrier reference frequencies are available.
     pub analog_lines: Option<crate::system::ControllerConfiguration<'a>>,
+    /// Alternate wiring and per-output waveform and frequency capacity for shared lines.
+    /// Supply through [`crate::Scheduled::check_limits`] to use the program's clock
+    /// and carrier mode.
+    pub shared_output_lines: Option<crate::system::ControllerConfiguration<'a>>,
     /// Maximum envelope magnitude on a drive or readout line.
     pub max_amplitude: Option<f64>,
     /// Minimum recovery time between acquisition windows on the same detector.
@@ -97,6 +102,7 @@ impl Default for ControllerLimits<'_> {
             max_condition_readouts: None,
             instruction_lines: None,
             analog_lines: None,
+            shared_output_lines: None,
             max_amplitude: None,
             detector_recovery_cycles: 0,
             feedback_latency_cycles: 0,
@@ -469,6 +475,11 @@ impl Module {
         if limits.analog_lines.is_some() {
             return Err(Error::UnsupportedControllerReport(
                 "analog controller overrides need a placed schedule and its target",
+            ));
+        }
+        if limits.shared_output_lines.is_some() {
+            return Err(Error::UnsupportedControllerReport(
+                "shared output overrides need a placed schedule and its target",
             ));
         }
         let mut report = self.controller_check(limits, None)?;

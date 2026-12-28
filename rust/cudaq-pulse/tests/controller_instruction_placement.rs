@@ -277,3 +277,58 @@ fn explicit_drive_analog_overrides_match_python() {
     assert_eq!(placed.check_limits(&limits).unwrap().violations, expected);
     assert_eq!(check(&placed, Some(&limits)).unwrap().violations, expected);
 }
+
+#[kernel]
+fn shared_capacity() -> BuildResult<()> {
+    let mut first = drive_line(&qudit(0)?)?;
+    let mut second = drive_line(&qudit(1)?)?;
+    let mut third = drive_line(&qudit(2)?)?;
+    drive(&mut first, square(32, 0.125)?)?;
+    sync(&mut first, &mut second, &mut third)?;
+    drive(&mut second, square(32, 0.25)?)?;
+    sync(&mut first, &mut second, &mut third)?;
+    drive(&mut third, gaussian(40, 0.125, 8)?)
+}
+
+#[test]
+fn explicit_shared_outputs_share_shapes_and_tone_capacity_like_python() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let group = &fixtures["shared_output_capacity"];
+    let target = QuantumSystem::from_dict(&group["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let placed = compile(
+        &shared_capacity(&target).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            passes: &[],
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    for case in group["cases"].as_object().unwrap().values() {
+        let mut alternate = group["system"].clone();
+        alternate["control_system"]["controllers"][0] = case["controller"].clone();
+        let alternate = QuantumSystem::from_dict(&alternate).unwrap();
+        let configuration = alternate
+            .control_configuration()
+            .unwrap()
+            .controllers()
+            .next()
+            .unwrap();
+        let limits = ControllerLimits {
+            shared_output_lines: Some(configuration),
+            ..ControllerLimits::default()
+        };
+        let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+        let report = check(&placed, Some(&limits)).unwrap();
+        assert_eq!(report.violation_count, expected.len() as u64);
+        assert_eq!(report.violations, expected);
+    }
+}

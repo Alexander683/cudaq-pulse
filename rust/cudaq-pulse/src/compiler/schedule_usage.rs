@@ -341,7 +341,12 @@ pub(super) fn line_waveform_usage(
     Ok((tones.len(), waveform_samples(detail, pulses, num, den)?))
 }
 
-fn waveform_samples(detail: &Detail, pulses: &[&Pulse], num: u64, den: u64) -> Result<u64, Error> {
+pub(crate) fn waveform_samples(
+    detail: &Detail,
+    pulses: &[&Pulse],
+    num: u64,
+    den: u64,
+) -> Result<u64, Error> {
     let mut shapes = Vec::new();
     let mut total = 0_u64;
     for pulse in pulses {

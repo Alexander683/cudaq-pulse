@@ -50,6 +50,7 @@ pub use schedule_summary::{
     DetectorUsage, LaneSummary, ScheduleLimitValue, ScheduleLimitViolation, ScheduleLoopUsage,
     ScheduleProgramUsage, ScheduleSummary, compile_summary,
 };
+pub(crate) use schedule_usage::waveform_samples;
 pub use schedule_usage::{
     ConfiguredControllerLimitReport, FlatScheduleUsage, LaneUsage, LineUsage,
 };
@@ -1116,8 +1117,22 @@ impl Scheduled {
         let mut report = self.module.check_controller(&crate::ControllerLimits {
             detector_delays: delays.as_deref().unwrap_or(limits.detector_delays),
             analog_lines: None,
+            shared_output_lines: None,
             ..*limits
         })?;
+        if let Some(configuration) = limits.shared_output_lines {
+            let mut shared = self.module.check_shared_output_capacity(
+                configuration,
+                self.clock_ghz,
+                target.has_own_carrier(),
+            )?;
+            report.violation_count = report
+                .violation_count
+                .saturating_add(shared.violation_count);
+            shared.violations.append(&mut report.violations);
+            report.violations = shared.violations;
+            report.unresolved.extend(shared.unresolved);
+        }
         if let Some(configuration) = limits.analog_lines {
             let analog = self.module.check_drive_analog(
                 configuration,
