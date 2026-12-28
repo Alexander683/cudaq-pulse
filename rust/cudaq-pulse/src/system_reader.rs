@@ -2561,7 +2561,7 @@ fn read_definition(
         name,
         factory_reference: false,
         model,
-        qudits,
+        qudits: Arc::new(qudits),
         layout,
         geometry,
         couplings,
