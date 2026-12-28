@@ -50,8 +50,8 @@
     cqp_module_held_calls;
     cqp_module_insert_idle_fills;
     cqp_module_line_places;
-    cqp_module_link_names;
     cqp_module_lines;
+    cqp_module_link_names;
     cqp_module_load_function;
     cqp_module_loaded_arguments;
     cqp_module_lower_selects;
