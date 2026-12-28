@@ -35,7 +35,7 @@ pub use idle::{
     IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
 };
-pub use load::{load, load_with_classical};
+pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
@@ -449,7 +449,7 @@ pub struct Scheduled {
 #[derive(Clone, Debug)]
 struct CompiledBinding {
     kernel: Arc<CompiledState>,
-    arguments: Arc<[ArgumentKey]>,
+    arguments: Option<Arc<[ArgumentKey]>>,
 }
 
 impl Scheduled {
@@ -1674,9 +1674,9 @@ impl CompiledKernel {
                 Some([fixed, carriers].concat().into())
             },
             loaded: None,
-            compiled_binding: binding_arguments.map(|arguments| CompiledBinding {
+            compiled_binding: (!arguments.is_empty()).then(|| CompiledBinding {
                 kernel: Arc::clone(&self.state),
-                arguments,
+                arguments: binding_arguments,
             }),
         })
     }

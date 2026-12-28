@@ -932,8 +932,9 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
 
 .. lang-only:: rust
 
-   Lower the same compiled kernel with the new amplitude. The two concrete
-   schedules have the same event windows.
+   Use ``rebind`` to update the named amplitude or ``generic().bind`` to
+   supply every value in parameter order. Both calls preserve the event
+   windows of the original program.
 
 ``.rescheduled``
    Whether a call's float values set a length (a wait's or a waveform's)

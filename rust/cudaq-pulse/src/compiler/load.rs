@@ -10,8 +10,9 @@ use super::{
 };
 use crate::module::TargetControllerLimits;
 use crate::{
-    ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, LatencyMode, LoadOptions,
-    LoadValue, LoadedArgument, LoadedArgumentKind, Module, ReadOptions, ScheduleOptions, Target,
+    ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, IrLevel, LatencyMode,
+    LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, Module, NumericType, ParameterInfo,
+    ReadOptions, ScheduleOptions, Target,
 };
 
 /// Load a Pulse MLIR entry on the target's physical carrier IDs, in qudit
@@ -524,7 +525,120 @@ impl LoadedRequest {
     }
 }
 
+/// The reusable program from which a concrete scheduled call was made.
+#[derive(Clone, Copy, Debug)]
+pub struct GenericSchedule<'a> {
+    program: &'a Scheduled,
+}
+
+impl GenericSchedule<'_> {
+    /// Names of the values accepted by [`Self::bind`], in argument order.
+    /// Values folded by the assembly loader are available through
+    /// [`Scheduled::rebind`] instead.
+    pub fn parameters(&self) -> Vec<&str> {
+        if let Some(binding) = &self.program.compiled_binding {
+            binding
+                .kernel
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.as_ref())
+                .collect()
+        } else if let Some(loaded) = &self.program.loaded {
+            loaded
+                .bindings
+                .arguments
+                .iter()
+                .map(|argument| argument.name.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Print the Pulse IR with the numeric arguments still symbolic.
+    pub fn mlir(&self) -> Result<String, Error> {
+        if let Some(binding) = &self.program.compiled_binding {
+            binding.kernel.source.print(IrLevel::Pulse)
+        } else if let Some(loaded) = &self.program.loaded
+            && !loaded.bindings.arguments.is_empty()
+        {
+            loaded
+                .bindings
+                .symbolic
+                .as_ref()
+                .unwrap_or(&loaded.parsed)
+                .print(IrLevel::Pulse)
+        } else {
+            self.program.mlir(IrLevel::Pulse)
+        }
+    }
+
+    /// Bind one value per parameter. Runtime qudit placements and loaded
+    /// fixed values are retained from the original call.
+    pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Scheduled, Error> {
+        let names = self.parameters();
+        if names.len() != values.len() {
+            return Err(bind_count_error(&names, values.len()));
+        }
+        if let Some(binding) = &self.program.compiled_binding {
+            let arguments = binding
+                .kernel
+                .parameters
+                .iter()
+                .zip(values)
+                .map(|(parameter, &value)| numeric_argument(parameter, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.program.bind_compiled(binding, &arguments)
+        } else {
+            self.program.rebind(
+                &names
+                    .into_iter()
+                    .zip(values.iter().copied())
+                    .collect::<Vec<_>>(),
+            )
+        }
+    }
+}
+
+fn numeric_argument(parameter: &ParameterInfo, value: LoadValue<'_>) -> Result<Argument, Error> {
+    match (parameter.dtype, value) {
+        (_, LoadValue::Float(value)) if !value.is_finite() => Err(Error::InvalidRebindInput(
+            format!("the value of {:?} must be finite", parameter.name,),
+        )),
+        (NumericType::F64, LoadValue::Float(value)) => Ok(Argument::Float(value)),
+        (NumericType::F64, LoadValue::Integer(value)) => Ok(Argument::Float(value as f64)),
+        (NumericType::I64, LoadValue::Integer(value)) => Ok(Argument::Integer(value)),
+        _ => Err(Error::InvalidRebindType(format!(
+            "the value of {:?} must have type {}",
+            parameter.name,
+            parameter.dtype.name(),
+        ))),
+    }
+}
+
+fn bind_count_error(names: &[&str], found: usize) -> Error {
+    Error::InvalidRebindType(format!(
+        "bind got {found} values for {} parameters ({})",
+        names.len(),
+        names.join(", "),
+    ))
+}
+
 impl Scheduled {
+    /// Return the program that shares this call's schedule and parameter names.
+    pub fn generic(&self) -> GenericSchedule<'_> {
+        GenericSchedule { program: self }
+    }
+
+    /// This call already has concrete values. Binding an empty list keeps it.
+    /// Use [`Self::generic`] to supply new values in parameter order.
+    pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Self, Error> {
+        if !values.is_empty() {
+            return Err(bind_count_error(&[], values.len()));
+        }
+        Ok(self.clone())
+    }
+
     /// Return a program with new values for its named arguments.
     ///
     /// A compiled call can rebind scalar parameters without recording its kernel
@@ -538,8 +652,10 @@ impl Scheduled {
         if values.is_empty() {
             return Ok(self.clone());
         }
-        if let Some(binding) = &self.compiled_binding {
-            return self.rebind_compiled(binding, values);
+        if let Some(binding) = &self.compiled_binding
+            && let Some(arguments) = binding.arguments.as_deref()
+        {
+            return self.rebind_compiled(binding, arguments, values);
         }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
             "rebind requires a loaded program or a compiled scalar call",
@@ -604,10 +720,10 @@ impl Scheduled {
     fn rebind_compiled(
         &self,
         binding: &CompiledBinding,
+        stored: &[ArgumentKey],
         values: &[(&str, LoadValue<'_>)],
     ) -> Result<Self, Error> {
-        let mut arguments: Vec<_> = binding
-            .arguments
+        let mut arguments: Vec<_> = stored
             .iter()
             .map(|stored| match *stored {
                 ArgumentKey::Float(bits) => Argument::Float(f64::from_bits(bits)),
@@ -638,31 +754,24 @@ impl Scheduled {
                     "the program has more than one value named {name:?}"
                 )));
             }
-            arguments[index] = match (arguments[index], value) {
-                (_, LoadValue::Float(value)) if !value.is_finite() => {
-                    return Err(Error::InvalidRebindInput(format!(
-                        "the value of {name:?} must be finite"
-                    )));
-                }
-                (Argument::Float(_), LoadValue::Float(value)) => Argument::Float(value),
-                (Argument::Float(_), LoadValue::Integer(value)) => Argument::Float(value as f64),
-                (Argument::Integer(_), LoadValue::Integer(value)) => Argument::Integer(value),
-                _ => {
-                    return Err(Error::InvalidRebindType(format!(
-                        "the value of {name:?} must have type {}",
-                        parameter.dtype.name()
-                    )));
-                }
-            };
+            arguments[index] = numeric_argument(parameter, value)?;
         }
-        if matches_call(&binding.arguments, &arguments, &[]) {
+        if matches_call(stored, &arguments, &[]) {
             return Ok(self.clone());
         }
+        self.bind_compiled(binding, &arguments)
+    }
+
+    fn bind_compiled(
+        &self,
+        binding: &CompiledBinding,
+        arguments: &[Argument],
+    ) -> Result<Self, Error> {
         CompiledKernel {
             state: Arc::clone(&binding.kernel),
             metrics: self.metrics,
         }
-        .lower(&arguments)
+        .lower_placed(arguments, self.carriers())
         .map_err(|error| match error {
             CompileError::Native { error, .. } => error,
             _ => Error::InvalidRebindInput(error.to_string()),

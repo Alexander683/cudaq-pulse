@@ -171,7 +171,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect())
     }
 
-    let stronger = compiled.lower(&[Argument::Float(0.35)])?;
+    let stronger = scheduled.rebind(&[("amplitude", LoadValue::Float(0.35))])?;
+    let generic = scheduled.generic();
+    assert_eq!(generic.parameters(), ["amplitude"]);
+    let positional = generic.bind(&[LoadValue::Float(0.35)])?;
+    assert_eq!(
+        stronger.mlir(IrLevel::Pulse)?,
+        positional.mlir(IrLevel::Pulse)?
+    );
     assert_eq!(event_windows(&stronger)?, event_windows(&scheduled)?);
     // [/docs:rebind]
 
