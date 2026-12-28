@@ -130,9 +130,9 @@ impl CompiledKernel {
     /// arguments or runtime qudits.
     #[doc = include_str!("../python_links/compiler/CompiledKernel/schedule.md")]
     pub fn schedule(&self) -> Result<ScheduleEvents, CompileError> {
-        if let Some(slots) = &self.state.runtime_qudits {
+        if self.state.runtime_qudit_count != 0 {
             return Err(CompileError::CarrierCount {
-                expected: slots.count,
+                expected: self.state.runtime_qudit_count,
                 found: 0,
             });
         }

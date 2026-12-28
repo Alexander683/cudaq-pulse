@@ -1099,7 +1099,6 @@ impl ScheduleTarget {
 
 #[derive(Debug)]
 struct RuntimeQudits {
-    count: usize,
     carrier_ids: Vec<i64>,
     drive_frequencies_hz: Vec<f64>,
     readout_frequencies_hz: Vec<f64>,
@@ -1139,6 +1138,7 @@ struct CompiledState {
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
     warnings: Option<Arc<[SpecializationWarning]>>,
+    runtime_qudit_count: usize,
     runtime_qudits: Option<RuntimeQudits>,
     check_program_limits: bool,
     check_instruction_limits: bool,
@@ -1357,7 +1357,6 @@ fn compile_recorded(
         .map(|pass| pass.as_c_str())
         .collect::<Vec<_>>();
     let runtime_qudits = (kernel.slot_count > 0).then(|| RuntimeQudits {
-        count: kernel.slot_count as usize,
         carrier_ids: kernel.target.carrier_ids().to_vec(),
         drive_frequencies_hz: kernel.target.qudit_frequencies_hz().to_vec(),
         readout_frequencies_hz: kernel.target.readout_frequencies_hz().to_vec(),
@@ -1434,6 +1433,7 @@ fn compile_recorded(
         parameters: kernel.parameters().to_vec(),
         unit_warnings: kernel.unit_warnings().to_vec(),
         warnings: kernel.warnings.clone(),
+        runtime_qudit_count: kernel.slot_count as usize,
         runtime_qudits,
         check_program_limits: options.check_program_limits,
         check_instruction_limits: options.check_program_limits
@@ -1559,18 +1559,17 @@ impl CompiledKernel {
         }
         let (placed_carriers, placed) =
             cache.placed_source.as_ref().expect("placed binding source");
-        let module = placed.bind_values(values)?;
-        let callback_source = optimize_and_schedule(
-            &module,
-            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
-            &self.state.schedule,
-            self.state.check_program_limits,
-            self.state.controller_limits.as_ref(),
-            self.state.has_rolled_classical_calls,
-        )?;
+        let module = placed.bind_and_schedule(values, &self.state.schedule)?;
+        if self.state.check_program_limits {
+            check_schedule(
+                &module,
+                self.state.schedule.readout_latency,
+                self.state.controller_limits.as_ref(),
+            )?;
+        }
         Ok(ConcreteSchedule {
             module: Arc::new(module),
-            callback_source,
+            callback_source: None,
             carriers: Some(Arc::clone(placed_carriers)),
             shot_qudits: self.specialized_shot_qudits(carriers),
         })
@@ -1764,11 +1763,7 @@ impl CompiledKernel {
                 found: arguments.len(),
             });
         }
-        let expected = self
-            .state
-            .runtime_qudits
-            .as_ref()
-            .map_or(0, |slots| slots.count);
+        let expected = self.state.runtime_qudit_count;
         if carriers.len() != expected {
             return Err(CompileError::CarrierCount {
                 expected,
@@ -1873,6 +1868,7 @@ impl CompiledKernel {
         let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
             bound
         } else if self.state.bind_placed_values
+            && !self.state.has_rolled_classical_calls
             && floats.iter().all(|value| value.is_finite())
             && let Some(slots) = &self.state.runtime_qudits
             && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
