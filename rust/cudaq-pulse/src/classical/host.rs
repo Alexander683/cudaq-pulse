@@ -11,6 +11,7 @@ pub struct HostFunction<F> {
 
 impl<F> HostFunction<F> {
     /// Attach a Rust implementation to a classical declaration.
+    #[doc = include_str!("../python_links/classical/HostFunction/new.md")]
     pub fn new(declaration: ClassicalFunction, implementation: F) -> Self {
         Self {
             declaration,

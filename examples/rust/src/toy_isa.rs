@@ -499,7 +499,7 @@ fn lower_program(program: &Program) -> ExampleResult<ToyProgram> {
 
 /// A pulse or classical call read back from the instructions.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct PlayedEvent {
+pub struct ControllerEvent {
     pub kind: &'static str,
     pub line: i64,
     pub start_cycles: i64,
@@ -545,8 +545,8 @@ impl ToyProgram {
     }
 
     // [docs:read_back]
-    /// Read plays, acquisitions, calls and answers back from the listing.
-    pub fn events(&self) -> Result<Vec<PlayedEvent>, Error> {
+    /// Read drive pulses, acquisitions, calls and answers back from the listing.
+    pub fn events(&self) -> Result<Vec<ControllerEvent>, Error> {
         let mut found = Vec::new();
         for (now, instruction) in self.timed_listing()? {
             let words = instruction.split_ascii_whitespace().collect::<Vec<_>>();
@@ -571,7 +571,7 @@ impl ToyProgram {
                 }
                 _ => continue,
             };
-            found.push(PlayedEvent {
+            found.push(ControllerEvent {
                 kind,
                 line,
                 start_cycles: now,
@@ -616,7 +616,7 @@ pub struct Issued<'a> {
 }
 
 impl Issued<'_> {
-    pub fn plays(&self) -> bool {
+    pub fn is_drive_or_acquire(&self) -> bool {
         self.instruction.starts_with("play ") || self.instruction.starts_with("acquire ")
     }
 }
@@ -726,7 +726,7 @@ impl ToyBackend {
         lower(bytes)
     }
 
-    pub fn events(&self, artifact: &ToyProgram) -> Result<Vec<PlayedEvent>, Error> {
+    pub fn events(&self, artifact: &ToyProgram) -> Result<Vec<ControllerEvent>, Error> {
         artifact.events()
     }
 

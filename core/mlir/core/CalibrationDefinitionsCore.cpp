@@ -836,19 +836,16 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
 /// those calls running it; "" for a module that has no such call. `lines`
 /// gives, for each qudit argument of `entry` in order, whether its
 /// controller has a drive line and a readout line for it (empty: both).
-/// resolveDefinitionsIn, with the errors `scratch` collects in the
-/// module's context.
+/// `symbols` also records each callee added or declaration erased, and
+/// `scratch` collects errors in the module's context.
 template <typename Errors>
-bool resolveIn(mlir::ModuleOp module, const Definitions &given,
-               const std::string &entry,
+bool resolveIn(mlir::ModuleOp module, mlir::SymbolTable &symbols,
+               const Definitions &given, const std::string &entry,
                const std::vector<std::pair<bool, bool>> &lines, Errors &scratch,
                bool verifyAll = true,
                std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>>
                    *parsed = nullptr) {
   mlir::MLIRContext *context = module.getContext();
-  // One table for the module: each lookup, and each callee added, takes the
-  // time of its own name.
-  mlir::SymbolTable symbols(module);
   std::vector<pulse::CallOp> calls;
   module->walk([&](pulse::CallOp call) {
     auto held =
@@ -1019,7 +1016,8 @@ static std::string resolveDefinitionsWith(
                                 scratch.taken());
   }
   pulse::eraseOneLineSyncs(module.get(), text);
-  if (!resolveIn(*module, given, entry, lines, scratch))
+  mlir::SymbolTable symbols(*module);
+  if (!resolveIn(*module, symbols, given, entry, lines, scratch))
     return {};
   // Printed with the locations of the module's text and of each
   // definition's, so that what is found wrong later says where.
@@ -1106,6 +1104,12 @@ definitionSignature(const std::string &name, const std::string &text,
         "the definition " + name +
         " does not run on these qudits:" + scratch.taken());
   LoadedDefinitionSignature signature;
+  if (auto defaults =
+          module->getAttrOfType<mlir::DictionaryAttr>("pulse.length_defaults"))
+    for (mlir::NamedAttribute entry : defaults)
+      if (auto value = mlir::dyn_cast<mlir::IntegerAttr>(entry.getValue());
+          value && value.getType().isInteger(64))
+        signature.lengthDefaults.emplace(entry.getName().str(), value.getInt());
   unsigned valueIndex = 0, quditIndex = 0;
   for (mlir::BlockArgument argument : definition.getArguments()) {
     mlir::Type type = argument.getType();
@@ -1233,7 +1237,7 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
   });
   if (calls.empty())
     return false;
-  resolveIn(module, changed, entry, lines, errors, /*verifyAll=*/false,
+  resolveIn(module, symbols, changed, entry, lines, errors, /*verifyAll=*/false,
             &parsed);
   // Each new callee takes the place of the one it replaces, so that the
   // module holds its functions in the order a load with the new definitions
@@ -1266,7 +1270,8 @@ bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
                           const std::string &entry,
                           const std::vector<std::pair<bool, bool>> &lines) {
   ThreadErrors errors(module.getContext());
-  return resolveIn(module, given, entry, lines, errors);
+  mlir::SymbolTable symbols(module);
+  return resolveIn(module, symbols, given, entry, lines, errors);
 }
 
 /// What of `function` the schedule passes read to place a call of it:

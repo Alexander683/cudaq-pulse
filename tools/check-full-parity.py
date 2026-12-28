@@ -123,9 +123,18 @@ def summarize(
     )
     verified = kinds["done"] + option_statuses["done"]
     entries = kinds.total() + option_statuses.total()
-    waived = [name for name, row in symbols.items() if row["status"] == "waived"]
+    direct_options = sum(
+        bool(row.get("test")) for _, row in checker["completed_keyword_options"](symbols)
+    )
+    waived = [(name, row) for name, row in symbols.items() if row["status"] == "waived"]
+    waived.extend(
+        (f"{name}.{option}", value)
+        for name, row in symbols.items()
+        for option, value in row.get("options", {}).items()
+        if value["status"] == "waived"
+    )
     approved = sum(
-        not checker["check_language_waiver"](name, symbols[name], approvals) for name in waived
+        not checker["check_language_waiver"](name, row, approvals) for name, row in waived
     )
     public = checker["public_names"](root)
     definitions, aliases = checker["source_index"](root)
@@ -185,7 +194,8 @@ def summarize(
             "E1",
             f"{verified}/{entries} API and keyword entries verified, "
             f"{kinds['pending']} pending symbol entries, "
-            f"{option_statuses['pending']} pending keyword options, {approved_status}",
+            f"{option_statuses['pending']} pending keyword options, {approved_status}. "
+            f"{direct_options}/{option_statuses['done']} done keyword options cite a direct test.",
         ),
         (
             "E2",

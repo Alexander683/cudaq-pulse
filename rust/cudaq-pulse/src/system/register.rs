@@ -4,12 +4,13 @@
 use std::{
     fmt,
     hash::{Hash, Hasher},
+    panic::Location,
 };
 
-use super::{Frequency, QuantumSystem, Register, SystemError};
+use super::{Frequency, Problem, QuantumSystem, Register, SystemError};
 use crate::{
-    Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Kernel,
-    Scheduled, Target, compile,
+    Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Gate,
+    GateCalibration, Kernel, Scheduled, Target, compile, formatting::PythonString,
 };
 
 /// A fixed physical carrier together with the quantum system that defines it.
@@ -62,6 +63,23 @@ impl<'a> QuditHandle<'a> {
             Frequency::Offset(_) => Frequency::Offset(hz),
             Frequency::OwnCarrier => Frequency::OwnCarrier,
         }
+    }
+
+    /// Look up the resolved pulse of a gate on this carrier.
+    /// The transition defaults to levels zero and one. An unavailable pulse
+    /// returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates an error if the system cannot produce a compile target.
+    #[doc = include_str!("../python_links/system/QuditHandle/get_calibration.md")]
+    pub fn get_calibration(
+        self,
+        gate: Gate,
+        transition: Option<[i64; 2]>,
+    ) -> Result<Option<GateCalibration>, SystemError> {
+        let target = self.system.target()?;
+        Ok(target.gate_calibration(self.carrier, gate, transition.unwrap_or([0, 1])))
     }
 
     fn same_system(self, other: Self) -> bool {
@@ -135,14 +153,47 @@ pub enum RegisterCompileError {
     Compile(CompileError),
 }
 
+impl RegisterCompileError {
+    /// Return the Rust kernel location for a recording or compilation error.
+    #[doc = include_str!("../python_links/system/RegisterCompileError/location.md")]
+    pub const fn location(&self) -> Option<&'static Location<'static>> {
+        match self {
+            Self::Record(error) => error.location(),
+            Self::Compile(error) => error.location(),
+            _ => None,
+        }
+    }
+
+    /// Return validation problems from deriving the register's target.
+    #[doc = include_str!("../python_links/system/RegisterCompileError/problems.md")]
+    pub fn problems(&self) -> &[Problem] {
+        match self {
+            Self::Target(error) => error.problems(),
+            _ => &[],
+        }
+    }
+}
+
 impl fmt::Display for RegisterCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoQudits => f.write_str("target inference needs at least one qudit handle"),
+            Self::NoQudits => f.write_str(
+                "Register::from_qudits() needs at least one qudit handle to infer a quantum \
+                 system: pass handles of a quantum system, or compile the kernel with an explicit target",
+            ),
+            Self::MixedSystems { expected, found } if expected == found => write!(
+                f,
+                "Register::from_qudits() got qudits of two different quantum systems, both named {}; \
+                 pass handles of one quantum system",
+                PythonString(expected)
+            ),
             Self::MixedSystems { expected, found } => {
                 write!(
                     f,
-                    "the selected qudits come from quantum systems {expected:?} and {found:?}"
+                    "Register::from_qudits() got qudits of two different quantum systems, named {} and {}; \
+                     pass handles of one quantum system",
+                    PythonString(expected),
+                    PythonString(found)
                 )
             }
             Self::Target(error) => {
