@@ -1103,6 +1103,16 @@ impl Scheduled {
         &self,
         limits: &crate::ControllerLimits<'_>,
     ) -> Result<crate::ControllerLimitReport, Error> {
+        self.check_limits_with_pulse_diagnostics(limits, |_| {
+            crate::controller::PULSE_LENGTH_SAMPLE_LIMIT
+        })
+    }
+
+    pub(crate) fn check_limits_with_pulse_diagnostics(
+        &self,
+        limits: &crate::ControllerLimits<'_>,
+        diagnostic_limit: fn(u64) -> usize,
+    ) -> Result<crate::ControllerLimitReport, Error> {
         let target = self.target();
         let timing = &target.acquisition_timing;
         let delays = limits
@@ -1113,12 +1123,15 @@ impl Scheduled {
                 timing.detector_delays(limits.detectors, limits.detector_delays, self.clock_ghz)
             })
             .transpose()?;
-        let mut report = self.module.check_controller(&crate::ControllerLimits {
-            detector_delays: delays.as_deref().unwrap_or(limits.detector_delays),
-            analog_lines: None,
-            shared_output_lines: None,
-            ..*limits
-        })?;
+        let mut report = self.module.check_controller_with_pulse_diagnostics(
+            &crate::ControllerLimits {
+                detector_delays: delays.as_deref().unwrap_or(limits.detector_delays),
+                analog_lines: None,
+                shared_output_lines: None,
+                ..*limits
+            },
+            diagnostic_limit,
+        )?;
         if let Some(configuration) = limits.shared_output_lines {
             let mut shared = self.module.check_shared_output_capacity(
                 configuration,

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
+from cudaq_pulse.controller import check
 from cudaq_pulse.summary import summary
 
 from tests.test_schedule_summary import (
@@ -35,9 +36,9 @@ def feedback_rounds(a, b):
 
 
 @pulse.kernel(unroll_threshold=0)
-def short_rounds(a):
+def short_rounds(a, trips: int):
     line = get_drive_line(a)
-    for _ in range(100):
+    for _ in range(trips):
         drive(line, square(4, 0.1))
         wait(line, 4)
 
@@ -126,7 +127,22 @@ def fixture():
     rows["short_rounds"] = summary(
         pulse.compile(short_rounds, quantum_system=QS, control_system=controller, schedule="asap"),
         Q[0],
+        100,
     )
+    compiled = pulse.compile(short_rounds, quantum_system=QS, schedule="asap")
+    boundary = {}
+    for trips in (10_000, 10_001):
+        violations = check(compiled.lower(Q[0], trips), controller)
+        boundary[str(trips)] = {
+            "count": len(violations),
+            "eager": type(violations) is list,
+            "first": violations[0],
+            "last": violations[-1],
+        }
+    rows["pulse_length_check"] = {
+        "eager_violations": list(check(compiled.lower(Q[0], 100), controller)),
+        "boundary": boundary,
+    }
     for tied, label in [(False, "sliding"), (True, "tied")]:
         compiled = pulse.compile(variable_round(tied), quantum_system=QS, schedule="asap")
         rows[f"variable_{label}"] = summary(compiled, *Q[:2])

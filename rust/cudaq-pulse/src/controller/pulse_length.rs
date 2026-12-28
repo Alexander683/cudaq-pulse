@@ -5,6 +5,16 @@ use std::collections::BTreeMap;
 
 use crate::{Error, Event, EventKind, EventLayout, EventTable, Module, ReadOptions, Scheduled};
 
+pub(crate) const PULSE_LENGTH_SAMPLE_LIMIT: usize = 64;
+
+pub(super) fn eager_pulse_length_diagnostics(count: u64) -> usize {
+    if count <= 10_000 {
+        count as usize
+    } else {
+        PULSE_LENGTH_SAMPLE_LIMIT
+    }
+}
+
 /// Drive and readout pulses shorter than a controller's minimum duration.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MinimumPulseReport {
@@ -158,7 +168,7 @@ pub fn minimum_pulse_report(
     }
     check_pulse_lengths(
         &scheduled.pulse_length_events()?,
-        diagnostic_limit,
+        |_| diagnostic_limit,
         |_, _| {
             Some(PulseLengthLimits {
                 minimum: minimum_cycles,
@@ -197,7 +207,7 @@ pub(crate) struct PulseLengthLimits<'a> {
 
 pub(crate) fn check_pulse_lengths<'a>(
     events: &EventTable,
-    diagnostic_limit: usize,
+    diagnostic_limit: impl FnOnce(u64) -> usize,
     limit: impl Fn(bool, i64) -> Option<PulseLengthLimits<'a>>,
 ) -> Result<PulseLengthReport, Error> {
     let mut report = PulseLengthReport::default();
@@ -211,6 +221,7 @@ pub(crate) fn check_pulse_lengths<'a>(
         report.violation_count = add_count(report.violation_count, violation.count)?;
         report.exceeded.push(violation);
     }
+    let diagnostic_limit = diagnostic_limit(report.violation_count);
     if diagnostic_limit != 0 {
         let has_maximum = report
             .exceeded

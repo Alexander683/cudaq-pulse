@@ -169,6 +169,15 @@ impl Scheduled {
     /// This also works after lowering with `CompileOptions::check_program_limits` disabled.
     /// Existing splits are checked in shot order at their current placement.
     pub fn check_configured_limits(&self) -> Result<ConfiguredControllerLimitReport, Error> {
+        self.check_configured_limits_with_pulse_diagnostics(|_| {
+            crate::controller::PULSE_LENGTH_SAMPLE_LIMIT
+        })
+    }
+
+    pub(crate) fn check_configured_limits_with_pulse_diagnostics(
+        &self,
+        diagnostic_limit: fn(u64) -> usize,
+    ) -> Result<ConfiguredControllerLimitReport, Error> {
         let target = self.target();
         let configured = TargetControllerLimits::for_target(target);
         let programs = self.programs();
@@ -182,7 +191,10 @@ impl Scheduled {
                 part,
             )?;
             if let Some(limits) = &configured {
-                report.record(limits.check(&program.module), part)?;
+                report.record(
+                    limits.check_with_pulse_diagnostics(&program.module, diagnostic_limit),
+                    part,
+                )?;
             }
             if target.has_instruction_limits() {
                 let violations = super::split::instruction_violations(program)?;

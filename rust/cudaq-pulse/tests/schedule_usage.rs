@@ -3,8 +3,9 @@
 
 use cudaq_pulse::{
     Argument, BuildResult, ClassicalAnswer, ClassicalFunction, ClassicalType, CompileOptions,
-    ErrorKind, Gate, LineRole, LoopMode, Param, Schedule, Target, compile,
+    ControllerLimits, ErrorKind, Gate, LineRole, LoopMode, Param, Schedule, Target, compile,
     compiler::{FlatScheduleUsage, LineUsage, ScheduleSummary, compile_summary},
+    controller::check,
     kernel,
 };
 use serde_json::{Value, json};
@@ -257,9 +258,9 @@ fn refused_bound_call_summary_cannot_enter_the_lowering_cache() {
 #[test]
 fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
     #[kernel]
-    fn short_rounds() -> BuildResult<()> {
+    fn short_rounds(trips: i64) -> BuildResult<()> {
         let mut line = drive_line(&qudit(0)?)?;
-        repeat(0..100, LoopMode::Recorded, {
+        repeat(0..trips, LoopMode::Recorded, {
             drive(&mut line, square(4, 0.1)?)?;
             wait(&mut line, 4)?;
         })
@@ -275,9 +276,50 @@ fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    let report = compile_summary(&short_rounds(&target).unwrap(), &options, &[], &[]).unwrap();
+    let report = compile_summary(&short_rounds(&target, 100).unwrap(), &options, &[], &[]).unwrap();
     compare_summary(&report, &expected["short_rounds"]);
     assert_eq!(report.controller_limits.violations.len(), 64);
+
+    let options = CompileOptions {
+        check_program_limits: false,
+        ..options
+    };
+    let limits = ControllerLimits {
+        min_pulse_cycles: 8,
+        ..ControllerLimits::default()
+    };
+    let placed = compile(&short_rounds(&target, 100).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let expected_checks = &expected["pulse_length_check"];
+    for limit in [None, Some(&limits)] {
+        let report = check(&placed, limit).unwrap();
+        assert_eq!(report.violation_count, 100);
+        assert_eq!(
+            json!(report.violations),
+            expected_checks["eager_violations"]
+        );
+    }
+
+    for trips in [10_000, 10_001] {
+        let placed = compile(&short_rounds(&target, trips).unwrap(), &options)
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let boundary = &expected_checks["boundary"][trips.to_string()];
+        for limit in [None, Some(&limits)] {
+            let report = check(&placed, limit).unwrap();
+            assert_eq!(json!(report.violation_count), boundary["count"]);
+            assert_eq!(json!(report.violations[0]), boundary["first"]);
+            if boundary["eager"].as_bool().unwrap() {
+                assert_eq!(report.violations.len() as u64, report.violation_count);
+                assert_eq!(json!(report.violations.last()), boundary["last"]);
+            } else {
+                assert_eq!(report.violations.len(), 64);
+            }
+        }
+    }
 }
 
 #[test]
