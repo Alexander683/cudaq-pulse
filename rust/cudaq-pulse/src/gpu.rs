@@ -68,6 +68,7 @@ impl std::error::Error for GpuRuntimeError {
 
 impl GpuRuntimeError {
     /// Structured problems reported by the underlying GPU availability check.
+    #[doc = include_str!("python_links/gpu/GpuRuntimeError/problems.md")]
     pub fn problems(&self) -> impl Iterator<Item = crate::system::Problem> + '_ {
         self.cause().problems()
     }

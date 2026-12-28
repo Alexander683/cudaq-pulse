@@ -186,10 +186,12 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ClassicalType::Bits;
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::CompileError::location;
+    let _ = cudaq_pulse::CompileError::problems;
     let _ = cudaq_pulse::Detail::controller_lines;
     let _ = cudaq_pulse::Detail::events;
     let _ = cudaq_pulse::Error::ClassicalNotReady;
     let _ = cudaq_pulse::Error::error_code;
+    let _ = cudaq_pulse::Error::problems;
     let _ = cudaq_pulse::Error::timing_problems;
     let _ = cudaq_pulse::ErrorKind::Compilation;
     let _ = cudaq_pulse::ErrorKind::ControllerLimit;
@@ -459,6 +461,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::gpu::GpuRuntimeError::DeviceUnavailable;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::Load;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::SupportNotBuilt;
+    let _ = cudaq_pulse::gpu::GpuRuntimeError::problems;
     let _ = cudaq_pulse::gpu::require_gpu_runtime;
     let _ = cudaq_pulse::simulation::Branch::answers_for;
     let _ = cudaq_pulse::simulation::CallRecord::declared_name;

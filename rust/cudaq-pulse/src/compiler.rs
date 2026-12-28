@@ -286,6 +286,7 @@ impl CompileError {
     }
 
     /// Structured problems reported by the compiler, when it supplied them.
+    #[doc = include_str!("python_links/CompileError/problems.md")]
     pub fn problems(&self) -> impl Iterator<Item = crate::system::Problem> + '_ {
         match self {
             Self::Native { error, .. } => Some(error),

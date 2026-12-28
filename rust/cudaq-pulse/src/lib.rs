@@ -778,6 +778,7 @@ impl std::error::Error for Error {
 impl Error {
     /// Structured problems attached to the diagnostic. A single-message
     /// failure has no separate problems unless a check reported details.
+    #[doc = include_str!("python_links/Error/problems.md")]
     pub fn problems(&self) -> impl Iterator<Item = system::Problem> + '_ {
         self.timing_problems().map(|problem| system::Problem {
             path: String::new(),
