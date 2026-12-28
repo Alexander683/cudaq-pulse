@@ -10,8 +10,9 @@ use super::{
 };
 use crate::{
     controller::{
-        Capability,
+        Capability, ReadoutLine,
         acquisition::{return_delay_file_value, return_delays_ns},
+        readout_drive_field_default,
     },
     formatting::closest,
     target::line_carriers,
@@ -1415,6 +1416,22 @@ impl Reader {
         let mut lines = self.list(input, path).to_vec();
         for (index, item) in lines.iter_mut().enumerate() {
             let location = format!("{path}[{index}]");
+            if readout
+                && item.as_object().is_some_and(|record| {
+                    let shared = record.contains_key("qudits");
+                    record.iter().any(|(key, value)| {
+                        readout_drive_field_default(key, value, shared).is_some()
+                    })
+                })
+            {
+                match ReadoutLine::from_dict(item) {
+                    Ok(line) => *item = line.as_dict(),
+                    Err(error) => {
+                        self.invalid(&location, &error.to_string());
+                        continue;
+                    }
+                }
+            }
             let carriers = line_carriers(item).collect::<Vec<_>>();
             if carriers.is_empty() {
                 self.invalid(&location, "invalid line record");
