@@ -1046,6 +1046,11 @@ impl<'a> KernelBuilder<'a> {
             self.lines.reserve(capacity - acquired);
             self.tones
                 .reserve(capacity.saturating_sub(self.tones.len()));
+            // The current allocation is already recorded. Each remaining
+            // allocation has one source row and at most eight packed words.
+            let remaining = capacity - acquired - 1;
+            self.sources.reserve(remaining);
+            self.words.reserve(remaining.saturating_mul(8));
         }
     }
 
