@@ -358,6 +358,7 @@ impl Timeline {
     }
 
     /// Write SVG text with the given figure size in inches to the named file.
+    #[doc = include_str!("python_links/viz/Timeline/save_schedule_with_size.md")]
     pub fn save_schedule_with_size(
         &self,
         path: impl AsRef<Path>,

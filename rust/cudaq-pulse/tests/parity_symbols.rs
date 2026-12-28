@@ -645,6 +645,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::TransmonCircuit::label;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
+    let _: fn(_, std::path::PathBuf, _, _) -> _ =
+        cudaq_pulse::viz::Timeline::save_schedule_with_size;
     let _ = cudaq_pulse::wire::HEADER_BYTES;
     let _ = cudaq_pulse::wire::REQUEST_MAGIC;
     let _ = cudaq_pulse::wire::RESPONSE_MAGIC;
