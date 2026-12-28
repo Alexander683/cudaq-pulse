@@ -341,27 +341,25 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
         expectation(&[q], "pauli_z")?;
         Ok(())
     }
+    let operators = [(0, z.as_slice()), (1, z.as_slice())];
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            ..CpuProgramOptions::default()
+        },
+        shots_count: Some(12),
+        seed: Some(43),
+        expectations: &operators,
+        ..SimOptions::default()
+    };
     for case in fixture.cases {
         let kernel = turn_and_read(&target, case.angle).unwrap();
         let scheduled = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])
             .unwrap();
-        let result = simulate(
-            &scheduled,
-            &SimOptions {
-                program: CpuProgramOptions {
-                    modes: &[0],
-                    level_counts: &[2],
-                    ..CpuProgramOptions::default()
-                },
-                shots_count: Some(12),
-                seed: Some(43),
-                expectations: &[(0, &z), (1, &z)],
-                ..SimOptions::default()
-            },
-        )
-        .unwrap();
+        let result = simulate(&scheduled, &options).unwrap();
         assert_eq!(result.measurements.len(), case.measurements.len());
         for (actual, (readout, iteration, qudit, start, end)) in
             result.measurements.iter().zip(case.measurements)
@@ -385,6 +383,39 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
             close(actual.imaginary, imag);
         }
         assert_eq!(result.records.unwrap().len(), 12);
+    }
+
+    let kernel = turn_and_read(&target, 1.0).unwrap();
+    let scheduled = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let cases = &fixture["simulate_expectation_options"];
+    for (name, options) in [
+        (
+            "iq",
+            SimOptions {
+                iq: true,
+                ..options
+            },
+        ),
+        (
+            "sampled",
+            SimOptions {
+                branches: BranchCoverage::Sampled,
+                ..options
+            },
+        ),
+    ] {
+        let error = simulate(&scheduled, &options).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{name}");
+        assert_eq!(error.to_string(), cases[name].as_str().unwrap(), "{name}");
+        assert!(error.location().is_none());
+        assert_eq!(error.problems().count(), 0);
     }
 }
 

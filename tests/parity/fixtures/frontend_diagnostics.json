@@ -354,6 +354,10 @@
       ]
     }
   },
+  "simulate_expectation_options": {
+    "iq": "simulate(iq=True): a program that takes expectations keeps no IQ points for result.iq; simulate it without iq=True",
+    "sampled": "a program that takes an expectation is not simulated with branches='sampled' yet"
+  },
   "simulate_cpu_only_model": {
     "kind": "UnsupportedError",
     "code": null,

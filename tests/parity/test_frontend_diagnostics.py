@@ -15,6 +15,7 @@ from cudaq_pulse.ops import (
     custom,
     custom_samples,
     drive,
+    expectation,
     gaussian,
     get_drive_line,
     get_readout_line,
@@ -27,10 +28,28 @@ from cudaq_pulse.quantum_systems import ReadoutPulse, _registry
 
 from examples.isa_lowering.toy_isa import toy_control_system, toy_qpu
 from tests.parity.make_idle_active_reset_golden import fixture as idle_active_reset_fixture
+from tests.parity.make_simulation_ensemble_goldens import SYSTEM, pauli_z
 from tests.test_load import MODULE
 
 FIXTURES = Path(__file__).with_name("fixtures")
 EXPECTED = json.loads((FIXTURES / "frontend_diagnostics.json").read_bytes())
+
+
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [("iq", {"iq": True}), ("sampled", {"branches": "sampled"})],
+)
+def test_expectation_simulation_refuses_incompatible_options(name, options):
+    @pulse.kernel
+    def measure_expectation(qudit):
+        drive(get_drive_line(qudit), square(40, 0.025))
+        return expectation(qudit, pauli_z)
+
+    with pytest.raises(pulse.UnsupportedError) as failure:
+        pulse.simulate(measure_expectation, SYSTEM.qudits[0], levels=2, shots_count=12, **options)
+    assert str(failure.value) == EXPECTED["simulate_expectation_options"][name]
+    assert failure.value.location is None
+    assert not failure.value.problems
 
 
 def calibration_gamma_prior(_system):

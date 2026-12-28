@@ -1962,6 +1962,29 @@ pub(super) fn simulate_resolved(
         }
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
+    let has_expectations = !stops.is_empty();
+    if has_expectations && options.iq && !takes_trajectories {
+        return Err(Error::UnsupportedFeature(
+            "simulate(iq=True): a program that takes expectations keeps no IQ points \
+             for result.iq; simulate it without iq=True",
+        ));
+    }
+    if has_expectations && matches!(options.backend, SimulationBackend::Gpu(_)) {
+        return Err(Error::UnsupportedFeature(
+            "a program that takes an expectation is not simulated on the GPU (backend='gpu') yet",
+        ));
+    }
+    if has_expectations && has_classical {
+        return Err(Error::UnsupportedFeature(
+            "a program that takes an expectation is not simulated with classical calls yet",
+        ));
+    }
+    let sampled = options.branches == BranchCoverage::Sampled;
+    if has_expectations && sampled && !takes_trajectories {
+        return Err(Error::UnsupportedFeature(
+            "a program that takes an expectation is not simulated with branches='sampled' yet",
+        ));
+    }
     let reduced = if cat_modes.is_empty() {
         None
     } else {
@@ -2078,35 +2101,21 @@ pub(super) fn simulate_resolved(
             .total_cmp(&b.time)
             .then_with(|| (a.readouts_before, a.number).cmp(&(b.readouts_before, b.number)))
     });
-    let has_expectations = !operators.is_empty();
-    if has_expectations && has_classical {
-        return Err(invalid(
-            "classical host callbacks cannot be combined with expectations",
-        ));
-    }
     operators.retain(|op| op.time <= times[1]);
     if takes_trajectories {
         return trajectory::simulate(program, options, dims, operators, times);
     }
-    let sampled = options.branches == BranchCoverage::Sampled;
     let shots = options.shots_count.unwrap_or_default();
-    if options.iq && (shots == 0 || has_expectations) {
-        return Err(invalid(
-            "IQ results require positive shots and no expectation stops",
-        ));
+    if options.iq && shots == 0 {
+        return Err(invalid("IQ results require positive shots"));
     }
     if options.retain_callback_iq && (!sampled || shots == 0) {
         return Err(invalid(
             "retaining callback IQ requires sampled branches and positive shots",
         ));
     }
-    if sampled && (shots == 0 || has_expectations) {
-        return Err(invalid(
-            "sampled branches require positive shots and no expectation stops",
-        ));
-    }
-    if has_expectations && matches!(options.backend, SimulationBackend::Gpu(_)) {
-        return Err(invalid("expectation stops require CPU simulation"));
+    if sampled && shots == 0 {
+        return Err(invalid("sampled branches require positive shots"));
     }
     let mut sampler = Sampler(options.seed.unwrap_or_else(|| {
         SystemTime::now()
