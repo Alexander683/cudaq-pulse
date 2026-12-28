@@ -273,6 +273,7 @@ pub struct Target {
 #[derive(Clone, Debug)]
 struct TargetData {
     document: Value,
+    system_name: String,
     carrier_count: usize,
     carrier_ids: Vec<i64>,
     clock_ghz: f64,
@@ -295,6 +296,16 @@ struct TargetData {
 }
 
 impl Target {
+    pub(crate) fn set_system_name(&mut self, name: &str) {
+        if self.data.system_name != name {
+            Arc::make_mut(&mut self.data).system_name = name.to_owned();
+        }
+    }
+
+    pub(crate) fn system_name(&self) -> &str {
+        &self.data.system_name
+    }
+
     pub(crate) fn has_only_new_line_delays(&self, other: &Self) -> bool {
         if self
             .native_control()
@@ -904,6 +915,7 @@ impl Target {
             motion: None,
             data: Arc::new(TargetData {
                 document,
+                system_name: String::new(),
                 carrier_count,
                 carrier_ids: wire.carrier_ids,
                 clock_ghz: wire.clock_ghz,

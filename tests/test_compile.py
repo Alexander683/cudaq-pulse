@@ -184,6 +184,22 @@ def test_passes_are_members_or_their_names():
     assert as_members.mlir() == pulse.compile(_bell).lower(Q[0], Q[1]).mlir()
 
 
+def test_compilation_metrics_report_operation_count_and_stage_timings():
+    @pulse.kernel
+    def recorded(q):
+        drive(get_drive_line(q), square(32, 0.1))
+
+    metrics = pulse.compile(recorded).lower(Q[0]).metrics
+    assert metrics.op_count == 3
+    assert metrics.total_ms == (
+        metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
+    )
+    empty = pulse.compiler.CompileMetrics(op_count=3)
+    assert repr(empty) == (
+        "<CompileMetrics 3 ops, 0.00 ms: trace 0.00, ffi 0.00, passes 0.00, schedule 0.00>"
+    )
+
+
 @pytest.mark.parametrize("passes", [(p,) for p in pulse.Pass] + [tuple(pulse.Pass)[::-1]])
 def test_every_pass_runs_alone_and_in_any_order(passes):
     lowered = pulse.compile(_ramsey, passes=passes).lower(Q[0], 0.25)
