@@ -1413,9 +1413,12 @@ cqp_status cqp_module_lower_selects(cqp_module module, const char *const *kinds,
   });
 }
 
+enum class ScheduleInput { Borrowed, Owned, BoundValues };
+
 static void scheduleModule(cqp_module_s &handle,
                            const cqp_schedule_options *options,
-                           cqp_module *placed, bool owned = false) {
+                           cqp_module *placed,
+                           ScheduleInput input = ScheduleInput::Borrowed) {
   auto &opts = require(options, "options");
   if (opts.size < sizeof(opts))
     throw capi::AbiError(
@@ -1427,12 +1430,15 @@ static void scheduleModule(cqp_module_s &handle,
   auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
   if (handle.decoded.kernelCalls ||
       (main && main->hasAttr("pulse.loaded_entry"))) {
-    scheduleDefinitions(handle, opts, placed, owned);
+    if (input == ScheduleInput::BoundValues)
+      throw InvalidValue("bind and schedule requires a packed entry");
+    scheduleDefinitions(handle, opts, placed, input == ScheduleInput::Owned);
     return;
   }
   auto settings = schedulePipelineOptions(
       ir, opts.policy, opts.max_drives, opts.max_readouts, opts.readout_latency,
-      opts.switch_penalty, true);
+      opts.switch_penalty, true, std::nullopt,
+      input == ScheduleInput::BoundValues);
   auto passes = ContextStore::take(handle.context.get(), settings);
   if (!passes) {
     passes = std::make_unique<mlir::PassManager>(handle.context.get());
@@ -1470,7 +1476,7 @@ cqp_status cqp_module_schedule_owned(cqp_module *module,
     if (placed)
       *placed = nullptr;
     scheduleModule(require(owned.get(), "owned module"), options, placed,
-                   /*owned=*/true);
+                   ScheduleInput::Owned);
     result = owned.release();
   });
 }
@@ -2156,6 +2162,27 @@ cqp_status cqp_module_bind(cqp_module module, const double *values,
           handle.cache->amplitudeVerification;
       bound->amplitudeBinding = AmplitudeBinding::Bound;
     }
+    result = bound.release();
+  });
+}
+
+cqp_status cqp_module_bind_and_schedule(cqp_module module, cqp_span_f64 values,
+                                        const cqp_schedule_options *options,
+                                        cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &source = require(module, "module");
+    auto span = inputSpan(values.data, values.size, "values");
+    auto bound = [&] {
+      std::lock_guard guard(source.mutex);
+      if (source.readBytes || source.decoded.kernelCalls)
+        throw InvalidValue("bind and schedule requires a packed entry");
+      return std::unique_ptr<cqp_module_s>(
+          derivedModule(source, bindModuleValues(*source.decoded.module,
+                                                 {span.data(), span.size()})));
+    }();
+    scheduleModule(*bound, options, nullptr, ScheduleInput::BoundValues);
     result = bound.release();
   });
 }
