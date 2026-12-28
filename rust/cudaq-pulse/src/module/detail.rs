@@ -12,6 +12,8 @@ use crate::{
     export::{ExportOptions, Expression, Scalar, Waveform},
 };
 
+mod display;
+
 /// An owned snapshot of controller events and acquisitions in a scheduled program.
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/Detail.md")]

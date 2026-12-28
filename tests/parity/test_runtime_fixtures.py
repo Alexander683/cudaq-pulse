@@ -19,6 +19,7 @@ FIXTURES = (
     "classical_list_versions",
     "classical_static_cost",
     "classical_timeout",
+    "detail_display",
     "drift_following",
     "emulation",
     "emulator_artifacts",
