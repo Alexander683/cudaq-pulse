@@ -94,6 +94,7 @@ impl<T> From<&Param<T>> for Expr {
 /// let _concrete: f64 = theta.into();
 /// ```
 #[derive(Clone, Debug)]
+#[doc = include_str!("../python_links/Expr.md")]
 pub struct Expr(Arc<Node>);
 
 #[derive(Debug)]

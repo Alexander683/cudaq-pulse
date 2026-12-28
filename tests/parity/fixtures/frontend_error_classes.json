@@ -318,7 +318,13 @@
     "status": "waived"
   },
   "cudaq_pulse.kernel._chosen_numbers._NoAttributeError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Chosen",
+        "test": "rust/cudaq-pulse/src/builder/chosen.rs::Chosen compile-fail doctest"
+      }
+    ]
   },
   "cudaq_pulse.kernel._emitter._ChosenOperandError": {
     "status": "pending"
@@ -361,7 +367,13 @@
     ]
   },
   "cudaq_pulse.kernel.ir_builder.SymbolicValueError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Expr",
+        "test": "rust/cudaq-pulse/src/builder/numeric.rs::Expr compile-fail doctest"
+      }
+    ]
   },
   "cudaq_pulse.quantum_systems._registry.NoProcessQuantumSystemError": {
     "status": "done",
@@ -427,7 +439,13 @@
     ]
   },
   "cudaq_pulse.runtime.simulate._ExpectationsHeldError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulate",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble"
+      }
+    ]
   },
   "cudaq_pulse.runtime.simulate._UnbatchedError": {
     "status": "pending"

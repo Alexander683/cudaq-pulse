@@ -24,6 +24,7 @@ const MAX_OUTCOMES: usize = 64;
 /// let _ = choice.map(|value| value.missing_method());
 /// ```
 #[derive(Debug)]
+#[doc = include_str!("../python_links/Chosen.md")]
 pub struct Chosen<T> {
     node: Arc<Choice<T>>,
     outcomes: usize,
