@@ -1720,7 +1720,7 @@ mod tests {
             assert_eq!(target.carrier_count(), count);
             let preset = super::target::registered(name).unwrap();
             assert_eq!(target.canonical_json(), preset.target);
-            assert_eq!(system.qudit_freq(), preset.frame_frequencies);
+            assert_eq!(system.qudit_freq(), preset.carrier_frequencies);
             assert_eq!(system.as_dict(), reference);
             for &id in target.carrier_ids() {
                 assert_eq!(
