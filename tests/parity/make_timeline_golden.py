@@ -5,7 +5,9 @@
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import cudaq_pulse as pulse
 import matplotlib
@@ -108,8 +110,22 @@ def fixture():
     linked = pulse.compile(
         decode_and_drive, quantum_system=system, control_system=links, schedule="asap"
     ).lower(system.qudits[3])
+    figure = lowered.timeline(figsize=(7.5, 3.25), title="Timing <demo> & feedback")
+    try:
+        size = figure.get_size_inches().tolist()
+    finally:
+        plt.close(figure)
+    with TemporaryDirectory() as directory:
+        saved = Path(directory) / "timeline.svg"
+        pulse.viz.save_schedule(lowered, saved, figsize=tuple(size))
+        svg = ElementTree.parse(saved).getroot()
+        saved_size = [
+            float(svg.attrib[axis].removesuffix("pt")) / 72 for axis in ("width", "height")
+        ]
     return {
         "compiled": snapshot(lowered),
+        "figure_size_inches": size,
+        "saved_size_inches": saved_size,
         "linked": snapshot(linked),
         "linked_control": export(system, links)["control_system"],
         "events": snapshot(list(lowered.schedule)),

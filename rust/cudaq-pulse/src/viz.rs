@@ -92,6 +92,8 @@ pub enum TimelineError {
     UnscheduledEvent,
     /// An event has a negative duration or its end overflows.
     InvalidSpan,
+    /// A requested figure dimension is zero, negative, or non-finite.
+    InvalidFigureSize,
     /// The underlying schedule could not be read.
     Schedule(Error),
     /// The SVG could not be written.
@@ -110,6 +112,9 @@ impl fmt::Display for TimelineError {
             }
             Self::UnscheduledEvent => f.write_str("the program has an unscheduled event"),
             Self::InvalidSpan => f.write_str("the program has an invalid event span"),
+            Self::InvalidFigureSize => {
+                f.write_str("figure width and height must be positive finite numbers of inches")
+            }
             Self::Schedule(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
         }
@@ -269,11 +274,29 @@ impl Timeline {
 
     /// Render the layout as a standalone SVG with a title and cycle axis.
     pub fn to_svg(&self, title: &str) -> String {
+        self.render_svg(title, None)
+    }
+
+    /// Render a standalone SVG with the given width and height in inches.
+    ///
+    /// Both dimensions must be positive and finite. The SVG view box scales
+    /// to fit the requested figure size.
+    pub fn to_svg_with_size(&self, title: &str, size: [f64; 2]) -> Result<String, TimelineError> {
+        if size.iter().any(|value| !value.is_finite() || *value <= 0.0) {
+            return Err(TimelineError::InvalidFigureSize);
+        }
+        Ok(self.render_svg(title, Some(size)))
+    }
+
+    fn render_svg(&self, title: &str, size: Option<[f64; 2]>) -> String {
         let plot = SvgPlot::new(self);
         let title = xml_text(title);
         let height = plot.bottom + 62;
+        let size = size
+            .map(|[width, height]| format!(r#" width="{width}in" height="{height}in""#))
+            .unwrap_or_default();
         let mut svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {height}" role="img" aria-labelledby="title">
+            r#"<svg xmlns="http://www.w3.org/2000/svg"{size} viewBox="0 0 960 {height}" role="img" aria-labelledby="title">
 <title id="title">{title}</title>
 "#
         );
@@ -314,6 +337,16 @@ impl Timeline {
     /// Write SVG text to the named file.
     pub fn save_schedule(&self, path: impl AsRef<Path>, title: &str) -> Result<(), TimelineError> {
         fs::write(path, self.to_svg(title)).map_err(TimelineError::Io)
+    }
+
+    /// Write SVG text with the given figure size in inches to the named file.
+    pub fn save_schedule_with_size(
+        &self,
+        path: impl AsRef<Path>,
+        title: &str,
+        size: [f64; 2],
+    ) -> Result<(), TimelineError> {
+        fs::write(path, self.to_svg_with_size(title, size)?).map_err(TimelineError::Io)
     }
 }
 

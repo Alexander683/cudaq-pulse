@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 use cudaq_pulse::{
     BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
@@ -13,6 +13,8 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct Fixture {
     compiled: Oracle,
+    figure_size_inches: [f64; 2],
+    saved_size_inches: [f64; 2],
     events: Oracle,
     links: Oracle,
     linked: Oracle,
@@ -222,6 +224,45 @@ fn compiled_and_event_only_timelines_match_python() {
     let timeline = Timeline::from_events(events.root_events()).unwrap();
     assert_plot(&timeline, &oracle.events);
     assert_plot(&Timeline::from_events(&[]).unwrap(), &oracle.empty);
+}
+
+#[test]
+fn timeline_matches_the_requested_python_figure_size() {
+    let oracle = fixture();
+    let timeline = Timeline::from_schedule(&scheduled_program(), 4).unwrap();
+    let title = &oracle.compiled.title;
+    let [width, height] = oracle.figure_size_inches;
+    let svg = timeline.to_svg_with_size(title, [width, height]).unwrap();
+    let header = svg.lines().next().unwrap();
+    assert_eq!(attr(header, "width"), format!("{width}in"));
+    assert_eq!(attr(header, "height"), format!("{height}in"));
+    assert_eq!(
+        attr(header, "viewBox"),
+        attr(timeline.to_svg(title).lines().next().unwrap(), "viewBox")
+    );
+    let path =
+        std::env::temp_dir().join(format!("cudaq-pulse-timeline-{}.svg", std::process::id()));
+    timeline
+        .save_schedule_with_size(&path, title, [width, height])
+        .unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(saved, svg);
+    let header = saved.lines().next().unwrap();
+    let [width, height] = oracle.saved_size_inches;
+    assert_eq!(attr(header, "width"), format!("{width}in"));
+    assert_eq!(attr(header, "height"), format!("{height}in"));
+    for size in [
+        [0.0, 1.0],
+        [1.0, -1.0],
+        [f64::NAN, 1.0],
+        [1.0, f64::INFINITY],
+    ] {
+        assert!(matches!(
+            timeline.to_svg_with_size(title, size),
+            Err(TimelineError::InvalidFigureSize)
+        ));
+    }
 }
 
 #[test]
