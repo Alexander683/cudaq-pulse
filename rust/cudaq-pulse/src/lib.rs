@@ -668,7 +668,9 @@ impl fmt::Display for Error {
                  {resonator_of}'s resonator, which simulating needs as a DispersiveReadout with its \
                  dispersive_shift_hz and linewidth_hz; qudit {resonator_of} {reason}"
             ),
-            Self::CpuOnlySimulationModel(model) => write!(f, "{model} simulates on the CPU only"),
+            Self::CpuOnlySimulationModel(model) => {
+                write!(f, "{model} simulates on the CPU only; pass backend='cpu'")
+            }
             Self::InvalidExport(reason) => write!(f, "controller format /2: {reason}"),
             Self::AbiMismatch { expected, found } => {
                 write!(f, "CUDA-Q Pulse requires C ABI {expected}, found {found}")

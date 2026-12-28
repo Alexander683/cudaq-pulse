@@ -135,5 +135,11 @@
     "kind": "CompilationError",
     "code": "calibration",
     "message": "has no duration_ns, so it does not play"
+  },
+  "simulate_cpu_only_model": {
+    "kind": "UnsupportedError",
+    "code": null,
+    "message": "NeutralAtomModel simulates on the CPU only; pass backend='cpu'",
+    "problems": []
   }
 }

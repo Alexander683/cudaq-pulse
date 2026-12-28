@@ -128,6 +128,13 @@ fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     )
     .unwrap_err();
     assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let diagnostic = &oracle["simulate_cpu_only_model"];
+    assert_eq!(error.to_string(), diagnostic["message"].as_str().unwrap());
+    assert_eq!(error.error_code(), None);
 
     document.as_object_mut().unwrap().remove("simulation_model");
     let generic = Target::from_json(document.to_string()).unwrap();

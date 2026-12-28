@@ -212,6 +212,16 @@ def record_incomplete_calibration(system):
     run.lower(system.qudits[0])
 
 
+def simulate_cpu_only_model(_system):
+    system = pulse.quantum_system("atom_array:4:grid")
+
+    @pulse.kernel
+    def probe(q):
+        drive(get_drive_line(q), square(16, 0.1))
+
+    pulse.simulate(probe.lower(system.qudits[0]), backend="gpu")
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -239,6 +249,7 @@ def record_incomplete_calibration(system):
         record_empty_envelope,
         record_oversized_envelope,
         record_incomplete_calibration,
+        simulate_cpu_only_model,
     ],
     ids=lambda case: case.__name__,
 )
