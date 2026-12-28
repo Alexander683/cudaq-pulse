@@ -184,6 +184,7 @@ impl Scheduled {
     /// Variable waits use their scheduled minimum durations. When pulse timelines
     /// can move independently, both lane peaks are unknown.
     /// [`CompiledKernel::summary`] can also inspect placements rejected by controller checks.
+    #[doc = include_str!("../python_links/compiler/Scheduled/summary.md")]
     pub fn summary(&self) -> Result<ScheduleSummary, Error> {
         let tree = self.module.site_tree()?;
         let duration_cycles = self.duration_cycles()?;

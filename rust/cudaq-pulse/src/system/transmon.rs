@@ -40,6 +40,7 @@ pub enum Surface17Calibration<'a> {
 /// # Ok(())
 /// # }
 /// ```
+#[doc = include_str!("../python_links/system/transmon_surface17.md")]
 pub fn transmon_surface17(
     calibration: Surface17Calibration<'_>,
 ) -> Result<QuantumSystem, SystemError> {

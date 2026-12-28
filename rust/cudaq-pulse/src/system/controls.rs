@@ -27,6 +27,7 @@ pub struct ControlSystem<'a> {
 
 /// One controller's loaded settings and physical line configuration.
 #[derive(Clone, Copy, Debug)]
+#[doc = include_str!("../python_links/system/ControllerConfiguration.md")]
 pub struct ControllerConfiguration<'a> {
     record: &'a Value,
     move_lines: &'a [MoveLine],
