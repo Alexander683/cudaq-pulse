@@ -110,7 +110,7 @@ fn measured_moves_join_sites_and_check_each_reachable_path() {
     use cudaq_pulse::{Duration, SiteKind};
 
     #[kernel]
-    fn refill(split: bool, duration: Option<Duration>) -> BuildResult<()> {
+    fn refill(split: bool, cycles: Option<i64>) -> BuildResult<()> {
         let atom = qudit(0)?;
         let readout_atom = qudit(2)?;
         let mut mover = get_move_line(None)?;
@@ -123,13 +123,18 @@ fn measured_moves_join_sites_and_check_each_reachable_path() {
         }
         if split {
             if result {
-                move_to(&mut mover, &[atom], &[20], duration)?;
+                move_to(&mut mover, &[atom], &[20], cycles.map(Duration::from))?;
             } else {
                 let refill_site = 20;
-                move_to(&mut mover, &[atom], &[refill_site], duration)?;
+                move_to(
+                    &mut mover,
+                    &[atom],
+                    &[refill_site],
+                    cycles.map(Duration::from),
+                )?;
             }
         } else {
-            move_to(&mut mover, &[atom], &[20], duration)?;
+            move_to(&mut mover, &[atom], &[20], cycles.map(Duration::from))?;
         }
         move_to(&mut mover, &[atom], &[16], None)
     }
@@ -157,7 +162,7 @@ fn measured_moves_join_sites_and_check_each_reachable_path() {
         .unwrap();
 
     assert!(matches!(
-        refill(&target, false, Some(Duration::from(30_000))),
+        refill(&target, false, Some(30_000)),
         Err(cudaq_pulse::BuildError::Native(
             cudaq_pulse::Error::ControllerLimit { .. }
         ))
