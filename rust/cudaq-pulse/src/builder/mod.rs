@@ -66,6 +66,7 @@ pub use classical::{
 use conditions::CompoundFact;
 pub use conditions::Cond;
 pub use definitions::{Definition, DefinitionLines};
+use motion::MotionState;
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
@@ -489,10 +490,7 @@ pub struct KernelBuilder<'a> {
     highest_line_carrier: i64,
     broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
-    motion_sites: Option<Arc<BTreeMap<i64, i64>>>,
-    motion_depends_on_path: bool,
-    recorded_moves: usize,
-    checked_moves: usize,
+    motion: MotionState,
     tones: Vec<ToneState>,
     carried_names: BTreeMap<Location, String>,
     classical_functions: Vec<ClassicalFunction>,
@@ -550,10 +548,7 @@ impl<'a> KernelBuilder<'a> {
             highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
             coupling_lines: BTreeMap::new(),
-            motion_sites: None,
-            motion_depends_on_path: false,
-            recorded_moves: 0,
-            checked_moves: 0,
+            motion: MotionState::default(),
             tones: Vec::new(),
             carried_names: BTreeMap::new(),
             classical_functions: Vec::new(),

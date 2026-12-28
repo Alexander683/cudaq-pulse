@@ -12,6 +12,160 @@ use super::{
 };
 use crate::{Error, packed_schema as packed};
 
+type Sites = BTreeMap<i64, i64>;
+type Outcomes = BTreeMap<i64, bool>;
+const MAX_MOTION_PATHS: usize = 64;
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct MotionPath {
+    sites: Sites,
+    outcomes: Outcomes,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct MotionSnapshot {
+    paths: Option<Arc<Vec<MotionPath>>>,
+    unknown: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct MotionState {
+    pub(super) current: MotionSnapshot,
+    pub(super) recorded: usize,
+    pub(super) checked: usize,
+}
+
+impl MotionSnapshot {
+    pub(super) fn in_arm(&self, condition: i64, taken: bool) -> Self {
+        let mut snapshot = self.clone();
+        if let Some(paths) = &self.paths
+            && paths
+                .iter()
+                .any(|path| path.outcomes.get(&condition) == Some(&!taken))
+        {
+            snapshot.paths = Some(Arc::new(
+                paths
+                    .iter()
+                    .filter(|path| path.outcomes.get(&condition) != Some(&!taken))
+                    .cloned()
+                    .collect(),
+            ));
+        }
+        snapshot
+    }
+
+    pub(super) fn after_branch(
+        yes: Self,
+        no: Self,
+        condition: i64,
+        initial_sites: &Sites,
+    ) -> BuildResult<Self> {
+        let unknown = yes.unknown || no.unknown;
+        let paths = [(yes, true), (no, false)]
+            .into_iter()
+            .flat_map(|(arm, taken)| {
+                let mut paths = arm.paths.map_or_else(
+                    || {
+                        vec![MotionPath {
+                            sites: initial_sites.clone(),
+                            outcomes: BTreeMap::new(),
+                        }]
+                    },
+                    |paths| Arc::unwrap_or_clone(paths),
+                );
+                for path in &mut paths {
+                    path.outcomes.insert(condition, taken);
+                }
+                paths
+            });
+        Ok(Self {
+            paths: Some(Arc::new(merge_paths(paths)?)),
+            unknown,
+        })
+    }
+
+    pub(super) fn keep_outcomes(&mut self, keep: impl Fn(i64) -> bool) -> BuildResult<()> {
+        if let Some(paths) = self.paths.take() {
+            let mut paths = Arc::unwrap_or_clone(paths);
+            for path in &mut paths {
+                path.outcomes.retain(|&id, _| keep(id));
+            }
+            self.paths = Some(Arc::new(merge_paths(paths)?));
+        }
+        Ok(())
+    }
+
+    pub(super) fn still_starts_at(&self, start: &Self, initial_sites: &Sites) -> bool {
+        if self.unknown {
+            return false;
+        }
+        match (&self.paths, &start.paths) {
+            (Some(end), Some(start)) => end == start,
+            (Some(end), None) => {
+                end.len() == 1 && end[0].sites == *initial_sites && end[0].outcomes.is_empty()
+            }
+            (None, _) => true,
+        }
+    }
+
+    pub(super) fn mark_unknown(&mut self) {
+        self.unknown = true;
+    }
+}
+
+fn merge_paths(paths: impl IntoIterator<Item = MotionPath>) -> BuildResult<Vec<MotionPath>> {
+    let mut groups = BTreeMap::<Sites, BTreeSet<Outcomes>>::new();
+    for MotionPath { sites, outcomes } in paths {
+        groups.entry(sites).or_default().insert(outcomes);
+    }
+    let mut merged = Vec::new();
+    for (sites, mut group) in groups {
+        while let Some((left, right, shared)) =
+            group.iter().enumerate().find_map(|(index, left)| {
+                group.iter().skip(index + 1).find_map(|right| {
+                    merge_outcomes(left, right).map(|shared| (left.clone(), right.clone(), shared))
+                })
+            })
+        {
+            group.remove(&left);
+            group.remove(&right);
+            group.insert(shared);
+        }
+        merged.extend(group.into_iter().map(|outcomes| MotionPath {
+            sites: sites.clone(),
+            outcomes,
+        }));
+    }
+    if merged.len() > MAX_MOTION_PATHS {
+        return Err(BuildError::LimitExceeded(
+            "measured branches leave movable qudits on more than 64 paths",
+        ));
+    }
+    Ok(merged)
+}
+
+fn merge_outcomes(left: &Outcomes, right: &Outcomes) -> Option<Outcomes> {
+    if left.iter().all(|(id, value)| right.get(id) == Some(value)) {
+        return Some(left.clone());
+    }
+    if right.iter().all(|(id, value)| left.get(id) == Some(value)) {
+        return Some(right.clone());
+    }
+    if left.len() != right.len() {
+        return None;
+    }
+    let mut differences = left
+        .iter()
+        .filter(|(id, value)| right.get(id) != Some(value));
+    let (&id, &value) = differences.next()?;
+    if right.get(&id) != Some(&!value) || differences.next().is_some() {
+        return None;
+    }
+    let mut shared = left.clone();
+    shared.remove(&id);
+    Some(shared)
+}
+
 /// Recorded control line for driving a carrier interaction.
 #[derive(Debug)]
 pub struct CouplingLine {
@@ -366,10 +520,9 @@ impl KernelBuilder<'_> {
 
     /// Carry each qudit to the site in the same position of `destinations`.
     ///
-    /// An omitted duration uses the shortest move allowed by the target's rule.
-    /// Site assignments are tracked through straight-line recording and counted
-    /// rounds that restore their starting sites. Use explicit site moves in
-    /// branches and counted loops with a runtime exit.
+    /// An omitted duration uses the greatest of the shortest durations the
+    /// target's rule allows on each measured path. Counted rounds with checked
+    /// moves must restore their starting sites and have no runtime exit.
     #[track_caller]
     pub fn move_to(
         &mut self,
@@ -381,9 +534,9 @@ impl KernelBuilder<'_> {
         let LineKind::Move(index) = self.line_state(line.0)?.kind else {
             unreachable!("a move line has a move channel");
         };
-        if self.motion_depends_on_path || !self.branch_entries.is_empty() {
+        if self.motion.current.unknown {
             return Err(BuildError::InvalidInput(
-                "automatic moves require sites known on one recorded path",
+                "automatic moves require sites known after preceding loops",
             ));
         }
         if qudits.is_empty() || qudits.len() != destinations.len() {
@@ -397,18 +550,10 @@ impl KernelBuilder<'_> {
             .ok_or(BuildError::InvalidInput(
                 "a move needs starting sites and a target motion rule",
             ))?;
-        let sites = self
-            .motion_sites
-            .as_deref()
-            .unwrap_or(&motion.initial_sites);
         let mut moving = BTreeMap::new();
         let mut occupied = BTreeSet::new();
-        let mut moves = Vec::with_capacity(qudits.len());
         for (&qudit, &destination) in qudits.iter().zip(destinations) {
             self.check_scope(qudit.owner, qudit.scope)?;
-            let source = *sites.get(&qudit.index).ok_or(BuildError::InvalidInput(
-                "a moved qudit must be static and have a known starting site",
-            ))?;
             if !usize::try_from(destination).is_ok_and(|site| site < motion.site_count()) {
                 return Err(BuildError::InvalidInput(
                     "a move destination is absent from the target",
@@ -419,30 +564,59 @@ impl KernelBuilder<'_> {
                     "a move needs distinct qudits and destinations",
                 ));
             }
-            moves.push(SiteMove {
-                qudit,
-                source: Some(source),
-                destination,
-            });
         }
-        if sites
+        let sites: BTreeSet<_> = self.motion.current.paths.as_deref().map_or_else(
+            || [&motion.initial_sites].into_iter().collect(),
+            |paths| paths.iter().map(|path| &path.sites).collect(),
+        );
+        let mut paths = sites.into_iter();
+        let first = paths
+            .next()
+            .ok_or(BuildError::InvalidInput("a move requires a reachable path"))?;
+        let mut moves = qudits
             .iter()
-            .any(|(qudit, site)| occupied.contains(site) && !moving.contains_key(qudit))
-        {
-            return Err(BuildError::InvalidInput(
-                "a move destination is occupied by a stationary qudit",
-            ));
-        }
-        let required =
-            motion
-                .shortest_ns(index, sites, &moving)
-                .ok_or(BuildError::InvalidInput(
-                    "the selected move line has no registered timing rule",
-                ))??;
-        if !required.is_finite() || required < 0.0 {
-            return Err(BuildError::InvalidInput(
-                "a move timing rule must return a finite nonnegative duration",
-            ));
+            .zip(destinations)
+            .map(|(&qudit, &destination)| {
+                let source = first
+                    .get(&qudit.index)
+                    .copied()
+                    .ok_or(BuildError::InvalidInput(
+                        "a moved qudit must be static and have a known starting site",
+                    ))?;
+                Ok(SiteMove {
+                    qudit,
+                    source: Some(source),
+                    destination,
+                })
+            })
+            .collect::<BuildResult<Vec<_>>>()?;
+        let mut required = 0.0_f64;
+        for sites in std::iter::once(first).chain(paths) {
+            if sites
+                .iter()
+                .any(|(qudit, site)| occupied.contains(site) && !moving.contains_key(qudit))
+            {
+                return Err(BuildError::InvalidInput(
+                    "a move destination is occupied by a stationary qudit",
+                ));
+            }
+            let duration =
+                motion
+                    .shortest_ns(index, sites, &moving)
+                    .ok_or(BuildError::InvalidInput(
+                        "the selected move line has no registered timing rule",
+                    ))??;
+            if !duration.is_finite() || duration < 0.0 {
+                return Err(BuildError::InvalidInput(
+                    "a move timing rule must return a finite nonnegative duration",
+                ));
+            }
+            required = required.max(duration);
+            for movement in &mut moves {
+                if sites.get(&movement.qudit.index).copied() != movement.source {
+                    movement.source = None;
+                }
+            }
         }
         let requested = match duration {
             Some(Duration::Cycles(cycles)) if (1..=MAX_CYCLES).contains(&cycles) => {
@@ -490,7 +664,7 @@ impl KernelBuilder<'_> {
             }
         };
         self.move_qudits(line, &moves, cycles)?;
-        self.checked_moves += 1;
+        self.motion.checked += 1;
         Ok(())
     }
 
@@ -526,6 +700,32 @@ impl KernelBuilder<'_> {
                 ));
             }
         }
+        let motion_paths = self
+            .target
+            .and_then(|target| target.motion.as_deref())
+            .map(|motion| {
+                let mut paths = self
+                    .motion
+                    .current
+                    .paths
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        vec![MotionPath {
+                            sites: motion.initial_sites.clone(),
+                            outcomes: BTreeMap::new(),
+                        }]
+                    });
+                for path in &mut paths {
+                    path.sites.extend(
+                        moves
+                            .iter()
+                            .map(|movement| (movement.qudit.index, movement.destination)),
+                    );
+                }
+                merge_paths(paths).map(Arc::new)
+            })
+            .transpose()?;
         let result = self.reserve(1)?;
         let mut payload = vec![source, result, duration, word(moves.len())?];
         payload.extend(moves.iter().map(|movement| movement.qudit.index));
@@ -533,20 +733,9 @@ impl KernelBuilder<'_> {
         payload.extend(moves.iter().map(|movement| movement.destination));
         self.op(packed::write_move, &payload, 0)?;
         self.set_line_id(line.0.index, result);
-        if let Some(motion) = self.target.and_then(|target| target.motion.as_deref()) {
-            self.recorded_moves += 1;
-            if self.branch_entries.is_empty() {
-                let sites = self
-                    .motion_sites
-                    .get_or_insert_with(|| Arc::new(motion.initial_sites.clone()));
-                Arc::make_mut(sites).extend(
-                    moves
-                        .iter()
-                        .map(|movement| (movement.qudit.index, movement.destination)),
-                );
-            } else {
-                self.motion_depends_on_path = true;
-            }
+        if let Some(paths) = motion_paths {
+            self.motion.recorded += 1;
+            self.motion.current.paths = Some(paths);
         }
         Ok(())
     }
