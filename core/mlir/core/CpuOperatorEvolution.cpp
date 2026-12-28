@@ -22,6 +22,7 @@ using namespace cudaq_pulse::simulation;
 namespace {
 using Size = std::size_t;
 using Range = std::pair<Size, Size>;
+using TimeRange = std::pair<double, double>;
 constexpr Size stepsPerChunk = 512;
 constexpr std::array<Size, 13> stepDivisors{1,  2,  4,  5,  8,  10, 16,
                                             20, 25, 40, 50, 80, 100};
@@ -102,8 +103,7 @@ struct DriveCallback {
   Size drive;
 };
 
-Range stepRange(int32_t kind, std::span<const double> parameters, double start,
-                double step, Size steps) {
+TimeRange driveSupport(int32_t kind, std::span<const double> parameters) {
   if (kind == kSumKind)
     throw Unsupported("CPU simulation cannot evaluate combined QOp callbacks");
   if (parameters.size() < kWaveformHeader)
@@ -127,6 +127,12 @@ Range stepRange(int32_t kind, std::span<const double> parameters, double start,
         last += (repeats - 1) * period;
     }
   }
+  return {first, last};
+}
+
+Range stepRange(int32_t kind, std::span<const double> parameters, double start,
+                double step, Size steps) {
+  const auto [first, last] = driveSupport(kind, parameters);
   const double count = static_cast<double>(steps);
   const double lo = std::clamp((first - start) / step - 1.0, 0.0, count);
   const double hi = std::clamp((last - start) / step + 1.0, 0.0, count);
@@ -463,6 +469,155 @@ void accumulateCollapse(Size n, const CollapseAction &collapse,
   accumulateProducts(n, collapse.norm, state, out, -0.5, -0.5);
 }
 
+// The Dormand–Prince 5(4) tableau. The last stage is the fifth-order state.
+constexpr std::array adaptiveNodes{0.0,     1.0 / 5, 3.0 / 10, 4.0 / 5,
+                                   8.0 / 9, 1.0,     1.0};
+constexpr std::array<std::array<double, 6>, 7> adaptiveStages{{
+    {},
+    {1.0 / 5},
+    {3.0 / 40, 9.0 / 40},
+    {44.0 / 45, -56.0 / 15, 32.0 / 9},
+    {19372.0 / 6561, -25360.0 / 2187, 64448.0 / 6561, -212.0 / 729},
+    {9017.0 / 3168, -355.0 / 33, 46732.0 / 5247, 49.0 / 176, -5103.0 / 18656},
+    {35.0 / 384, 0.0, 500.0 / 1113, 125.0 / 192, -2187.0 / 6784, 11.0 / 84},
+}};
+constexpr std::array adaptiveError{
+    71.0 / 57600,      0.0,        -71.0 / 16695, 71.0 / 1920,
+    -17253.0 / 339200, 22.0 / 525, -1.0 / 40};
+
+struct AdaptiveDrive {
+  TimeRange support;
+  double quarterTurn;
+};
+
+template <typename Derivative>
+Size evolveAdaptiveDensity(std::span<const DriveCallback> callbacks,
+                           Size driveCount, double start, double grid,
+                           Size steps, double cycle, DenseMatrix &state,
+                           Derivative derivative) {
+  const double end = start + grid * steps;
+  std::vector<AdaptiveDrive> drives;
+  drives.reserve(callbacks.size());
+  for (const auto &callback : callbacks) {
+    const auto &parameters = *callback.parameters;
+    const auto support = driveSupport(callback.kind, parameters);
+    const double quarterTurn = 0.5 * std::numbers::pi / std::abs(parameters[9]);
+    if (quarterTurn < 3.0 * grid && support.first < end &&
+        support.second > start)
+      return 0;
+    drives.push_back({support, quarterTurn});
+  }
+
+  const Size cells = state.size();
+  DenseMatrix trial(cells);
+  std::array<DenseMatrix, 7> slopes;
+  for (auto &slope : slopes)
+    slope.resize(cells);
+  std::vector<double> stages(driveCount);
+  std::array<std::pair<Size, double>, 6> recent{};
+  Size count = 0, used = 0, refused = 0;
+  double time = start, step = grid, stop = end;
+  bool firstReady = false;
+  while (time < stop) {
+    const double epsilon = 1e-12 * std::max(1.0, std::abs(time));
+    double edge = stop;
+    double quarterTurn = std::numeric_limits<double>::infinity();
+    bool duringPulse = false;
+    for (const auto &drive : drives) {
+      const auto [begin, finish] = drive.support;
+      if (finish <= time + epsilon)
+        continue;
+      if (begin > time + epsilon) {
+        edge = std::min(edge, begin);
+      } else {
+        quarterTurn = std::min(quarterTurn, drive.quarterTurn);
+        if (finish < 1e300) {
+          duringPulse = true;
+          edge = std::min(edge, finish);
+        }
+      }
+    }
+    if (duringPulse) {
+      const double cycleEdge = (std::floor(time / cycle + 1e-9) + 1.0) * cycle;
+      edge = std::min(edge, cycleEdge);
+    }
+    if (edge - time <= epsilon) {
+      time = edge;
+      firstReady = false;
+      continue;
+    }
+    step = std::min({step, edge - time, quarterTurn});
+    if (time + step <= time)
+      throw InvalidValue("the adaptive CPU simulation did not converge");
+    const double inside = stepTimes(time, step, 0)[2];
+    for (Size stage = firstReady ? 1 : 0; stage < slopes.size(); ++stage) {
+      const double at = stage < 5 ? time + adaptiveNodes[stage] * step : inside;
+      std::ranges::fill(stages, 0.0);
+      for (Size index = 0; index < callbacks.size(); ++index) {
+        if (at < drives[index].support.first ||
+            at >= drives[index].support.second)
+          continue;
+        const auto &callback = callbacks[index];
+        const auto &parameters = *callback.parameters;
+        double value = 0.0;
+        if (evaluateCallback(callback.kind, parameters.data(),
+                             parameters.size(), at, value))
+          throw InvalidValue("CPU simulation could not evaluate a waveform");
+        stages[callback.drive] += value;
+      }
+      trial = state;
+      for (Size prior = 0; prior < stage; ++prior)
+        if (const double weight = adaptiveStages[stage][prior] * step; weight)
+          for (Size cell = 0; cell < cells; ++cell)
+            trial[cell] += weight * slopes[prior][cell];
+      derivative(trial, stages, slopes[stage]);
+      ++used;
+    }
+    double largest = 0.0, difference = 0.0;
+    for (Size cell = 0; cell < cells; ++cell) {
+      Complex error = 0.0;
+      for (Size stage = 0; stage < slopes.size(); ++stage)
+        error += adaptiveError[stage] * slopes[stage][cell];
+      if (!std::isfinite(std::abs(error)) ||
+          !std::isfinite(std::abs(trial[cell]))) {
+        difference = std::numeric_limits<double>::infinity();
+        break;
+      }
+      difference = std::max(difference, std::abs(error) * step);
+      largest =
+          std::max({largest, std::abs(state[cell]), std::abs(trial[cell])});
+    }
+    const double ratio = difference / (1e-12 + 1e-10 * largest);
+    if (ratio <= 1.0) {
+      const double next = time + step;
+      firstReady = next < edge - epsilon;
+      time = firstReady ? next : edge;
+      state.swap(trial);
+      slopes.front().swap(slopes.back());
+      refused = 0;
+      recent[count++ % recent.size()] = {used, step};
+      used = 0;
+      if (stop == end && count >= recent.size()) {
+        Size evaluations = 0;
+        double covered = 0.0;
+        for (const auto &[work, duration] : recent) {
+          evaluations += work;
+          covered += duration;
+        }
+        if (evaluations > 1.5 * covered / grid)
+          stop = std::min(end, start + std::ceil((time - start) / grid - 1e-9) *
+                                           grid);
+      }
+    } else {
+      firstReady = true;
+      if (++refused > 50 || step <= epsilon)
+        throw InvalidValue("the adaptive CPU simulation did not converge");
+    }
+    step *= std::clamp(0.9 * std::pow(ratio, -0.2), 0.2, 5.0);
+  }
+  return std::min(steps, static_cast<Size>(std::round((stop - start) / grid)));
+}
+
 /// Apply each Lindblad derivative to a density directly. Keeping the
 /// operators sparse avoids materializing a register-size-to-the-fourth
 /// superoperator and makes oscillator ladders practical on the CPU.
@@ -470,7 +625,8 @@ void evolveDensity(Size n, const DenseMatrix &hamiltonian,
                    std::span<const DenseMatrix> operators,
                    std::span<const Complex> jumps,
                    std::span<const DriveCallback> callbacks, double start,
-                   double step, Size steps, DenseMatrix &state) {
+                   double step, Size steps, DenseMatrix &state,
+                   double adaptiveCycle) {
   const auto staticOperator = sparse(n, hamiltonian);
   std::vector<SparseMatrix> drives;
   drives.reserve(operators.size());
@@ -503,8 +659,13 @@ void evolveDensity(Size n, const DenseMatrix &hamiltonian,
     for (Size i = 0; i < cells; ++i)
       intermediate[i] = state[i] + distance * slope[i];
   };
+  const Size first =
+      adaptiveCycle > 0.0 && steps >= 4
+          ? evolveAdaptiveDensity(callbacks, drives.size(), start, step, steps,
+                                  adaptiveCycle, state, derivative)
+          : 0;
   Samples samples;
-  for (Size index = 0; index < steps; ++index) {
+  for (Size index = first; index < steps; ++index) {
     sampleStep(callbacks, drives.size(), start, step, index, samples);
     derivative(state, samples[0], slopes[0]);
     advance(slopes[0], step * 0.5);
@@ -658,7 +819,8 @@ DenseMatrix cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,
     return state;
   if (dim > CpuPropagator::maxDimension) {
     evolveDensity(dim, staticHamiltonian, operators, jumps, callbacks, start,
-                  step, steps, state);
+                  step, steps, state,
+                  accuracy.adaptiveLarge ? accuracy.cycleNs : 0.0);
     return state;
   }
   for (const auto &matrix : operators)

@@ -400,6 +400,9 @@ def target_dynamics_oracle():
         "accuracy_shaped_drive": pulse.simulate(
             weak_shaped_drive.lower(SYSTEM.qudits[0]), levels=2, accuracy=1e-10
         ),
+        "adaptive_large_shaped_drive": pulse.simulate(
+            weak_shaped_drive.lower(SYSTEM.qudits[0]), levels=5
+        ),
         "decay": pulse.simulate(single, initial_state=qubit_state, dt_ns=0.02),
         "echo_scalar": pulse.simulate(
             single, initial_state=qubit_state, dt_ns=0.02, dephasing="t2_echo"

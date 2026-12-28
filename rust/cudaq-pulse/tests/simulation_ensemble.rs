@@ -1223,6 +1223,27 @@ fn shaped_pulse_accuracy_matches_python() {
     {
         assert!((left.real - right.real).hypot(left.imaginary - right.imaginary) < 1e-10);
     }
+
+    let large_options = SimOptions {
+        program: CpuProgramOptions {
+            level_counts: &[5],
+            ..CpuProgramOptions::default()
+        },
+        ..SimOptions::default()
+    };
+    let large = simulate(&program, &large_options).unwrap();
+    let case = &fixture.cases["adaptive_large_shaped_drive"];
+    assert_eq!(large.qudits, case.qudits);
+    check_simulation_options(&large, &case.options);
+    let fixed = simulate(
+        &program,
+        &SimOptions {
+            dt_ns: Some(0.5 / 12.0),
+            ..large_options
+        },
+    )
+    .unwrap();
+    assert_ne!(large.density, fixed.density);
 }
 
 #[test]

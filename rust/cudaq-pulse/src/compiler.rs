@@ -763,6 +763,12 @@ impl Scheduled {
         ))
     }
 
+    pub(crate) fn with_cpu_adaptive_grid(&self, cycle_ns: f64) -> Result<Self, Error> {
+        self.with_simulation_attributes(&format!(
+            "{{qop.cpu_adaptive_cycle_ns = {cycle_ns:.17e} : f64}}"
+        ))
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,

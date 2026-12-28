@@ -13,11 +13,12 @@ inline constexpr std::size_t maxScheduledCpuDimension = 81;
 
 std::size_t cpuDimension(const OperatorProgram &program);
 
-/// Optional error budget for adaptive fixed-grid propagation of a shaped drive.
+/// Optional CPU settings for adaptive integration of shaped drives.
 struct CpuAccuracy {
   double tolerancePerNs = 0.0;
   double maximumStepNs = 0.0;
   double cycleNs = 0.0;
+  bool adaptiveLarge = false;
 };
 
 /// Evolve the density over one lowered Pulse interval. The QOp lowering

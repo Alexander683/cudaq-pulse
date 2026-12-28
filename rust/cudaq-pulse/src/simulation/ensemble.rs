@@ -1522,6 +1522,14 @@ impl Sampler {
 /// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
+    simulate_with_grid(program, options, true)
+}
+
+pub(super) fn simulate_with_grid(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+    adapt_large: bool,
+) -> Result<SimulationResult, Error> {
     validate_accuracy(options)?;
     if matches!(options.backend, SimulationBackend::Cpu)
         && let Some(integrator) = options.integrator
@@ -1538,7 +1546,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     }
     let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
     with_simulation_options(program, options, |program, options| {
-        simulate_resolved(program, options, infer_timestep)
+        simulate_resolved(program, options, infer_timestep, adapt_large)
     })
 }
 
@@ -1564,6 +1572,7 @@ fn simulate_resolved(
     program: &Scheduled,
     options: &SimOptions<'_>,
     infer_timestep: bool,
+    adapt_large: bool,
 ) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
@@ -1719,16 +1728,16 @@ fn simulate_resolved(
     let (clock, stops) = program.simulation_module().expectation_stops()?;
     let explicit_timestep = options.dt_ns;
     // Explicit accuracy also uses a schedule grid on small CPU registers.
-    // Other callers with explicit modes, coupling drives or larger CPU
-    // registers can let the native interval choose its own grid.
-    let cpu_accuracy =
-        options.accuracy.is_some() && matches!(options.backend, SimulationBackend::Cpu);
+    // Callers with explicit modes or coupling drives can let the native
+    // interval choose its own grid.
+    let cpu_accuracy = dimension <= 4
+        && options.accuracy.is_some()
+        && matches!(options.backend, SimulationBackend::Cpu);
     let automatic_timestep = ((infer_timestep || cpu_accuracy)
         && explicit_timestep.is_none()
         && options.program.steps == 0
         && options.program.flux_tunings.is_empty()
-        && options.program.two_photon_couplings.is_empty()
-        && (dimension <= 4 || matches!(options.backend, SimulationBackend::Gpu(_))))
+        && options.program.two_photon_couplings.is_empty())
     .then(|| {
         default_timestep(
             clock,
@@ -1761,7 +1770,15 @@ fn simulate_resolved(
         .filter(|_| times[1] > times[0])
         .map(|accuracy| accuracy / (times[1] - times[0]))
         .filter(|accuracy| *accuracy > 0.0 && accuracy.is_finite());
-    let adapted = if cpu_accuracy
+    let adapted = if !matches!(options.backend, SimulationBackend::Cpu) {
+        None
+    } else if dimension > 4 {
+        if adapt_large && automatic_timestep.is_some() {
+            Some(program.with_cpu_adaptive_grid(clock.recip())?)
+        } else {
+            None
+        }
+    } else if cpu_accuracy
         && let Some(schedule_step) = automatic_timestep
         && let Some(tolerance_per_ns) = proportional_accuracy
     {
