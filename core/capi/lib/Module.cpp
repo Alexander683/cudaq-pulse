@@ -1145,12 +1145,13 @@ bool canShareAmplitudeVerification(mlir::ModuleOp module) {
 
 void scheduleDefinitions(cqp_module_s &handle,
                          const cqp_schedule_options &options,
-                         cqp_module *placed) {
+                         cqp_module *placed, bool owned) {
   const auto &pending = handle.pendingDefinitions;
   if (handle.decoded.kernelCalls && !pending)
     throw Unsupported("definition calls require their resolved native callees");
   auto candidate =
-      mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
+      owned ? std::move(handle.decoded.module)
+            : mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
   // The loader has already resolved its references. Retiming places their
   // callees for the lengths in the loaded program.
   if (!pending || resolveDefinitionsIn(*candidate, pending->definitions, "main",
@@ -1412,51 +1413,66 @@ cqp_status cqp_module_lower_selects(cqp_module module, const char *const *kinds,
   });
 }
 
-static cqp_status scheduleModule(cqp_module module,
-                                 const cqp_schedule_options *options,
-                                 cqp_module *placed, bool keepPlaced) {
-  return capi::protect([&] {
-    if (keepPlaced)
-      require(placed, "placed") = nullptr;
-    auto &handle = require(module, "module");
-    auto &opts = require(options, "options");
-    if (opts.size < sizeof(opts))
-      throw capi::AbiError(
-          "cqp_schedule_options is smaller than this ABI requires");
-    require(opts.policy, "policy");
-    std::lock_guard guard(handle.mutex);
-    handle.clearCachedModuleState();
-    auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
-    if (handle.decoded.kernelCalls ||
-        (main && main->hasAttr("pulse.loaded_entry"))) {
-      scheduleDefinitions(handle, opts, placed);
-      return;
-    }
-    auto settings = schedulePipelineOptions(
-        ir, opts.policy, opts.max_drives, opts.max_readouts,
-        opts.readout_latency, opts.switch_penalty, true);
-    auto passes = ContextStore::take(handle.context.get(), settings);
-    if (!passes) {
-      passes = std::make_unique<mlir::PassManager>(handle.context.get());
-      addSchedulePasses(*passes, settings);
-    }
-    runPipelineVerifyingOnce(*passes, ir, "pulse scheduling failed", true);
-    handle.scheduledIrVerified = true;
-    ContextStore::keep(handle.context.get(), std::move(settings),
-                       std::move(passes));
-  });
+static void scheduleModule(cqp_module_s &handle,
+                           const cqp_schedule_options *options,
+                           cqp_module *placed, bool owned = false) {
+  auto &opts = require(options, "options");
+  if (opts.size < sizeof(opts))
+    throw capi::AbiError(
+        "cqp_schedule_options is smaller than this ABI requires");
+  require(opts.policy, "policy");
+  std::lock_guard guard(handle.mutex);
+  handle.clearCachedModuleState();
+  auto ir = *handle.decoded.module;
+  auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+  if (handle.decoded.kernelCalls ||
+      (main && main->hasAttr("pulse.loaded_entry"))) {
+    scheduleDefinitions(handle, opts, placed, owned);
+    return;
+  }
+  auto settings = schedulePipelineOptions(
+      ir, opts.policy, opts.max_drives, opts.max_readouts, opts.readout_latency,
+      opts.switch_penalty, true);
+  auto passes = ContextStore::take(handle.context.get(), settings);
+  if (!passes) {
+    passes = std::make_unique<mlir::PassManager>(handle.context.get());
+    addSchedulePasses(*passes, settings);
+  }
+  runPipelineVerifyingOnce(*passes, ir, "pulse scheduling failed", true);
+  handle.scheduledIrVerified = true;
+  ContextStore::keep(handle.context.get(), std::move(settings),
+                     std::move(passes));
 }
 
 cqp_status cqp_module_schedule(cqp_module module,
                                const cqp_schedule_options *options) {
-  return scheduleModule(module, options, nullptr, false);
+  return capi::protect(
+      [&] { scheduleModule(require(module, "module"), options, nullptr); });
 }
 
 cqp_status cqp_module_schedule_with_placed(cqp_module module,
                                            const cqp_schedule_options *options,
                                            cqp_module *placed) {
-  return scheduleModule(module, options, placed, true);
+  return capi::protect([&] {
+    require(placed, "placed") = nullptr;
+    scheduleModule(require(module, "module"), options, placed);
+  });
+}
+
+cqp_status cqp_module_schedule_owned(cqp_module *module,
+                                     const cqp_schedule_options *options,
+                                     cqp_module *placed) {
+  return capi::protect([&] {
+    auto &result = require(module, "module");
+    auto owned = std::unique_ptr<cqp_module_s>(std::exchange(result, nullptr));
+    if (placed == module)
+      throw InvalidValue("placed must be a separate output slot");
+    if (placed)
+      *placed = nullptr;
+    scheduleModule(require(owned.get(), "owned module"), options, placed,
+                   /*owned=*/true);
+    result = owned.release();
+  });
 }
 
 cqp_status cqp_module_with_result_waits(cqp_module module,

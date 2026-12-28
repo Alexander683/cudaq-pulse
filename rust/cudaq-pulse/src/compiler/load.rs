@@ -253,15 +253,13 @@ fn lower_entry(
     let keep_placed = !target.calibration_definitions().is_empty()
         && !options.copy_called_functions
         && !has_line_delays;
-    let place_and_schedule = |module: &Module| -> Result<Option<Module>, Error> {
+    let place_and_schedule = |module: Module| -> Result<(Module, Option<Module>), Error> {
         module.apply_target(target, None, &used_links)?;
         if options.schedule.is_some() {
-            if keep_placed {
-                return module.schedule_with_placed(&schedule);
-            }
-            module.schedule(&schedule)?;
+            module.schedule_owned(&schedule, keep_placed)
+        } else {
+            Ok((module, None))
         }
-        Ok(None)
     };
     let drive = target.qudit_frequencies_hz();
     let readout = target.readout_frequencies_hz();
@@ -273,10 +271,7 @@ fn lower_entry(
         // before the schedule passes can run.
         loaded
             .place_qudits(carriers, drive, readout)
-            .and_then(|symbolic| {
-                let placed = place_and_schedule(&symbolic)?;
-                Ok((symbolic, placed))
-            })
+            .and_then(place_and_schedule)
             .ok()
     };
     let (module, symbolic, placed) = if let Some((symbolic, placed)) = scheduled {
@@ -291,7 +286,7 @@ fn lower_entry(
         } else {
             loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
         };
-        let placed = place_and_schedule(&concrete)?;
+        let (concrete, placed) = place_and_schedule(concrete)?;
         (concrete, None, placed)
     };
     verify_bound(
