@@ -30,8 +30,10 @@ fn public_classical_declarations_and_cpu_handlers_match_python()
         let [ClassicalAnswer::Number(value)] = reply.answers.as_slice() else {
             panic!("the host callback returns a scalar")
         };
-        let mut remote_call =
-            submit_classical(remote, &[ClassicalArgument::Numbers(&[value.clone()])])?;
+        let mut remote_call = submit_classical(
+            remote,
+            &[ClassicalArgument::Numbers(std::slice::from_ref(value))],
+        )?;
         wait_classical(&mut remote_call, None)?;
         let mut line = drive_line(&qudit(0)?)?;
         drive(&mut line, square(20, 0.25)?)
