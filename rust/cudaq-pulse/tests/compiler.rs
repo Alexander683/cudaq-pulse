@@ -255,6 +255,79 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
 }
 
 #[test]
+fn rebind_compiled_values_matches_fresh_lowering() {
+    use cudaq_pulse::LoadValue;
+
+    #[kernel]
+    fn echo() -> BuildResult<()> {
+        let delay = Param::<i64>::new(0, "delay");
+        let amplitude = Param::<f64>::new(1, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, amplitude.expr())?;
+        drive(&mut line, waveform)?;
+        wait(&mut line, delay.expr())?;
+        drive(&mut line, waveform)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = echo(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let original = compiled
+        .lower(&[Argument::Integer(20), Argument::Float(0.25)])
+        .unwrap();
+    let stronger = original
+        .rebind(&[("amplitude", LoadValue::Float(0.3))])
+        .unwrap();
+    let export = ExportOptions::new("transmon_surface17", &target);
+    assert_eq!(stronger.events(10).unwrap(), original.events(10).unwrap());
+    assert_ne!(
+        stronger.export_v2(&export).unwrap(),
+        original.export_v2(&export).unwrap()
+    );
+    let longer = compiled
+        .lower(&[Argument::Integer(30), Argument::Float(0.3)])
+        .unwrap();
+    let before = compiled.cache_info().hits;
+    let rebound = stronger
+        .rebind(&[("delay", LoadValue::Integer(30))])
+        .unwrap();
+    assert_eq!(compiled.cache_info().hits, before + 1);
+    assert_eq!(
+        rebound.export_v2(&export).unwrap(),
+        longer.export_v2(&export).unwrap()
+    );
+    assert_eq!(original.duration_cycles().unwrap(), 100);
+    assert_eq!(rebound.duration_cycles().unwrap(), 110);
+
+    drop(compiled);
+    assert_eq!(
+        rebound
+            .rebind(&[("delay", LoadValue::Integer(20))])
+            .unwrap()
+            .export_v2(&export)
+            .unwrap(),
+        stronger.export_v2(&export).unwrap()
+    );
+    for (values, kind) in [
+        (
+            vec![("missing", LoadValue::Float(1.0))],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec![("amplitude", LoadValue::Float(f64::INFINITY))],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec![("delay", LoadValue::Float(20.0))],
+            ErrorKind::InvalidType,
+        ),
+    ] {
+        assert_eq!(original.rebind(&values).unwrap_err().kind(), kind);
+    }
+}
+
+#[test]
 fn specialization_fuses_two_drives_using_the_same_square() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]

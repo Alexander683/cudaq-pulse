@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CompileMetrics, ProgramQudits, Schedule, ScheduleTarget, Scheduled};
+use super::{
+    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledBinding, CompiledKernel,
+    ProgramQudits, Schedule, ScheduleTarget, Scheduled, matches_call,
+};
 use crate::module::TargetControllerLimits;
 use crate::{
     ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, LatencyMode, LoadOptions,
@@ -321,6 +324,7 @@ fn load_entry(
                 .filter(|hardware| hardware.has_relaxation())
                 .map(|_| Arc::from(carriers)),
             loaded: None,
+            compiled_binding: None,
             target: schedule_target,
         },
         ArgumentBindings {
@@ -521,15 +525,24 @@ impl LoadedRequest {
 }
 
 impl Scheduled {
-    /// Return a loaded program with new values for its named arguments.
+    /// Return a program with new values for its named arguments.
     ///
-    /// A change to a value folded into the schedule requires a scheduling policy.
+    /// A compiled call can rebind scalar parameters without recording its kernel
+    /// again. A compiled call bound to runtime qudits, checked with a specific
+    /// backend or controller cost summary, or modified by idle replacement must
+    /// be lowered again through its original entry point.
+    /// A loaded program needs a scheduling policy to change a value that sets
+    /// the schedule.
+    #[doc = include_str!("../python_links/Scheduled/rebind.md")]
     pub fn rebind(&self, values: &[(&str, LoadValue<'_>)]) -> Result<Self, Error> {
         if values.is_empty() {
             return Ok(self.clone());
         }
+        if let Some(binding) = &self.compiled_binding {
+            return self.rebind_compiled(binding, values);
+        }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
-            "rebind requires a program loaded with named values",
+            "rebind requires a loaded program or a compiled scalar call",
         ))?;
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
@@ -586,6 +599,74 @@ impl Scheduled {
             }
         }
         updated.reload(Arc::clone(&self.target))
+    }
+
+    fn rebind_compiled(
+        &self,
+        binding: &CompiledBinding,
+        values: &[(&str, LoadValue<'_>)],
+    ) -> Result<Self, Error> {
+        let mut arguments: Vec<_> = binding
+            .arguments
+            .iter()
+            .map(|stored| match *stored {
+                ArgumentKey::Float(bits) => Argument::Float(f64::from_bits(bits)),
+                ArgumentKey::Integer(value) => Argument::Integer(value),
+                ArgumentKey::Carrier(_) => unreachable!("a scalar binding has no carriers"),
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        for &(name, value) in values {
+            if !seen.insert(name) {
+                return Err(Error::InvalidRebindInput(format!(
+                    "a value for {name:?} was given twice"
+                )));
+            }
+            let mut matches = binding
+                .kernel
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(_, parameter)| parameter.name.as_ref() == name);
+            let Some((index, parameter)) = matches.next() else {
+                return Err(Error::InvalidRebindInput(format!(
+                    "the program has no value named {name:?}"
+                )));
+            };
+            if matches.next().is_some() {
+                return Err(Error::InvalidRebindInput(format!(
+                    "the program has more than one value named {name:?}"
+                )));
+            }
+            arguments[index] = match (arguments[index], value) {
+                (_, LoadValue::Float(value)) if !value.is_finite() => {
+                    return Err(Error::InvalidRebindInput(format!(
+                        "the value of {name:?} must be finite"
+                    )));
+                }
+                (Argument::Float(_), LoadValue::Float(value)) => Argument::Float(value),
+                (Argument::Float(_), LoadValue::Integer(value)) => Argument::Float(value as f64),
+                (Argument::Integer(_), LoadValue::Integer(value)) => Argument::Integer(value),
+                _ => {
+                    return Err(Error::InvalidRebindType(format!(
+                        "the value of {name:?} must have type {}",
+                        parameter.dtype.name()
+                    )));
+                }
+            };
+        }
+        if matches_call(&binding.arguments, &arguments, &[]) {
+            return Ok(self.clone());
+        }
+        CompiledKernel {
+            state: Arc::clone(&binding.kernel),
+            metrics: self.metrics,
+        }
+        .lower(&arguments)
+        .map_err(|error| match error {
+            CompileError::Native { error, .. } => error,
+            _ => Error::InvalidRebindInput(error.to_string()),
+        })
     }
 
     /// Reload with replacements for definitions invoked by the loaded program.

@@ -163,6 +163,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
     let _ = cudaq_pulse::Scheduled::latest_end_cycles;
+    let _ = cudaq_pulse::Scheduled::rebind;
     let _ = cudaq_pulse::Scheduled::rebind_definitions;
     let _ = cudaq_pulse::Scheduled::shot_duration;
     let _ = cudaq_pulse::SimulationResult::iq;
