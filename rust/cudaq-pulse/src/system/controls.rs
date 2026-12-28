@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{QuantumSystem, SystemError};
 use crate::classical::{Link, LinkError};
 use crate::controller::{
-    ControllerSettings, CouplingLine, DriveLine, LineError, Processor, ProcessorError, ReadoutLine,
-    UpdateBus, UpdateBusError,
+    Capability, ControllerSettings, CouplingLine, DriveLine, LineError, Processor, ProcessorError,
+    ReadoutLine, UpdateBus, UpdateBusError,
 };
 
 /// The loaded control configuration and its controller and link order.
@@ -25,6 +27,15 @@ pub struct ControllerConfiguration<'a> {
     record: &'a Value,
 }
 
+/// A named backend or the identity of a bound backend instance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackendReference<'a> {
+    /// The backend's registered name.
+    pub name: &'a str,
+    /// The instance ID when the system file binds a specific backend.
+    pub id: Option<&'a str>,
+}
+
 impl QuantumSystem {
     /// Look up the control-system configuration as typed views.
     pub fn control_configuration(&self) -> Option<ControlSystem<'_>> {
@@ -36,6 +47,12 @@ impl QuantumSystem {
 }
 
 impl<'a> ControlSystem<'a> {
+    /// The controller and link records in system-file form.
+    #[doc = include_str!("../python_links/system/ControlSystem/as_dict.md")]
+    pub fn as_dict(&self) -> Value {
+        super::target::system_control(self.record)
+    }
+
     /// Controller configurations in program controller order.
     #[doc = include_str!("../python_links/system/ControlSystem/controllers.md")]
     pub fn controllers(&self) -> impl Iterator<Item = ControllerConfiguration<'a>> {
@@ -99,7 +116,72 @@ impl<'a> ControlSystem<'a> {
     }
 }
 
-impl ControllerConfiguration<'_> {
+impl<'a> ControllerConfiguration<'a> {
+    /// Serialize this controller's wiring, limits, and settings.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/as_dict.md")]
+    pub fn as_dict(&self) -> Value {
+        super::target::system_controller(self.record)
+    }
+
+    /// Backend identity recorded for this controller, if configured.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/backend.md")]
+    pub fn backend(&self) -> Option<BackendReference<'a>> {
+        let backend = &self.record["backend"];
+        if let Some(name) = backend.as_str() {
+            Some(BackendReference { name, id: None })
+        } else {
+            Some(BackendReference {
+                name: backend["name"].as_str()?,
+                id: Some(backend["id"].as_str()?),
+            })
+        }
+    }
+
+    /// Explicit supported capabilities in declaration order. An omitted list
+    /// allows every capability.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/supports.md")]
+    pub fn supports(&self) -> Option<Vec<Capability>> {
+        let supports = self.record.get("supports")?.as_array()?;
+        Some(
+            supports
+                .iter()
+                .map(|record| {
+                    Capability::deserialize(record).expect("validated controller capability")
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether the capability is allowed by this controller's configuration.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/supports_capability.md")]
+    pub fn supports_capability(&self, capability: Capability) -> bool {
+        self.record["supports"].as_array().is_none_or(|supports| {
+            supports
+                .iter()
+                .any(|name| name.as_str() == Some(capability.as_str()))
+        })
+    }
+
+    /// Configured detector indices by physical carrier ID.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/detectors.md")]
+    pub fn detectors(&self) -> BTreeMap<i64, i64> {
+        self.record
+            .get("detectors")
+            .map_or_else(BTreeMap::new, |value| {
+                BTreeMap::deserialize(value).expect("validated detector indices")
+            })
+    }
+
+    /// Per-line instruction limits for drive, readout, and coupling outputs.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/max_line_instructions.md")]
+    pub fn max_line_instructions(&self) -> BTreeMap<String, u64> {
+        self.record
+            .get("max_line_instructions")
+            .map_or_else(BTreeMap::new, |value| {
+                BTreeMap::deserialize(value).expect("validated line instruction limits")
+            })
+    }
+
     /// Load scalar settings and their defaults for this controller.
     pub fn settings(&self) -> Result<ControllerSettings, SystemError> {
         ControllerSettings::deserialize(self.record).map_err(SystemError::Json)

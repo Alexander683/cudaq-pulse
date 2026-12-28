@@ -30,7 +30,7 @@ mod target;
 pub(crate) use target::controller_ratio;
 
 pub use cat::{CatBuffer, CatModel};
-pub use controls::{ControlSystem, ControllerConfiguration};
+pub use controls::{BackendReference, ControlSystem, ControllerConfiguration};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
@@ -1077,19 +1077,16 @@ impl QuantumSystem {
         controller: usize,
         backends: &[&'a B],
     ) -> Option<&'a B> {
-        let record = self.control_system.as_ref()?["controllers"].get(controller)?;
-        let backend = &record["backend"];
-        if let Some(name) = backend.as_str() {
-            return backends
-                .iter()
-                .copied()
-                .find(|backend| backend.name() == name);
-        }
-        let (name, id) = (backend["name"].as_str()?, backend["id"].as_str()?);
-        backends
-            .iter()
-            .copied()
-            .find(|backend| backend.name() == name && backend.backend_id() == Some(id))
+        let identity = self
+            .control_configuration()?
+            .controller(controller)?
+            .backend()?;
+        backends.iter().copied().find(|backend| {
+            backend.name() == identity.name
+                && identity
+                    .id
+                    .is_none_or(|id| backend.backend_id() == Some(id))
+        })
     }
 
     fn system_format(&self) -> &'static str {

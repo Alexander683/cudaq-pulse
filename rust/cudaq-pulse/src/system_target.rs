@@ -331,54 +331,58 @@ fn native_line_delays(
     Ok(rows.into_values().collect())
 }
 
-pub(super) fn system_control(control: &Value) -> Value {
-    let mut controllers = Vec::new();
-    if let Some(input) = control["controllers"].as_array() {
-        for controller in input {
-            let mut row = controller_limits(controller);
-            let fields = row
-                .as_object_mut()
-                .expect("controller limits are a mapping");
-            for key in [
-                "max_condition_readouts",
-                "max_slew_per_ns",
-                "max_frequency_offset_hz",
-            ] {
-                if fields.get(key).is_some_and(Value::is_null) {
-                    fields.remove(key);
-                }
-            }
-            if fields
-                .get("max_line_instructions")
-                .and_then(Value::as_object)
-                .is_some_and(|v| v.is_empty())
-            {
-                fields.remove("max_line_instructions");
-            }
-            if fields["waveform_memory"].as_str() == Some("per_line") {
-                fields.remove("waveform_memory");
-            }
-            if controller["peer_latency_cycles"].is_null() {
-                fields.remove("peer_latency_cycles");
-            }
-            row["backend"] = controller["backend"].clone();
-            if controller["persistent_frames"].as_bool() == Some(true) {
-                row["persistent_frames"] = json!(true);
-            }
-            if controller["fine_delay_step_ns"]
-                .as_f64()
-                .is_some_and(|v| v != 0.0)
-            {
-                row["fine_delay_step_ns"] = controller["fine_delay_step_ns"].clone();
-            }
-            if let Ok(shot) = crate::controller::Shot::from_dict(&controller["shot"]) {
-                if shot != crate::controller::Shot::default() {
-                    row["shot"] = shot.as_dict();
-                }
-            }
-            controllers.push(row);
+pub(super) fn system_controller(controller: &Value) -> Value {
+    let mut row = controller_limits(controller);
+    let fields = row
+        .as_object_mut()
+        .expect("controller limits are a mapping");
+    for key in [
+        "max_condition_readouts",
+        "max_slew_per_ns",
+        "max_frequency_offset_hz",
+    ] {
+        if fields.get(key).is_some_and(Value::is_null) {
+            fields.remove(key);
         }
     }
+    if fields
+        .get("max_line_instructions")
+        .and_then(Value::as_object)
+        .is_some_and(|v| v.is_empty())
+    {
+        fields.remove("max_line_instructions");
+    }
+    if fields["waveform_memory"].as_str() == Some("per_line") {
+        fields.remove("waveform_memory");
+    }
+    if controller["peer_latency_cycles"].is_null() {
+        fields.remove("peer_latency_cycles");
+    }
+    row["backend"] = controller["backend"].clone();
+    if controller["persistent_frames"].as_bool() == Some(true) {
+        row["persistent_frames"] = json!(true);
+    }
+    if controller["fine_delay_step_ns"]
+        .as_f64()
+        .is_some_and(|v| v != 0.0)
+    {
+        row["fine_delay_step_ns"] = controller["fine_delay_step_ns"].clone();
+    }
+    if let Ok(shot) = crate::controller::Shot::from_dict(&controller["shot"]) {
+        if shot != crate::controller::Shot::default() {
+            row["shot"] = shot.as_dict();
+        }
+    }
+    row
+}
+
+pub(super) fn system_control(control: &Value) -> Value {
+    let controllers = control["controllers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(system_controller)
+        .collect::<Vec<_>>();
     let mut links = serde_json::Map::new();
     if let Some(input) = control["links"].as_object() {
         for (name, link) in input {

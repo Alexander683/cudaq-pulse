@@ -6,7 +6,7 @@
 import json
 from pathlib import Path
 
-from cudaq_pulse import Controller, ControlSystem, InvalidValueError, Link, Processor
+from cudaq_pulse import Capability, Controller, ControlSystem, InvalidValueError, Link, Processor
 from cudaq_pulse.controller import OpCycles, UpdateBus
 
 
@@ -33,6 +33,9 @@ def main():
         readout_lines=[0, 1],
         update_buses=[bus],
         processors=[processor],
+        supports=["play", "wait", "play", "runtime_frequency", "runtime_phase"],
+        detectors={0: 4, 1: 4},
+        max_line_instructions={"drive": 64, "readout": 33, "coupling": 12},
     )
     control = ControlSystem(
         controllers=[controller],
@@ -59,6 +62,9 @@ def main():
         "bus_repr": repr(bus),
         "processor_repr": repr(processor),
         "processor_default": [Processor().as_dict(), repr(Processor())],
+        "supports": {
+            str(capability): controller.supports_capability(capability) for capability in Capability
+        },
         "failures": failures,
     }
     Path(__file__).with_name("control_configuration.json").write_text(

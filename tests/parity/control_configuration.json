@@ -9,7 +9,10 @@
         "sample_rate_ghz": null,
         "waveform_memory_samples": null,
         "max_frequencies_per_line": null,
-        "detectors": {},
+        "detectors": {
+          "0": 4,
+          "1": 4
+        },
         "detector_recovery_cycles": 0,
         "feedback_latency_cycles": 0,
         "max_pulses": null,
@@ -37,7 +40,12 @@
           }
         ],
         "clock_skew_cycles": 0,
-        "supports": null,
+        "supports": [
+          "play",
+          "wait",
+          "runtime_frequency",
+          "runtime_phase"
+        ],
         "backend": null,
         "model": null,
         "version": null,
@@ -68,7 +76,12 @@
               "measure": 3
             }
           }
-        ]
+        ],
+        "max_line_instructions": {
+          "drive": 64,
+          "readout": 33,
+          "coupling": 12
+        }
       }
     ],
     "links": {
@@ -121,6 +134,19 @@
     },
     "Processor(links=('controller',))"
   ],
+  "supports": {
+    "play": true,
+    "readout": false,
+    "wait": true,
+    "sync": false,
+    "call": false,
+    "answer": false,
+    "branch": false,
+    "runtime_frequency": true,
+    "runtime_phase": true,
+    "forward_outcome": false,
+    "loop": false
+  },
   "failures": {
     "no_lines": "UpdateBus lists no lines",
     "negative_carrier": "UpdateBus.drive_lines holds carrier indices (ints >= 0), got [-1]",

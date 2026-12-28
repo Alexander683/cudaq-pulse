@@ -458,9 +458,29 @@ fn system_file_backend_binding_matches_python() {
     );
 
     let system = QuantumSystem::load_with_backends(&file, &[&wrong, &good]).unwrap();
+    let control = system.control_configuration().unwrap();
+    let configured_backend = control.controller(0).unwrap().backend().unwrap();
+    let expected_backend = &reference["system"]["control_system"]["controllers"][0]["backend"];
+    assert_eq!(
+        Some(configured_backend.name),
+        expected_backend["name"].as_str()
+    );
+    assert_eq!(configured_backend.id, expected_backend["id"].as_str());
     let chosen = system.controller_backend(0, &[&wrong, &good]).unwrap();
     assert!(std::ptr::eq(chosen, &good));
     assert!(system.controller_backend(0, &[&wrong]).is_none());
+
+    let mut named_source = source;
+    named_source["control_system"]["controllers"][0]["backend"] = json!("fixture");
+    let named = QuantumSystem::from_dict(&named_source).unwrap();
+    let named_control = named.control_configuration().unwrap();
+    let named_backend = named_control.controller(0).unwrap().backend().unwrap();
+    assert_eq!(named_backend.name, "fixture");
+    assert_eq!(named_backend.id, None);
+    assert!(std::ptr::eq(
+        named.controller_backend(0, &[&good]).unwrap(),
+        &good
+    ));
     assert_eq!(
         system.mlir_definitions().keys().collect::<Vec<_>>(),
         ["gate"]

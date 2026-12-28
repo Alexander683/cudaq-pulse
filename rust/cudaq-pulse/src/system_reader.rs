@@ -9,11 +9,15 @@ use super::{
     SourceCalibration, SystemError, SystemModel, derive_spectrum, frequency_value, registry,
 };
 use crate::{
-    controller::acquisition::{return_delay_file_value, return_delays_ns},
+    controller::{
+        Capability,
+        acquisition::{return_delay_file_value, return_delays_ns},
+    },
     formatting::closest,
     target::line_carriers,
 };
 use cudaq_pulse_sys as sys;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -126,6 +130,69 @@ pub(super) fn read_calibration(value: Value, coupling: bool) -> Result<Calibrati
 }
 
 impl Reader {
+    fn supported_capabilities(&mut self, input: &Value, path: &str) -> Value {
+        let mut capabilities = Vec::new();
+        let mut include = |capability| {
+            if !capabilities.contains(&capability) {
+                capabilities.push(capability);
+            }
+        };
+        for value in self.list(input, path) {
+            if value.as_str() == Some("runtime_frame_update") {
+                include(Capability::RuntimeFrequency);
+                include(Capability::RuntimePhase);
+            } else if let Ok(capability) = Capability::deserialize(value) {
+                include(capability);
+            } else {
+                self.invalid(path, &format!("unknown controller capability {value}"));
+            }
+        }
+        json!(capabilities)
+    }
+
+    fn detector_indices(&mut self, input: &Value, path: &str) -> Value {
+        let mut detectors = BTreeMap::new();
+        if let Some(fields) = self.object(input, path) {
+            for (key, record) in fields {
+                let carrier = key.parse::<i64>().ok().filter(|index| *index >= 0);
+                let detector = crate::controller::nonnegative_count(record)
+                    .and_then(|index| i64::try_from(index).ok());
+                if let (Some(carrier), Some(detector)) = (carrier, detector) {
+                    detectors.insert(carrier, detector);
+                } else {
+                    self.invalid(
+                        &format!("{path}.{key}"),
+                        "detector and qudit indices must be nonnegative integers",
+                    );
+                }
+            }
+        }
+        json!(detectors)
+    }
+
+    fn line_instruction_limits(&mut self, input: &Value, path: &str) -> Value {
+        let mut limits = Map::new();
+        if let Some(fields) = self.object(input, path) {
+            for (role, count) in fields {
+                let location = format!("{path}.{role}");
+                if !matches!(role.as_str(), "drive" | "readout" | "coupling") {
+                    self.invalid(
+                        &location,
+                        "expected a drive, readout, or coupling line role",
+                    );
+                } else if let Some(count) = count.as_u64().filter(|count| *count > 0) {
+                    limits.insert(role.clone(), json!(count));
+                } else {
+                    self.invalid(
+                        &location,
+                        "the instruction limit must be a positive whole number",
+                    );
+                }
+            }
+        }
+        Value::Object(limits)
+    }
+
     fn coupling_lines(
         &mut self,
         input: &Value,
@@ -1607,6 +1674,19 @@ impl Reader {
                     .is_some_and(|value| !value.is_boolean())
                 {
                     self.invalid(&format!("{base}.space_updates"), "must be a boolean");
+                }
+                if let Some(supports) = controller.get("supports").filter(|value| !value.is_null())
+                {
+                    output["supports"] =
+                        self.supported_capabilities(supports, &format!("{base}.supports"));
+                }
+                if let Some(detectors) = controller.get("detectors") {
+                    output["detectors"] =
+                        self.detector_indices(detectors, &format!("{base}.detectors"));
+                }
+                if let Some(limits) = controller.get("max_line_instructions") {
+                    output["max_line_instructions"] = self
+                        .line_instruction_limits(limits, &format!("{base}.max_line_instructions"));
                 }
                 if let Some(value) = controller.get("update_buses") {
                     match crate::controller::file::update_buses(value) {

@@ -5,8 +5,8 @@ use cudaq_pulse::system::QuantumSystem;
 use cudaq_pulse::{
     BuildResult, CompileOptions, Schedule, compile,
     controller::{
-        CouplingLine, CouplingLineOptions, OpClass, PeerLatency, Processor, ProcessorLink,
-        UpdateBus,
+        Capability, CouplingLine, CouplingLineOptions, OpClass, PeerLatency, Processor,
+        ProcessorLink, UpdateBus,
     },
     kernel,
 };
@@ -26,6 +26,7 @@ fn typed_control_configuration_matches_python() {
     document["control_system"] = expected.clone();
     let system = QuantumSystem::from_dict(&document).unwrap();
     let control = system.control_configuration().unwrap();
+    assert_eq!(&control.as_dict(), expected);
     assert_eq!(
         json!(control.reference_clock_ghz()),
         expected["reference_clock_ghz"]
@@ -50,6 +51,24 @@ fn typed_control_configuration_matches_python() {
         expected["controllers"].as_array().unwrap().len()
     );
     let controller = controllers[0];
+    assert_eq!(controller.as_dict(), expected["controllers"][0]);
+    assert_eq!(
+        json!(controller.detectors()),
+        expected["controllers"][0]["detectors"]
+    );
+    assert_eq!(
+        json!(controller.max_line_instructions()),
+        expected["controllers"][0]["max_line_instructions"]
+    );
+    assert_eq!(
+        json!(controller.supports().unwrap()),
+        expected["controllers"][0]["supports"]
+    );
+    for (name, enabled) in fixture["supports"].as_object().unwrap() {
+        let capability: Capability = serde_json::from_value(json!(name)).unwrap();
+        assert_eq!(capability.to_string(), *name);
+        assert_eq!(json!(controller.supports_capability(capability)), *enabled);
+    }
     assert_eq!(controller.settings().unwrap().clock_ghz, Some(2.0));
     let drives: Vec<_> = controller
         .drive_lines()
@@ -140,6 +159,19 @@ fn typed_control_configuration_matches_python() {
         let error = UpdateBus::new(drive, readout, cycles).unwrap_err();
         assert_eq!(error.to_string(), fixture["failures"][name]);
     }
+
+    document["control_system"]["controllers"][0]["supports"] =
+        json!(["play", "play", "runtime_frame_update"]);
+    let legacy = QuantumSystem::from_dict(&document).unwrap();
+    let legacy_control = legacy.control_configuration().unwrap();
+    assert_eq!(
+        legacy_control.controller(0).unwrap().supports(),
+        Some(vec![
+            Capability::Play,
+            Capability::RuntimeFrequency,
+            Capability::RuntimePhase
+        ]),
+    );
 }
 
 #[test]

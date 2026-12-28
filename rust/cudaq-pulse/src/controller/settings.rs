@@ -1,11 +1,66 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use serde::{Deserialize, Deserializer, de::Error};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::WaveformMemoryScope;
+
+/// An operation or runtime feature a controller can execute.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[doc = include_str!("../python_links/controller/Capability.md")]
+pub enum Capability {
+    /// Play a drive on an output line.
+    Play,
+    /// Read out a qudit.
+    Readout,
+    /// Wait for a fixed or dynamically determined length.
+    Wait,
+    /// Synchronize control lines.
+    Sync,
+    /// Submit a classical function request.
+    Call,
+    /// Receive a classical answer.
+    Answer,
+    /// Branch on a measurement or classical answer.
+    Branch,
+    /// Set a tone's frequency using a runtime value.
+    RuntimeFrequency,
+    /// Set a tone's phase using a runtime value.
+    RuntimePhase,
+    /// Forward a readout result to another controller.
+    ForwardOutcome,
+    /// Execute a retained loop with one stored body.
+    Loop,
+}
+
+impl Capability {
+    /// Name used by the system-file representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Play => "play",
+            Self::Readout => "readout",
+            Self::Wait => "wait",
+            Self::Sync => "sync",
+            Self::Call => "call",
+            Self::Answer => "answer",
+            Self::Branch => "branch",
+            Self::RuntimeFrequency => "runtime_frequency",
+            Self::RuntimePhase => "runtime_phase",
+            Self::ForwardOutcome => "forward_outcome",
+            Self::Loop => "loop",
+        }
+    }
+}
+
+impl fmt::Display for Capability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Outcome forwarding delay from a controller, in its own clock cycles.
 #[derive(Clone, Debug, Eq, PartialEq)]
