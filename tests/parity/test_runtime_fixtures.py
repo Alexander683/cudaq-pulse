@@ -24,6 +24,7 @@ FIXTURES = (
     "drift_following",
     "emulation",
     "emulator_artifacts",
+    "idle_replacement",
     "isa_limits",
     "neutral_atom_guides",
     "operation_cost",
@@ -73,6 +74,9 @@ def test_runtime_fixture_matches_python(name):
     fixture = getattr(generator, "GOLDEN", Path(__file__).with_name(f"{name}.json"))
     expected = json.loads(fixture.read_text(encoding="utf-8"))
     actual = json.loads(json.dumps(generator.fixture(), allow_nan=False))
+    if name == "idle_replacement":
+        generator.check_reference(actual, expected)
+        return
     if name == "adaptive_example":
         compare_calculated_values(actual, expected, "tracking_error_hz", "check_population")
         for branch, reference in zip(actual["branches"], expected["branches"], strict=True):
