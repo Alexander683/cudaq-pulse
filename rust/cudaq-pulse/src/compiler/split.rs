@@ -21,6 +21,7 @@ use crate::{
 
 const END: i64 = 1 << 62;
 const MAX_BACKTRACK_WINDOWS: usize = 64;
+const TONE_FACT: &str = "whether a line's tone keeps its phase from one program to the next (Shot.tones_across_programs is not stated)";
 
 pub(crate) fn has_limits(control: &Value) -> bool {
     control["controllers"]
@@ -147,15 +148,15 @@ impl Scheduled {
             .enumerate()
             .map(|(index, end)| cutter.piece(&starts[..=index], end))
             .collect::<Result<Box<[Scheduled]>, _>>()?;
-        Ok(base.with_program_split(starts, pieces, gap))
-    }
-
-    fn with_program_split(mut self, starts: Box<[i64]>, pieces: Box<[Self]>, gap_ns: f64) -> Self {
-        Arc::make_mut(&mut self.target).split_programs = Some(Arc::new(ProgramSplit {
+        Ok(base.with_program_split(ProgramSplit {
             starts,
             pieces,
-            gap_ns,
-        }));
+            gap_ns: gap,
+        }))
+    }
+
+    fn with_program_split(mut self, split: ProgramSplit) -> Self {
+        Arc::make_mut(&mut self.target).split_programs = Some(Arc::new(split));
         self
     }
 
@@ -229,14 +230,15 @@ impl Scheduled {
     ) -> Result<Self, Error> {
         let attempt = find_programs(&self, program, limit.least, check);
         match attempt {
-            Ok((starts, pieces, gap)) => Ok(self.with_program_split(starts, pieces, gap)),
-            Err(error) => {
+            Ok(split) => Ok(self.with_program_split(split)),
+            Err(Error::InvalidShotTiming(reason)) => {
                 let mut violations = limit.violations;
                 violations.push(format!(
-                    "the program is not split into programs that fit: {error}"
+                    "the program is not split into programs that fit: {reason}"
                 ));
                 Err(Error::ControllerLimit { violations })
             }
+            Err(error) => Err(error),
         }
     }
 }
@@ -266,7 +268,7 @@ fn instruction_budget(
     let target = scheduled.target();
     let program = controller_program(scheduled)?;
     let mut counts = BTreeMap::new();
-    count_events(&program.events, 1, &mut counts);
+    count_events(&program.events, 1, None, &mut counts);
     let control = target.export_control_system();
     let controllers = control["controllers"]
         .as_array()
@@ -281,17 +283,18 @@ fn instruction_budget(
         let runs_loops = limits["supports"]
             .as_array()
             .is_none_or(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("loop")));
-        let mut physical = BTreeMap::<(&str, usize), (PhysicalLine<'_>, u64)>::new();
+        let mut physical = BTreeMap::<(&str, usize), (PhysicalLine<'_>, LineCount)>::new();
         for line in &program.lines {
             let role = match line.role {
                 LineRole::Drive => "drive",
                 LineRole::Readout => "readout",
-                LineRole::Coupling => continue,
+                LineRole::Coupling => "coupling",
             };
             let Some(&carrier) = line.qudits.first() else {
                 continue;
             };
-            if controllers.len() > 1
+            if role != "coupling"
+                && controllers.len() > 1
                 && !control["line_owners"].as_array().is_some_and(|owners| {
                     owners.iter().any(|owner| {
                         owner["role"].as_str() == Some(role)
@@ -302,18 +305,23 @@ fn instruction_budget(
             {
                 continue;
             }
-            let Some(physical_line) = physical_limit(role, carrier, limits) else {
+            let Some(physical_line) = physical_limit(role, &line.qudits, limits) else {
                 continue;
             };
-            let Some(&(total, held)) = counts.get(&line.line) else {
+            let Some(played) = counts.get(&line.line) else {
                 continue;
             };
             let (_, count) = physical
                 .entry((role, physical_line.index))
-                .or_insert((physical_line, 0));
-            *count = count.saturating_add(if runs_loops { held } else { total });
+                .or_insert((physical_line, LineCount::default()));
+            count.add(played);
         }
-        for (line, count) in physical.into_values() {
+        for (line, played) in physical.into_values() {
+            let count = if runs_loops {
+                played.held
+            } else {
+                played.total
+            };
             budget.least = budget.least.max(count.div_ceil(line.limit));
             if count > line.limit {
                 let context = if runs_loops {
@@ -326,23 +334,54 @@ fn instruction_budget(
                 } else {
                     String::new()
                 };
-                budget.violations.push(format!(
+                let mut violation = format!(
                     "{prefix}{}: {count} instructions{context}; the line holds at most {}",
                     line.label(),
                     line.limit
-                ));
+                );
+                if !runs_loops
+                    && let Some((trips, each)) = played
+                        .rounds
+                        .into_values()
+                        .max_by_key(|&(trips, each)| trips.saturating_mul(each))
+                    && each != 0
+                {
+                    let fixed = played.total.saturating_sub(trips.saturating_mul(each));
+                    let fit = line.limit.saturating_sub(fixed) / each;
+                    violation.push_str(&format!(". It does not support 'loop', so the loop of {trips} rounds is unrolled for it: {each} per round on this line; at most {fit} rounds fit"));
+                }
+                budget.violations.push(violation);
             }
         }
     }
     Ok((program, budget))
 }
 
+#[derive(Default)]
+struct LineCount {
+    total: u64,
+    held: u64,
+    rounds: BTreeMap<usize, (u64, u64)>,
+}
+
+impl LineCount {
+    fn add(&mut self, other: &Self) {
+        self.total = self.total.saturating_add(other.total);
+        self.held = self.held.saturating_add(other.held);
+        for (&loop_, &(trips, held)) in &other.rounds {
+            let (_, current) = self.rounds.entry(loop_).or_insert((trips, 0));
+            *current = current.saturating_add(held);
+        }
+    }
+}
+
 fn count_events(
     events: &[ControllerEvent],
     repeats: u64,
-    counts: &mut BTreeMap<usize, (u64, u64)>,
+    outer: Option<(usize, u64)>,
+    counts: &mut BTreeMap<usize, LineCount>,
 ) {
-    for event in events {
+    for (index, event) in events.iter().enumerate() {
         match event.kind {
             EventKind::Loop => {
                 let trips = event
@@ -350,7 +389,12 @@ fn count_events(
                     .and_then(|trips| u64::try_from(trips).ok())
                     .unwrap_or(0);
                 if trips != 0 {
-                    count_events(&event.body, repeats.saturating_mul(trips), counts);
+                    count_events(
+                        &event.body,
+                        repeats.saturating_mul(trips),
+                        outer.or(Some((index, trips))),
+                        counts,
+                    );
                 }
             }
             EventKind::Call | EventKind::Answer => (),
@@ -361,16 +405,18 @@ fn count_events(
                     event.line.as_slice()
                 };
                 for &line in lines {
-                    let (total, held) = counts.entry(line).or_default();
-                    *total = total.saturating_add(repeats);
-                    *held = held.saturating_add(1);
+                    let count = counts.entry(line).or_default();
+                    count.total = count.total.saturating_add(repeats);
+                    count.held = count.held.saturating_add(1);
+                    if let Some((loop_, trips)) = outer {
+                        let (_, held) = count.rounds.entry(loop_).or_insert((trips, 0));
+                        *held = held.saturating_add(repeats / trips);
+                    }
                 }
             }
         }
     }
 }
-
-type Pieces = (Box<[i64]>, Box<[Scheduled]>, f64);
 
 fn refusal(reason: impl Into<String>) -> Error {
     Error::InvalidShotTiming(reason.into())
@@ -381,7 +427,7 @@ fn find_programs(
     compact: &ControllerProgram,
     least: u64,
     check: &dyn Fn(&Scheduled) -> Result<bool, Error>,
-) -> Result<Pieces, Error> {
+) -> Result<ProgramSplit, Error> {
     let target = scheduled.target();
     let control = target.export_control_system();
     let rows = control["controllers"]
@@ -414,20 +460,44 @@ fn find_programs(
     }) {
         return Err(refusal("its controller has a clock of its own"));
     }
-    let shot = scheduled.controller_shot(0).ok_or_else(|| refusal("the controller does not state how many programs one shot runs (Shot.programs_per_shot)"))?;
+    let shot = scheduled.controller_shot(0).unwrap_or_default();
     let options = shot.options();
-    let most = options.programs_per_shot.ok_or_else(|| refusal("the controller does not state how many programs one shot runs (Shot.programs_per_shot)"))?;
-    let (gap_ns, restart) = window_options(&shot, scheduled)?;
-    if least > most || most < 2 {
+    let mut missing = Vec::new();
+    if options.programs_per_shot.is_none() {
+        missing.push("how many programs one shot runs (Shot.programs_per_shot)".to_string());
+    }
+    if options.program_gap.is_none() {
+        missing.push("the time between programs (Shot.program_gap)".to_string());
+    }
+    if !missing.is_empty() {
+        if options.tones_across_programs.is_none() {
+            missing.push(format!(
+                "{TONE_FACT}, where a tone plays on both sides of a cut"
+            ));
+        }
         return Err(refusal(format!(
-            "it needs at least {} programs, and one shot runs {most} (Shot.programs_per_shot)",
-            least.max(2)
+            "the controller does not state {}",
+            missing.join("; nor ")
+        )));
+    }
+    let most = options
+        .programs_per_shot
+        .expect("the program count is stated");
+    let (gap_ns, restart) = window_options(&shot, scheduled)?;
+    if most < 2 {
+        return Err(refusal(
+            "its controller runs one program a shot (Shot.programs_per_shot is 1)",
+        ));
+    }
+    if least > most {
+        return Err(refusal(format!(
+            "it needs at least {least} programs, and one shot runs {most} (Shot.programs_per_shot)"
         )));
     }
     let bytes = scheduled.export_v1(&ExportOptions::new("", target), None)?;
     let flat = FlatProgram::from_bytes(&bytes)
         .map_err(|_| Error::InvalidExport("could not read the program's cut points"))?;
-    let mut candidates = legal_cuts(&flat, options.tones_across_programs.is_some());
+    let (mut candidates, needs_tone) = legal_cuts(&flat, options.tones_across_programs.is_some());
     if options.cut_at == ProgramCut::Round {
         candidates.retain(|&cut| {
             compact
@@ -455,11 +525,19 @@ fn find_programs(
         candidates.retain(|&cut| cut as u64 % clocks.lcm() == 0);
     }
     if candidates.is_empty() {
-        return Err(refusal(if options.tones_across_programs.is_none() {
-            "no legal cut is known without Shot.tones_across_programs"
+        let reason = if needs_tone {
+            format!(
+                "the controller does not state {TONE_FACT}, and a tone plays on both sides of every place the program could be cut"
+            )
         } else {
-            "there is no cycle at which every line is idle and no branch is open"
-        }));
+            let round = if options.cut_at == ProgramCut::Round {
+                ", inside a loop where a round starts (Shot.cut_at is 'round')"
+            } else {
+                ""
+            };
+            format!("there is no cycle at which every line is idle and no branch is open{round}")
+        };
+        return Err(refusal(reason));
     }
     let cutter = WindowCutter {
         program: scheduled,
@@ -467,7 +545,7 @@ fn find_programs(
         restart,
         tones: BTreeMap::new(),
     };
-    let (starts, pieces) = CutSearch {
+    CutSearch {
         cutter,
         check,
         candidates,
@@ -476,11 +554,10 @@ fn find_programs(
         back_from: None,
         dead: BTreeMap::new(),
     }
-    .run()?;
-    Ok((starts, pieces, gap_ns))
+    .run()
 }
 
-fn legal_cuts(flat: &FlatProgram, tones_known: bool) -> Vec<i64> {
+fn legal_cuts(flat: &FlatProgram, tones_known: bool) -> (Vec<i64>, bool) {
     let mut busy = Vec::new();
     let mut ends = BTreeSet::new();
     let mut lines: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
@@ -523,21 +600,29 @@ fn legal_cuts(flat: &FlatProgram, tones_known: bool) -> Vec<i64> {
     busy.sort_unstable();
     let mut at = 0;
     let mut reach = -1;
-    ends.into_iter()
+    let mut needs_tone = false;
+    let places = ends
+        .into_iter()
         .filter(|&cut| {
             while at < busy.len() && busy[at].0 < cut {
                 reach = reach.max(busy[at].1);
                 at += 1;
             }
-            cut > 0
-                && cut < last
-                && reach <= cut
-                && (tones_known
-                    || !lines
-                        .values()
-                        .any(|&(first, last)| first < cut && cut <= last))
+            if cut <= 0 || cut >= last || reach > cut {
+                return false;
+            }
+            if !tones_known
+                && lines
+                    .values()
+                    .any(|&(first, last)| first < cut && cut <= last)
+            {
+                needs_tone = true;
+                return false;
+            }
+            true
         })
-        .collect()
+        .collect();
+    (places, needs_tone)
 }
 
 struct CutSearch<'a> {
@@ -618,7 +703,7 @@ impl CutSearch<'_> {
         Ok(best)
     }
 
-    fn run(mut self) -> Result<(Box<[i64]>, Box<[Scheduled]>), Error> {
+    fn run(mut self) -> Result<ProgramSplit, Error> {
         let mut starts = vec![0];
         let mut chosen = Vec::<(usize, Scheduled)>::new();
         loop {
@@ -629,7 +714,11 @@ impl CutSearch<'_> {
                         .map(|(_, piece)| piece)
                         .chain(std::iter::once(last))
                         .collect();
-                    return Ok((starts.into_boxed_slice(), pieces));
+                    return Ok(ProgramSplit {
+                        starts: starts.into_boxed_slice(),
+                        pieces,
+                        gap_ns: self.cutter.gap_ns,
+                    });
                 }
                 if (starts.len() as u64) < self.most
                     && let Some((index, piece)) = self.latest(&starts)?

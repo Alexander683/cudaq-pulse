@@ -106,6 +106,29 @@ fn undersized_line_splits_on_legal_round_boundaries() {
     assert_eq!(stitched, plays(&result, &target, 0));
 }
 
+#[test]
+fn an_insufficient_shot_budget_reports_the_line_and_round_demand() {
+    let mut record: Value = serde_json::from_str(TARGET).unwrap();
+    let controller = &mut record["control_system"]["controllers"][0];
+    controller["limits"]["supports"] = json!(["drive", "wait", "sync"]);
+    controller["limits"]["max_line_instructions"] = json!({"drive": 4});
+    controller["shot"] =
+        json!({"programs_per_shot": 2, "program_gap": 2000.0, "tones_across_programs": "continue"});
+    let target = Target::from_json(record.to_string()).unwrap();
+    let kernel = rounds(&target).unwrap();
+    let error = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap_err();
+    assert_eq!(error.kind(), cudaq_pulse::ErrorKind::ControllerLimit);
+    let text = error.to_string();
+    assert!(text.contains("at most 2 rounds fit"), "{text}");
+    assert!(
+        text.contains("it needs at least 3 programs, and one shot runs 2"),
+        "{text}"
+    );
+}
+
 struct TwoInstructionsPerDrive;
 
 impl Backend for TwoInstructionsPerDrive {
