@@ -252,7 +252,13 @@
     "status": "pending"
   },
   "cudaq_pulse._units.UnitError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::units::Time",
+        "test": "rust/cudaq-pulse/src/units.rs::Time compile-fail doctests"
+      }
+    ]
   },
   "cudaq_pulse.backends.BackendError": {
     "status": "done",
