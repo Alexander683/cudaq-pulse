@@ -68,6 +68,9 @@ def test_staggered_idle_fixture_matches_python():
     expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
     actual = json.loads(json.dumps(list(fixture()), allow_nan=False))
     for observed, reference in zip(actual, expected, strict=True):
+        # The writer records the installed build version in each system.
+        assert observed["system"].pop("written_by").startswith("cudaq-pulse ")
+        assert reference["system"].pop("written_by").startswith("cudaq-pulse ")
         for rate, saved in zip(observed.pop("rates"), reference.pop("rates"), strict=True):
             assert rate[:2] == saved[:2]
             if saved[2] is None:
