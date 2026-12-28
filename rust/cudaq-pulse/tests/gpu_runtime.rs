@@ -98,13 +98,12 @@ fn missing_gpu_support_displays_like_python() {
         return;
     }
 
-    let runtime = cudaq_pulse::runtime::require_gpu_runtime();
-    let Err(error @ GpuRuntimeError::SupportNotBuilt(_)) = runtime else {
-        assert!(
-            !cfg!(target_os = "macos"),
-            "expected a compiler-only runtime: {runtime:?}"
-        );
-        return;
+    let error = match cudaq_pulse::runtime::require_gpu_runtime() {
+        Err(error @ GpuRuntimeError::SupportNotBuilt(_)) => error,
+        #[cfg(target_os = "macos")]
+        other => panic!("expected a compiler-only runtime: {other:?}"),
+        #[cfg(not(target_os = "macos"))]
+        _ => return,
     };
     let oracle = diagnostic_fixture();
     let expected = &oracle["gpu_support_not_built"];
