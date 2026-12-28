@@ -1,104 +1,181 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from "react";
+import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
 import Panel from "../components/common/Panel";
-import { demSource, detectorSupport, memoryCircuitSource, type DetectorRow, type StarterFixture } from "./starterDetectors";
+import { Icon } from "../design/icons";
+import { prefersReducedMotion } from "../design/motion";
+import DetectorHistory from "./qec/DetectorHistory";
+import { injectFaults, nextInjectedPauli, noInjectedFaults, type InjectedFaults } from "./qec/geometry";
+import QecLattice, { QecLegend } from "./qec/QecLattice";
+import RoundTransport, { roundInterval } from "./qec/RoundTransport";
+import "./qec/qec.css";
+import { demSource, detectorSupport, memoryCircuitSource, type StarterFixture } from "./starterDetectors";
 
-const muted = "text-xs text-[var(--muted)]";
-const link = "text-[var(--accent)] underline underline-offset-2";
-const control = "rounded border border-[var(--border)] px-2 py-1.5 text-xs hover:border-[var(--accent)]";
+const muted = "text-xs text-[var(--pl-fg-muted)]";
+const link = "text-[var(--pl-accent-fg)] underline underline-offset-2";
 
 function EventBit({ bit }: { bit: 0 | 1 }) {
-  return <span className={`inline-flex items-center whitespace-nowrap rounded border px-2 py-0.5 font-mono text-xs ${
-    bit ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"
-  }`}>{bit}<span className="sr-only sm:not-sr-only sm:ml-1">· {bit === 1 ? "Event" : "No event"}</span></span>;
-}
-
-function DetectorGraph({ fixture, rows, selected, select }: {
-  fixture: StarterFixture; rows: DetectorRow[]; selected: DetectorRow; select: (id: string) => void;
-}) {
-  const { check } = selected;
-  return <div className="space-y-2">
-    <h3 className="text-xs font-semibold">Stabilizer support</h3>
-    <div className="relative aspect-[3/2] min-h-[180px] w-full rounded-md border border-[var(--border)] bg-[var(--bg)] sm:aspect-[4/3] sm:min-h-[210px]"
-      role="group" aria-label="Stabilizer support diagram">
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
-        {check.support.map(qubit => {
-          const [x, y] = fixture.qubits[qubit];
-          return <line key={qubit} x1={check.position[0]} y1={check.position[1]} x2={x} y2={y}
-            stroke="var(--accent)" strokeWidth="1.4" vectorEffect="non-scaling-stroke" />;
-        })}
-      </svg>
-      {fixture.qubits.map(([x, y], index) => {
-        const active = check.support.includes(index);
-        return <span key={index} className={`absolute grid h-6 w-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border bg-[var(--panel)] font-mono text-[10px] sm:h-7 sm:w-7 sm:text-xs ${
-          active ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"
-        }`} style={{ left: `${x}%`, top: `${y}%` }} aria-label={`Data qubit ${index}${active ? " in this check" : ""}`}>q{index}</span>;
-      })}
-      {rows.map(row => {
-        const [x, y] = row.check.position;
-        const active = row.check.id === check.id;
-        return <button type="button" key={row.check.id} aria-label={`Select check ${row.check.id} on diagram`}
-          aria-pressed={active} onClick={() => select(row.check.id)}
-          className={`absolute grid h-7 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded border font-mono text-xs ${
-            active ? "border-[var(--accent)] bg-[var(--accent)] font-bold text-black" : row.detector
-              ? "border-[var(--accent)] bg-[var(--bg)] text-[var(--accent)]" : "border-[var(--border)] bg-[var(--panel)] hover:border-[var(--accent)]"
-          }`} style={{ left: `${x}%`, top: `${y}%` }}>{row.check.id}</button>;
-      })}
-    </div>
-  </div>;
+  return <span className={`qec-event${bit ? " is-event" : ""}`}>{bit}<span className="sr-only sm:not-sr-only sm:ml-1">· {bit === 1 ? "Event" : "No event"}</span></span>;
 }
 
 export default function StarterDetectorPanel({ fixture }: { fixture: StarterFixture }) {
   const [roundIndex, setRound] = useState(1);
   const [selection, setSelection] = useState<string>();
-  const round = fixture.rounds[roundIndex];
-  const selected = round.rows.find(row => row.check.id === selection) ?? round.rows.find(row => row.detector) ?? round.rows[0];
-  const eventCount = round.rows.filter(row => row.detector).length;
+  const [hovered, setHovered] = useState<string>();
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [pop, setPop] = useState(false);
+  const [faultMode, setFaultMode] = useState(false);
+  const [userFaults, setUserFaults] = useState<InjectedFaults & { fixture?: StarterFixture }>(noInjectedFaults);
+  const faultHint = useId();
+  const injectedNote = useId();
+  const last = fixture.rounds.length - 1;
+  const recorded = fixture.rounds[roundIndex];
+  const injected = userFaults.fixture === fixture ? userFaults : noInjectedFaults;
+  const hasInjected = injected.data.size > 0 || injected.readout.size > 0;
+  const rows = useMemo(() => injectFaults(recorded.rows, injected), [recorded, injected]);
+  const round = hasInjected ? { ...recorded, rows } : recorded;
+  const rounds = hasInjected ? fixture.rounds.map((item, index) => index === roundIndex ? round : item) : fixture.rounds;
+  const changed = new Set(rows.filter((row, index) => row.syndrome !== recorded.rows[index].syndrome).map(row => row.check.id));
+  const selected = rows.find(row => row.check.id === selection) ?? rows.find(row => row.detector) ?? rows[0];
+  const eventCount = rows.filter(row => row.detector).length;
+  const injectedSummary = [
+    ...[...injected.data].sort(([a], [b]) => a - b).map(([qubit, pauli]) => `${pauli} on q${qubit}`),
+    ...[...injected.readout].sort().map(check => `readout flip on ${check}`),
+  ].join(" · ");
 
-  return <section id="detector-examples" className="min-w-0 scroll-mt-24" aria-label="Simulated detector examples">
-    <Panel title={`Detector examples · ${fixture.name}`} actions={<span className="rounded border border-[var(--border)] px-2 py-0.5 text-xs">Simulated</span>}>
-      <div className="min-w-0 space-y-3 text-xs">
+  function updateFaults(change: (faults: InjectedFaults) => InjectedFaults) {
+    setUserFaults(current => ({ ...change(current.fixture === fixture ? current : noInjectedFaults), fixture }));
+  }
+
+  function cycleDataFault(qubit: number) {
+    updateFaults(({ data, readout }) => {
+      const next = new Map(data);
+      const pauli = nextInjectedPauli(next.get(qubit));
+      if (pauli) next.set(qubit, pauli);
+      else next.delete(qubit);
+      return { data: next, readout };
+    });
+  }
+
+  function toggleReadoutFault(check: string) {
+    updateFaults(({ data, readout }) => {
+      const next = new Set(readout);
+      if (!next.delete(check)) next.add(check);
+      return { data, readout: next };
+    });
+  }
+
+  function go(index: number) {
+    const next = Math.max(0, Math.min(last, index));
+    if (next === roundIndex) return;
+    setPop(!prefersReducedMotion());
+    setRound(next);
+  }
+
+  function togglePlay() {
+    if (playing) return setPlaying(false);
+    if (roundIndex >= last) go(0);
+    setPlaying(true);
+  }
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setTimeout(() => {
+      setPop(!prefersReducedMotion());
+      setRound(Math.min(last, roundIndex + 1));
+      if (roundIndex + 1 >= last) setPlaying(false);
+    }, roundInterval / speed);
+    return () => window.clearTimeout(timer);
+  }, [last, playing, roundIndex, speed]);
+
+  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("input, select, textarea, [contenteditable='true']")) return;
+    const actions: Record<string, () => void> = {
+      ArrowLeft: () => go(roundIndex - 1), ArrowRight: () => go(roundIndex + 1), Home: () => go(0), End: () => go(last),
+    };
+    if (event.key === " " && !target.closest("button, a, summary, [role='button']")) actions[" "] = togglePlay;
+    const action = actions[event.key];
+    if (!action) return;
+    event.preventDefault();
+    action();
+  }
+
+  return <section id="detector-examples" className="qec min-w-0 scroll-mt-24" aria-label="Simulated detector examples" onKeyDown={onKeyDown}>
+    <Panel title={`Detector examples · ${fixture.name}`} actions={<span className="pl-badge">Simulated</span>}>
+      <div className="min-w-0 space-y-4 text-xs">
         <div className="space-y-1">
           <h3 className="text-sm font-semibold">{fixture.experiment}</h3>
-          <p className="text-[var(--muted)]">{fixture.description}</p>
+          <p className="text-[var(--pl-fg-muted)]">{fixture.description}</p>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Simulation round">
-            {fixture.rounds.map((item, index) => <button className={`${control} ${index === roundIndex ? "border-[var(--accent)] text-[var(--accent)]" : ""}`}
-              key={item.number} type="button" aria-pressed={index === roundIndex}
-              onClick={() => { setRound(index); setSelection(undefined); }}>Round {item.number}</button>)}
+          <div className="pl-segmented" role="group" aria-label="Simulation round">
+            {fixture.rounds.map((item, index) => <button key={item.number} type="button" aria-pressed={index === roundIndex}
+              onClick={() => { go(index); setSelection(undefined); }}>Round {item.number}</button>)}
           </div>
-          <span role="status" className={muted}>{round.label} · {eventCount} detector {eventCount === 1 ? "event" : "events"}</span>
+          <span role="status" className={muted}>
+            {round.label}{hasInjected ? " + user-injected faults" : ""} · {eventCount} detector {eventCount === 1 ? "event" : "events"}
+          </span>
+          <div className="qec-faults">
+            <button type="button" className="pl-button pl-button--sm qec-fault-toggle" aria-pressed={faultMode}
+              onClick={() => setFaultMode(on => !on)}>
+              <Icon name="alert" size={13} aria-hidden="true" />Inject faults
+            </button>
+            {(faultMode || hasInjected) && <button type="button" className="pl-button pl-button--sm pl-button--quiet" disabled={!hasInjected}
+              onClick={() => updateFaults(() => noInjectedFaults)}>Clear faults</button>}
+          </div>
         </div>
+        {faultMode && <p id={faultHint} className="qec-fault-hint">
+          Fault injection is on. Activate a data qubit to cycle its Pauli fault X → Z → Y → none, or a check to toggle a readout fault.
+        </p>}
+        {hasInjected && <p id={injectedNote} className="qec-injected-note">
+          <strong>User-injected</strong>, not part of the recorded example. Applied to Round {round.number}: {injectedSummary}.
+        </p>}
 
-        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(15rem,36%)_minmax(0,1fr)]">
-          <DetectorGraph fixture={fixture} rows={round.rows} selected={selected} select={setSelection} />
-          <div className="min-w-0 space-y-3">
-            <div className="overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg)]">
-              <table aria-label="Simulated detector syndromes" className="w-full text-left">
-                <thead className="bg-[var(--panel)] text-[var(--muted)]">
-                  <tr>{["Check", "Pauli support", "Prior", "Syndrome", "Detector"].map(title =>
-                    <th key={title} scope="col" className={`whitespace-nowrap px-2 py-2 font-medium ${title === "Pauli support" ? "hidden sm:table-cell" : ""}`}>
-                      {title}
-                    </th>)}</tr>
-                </thead>
-                <tbody>{round.rows.map(row => <tr key={row.check.id} className={`border-t border-[var(--border)] ${
-                  row === selected ? "bg-[var(--panel)]" : ""
-                }`}>
-                  <th scope="row" className="px-2 py-1.5 font-normal">
-                    <button type="button" aria-label={`Inspect check ${row.check.id}`} aria-pressed={row === selected}
-                      onClick={() => setSelection(row.check.id)} className={`${control} font-mono ${row === selected ? "border-[var(--accent)] text-[var(--accent)]" : ""}`}>{row.check.id}</button>
-                  </th>
-                  <td className="hidden px-2 py-1.5 font-mono sm:table-cell">{detectorSupport(row.check)}</td>
-                  <td className="px-2 py-1.5 font-mono tabular-nums">{row.previous}</td>
-                  <td className="px-2 py-1.5 font-mono tabular-nums">{row.syndrome}</td>
-                  <td className="px-2 py-1.5"><EventBit bit={row.detector} /></td>
-                </tr>)}</tbody>
-              </table>
+        <RoundTransport rounds={rounds} index={roundIndex} go={go} playing={playing} togglePlay={togglePlay}
+          speed={speed} setSpeed={setSpeed} />
+
+        <div className="qec-layout">
+          <div className="qec-layout__lattice space-y-2">
+            <h3 className="qec-subhead">Stabilizer support</h3>
+            <QecLattice fixture={fixture} roundIndex={roundIndex} rows={rows} selected={selected.check.id} hovered={hovered}
+              pop={pop} select={setSelection} hover={setHovered} faultMode={faultMode} injected={injected} faultHint={faultHint}
+              cycleDataFault={cycleDataFault} toggleReadoutFault={toggleReadoutFault} />
+            <QecLegend injected={faultMode || hasInjected} />
+          </div>
+          <div className="qec-layout__data min-w-0 space-y-4">
+            <DetectorHistory fixture={hasInjected ? { ...fixture, rounds } : fixture} roundIndex={roundIndex} selected={selected.check.id}
+              hovered={hovered} hover={setHovered} choose={(index, check) => { go(index); setSelection(check); }}
+              injected={changed} injectedNote={hasInjected ? injectedNote : undefined} />
+            <div className="space-y-2">
+              <h3 className="qec-subhead">Round {round.number} syndromes{hasInjected ? " · with user-injected faults" : ""}</h3>
+              <div className="qec-table-wrap">
+                <table aria-label="Simulated detector syndromes" className="qec-table">
+                  <thead>
+                    <tr>{["Check", "Pauli support", "Prior", "Syndrome", "Detector"].map(title =>
+                      <th key={title} scope="col" className={title === "Pauli support" ? "hidden sm:table-cell" : undefined}>{title}</th>)}</tr>
+                  </thead>
+                  <tbody>{rows.map(row => <tr key={row.check.id}
+                    className={`${row === selected ? "is-selected" : ""}${row.check.id === hovered ? " is-hovered" : ""}`}
+                    onMouseEnter={() => setHovered(row.check.id)} onMouseLeave={() => setHovered(undefined)}>
+                    <th scope="row">
+                      <button type="button" aria-label={`Inspect check ${row.check.id}`} aria-pressed={row === selected}
+                        onClick={() => setSelection(row.check.id)}
+                        className={`qec-check-button qec-basis qec-basis--${row.check.basis.toLowerCase()}`}>{row.check.id}</button>
+                      {changed.has(row.check.id) && <span className="qec-injected-tag">Injected</span>}
+                    </th>
+                    <td className="hidden font-mono sm:table-cell">{detectorSupport(row.check)}</td>
+                    <td className="font-mono">{row.previous}</td>
+                    <td className="font-mono">{row.syndrome}</td>
+                    <td><EventBit bit={row.detector} /></td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
             </div>
-            <dl aria-label="Selected simulated detector" className="grid grid-cols-1 gap-2 rounded-md border border-[var(--border)] p-2.5 sm:grid-cols-2">
+            <dl aria-label="Selected simulated detector" className="qec-selected">
               <div>
                 <dt className={muted}>Selected check</dt>
                 <dd className="mt-1 font-mono">{selected.check.id} · {detectorSupport(selected.check)}</dd>
@@ -111,8 +188,8 @@ export default function StarterDetectorPanel({ fixture }: { fixture: StarterFixt
           </div>
         </div>
 
-        <details className="space-y-2 rounded-md border border-[var(--border)] px-3 py-2">
-          <summary className="cursor-pointer font-semibold">CUDA-Q QEC detector definitions</summary>
+        <details className="qec-details">
+          <summary className="font-semibold">CUDA-Q QEC detector definitions</summary>
           <p className={muted}>This deterministic parity model starts with a zero reference syndrome and applies the faults listed for each round. Check labels identify rows in this example. A detector fires when a check changes between consecutive outcomes. CUDA-Q QEC’s memory circuit also defines preparation and readout boundaries for the matching basis.</p>
           <p className={muted}>The stock check supports come from <code className="break-all">cudaq_qec.{fixture.code}</code>. For circuit-level noise, <code>dem_from_memory_circuit()</code> builds a <code>DetectorErrorModel</code> relating faults to detector events and logical observables.</p>
           <ul className="flex flex-wrap gap-x-3 gap-y-1">

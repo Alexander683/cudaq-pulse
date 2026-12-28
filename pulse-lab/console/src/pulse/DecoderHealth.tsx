@@ -19,10 +19,12 @@ import {
 } from "./decoderData";
 import { rpc, scopedUrl } from "./rpc";
 
-const muted = "text-[var(--muted)]";
-const input = "h-8 w-full min-w-0 rounded border border-[var(--border)] bg-[var(--bg)] px-2 text-xs";
-const button = "h-8 rounded border border-[var(--border)] px-2 text-xs hover:border-[var(--accent)] disabled:opacity-50";
-const link = "text-[var(--accent)] underline underline-offset-2";
+const muted = "text-[var(--pl-fg-muted)]";
+const input = "h-8 w-full min-w-0 rounded border border-[var(--pl-line)] bg-[var(--pl-surface-2)] px-2 text-xs";
+const button = "pl-button";
+const link = "text-[var(--pl-accent-fg)] underline underline-offset-2";
+const card = "min-w-0 bg-[var(--pl-surface-1)] p-3";
+const cardTitle = "pl-eyebrow";
 const pageSize = 20;
 
 const message = (error: unknown) => error instanceof Error ? error.message : formatValue(record(error).message ?? error);
@@ -45,8 +47,8 @@ function runLabel(run: RecordedRun) {
 }
 
 function callOutcome(call: DecoderCall) {
-  if (call.inTime === true) return <span className="text-[var(--accent)]">On time</span>;
-  if (call.inTime === false) return <span className="text-[var(--danger)]">Late</span>;
+  if (call.inTime === true) return <span className="pl-chip pl-chip--succeeded">On time</span>;
+  if (call.inTime === false) return <span className="pl-chip pl-chip--failed">Late</span>;
   return <span className={muted}>Unreported</span>;
 }
 
@@ -57,13 +59,13 @@ function FeedbackTable({ calls }: { calls: DecoderCall[] }) {
   const visible = calls.slice(pageSize * visiblePage, pageSize * (visiblePage + 1));
   const hasBranches = calls.some(call => call.branchIndex !== undefined);
   return <div className="space-y-2">
-    <div className="max-h-[28rem] overflow-auto rounded border border-[var(--border)] bg-[var(--bg)]">
-      <table aria-label="Decoder feedback records" className="w-full min-w-[38rem] text-left text-xs">
-        <thead className="sticky top-0 bg-[var(--panel)] text-[var(--muted)]">
+    <div className="max-h-[28rem] overflow-auto rounded-md border border-[var(--pl-line)] bg-[var(--pl-surface-1)]">
+      <table aria-label="Decoder feedback records" className="w-full min-w-[38rem] text-left text-xs tabular-nums">
+        <thead className="sticky top-0 bg-[var(--pl-surface-2)] text-[var(--pl-fg-muted)]">
           <tr>{["Function", ...(hasBranches ? ["Branch"] : []), "Started (ns)", "Latency (ns)", "Deadline (ns)", "Outcome", "Input / answer"].map(title =>
             <th key={title} scope="col" className="whitespace-nowrap px-2 py-2 font-medium">{title}</th>)}</tr>
         </thead>
-        <tbody>{visible.map((call, index) => <tr key={index} className="border-t border-[var(--border)] align-top">
+        <tbody>{visible.map((call, index) => <tr key={index} className="border-t border-[var(--pl-line)] align-top hover:bg-[var(--pl-surface-2)]">
           <th scope="row" className="max-w-52 break-all px-2 py-2 font-mono font-medium">{call.name}</th>
           {hasBranches && <td className="whitespace-nowrap px-2 py-2 font-mono">
             {call.branchIndex === undefined ? "—" : `#${call.branchIndex + 1}`}
@@ -85,9 +87,9 @@ function FeedbackTable({ calls }: { calls: DecoderCall[] }) {
       </table>
     </div>
     {pageCount > 1 && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <button type="button" className={button} disabled={!visiblePage} onClick={() => setPage(visiblePage - 1)}>Previous</button>
-      <span className={muted}>{visiblePage * pageSize + 1}–{visiblePage * pageSize + visible.length} of {calls.length}</span>
-      <button type="button" className={button} disabled={visiblePage >= pageCount - 1} onClick={() => setPage(visiblePage + 1)}>Next</button>
+      <button type="button" className={`${button} pl-button--sm`} disabled={!visiblePage} onClick={() => setPage(visiblePage - 1)}>Previous</button>
+      <span className={`${muted} tabular-nums`}>{visiblePage * pageSize + 1}–{visiblePage * pageSize + visible.length} of {calls.length}</span>
+      <button type="button" className={`${button} pl-button--sm`} disabled={visiblePage >= pageCount - 1} onClick={() => setPage(visiblePage + 1)}>Next</button>
     </div>}
   </div>;
 }
@@ -234,14 +236,19 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
 
   return <div className="min-w-0 space-y-3">
     <div id="decoder" className="scroll-mt-24 space-y-3">
-      <h1 className="text-lg font-black tracking-tight">Decoder health</h1>
+      <header className="pl-page-head">
+        <div className="min-w-0">
+          <h1 className="pl-page-head__title">Decoder health</h1>
+          <p className="pl-page-head__lede">Detector events and recorded decoder telemetry, one run and point at a time.</p>
+        </div>
+      </header>
       {discoverDefault && !search.has("point") && <QecMemoryPanel key={starter ?? "workspace"} starter={starter}
         workspaceRevision={workspaceRevision} onInterpreterSettings={onInterpreterSettings} />}
       {fixture && <StarterDetectorPanel key={fixture.name} fixture={fixture} />}
-      {discoverDefault && <h2 className="pt-2 text-sm font-semibold">Recorded runs</h2>}
-      <div className="flex flex-wrap items-end gap-2 rounded border border-[var(--border)] bg-[var(--panel)] p-2.5">
+      {discoverDefault && <h2 className="pl-section-title pt-2">Recorded runs</h2>}
+      <div className="flex flex-wrap items-end gap-2 rounded-md border border-[var(--pl-line)] bg-[var(--pl-surface-1)] p-2.5">
         <label className={`min-w-0 grow basis-64 space-y-1 text-xs ${muted}`}>Run
-          <select aria-label="Run" className={`${input} block text-[var(--text)]`} value={runId ?? ""}
+          <select aria-label="Run" className={`${input} block text-[var(--pl-fg)]`} value={runId ?? ""}
             disabled={!runs.length} onChange={event => chooseRun(event.target.value)}>
             {!runId && <option value="">{listing ? "No recorded runs" : "Loading runs…"}</option>}
             {runId && !runs.some(item => item.id === runId) && <option value={runId}>{run ? runLabel(run) : runId}</option>}
@@ -249,7 +256,7 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
           </select>
         </label>
         <label className={`min-w-0 grow basis-40 space-y-1 text-xs ${muted}`}>Point
-          <select aria-label="Point" className={`${input} block text-[var(--text)]`} value={index ?? ""}
+          <select aria-label="Point" className={`${input} block text-[var(--pl-fg)]`} value={index ?? ""}
             disabled={!points.length} onChange={event => choosePoint(event.target.value)}>
             {index === undefined && <option value="">{points.length ? "Choose a recorded point" : "No recorded points"}</option>}
             {points.map(item => <option key={item.index} value={item.index}>{pointLabel(item)}</option>)}
@@ -257,34 +264,37 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
         </label>
         <button className={button} type="button" onClick={() => refresh(value => value + 1)}>Refresh</button>
       </div>
-      {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
+      {error && <p role="alert" className="text-xs text-[var(--pl-danger-fg)]">{error}</p>}
       {waiting && !error && <p role="status" className={`text-xs ${muted}`}>Loading recorded decoder data…</p>}
-      {!waiting && !error && !runs.length && !runId && <p className={`text-sm ${muted}`}>No experiment runs are recorded in this project.</p>}
+      {!waiting && !error && !runs.length && !runId && <div className="pl-empty">
+        <p className="pl-empty__title">No experiment runs are recorded in this project.</p>
+        <p>Decoder telemetry appears here after a run records feedback calls or decoder metrics.</p>
+      </div>}
       {run && requestedPoint !== null && index === undefined && (
         <p role="status" className={`text-xs ${muted}`}>The requested point has no recorded result. Choose another point to inspect it.</p>
       )}
-      {run && <dl className="grid grid-cols-1 gap-px rounded border border-[var(--border)] bg-[var(--border)] sm:grid-cols-3">
-        <div className="min-w-0 bg-[var(--panel)] p-3">
-          <dt className={`text-xs ${muted}`}>Run status</dt>
+      {run && <dl className="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-[var(--pl-line)] bg-[var(--pl-line)] shadow-sm sm:grid-cols-3">
+        <div className={card}>
+          <dt className={cardTitle}>Run status</dt>
           <dd className="mt-1 text-sm font-semibold">{statusLabel(run.status)}</dd>
           <dd className={`mt-1 break-words text-xs ${muted}`}>
             {[mode, run.execution?.backend === "simulator" ? undefined : run.execution?.backend, run.recipe?.target].filter(Boolean).join(" · ")}
           </dd>
         </div>
-        <div className="min-w-0 bg-[var(--panel)] p-3">
-          <dt className={`text-xs ${muted}`}>Deadline outcomes</dt>
-          <dd className={`mt-1 text-sm font-semibold ${summary.late ? "text-[var(--danger)]" : ""}`}>
+        <div className={card}>
+          <dt className={cardTitle}>Deadline outcomes</dt>
+          <dd className={`mt-1 text-sm font-semibold tabular-nums ${summary.late ? "text-[var(--pl-danger-fg)]" : ""}`}>
             {summary.onTime || summary.late ? `${summary.onTime} on time · ${summary.late} late` : "Unreported"}
           </dd>
           {calls.length > 0 && <dd className={`mt-1 text-xs ${muted}`}>{summary.unknown} unreported</dd>}
         </div>
-        <div className="min-w-0 bg-[var(--panel)] p-3">
-          <dt className={`text-xs ${muted}`}>Median recorded latency</dt>
-          <dd className="mt-1 text-sm font-semibold">{summary.median === undefined ? "Unreported" : ns(summary.median)}</dd>
+        <div className={card}>
+          <dt className={cardTitle}>Median recorded latency</dt>
+          <dd className="mt-1 text-sm font-semibold tabular-nums">{summary.median === undefined ? "Unreported" : ns(summary.median)}</dd>
           {summary.latencyCount > 0 && <dd className={`mt-1 text-xs ${muted}`}>{summary.latencyCount} timed feedback records</dd>}
         </div>
       </dl>}
-      {run?.error !== undefined && <p role="alert" className="break-words text-xs text-[var(--danger)]">{message(run.error)}</p>}
+      {run?.error !== undefined && <p role="alert" className="break-words text-xs text-[var(--pl-danger-fg)]">{message(run.error)}</p>}
     </div>
 
     <div className="grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(15rem,23%)]">
@@ -296,7 +306,7 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
             {evidence?.report?.status && <p className="break-words text-xs">
               <strong>{evidence.report.decoder ?? "Decoder"}</strong> · {evidence.report.status}
             </p>}
-            {metrics.size > 0 && <dl className="grid gap-2 border-b border-[var(--border)] pb-3 sm:grid-cols-2 lg:grid-cols-3">
+            {metrics.size > 0 && <dl className="grid gap-2 border-b border-[var(--pl-line)] pb-3 sm:grid-cols-2 lg:grid-cols-3">
               {[...metrics].map(([name, value]) => <div key={name} className="min-w-0 text-xs">
                 <dt className={`break-all ${muted}`}>{name}</dt><dd className="font-mono">{formatValue(value)}</dd>
               </div>)}
@@ -309,10 +319,10 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
                 Showing {previewBranches.length} of {point?.branch_count} recorded branches.
               </p>}
               <FeedbackTable key={pointKey} calls={calls} />
-            </> : !waiting && <p className={`text-xs ${muted}`}>
+            </> : !waiting && <div className="pl-empty"><p>
               {!point ? "Select a run with a recorded point." : metrics.size > 0 || evidence?.report?.status
                 ? "This point has no call-level records." : "This point contains no named decoder feedback or decoder metrics."}
-            </p>}
+            </p></div>}
             {readoutMapping !== undefined && runId && point && run?.status === "succeeded" &&
               <RecordedDetectorRounds key={`readouts:${pointKey}:${revision}`} run={runId} point={point.index}
                 mapping={readoutMapping} hasShots={hasShots} pointMeasurements={point.measurements} />}
@@ -331,7 +341,7 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
                 {artifactIndex === undefined ? "Run telemetry · " + name : isDecoderArtifact(name) ? "Decoder telemetry · " + name : artifactLabel(name)}
               </a>
             </li>)}
-          </ul> : <p className={`text-xs ${muted}`}>No artifacts for the selected point.</p>}
+          </ul> : <div className="pl-empty"><p>No artifacts for the selected point.</p></div>}
         </Panel>
       </div>
     </div>
