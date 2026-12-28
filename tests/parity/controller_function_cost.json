@@ -1342,6 +1342,16 @@
       "readout_latency_cycles": 0,
       "reference_clock_ghz": null
     },
+    "controllers": [
+      [
+        0,
+        "MixedBoard",
+        [
+          0
+        ]
+      ]
+    ],
+    "display": "Controller usage: over limits\ncontroller 0 (MixedBoard), processor 0 at 0.05 GHz (links: controller)\n  in all: ops 10 / 9, state 56 / 39 B, calls per shot 2 / 1, bytes per shot 128 / 127, at once 2 / 1\n  function                           ops       state B     compute / budget calls\n  accumulate               10 / 7 unrolled       40 / 35         400 / 240 ns     1\n  dynamic                          0 / 7       16 / 35           0 / 240 ns     1\nLinks, per shot\n  link        calls     slots largest B   bytes\n  controller      2    2/1      32/31       128\nExceeds:\n  link 'controller' holds 2 requests at once; it has 1 slots: 1 requests over\n  link 'controller' carries a 32-byte message; its slots hold 31: 1 bytes over\n  accumulate uses mul (double line 19), which processors[0] of controllers[0] (MixedBoard) does not support\n  accumulate uses compare (accumulate line 27), which processors[0] of controllers[0] (MixedBoard) does not support\n  accumulate holds 10 operations with its loops unrolled (processors[0] of controllers[0] (MixedBoard) does not support 'loop'); processors[0] of controllers[0] (MixedBoard) holds 7 per function (max_ops_per_function): 3 operations over\n  accumulate needs 40 bytes of state (arguments, results and 3 locals); processors[0] of controllers[0] (MixedBoard) holds 35 per function (max_state_bytes_per_function): 5 bytes over\n  accumulate computes for about 400 ns on processors[0] of controllers[0] (MixedBoard) (20 cycles on its longest path), beyond its max_latency_ns=240: 160 ns over\n  dynamic is not fixed-cost, which processors[0] of controllers[0] (MixedBoard) runs only: dynamic line 36: a while loop (its trip count is not fixed); dynamic line 38: a while loop (its trip count is not fixed); dynamic line 40: a while loop (its trip count is not fixed); dynamic line 42: a while loop (its trip count is not fixed) (and 2 more)\n  processors[0] of controllers[0] (MixedBoard): its classical functions hold 10 operations; it holds 9 in all (max_ops_total): 1 operations over\n  processors[0] of controllers[0] (MixedBoard): its classical functions hold 56 bytes of state; it holds 39 in all (max_state_bytes_total): 17 bytes over\n  processors[0] of controllers[0] (MixedBoard): one shot makes 2 calls to it; it takes 1 (max_calls_per_shot): 1 calls over\n  processors[0] of controllers[0] (MixedBoard): one shot's requests and answers to it take 128 bytes; it takes 127 (max_bytes_per_shot): 1 bytes over\n  processors[0] of controllers[0] (MixedBoard): 2 calls compute on it at once; it computes 1 (max_concurrent_calls): 1 calls over",
     "exceeded": [
       {
         "limit": "slots",
@@ -1440,6 +1450,56 @@
       "processors[0] of controllers[0] (MixedBoard): one shot makes 2 calls to it; it takes 1 (max_calls_per_shot): 1 calls over",
       "processors[0] of controllers[0] (MixedBoard): one shot's requests and answers to it take 128 bytes; it takes 127 (max_bytes_per_shot): 1 bytes over",
       "processors[0] of controllers[0] (MixedBoard): 2 calls compute on it at once; it computes 1 (max_concurrent_calls): 1 calls over"
-    ]
+    ],
+    "without_processors": {
+      "control_system": {
+        "controllers": [],
+        "drive_lanes": 4,
+        "line_owners": [],
+        "line_switch_penalty_cycles": 0,
+        "links": [
+          {
+            "bytes_per_ns": 0.0,
+            "controllers": null,
+            "dispatch_keys": {},
+            "feedback_ns": 0.0,
+            "fixed_ns": 0.0,
+            "id": 0,
+            "name": "controller",
+            "per_controller": false,
+            "slot_bytes": 32,
+            "slots": 2
+          }
+        ],
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "native": {
+          "controllers": [],
+          "lines": [],
+          "links": [
+            [
+              0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              2,
+              32,
+              false,
+              ""
+            ]
+          ],
+          "program_limits": []
+        },
+        "readout_lanes": 2,
+        "readout_latency_cycles": 0,
+        "reference_clock_ghz": null
+      },
+      "display": "Controller usage: within limits\nOff the processors: accumulate, dynamic\nLinks, per shot\n  link        calls     slots largest B   bytes\n  controller      2    2/2      32/32       128",
+      "off_board": [
+        "accumulate",
+        "dynamic"
+      ]
+    }
   }
 }

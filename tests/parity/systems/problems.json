@@ -478,10 +478,10 @@
     "kind": "unsupported"
   },
   {
-    "name": "control_system.controllers",
+    "name": "controller_drive_line_has_two_owners",
     "input": {
       "format": "cudaq-pulse.system/1",
-      "name": "unsupported",
+      "name": "shared_line",
       "qudits": [
         {
           "index": 0,
@@ -493,15 +493,15 @@
       ],
       "control_system": {
         "controllers": [
-          {},
-          {}
+          {"drive_lines": [0]},
+          {"drive_lines": [0]}
         ]
       }
     },
     "paths": [
-      "control_system.controllers"
+      "control_system.controllers[1].drive_lines[0]"
     ],
-    "kind": "unsupported"
+    "kind": "invalid"
   },
   {
     "name": "controller_nonstring_version",

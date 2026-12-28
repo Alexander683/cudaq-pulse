@@ -4,11 +4,16 @@
 //! Controller configuration and resource reports.
 
 pub(crate) mod acquisition;
+mod coupling;
 pub(crate) mod file;
 mod function_cost;
 mod line_display;
 mod lines;
+mod motion;
 mod operation_cost;
+mod processor;
+mod settings;
+mod update_bus;
 mod usage;
 
 use std::fmt;
@@ -16,12 +21,17 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use coupling::{CouplingLine, CouplingLineOptions};
 pub use function_cost::FunctionCost;
 pub use lines::{
     DriveLine, DriveLineOptions, LineError, LineOptions, ReadoutLine, ReadoutReturnDelay,
     ReadoutSource,
 };
+pub use motion::MoveLine;
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
+pub use processor::{Processor, ProcessorError, ProcessorLink};
+pub use settings::{Capability, ControllerSettings, PeerLatency};
+pub use update_bus::{UpdateBus, UpdateBusError};
 pub(crate) use usage::report_usage;
 pub use usage::{
     ControllerProcessors, ControllerUsage, FunctionUsage, LimitExceeded, LinkUsage,

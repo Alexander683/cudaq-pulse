@@ -2,15 +2,100 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, PulseKind, Target,
-    compile, kernel,
+    Argument, CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event,
+    EventKind, EventLayout, LoopMode, Param, PulseKind, Schedule, Target, compile,
+    export::sample_waveform, kernel,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 fn target() -> Target {
     Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn a_quadrillion_rolled_waits_are_indexed_without_expansion() {
+    #[kernel]
+    fn waits() {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        repeat(0..1_000_000_000_000_000_i64, LoopMode::Recorded, {
+            wait(&mut line, 4)?;
+        })?;
+    }
+
+    let target = target();
+    let program = compile(&waits(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let schedule = program.schedule().unwrap();
+    assert_eq!(schedule.len(), 1_000_000_000_000_000);
+    assert!(!schedule.is_empty());
+    for (index, start) in [(0, 0), (7, 28), (schedule.len() - 1, 3_999_999_999_999_996)] {
+        let event = schedule.get(index).unwrap();
+        assert_eq!(event.operation(), Some("wait"));
+        assert_eq!(event.line(), Some(0));
+        assert_eq!(event.qudit(), Some(0));
+        assert_eq!(event.start(), Some(start));
+        assert_eq!(event.duration_cycles(), Some(4));
+    }
+    assert!(schedule.get(schedule.len()).is_none());
+    assert_eq!(
+        schedule.iter().next_back(),
+        schedule.get(schedule.len() - 1)
+    );
+}
+
+#[test]
+fn a_compiled_schedule_uses_the_float_waits_shortest_duration() {
+    #[kernel]
+    fn waited() {
+        let gap = Param::<f64>::new(0, "gap");
+        let q = qudit(0)?;
+        let mut drive_line = drive_line(&q)?;
+        variable_wait(&mut drive_line, gap.expr(), 4, Some(8))?;
+        drive(&mut drive_line, square(16, 0.2)?)?;
+    }
+
+    let target = target();
+    let compiled = compile(&waited(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let schedule = compiled.schedule().unwrap();
+    assert_eq!(schedule.len(), 2);
+    assert_eq!(schedule.get(0).unwrap().duration_cycles(), Some(4));
+    assert_eq!(schedule.get(1).unwrap().start(), Some(4));
+
+    let call = compiled.lower(&[Argument::Float(6.0)]).unwrap();
+    assert!(call.rescheduled());
+    assert_eq!(call.schedule().unwrap().get(1).unwrap().start(), Some(6));
+    assert_eq!(
+        compiled.schedule().unwrap().get(1).unwrap().start(),
+        Some(4)
+    );
+}
+
+#[test]
+fn a_float_waveform_duration_marks_the_call_and_its_cached_schedule() {
+    #[kernel]
+    fn pulse() {
+        let width = Param::<f64>::new(0, "width");
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        let cycles = (width.expr() + 0.5).cast(cudaq_pulse::NumericType::I64);
+        drive(&mut line, square(cycles, 0.2)?)?;
+    }
+
+    let target = target();
+    let compiled = compile(&pulse(&target).unwrap(), &CompileOptions::default()).unwrap();
+    for width in [14.0, 16.0, 16.0] {
+        let call = compiled.lower(&[Argument::Float(width)]).unwrap();
+        assert!(call.rescheduled());
+        assert_eq!(call.duration_cycles().unwrap(), width as i64);
+    }
+    assert_eq!(compiled.cache_info().hits, 1);
 }
 
 #[test]
@@ -142,4 +227,269 @@ fn waits_and_pulses_keep_both_python_branch_arms() {
     assert_eq!((wait.index, wait.start_cycles), (2, Some(32)));
     assert_eq!((positive.index, positive.start_cycles), (3, Some(40)));
     assert_eq!((negative.index, negative.start_cycles), (4, Some(32)));
+}
+
+#[test]
+fn runtime_carrier_detail_includes_native_lines_and_probe_acquisitions() {
+    #[kernel]
+    fn probed() {
+        let q = runtime_qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        drive(&mut d, square(16, 0.1)?)?;
+        sync(&mut d, &mut r)?;
+        let measured = probe(&mut r, square(32, 0.05)?)?;
+        let weights = square_complex(16, 1.0, 0.0)?;
+        acquire(measured, weights, 4, &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]])?;
+    }
+
+    let target = target();
+    let compiled = compile(&probed(&target).unwrap(), &CompileOptions::default()).unwrap();
+    for carrier in [1, 2] {
+        let schedule = compiled.lower_placed(&[], &[carrier]).unwrap();
+        let detail = schedule.detail().unwrap();
+        let lines = detail
+            .controller_lines()
+            .map(|(index, line, frequency)| (index, line.role.as_str(), line.qudit, frequency))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [
+                (
+                    0,
+                    "drive",
+                    Some(carrier),
+                    Some(target.qudit_frequencies_hz()[carrier as usize])
+                ),
+                (
+                    1,
+                    "readout",
+                    Some(carrier),
+                    Some(target.readout_frequencies_hz()[carrier as usize])
+                ),
+            ]
+        );
+        assert_eq!(detail.clock_ghz, target.clock_ghz());
+        let [window] = detail.acquisitions.as_slice() else {
+            panic!("unexpected acquisitions: {:?}", detail.acquisitions);
+        };
+        assert_eq!(window.index, 0);
+        assert_eq!(window.offset_cycles, Some(4));
+        assert_eq!(window.window_start_cycles, Some(20));
+        assert_eq!(window.window_cycles, Some(16));
+        assert_eq!(window.levels, [[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]]);
+        assert_eq!(detail.pulses[window.probe].kind, PulseKind::Probe);
+        assert_eq!(detail.pulses[window.probe].line, Some(1));
+        assert!(detail.waveform(window.weights).is_some());
+    }
+}
+
+#[test]
+fn measured_tone_changes_keep_their_python_conditions_and_frequencies() {
+    #[kernel]
+    fn retuned() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        let bit = readout(&mut r, square(32, 0.05)?)?;
+        sync(&mut r, &mut d)?;
+        if bit {
+            drive(&mut d, square(16, 0.1)?)?;
+            set_frequency(d.tone(), 5.01e9)?;
+        } else {
+            drive(&mut d, square(16, 0.1)?)?;
+            set_frequency(d.tone(), 5.02e9)?;
+        }
+    }
+
+    let detail = compile(
+        &retuned(&target()).unwrap(),
+        &CompileOptions {
+            passes: &[],
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap()
+    .detail()
+    .unwrap();
+    let changes = detail
+        .events()
+        .filter_map(|event| match event {
+            DetailEvent::ToneChange(change) => Some(change),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(changes.len(), 2);
+    for (change, arm, frequency) in [(changes[0], true, 5.01e9), (changes[1], false, 5.02e9)] {
+        assert_eq!(change.change, "set_frequency");
+        assert_eq!(change.frequency_hz, Some(frequency));
+        let [condition] = change.conditions.as_slice() else {
+            panic!("unexpected conditions: {:?}", change.conditions);
+        };
+        assert_eq!((condition.branch, condition.arm), (0, arm));
+        assert_eq!(condition.test, "is_set");
+        assert_eq!(condition.readouts, [0]);
+    }
+}
+
+#[derive(Deserialize)]
+struct PulseReference {
+    qudit: i64,
+    iteration: Vec<i64>,
+    frequency_hz: Option<f64>,
+    phase_rad: Option<f64>,
+    sample_count: usize,
+    first_sample: [f64; 2],
+    last_sample: [f64; 2],
+}
+
+#[derive(Deserialize)]
+struct ViewsReference {
+    schedule: Vec<Value>,
+    pulses: Vec<PulseReference>,
+    synthetic: Vec<Value>,
+}
+
+fn event_fields(event: &Event) -> Value {
+    json!({
+        "kind": event.operation(),
+        "line": event.line(),
+        "qudit": event.qudit().unwrap_or(-1),
+        "start_cycles": event.start_cycles,
+        "duration_cycles": event.duration_cycles(),
+        "start": event.start(),
+        "end": event.end(),
+        "link": event.link(),
+    })
+}
+
+fn check_optional_float(actual: Option<f64>, expected: Option<f64>, tolerance: f64) {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => assert!(
+            (actual - expected).abs() <= tolerance,
+            "expected {expected}, got {actual}, tolerance {tolerance}"
+        ),
+        _ => assert_eq!(actual, expected),
+    }
+}
+
+#[test]
+fn schedule_and_pulse_views_match_python() {
+    #[kernel]
+    fn timeline() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        repeat(0..12, LoopMode::Recorded, {
+            drive(&mut d, square(8, 0.3)?)?;
+            shift_phase(d.tone(), 0.125)?;
+        })?;
+        sync(&mut d, &mut r)?;
+        readout(&mut r, square(16, 0.05)?)?;
+    }
+
+    let expected: ViewsReference = serde_json::from_str(include_str!(
+        "../../../tests/parity/scheduled_event_views.json"
+    ))
+    .unwrap();
+    let program = compile(
+        &timeline(&target()).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let schedule = program.events(100).unwrap();
+    assert_eq!(schedule.layout, EventLayout::Flat);
+    assert_eq!(
+        schedule
+            .root_events()
+            .iter()
+            .map(event_fields)
+            .collect::<Vec<_>>(),
+        expected.schedule
+    );
+    let detail = program.detail().unwrap();
+    assert_eq!(detail.pulses.len(), expected.pulses.len());
+    for (pulse, reference) in detail.pulses.iter().zip(expected.pulses) {
+        assert_eq!(pulse.qudit, Some(reference.qudit));
+        assert_eq!(pulse.iteration, reference.iteration);
+        check_optional_float(pulse.frequency_hz, reference.frequency_hz, 1e-5);
+        check_optional_float(pulse.phase_rad, reference.phase_rad, 1e-12);
+        let waveform = pulse.waveform(&detail).unwrap();
+        let samples = sample_waveform(waveform, pulse.duration_cycles.unwrap(), 1, 1).unwrap();
+        assert_eq!(samples.re.len(), reference.sample_count);
+        assert_eq!(samples.im.len(), reference.sample_count);
+        let last = reference.sample_count - 1;
+        assert_eq!([samples.re[0], samples.im[0]], reference.first_sample);
+        assert_eq!([samples.re[last], samples.im[last]], reference.last_sample);
+    }
+    let events = [
+        ("submit", 3, None, Some(20), Some(4)),
+        ("answer", 3, None, Some(24), Some(0)),
+        ("wait", 5, Some(2), None, None),
+    ];
+    for ((kind, line, qudit, start_cycles, duration_cycles), fields) in
+        events.into_iter().zip(&expected.synthetic)
+    {
+        let event = Event {
+            kind: EventKind::Timed {
+                kind: kind.into(),
+                line,
+                qudit,
+                duration_cycles,
+            },
+            start_cycles,
+            shifts: vec![],
+            subtree_end: 1,
+        };
+        assert_eq!(event_fields(&event), *fields);
+    }
+}
+
+#[test]
+fn recorded_waits_and_pulses_keep_their_python_iteration_coordinates() {
+    #[kernel]
+    fn repeated() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        repeat(0..3, LoopMode::Recorded, {
+            drive(&mut d, square(20, 0.2)?)?;
+            shift_phase(d.tone(), -0.25)?;
+            wait(&mut d, 4)?;
+        })?;
+    }
+
+    let detail = compile(&repeated(&target()).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap()
+        .detail()
+        .unwrap();
+    let mut events = detail.events();
+    for iteration in 0..3 {
+        let Some(DetailEvent::Pulse(pulse)) = events.next() else {
+            panic!("round {iteration} is missing its pulse");
+        };
+        let Some(DetailEvent::Wait(wait)) = events.next() else {
+            panic!("round {iteration} is missing its wait");
+        };
+        assert_eq!(pulse.iteration, [iteration]);
+        assert_eq!(wait.iteration, [iteration]);
+        assert_eq!(pulse.start_cycles, Some(24 * iteration));
+        assert_eq!(wait.start_cycles, Some(24 * iteration + 20));
+        assert_eq!(pulse.phase_rad, Some(-0.25 * iteration as f64));
+    }
+    let Some(DetailEvent::ToneChange(change)) = events.next() else {
+        panic!("the retained loop is missing its final tone change");
+    };
+    assert!(change.iteration.is_empty());
+    assert_eq!(change.start_cycles, Some(68));
+    assert_eq!(change.phase_rad, Some(-0.75));
+    assert!(events.next().is_none());
 }

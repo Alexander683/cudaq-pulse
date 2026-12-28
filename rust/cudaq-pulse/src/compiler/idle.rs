@@ -5,17 +5,110 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     ops::Bound::Excluded,
+    panic::Location,
     sync::Arc,
 };
 
-use super::{CompileError, CompileOptions, Schedule, Scheduled, check_schedule, compile};
+use cudaq_pulse_sys::packed_schema as packed;
+
+use super::{
+    CompileError, CompileOptions, CompiledKernel, Schedule, Scheduled, check_schedule, compile,
+    compile_recorded,
+};
 use crate::{
-    BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, SiteKind,
+    BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
     SiteLineRole, SiteTree, Target,
     exposure::{IdleInterval, fixed_idle_intervals},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
+
+mod rolled;
+
+/// Compile a recorded kernel and retain source sites for its idle-window report.
+///
+/// Use the returned kernel just as with [`compile`]. The site records are
+/// added to a copy of the packed input used for this compilation.
+pub fn compile_for_idle(
+    kernel: &Kernel<'_>,
+    options: &CompileOptions<'_>,
+) -> Result<CompiledKernel, IdleReplacementError> {
+    let recorded = IdleRecording::new(kernel)?;
+    Ok(compile_recorded(kernel, options, Some(recorded))?)
+}
+
+pub(super) struct IdleRecording {
+    words: Vec<i64>,
+    sources: Vec<(usize, &'static Location<'static>)>,
+    sites: IdleSources,
+}
+
+#[derive(Debug)]
+pub(super) struct IdleSources {
+    kernel: &'static str,
+    locations: Vec<&'static Location<'static>>,
+}
+
+impl IdleRecording {
+    fn new(kernel: &Kernel<'_>) -> IdleResult<Self> {
+        let input = kernel.packed_words();
+        let mut result = Self {
+            words: Vec::with_capacity(input.len()),
+            sources: Vec::with_capacity(kernel.sources.len()),
+            sites: IdleSources {
+                kernel: kernel.source_name,
+                locations: Vec::new(),
+            },
+        };
+        let mut copied = 0;
+        for &(offset, location) in &kernel.sources {
+            result.words.extend_from_slice(&input[copied..offset]);
+            result.sources.push((result.words.len(), location));
+            copied = offset;
+            let header = input[offset];
+            let kind = match header & packed::OPCODE_MASK {
+                packed::OP_DRIVE => packed::SITE_KIND_D,
+                packed::OP_READOUT => packed::SITE_KIND_R,
+                packed::OP_WAIT | packed::OP_VARIABLE_WAIT => packed::SITE_KIND_W,
+                packed::OP_SYNC => packed::SITE_KIND_S,
+                packed::OP_SHIFT_PHASE
+                | packed::OP_SET_PHASE
+                | packed::OP_SHIFT_FREQ
+                | packed::OP_SET_FREQ => packed::SITE_KIND_F,
+                _ => continue,
+            };
+            let length =
+                ((header >> packed::PAYLOAD_LEN_SHIFT) & packed::PAYLOAD_LEN_MASK) as usize;
+            copied += if length == packed::EXTENDED_PAYLOAD {
+                2 + input[offset + 1] as usize
+            } else {
+                1 + length
+            };
+            result.words.extend_from_slice(&input[offset..copied]);
+            let site = i32::try_from(result.sites.locations.len())
+                .map_err(|_| BuildError::ValueOverflow)?;
+            packed::write_site(&mut result.words, &[i64::from(site), kind], 0)
+                .map_err(BuildError::Encoding)?;
+            result.sites.locations.push(location);
+        }
+        result.words.extend_from_slice(&input[copied..]);
+        Ok(result)
+    }
+
+    pub(super) fn words(&self) -> &[i64] {
+        &self.words
+    }
+
+    pub(super) fn source_at(&self, word: u64) -> Option<&'static Location<'static>> {
+        let word = usize::try_from(word).ok()?;
+        let index = self.sources.partition_point(|&(offset, _)| offset <= word);
+        Some(self.sources[index.checked_sub(1)?].1)
+    }
+
+    pub(super) fn into_sites(self) -> Arc<IdleSources> {
+        Arc::new(self.sites)
+    }
+}
 
 /// Record a fill using the supplied target, physical carrier, and window length in cycles.
 /// A bare `#[kernel]` function taking `(carrier: i64, window_cycles: i64)` fits this callback.
@@ -132,6 +225,28 @@ pub struct IdleColour {
     pub count: usize,
 }
 
+/// Authored operation that ends an idle interval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IdleBoundary {
+    /// The operation's name, such as `"sync"` or `"drive"`.
+    pub operation: &'static str,
+    /// Where the Rust kernel wrote the operation, when compiled with
+    /// [`compile_for_idle`].
+    pub location: Option<&'static Location<'static>>,
+    /// Recorded kernel whose source has the boundary.
+    pub kernel: Option<&'static str>,
+}
+
+impl fmt::Display for IdleBoundary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}()", self.operation)?;
+        if let Some((location, kernel)) = self.location.zip(self.kernel) {
+            write!(formatter, " at line {} of {kernel}()", location.line())?;
+        }
+        Ok(())
+    }
+}
+
 /// One idle interval reported by a replacement rule.
 #[doc = include_str!("../python_links/compiler/IdleWindow.md")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,6 +260,68 @@ pub struct IdleWindow {
     pub fill_start_cycles: Option<i64>,
     /// The colour of a placed staggered fill.
     pub colour: Option<IdleColour>,
+    /// Operation at the end of this window, when one was scheduled there.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/before.md")]
+    pub before: Option<IdleBoundary>,
+    /// Rust kernel selected to fill the interval, if it was recorded.
+    pub fill_name: Option<&'static str>,
+    rounds: usize,
+}
+
+impl IdleWindow {
+    /// Length of the window in program cycles.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/cycles.md")]
+    pub const fn cycles(&self) -> i64 {
+        self.interval.end_cycles - self.interval.start_cycles
+    }
+
+    /// Number of occurrences represented by the window.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/rounds.md")]
+    pub const fn rounds(&self) -> usize {
+        self.rounds
+    }
+
+    /// Report the fill kernel or the reason the window was left alone.
+    pub fn result(&self) -> String {
+        let fill = self.fill_name.unwrap_or("idle fill");
+        match self.status {
+            IdleWindowStatus::Filled => {
+                let mut description = format!("filled by {fill}()");
+                if let Some(colour) = self.colour {
+                    description.push_str(&format!(", colour {} of {}", colour.index, colour.count));
+                }
+                description
+            }
+            IdleWindowStatus::NoFill => "not filled: the rule has no fill".into(),
+            IdleWindowStatus::Leading => {
+                "left alone: before the qudit's first operation (leading=True fills it)".into()
+            }
+            IdleWindowStatus::Trailing => {
+                "left alone: after the qudit's last operation (trailing=True fills it)".into()
+            }
+            IdleWindowStatus::EmptyFill => format!(
+                "left alone: {fill}() plays no pulse in a window of {} cycles",
+                self.cycles()
+            ),
+            IdleWindowStatus::ReadoutDoesNotFit => {
+                format!("left alone: {fill}() does not fit its readout inside the window")
+            }
+            IdleWindowStatus::ReadoutUnavailable => {
+                format!(
+                    "left alone: {fill}() uses a readout line that is unavailable in the window"
+                )
+            }
+            IdleWindowStatus::ResetRefused => format!(
+                "left alone: {fill}() would change authored timing or violate a controller limit"
+            ),
+            IdleWindowStatus::OtherCarrierBusy(carrier) => {
+                format!("left alone: {fill}() uses qudit {carrier}, which is busy in the window")
+            }
+            IdleWindowStatus::ConflictingFill(carrier) => format!(
+                "left alone: {fill}() shares qudit {carrier}'s drive line with another fill"
+            ),
+        }
+    }
 }
 
 /// The concrete schedule and the windows considered for that call.
@@ -155,6 +332,67 @@ pub struct IdleOutcome {
     /// Candidate intervals and their dispositions.
     #[doc = include_str!("../python_links/compiler/IdleOutcome/windows.md")]
     pub windows: Vec<IdleWindow>,
+}
+
+impl IdleOutcome {
+    /// View the considered windows as a displayable report.
+    pub fn window_report(&self) -> IdleWindows<'_> {
+        IdleWindows(&self.windows)
+    }
+}
+
+/// Display of the idle windows considered in one replacement.
+#[derive(Clone, Copy, Debug)]
+#[doc = include_str!("../python_links/compiler/IdleWindows.md")]
+pub struct IdleWindows<'a>(&'a [IdleWindow]);
+
+impl fmt::Display for IdleWindows<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return formatter.write_str("no idle windows");
+        }
+        let mut table = vec![
+            [
+                "qudit", "start", "end", "cycles", "rounds", "before", "result",
+            ]
+            .map(str::to_owned),
+        ];
+        table.extend(self.0.iter().map(|window| {
+            [
+                window.interval.qudit.to_string(),
+                window.interval.start_cycles.to_string(),
+                window.interval.end_cycles.to_string(),
+                window.cycles().to_string(),
+                window.rounds().to_string(),
+                window.before.map_or_else(
+                    || "the end of the program".into(),
+                    |source| source.to_string(),
+                ),
+                window.result(),
+            ]
+        }));
+        let mut widths = [0; 6];
+        for row in &table {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = (*width).max(cell.chars().count());
+            }
+        }
+        for (line, row) in table.iter().enumerate() {
+            if line > 0 {
+                writeln!(formatter)?;
+            }
+            for (column, &width) in widths.iter().enumerate() {
+                let cell = &row[column];
+                if column < 5 {
+                    write!(formatter, "{cell:>width$}  ")?;
+                } else {
+                    write!(formatter, "{cell:<width$}  ")?;
+                }
+            }
+            formatter.write_str(&row[6])?;
+        }
+        Ok(())
+    }
 }
 
 /// Failure while identifying idle intervals or constructing their fills.
@@ -313,6 +551,19 @@ impl Scheduled {
         }
         let duration = self.duration_cycles()?;
         let authored = self.module.site_tree()?;
+        if staggered.is_none()
+            && rules.iter().all(|rule| rule.fill.is_none())
+            && authored
+                .sites
+                .iter()
+                .any(|site| matches!(site.kind, SiteKind::Loop { .. }))
+        {
+            return rolled::report(self, &authored, duration, min_cycles, |qudit| {
+                qudits
+                    .is_none_or(|selected| selected.contains(&qudit))
+                    .then(|| by_qudit.get(&qudit).copied().unwrap_or(first))
+            });
+        }
         let authored_branches = authored
             .sites
             .iter()
@@ -333,6 +584,7 @@ impl Scheduled {
             .transpose()?;
         let syncs = line_syncs(&authored, SiteLineRole::Drive)?;
         let readout_syncs = line_syncs(&authored, SiteLineRole::Readout)?;
+        let operation_starts = idle_operation_starts(&authored);
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
         let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
@@ -356,7 +608,7 @@ impl Scheduled {
                 .flat_map(|cycles| {
                     cycles.range((Excluded(span.start_cycles), Excluded(span.end_cycles)))
                 })
-                .copied()
+                .map(|(&cycle, _)| cycle)
                 .chain(std::iter::once(span.end_cycles));
             let mut start = span.start_cycles;
             for end in split_points {
@@ -372,10 +624,10 @@ impl Scheduled {
                 let leading = if authored_branches { interval } else { span }.start_cycles == 0;
                 let trailing =
                     if authored_branches { interval } else { span }.end_cycles == duration;
-                let (mut status, mut placement) = match fill {
-                    _ if leading && !rule.leading => (IdleWindowStatus::Leading, None),
-                    _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None),
-                    None => (IdleWindowStatus::NoFill, None),
+                let (mut status, mut placement, fill_name) = match fill {
+                    _ if leading && !rule.leading => (IdleWindowStatus::Leading, None, None),
+                    _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None, None),
+                    None => (IdleWindowStatus::NoFill, None, None),
                     Some(fill) => record(target, interval, rule.align, fill)?,
                 };
                 if let Some(fill) = &placement {
@@ -400,11 +652,19 @@ impl Scheduled {
                         placement = None;
                     }
                 }
+                let boundary = syncs
+                    .get(&span.qudit)
+                    .and_then(|timed| timed.get(&end))
+                    .or_else(|| operation_starts.get(&(span.qudit, end)));
+                let before = boundary.map(|&index| self.idle_boundary(&authored.sites[index]));
                 windows.push(IdleWindow {
                     interval,
                     status,
                     fill_start_cycles: placement.as_ref().map(|fill| fill.start_cycles),
                     colour: placement.as_ref().and(colour),
+                    before,
+                    fill_name,
+                    rounds: 1,
                 });
                 if let Some(fill) = placement {
                     recorded.push((windows.len() - 1, fill));
@@ -444,6 +704,27 @@ impl Scheduled {
         Ok(IdleOutcome { schedule, windows })
     }
 
+    fn idle_boundary(&self, site: &Site) -> IdleBoundary {
+        let operation = match site.operation.as_str() {
+            "drive" => "drive",
+            "readout" => "readout",
+            "probe" => "probe",
+            "wait" => "wait",
+            _ => "sync",
+        };
+        let sources = self.target.idle_sites.as_deref();
+        let location = site
+            .number
+            .and_then(|number| usize::try_from(number).ok())
+            .and_then(|number| sources?.locations.get(number))
+            .copied();
+        IdleBoundary {
+            operation,
+            location,
+            kernel: sources.map(|sources| sources.kernel),
+        }
+    }
+
     fn place_idle_fills(
         &self,
         target: &Target,
@@ -468,6 +749,7 @@ impl Scheduled {
         schedule.module = Arc::new(module);
         schedule.callback_source = None;
         schedule.loaded = None;
+        schedule.compiled_binding = None;
         check_schedule(
             &schedule.module,
             schedule.schedule.readout_latency,
@@ -484,7 +766,7 @@ impl Scheduled {
                 "an idle fill changed the authored schedule",
             ));
         }
-        Ok(schedule)
+        Ok(schedule.apply_instruction_limits()?)
     }
 }
 
@@ -506,7 +788,7 @@ fn claim_fill_lines(
     anchor: IdleInterval,
     fill: &RecordedFill,
     available: &[IdleInterval],
-    syncs: &BTreeMap<i64, BTreeSet<i64>>,
+    syncs: &LineSyncs,
     claims: &mut BTreeMap<i64, Vec<(usize, IdleInterval)>>,
 ) -> Result<(), i64> {
     let mut companions = Vec::with_capacity(fill.other_qudits.len());
@@ -528,10 +810,10 @@ fn claim_fill_lines(
             {
                 return Err(qudit);
             }
-            if let Some(&start) = syncs.range(..=anchor.start_cycles).next_back() {
+            if let Some((&start, _)) = syncs.range(..=anchor.start_cycles).next_back() {
                 span.start_cycles = span.start_cycles.max(start);
             }
-            if let Some(&end) = syncs.range(anchor.end_cycles..).next() {
+            if let Some((&end, _)) = syncs.range(anchor.end_cycles..).next() {
                 span.end_cycles = span.end_cycles.min(end);
             }
         }
@@ -575,22 +857,30 @@ fn reject_shared_fills(
     }
 }
 
-fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<BTreeMap<i64, BTreeSet<i64>>> {
-    let mut by_carrier = BTreeMap::<_, BTreeSet<_>>::new();
+type LineSyncs = BTreeMap<i64, BTreeMap<i64, usize>>;
+
+fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<LineSyncs> {
+    let mut by_carrier = LineSyncs::new();
     let mut ends = vec![0; tree.lines.len()];
-    for site in &tree.sites {
+    for (index, site) in tree.sites.iter().enumerate() {
         if let SiteKind::Sync(lines) = &site.kind {
-            let cycles = lines
-                .iter()
-                .flatten()
-                .map(|&line| ends[line])
-                .max()
-                .unwrap_or(0);
+            let cycles = site.start_cycles.unwrap_or_else(|| {
+                lines
+                    .iter()
+                    .flatten()
+                    .map(|&line| ends[line])
+                    .max()
+                    .unwrap_or(0)
+            });
             for &line in lines.iter().flatten() {
                 ends[line] = cycles;
                 let spec = tree.lines[line];
                 if let Some(qudit) = spec.carrier.filter(|_| spec.role == role) {
-                    by_carrier.entry(qudit).or_default().insert(cycles);
+                    by_carrier
+                        .entry(qudit)
+                        .or_default()
+                        .entry(cycles)
+                        .or_insert(index);
                 }
             }
         } else if let (Some(line), Some(start)) = (site.line, site.start_cycles) {
@@ -605,11 +895,33 @@ fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<BTreeMap<i64, B
     Ok(by_carrier)
 }
 
-fn readout_available(
-    tree: &SiteTree,
-    interval: IdleInterval,
-    syncs: &BTreeMap<i64, BTreeSet<i64>>,
-) -> bool {
+fn idle_operation_starts(tree: &SiteTree) -> BTreeMap<(i64, i64), usize> {
+    let mut result = BTreeMap::new();
+    for (index, site) in tree.sites.iter().enumerate() {
+        let Some(start) = site.start_cycles else {
+            continue;
+        };
+        let line = site.line.and_then(|index| tree.lines.get(index));
+        let tone = match site.operation.as_str() {
+            "wait" if line.is_some_and(|line| line.role == SiteLineRole::Drive) => None,
+            "drive" | "readout" | "probe" => site
+                .tone
+                .and_then(|index| tree.lines.get(index))
+                .filter(|tone| tone.role == SiteLineRole::Drive),
+            _ => continue,
+        };
+        for carrier in [line, tone]
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line.carrier)
+        {
+            result.entry((carrier, start)).or_insert(index);
+        }
+    }
+    result
+}
+
+fn readout_available(tree: &SiteTree, interval: IdleInterval, syncs: &LineSyncs) -> bool {
     if let Some(cycles) = syncs.get(&interval.qudit) {
         return cycles
             .range((
@@ -660,7 +972,7 @@ fn record(
     interval: IdleInterval,
     align: IdleAlign,
     fill: Fill<'_>,
-) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>)> {
+) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>, Option<&'static str>)> {
     let carrier = interval.qudit;
     if carrier < 0 || target.carrier_ids().binary_search(&carrier).is_err() {
         return Err(BuildError::InvalidInput("qudit index is not a physical carrier").into());
@@ -675,6 +987,7 @@ fn record(
             "an idle fill must use its supplied target",
         ));
     }
+    let fill_name = Some(kernel.source_name);
     // Keep the donor's internal symbol independent of the factory's function name.
     kernel.name = Ok(c"idle_fill".to_owned());
     let options = CompileOptions {
@@ -706,7 +1019,7 @@ fn record(
     };
     if fill_duration > length {
         if reads_out {
-            return Ok((IdleWindowStatus::ReadoutDoesNotFit, None));
+            return Ok((IdleWindowStatus::ReadoutDoesNotFit, None, fill_name));
         }
         return Err(IdleReplacementError::InvalidFill(
             "the fill is longer than its idle interval",
@@ -773,7 +1086,7 @@ fn record(
         ));
     }
     if drives + readouts == 0 {
-        return Ok((IdleWindowStatus::EmptyFill, None));
+        return Ok((IdleWindowStatus::EmptyFill, None, fill_name));
     }
     let lines = std::iter::once(carrier)
         .chain(carriers.iter().copied())
@@ -808,6 +1121,7 @@ fn record(
             other_qudits: carriers,
             readout_qudits,
         }),
+        fill_name,
     ))
 }
 

@@ -17,7 +17,8 @@ add_library(cudaq_pulse_c SHARED
   lib/Walk.cpp
   ../mlir/core/WithoutCouplingLines.cpp
   $<TARGET_OBJECTS:CudaqPulseBroadcastLines>
-  "${CUDAQ_PULSE_BUILD_STAMP}")
+  "${CUDAQ_PULSE_BUILD_STAMP}"
+  $<TARGET_OBJECTS:CudaqPulseProgramWindow>)
 target_link_libraries(cudaq_pulse_c PRIVATE CudaqPulseCore)
 add_dependencies(cudaq_pulse_c CudaqPulseBuildStamp)
 target_include_directories(cudaq_pulse_c PRIVATE

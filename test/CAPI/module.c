@@ -6,6 +6,7 @@
 #include "cudaq-pulse-c/cudaq_pulse.h"
 
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -68,6 +69,25 @@ static void check_modules(void) {
   schedule.max_drives = 4;
   schedule.max_readouts = 2;
   assert(cqp_module_schedule(first, &schedule) == CQP_OK);
+
+  cqp_module window = NULL;
+  cqp_window_tone_table tones = {.size = sizeof(tones) - 1};
+  assert(cqp_module_window_tones(first, 0, &tones) == CQP_ERR_ABI);
+  tones.size = sizeof(tones);
+  assert(cqp_module_window_tones(first, -1, &tones) == CQP_ERR_INVALID_VALUE);
+  assert(cqp_module_window_tones(first, 0, &tones) == CQP_OK);
+  assert(tones.count == 0);
+  cqp_buffer_free(tones.storage);
+  assert(cqp_module_program_window(first, 4, 4, NULL, 0, NAN, &window) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(window == NULL);
+  assert(cqp_module_program_window(first, 0, 4, NULL, 0, NAN, &window) ==
+         CQP_OK);
+  int64_t duration = -1;
+  assert(cqp_module_duration_cycles(window, &duration) == CQP_OK);
+  assert(duration == 0);
+  cqp_module_free(window);
+
   cqp_export_options export = {0};
   export.size = sizeof(export);
   export.quantum_system = "empty";
@@ -101,6 +121,13 @@ static void check_modules(void) {
   assert(cqp_module_events(first, 100, &events) == CQP_OK);
   assert(events.root_end == 0);
   cqp_buffer_free(events.storage);
+
+  cqp_program_line_table lines = {.size = sizeof(lines) - 1};
+  assert(cqp_module_lines(first, &lines) == CQP_ERR_ABI);
+  lines.size = sizeof(lines);
+  assert(cqp_module_lines(first, &lines) == CQP_OK);
+  assert(lines.line_count == 0 && lines.qudits.size == 0);
+  cqp_buffer_free(lines.storage);
 
   cqp_site_table sites = {.size = sizeof(sites) - 1};
   assert(cqp_module_site_tree(first, &sites) == CQP_ERR_ABI);
@@ -156,6 +183,13 @@ static void check_simulation_stops(void) {
   assert(sites.row_count == 1 && sites.line_count == 1);
   assert(sites.lines[0].role == CQP_SITE_READOUT_LINE &&
          sites.lines[0].carrier == 3);
+  cqp_program_line_table lines = {.size = sizeof(lines)};
+  assert(cqp_module_lines(module, &lines) == CQP_OK);
+  assert(lines.line_count == 1 && lines.qudits.size == 1);
+  assert(lines.lines[0].role == CQP_SITE_READOUT_LINE &&
+         lines.lines[0].place == 0 && lines.lines[0].qudits.begin == 0 &&
+         lines.lines[0].qudits.count == 1 && lines.qudits.data[0] == 3);
+  cqp_buffer_free(lines.storage);
   assert(sites.rows[0].kind == CQP_SITE_TIMED && sites.rows[0].flags == 6 &&
          sites.rows[0].line == 0 && sites.rows[0].tone == 0 &&
          sites.rows[0].start == 10 && sites.rows[0].duration == 20 &&
@@ -236,6 +270,16 @@ static void check_simulation_stops(void) {
   assert(cqp_module_bind_emulation_call(module, 0, empty, -1.0, &bound) ==
          CQP_ERR_INVALID_VALUE);
   assert(!bound);
+
+  cqp_classical_report classical = {.size = 0};
+  assert(cqp_module_classical_report(module, empty, &classical) == CQP_ERR_ABI);
+  classical.size = sizeof(classical);
+  assert(cqp_module_classical_report(module, empty, &classical) == CQP_OK);
+  assert(!classical.count && !classical.storage.data);
+  const double invalid_depletion = -1.0;
+  assert(cqp_module_classical_report(module,
+                                     (cqp_span_f64){&invalid_depletion, 1},
+                                     &classical) == CQP_ERR_INVALID_VALUE);
 
   cqp_expectation_stop_table expectations = {.size = sizeof(expectations)};
   assert(cqp_module_expectation_stops(module, &expectations) == CQP_OK);

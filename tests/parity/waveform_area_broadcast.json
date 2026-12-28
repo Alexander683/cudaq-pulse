@@ -160,6 +160,90 @@
         "duration": 40,
         "center_amplitude": 0.08359191004702692
       }
+    ],
+    "selected_shapes": [
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08333333333333333
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.16666666666666666
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08333333333333333
+      }
+    ],
+    "sampled_shapes": [
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.1042876398947623
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08333333333333333
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08402777777777777
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.08333333333333333
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.13931985007837822
+      }
     ]
   },
   {
@@ -364,6 +448,90 @@
         "duration": 40,
         "center_amplitude": 0.052244943779391824
       }
+    ],
+    "selected_shapes": [
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.0625
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.125
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.0625
+      }
+    ],
+    "sampled_shapes": [
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.07821572992107172
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.0625
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.06302083333333333
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.0625
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.10448988755878365
+      }
     ]
   },
   {
@@ -566,6 +734,90 @@
         "frequency_hz": 5100000000.0,
         "duration": 40,
         "center_amplitude": 0.08359191004702692
+      }
+    ],
+    "selected_shapes": [
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.1
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.2
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.1
+      }
+    ],
+    "sampled_shapes": [
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.12514516787371477
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.1
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.10083333333333333
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.1
+      },
+      {
+        "selected": 1,
+        "members": [
+          0,
+          1
+        ],
+        "frequency_hz": 5100000000.0,
+        "duration": 40,
+        "center_amplitude": 0.16718382009405383
       }
     ]
   }

@@ -117,6 +117,17 @@
       "wait": "no estimates of 'wait' with a truth"
     }
   },
+  "reader": {
+    "answers": [
+      20.0,
+      50,
+      50
+    ],
+    "link": 1,
+    "max_latency_ns": 40.0,
+    "name": "read_wait_ns",
+    "named_link": "feedback"
+  },
   "store": {
     "failed_update": "wait must be finite, got nan",
     "history": [

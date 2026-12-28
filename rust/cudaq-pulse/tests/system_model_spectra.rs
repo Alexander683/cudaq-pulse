@@ -7,6 +7,31 @@ use cudaq_pulse::system::{Frequency, ModelKind, PhysicalQudit, QuantumSystem, Sy
 use serde_json::{Value, json};
 
 #[test]
+fn logical_transition_tables_match_python() {
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_model_spectra.json"
+    ))
+    .unwrap();
+    for case in expected["transition_tables"].as_array().unwrap() {
+        let system = QuantumSystem::from_dict(&case["system"]).unwrap();
+        let (values, shape) = system.transition_frequencies_hz().unwrap();
+        assert_eq!(json!(shape), case["shape"]);
+        let expected = case["values"].as_array().unwrap();
+        assert_eq!(values.len(), expected.len());
+        for (value, target) in values.into_iter().zip(expected) {
+            if let Some(target) = target.as_f64() {
+                assert!((value - target).abs() <= 1e-12 * target.abs().max(1.0));
+                if target == 0.0 {
+                    assert!(!value.is_sign_negative());
+                }
+            } else {
+                assert!(target.is_null() && value.is_nan());
+            }
+        }
+    }
+}
+
+#[test]
 fn model_spectra_match_python() {
     let expected: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/system_model_spectra.json"

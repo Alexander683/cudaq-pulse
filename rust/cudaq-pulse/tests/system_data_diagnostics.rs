@@ -25,6 +25,17 @@ fn system_data_type_matches_python() {
         error.to_string(),
         expected["system_data_type"]["message"].as_str().unwrap()
     );
+    assert_eq!(
+        error.location().is_none(),
+        expected["system_data_type"]["location"].is_null()
+    );
+    assert_eq!(
+        error.problems().len(),
+        expected["system_data_type"]["problems"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
     for (input, kind) in [
         (Value::Null, "NoneType"),
         (json!(true), "bool"),

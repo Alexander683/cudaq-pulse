@@ -169,6 +169,24 @@ impl Expr {
         false
     }
 
+    pub(super) fn uses_float_parameter(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(expression) = pending.pop() {
+            match expression.0.as_ref() {
+                Node::Parameter {
+                    dtype: NumericType::F64,
+                    ..
+                } => return true,
+                Node::Binary(_, lhs, rhs) | Node::Max(lhs, rhs) | Node::Select(_, lhs, rhs) => {
+                    pending.extend([lhs, rhs]);
+                }
+                Node::Cast(value, _) | Node::Neg(value) | Node::Ceil(value) => pending.push(value),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Explicitly convert this expression to the requested numeric type.
     pub fn cast(self, dtype: NumericType) -> Self {
         Self(Arc::new(Node::Cast(self, dtype)))

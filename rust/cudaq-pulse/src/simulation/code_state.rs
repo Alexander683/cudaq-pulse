@@ -79,7 +79,7 @@ impl SimulationResult {
         let levels = self.dims[mode];
         let dimension = self.density.dimension();
         let stride = self.dims[..mode].iter().product::<usize>();
-        let density = self.density.density();
+        let density = self.density.try_density()?;
         let mut reduced = vec![Complex64::default(); levels * levels];
         for base in (0..dimension).filter(|base| (base / stride) % levels == 0) {
             for row in 0..levels {

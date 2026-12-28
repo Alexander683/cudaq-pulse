@@ -47,6 +47,7 @@ fn timed_load_matches_python_schedule_and_placement() {
     let options = LoadOptions::new("round", target.clock_ghz(), 2);
     let program = load(TIMED, &target, &[2, 0], &options).unwrap();
     assert!(program.carriers().is_empty());
+    assert_eq!(program.qudits(), [0, 2]);
     assert_events(
         &program,
         &[
@@ -57,6 +58,11 @@ fn timed_load_matches_python_schedule_and_placement() {
     );
     assert_eq!(program.duration().unwrap(), Time::from(48));
     assert_eq!(program.metrics().op_count, 3);
+    assert_eq!(program.compile_timings().total_ms(), 0.0);
+    assert_eq!(
+        program.compile_report().to_string(),
+        "<CompileMetrics 3 ops, 0.00 ms: trace 0.00, ffi 0.00, passes 0.00, schedule 0.00>"
+    );
     assert!(
         !program
             .mlir(IrLevel::Pulse)
@@ -232,6 +238,19 @@ fn loaded_calibration_calls_use_the_module_scheduler() {
                 &program,
                 &[("drive", 0, 0, 24), ("drive", 2, second_start, 24)],
             );
+            let schedule = program.schedule().unwrap();
+            assert!(!program.rescheduled());
+            assert_eq!(schedule.len(), 2);
+            let events = schedule.iter().collect::<Vec<_>>();
+            for (event, (line, qudit, start)) in
+                events.iter().zip([(0, 0, 0), (1, 2, second_start)])
+            {
+                assert_eq!(event.operation(), Some("drive"));
+                assert_eq!(event.line(), Some(line));
+                assert_eq!(event.qudit(), Some(qudit));
+                assert_eq!(event.start(), Some(start));
+                assert_eq!(event.duration_cycles(), Some(24));
+            }
             assert_eq!(program.duration_cycles().unwrap(), second_start + 24);
         }
     }
@@ -254,6 +273,16 @@ fn rebind_loaded_numbers_preserves_placement_and_prior_programs() {
     let new = original
         .rebind(&[("first", LoadValue::Float(0.25))])
         .unwrap();
+    let generic = original.generic();
+    assert_eq!(generic.parameters(), ["first", "second"]);
+    let bound = generic
+        .bind(&[LoadValue::Float(0.25), LoadValue::Float(0.375)])
+        .unwrap();
+    assert_eq!(
+        bound.mlir(IrLevel::Pulse).unwrap(),
+        new.mlir(IrLevel::Pulse).unwrap()
+    );
+    assert!(generic.bind(&[LoadValue::Float(0.25)]).is_err());
     assert_eq!(new.events(10).unwrap(), original.events(10).unwrap());
     let bytes = new
         .export_v2(&ExportOptions::new("transmon_surface17", &target))

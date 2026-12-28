@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Write the Python reference for the Rust split-shot tests to stdout."""
+
+import json
+
+import cudaq_pulse as pulse
+from cudaq_pulse._program_pieces import programs_at
+from cudaq_pulse.controller import Shot
+from cudaq_pulse.ops import drive, get_drive_line, square, wait
+from cudaq_pulse.quantum_systems import PhysicalQudit
+
+TARGET = pulse.quantum_system(
+    name="split",
+    qudits={0: PhysicalQudit(0, 5e9, 30.0, 20.0, anharmonicity_hz=-250e6)},
+    clock_ghz=2,
+)
+QUDIT = TARGET.qudits[0]
+
+
+@pulse.kernel(unroll_threshold=0)
+def rounds():
+    line = get_drive_line(QUDIT)
+    for _ in range(6):
+        drive(line, square(8, 0.1))
+        wait(line, 8)
+
+
+def drives(program):
+    return [
+        (event["start_cycles"], event["duration_cycles"])
+        for event in program.export_to_controller()["events"]
+        if event["kind"] == "drive"
+    ]
+
+
+def main():
+    options = {"quantum_system": TARGET, "passes": ()}
+    whole = pulse.compile(rounds, **options).lower()
+    shot = Shot(programs_per_shot=3, program_gap=2000.0, tones_across_programs="continue")
+    control = pulse.Controller(
+        drive_lines=[0],
+        supports=("play", "wait", "sync"),
+        max_line_instructions={"drive": 4},
+        shot=shot,
+    )
+    split = pulse.compile(rounds, control_system=control, **options).lower()
+    manual = programs_at(whole, split.program_starts[1:], float(shot.program_gap))
+    assert [drives(program) for program in manual] == [
+        drives(program) for program in split.programs
+    ]
+    print(
+        json.dumps(
+            {
+                "starts": split.program_starts,
+                "whole": drives(whole),
+                "pieces": [drives(program) for program in split.programs],
+                "gap_ns": float(split.shot_duration()) - float(whole.shot_duration()),
+            },
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

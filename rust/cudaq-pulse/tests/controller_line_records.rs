@@ -4,12 +4,66 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
+    Target,
     controller::{
-        DriveLine, DriveLineOptions, LineOptions, ReadoutLine, ReadoutReturnDelay, ReadoutSource,
+        DriveLine, DriveLineOptions, LineOptions, MoveLine, ReadoutLine, ReadoutReturnDelay,
+        ReadoutSource,
     },
     system::QuantumSystem,
 };
 use serde_json::{Value, json};
+
+#[test]
+fn move_lines_expose_the_controller_rule_and_trajectory() {
+    let rule = |positions: &[Vec<f64>], at: &BTreeMap<i64, i64>, moving: &BTreeMap<i64, i64>| {
+        let source = &positions[at[&0] as usize];
+        let end = &positions[moving[&0] as usize];
+        Ok(1_000.0 * (source[0] - end[0]).hypot(source[1] - end[1]))
+    };
+    let line = MoveLine::new(Some("tweezers"), rule).unwrap();
+    assert_eq!(line.name(), Some("tweezers"));
+    assert_eq!(line.to_string(), "MoveLine(name='tweezers')");
+    assert_eq!(MoveLine::new(None, rule).unwrap().to_string(), "MoveLine()");
+    assert!(MoveLine::new(Some(""), rule).is_err());
+    assert_eq!(
+        line.path(&[0.0, 0.0], &[6.0, 8.0], 0.5).unwrap(),
+        [3.0, 4.0]
+    );
+    assert!(line.path(&[0.0], &[1.0, 1.0], 0.5).is_err());
+    assert_eq!(
+        line.shortest_ns(
+            &[vec![0.0, 0.0], vec![6.0, 8.0]],
+            &BTreeMap::from([(0, 0)]),
+            &BTreeMap::from([(0, 1)])
+        )
+        .unwrap(),
+        10_000.0
+    );
+
+    let mut data: Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/neutral_atom_control_electronics.json"
+    ))
+    .unwrap();
+    data["move_lines"][0]["name"] = json!("tweezers");
+    let mut target = Target::from_json(data.to_string()).unwrap();
+    assert!(target.move_line_rule(Some("tweezers")).unwrap().is_none());
+    assert!(target.move_line_rule(Some("missing")).is_err());
+    target
+        .set_move_line(line.with_path(|start, end, t| {
+            start
+                .iter()
+                .zip(end)
+                .map(|(&a, &b)| a + (b - a) * t * t)
+                .collect()
+        }))
+        .unwrap();
+    let attached = target.move_line_rule(Some("tweezers")).unwrap().unwrap();
+    assert_eq!(
+        attached.path(&[0.0, 0.0], &[6.0, 8.0], 0.5).unwrap(),
+        [1.5, 2.0]
+    );
+    assert!(target.move_line_rule(None).unwrap().is_some());
+}
 
 #[test]
 fn drive_and_readout_records_match_python_system_files() {
