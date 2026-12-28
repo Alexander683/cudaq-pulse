@@ -1103,20 +1103,32 @@ impl Scheduled {
         &self,
         limits: &crate::ControllerLimits<'_>,
     ) -> Result<crate::ControllerLimitReport, Error> {
-        let timing = &self.target().acquisition_timing;
-        if !limits
+        let target = self.target();
+        let timing = &target.acquisition_timing;
+        let delays = limits
             .detectors
             .iter()
             .any(|&(qudit, _)| timing.has_return(qudit))
-        {
-            return self.module.check_controller(limits);
-        }
-        let delays =
-            timing.detector_delays(limits.detectors, limits.detector_delays, self.clock_ghz)?;
-        self.module.check_controller(&crate::ControllerLimits {
-            detector_delays: &delays,
+            .then(|| {
+                timing.detector_delays(limits.detectors, limits.detector_delays, self.clock_ghz)
+            })
+            .transpose()?;
+        let mut report = self.module.check_controller(&crate::ControllerLimits {
+            detector_delays: delays.as_deref().unwrap_or(limits.detector_delays),
+            analog_lines: None,
             ..*limits
-        })
+        })?;
+        if let Some(configuration) = limits.analog_lines {
+            let analog = self.module.check_drive_analog(
+                configuration,
+                self.clock_ghz,
+                target.qudit_frequencies_hz(),
+            )?;
+            report.violations.extend(analog.violations);
+            report.unresolved.extend(analog.unresolved);
+            report.needs_summary |= analog.needs_summary;
+        }
+        Ok(report)
     }
 
     /// Return the operation and parameter counts inherited from the compiled kernel.

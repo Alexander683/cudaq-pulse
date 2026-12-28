@@ -17,6 +17,7 @@ from cudaq_pulse.ops import (
     get_readout_line,
     probe,
     readout,
+    shift_frequency,
     square,
     sync,
 )
@@ -161,6 +162,37 @@ def line_instruction_overrides():
     return {"system": data, "cases": cases}
 
 
+@pulse.kernel
+def analog_drives(a, b):
+    first, second = get_drive_line(a), get_drive_line(b)
+    shift_frequency(first.tone, 5e8)
+    shift_frequency(second.tone, 5e8)
+    drive(first, square(40, 0.1))
+    drive(second, square(40, 0.1))
+
+
+def drive_analog_overrides():
+    target = system(pulse.ControlSystem(controllers=[pulse.Controller(drive_lines=[0, 1])]))
+    placed = pulse.compile(analog_drives, quantum_system=target, schedule="asap", passes=()).lower(
+        *target.qudits
+    )
+    limits = pulse.Controller(
+        sample_rate_ghz=1.0,
+        drive_lines=[DriveLine(0, max_slew_per_ns=float("inf"), max_frequency_offset_hz=4e8), 1],
+        max_slew_per_ns=0.05,
+        max_frequency_offset_hz=6e8,
+    )
+    data = target.as_dict()
+    data.pop("written_by", None)
+    return {
+        "system": data,
+        "controller": system(pulse.ControlSystem(controllers=[limits])).as_dict()["control_system"][
+            "controllers"
+        ][0],
+        "violations": list(pulse.controller.check(placed, limits=limits)),
+    }
+
+
 def fixture():
     slow = [
         capability for capability in pulse.Capability if capability is not pulse.Capability.LOOP
@@ -185,6 +217,7 @@ def fixture():
         "coupling": record(coupled, coupling_box, (2,)),
         "condition_readouts": condition_readouts(),
         "line_instruction_overrides": line_instruction_overrides(),
+        "drive_analog_overrides": drive_analog_overrides(),
     }
 
 

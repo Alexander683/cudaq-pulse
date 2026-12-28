@@ -219,3 +219,54 @@ fn explicit_line_instructions_combine_parallel_outputs_like_python() {
         assert_eq!(check(&placed, Some(&limits)).unwrap().violations, expected);
     }
 }
+
+#[kernel]
+fn analog_drives() -> BuildResult<()> {
+    let mut first = drive_line(&qudit(0)?)?;
+    let mut second = drive_line(&qudit(1)?)?;
+    shift_frequency(first.tone(), 5.0e8)?;
+    shift_frequency(second.tone(), 5.0e8)?;
+    drive(&mut first, square(40, 0.1)?)?;
+    drive(&mut second, square(40, 0.1)?)
+}
+
+#[test]
+fn explicit_drive_analog_overrides_match_python() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let case = &fixtures["drive_analog_overrides"];
+    let target = QuantumSystem::from_dict(&case["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let placed = compile(
+        &analog_drives(&target).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            passes: &[],
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    assert_eq!(check(&placed, None).unwrap().violation_count, 0);
+    let mut alternate = case["system"].clone();
+    alternate["control_system"]["controllers"][0] = case["controller"].clone();
+    let alternate = QuantumSystem::from_dict(&alternate).unwrap();
+    let configuration = alternate
+        .control_configuration()
+        .unwrap()
+        .controllers()
+        .next()
+        .unwrap();
+    let limits = ControllerLimits {
+        analog_lines: Some(configuration),
+        ..ControllerLimits::default()
+    };
+    let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+    assert_eq!(placed.check_limits(&limits).unwrap().violations, expected);
+    assert_eq!(check(&placed, Some(&limits)).unwrap().violations, expected);
+}

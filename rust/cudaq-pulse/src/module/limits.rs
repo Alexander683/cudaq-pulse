@@ -46,6 +46,10 @@ pub struct ControllerLimits<'a> {
     pub max_condition_readouts: Option<u64>,
     /// Alternate wiring and per-line instruction capacities for this check.
     pub instruction_lines: Option<crate::system::ControllerConfiguration<'a>>,
+    /// Alternate drive slew and frequency-offset limits for a placed schedule.
+    /// Supply these through [`crate::Scheduled::check_limits`] so the program's
+    /// clock and carrier reference frequencies are available.
+    pub analog_lines: Option<crate::system::ControllerConfiguration<'a>>,
     /// Maximum envelope magnitude on a drive or readout line.
     pub max_amplitude: Option<f64>,
     /// Minimum recovery time between acquisition windows on the same detector.
@@ -86,6 +90,7 @@ impl Default for ControllerLimits<'_> {
             supports_loops: true,
             max_condition_readouts: None,
             instruction_lines: None,
+            analog_lines: None,
             max_amplitude: None,
             detector_recovery_cycles: 0,
             feedback_latency_cycles: 0,
@@ -442,6 +447,11 @@ impl Module {
         &self,
         limits: &ControllerLimits<'_>,
     ) -> Result<ControllerLimitReport, Error> {
+        if limits.analog_lines.is_some() {
+            return Err(Error::UnsupportedControllerReport(
+                "analog controller overrides need a placed schedule and its target",
+            ));
+        }
         let mut report = self.controller_check(limits, None)?;
         if let Some(most) = limits.max_instructions
             && let Some(message) =
