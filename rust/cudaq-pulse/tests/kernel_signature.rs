@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::{BuildResult, Param, Target, kernel};
+use cudaq_pulse::{
+    Argument, BuildResult, CompileOptions, NumericType, Param, Target, compile, kernel,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -21,12 +23,41 @@ fn placed(duration: i64) -> BuildResult<()> {
     drive(&mut line, square(duration, amplitude.expr())?)
 }
 
+#[kernel(signature = DECLARED_STATIC, runtime_signature = DECLARED_RUNTIME)]
+fn declared(
+    #[runtime] amplitude: f64,
+    #[runtime] carrier: Qudit,
+    duration: i64,
+    #[runtime] register: [Qudit; 2],
+    #[runtime] offset: f64,
+) -> BuildResult<()> {
+    let mut main = drive_line(&carrier)?;
+    drive(&mut main, square(duration, amplitude)?)?;
+    let mut first = drive_line(&register[0])?;
+    drive(&mut first, square(duration, offset.clone())?)?;
+    let mut second = drive_line(&register[1])?;
+    drive(&mut second, square(duration, offset)?)
+}
+
+#[kernel(runtime_signature = INTEGER_RUNTIME)]
+fn integer_duration(
+    #[runtime] cycles: i64,
+    #[runtime] _empty: [Qudit; 0],
+    #[runtime] _unused: f64,
+) -> BuildResult<i64> {
+    let carrier = qudit(0)?;
+    let mut line = drive_line(&carrier)?;
+    drive(&mut line, square(cycles, 0.125)?)?;
+    Ok(7)
+}
+
 #[derive(Deserialize)]
 struct Signature {
     #[serde(rename = "static")]
     static_names: Vec<String>,
     runtime: Vec<String>,
     runtime_carriers: Vec<String>,
+    runtime_carrier_slots: i64,
 }
 
 #[test]
@@ -36,9 +67,21 @@ fn static_arguments_and_runtime_slots_match_python() -> Result<(), Box<dyn std::
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))?;
+    let declared_kernel = declared(&target, 40)?;
+    let linked = compile(&declared_kernel, &CompileOptions::default())?;
+    let lowered =
+        linked.lower_placed(&[Argument::Float(0.125), Argument::Float(0.25)], &[0, 1, 2])?;
+    assert!(lowered.duration_cycles()? >= 40);
+    assert!(
+        DECLARED_RUNTIME
+            .iter()
+            .copied()
+            .eq(expected["declared"].runtime.iter().map(String::as_str))
+    );
     for (name, static_names, recorded) in [
         ("fixed", FIXED_SIGNATURE, fixed(&target, 0, 40)?),
         ("placed", PLACED_SIGNATURE, placed(&target, 40)?),
+        ("declared", DECLARED_STATIC, declared_kernel),
     ] {
         let expected = &expected[name];
         let numeric = expected
@@ -55,10 +98,29 @@ fn static_arguments_and_runtime_slots_match_python() -> Result<(), Box<dyn std::
         );
         assert!(recorded.runtime_parameter_names().eq(numeric), "{name}");
         assert_eq!(
-            recorded.runtime_qudit_count() as usize,
-            expected.runtime_carriers.len(),
+            recorded.runtime_qudit_count(),
+            expected.runtime_carrier_slots,
             "{name}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn declared_integer_and_unused_numeric_keep_their_slots() -> Result<(), Box<dyn std::error::Error>>
+{
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    let kernel = integer_duration(&target)?;
+    assert_eq!(INTEGER_RUNTIME, ["cycles", "_empty", "_unused"]);
+    assert_eq!(kernel.runtime_qudit_count(), 0);
+    assert_eq!(kernel.parameters()[0].index, 0);
+    assert_eq!(kernel.parameters()[0].dtype, NumericType::I64);
+    assert_eq!(kernel.parameters()[1].index, 1);
+    assert_eq!(kernel.parameters()[1].dtype, NumericType::F64);
+    let compiled = compile(&kernel, &CompileOptions::default())?;
+    let lowered = compiled.lower(&[Argument::Integer(40), Argument::Float(0.25)])?;
+    assert_eq!(lowered.duration_cycles()?, 40);
     Ok(())
 }

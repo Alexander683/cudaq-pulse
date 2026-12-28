@@ -12,7 +12,11 @@ use syn::{
     visit_mut::{self, VisitMut},
 };
 
-pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
+pub(super) fn wrap(
+    function: &mut ItemFn,
+    builder: &Ident,
+    runtime: Option<&super::runtime_arguments::RuntimeArguments>,
+) {
     let target = Ident::new("__pulse_target", Span::mixed_site());
     let lifetime = (0..)
         .map(|index| Lifetime::new(&format!("'__pulse_target_{index}"), Span::mixed_site()))
@@ -44,9 +48,22 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
         ),
     };
     let span = name.span();
-    function.block = parse_quote_spanned! {span=> {
-        #record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
-    }};
+    function.block = if let Some(runtime) = runtime {
+        let (declarations, numeric, carrier_count) = runtime.recording(builder);
+        let kernel = Ident::new("__pulse_recorded_kernel", Span::mixed_site());
+        parse_quote_spanned! {span=> {
+            let #kernel = #record(::core::stringify!(#name), #target, move |#builder| -> #output {
+                #(#declarations)*
+                #recorded
+            })?;
+            ::cudaq_pulse::__rt::validate_runtime_arguments(&#kernel, &[#(#numeric),*], #carrier_count)?;
+            ::core::result::Result::Ok(#kernel)
+        }}
+    } else {
+        parse_quote_spanned! {span=> {
+            #record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
+        }}
+    };
     function
         .sig
         .generics

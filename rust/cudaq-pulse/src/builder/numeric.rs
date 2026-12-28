@@ -315,6 +315,23 @@ impl KernelBuilder<'_> {
         self.parameters.values().map(|(info, _)| info)
     }
 
+    /// Declare a numeric argument before recording its uses.
+    #[track_caller]
+    pub(crate) fn declare_numeric_parameter(
+        &mut self,
+        index: usize,
+        name: &'static str,
+        dtype: NumericType,
+    ) -> BuildResult<Expr> {
+        let expression = Expr(Arc::new(Node::Parameter {
+            index,
+            name: name.into(),
+            dtype,
+        }));
+        self.numeric(&expression, dtype)?;
+        Ok(expression)
+    }
+
     #[track_caller]
     pub(super) fn float_operand(
         &mut self,

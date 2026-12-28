@@ -24,6 +24,7 @@ mod implicit;
 mod joined;
 mod operation_profile;
 mod patterns;
+mod runtime_arguments;
 
 /// Derive a static controller cost summary from a classical function's body.
 #[proc_macro_attribute]
@@ -62,6 +63,11 @@ pub fn component(input: TokenStream) -> TokenStream {
 /// A match statement on a chosen value accepts literals and `|` alternatives
 /// followed by a wildcard arm.
 /// `signature = NAME` also emits a constant slice of the named static arguments.
+/// Mark `f64`, `i64`, `Qudit`, and `[Qudit; N]` arguments with `#[runtime]` to bind
+/// them when the compiled kernel is placed or lowered. The recording function takes
+/// its target and static arguments. Inside the kernel, numeric arguments are
+/// recorded expressions, and a register binds `N` consecutive carrier slots.
+/// `runtime_signature = NAME` emits the runtime names in declaration order.
 #[proc_macro_attribute]
 pub fn kernel(attribute: TokenStream, input: TokenStream) -> TokenStream {
     let mut function = parse_macro_input!(input as ItemFn);
@@ -76,18 +82,24 @@ struct RecordingOptions {
     unroll_threshold: Option<usize>,
     max_traced_operations: Option<usize>,
     signature: Option<Ident>,
+    runtime_signature: Option<Ident>,
 }
 
 fn recording_options(attribute: TokenStream) -> syn::Result<RecordingOptions> {
     let mut options = RecordingOptions::default();
     for option in Punctuated::<MetaNameValue, Token![,]>::parse_terminated.parse(attribute)? {
-        if option.path.is_ident("signature") {
+        if option.path.is_ident("signature") || option.path.is_ident("runtime_signature") {
             let name = match &option.value {
                 Expr::Path(path) if path.qself.is_none() => path.path.get_ident(),
                 _ => None,
             }
             .ok_or_else(|| Error::new_spanned(&option.value, "expected a constant name"))?;
-            if options.signature.replace(name.clone()).is_some() {
+            let setting = if option.path.is_ident("signature") {
+                &mut options.signature
+            } else {
+                &mut options.runtime_signature
+            };
+            if setting.replace(name.clone()).is_some() {
                 return Err(Error::new_spanned(option.path, "duplicate kernel option"));
             }
             continue;
@@ -141,10 +153,21 @@ fn expand(
             "only a pulse kernel helper can take a self receiver",
         ));
     }
+    let runtime = runtime_arguments::RuntimeArguments::extract(function)?;
+    if option == "helper" && !runtime.is_empty() {
+        return Err(Error::new_spanned(
+            &function.sig,
+            "declare #[runtime] arguments on the entry kernel",
+        ));
+    }
     let signature = options
         .signature
         .as_ref()
         .map(|name| static_signature(function, name));
+    let runtime_signature = options
+        .runtime_signature
+        .as_ref()
+        .map(|name| runtime.signature(function, name));
     let builder = Ident::new("__pulse_builder", Span::mixed_site());
     implicit::lower_calls(&mut function.block, &builder);
     let unit_body = matches!(function.sig.output, ReturnType::Default);
@@ -168,9 +191,11 @@ fn expand(
     if option == "helper" {
         implicit::wrap_helper(function, &builder);
     } else {
-        implicit::wrap(function, &builder);
+        let recording =
+            (!runtime.is_empty() || options.runtime_signature.is_some()).then_some(runtime);
+        implicit::wrap(function, &builder, recording.as_ref());
     }
-    Ok(signature)
+    Ok(Some(quote! { #signature #runtime_signature }))
 }
 
 fn static_signature(function: &ItemFn, name: &Ident) -> proc_macro2::TokenStream {
