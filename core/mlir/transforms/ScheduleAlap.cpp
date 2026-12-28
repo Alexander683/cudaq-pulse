@@ -10334,19 +10334,20 @@ private:
 
   void forwardWait(classical::WaitOp wait) {
     int64_t t = timelineOf(wait);
-    int64_t start =
-        std::max({ready(wait.getFuture()), floorOf(t), armFloorOf(kAnyOwner)});
+    const int64_t arrival = ready(wait.getFuture());
+    const bool blocking = wait->hasAttr("classical.blocking");
+    int64_t start = std::max({arrival, floorOf(t), armFloorOf(kAnyOwner)});
     // A blocking wait is a barrier: every line of its timeline is done
     // before it, and its answer has arrived: classical.late_cycles after it
     // was due where bind_call bound it as late.
-    if (wait->hasAttr("classical.blocking"))
-      start = std::max({start, endOf(t),
-                        ready(wait.getFuture()) +
-                            classical::intAttr(wait, "classical.late_cycles")});
+    if (blocking)
+      start = std::max(
+          {start, endOf(t),
+           arrival + classical::intAttr(wait, "classical.late_cycles")});
     record(wait, start);
     for (mlir::Value value : wait.getValues())
       readyAt[value] = start;
-    if (wait->hasAttr("classical.blocking")) {
+    if (blocking) {
       floors[t] = std::max(floors[t], start);
       if constexpr (Gridded)
         if (controllers.count() > 1)
@@ -13648,10 +13649,11 @@ private:
 
   void backwardWait(classical::WaitOp wait) {
     int64_t t = timelineOf(wait);
+    const bool blocking = wait->hasAttr("classical.blocking");
     int64_t start = kNever;
     for (mlir::Value value : wait.getValues())
       start = std::min(start, late(value));
-    if (start == kNever || wait->hasAttr("classical.blocking")) {
+    if (start == kNever || blocking) {
       start = forwardStartOf(wait);
       pinned.insert(wait);
     }
@@ -13674,7 +13676,7 @@ private:
     record(wait, start);
     armStart = std::min(armStart, start);
     bound(wait.getFuture(), start);
-    if (wait->hasAttr("classical.blocking")) {
+    if (blocking) {
       ceilings[t] = std::min(ceilings[t], start);
       if constexpr (Gridded)
         if (!earliestAfter.empty())
