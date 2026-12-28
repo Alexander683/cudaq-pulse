@@ -390,6 +390,11 @@ counted_functions! {
         out: *mut cqp_event_table,
     ) -> cqp_status;
     pub fn cqp_module_lines(module: cqp_module, out: *mut cqp_program_line_table) -> cqp_status;
+    pub fn cqp_module_root_event_count(
+        module: cqp_module,
+        out: *mut usize,
+        available: *mut u8,
+    ) -> cqp_status;
     pub fn cqp_module_acquisition_windows(
         module: cqp_module,
         out: *mut cqp_acquisition_window_table,
