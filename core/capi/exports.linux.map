@@ -44,6 +44,7 @@
     cqp_module_detail;
     cqp_module_duration_cycles;
     cqp_module_events;
+    cqp_module_evolve_cpu_trajectory;
     cqp_module_expectation_stops;
     cqp_module_final_drive_tones;
     cqp_module_free;

@@ -281,6 +281,36 @@ fn matrix(values: &[sys::cqp_complex_f64]) -> sys::cqp_span_complex_f64 {
 
 const MAX_MATRIX_SIZE: usize = (sys::CQP_CPU_MAX_DIMENSION as usize).pow(2);
 const MAX_PROGRAM_DIMENSION: usize = sys::CQP_CPU_PROGRAM_MAX_DIMENSION as usize;
+const MAX_TRAJECTORY_DIMENSION: usize = sys::CQP_CPU_TRAJECTORY_MAX_DIMENSION as usize;
+
+pub(crate) unsafe fn evolve_cpu_trajectory(
+    module: sys::cqp_module,
+    options: &CpuProgramOptions<'_>,
+    state: &mut [Complex64],
+    threshold: &mut f64,
+    random: &mut u64,
+) -> Result<(), Error> {
+    let mut input: Vec<_> = state.iter().copied().map(Into::into).collect();
+    let status = with_program_options(options, false, |inputs| {
+        // SAFETY: The caller keeps the module alive. The remaining pointers
+        // borrow live, writable values through the call.
+        unsafe {
+            sys::cqp_module_evolve_cpu_trajectory(
+                module,
+                inputs,
+                input.as_mut_ptr(),
+                input.len(),
+                threshold,
+                random,
+            )
+        }
+    });
+    check_status(status)?;
+    for (entry, value) in state.iter_mut().zip(input) {
+        *entry = value.into();
+    }
+    Ok(())
+}
 
 fn density_result(
     dimension: usize,

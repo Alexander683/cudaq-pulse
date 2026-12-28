@@ -448,6 +448,7 @@ fn typed_returned_expectations_match_python() {
     let weight = |value: ExpectationStatistics| match value.weight {
         ExpectationWeight::Probability(probability) => json!(probability),
         ExpectationWeight::Shots(shots) => json!(shots),
+        ExpectationWeight::Trajectories(count) => json!(count),
     };
     assert_eq!(
         json!([first.value.real, [second.value.real], constant]),

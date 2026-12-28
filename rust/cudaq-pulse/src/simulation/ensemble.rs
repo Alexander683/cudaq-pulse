@@ -11,7 +11,7 @@ use std::{
 use super::{
     ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, CoarseStepWarning, Complex64,
     CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
-    MAX_PROGRAM_DIMENSION, MeasurementStop,
+    MAX_PROGRAM_DIMENSION, MAX_TRAJECTORY_DIMENSION, MeasurementStop,
     classical::Handler,
     coarse_step::{coarsest_timestep, default_timestep},
     defaults::with_simulation_options,
@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod display;
+mod trajectory;
 
 const NEGLIGIBLE: f64 = 1e-14;
 
@@ -291,9 +292,11 @@ pub enum ExpectationWeight {
     Probability(f64),
     /// Number of sampled shots that reached the statement.
     Shots(usize),
+    /// Number of trajectories that reached the statement.
+    Trajectories(usize),
 }
 
-/// Statistics for a recorded expectation in a density-matrix simulation.
+/// Statistics for a recorded expectation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExpectationStatistics {
     /// Probability-weighted expectation among branches that reached it.
@@ -335,6 +338,7 @@ pub struct SimulationResult {
     #[doc = include_str!("../python_links/SimulationResult/acceptance.md")]
     pub acceptance: f64,
     expectation_shots: Option<Vec<usize>>,
+    trajectory: Option<trajectory::Summary>,
     true_records: Option<Vec<Vec<i64>>>,
     callback_iq: Option<Vec<CallbackIqShot>>,
     iq: Option<IqResult>,
@@ -342,6 +346,11 @@ pub struct SimulationResult {
 }
 
 impl SimulationResult {
+    /// Number of quantum trajectories used, when the model selected that solver.
+    pub fn trajectory_count(&self) -> Option<usize> {
+        self.trajectory.as_ref().map(|result| result.count)
+    }
+
     /// See whether an explicit step was too coarse for the neutral-atom pair terms.
     pub fn coarse_step_warning(&self) -> Option<&CoarseStepWarning> {
         self.coarse_step_warning.as_ref()
@@ -376,6 +385,11 @@ impl SimulationResult {
         keep: impl FnMut(&Branch) -> bool,
         use_shot_identity: bool,
     ) -> Result<Self, Error> {
+        if self.trajectory.is_some() {
+            return Err(invalid(
+                "a trajectory result has no branches to post-select",
+            ));
+        }
         let kept = self.branches.iter().map(keep).collect::<Vec<_>>();
         let selected = self
             .branches
@@ -494,6 +508,7 @@ impl SimulationResult {
                     .filter_map(|(&count, &keep)| keep.then_some(count))
                     .collect()
             }),
+            trajectory: None,
             true_records: true_records.filter(|_| self.true_records.is_some()),
             callback_iq: callback_iq.filter(|_| has_records),
             iq: self
@@ -581,6 +596,9 @@ impl SimulationResult {
     /// The mean uses the branch probabilities, even when shots were requested.
     /// An expectation beyond the simulation's time window has no statistics.
     pub fn expectation_statistics(&self, number: i64) -> Option<ExpectationStatistics> {
+        if let Some(trajectory) = &self.trajectory {
+            return trajectory.expectations.get(&number).copied();
+        }
         let mut mean = Complex64::default();
         let mut probability = 0.0;
         let mut shots = 0;
@@ -1722,7 +1740,17 @@ fn simulate_resolved(
             cat.dense_up_to()
         )));
     }
-    if matches!(options.backend, SimulationBackend::Cpu) && dimension > MAX_PROGRAM_DIMENSION {
+    let takes_trajectories =
+        cat.is_some_and(|cat| cat.buffer() == CatBuffer::Modeled && dimension > cat.dense_up_to());
+    if takes_trajectories && dimension > MAX_TRAJECTORY_DIMENSION {
+        return Err(invalid(format!(
+            "this CPU trajectory solver supports at most {MAX_TRAJECTORY_DIMENSION} register levels"
+        )));
+    }
+    if !takes_trajectories
+        && matches!(options.backend, SimulationBackend::Cpu)
+        && dimension > MAX_PROGRAM_DIMENSION
+    {
         return Err(invalid(format!(
             "the CPU propagator supports at most {MAX_PROGRAM_DIMENSION} register levels",
         )));
@@ -1854,7 +1882,7 @@ fn simulate_resolved(
         .filter(|_| times[1] > times[0])
         .map(|accuracy| accuracy / (times[1] - times[0]))
         .filter(|accuracy| *accuracy > 0.0 && accuracy.is_finite());
-    let adapted = if !matches!(options.backend, SimulationBackend::Cpu) {
+    let adapted = if takes_trajectories || !matches!(options.backend, SimulationBackend::Cpu) {
         None
     } else if dimension > 4 {
         if adapt_large && automatic_timestep.is_some() {
@@ -1893,6 +1921,9 @@ fn simulate_resolved(
         ));
     }
     operators.retain(|op| op.time <= times[1]);
+    if takes_trajectories {
+        return trajectory::simulate(program, options, dims, density, operators, times);
+    }
     let sampled = options.branches == BranchCoverage::Sampled;
     let shots = options.shots_count.unwrap_or_default();
     if options.iq && (shots == 0 || has_expectations) {
@@ -2316,6 +2347,7 @@ fn simulate_resolved(
         branches,
         records,
         expectation_shots,
+        trajectory: None,
         true_records,
         callback_iq,
         iq,

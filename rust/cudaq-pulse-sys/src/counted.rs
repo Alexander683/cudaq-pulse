@@ -113,6 +113,14 @@ counted_functions! {
         result_count: usize,
         dimension: *mut usize,
     ) -> cqp_status;
+    pub fn cqp_module_evolve_cpu_trajectory(
+        module: cqp_module,
+        options: *const cqp_cpu_program_options,
+        state: *mut cqp_complex_f64,
+        state_count: usize,
+        threshold: *mut f64,
+        random_state: *mut u64,
+    ) -> cqp_status;
     pub fn cqp_module_next_measurement(
         module: cqp_module,
         path: *const cqp_span_i64,

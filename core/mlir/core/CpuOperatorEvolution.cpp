@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -29,14 +30,13 @@ constexpr std::array<Size, 13> stepDivisors{1,  2,  4,  5,  8,  10, 16,
                                             20, 25, 40, 50, 80, 100};
 constexpr Size minimumEstimateMultiple = 8;
 
-Size registerDimension(std::span<const int64_t> extents) {
+Size registerDimension(std::span<const int64_t> extents,
+                       Size limit = maxScheduledCpuDimension) {
   Size dimension = 1;
   for (int64_t extent : extents) {
-    if (extent <= 0 ||
-        static_cast<uint64_t>(extent) > maxScheduledCpuDimension / dimension)
+    if (extent <= 0 || static_cast<uint64_t>(extent) > limit / dimension)
       throw Unsupported("CPU simulation requires at most " +
-                        std::to_string(maxScheduledCpuDimension) +
-                        " register levels");
+                        std::to_string(limit) + " register levels");
     dimension *= static_cast<Size>(extent);
   }
   return dimension;
@@ -834,6 +834,178 @@ void evolveDriven(const CpuPropagator &propagator,
 std::size_t
 cudaq_pulse::simulation::cpuDimension(const OperatorProgram &program) {
   return registerDimension(std::get<0>(program));
+}
+
+std::size_t cudaq_pulse::simulation::cpuTrajectoryDimension(
+    const OperatorProgram &program) {
+  return registerDimension(std::get<0>(program),
+                           maxScheduledTrajectoryDimension);
+}
+
+namespace {
+double trajectoryUnit(uint64_t &random) {
+  random += UINT64_C(0x9e3779b97f4a7c15);
+  auto value = random;
+  value = (value ^ (value >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+  value = (value ^ (value >> 27)) * UINT64_C(0x94d049bb133111eb);
+  const double unit =
+      static_cast<double>((value ^ (value >> 31)) >> 11) * 0x1p-53;
+  return unit > 0.0 ? unit : 0x1p-54;
+}
+
+double squaredNorm(std::span<const Complex> state) {
+  double norm = 0.0;
+  for (const auto value : state)
+    norm += std::norm(value);
+  return norm;
+}
+
+void accumulateState(const SparseMatrix &matrix, std::span<const Complex> state,
+                     Complex coefficient, std::span<Complex> out) {
+  for (const auto &[row, column, value] : matrix)
+    out[row] += coefficient * value * state[column];
+}
+
+struct TrajectoryDrive {
+  const Term *term;
+  SparseMatrix matrix;
+};
+
+} // namespace
+
+DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
+    const OperatorProgram &program, std::span<const Complex> initial,
+    double &threshold, uint64_t &random) {
+  const auto &[extents, hamiltonian, collapse, start, end, stepCount,
+               integrator] = program;
+  const Size dimension = cpuTrajectoryDimension(program);
+  if (initial.size() != dimension || !(threshold > 0.0 && threshold < 1.0))
+    throw InvalidValue(
+        "a trajectory needs a state vector and a threshold in (0, 1)");
+  const double norm = squaredNorm(initial);
+  if (!(norm > 0.0 && std::isfinite(norm)) || norm + 1e-12 < threshold)
+    throw InvalidValue(
+        "the trajectory state norm is below its next jump threshold");
+  if (integrator != "rk4")
+    throw Unsupported("CPU trajectories require the RK4 integrator");
+  if (!std::isfinite(start) || !std::isfinite(end) || end < start ||
+      !std::isfinite(end - start) || stepCount <= 0)
+    throw InvalidValue("the trajectory has an invalid time interval");
+  DenseMatrix state(initial.begin(), initial.end());
+  if (end == start)
+    return state;
+  const auto steps = static_cast<Size>(stepCount);
+  const double step = (end - start) / steps;
+  if (!(step > 0.0))
+    throw InvalidValue("CPU trajectory step underflows");
+  SparseMatrix fixed;
+  std::vector<TrajectoryDrive> driven;
+  for (const auto &term : hamiltonian) {
+    const auto &[real, imaginary, kind, parameters, factors] = term;
+    auto matrix = wholeOperator(dimension, extents, factors);
+    if (kind) {
+      driven.push_back({&term, sparse(dimension, matrix)});
+    } else {
+      scale(matrix, {real, imaginary});
+      auto entries = sparse(dimension, matrix);
+      fixed.insert(fixed.end(), entries.begin(), entries.end());
+    }
+  }
+  std::vector<CollapseAction> jumps;
+  for (const auto &[real, imaginary, kind, parameters, factors] : collapse) {
+    if (kind)
+      throw Unsupported("CPU trajectories require constant collapse operators");
+    auto matrix = wholeOperator(dimension, extents, factors);
+    scale(matrix, {real, imaginary});
+    jumps.push_back(collapseAction(dimension, matrix));
+  }
+
+  DenseMatrix trial(dimension), intermediate(dimension);
+  std::array<DenseMatrix, 4> slopes;
+  for (auto &slope : slopes)
+    slope.resize(dimension);
+  auto derivative = [&](std::span<const Complex> input, double time,
+                        std::span<Complex> output) {
+    std::ranges::fill(output, Complex{});
+    accumulateState(fixed, input, {0.0, -1.0}, output);
+    for (const auto &term : driven)
+      accumulateState(term.matrix, input, {0.0, -coefficient(term.term, time)},
+                      output);
+    for (const auto &action : jumps)
+      accumulateState(action.norm, input, -0.5, output);
+  };
+  auto advance = [&](double time, double length) {
+    const auto points = stepTimes(time, length, 0);
+    derivative(state, points[0], slopes[0]);
+    for (Size stage = 1; stage < slopes.size(); ++stage) {
+      const double distance = stage < 3 ? length * 0.5 : length;
+      for (Size index = 0; index < dimension; ++index)
+        intermediate[index] =
+            state[index] + distance * slopes[stage - 1][index];
+      derivative(intermediate, points[stage < 3 ? 1 : 2], slopes[stage]);
+    }
+    for (Size index = 0; index < dimension; ++index)
+      trial[index] =
+          state[index] +
+          (length / 6.0) *
+              (slopes[0][index] + 2.0 * (slopes[1][index] + slopes[2][index]) +
+               slopes[3][index]);
+  };
+  std::vector<double> weights(jumps.size());
+  auto jump = [&] {
+    double total = 0.0;
+    for (Size index = 0; index < jumps.size(); ++index) {
+      std::ranges::fill(intermediate, Complex{});
+      accumulateState(jumps[index].jump, trial, 1.0, intermediate);
+      total += weights[index] = squaredNorm(intermediate);
+    }
+    if (!(total > 0.0 && std::isfinite(total)))
+      throw InvalidValue(
+          "the trajectory crossed its threshold without a jump channel");
+    double draw = trajectoryUnit(random) * total;
+    Size chosen = 0;
+    for (Size index = 0; index < jumps.size(); ++index)
+      if (weights[index] > 0.0) {
+        chosen = index;
+        if ((draw -= weights[index]) <= 0.0)
+          break;
+      }
+    std::ranges::fill(state, Complex{});
+    accumulateState(jumps[chosen].jump, trial, 1.0 / std::sqrt(weights[chosen]),
+                    state);
+    threshold = trajectoryUnit(random);
+  };
+
+  for (Size index = 0; index < steps; ++index) {
+    double time = start + index * step;
+    const double limit = index + 1 == steps ? end : start + (index + 1) * step;
+    for (Size crossings = 0; time < limit; ++crossings) {
+      if (crossings == 128)
+        throw InvalidValue("too many jumps in one CPU trajectory step");
+      const double length = limit - time;
+      advance(time, length);
+      const double trialNorm = squaredNorm(trial);
+      if (!(trialNorm > 0.0 && std::isfinite(trialNorm)))
+        throw InvalidValue("CPU trajectory integration diverged");
+      if (jumps.empty() || trialNorm > threshold) {
+        state.swap(trial);
+        break;
+      }
+      double low = 0.0, high = length;
+      for (int halve = 0; halve < 52; ++halve) {
+        const double middle = std::midpoint(low, high);
+        advance(time, middle);
+        if (squaredNorm(trial) > threshold)
+          low = middle;
+        else
+          high = middle;
+      }
+      advance(time, high);
+      jump();
+      time += high;
+    }
+  }
+  return state;
 }
 
 DenseMatrix cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,

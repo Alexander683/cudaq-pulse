@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Seeded trajectory reference for a storage oscillator with photon loss."""
+
+import json
+from pathlib import Path
+
+import cudaq_pulse as pulse
+import numpy as np
+from cudaq_pulse.ops import expectation  # noqa: F401 - resolved by the kernel tracer
+from cudaq_pulse.systems import cat_chain
+
+GOLDEN = Path(__file__).with_name("cpu_trajectory.json")
+
+
+def centred_population(a):
+    return np.diag(np.arange(len(a)) - 1.0)
+
+
+@pulse.kernel
+def decay_with_expectations(storage):
+    before = expectation(storage, centred_population)
+    wait(get_drive_line(storage), 120 * pulse.ns)
+    return before, expectation(storage, centred_population)
+
+
+def trajectory_oracle():
+    system = cat_chain(1).as_dict()
+    system["name"] = "trajectory-reference"
+    system["model"]["dense_up_to"] = 1
+    system["model"]["levels"] = {"0": 3, "1": 2}
+    system["qudits"][0].update(t1_us=0.004, t2_star_us=0.008)
+    target = pulse.QuantumSystem.from_dict(system)
+    program = decay_with_expectations.lower(target.qudits[0])
+    shots = 128
+    seed = 301
+    dt_ns = 0.05
+    result = pulse.simulate(
+        program, shots_count=shots, seed=seed, dt_ns=dt_ns, initial_state=[0, 1, 0]
+    )
+    return {
+        "system": system,
+        "shots": shots,
+        "seed": seed,
+        "dt_ns": dt_ns,
+        "solver": type(result).__name__,
+        "times_ns": list(result.times_ns),
+        "density": [[float(value.real), float(value.imag)] for value in result.density_matrix.flat],
+        "values": list(result.returned),
+        "counts": list(result.counts),
+        "errors": list(result.errors),
+    }
+
+
+def test_seeded_cpu_trajectory_reference_is_reproducible():
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    actual = trajectory_oracle()
+    assert actual["solver"] == expected["solver"] == "_TrajectoryResult"
+    assert actual["shots"] == expected["shots"]
+    for key in ("values", "counts", "errors", "density", "times_ns"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
+
+
+if __name__ == "__main__":
+    GOLDEN.write_text(json.dumps(trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
