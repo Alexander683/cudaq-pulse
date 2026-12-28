@@ -482,6 +482,15 @@ pub enum ErrorKind {
 pub enum Error {
     /// Failure reported by the native C library.
     Native(NativeError),
+    /// A frontend diagnostic supplied by a caller or callback.
+    Diagnostic {
+        /// Category exposed by [Error::kind].
+        kind: ErrorKind,
+        /// Summary of the failure.
+        message: String,
+        /// Structured details in reporting order.
+        problems: Vec<system::Problem>,
+    },
     /// No item matched the requested name or key.
     NotFound(String),
     /// A requested index is outside the collection.
@@ -683,6 +692,12 @@ impl fmt::Display for TimingProblem<'_> {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Diagnostic {
+                message, problems, ..
+            } => {
+                f.write_str(message)?;
+                system::write_problem_lines(f, problems.len(), problems.iter())
+            }
             Self::Compilation {
                 error,
                 code: ErrorCode::Timing,
@@ -887,11 +902,13 @@ impl Error {
     /// failure has no separate problems unless a check reported details.
     #[doc = include_str!("python_links/Error/problems.md")]
     pub fn problems(&self) -> impl Iterator<Item = system::Problem> + '_ {
-        let internal = match self {
-            Self::Internal { problems, .. } => problems.as_slice(),
+        let attached = match self {
+            Self::Internal { problems, .. } | Self::Diagnostic { problems, .. } => {
+                problems.as_slice()
+            }
             _ => &[],
         };
-        internal
+        attached
             .iter()
             .cloned()
             .chain(self.timing_problems().map(|problem| system::Problem {
@@ -922,6 +939,7 @@ impl Error {
     /// Return the frontend diagnostic category.
     pub const fn kind(&self) -> ErrorKind {
         match self {
+            Self::Diagnostic { kind, .. } => *kind,
             Self::Native(error) | Self::GpuRuntimeOverrideNotFile { error, .. } => error.kind(),
             Self::NotFound(_) => ErrorKind::NotFound,
             Self::InvalidRebindType(_) => ErrorKind::InvalidType,

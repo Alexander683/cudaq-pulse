@@ -291,6 +291,10 @@
     "location": null,
     "message": "qudit 'D1' is carrier 0 of transmon_surface17, which the layout of quantum system 'transmon_surface17' leaves out"
   },
+  "custom_frontend_diagnostic": {
+    "plain": "calibration could not be applied",
+    "with_problems": "calibration could not be applied:\n  readout.gain: expected a positive gain; use a gain above zero"
+  },
   "system_definition_message": {
     "custom": "invalid readout settings:\n  readout.gain: expected a positive gain; use a gain above zero",
     "default": "1 problem in the quantum system definition:\n  readout.gain: expected a positive gain; use a gain above zero",

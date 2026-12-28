@@ -35,6 +35,17 @@ FIXTURES = Path(__file__).with_name("fixtures")
 EXPECTED = json.loads((FIXTURES / "frontend_diagnostics.json").read_bytes())
 
 
+def test_pulse_error_displays_caller_supplied_problems():
+    problem = pulse.Problem(
+        "expected a positive gain", path="readout.gain", fix="use a gain above zero"
+    )
+    expected = EXPECTED["custom_frontend_diagnostic"]
+    for name, problems in (("plain", ()), ("with_problems", (problem,))):
+        error = pulse.PulseError("calibration could not be applied", problems=problems)
+        assert str(error) == expected[name]
+        assert error.problems == problems
+
+
 def test_definition_error_uses_a_custom_summary():
     problem = pulse.Problem(
         "expected a positive gain", path="readout.gain", fix="use a gain above zero"

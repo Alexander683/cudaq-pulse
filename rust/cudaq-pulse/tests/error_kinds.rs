@@ -4,8 +4,9 @@
 use std::error::Error as _;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, ErrorCode, ErrorKind, LoadOptions, LoadValue, NativeError, Param,
-    Target, compile, kernel, load,
+    BuildResult, CompileOptions, Error, ErrorCode, ErrorKind, LoadOptions, LoadValue, NativeError,
+    Param, Target, compile, kernel, load,
+    system::{Problem, ProblemKind},
 };
 use serde_json::Value;
 
@@ -13,6 +14,29 @@ const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surfac
 const TIMED: &str = include_str!("../../../tests/parity/fixtures/load_timed.mlir");
 const WIDTH: &[u8] = include_bytes!("../../../tests/parity/fixtures/load_width.mlir");
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
+
+#[test]
+fn supplied_diagnostic_displays_problems_like_python() {
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["custom_frontend_diagnostic"];
+    let problem = Problem {
+        path: "readout.gain".into(),
+        kind: ProblemKind::Invalid,
+        message: "expected a positive gain".into(),
+        value: None,
+        fix: Some("use a gain above zero".into()),
+    };
+    for (name, problems) in [("plain", vec![]), ("with_problems", vec![problem])] {
+        let error = Error::Diagnostic {
+            kind: ErrorKind::Execution,
+            message: "calibration could not be applied".into(),
+            problems: problems.clone(),
+        };
+        assert_eq!(error.kind(), ErrorKind::Execution);
+        assert_eq!(error.to_string(), expected[name].as_str().unwrap());
+        assert!(error.problems().eq(problems));
+    }
+}
 
 fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, message: &str) {
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
