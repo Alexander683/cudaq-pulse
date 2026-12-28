@@ -57,3 +57,4 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked -p cudaq-pulse --test scheduled_detail --test loader -- -D warnings
           cargo test --locked -p cudaq-pulse --test scheduled_detail --test loader
+          cargo run --locked -p cudaq-pulse-docs-snippets --example user_guide--compilation
