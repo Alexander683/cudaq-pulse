@@ -39,24 +39,34 @@ impl fmt::Display for ScheduledLineComponent {
 
 /// One acquired line of a compiled program, in schedule event order.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/compiler/ScheduledLine.md")]
 pub struct ScheduledLine {
     /// Line index used by the timed events.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/index.md")]
     pub index: usize,
     /// Drive, readout, or coupling.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/role.md")]
     pub role: LineRole,
     /// Carrier IDs in ascending order. An unresolved carrier uses `-1`.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/qudits.md")]
     pub qudits: Vec<i64>,
     /// Zero-based index of the controller playing this output, when known.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/controller.md")]
     pub controller: Option<usize>,
     /// All carriers on the controller's physical output, including shared ones.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/output_qudits.md")]
     pub output_qudits: Option<Vec<i64>>,
     /// Calibrated output delay in nanoseconds, when the output has a controller.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/delay_ns.md")]
     pub delay_ns: Option<f64>,
     /// Model component reached by a coupling line, when supplied by the target.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/component.md")]
     pub component: Option<ScheduledLineComponent>,
     /// Calibrated coupling amplitude per volt, when declared.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/amplitude_per_volt.md")]
     pub amplitude_per_volt: Option<f64>,
     /// Maximum voltage allowed on the coupling output, when declared.
+    #[doc = include_str!("../python_links/compiler/ScheduledLine/max_volts.md")]
     pub max_volts: Option<f64>,
 }
 
@@ -95,6 +105,7 @@ impl fmt::Display for ScheduledLine {
 impl Scheduled {
     /// Read the line table in allocation order. A drive, readout, or wait in
     /// the schedule uses its line field as an index into this table.
+    #[doc = include_str!("../python_links/compiler/Scheduled/lines.md")]
     pub fn lines(&self) -> Result<Vec<ScheduledLine>, Error> {
         Ok(self
             .module
