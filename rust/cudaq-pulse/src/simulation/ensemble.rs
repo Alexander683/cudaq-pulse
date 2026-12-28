@@ -19,7 +19,10 @@ use super::{
 };
 use crate::{
     Argument, ClassicalCallTiming, ClassicalIqCall, CompileError, CompiledKernel, Detail, Error,
-    Module, Scheduled, gpu::GpuRuntime, system::QuantumSystem, wire::Value,
+    Module, Scheduled,
+    gpu::GpuRuntime,
+    system::{CatBuffer, CatModel, QuantumSystem},
+    wire::Value,
 };
 
 mod display;
@@ -1547,8 +1550,8 @@ pub(super) fn simulate_with_grid(
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
     let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
-    with_simulation_options(program, options, |program, options| {
-        simulate_resolved(program, options, infer_timestep, adapt_large)
+    with_simulation_options(program, options, |program, options, cat| {
+        simulate_resolved(program, options, infer_timestep, adapt_large, cat)
     })
 }
 
@@ -1575,6 +1578,7 @@ fn simulate_resolved(
     options: &SimOptions<'_>,
     infer_timestep: bool,
     adapt_large: bool,
+    cat: Option<&CatModel>,
 ) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
@@ -1638,7 +1642,66 @@ fn simulate_resolved(
     {
         return Err(invalid("thermal populations must be in [0, 1]"));
     }
-    let dims = dimensions(&options.program)?;
+    let all_modes = options.program.modes;
+    let eliminated_cat = cat.filter(|cat| cat.buffer() == CatBuffer::Eliminated);
+    let mut cat_modes = Vec::new();
+    let mut reduced_modes = Vec::new();
+    if let Some(cat) = eliminated_cat {
+        let refuse = |reason: &str| {
+            invalid(format!(
+                "CatModel(buffer=\"eliminated\") does not simulate {reason}; simulate it with the buffer modeled"
+            ))
+        };
+        if !matches!(options.backend, SimulationBackend::Cpu) {
+            return Err(refuse("on the GPU backend"));
+        }
+        if options.shots_count.is_some() {
+            return Err(refuse("shots"));
+        }
+        if options.readout != ReadoutMode::Ideal || !options.readout_assignments.is_empty() {
+            return Err(refuse("readout errors"));
+        }
+        if has_classical
+            || program
+                .simulation_module()
+                .next_classical_call_with_iq(&[])?
+                .is_some()
+        {
+            return Err(refuse("a program with classical calls"));
+        }
+        if program.simulation_module().next_measurement(&[])?.is_some() {
+            return Err(refuse("a program that measures"));
+        }
+        if !program
+            .simulation_module()
+            .expectation_stops()?
+            .1
+            .is_empty()
+        {
+            return Err(refuse("a program that records expectations"));
+        }
+        for (&storage, &buffer) in cat.cats() {
+            if let Some(buffer_index) = all_modes.iter().position(|&qudit| qudit == buffer) {
+                let storage_index = all_modes.iter().position(|&qudit| qudit == storage).ok_or_else(|| {
+                    invalid(format!(
+                        "the program drives buffer {buffer} without its storage {storage}, so nothing is left of it once the buffer is left out"
+                    ))
+                })?;
+                cat_modes.extend([storage_index.to_string(), buffer_index.to_string()]);
+            }
+        }
+        reduced_modes.extend(
+            all_modes
+                .iter()
+                .copied()
+                .filter(|mode| !cat.cats().values().any(|buffer| buffer == mode)),
+        );
+    }
+    let output_modes = eliminated_cat.map_or(all_modes, |_| reduced_modes.as_slice());
+    let dims = dimensions(&CpuProgramOptions {
+        modes: output_modes,
+        ..options.program
+    })?;
     let prepared = if has_classical {
         program.prepare_classical_loops()?
     } else {
@@ -1651,6 +1714,14 @@ fn simulate_resolved(
         .iter()
         .try_fold(1usize, |n, dim| n.checked_mul(*dim))
         .ok_or_else(|| invalid("register dimension exceeds the supported range"))?;
+    if let Some(cat) = eliminated_cat
+        && dimension > cat.dense_up_to()
+    {
+        return Err(invalid(format!(
+            "CatModel(buffer=\"eliminated\") simulates at most dense_up_to={} levels without the buffers, got {dimension}",
+            cat.dense_up_to()
+        )));
+    }
     if matches!(options.backend, SimulationBackend::Cpu) && dimension > MAX_PROGRAM_DIMENSION {
         return Err(invalid(format!(
             "the CPU propagator supports at most {MAX_PROGRAM_DIMENSION} register levels",
@@ -1678,7 +1749,7 @@ fn simulate_resolved(
         } else {
             let mode_weights: Vec<_> = dims
                 .iter()
-                .zip(options.program.modes)
+                .zip(output_modes)
                 .map(|(&levels, &qudit)| {
                     thermal_weights(levels, thermal.get(qudit as usize).copied().unwrap_or(0.0))
                 })
@@ -1728,6 +1799,16 @@ fn simulate_resolved(
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
+    let reduced = if cat_modes.is_empty() {
+        None
+    } else {
+        Some(program.with_simulation_physics(&format!(
+            "{{qop.eliminated_cat_modes = array<i64: {}>, qop.eliminated_cat_cycle_ns = {:.17e} : f64}}",
+            cat_modes.join(", "),
+            clock.recip()
+        ))?)
+    };
+    let program = reduced.as_ref().unwrap_or(program);
     let explicit_timestep = options.dt_ns;
     // Explicit accuracy also uses a schedule grid on small CPU registers.
     // Callers with explicit modes or coupling drives can let the native
@@ -1736,6 +1817,7 @@ fn simulate_resolved(
         && options.accuracy.is_some()
         && matches!(options.backend, SimulationBackend::Cpu);
     let automatic_timestep = ((infer_timestep || cpu_accuracy)
+        && eliminated_cat.is_none()
         && explicit_timestep.is_none()
         && options.program.steps == 0
         && options.program.flux_tunings.is_empty()
@@ -2229,7 +2311,7 @@ fn simulate_resolved(
     Ok(SimulationResult {
         density: DensityResult { dimension, density },
         dims,
-        qudits: options.program.modes.to_vec(),
+        qudits: output_modes.to_vec(),
         measurements,
         branches,
         records,

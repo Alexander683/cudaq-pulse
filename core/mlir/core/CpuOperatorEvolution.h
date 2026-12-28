@@ -7,6 +7,8 @@
 #include "CpuPropagator.h"
 #include "OperatorProgram.h"
 
+#include <utility>
+
 namespace cudaq_pulse::simulation {
 
 inline constexpr std::size_t maxScheduledCpuDimension = 81;
@@ -27,6 +29,18 @@ struct CpuAccuracy {
 DenseMatrix evolveCpu(const OperatorProgram &program,
                       std::span<const Complex> initial,
                       CpuAccuracy accuracy = {});
+
+/// Logical mode indices of a storage and its eliminated buffer.
+using CatEliminationPair = std::pair<int64_t, int64_t>;
+
+std::size_t
+cpuEliminatedCatDimension(const OperatorProgram &program,
+                          std::span<const CatEliminationPair> pairs);
+
+DenseMatrix evolveCpuEliminatedCat(const OperatorProgram &program,
+                                   std::span<const Complex> initial,
+                                   std::span<const CatEliminationPair> pairs,
+                                   double cycleNs, bool explicitSteps);
 
 } // namespace cudaq_pulse::simulation
 

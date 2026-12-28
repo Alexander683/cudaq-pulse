@@ -1291,6 +1291,86 @@ fn alternate_system_interactions_match_python() {
 }
 
 #[test]
+fn time_dependent_cat_elimination_matches_python() {
+    use cudaq_pulse::{CouplingPump, system::QuantumSystem};
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let system = |name: &str| QuantumSystem::from_dict(&fixture.systems[name]).unwrap();
+    let target = system("shaped_cat").target().unwrap();
+    let eliminated = system("eliminated_cat");
+    let eliminated_target = eliminated.target().unwrap();
+
+    #[kernel]
+    fn shape_cat_pump(offset: f64) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let mut storage_line = drive_line(&storage)?;
+        let mut buffer_line = drive_line(&buffer)?;
+        let mut pump = coupling_line(&[storage, buffer])?;
+        let tone = coupling_tone(
+            &pump,
+            CouplingPump {
+                frequency_hz: 1.0e9,
+                followers: [(0, 2), (1, -1)],
+            },
+        )?;
+        sync(&mut storage_line, &mut buffer_line, &mut pump)?;
+        shift_frequency(buffer_line.tone(), offset)?;
+        drive_coupling_with_tone(&mut pump, gaussian(80, 0.8, 20)?, tone)?;
+        drive(&mut buffer_line, gaussian(80, -0.16, 20)?)
+    }
+
+    let schedule = |target: &Target, offset: f64| {
+        compile(
+            &shape_cat_pump(target, offset).unwrap(),
+            &CompileOptions::default(),
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap()
+    };
+    let options = SimOptions {
+        quantum_system: Some(&eliminated),
+        dt_ns: Some(0.025),
+        ..SimOptions::default()
+    };
+    for (name, offset) in [("eliminated_cat", 0.0), ("detuned_eliminated_cat", 1e6)] {
+        let program = schedule(&target, offset);
+        let result = simulate(&program, &options).unwrap();
+        let case = &fixture.cases[name];
+        assert_eq!(result.qudits, case.qudits);
+        check_simulation_options(&result, &case.options);
+    }
+    let program = schedule(&target, 0.0);
+    let compiled_eliminated = schedule(&eliminated_target, 0.0);
+    let result = simulate(
+        &compiled_eliminated,
+        &SimOptions {
+            quantum_system: None,
+            ..options
+        },
+    )
+    .unwrap();
+    check_simulation_options(&result, &fixture.cases["eliminated_cat"].options);
+
+    let error = simulate(
+        &program,
+        &SimOptions {
+            shots_count: Some(1),
+            ..options
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("does not simulate shots"),
+        "{error}"
+    );
+}
+
+#[test]
 fn shaped_pulse_accuracy_matches_python() {
     use cudaq_pulse::system::QuantumSystem;
 

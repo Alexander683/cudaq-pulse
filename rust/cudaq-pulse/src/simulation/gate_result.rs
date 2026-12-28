@@ -161,7 +161,12 @@ impl<'a> GateMetricsResult<'a> {
         })?;
         let program = program.as_ref();
         let prepared =
-            super::defaults::with_simulation_options(program, options, |program, options| {
+            super::defaults::with_simulation_options(program, options, |program, options, cat| {
+                if cat.is_some_and(|cat| cat.buffer() == crate::system::CatBuffer::Eliminated) {
+                    return Err(Error::UnsupportedGateMetrics(
+                        "gate metrics are unavailable with eliminated cat buffers".into(),
+                    ));
+                }
                 GateMap::read(program, options, &self.result.dims)
             })?;
         let _ = self.map.set(prepared);

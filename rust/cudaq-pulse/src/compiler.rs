@@ -928,6 +928,12 @@ impl Scheduled {
             .transpose()
     }
 
+    pub(crate) fn with_simulation_physics(&self, attributes: &str) -> Result<Self, Error> {
+        let mut copy = self.with_simulation_attributes(attributes)?;
+        copy.system_readout_crosstalk = self.system_readout_crosstalk.clone();
+        Ok(copy)
+    }
+
     fn with_simulation_attributes(&self, attributes: &str) -> Result<Self, Error> {
         let module = Module::read(&self.serialize()?, &crate::ReadOptions::default())?;
         module.set_attributes(attributes)?;

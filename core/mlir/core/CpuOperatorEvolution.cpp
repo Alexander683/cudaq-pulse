@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -618,15 +619,75 @@ Size evolveAdaptiveDensity(std::span<const DriveCallback> callbacks,
   return std::min(steps, static_cast<Size>(std::round((stop - start) / grid)));
 }
 
+struct CatPart {
+  DenseMatrix matrix;
+  const Term *drive;
+  double rate;
+  bool bufferOnly;
+};
+
+struct CatCluster {
+  double coherence;
+  std::vector<CatPart> parts;
+};
+
+double coefficient(const Term *drive, double time) {
+  if (!drive)
+    return 1.0;
+  const auto &[real, imaginary, kind, parameters, factors] = *drive;
+  double value = 0.0;
+  if (evaluateCallback(kind, parameters.data(), parameters.size(), time, value))
+    throw InvalidValue("CPU simulation could not evaluate a waveform");
+  return value;
+}
+
+struct CatAction {
+  CollapseAction collapse;
+  SparseMatrix shift;
+};
+
+CatAction catAction(Size dimension, const CatCluster &cluster, double time) {
+  DenseMatrix forcing(dimension * dimension);
+  DenseMatrix response(forcing.size());
+  for (const auto &part : cluster.parts) {
+    const double amplitude = coefficient(part.drive, time);
+    if (amplitude == 0.0)
+      continue;
+    const auto weight = amplitude / Complex(cluster.coherence, part.rate);
+    for (Size index = 0; index < forcing.size(); ++index) {
+      forcing[index] += amplitude * part.matrix[index];
+      response[index] += weight * part.matrix[index];
+    }
+  }
+  // F is the operator raising the buffer, and W includes its complex
+  // susceptibility. The reduced generator adds D[sqrt(2 Gamma) W] and
+  // the Hamiltonian i(W† F - F† W)/2.
+  DenseMatrix cross(forcing.size());
+  for (const auto &[row, column, value] : sparse(dimension, forcing))
+    for (Size k = 0; k < dimension; ++k)
+      cross[column * dimension + k] +=
+          std::conj(value) * response[row * dimension + k];
+  DenseMatrix shift(cross.size());
+  for (Size row = 0; row < dimension; ++row)
+    for (Size column = 0; column < dimension; ++column)
+      shift[row * dimension + column] =
+          Complex(0, 0.5) * (std::conj(cross[column * dimension + row]) -
+                             cross[row * dimension + column]);
+  scale(response, std::sqrt(2.0 * cluster.coherence));
+  return {collapseAction(dimension, response), sparse(dimension, shift)};
+}
+
 /// Apply each Lindblad derivative to a density directly. Keeping the
 /// operators sparse avoids materializing a register-size-to-the-fourth
 /// superoperator and makes oscillator ladders practical on the CPU.
+template <bool EliminateCat = false>
 void evolveDensity(Size n, const DenseMatrix &hamiltonian,
                    std::span<const DenseMatrix> operators,
                    std::span<const Complex> jumps,
                    std::span<const DriveCallback> callbacks, double start,
                    double step, Size steps, DenseMatrix &state,
-                   double adaptiveCycle) {
+                   double adaptiveCycle,
+                   std::span<const CatCluster> cats = {}) {
   const auto staticOperator = sparse(n, hamiltonian);
   std::vector<SparseMatrix> drives;
   drives.reserve(operators.size());
@@ -641,39 +702,59 @@ void evolveDensity(Size n, const DenseMatrix &hamiltonian,
   std::array<DenseMatrix, 4> slopes;
   for (auto &slope : slopes)
     slope.resize(cells);
-  auto derivative = [&](const DenseMatrix &density,
-                        std::span<const double> coefficients,
-                        DenseMatrix &out) {
-    std::ranges::fill(out, Complex{});
-    accumulateProducts(n, staticOperator, density, out, {0, -1}, {0, 1});
-    for (Size drive = 0; drive < drives.size(); ++drive) {
-      const double coefficient = coefficients[drive];
-      if (coefficient != 0)
-        accumulateProducts(n, drives[drive], density, out, {0, -coefficient},
-                           {0, coefficient});
-    }
-    for (const auto &action : collapse)
-      accumulateCollapse(n, action, density, scratch, out);
-  };
+  auto derivative =
+      [&](const DenseMatrix &density, std::span<const double> coefficients,
+          std::span<const CatAction> catActions, DenseMatrix &out) {
+        std::ranges::fill(out, Complex{});
+        accumulateProducts(n, staticOperator, density, out, {0, -1}, {0, 1});
+        for (Size drive = 0; drive < drives.size(); ++drive) {
+          const double coefficient = coefficients[drive];
+          if (coefficient != 0)
+            accumulateProducts(n, drives[drive], density, out,
+                               {0, -coefficient}, {0, coefficient});
+        }
+        for (const auto &action : collapse)
+          accumulateCollapse(n, action, density, scratch, out);
+        if constexpr (EliminateCat)
+          for (const auto &action : catActions) {
+            accumulateProducts(n, action.shift, density, out, {0, -1}, {0, 1});
+            accumulateCollapse(n, action.collapse, density, scratch, out);
+          }
+      };
   auto advance = [&](const DenseMatrix &slope, double distance) {
     for (Size i = 0; i < cells; ++i)
       intermediate[i] = state[i] + distance * slope[i];
   };
-  const Size first =
-      adaptiveCycle > 0.0 && steps >= 4
-          ? evolveAdaptiveDensity(callbacks, drives.size(), start, step, steps,
-                                  adaptiveCycle, state, derivative)
-          : 0;
+  Size first = 0;
+  if constexpr (!EliminateCat)
+    if (adaptiveCycle > 0.0 && steps >= 4)
+      first = evolveAdaptiveDensity(
+          callbacks, drives.size(), start, step, steps, adaptiveCycle, state,
+          [&](const DenseMatrix &density, std::span<const double> coefficients,
+              DenseMatrix &out) {
+            derivative(density, coefficients, {}, out);
+          });
   Samples samples;
   for (Size index = first; index < steps; ++index) {
     sampleStep(callbacks, drives.size(), start, step, index, samples);
-    derivative(state, samples[0], slopes[0]);
+    std::array<std::vector<CatAction>, EliminateCat ? 3 : 0> catSamples;
+    std::array<std::span<const CatAction>, 3> actions{};
+    if constexpr (EliminateCat) {
+      const auto times = stepTimes(start, step, index);
+      for (Size point = 0; point < times.size(); ++point) {
+        catSamples[point].reserve(cats.size());
+        for (const auto &cat : cats)
+          catSamples[point].push_back(catAction(n, cat, times[point]));
+        actions[point] = catSamples[point];
+      }
+    }
+    derivative(state, samples[0], actions[0], slopes[0]);
     advance(slopes[0], step * 0.5);
-    derivative(intermediate, samples[1], slopes[1]);
+    derivative(intermediate, samples[1], actions[1], slopes[1]);
     advance(slopes[1], step * 0.5);
-    derivative(intermediate, samples[1], slopes[2]);
+    derivative(intermediate, samples[1], actions[1], slopes[2]);
     advance(slopes[2], step);
-    derivative(intermediate, samples[2], slopes[3]);
+    derivative(intermediate, samples[2], actions[2], slopes[3]);
     for (Size i = 0; i < cells; ++i)
       state[i] +=
           (step / 6.0) *
@@ -849,5 +930,359 @@ DenseMatrix cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,
   if (done < steps)
     state =
         propagator.apply(propagator.constantMap((steps - done) * step), state);
+  return state;
+}
+
+namespace {
+[[noreturn]] void refusedCat(const std::string &reason) {
+  throw Unsupported("CatModel(buffer=\"eliminated\") does not simulate " +
+                    reason + "; simulate it with the buffer modeled");
+}
+
+struct CatLayout {
+  std::vector<int64_t> extents;
+  std::vector<int64_t> reduced;
+  std::map<int64_t, int64_t> storage;
+
+  CatLayout(std::span<const int64_t> full,
+            std::span<const CatEliminationPair> pairs)
+      : reduced(full.size(), -1) {
+    for (const auto &[kept, buffer] : pairs) {
+      if (kept < 0 || buffer < 0 || kept == buffer ||
+          full.size() <= Size(kept) || full.size() <= Size(buffer) ||
+          full[buffer] < 2 || !storage.try_emplace(buffer, kept).second)
+        throw InvalidValue(
+            "cat elimination needs distinct storage and buffer modes");
+    }
+    for (const auto &[buffer, kept] : storage)
+      if (storage.contains(kept))
+        throw InvalidValue("an eliminated cat buffer cannot also be a storage");
+    for (Size mode = 0; mode < full.size(); ++mode) {
+      if (storage.contains(mode))
+        continue;
+      reduced[mode] = static_cast<int64_t>(extents.size());
+      extents.push_back(full[mode]);
+    }
+  }
+};
+
+struct CatFactors {
+  std::optional<int64_t> buffer;
+  DenseMatrix matrix;
+  DenseMatrix kept;
+  bool bufferOnly;
+};
+
+CatFactors catFactors(const CatLayout &layout, Size dimension,
+                      const std::vector<Factor> &factors) {
+  std::optional<int64_t> buffer;
+  std::vector<Factor> eliminated, kept;
+  for (const auto &[mode, levels, entries] : factors) {
+    if (mode < 0 || Size(mode) >= layout.reduced.size())
+      throw InvalidValue("CPU simulation operator does not match its mode");
+    if (const auto reduced = layout.reduced[mode]; reduced >= 0) {
+      kept.emplace_back(reduced, levels, entries);
+    } else {
+      if (buffer && *buffer != mode)
+        refusedCat("a term that reaches two buffers");
+      buffer = mode;
+      eliminated.emplace_back(0, levels, entries);
+    }
+  }
+  DenseMatrix onBuffer;
+  if (!eliminated.empty()) {
+    const std::array extents{std::get<1>(eliminated.front())};
+    onBuffer = wholeOperator(extents[0], extents, eliminated);
+  }
+  return {buffer, std::move(onBuffer),
+          wholeOperator(dimension, layout.extents, kept), kept.empty()};
+}
+
+struct CatTone {
+  double start;
+  double end;
+  double rate;
+};
+
+CatTone catTone(int32_t kind, std::span<const double> data) {
+  if (kind == kSumKind) {
+    CatTone result{std::numeric_limits<double>::infinity(),
+                   -std::numeric_limits<double>::infinity(), 0.0};
+    if (data.empty() || !(data[0] >= 1 && data[0] <= data.size()))
+      throw InvalidValue("CPU simulation waveform sum is incomplete");
+    Size offset = 1;
+    for (Size index = 0; index < Size(data[0]); ++index) {
+      if (data.size() - offset < 2 ||
+          !(data[offset + 1] >= kWaveformHeader &&
+            data[offset + 1] <= data.size() - offset - 2) ||
+          data[offset] == kSumKind)
+        throw InvalidValue("CPU simulation waveform sum is incomplete");
+      const Size count = Size(data[offset + 1]);
+      const auto item =
+          catTone(int32_t(data[offset]), data.subspan(offset + 2, count));
+      if (index && result.rate != item.rate)
+        refusedCat("a sum of pulses at different frequencies on a buffer");
+      result = {std::min(result.start, item.start),
+                std::max(result.end, item.end), item.rate};
+      offset += 2 + count;
+    }
+    return result;
+  }
+  if (data.size() < kWaveformHeader ||
+      !std::ranges::all_of(data, [](double x) { return std::isfinite(x); }))
+    throw InvalidValue("CPU simulation waveform header is incomplete");
+  double end = data[0] + data[1];
+  if (kind & kTrainFlag) {
+    if (data.size() <= kWaveformHeader ||
+        !(data[kWaveformHeader] >= 0 &&
+          data[kWaveformHeader] <= (data.size() - kWaveformHeader - 1) / 3))
+      throw InvalidValue("CPU simulation waveform train is incomplete");
+    for (Size level = 0; level < Size(data[kWaveformHeader]); ++level) {
+      const Size at = kWaveformHeader + 1 + 3 * level;
+      end += data[at] * (data[at + 1] - 1);
+    }
+  }
+  return {data[0], end, std::round(data[9] * 1e12) * 1e-12};
+}
+
+CatTone catTone(const Term &term) {
+  return catTone(std::get<2>(term), std::get<3>(term));
+}
+
+double norm(Size dimension, std::span<const Complex> matrix) {
+  double largest = 0.0;
+  for (Size column = 0; column < dimension; ++column) {
+    double sum = 0.0;
+    for (Size row = 0; row < dimension; ++row)
+      sum += std::abs(matrix[row * dimension + column]);
+    largest = std::max(largest, sum);
+  }
+  return largest;
+}
+
+struct CatProbe {
+  double start;
+  double step;
+  Size count;
+
+  template <class Callback>
+  void each(Callback callback) const {
+    for (Size index = 0; index < count; ++index)
+      for (const double point : stepTimes(start, step, index))
+        callback(point);
+  }
+
+  double peak(const Term *term) const {
+    if (!term)
+      return 1.0;
+    double largest = 0.0;
+    each([&](double time) {
+      largest = std::max(largest, std::abs(coefficient(term, time)));
+    });
+    return largest;
+  }
+};
+
+struct CatBufferTerms {
+  double loss = 0.0;
+  double coherence = 0.0;
+  std::vector<CatPart> parts;
+};
+
+constexpr double catToneThreshold = 0.05;
+
+void validateCatTones(const CatBufferTerms &buffer) {
+  for (const auto &part : buffer.parts) {
+    if (!part.drive)
+      continue;
+    if (buffer.coherence > (0.5 + 1e-9) * buffer.loss &&
+        std::abs(part.rate) > catToneThreshold * buffer.coherence)
+      refusedCat("a dephasing buffer driven or pumped off its resonance");
+    if (part.bufferOnly)
+      continue;
+    const auto pumpTone = catTone(*part.drive);
+    if (pumpTone.end >= 1e300)
+      continue;
+    for (const auto &drive : buffer.parts) {
+      if (!drive.drive || !drive.bufferOnly)
+        continue;
+      const auto bufferTone = catTone(*drive.drive);
+      const double overlap = std::min(pumpTone.end, bufferTone.end) -
+                             std::max(pumpTone.start, bufferTone.start);
+      if (overlap > 1e-6 && std::abs(part.rate - drive.rate) * 0.5 >
+                                catToneThreshold * buffer.coherence)
+        refusedCat("a cat held while its storage tone is moved");
+    }
+  }
+}
+
+std::vector<CatCluster> clusterCatTerms(CatBufferTerms buffer) {
+  if (!(buffer.loss > 0.0))
+    throw InvalidValue(
+        "a buffer left out must lose its photons: give it a t1_us");
+  validateCatTones(buffer);
+  std::ranges::sort(buffer.parts, {}, &CatPart::rate);
+  std::vector<CatCluster> clusters;
+  for (auto &part : buffer.parts) {
+    if (clusters.empty() || part.rate - clusters.back().parts.back().rate >
+                                100.0 * buffer.coherence)
+      clusters.push_back({buffer.coherence, {}});
+    clusters.back().parts.push_back(std::move(part));
+  }
+  return clusters;
+}
+
+void validateCatStrength(const CatCluster &cluster, const CatProbe &probe,
+                         Size twoPhotons, double loss) {
+  double maximum = 0.0;
+  probe.each([&](double time) {
+    Complex response = 0.0;
+    for (const auto &part : cluster.parts)
+      response += coefficient(part.drive, time) * part.matrix[twoPhotons] /
+                  Complex(cluster.coherence, part.rate);
+    maximum = std::max(maximum, std::abs(response));
+  });
+  const double ratio =
+      2.0 * maximum * cluster.coherence * std::numbers::sqrt2 / loss;
+  if (ratio * ratio > 1.0 + 1e-9)
+    refusedCat("a pump too strong for its buffer to be left out");
+}
+
+} // namespace
+
+std::size_t cudaq_pulse::simulation::cpuEliminatedCatDimension(
+    const OperatorProgram &program, std::span<const CatEliminationPair> pairs) {
+  return registerDimension(CatLayout(std::get<0>(program), pairs).extents);
+}
+
+DenseMatrix cudaq_pulse::simulation::evolveCpuEliminatedCat(
+    const OperatorProgram &program, std::span<const Complex> initial,
+    std::span<const CatEliminationPair> pairs, double cycleNs,
+    bool explicitSteps) {
+  const auto &[extents, hamiltonian, collapse, start, end, stepCount,
+               integrator] = program;
+  const CatLayout layout(extents, pairs);
+  const Size dimension = registerDimension(layout.extents);
+  if (!initial.empty() && initial.size() != dimension * dimension)
+    throw InvalidValue(
+        "initial density does not match the register without the buffers");
+  DenseMatrix state(initial.begin(), initial.end());
+  if (state.empty()) {
+    state.resize(dimension * dimension);
+    state.front() = 1.0;
+  }
+  if (end == start)
+    return state;
+  const double span = end - start;
+  const double count = std::ceil(span / cycleNs);
+  if (!(count >= 1 && count <= 20'000'000) || stepCount <= 0)
+    throw InvalidValue("cat elimination has an invalid time grid");
+  if (integrator != "rk4")
+    refusedCat("with a CPU integrator other than RK4");
+  const CatProbe probe{start, span / count, Size(count)};
+  DenseMatrix staticHamiltonian(dimension * dimension);
+  DenseMatrix jumps;
+  std::vector<DenseMatrix> driven;
+  std::vector<DriveCallback> callbacks;
+  std::map<int64_t, CatBufferTerms> buffers;
+  for (const auto &[buffer, kept] : layout.storage)
+    buffers.try_emplace(buffer);
+  double fastest = 0.0, generatorNorm = 0.0;
+  for (const auto &term : hamiltonian) {
+    const auto &[real, imaginary, kind, parameters, factors] = term;
+    if (!kind && real == 0.0 && imaginary == 0.0)
+      continue;
+    auto split = catFactors(layout, dimension, factors);
+    if (!split.buffer) {
+      if (kind) {
+        const auto tone = catTone(term);
+        if (tone.start >= end || tone.end <= start)
+          continue;
+        fastest = std::max(fastest, std::abs(tone.rate));
+        generatorNorm += probe.peak(&term) * norm(dimension, split.kept);
+        callbacks.push_back({kind, &parameters, {}, driven.size()});
+        driven.push_back(std::move(split.kept));
+      } else {
+        for (Size index = 0; index < staticHamiltonian.size(); ++index)
+          staticHamiltonian[index] +=
+              Complex(real, imaginary) * split.kept[index];
+      }
+      continue;
+    }
+    const Size levels = extents[*split.buffer];
+    const Complex raised = split.matrix[levels];
+    if (raised == Complex{})
+      continue;
+    double rate = 0.0;
+    if (kind) {
+      const auto tone = catTone(term);
+      if (tone.start >= end || tone.end <= start || probe.peak(&term) == 0.0)
+        continue;
+      rate = tone.rate;
+    }
+    scale(split.kept,
+          raised * (kind ? Complex(1.0) : Complex(real, imaginary)));
+    buffers.at(*split.buffer)
+        .parts.push_back({std::move(split.kept), kind ? &term : nullptr, rate,
+                          split.bufferOnly});
+  }
+  generatorNorm += norm(dimension, staticHamiltonian);
+  for (const auto &[real, imaginary, kind, parameters, factors] : collapse) {
+    if (kind)
+      refusedCat("with a driven collapse operator");
+    auto split = catFactors(layout, dimension, factors);
+    if (split.buffer) {
+      if (!split.bufferOnly)
+        refusedCat("a decay that reaches a buffer and another qudit");
+      const Size levels = extents[*split.buffer];
+      auto &buffer = buffers.at(*split.buffer);
+      const double strength = std::norm(Complex(real, imaginary));
+      const double loss = strength * std::norm(split.matrix[1]);
+      buffer.loss += loss;
+      buffer.coherence +=
+          0.5 * (loss + strength * std::norm(split.matrix[levels + 1] -
+                                             split.matrix[0]));
+    } else {
+      scale(split.kept, {real, imaginary});
+      const double strength = norm(dimension, split.kept);
+      generatorNorm += strength * strength;
+      jumps.insert(jumps.end(), split.kept.begin(), split.kept.end());
+    }
+  }
+  std::vector<CatCluster> cats;
+  for (auto &[mode, buffer] : buffers) {
+    const auto storage = layout.reduced[layout.storage.at(mode)];
+    Size stride = 1;
+    for (Size index = 0; index < Size(storage); ++index)
+      stride *= layout.extents[index];
+    const double loss = buffer.loss;
+    auto clusters = clusterCatTerms(std::move(buffer));
+    for (const auto &cluster : clusters) {
+      if (layout.extents[storage] > 2)
+        validateCatStrength(cluster, probe, 2 * stride, loss);
+      double strength = 0.0;
+      for (const auto &part : cluster.parts) {
+        strength += norm(dimension, part.matrix) * probe.peak(part.drive);
+        fastest = std::max(fastest, std::abs(part.rate));
+      }
+      generatorNorm += 3.0 * strength * strength / cluster.coherence;
+    }
+    cats.insert(cats.end(), std::make_move_iterator(clusters.begin()),
+                std::make_move_iterator(clusters.end()));
+  }
+  double bound = generatorNorm > 0.0 ? 0.25 / generatorNorm : cycleNs;
+  if (fastest > 0.0)
+    bound = std::min(bound, std::numbers::pi / (10.0 * fastest));
+  if (explicitSteps)
+    bound = std::min(bound, span / stepCount);
+  const double perCycle = std::max(1.0, std::ceil(cycleNs / bound - 1e-9));
+  const double steps =
+      std::max(1.0, std::ceil(span * perCycle / cycleNs - 1e-9));
+  if (!(steps <= 20'000'000))
+    throw InvalidValue("cat elimination requires more than 20000000 CPU steps");
+  for (auto &callback : callbacks)
+    callback.steps = {0, Size(steps)};
+  evolveDensity<true>(dimension, staticHamiltonian, driven, jumps, callbacks,
+                      start, span / steps, Size(steps), state, 0.0, cats);
   return state;
 }
