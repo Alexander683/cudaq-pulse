@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "Rydberg Ramsey · Python",
-  "target": "atom_array:1",
+  "name": "Rydberg Ramsey \u00b7 Python",
+  "target": "atom_array:16",
   "backend": "simulator",
   "routine": {
     "kind": "python",
@@ -15,8 +15,11 @@
         "levels": 2,
         "dt_ns": 0.1
       },
-      "system_file": "devices/rydberg-system.json",
-      "target_profile": "devices/rydberg-target.json"
+      "system_file": "devices/rydberg-array16-system.json",
+      "target_profile": "devices/rydberg-array16-target.json",
+      "device_profile": "devices/rydberg-array16-system.json",
+      "metric_qudit": 0,
+      "metric_level": 1
     }
   },
   "axes": [

@@ -17,6 +17,7 @@ type Profile = { path: string; target?: TargetProfile; error?: string };
 type RecipeHardware = {
   path: string;
   profile?: Profile;
+  execution?: Profile;
   inventory?: Profile;
   programChannels: HardwareChannel[];
   programError?: string;
@@ -28,7 +29,7 @@ const alertText = "break-words text-xs text-[var(--pl-danger-fg)]";
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 const joined = (values?: Array<number | string>) => values?.length ? values.join(", ") : undefined;
 
-function profilePath(recipe: Recipe) {
+function executionProfilePath(recipe: Recipe) {
   const routine = recipe.routine;
   const options = routine?.options;
   const language = routine?.kind === "visual" ? options?.language : routine?.kind;
@@ -37,6 +38,29 @@ function profilePath(recipe: Recipe) {
   if (typeof options?.system_file === "string" && options.system_file) return options.system_file;
   const target = language === "rust" ? options?.target_json : undefined;
   return typeof target === "string" && target ? target : undefined;
+}
+
+function profilePath(recipe: Recipe) {
+  const device = recipe.routine?.options?.device_profile;
+  return typeof device === "string" && device ? device : executionProfilePath(recipe);
+}
+
+function sweepCarriers(recipe: Recipe | undefined, execution: TargetProfile | undefined, run?: SweepRun | null): number[] {
+  if (!recipe || (recipe.backend && recipe.backend !== "simulator")) return [];
+  const recorded = run?.results?.find(point => point.simulation_modes?.length)?.simulation_modes;
+  if (recorded) return recorded;
+  const options = recipe.routine?.options;
+  const modes = options?.modes;
+  if (Array.isArray(modes) && modes.every(id => Number.isSafeInteger(id) && id >= 0)) return modes;
+  const configuredQudits = options?.qudits;
+  const carriers = execution?.carriers ?? [];
+  if (Array.isArray(configuredQudits)) {
+    return configuredQudits.flatMap(index => {
+      const id = carriers.find(carrier => carrier.logicalIndex === index)?.id;
+      return typeof id === "number" ? [id] : [];
+    });
+  }
+  return carriers.length === 1 && typeof carriers[0].id === "number" ? [carriers[0].id] : [];
 }
 
 async function readProfile(path: string): Promise<Profile> {
@@ -51,16 +75,20 @@ async function readProfile(path: string): Promise<Profile> {
 
 async function readRecipeHardware(path: string, recipe: Recipe): Promise<RecipeHardware> {
   const profile = profilePath(recipe);
+  const execution = executionProfilePath(recipe);
   const source = recipe.routine?.kind === "visual" ? recipe.routine.source : undefined;
   const inventory = recipe.routine?.options?.target_profile;
-  const [resolvedProfile, program, resolvedInventory] = await Promise.allSettled([
+  const [resolvedProfile, program, resolvedInventory, resolvedExecution] = await Promise.allSettled([
     profile ? readProfile(profile) : undefined,
     source ? rpc<{ program: unknown }>("read_visual", { path: source }) : undefined,
-    typeof inventory === "string" && inventory !== profile ? readProfile(inventory) : undefined,
+    typeof inventory === "string" && inventory !== profile && inventory !== execution ? readProfile(inventory) : undefined,
+    execution && execution !== profile ? readProfile(execution) : undefined,
   ]);
   return {
     path,
     profile: resolvedProfile.status === "fulfilled" ? resolvedProfile.value : undefined,
+    execution: execution === profile && resolvedProfile.status === "fulfilled" ? resolvedProfile.value
+      : resolvedExecution.status === "fulfilled" ? resolvedExecution.value : undefined,
     inventory: resolvedInventory.status === "fulfilled" ? resolvedInventory.value : undefined,
     programChannels: program.status === "fulfilled" ? parseVisualChannels(program.value?.program) : [],
     programError: program.status === "rejected" ? message(program.reason) : undefined,
@@ -142,6 +170,7 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
     : undefined;
   const current = detail?.path === path ? detail : undefined;
   const profile = current?.value?.profile;
+  const execution = current?.value?.execution;
   const inventory = current?.value?.inventory;
   const target = profile?.target ?? inventory?.target;
   const selected = selection?.path === path ? selection?.carriers ?? [] : [];
@@ -160,6 +189,14 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
   const declaredChannels = current?.value?.programChannels ?? [];
   const hasResources = Boolean(channels?.length || controllers?.length || links?.length);
   const hasTopology = Boolean(target?.carriers?.length || target?.couplings?.length || target?.sites?.length);
+  const physicalCarriers = target?.carriers ?? [];
+  const workingRun = run?.recipe_revision === experiment?.revision ? run : undefined;
+  const configuredCarriers = sweepCarriers(recipe, execution?.target, workingRun);
+  const active = typeof recipe?.routine?.options?.device_profile === "string" && (recipe.backend ?? "simulator") === "simulator"
+    ? [...new Set(configuredCarriers.length ? configuredCarriers : declaredChannels.flatMap(channel =>
+      channel.carriers?.filter(id => typeof id === "number") ?? []))]
+      .filter(id => physicalCarriers.some(carrier => carrier.id === id))
+    : [];
 
   useEffect(() => {
     const refresh = () => setRefreshVersion(version => version + 1);
@@ -202,6 +239,8 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
               "Resource inventory": inventory?.path,
               "Device model": target?.model,
               "Device name": target?.name,
+              "Physical carriers": target?.carriers?.length,
+              "Sweep carriers": active.length ? `${active.length} of ${physicalCarriers.length} · ${active.map(id => physicalCarriers.find(carrier => carrier.id === id)?.label ?? `q${id}`).join(", ")}` : undefined,
               Clock: ghz(target?.clockGHz),
             }} />}
             {profile?.error && <p role="alert" className={alertText}>{profile.error}</p>}
@@ -216,14 +255,14 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
             {!hasTopology && <p className={muted}>{recipe && !profile
               ? "This recipe resolves its target through the toolchain. Attach a saved system or target profile to inspect its topology here."
               : "No carrier, coupling, or site data is available for the selected recipe."}</p>}
-            {hasTopology && <CarrierGraph key={path} carriers={target?.carriers ?? []} couplings={target?.couplings ?? []}
-              sites={target?.sites} selected={selected} onSelect={carriers => setSelection({ path, carriers })} />}
+            {hasTopology && <CarrierGraph key={path} carriers={physicalCarriers} couplings={target?.couplings ?? []}
+              sites={target?.sites} selected={selected} activeCarriers={active} onSelect={carriers => setSelection({ path, carriers })} />}
             {calibrationQuery && physical.length > 0 && <Link className={cardLink}
               to={`/calibration?${calibrationQuery}#calibration-database`}>
               {physical.length === 1 ? `Open calibrations for q${physical[0]}` : `Open calibrations for q${physical[0]}–q${physical[1]}`}
             </Link>}
-            <HardwareTable title="Carriers" columns={["Carrier ID", "Logical index", "Site", "Frequency", "Readout frequency"]}
-              rows={(target?.carriers ?? []).map(carrier => [carrier.id, carrier.logicalIndex, carrier.site, hz(carrier.frequencyHz), hz(carrier.readoutFrequencyHz)])} />
+            <HardwareTable title="Carriers" columns={["Carrier ID", "Label", "Logical index", "Site", "Frequency", "Readout frequency"]}
+              rows={physicalCarriers.map(carrier => [carrier.id, carrier.label, carrier.logicalIndex, carrier.site, hz(carrier.frequencyHz), hz(carrier.readoutFrequencyHz)])} />
             <HardwareTable title="Couplings" columns={["Carriers", "Kind", "Name", "Controller", "Strength"]}
               rows={(target?.couplings ?? []).map(coupling => [joined(coupling.carriers), coupling.kind, coupling.name, coupling.controller, hz(coupling.strengthHz)])} />
             <HardwareTable title="Sites" columns={["ID", "Coordinates (µm)", "Zones"]}

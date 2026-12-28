@@ -49,6 +49,7 @@ def run_acceptance(python, work, library, revision, environment, parity_args, fl
         ("check_native_expectation_stops", ["--capi", str(library)], None),
         ("check_native_feedback", flags, None),
         ("check_controller_v2", flags, None),
+        ("check_source_starters", flags, None),
     )
     results = {}
     report = {"format": "cudaq-pulse.lab.native-acceptance/1", "pulse_revision": revision,

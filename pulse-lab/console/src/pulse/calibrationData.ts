@@ -130,6 +130,8 @@ export function calibrationSourcePath(recipe: Recipe): string | undefined {
   const routine = recipe.routine;
   const options = routine?.options;
   const language = routine?.kind === "visual" ? options?.language : routine?.kind;
+  const device = text(options?.device_profile);
+  if (device) return device;
   if (language === "python" || language === "rust") {
     return text(options?.system_file) ?? (language === "rust" ? text(options?.target_json) : undefined) ?? text(options?.target_profile);
   }

@@ -672,6 +672,10 @@ def routine_dependencies(routine: dict) -> list[str]:
         dependencies.append(string(options["system_file"], "Quantum system file"))
     if "target_profile" in options:
         dependencies.append(string(options["target_profile"], "Device target profile"))
+    if "device_profile" in options:
+        profile = string(options["device_profile"], "Physical device profile")
+        if profile not in dependencies:
+            dependencies.append(profile)
     if "control_composition" in options:
         composition = string(options["control_composition"], "Electronics composition")
         if not composition.endswith(".electronics.json"):

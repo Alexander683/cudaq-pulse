@@ -24,8 +24,9 @@ import {
 
 const catalog = [
   { id: "transmon-rabi", name: "Transmons", root: "browser/transmons", starter: "transmons",
-    description: "Drive a transmon and inspect the Rabi response.", experiment: "Rabi pulse · Pulse MLIR",
-    files: ["experiments/browser-rabi.lab.json", "routines/rabi.mlir", "devices/transmon-system.json",
+    description: "Explore Surface-17 and sweep the Rabi response on one transmon.", experiment: "Surface-17 Rabi sweep · Pulse Builder",
+    files: ["experiments/surface17-rabi.lab.json", "routines/surface17-rabi.pulse.json",
+      "experiments/browser-rabi.lab.json", "routines/rabi.mlir", "devices/transmon-system.json",
       "experiments/browser-visual-rabi.lab.json", "routines/visual_rabi.pulse.json",
       "experiments/browser-chevron.lab.json", "routines/chevron.mlir", "devices/chevron-target.json",
       "experiments/browser-visual-chevron.lab.json", "routines/visual_chevron.pulse.json",
@@ -34,17 +35,22 @@ const catalog = [
       "experiments/browser-classical-reset.lab.json", "routines/classical-reset.mlir",
       "experiments/browser-classical-wait.lab.json", "routines/classical-wait.mlir",
       "experiments/browser-visual-wait.lab.json", "routines/visual_adaptive_delay.pulse.json"], directory: "",
+    deviceFiles: ["surface17-system.json", "surface17-target.json", "surface17-d1-target.json"],
     sdkRoutines: ["transmon-drive", "transmon-ramsey"] },
   { id: "neutral-atoms", name: "Neutral Atoms", root: "browser/neutral-atoms", starter: "neutral-atoms",
-    description: "Inspect a Rydberg laser pulse and its site.", experiment: "Rydberg Rabi pulse · Pulse MLIR",
-    files: ["experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
+    description: "Explore a 16-site atom chain and sweep a laser pulse on one site.", experiment: "Rydberg chain Rabi sweep · Pulse Builder",
+    files: ["experiments/rydberg-chain-rabi.lab.json", "routines/rydberg-chain-rabi.pulse.json",
+      "experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
       "experiments/visual-rabi.lab.json", "routines/visual_rabi.pulse.json"], directory: "neutral-atoms/",
+    deviceFiles: ["rydberg-array16-system.json", "rydberg-array16-target.json"],
     sdkRoutines: ["rydberg-rabi", "rydberg-ramsey"] },
   { id: "cat-qubits", name: "Cat Qubits", root: "browser/cat-qubits", starter: "cat-qubits",
-    description: "Drive a storage mode and inspect its simulated population.", experiment: "Storage-mode displacement · Pulse MLIR",
-    files: ["experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
+    description: "Explore a five-storage-mode register and sweep one storage oscillator.", experiment: "Cat register displacement sweep · Pulse Builder",
+    files: ["experiments/cat-register-displacement.lab.json", "routines/cat-register-displacement.pulse.json",
+      "experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
       "experiments/visual-displacement.lab.json", "routines/visual_displacement.pulse.json",
       "experiments/storage-checkpoints.lab.json", "routines/storage-checkpoints.mlir"], directory: "cat-qubits/",
+    deviceFiles: ["cat-chain5-system.json", "cat-chain5-target.json"],
     sdkRoutines: ["storage-displacement", "displacement-cancellation"] },
 ];
 const starter = workspaceId === null ? catalog[0] : catalog.find(project => project.id === workspaceId);
@@ -95,6 +101,7 @@ interface BrowserRun {
   pythonScript?: SourceFile;
   capture?: { key: string; files: RecordedSourceInput[] };
   profile?: SourceFile;
+  inventory?: SourceFile;
   composition?: SourceFile;
   graph?: SourceFile;
   sourceLink?: SourceFile;
@@ -197,6 +204,7 @@ function seed() {
     const root = new URL(import.meta.env.BASE_URL, location.href);
     const sources = [
       ...starter.files.map(path => ({ path, asset: starter.directory + path })),
+      ...starter.deviceFiles.map(name => ({ path: `devices/${name}`, asset: `sdk-devices/${starter.starter}/${name}` })),
       ...starter.sdkRoutines.flatMap(name => ["py", "rs"].map(extension => ({
         path: `routines/${name}.${extension}`,
         asset: `sdk-sources/${starter.starter}/${name}.${extension}`,
@@ -290,6 +298,13 @@ function deviceProfile(saved: Pick<SourceFile, "path" | "text">): BrowserDeviceP
   } catch { return undefined; }
 }
 
+async function deviceInventory(path: unknown, profile?: SourceFile) {
+  if (path === undefined || (profile && path === profile.path)) return undefined;
+  const saved = await read(path);
+  if (!deviceProfile(saved)) fail("Choose a saved CUDA-Q Pulse system or target JSON for the physical device.");
+  return saved;
+}
+
 function toneReference(document?: Record<string, unknown>) {
   const frequencies = Array.isArray(document?.qudits)
     ? document.qudits.map((row: { frequency_hz?: unknown } | null) => row?.frequency_hz) : [];
@@ -300,14 +315,14 @@ function toneReference(document?: Record<string, unknown>) {
   };
 }
 
-async function composedOptions(document: unknown, settings: Record<string, unknown>, profile?: SourceFile) {
+async function composedOptions(document: unknown, settings: Record<string, unknown>, profile?: SourceFile, inventory = profile) {
   const derived = await deriveElectronics(document);
   const profileDocument = profile && JSON.parse(profile.text) as Record<string, unknown>;
   const target = profileDocument && parseTargetProfile(profileDocument);
   const fallback = typeof settings.clock_ghz === "number" ? settings.clock_ghz : target?.clockGHz;
   const control = compositionControls(derived.control_system, fallback);
   const carriers = [...new Set(control.control_attributes.lines.map(line => line.qudit))].sort((a, b) => a - b);
-  const device = profile && deviceProfile(profile);
+  const device = inventory && deviceProfile(inventory);
   if (device && carriers.some(carrier => !device.carriers.includes(carrier))) {
     fail("The rack contains carriers that are absent from the selected device profile.");
   }
@@ -336,7 +351,8 @@ async function previewComposition(params: Record<string, unknown>) {
   const recipe = saved && recipeFrom(saved);
   const settings = recipe?.routine.options ?? {};
   const profile = typeof settings.target_profile === "string" ? await read(settings.target_profile) : undefined;
-  const { derived, carriers, control } = await composedOptions(params.document, settings, profile);
+  const inventory = await deviceInventory(settings.device_profile, profile);
+  const { derived, carriers, control } = await composedOptions(params.document, settings, profile, inventory);
   const program = "module { func.func @main() { return } }";
   const [compiled] = await runEngine({ action: "compile", source: program, entry: "main", points: [{}],
     options: { ...control, place_qudits: false, carriers: carriers.length ? carriers : [0] } }, new AbortController().signal);
@@ -360,7 +376,8 @@ async function attachComposition(params: Record<string, unknown>) {
     source: validated.emitted?.text ?? validated.source.text, entry: validated.emitted?.entry ?? recipe.routine.entry,
     options: validated.options }, new AbortController().signal);
   const next = await file(recipeFile.path, JSON.stringify(updated, null, 2) + "\n");
-  const inputs = [recipeFile, composition, validated.source, ...(validated.profile ? [validated.profile] : [])];
+  const inputs = [recipeFile, composition, validated.source, validated.profile, validated.inventory]
+    .filter((input): input is SourceFile => input !== undefined);
   await store.writeFiles(inputs.map(({ path, revision }) => ({ path, revision,
     conflict: () => fail(`${path} changed during validation. Reload it before attaching the composition.`, "conflict"),
   })), [next]);
@@ -416,9 +433,10 @@ async function visualContext(graphPath: unknown, recipePath: unknown) {
   const { language: _language, visual_observations: _observations, ...settings } = routine.options ?? {};
   const profile = typeof settings.target_profile === "string" ? await read(settings.target_profile) : undefined;
   if (profile && !deviceProfile(profile)) fail("Choose a saved CUDA-Q Pulse target profile for this graph.");
+  const inventory = await deviceInventory(settings.device_profile, profile);
   const composition = settings.control_composition === undefined ? undefined : await compositionFile(settings.control_composition);
-  const options = composition ? (await composedOptions(compositionDocument(composition), settings, profile)).options : settings;
-  const files = [saved, ...(profile ? [profile] : []), ...(composition ? [composition] : [])];
+  const options = composition ? (await composedOptions(compositionDocument(composition), settings, profile, inventory)).options : settings;
+  const files = [saved, profile, inventory, composition].filter((input): input is SourceFile => input !== undefined);
   return { options, profile, files,
     revision: await revision(files.map(input => input.revision).join("")) };
 }
@@ -488,6 +506,7 @@ async function prepareBundle(payload: string, capture?: SourceFile[], suffix = "
   const compositionPath = `devices/shared-${hash}${compositionExtension}`;
   const recipePath = `experiments/shared-${hash}.lab.json`;
   const options = { ...portable.recipe.routine.options };
+  delete options.device_profile;
   delete options.system_file;
   delete options.target_json;
   if (portable.target !== undefined) options.target_profile = targetPath;
@@ -692,12 +711,13 @@ async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile
   const profilePath = options.target_profile;
   const candidate = suppliedProfile ?? (typeof profilePath === "string" ? await store.get<SourceFile>("file/" + projectPath(profilePath)) : undefined);
   const profile = candidate && deviceProfile(candidate) ? candidate : undefined;
+  const inventory = await deviceInventory(options.device_profile, profile);
   const composition = options.control_composition === undefined ? undefined
     : suppliedComposition ?? await compositionFile(options.control_composition);
   if (composition) {
     if (options.concrete) fail("A saved composition needs an experiment that can be scheduled again.");
     if (profilePath !== undefined && !profile) fail("Choose a saved CUDA-Q Pulse target profile for this composition.");
-    options = (await composedOptions(compositionDocument(composition), options, profile)).options;
+    options = (await composedOptions(compositionDocument(composition), options, profile, inventory)).options;
   }
   let emitted: VisualEmission | undefined;
   let parameters = { ...recipe.parameters };
@@ -756,7 +776,7 @@ async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile
   if (options.concrete && points.some(point => Object.keys(point).length)) fail("A concrete Pulse MLIR program has no parameters to bind.");
   const { shots, seed } = samplingOptions(recipe, options);
   return {
-    source, profile, candidateProfile: candidate, composition, emitted, axes, displayed, points, options, seed,
+    source, profile, inventory, candidateProfile: candidate, composition, emitted, axes, displayed, points, options, seed,
     execution: { mode: "simulator", backend: "simulator", target: recipe.target, shots,
       point_count: points.length, total_shots: points.length * shots },
   };
@@ -771,7 +791,7 @@ function publicPoint(point: BrowserPoint) {
 
 function publicRun(run: BrowserRun, summary = false) {
   const first = run.results[0];
-  const files = [run.source, run.recipe, run.pythonScript, run.profile, run.composition, run.graph, run.sourceLink].flatMap(input =>
+  const files = [run.source, run.recipe, run.pythonScript, run.profile, run.inventory, run.composition, run.graph, run.sourceLink].flatMap(input =>
     input ? [[input.path, { revision: input.revision, size: bytes(input.text).byteLength }]] : []);
   const script = run.pythonScript;
   const inputs = run.capture?.files.filter(input => input.path !== script?.path) ?? [];
@@ -861,10 +881,11 @@ function proposalConflict(path: string): never {
 }
 
 function checkedInputs(saved: SourceFile, recipe: Recipe, input: SourceFile, validated: Awaited<ReturnType<typeof plan>>, map?: SourceFile) {
-  const { candidateProfile, composition, emitted } = validated;
+  const { candidateProfile, inventory, composition, emitted } = validated;
   const profilePath = recipe.routine.options?.target_profile;
   const revisions: FileRevision[] = [saved, input].map(({ path, revision }) => ({ path, revision }));
   if (typeof profilePath === "string") revisions.push({ path: profilePath, revision: candidateProfile?.revision ?? null });
+  if (inventory) revisions.push({ path: inventory.path, revision: inventory.revision });
   if (composition) revisions.push({ path: composition.path, revision: composition.revision });
   if (!emitted && input.path.endsWith(".mlir")) {
     revisions.push({ path: sourceLinkPath(input.path), revision: map?.revision ?? null });
@@ -1012,7 +1033,7 @@ async function submit(params: Record<string, unknown>, draft = false, reviewed?:
   if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= validated.points.length)) fail("Choose a valid experiment point.");
   const points = index === undefined ? validated.points : [validated.points[index]];
   const displayed = index === undefined ? validated.displayed : [validated.displayed[index]];
-  const { profile, composition, emitted } = validated;
+  const { profile, inventory, composition, emitted } = validated;
   let source = input;
   let graph: SourceFile | undefined;
   let sourceLink: SourceFile | undefined;
@@ -1045,8 +1066,8 @@ async function submit(params: Record<string, unknown>, draft = false, reviewed?:
   const captured = await store.get<SourceFile[]>(key);
   const capture = captured && { key, files: captured.map(sourceInput) };
   return start({
-    source, recipe: saved, pythonScript, capture, profile, composition, graph, sourceLink, visual,
-    input_revision: await revision(saved.revision + source.revision + (profile?.revision ?? "") +
+    source, recipe: saved, pythonScript, capture, profile, inventory, composition, graph, sourceLink, visual,
+    input_revision: await revision(saved.revision + source.revision + (profile?.revision ?? "") + (inventory?.revision ?? "") +
       (composition?.revision ?? "") + (graph?.revision ?? "") + (sourceLink?.revision ?? "") +
       (pythonScript?.revision ?? "") + (capture?.key ?? "") + (seed ?? "")), displayed,
     engine: { action, source: source.text, entry: emitted?.entry ?? recipe.routine.entry, options, points, shots },
@@ -1138,8 +1159,10 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       const saved = await read(params.path);
       const recipe = recipeFrom(saved);
       const validated = await plan(recipe);
-      return { format: "cudaq-pulse.lab.experiment/1", recipe, source: validated.source.text, target: validated.profile?.text,
-        electronics: validated.composition?.text };
+      const { device_profile: inventoryPath, ...options } = recipe.routine.options ?? {};
+      const portableRecipe = inventoryPath === undefined ? recipe : { ...recipe, routine: { ...recipe.routine, options } };
+      return { format: "cudaq-pulse.lab.experiment/1", recipe: portableRecipe,
+        source: validated.source.text, target: validated.profile?.text, electronics: validated.composition?.text };
     }
     case "import_browser_experiment": {
       const payload = checkedBundle(params.payload);
@@ -1201,7 +1224,7 @@ export async function browserRpc(method: string, params: Record<string, unknown>
         }
         return input;
       }
-      return [run.source, run.recipe, run.pythonScript, run.profile, run.composition, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
+      return [run.source, run.recipe, run.pythonScript, run.profile, run.inventory, run.composition, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
         fail("Captured file unavailable.", "not_found");
     }
     case "read_run_visual": {

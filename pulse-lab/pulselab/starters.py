@@ -21,6 +21,8 @@ STARTER_ROOT = APP_DIR / "examples" / "starters"
 MARKER = ".pulse-lab-starter"
 SOURCE_EXAMPLES_MARKER = ".pulse-lab-starter-sources-v1"
 DEVICE_PROFILES_MARKER = ".pulse-lab-starter-devices-v1"
+DEVICE_MODELS_MARKER = ".pulse-lab-starter-devices-v2"
+DEVICE_PROFILE_FIELDS = ("system_file", "target_json", "target_profile", "device_profile")
 
 # Only migrate byte-for-byte originals from before the bundled device profiles.
 LEGACY_RECIPE_REVISIONS = {
@@ -35,6 +37,26 @@ LEGACY_RECIPE_REVISIONS = {
     "lattice-rabi.lab.json": "e877b106bf174ec5ab5cdc1dad6763e2e1d1b2bf4e565f64b41b36dae75def1b",
 }
 
+# Replace only the simulator examples shipped before the full device models.
+PREVIOUS_DEVICE_RECIPE_REVISIONS = {
+    "displacement-cancellation-python.lab.json": "b6e5592b618ac3994951850ee5b5f03b1258b3a74b15f025ceda6021aae7f801",
+    "displacement-cancellation-rust.lab.json": "3cbf75083a58beabe90cba06dffb53ac0921cfac264d39e334ca71b0c372c3b7",
+    "storage-displacement-python.lab.json": "d6c1497b841eb6764f322cc16fb733b8e9068deceb52fe7d10d0ad4a18b2729f",
+    "storage-displacement-rust.lab.json": "d686b238a7fc0f066afef275ad8c9560c01aab2f7a61e1fe58da44d356e25c52",
+    "storage-displacement.lab.json": "071750d6707a216e65846ff759106b9ed03c7f8a56bf1a5db4bc1f376658236c",
+    "rydberg-rabi-python.lab.json": "10da9837b9b9226b23a132f004015fd505cdf7f8b208dfe529a546639fa54332",
+    "rydberg-rabi-rust.lab.json": "76d1b3eaec093e50addc4c8eaaa165c09f9525a9304b42d5ac1c68a8e088c075",
+    "rydberg-rabi.lab.json": "2d7a0cd853200783e8a4c111ada84433ad0659421d3c0b9c1133a61373e80ab5",
+    "rydberg-ramsey-python.lab.json": "fd1e21f5bbffc6beda9203a6c8d28a3e01090976d7afb4ef837b13edc5c55aea",
+    "rydberg-ramsey-rust.lab.json": "2deea47b3ac319b53bc17b9a1ab2ea0b5540dfb1ecbe1cd95bd494c9cdbf315b",
+    "lattice-rabi-python.lab.json": "29c6fa1ec9c59431cf227d05c732318d80ab9f6d0d0659b3032a4549982f3b47",
+    "lattice-rabi-rust.lab.json": "0ab939286ece044ef33207a2245da0b90400a54496ccd9f52475a0037cad27e1",
+    "lattice-rabi.lab.json": "cafe6c22ed9061860cdfcfcfae157feca47bf27233389332f22dd748fb8b355d",
+    "lattice-ramsey-python.lab.json": "9e007f739919695d815fa3df38a4b27488ac6801e0d0b8e1c6b1cca9cf072272",
+    "lattice-ramsey-rust.lab.json": "c561514daae67b8bae06b219b0470dc87d6c2d38218f890e97e4a5d1c932177e",
+    "surface17-rabi.lab.json": "6a8ca795877edc1b3b0935ed5ce69404e95bfc8f38cd355c50823efcab4baee1",
+}
+
 
 @dataclass(frozen=True)
 class Starter:
@@ -45,9 +67,9 @@ class Starter:
 
 
 STARTERS = (
-    Starter("transmons", "Transmons", "Drive a superconducting transmon in a small lattice model.", "Lattice Rabi · Python"),
-    Starter("neutral-atoms", "Neutral Atoms", "Sweep the laser amplitude and detuning of a Rydberg transition.", "Rydberg Rabi sweep · Python"),
-    Starter("cat-qubits", "Cat Qubits", "Sweep a resonant drive on the cat’s storage mode.", "Storage-mode displacement · Python"),
+    Starter("transmons", "Transmons", "Inspect the Surface-17 chip and sweep one of its 17 transmons.", "Surface-17 D1 Rabi · Python"),
+    Starter("neutral-atoms", "Neutral Atoms", "Inspect a 16-site atom chain and sweep a Rydberg transition on one site.", "Rydberg Rabi sweep · Python"),
+    Starter("cat-qubits", "Cat Qubits", "Inspect a five-mode cat chain and sweep a drive on one storage mode.", "Storage-mode displacement · Python"),
 )
 
 TOOLCHAIN_PATHS = ("python", "qec_python", "capi_library", "rust_crate", "cargo", "cargo_home", "cargo_target_dir")
@@ -69,8 +91,8 @@ def read_toolchain(path: Path | None) -> dict:
         value = string(environment[field], f"Starter environment {field}")
         if field not in ("python", "qec_python", "cargo") or "/" in value or value.startswith("~"):
             executable = source.parent / Path(value).expanduser()
-            # A QEC virtual environment may use a symlink to its base Python.
-            environment[field] = str(executable if field == "qec_python" else executable.resolve())
+            # Preserve a virtual environment's Python entry point.
+            environment[field] = str(executable if field in ("python", "qec_python") else executable.resolve())
     return environment
 
 
@@ -137,31 +159,45 @@ def _install_starter_sources(root: Path, bundle: Path) -> None:
         pass
 
 
-def _install_starter_device_profiles(root: Path, bundle: Path) -> None:
-    marker = root / DEVICE_PROFILES_MARKER
+def _matches_example(root: Path, bundle: Path, relative: str) -> bool:
+    source = safe_path(root, relative)
+    if not source.is_file():
+        return False
+    with source.open("rb") as stream:
+        return stream.read(TEXT_LIMIT + 1) == (bundle / relative).read_bytes()
+
+
+def _install_starter_device_profiles(root: Path, bundle: Path, marker_name: str, revisions: dict[str, str]) -> None:
+    marker = root / marker_name
     if marker.exists() or marker.is_symlink():
         return
     installed = {}
     for recipe_path in sorted((bundle / "experiments").glob("*.lab.json")):
-        revision = LEGACY_RECIPE_REVISIONS.get(recipe_path.name)
+        revision = revisions.get(recipe_path.name)
         if revision is None:
             continue
         raw = recipe_path.read_bytes()
-        options = json_object(raw.decode("utf-8"), "Bundled starter experiment")["routine"]["options"]
-        inputs = (options["system_file"], options["target_profile"])
+        routine = json_object(raw.decode("utf-8"), "Bundled starter experiment")["routine"]
+        options = routine["options"]
+        inputs = [options[field] for field in DEVICE_PROFILE_FIELDS if field in options]
+        try:
+            selected = safe_path(root, recipe_path.relative_to(bundle).as_posix())
+            if not selected.is_file() or not _matches_example(root, bundle, routine["source"]):
+                continue
+            with selected.open("rb") as stream:
+                previous = stream.read(TEXT_LIMIT + 1)
+            if content_revision(previous) != revision:
+                continue
+            attached = json_object(previous.decode("utf-8"), "Previous starter experiment")["routine"]["options"]
+            if any(not _matches_example(root, bundle, attached[field]) for field in DEVICE_PROFILE_FIELDS if field in attached):
+                continue
+        except (WorkspaceError, FileNotFoundError):
+            continue
         for relative in inputs:
             if relative not in installed:
                 installed[relative] = _install_example(root, bundle, relative)
         if all(installed[relative] for relative in inputs):
-            try:
-                selected = safe_path(root, recipe_path.relative_to(bundle).as_posix())
-                if selected.is_file():
-                    with selected.open("rb") as stream:
-                        matches = content_revision(stream.read(TEXT_LIMIT + 1)) == revision
-                    if matches:
-                        atomic_write(selected, raw)
-            except WorkspaceError:
-                continue
+            atomic_write(selected, raw)
     try:
         marker.open("xb").close()
     except FileExistsError:
@@ -171,8 +207,9 @@ def _install_starter_device_profiles(root: Path, bundle: Path) -> None:
 def install_starter_updates(root: Path, parent: Path) -> None:
     if managed_starter(root, parent) is not None:
         bundle = STARTER_ROOT / root.name
-        _install_starter_device_profiles(root, bundle)
+        _install_starter_device_profiles(root, bundle, DEVICE_PROFILES_MARKER, LEGACY_RECIPE_REVISIONS)
         _install_starter_sources(root, bundle)
+        _install_starter_device_profiles(root, bundle, DEVICE_MODELS_MARKER, PREVIOUS_DEVICE_RECIPE_REVISIONS)
 
 
 def starter_workspace(parent: Path, starter: Starter, environment: dict) -> Path:
@@ -204,5 +241,6 @@ def starter_workspace(parent: Path, starter: Starter, environment: dict) -> Path
         (prepared / MARKER).write_text(starter.id + "\n", encoding="utf-8")
         (prepared / SOURCE_EXAMPLES_MARKER).touch()
         (prepared / DEVICE_PROFILES_MARKER).touch()
+        (prepared / DEVICE_MODELS_MARKER).touch()
         prepared.rename(destination)
     return destination

@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "name": "Rydberg Rabi sweep · Rust",
-  "target": "atom_array:1",
+  "name": "Rydberg Rabi sweep \u00b7 Rust",
+  "target": "atom_array:16",
   "backend": "simulator",
   "routine": {
     "kind": "rust",
     "source": "routines/rydberg-rabi.rs",
     "entry": "lab_kernel",
     "options": {
-      "target_json": "devices/rydberg-target.json",
+      "target_json": "devices/rydberg-array16-target.json",
       "modes": [
         0
       ],
@@ -30,7 +30,8 @@
       "qudit_frequency_hz": [
         0.0
       ],
-      "dt_ns": 0.1
+      "dt_ns": 0.1,
+      "device_profile": "devices/rydberg-array16-system.json"
     }
   },
   "axes": [

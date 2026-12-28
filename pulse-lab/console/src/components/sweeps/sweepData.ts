@@ -49,6 +49,7 @@ export interface SweepPoint {
   display_point?: Coordinates;
   metrics: Record<string, unknown>;
   measurements?: unknown;
+  simulation_modes?: number[];
   branches?: unknown;
   branch_count?: number;
   record_count?: number;

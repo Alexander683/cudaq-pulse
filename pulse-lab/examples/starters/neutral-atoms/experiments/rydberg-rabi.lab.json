@@ -1,15 +1,16 @@
 {
   "version": 1,
   "name": "Rydberg Rabi sweep",
-  "target": "atom_array:1",
+  "target": "atom_array:16",
   "backend": "simulator",
   "routine": {
     "kind": "visual",
     "source": "visuals/rydberg-rabi.pulse.json",
     "options": {
       "language": "python",
-      "system_file": "devices/rydberg-system.json",
-      "target_profile": "devices/rydberg-target.json"
+      "system_file": "devices/rydberg-array16-system.json",
+      "target_profile": "devices/rydberg-array16-target.json",
+      "device_profile": "devices/rydberg-array16-system.json"
     }
   },
   "axes": [

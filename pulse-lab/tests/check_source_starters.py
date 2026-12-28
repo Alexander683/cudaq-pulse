@@ -19,17 +19,30 @@ EXPECTED_DURATIONS_NS = {
     "neutral-atoms": {"rydberg-rabi": 250, "rydberg-ramsey": 450},
     "cat-qubits": {"storage-displacement": 32, "displacement-cancellation": 64},
 }
+EXPECTED_DEVICE_SIZES = {"transmons": 17, "neutral-atoms": 16, "cat-qubits": 14}
+EXPECTED_LEVELS = {"transmons": 3, "neutral-atoms": 2, "cat-qubits": 20}
 
 
-def run_recipe(service, path, duration):
+def run_recipe(service, path, family, duration=None):
     recipe = service.call("read_recipe", {"path": path})
+    routine = recipe["recipe"]["routine"]
+    language = routine["options"].get("language", routine["kind"])
+    inventory = json.loads(service.call("read_file", {"path": routine["options"]["device_profile"]})["text"])
+    assert len(inventory["qudits"]) == EXPECTED_DEVICE_SIZES[family], path
     for action in ("compile", "run"):
         job = service.call("submit", {"path": path, "revision": recipe["revision"], "action": action})
         result = service.runs.wait(job["id"], 90)
         assert result["status"] == "succeeded", (path, action, result.get("error"))
         point = service.call("get_point", {"id": job["id"], "index": 0})
-        assert point["schedule"]["duration_ns"] == duration, (path, action, point["schedule"])
+        if duration is not None:
+            assert point["schedule"]["duration_ns"] == duration, (path, action, point["schedule"])
         assert "scheduled_mlir" in point["artifacts"], (path, action, point["artifacts"])
+    for summary in result["results"]:
+        point = service.call("get_point", {"id": job["id"], "index": summary["index"]})
+        if language == "python":
+            assert point["simulation_modes"] == [0] and point["population_qudit"] == 0, (path, point)
+        else:
+            assert routine["options"]["modes"] == [0] and len(point["populations"]) == EXPECTED_LEVELS[family], (path, point)
     return [point["metrics"]["population"] for point in result["results"]]
 
 
@@ -41,7 +54,7 @@ def check_family(starter, environment, scratch):
             service = registry.service(opened["id"])
             curves = {}
             for experiment, duration in EXPECTED_DURATIONS_NS[starter.id].items():
-                python, rust = [run_recipe(service, f"experiments/{experiment}-{language}.lab.json", duration)
+                python, rust = [run_recipe(service, f"experiments/{experiment}-{language}.lab.json", starter.id, duration)
                                 for language in ("python", "rust")]
                 assert len(python) == len(rust), experiment
                 assert all(math.isclose(a, b, abs_tol=1e-7, rel_tol=0) for a, b in zip(python, rust)), experiment
@@ -51,6 +64,9 @@ def check_family(starter, environment, scratch):
                 if experiment == "displacement-cancellation":
                     assert python[len(python) // 2] > 0.99, python
                 curves[experiment] = python
+            for recipe in service.call("list_recipes"):
+                if recipe["kind"] == "visual":
+                    curves[recipe["path"]] = run_recipe(service, recipe["path"], starter.id)
             return starter.id, curves
         finally:
             registry.close()

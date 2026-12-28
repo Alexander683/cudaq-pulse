@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pulselab.service import ApiError
-from pulselab.starters import DEVICE_PROFILES_MARKER, MARKER, SOURCE_EXAMPLES_MARKER, STARTER_ROOT, read_toolchain
+from pulselab.starters import DEVICE_MODELS_MARKER, DEVICE_PROFILES_MARKER, MARKER, SOURCE_EXAMPLES_MARKER, STARTER_ROOT, read_toolchain
 from pulselab.workspace_registry import WorkspaceRegistry
 
 
@@ -30,6 +30,21 @@ LEGACY_LATTICE_VISUAL = """{
 }
 """
 
+PREVIOUS_SURFACE_RABI = """{
+  "version": 1,
+  "name": "Surface-17 drive amplitude sweep",
+  "target": "transmon_surface17",
+  "backend": "simulator",
+  "routine": {
+    "kind": "visual",
+    "source": "programs/drive.pulse.json",
+    "options": { "language": "python" }
+  },
+  "axes": [
+    { "name": "amplitude", "label": "Drive amplitude (rad/ns)", "start": 0, "stop": 0.32, "count": 7 }
+  ]
+}
+"""
 
 class StarterTests(unittest.TestCase):
     def test_catalog_creates_projects_only_on_open_and_reopens_edits(self):
@@ -54,7 +69,11 @@ class StarterTests(unittest.TestCase):
                     options = recipe["recipe"]["routine"]["options"]
                     system = json.loads(project.workspace.read_file(options["system_file"])["text"])
                     target = json.loads(project.workspace.read_file(options["target_profile"])["text"])
-                    self.assertEqual(system["name"], recipe["recipe"]["target"])
+                    physical = json.loads(project.workspace.read_file(options["device_profile"])["text"])
+                    counts = {"transmons": 17, "neutral-atoms": 16, "cat-qubits": 14}
+                    self.assertEqual(len(physical["qudits"]), counts[card["id"]])
+                    self.assertEqual(options["qudits"], [0])
+                    self.assertEqual(physical["name"], recipe["recipe"]["target"])
                     self.assertEqual(system["layout"], target["layout"])
                     self.assertEqual(system["clock_ghz"], target["clock_ghz"])
                     self.assertTrue(system["qudits"])
@@ -142,8 +161,9 @@ class StarterTests(unittest.TestCase):
                 self.assertEqual(user_source.read_text(encoding="utf-8"), "# User's transmon drive\n")
                 recipe = workspace.call("read_recipe", {"path": "experiments/lattice-rabi.lab.json"})["recipe"]
                 self.assertEqual(recipe["routine"]["kind"], "visual")
-                self.assertEqual(recipe["routine"]["options"]["system_file"], "devices/lattice-system.json")
-                self.assertEqual(recipe["routine"]["options"]["target_profile"], "devices/lattice-target.json")
+                self.assertEqual(recipe["routine"]["options"]["system_file"], "devices/surface17-d1-system.json")
+                self.assertEqual(recipe["routine"]["options"]["target_profile"], "devices/surface17-d1-target.json")
+                self.assertEqual(recipe["routine"]["options"]["device_profile"], "devices/surface17-system.json")
                 self.assertEqual(workspace.call("validate", {"recipe": recipe})["execution"]["mode"], "simulator")
                 self.assertEqual(edited_path.read_bytes(), edited_bytes)
                 self.assertFalse((root / "experiments/lattice-rabi-python.lab.json").exists())
@@ -156,6 +176,27 @@ class StarterTests(unittest.TestCase):
             finally:
                 registry.close()
 
+    def test_untouched_existing_recipe_gets_the_full_device_without_overwriting_edits(self):
+        with TemporaryDirectory() as temp:
+            registry = WorkspaceRegistry(Path(temp))
+            try:
+                opened = registry.call("open_starter", {"id": "transmons"}, None)
+                root = Path(opened["root"])
+                (root / DEVICE_MODELS_MARKER).unlink()
+                recipe_path = root / "experiments/surface17-rabi.lab.json"
+                recipe_path.write_text(PREVIOUS_SURFACE_RABI, encoding="utf-8")
+                edited = root / "experiments/lattice-rabi-python.lab.json"
+                custom = edited.read_text(encoding="utf-8").replace("Surface-17 D1 Rabi · Python", "My Rabi")
+                edited.write_text(custom, encoding="utf-8")
+                (root / "devices/surface17-system.json").unlink()
+                registry.call("open_starter", {"id": "transmons"}, None)
+                updated = json.loads(recipe_path.read_text(encoding="utf-8"))
+                self.assertEqual(updated["routine"]["options"]["device_profile"], "devices/surface17-system.json")
+                self.assertTrue((root / "devices/surface17-system.json").is_file())
+                self.assertEqual(edited.read_text(encoding="utf-8"), custom)
+            finally:
+                registry.close()
+
     def test_starter_environment_is_resolved_from_the_profile_directory(self):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "toolchain.json"
@@ -164,6 +205,9 @@ class StarterTests(unittest.TestCase):
             base_python = path.parent / "system-python"
             base_python.touch()
             qec.symlink_to(base_python)
+            python = path.parent / ".venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(base_python)
             profile = {"name": "My device", "default_recipe": "private.lab.json",
                        "environment": {"python": ".venv/bin/python", "qec_python": ".qec/bin/python",
                                        "capi_library": "lib/pulse.dylib", "cargo": "cargo"}}

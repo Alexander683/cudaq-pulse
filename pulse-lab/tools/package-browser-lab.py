@@ -207,12 +207,16 @@ def main():
         shutil.copytree(APP / "tools" / "pages" / "LICENSES", site / "licenses" / "frontend")
         shutil.copytree(APP / "browser-starter", site / "starter")
         for starter in ("transmons", "neutral-atoms", "cat-qubits"):
-            native_sources = APP / "examples" / "starters" / starter / "routines"
+            native = APP / "examples" / "starters" / starter
             destination = site / "starter" / "sdk-sources" / starter
             destination.mkdir(parents=True)
             for pattern in ("*.py", "*.rs"):
-                for source in native_sources.glob(pattern):
+                for source in (native / "routines").glob(pattern):
                     shutil.copy2(source, destination / source.name)
+            devices = site / "starter" / "sdk-devices" / starter
+            devices.mkdir(parents=True)
+            for profile in (native / "devices").glob("*.json"):
+                shutil.copy2(profile, devices / profile.name)
         builder = site / "builder"
         builder.mkdir()
         for filename in BUILDER_FILES:

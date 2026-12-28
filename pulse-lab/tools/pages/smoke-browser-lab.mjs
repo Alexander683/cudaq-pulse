@@ -1057,9 +1057,71 @@ try {
     .some(button => button.getAttribute("aria-label").includes("broadcast to q0, q1"))`), "broadcast members in the recorded instruction inspector");
   console.log("Chrome edited a visual broadcast lane and verified both carriers evolved on one physical output.");
 
-  for (const [workspace, checks, routine] of [
-    ["transmon-rabi", 8, "transmon-drive"], ["neutral-atoms", 6, "rydberg-rabi"], ["cat-qubits", 2, "storage-displacement"],
+  for (const { workspace, family, checks, routine, recipePath, profilePath, active, count, levels } of [
+    { workspace: "transmon-rabi", family: "transmons", checks: 8, routine: "transmon-drive", active: "D1", count: 17, levels: 3,
+      recipePath: "experiments/surface17-rabi.lab.json", profilePath: "devices/surface17-system.json" },
+    { workspace: "neutral-atoms", family: "neutral-atoms", checks: 6, routine: "rydberg-rabi", active: "A0", count: 16, levels: 2,
+      recipePath: "experiments/rydberg-chain-rabi.lab.json", profilePath: "devices/rydberg-array16-system.json" },
+    { workspace: "cat-qubits", family: "cat-qubits", checks: 2, routine: "storage-displacement", active: "C0", count: 5, levels: 20,
+      recipePath: "experiments/cat-register-displacement.lab.json", profilePath: "devices/cat-chain5-system.json" },
   ]) {
+    const defaultRun = new URL(url);
+    defaultRun.searchParams.set("workspace", workspace);
+    defaultRun.hash = "/run";
+    await navigate(defaultRun.href);
+    await until(() => evaluate(`location.search === ${JSON.stringify(defaultRun.search)} &&
+      document.querySelector("#run select")?.value === ${JSON.stringify(recipePath)}`), `${workspace} default sweep`);
+    assert.equal((await rpc("workspace")).default_recipe, recipePath);
+    const { recipe } = await rpc("read_recipe", { path: recipePath });
+    const { options } = recipe.routine;
+    assert.equal(options.device_profile, profilePath);
+    assert.deepEqual(options.modes, [0]);
+    assert.deepEqual(options.level_counts, [levels]);
+    const physical = await rpc("read_file", { path: profilePath });
+    const packaged = await readFile(join(root, "starter", "sdk-devices", family, profilePath.split("/").at(-1)), "utf8");
+    assert.equal(physical.text, packaged);
+    const system = JSON.parse(physical.text);
+    assert.equal(system.name, recipe.target);
+    if (family === "cat-qubits") assert.equal(Object.keys(system.model.cats).length, count);
+    else assert.equal(system.qudits.length, count);
+    if (family === "neutral-atoms") assert.equal(system.sites.length, count);
+    const carrier = system.qudits.find(item => item.index === 0);
+    assert.equal(carrier.label, active);
+    assert.equal(options.qudit_frequency_hz[0], carrier.frequency_hz ?? 0);
+    assert(Math.abs(options.t1_ns[0] - carrier.t1_us * 1000) < 1e-8);
+    assert(Math.abs(options.t2_ns[0] - carrier.t2_star_us * 1000) < 1e-8);
+    await startRun();
+    const starterRun = await waitRun(recentJob(recipePath, family === "transmons" ? "" : workspace), `${workspace} reduced-register sweep`);
+    const run = await rpc("get_run", { id: starterRun.status.id });
+    assert.equal(run.completed_points, 9);
+    assert.equal(run.files[profilePath].revision, physical.revision);
+    assert.equal((await rpc("read_snapshot_file", { id: run.id, path: profilePath })).text, packaged);
+    const first = await rpc("get_point", { id: run.id, index: 0 });
+    const last = await rpc("get_point", { id: run.id, index: 8 });
+    assert.equal(first.populations.length, levels);
+    assert.equal(last.populations.length, levels);
+    const populations = run.results.map(point => point.metrics.population);
+    assert(Math.max(...populations) - Math.min(...populations) > 0.01, `${workspace} sweep response`);
+    const portable = await rpc("export_browser_experiment", { path: recipePath });
+    assert.equal(portable.recipe.routine.options.device_profile, undefined);
+    assert.equal(typeof portable.target, "string");
+
+    const device = new URL(defaultRun);
+    device.hash = "/device?" + new URLSearchParams({ recipe: recipePath, run: run.id });
+    await navigate(device.href);
+    await until(() => evaluate(`(() => {
+      const terms = [...document.querySelectorAll("#target dt")];
+      const fact = label => terms.find(term => term.textContent === label)?.nextElementSibling?.textContent;
+      return fact("Physical carriers") === ${JSON.stringify(String(system.qudits.length))} &&
+        fact("Sweep carriers") === ${JSON.stringify(`1 of ${system.qudits.length} · ${active}`)};
+    })()`), `${workspace} full Device topology and active sweep carrier`);
+
+    const calibration = new URL(defaultRun);
+    calibration.hash = "/calibration?" + new URLSearchParams({ recipe: recipePath }) + "#calibration-database";
+    await navigate(calibration.href);
+    await until(() => evaluate(`document.querySelectorAll('#calibration-database [aria-label="Calibration carrier graph"] button[aria-label^="Carrier "]').length === ${system.qudits.length}`),
+      `${workspace} full Calibration carrier graph`);
+
     const qec = new URL(url);
     qec.searchParams.set("workspace", workspace);
     qec.hash = "/qec";

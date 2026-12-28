@@ -6,6 +6,7 @@ export type HardwareId = string | number;
 export interface HardwareCarrier {
   /** Physical ID used by channel and coupling records. */
   id: HardwareId;
+  label?: string;
   logicalIndex?: number;
   site?: HardwareId;
   frequencyHz?: number;
@@ -128,11 +129,13 @@ function profileCarriers(profile: Fields, isTarget: boolean): HardwareCarrier[] 
   return ids.map(id => {
     const logicalIndex = layout.get(id);
     const qudit = qudits.get(id);
+    const name = label(qudit?.label);
     const site = !isTarget ? index(qudit?.site) : undefined;
     // The export's frequency arrays are indexed by physical ID, regardless of layout order.
     const frequencyHz = isTarget ? finite(driveFrequencies[id]) ?? derivedDrive.get(id) : finite(qudit?.frequency_hz);
     const readoutFrequencyHz = isTarget ? finite(readoutFrequencies[id]) ?? derivedReadout.get(id) : finite(fields(qudit?.readout).frequency_hz);
     return { id,
+      ...(name ? { label: name } : {}),
       ...(logicalIndex !== undefined ? { logicalIndex } : {}),
       ...(site !== undefined ? { site } : {}),
       ...(frequencyHz !== undefined ? { frequencyHz } : {}),
@@ -285,6 +288,13 @@ function profileControl(profile: Fields, isTarget: boolean) {
       couplings.push({ carriers, kind: "interaction",
         ...(name ? { name } : {}), ...(strengthHz !== undefined ? { strengthHz } : {}),
       });
+    }
+    for (const raw of list(profile.residual_zz)) {
+      const row = fields(raw);
+      const carriers = carrierIds(row.qudits);
+      const strengthHz = finite(row.rate_hz);
+      if (carriers.length === 2) couplings.push({ carriers, kind: "interaction", name: "Residual ZZ",
+        ...(strengthHz !== undefined ? { strengthHz } : {}) });
     }
   }
 

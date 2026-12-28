@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "Lattice Ramsey · Python",
-  "target": "transmon_lattice:1",
+  "name": "Surface-17 D1 Ramsey · Python",
+  "target": "transmon_surface17",
   "backend": "simulator",
   "routine": {
     "kind": "python",
@@ -11,13 +11,15 @@
       "qudits": [
         0
       ],
+      "metric_qudit": 0,
       "simulation": {
         "levels": 3,
         "dt_ns": 0.025
       },
-      "sample_rate_ghz": 2,
-      "system_file": "devices/lattice-system.json",
-      "target_profile": "devices/lattice-target.json"
+      "system_file": "devices/surface17-d1-system.json",
+      "sample_rate_ghz": 2.0,
+      "target_profile": "devices/surface17-d1-target.json",
+      "device_profile": "devices/surface17-system.json"
     }
   },
   "axes": [
