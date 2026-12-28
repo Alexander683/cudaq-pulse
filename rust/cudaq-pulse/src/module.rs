@@ -27,6 +27,7 @@ pub use detail::{
     Acquisition, Detail, DetailCondition, DetailEvent, DetailExpression, DetailLine, DetailWait,
     Pulse, PulseKind, ToneChange,
 };
+pub(crate) use detail::{InstructionEvent, InstructionKind};
 pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
 pub(crate) use lines::AllocatedLine;
@@ -98,6 +99,40 @@ impl NativeError {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
     }
 
+    pub(crate) fn classical_timing_diagnostic(&self) -> Option<TimingProblem<'_>> {
+        let diagnostic = self.single_diagnostic("pulse scheduling failed")?;
+        let (message, fix) = diagnostic.split_once("; ")?;
+        let (_, reason) = message.strip_prefix('\'')?.split_once("' cannot ")?;
+        (reason.starts_with("meet its deadline:") || reason.starts_with("react in time:"))
+            .then_some(TimingProblem { message, fix })
+    }
+
+    fn program_limit_error(self) -> Error {
+        if self.status != sys::CQP_ERR_CONTROLLER_LIMIT {
+            return Error::Native(self);
+        }
+        match self.error_code() {
+            Some(crate::ErrorCode::ControllerLimit) => Error::Compilation {
+                error: self,
+                code: crate::ErrorCode::ControllerLimit,
+            },
+            Some(crate::ErrorCode::ControlSystem) => {
+                let violations = self
+                    .message
+                    .as_deref()
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+                Error::UnclockedAlignment {
+                    error: self,
+                    violations,
+                }
+            }
+            _ => Error::Native(self),
+        }
+    }
+
     fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
         let (message, fix) = diagnostic.split_once("; ")?;
         let (kernel, reason) = message.strip_prefix("kernel '")?.split_once("' ")?;
@@ -105,44 +140,6 @@ impl NativeError {
         let declared_budget = reason.starts_with("has max_duration_cycles=")
             || (reason.starts_with("takes ") && reason.contains("max_duration_cycles="));
         declared_budget.then_some((kernel, TimingProblem { message, fix }))
-    }
-
-    pub(crate) fn scheduling_error_code(&self) -> Option<crate::ErrorCode> {
-        const RESOURCE_CONSTRAINED_BLOCK: &str = "resource-constrained scheduling (rcp, alap_rcp) does not support kernels with \
-             their own schedule yet; drop schedule= from the called kernels, or flatten them \
-             with flatten_schedules=True";
-        let diagnostic = self.single_diagnostic("pulse scheduling failed")?;
-        if Self::declared_duration_details(diagnostic).is_some() {
-            Some(crate::ErrorCode::Timing)
-        } else if diagnostic == RESOURCE_CONSTRAINED_BLOCK {
-            Some(crate::ErrorCode::ScheduleBlock)
-        } else if Self::is_link_slot_refusal(diagnostic) {
-            Some(crate::ErrorCode::ControlSystem)
-        } else {
-            None
-        }
-    }
-
-    fn classical_check_exceeds_link_slot(&self) -> bool {
-        self.single_diagnostic("MLIR pass pipeline failed")
-            .is_some_and(Self::is_link_slot_refusal)
-    }
-
-    fn is_link_slot_refusal(diagnostic: &str) -> bool {
-        let Some((bytes, limit)) = diagnostic
-            .strip_prefix("a request of '")
-            .or_else(|| diagnostic.strip_prefix("an answer of '"))
-            .and_then(|call| call.split_once("' takes "))
-            .and_then(|(_, detail)| detail.split_once(" bytes, but a slot of link "))
-        else {
-            return false;
-        };
-        let Some((link, capacity)) = limit.split_once(" holds ") else {
-            return false;
-        };
-        [bytes, link, capacity]
-            .iter()
-            .all(|value| value.parse::<i64>().is_ok())
     }
 
     fn single_diagnostic(&self, heading: &str) -> Option<&str> {
@@ -289,8 +286,8 @@ pub struct Context {
 // SAFETY: The C API permits moving handles between threads. Rust ownership
 // transfers the responsibility for releasing this lease exactly once.
 unsafe impl Send for Context {}
-// SAFETY: The C API serializes concurrent calls using the same context.
-// Releasing it requires ownership after all shared borrows have ended.
+// SAFETY: Native pooled contexts enable MLIR's shared uniquers before a
+// handle can access them. Releasing the lease requires exclusive ownership.
 unsafe impl Sync for Context {}
 
 impl Context {
@@ -439,8 +436,9 @@ pub(crate) struct FlatIdleFill<'a> {
 // SAFETY: The C API permits moving a module between threads. Rust ownership
 // transfers responsibility for freeing the handle exactly once.
 unsafe impl Send for Module {}
-// SAFETY: The C API serializes accesses to an individual module. Freeing it
-// requires exclusive ownership after every borrowed call has completed.
+// SAFETY: The C API locks mutable access to each module, and the shared MLIR
+// context synchronizes uniquing across different modules. Freeing a module
+// requires exclusive ownership after borrowed calls have completed.
 unsafe impl Sync for Module {}
 
 fn controller_selector(controller: Option<usize>) -> Result<i64, Error> {
@@ -767,16 +765,24 @@ impl Module {
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
     ) -> Result<crate::simulation::CpuSimulationResult, Error> {
-        self.propagate_cpu_window(options, false)
+        self.propagate_cpu_window(options, false, None)
     }
 
     pub(crate) fn propagate_cpu_window(
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
         bounded_classical: bool,
+        controls: Option<&crate::simulation::PreparedPairControls>,
     ) -> Result<crate::simulation::CpuSimulationResult, Error> {
         // SAFETY: Borrowing this module keeps its native handle live.
-        unsafe { crate::simulation::propagate_cpu(self.raw.as_ptr(), options, bounded_classical) }
+        unsafe {
+            crate::simulation::propagate_cpu(
+                self.raw.as_ptr(),
+                options,
+                bounded_classical,
+                controls,
+            )
+        }
     }
 
     /// Bind flattened reply values at a classical submit site on a new module.
@@ -829,6 +835,65 @@ impl Module {
         unsafe { crate::simulation::expectation_stops(self.raw.as_ptr()) }
     }
 
+    pub(crate) fn evolve_cpu_trajectory(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &mut [crate::simulation::Complex64],
+        threshold: &mut f64,
+        random: &mut u64,
+        controls: Option<&crate::simulation::PreparedPairControls>,
+    ) -> Result<(), Error> {
+        // SAFETY: Borrowing the module keeps the native handle live.
+        unsafe {
+            crate::simulation::evolve_cpu_trajectory(
+                self.raw.as_ptr(),
+                options,
+                state,
+                threshold,
+                random,
+                controls,
+            )
+        }
+    }
+
+    pub(crate) fn cpu_trajectory_first_jumps(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &[crate::simulation::Complex64],
+        controls: Option<&crate::simulation::PreparedPairControls>,
+    ) -> Result<Vec<sys::cqp_cpu_first_jump>, Error> {
+        let values: Vec<_> = state.iter().copied().map(Into::into).collect();
+        let input = sys::cqp_span_complex_f64 {
+            data: values.as_ptr(),
+            size: values.len(),
+        };
+        let mut raw = sys::cqp_cpu_first_jumps {
+            size: mem::size_of::<sys::cqp_cpu_first_jumps>(),
+            storage: sys::cqp_buffer {
+                data: std::ptr::null(),
+                size: 0,
+            },
+            channels: std::ptr::null(),
+            count: 0,
+        };
+        crate::simulation::with_program_control_options(options, false, controls, |settings| {
+            // SAFETY: The module, settings, input and output live through the call.
+            unsafe {
+                sys::cqp_module_cpu_trajectory_first_jumps(
+                    self.raw.as_ptr(),
+                    settings,
+                    input,
+                    &mut raw,
+                )
+            }
+        })?;
+        let storage = Buffer(raw.storage);
+        // SAFETY: The checked native result contains initialized records in storage.
+        let channels =
+            unsafe { storage.column(raw.channels, raw.count, "read CPU trajectory first jumps") }?;
+        Ok(channels.to_vec())
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,
@@ -856,18 +921,6 @@ impl Module {
             .collect::<Result<Vec<_>, _>>()?;
         let pointers = string_pointers(&prepared);
         self.run_pass_pointers(&pointers)
-            .map_err(|error| match error {
-                Error::Native(error)
-                    if passes == ["pulse-classical-check"]
-                        && error.classical_check_exceeds_link_slot() =>
-                {
-                    Error::Compilation {
-                        error,
-                        code: crate::ErrorCode::ControlSystem,
-                    }
-                }
-                error => error,
-            })
     }
 
     pub(crate) fn run_prepared_passes(&self, passes: &[&CStr]) -> Result<(), Error> {
@@ -884,7 +937,15 @@ impl Module {
         let status = unsafe {
             sys::cqp_module_run_passes(self.raw.as_ptr(), pointers.as_ptr(), pointers.len())
         };
-        check_status(status)
+        check_status(status).map_err(|error| match error {
+            Error::Native(error) if error.code == sys::CQP_CODE_CONTROL_SYSTEM => {
+                Error::Compilation {
+                    error,
+                    code: crate::ErrorCode::ControlSystem,
+                }
+            }
+            error => error,
+        })
     }
 
     /// Lower select operations while retaining the kinds evaluated at runtime.
@@ -911,9 +972,13 @@ impl Module {
     /// Check the scheduled program against its attached limits.
     pub fn check_program_limits(&self, readout_latency_cycles: i64) -> Result<(), Error> {
         // SAFETY: The borrowed module owns a live native handle.
-        check_status(unsafe {
+        let result = check_status(unsafe {
             sys::cqp_module_check_program_limits(self.raw.as_ptr(), readout_latency_cycles)
-        })
+        });
+        match result {
+            Err(Error::Native(error)) => Err(error.program_limit_error()),
+            result => result,
+        }
     }
 
     pub(crate) fn apply_loaded_line_delays(

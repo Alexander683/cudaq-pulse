@@ -12,7 +12,12 @@ use syn::{
     visit_mut::{self, VisitMut},
 };
 
-pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
+pub(super) fn wrap(
+    function: &mut ItemFn,
+    builder: &Ident,
+    arguments: proc_macro2::TokenStream,
+    runtime: Option<&super::runtime_arguments::RuntimeArguments>,
+) {
     let target = Ident::new("__pulse_target", Span::mixed_site());
     let lifetime = (0..)
         .map(|index| Lifetime::new(&format!("'__pulse_target_{index}"), Span::mixed_site()))
@@ -33,20 +38,42 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
         ),
         ReturnType::Type(_, ty) => (ty.as_ref().clone(), body.as_ref().clone()),
     };
-    let (record, kernel_type) = match returned_type(&function.sig.output) {
-        Some(value) => (
+    let unit_result = matches!(function.sig.output, ReturnType::Default);
+    let (record, kernel_type) = match result_value(&function.sig.output) {
+        Some(value) if !matches!(value, Type::Tuple(tuple) if tuple.elems.is_empty()) => (
             quote::quote!(::cudaq_pulse::__rt::record_returning),
             quote::quote!(::cudaq_pulse::ReturningKernel<#lifetime, #value>),
         ),
-        None => (
+        Some(_) => (
             quote::quote!(::cudaq_pulse::__rt::record),
             quote::quote!(::cudaq_pulse::Kernel<#lifetime>),
         ),
+        None if unit_result => (
+            quote::quote!(::cudaq_pulse::__rt::record),
+            quote::quote!(::cudaq_pulse::Kernel<#lifetime>),
+        ),
+        None => (
+            quote::quote!(<#output as ::cudaq_pulse::__rt::AliasedKernelResult>::record),
+            quote::quote!(<#output as ::cudaq_pulse::__rt::AliasedKernelResult>::Recorded<#lifetime>),
+        ),
     };
     let span = name.span();
-    function.block = parse_quote_spanned! {span=> {
-        #record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
-    }};
+    function.block = if let Some(runtime) = runtime {
+        let (declarations, numeric, carrier_count) = runtime.recording(builder);
+        let kernel = Ident::new("__pulse_recorded_kernel", Span::mixed_site());
+        parse_quote_spanned! {span=> {
+            let #kernel = #record(::core::stringify!(#name), #arguments, #target, move |#builder| -> #output {
+                #(#declarations)*
+                #recorded
+            })?;
+            ::cudaq_pulse::__rt::validate_runtime_arguments(&#kernel, &[#(#numeric),*], #carrier_count)?;
+            ::core::result::Result::Ok(#kernel)
+        }}
+    } else {
+        parse_quote_spanned! {span=> {
+            #record(::core::stringify!(#name), #arguments, #target, move |#builder| -> #output #recorded)
+        }}
+    };
     function
         .sig
         .generics
@@ -57,7 +84,7 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
     function.sig.output = parse_quote!(-> ::cudaq_pulse::BuildResult<#kernel_type>);
 }
 
-fn returned_type(output: &ReturnType) -> Option<&Type> {
+fn result_value(output: &ReturnType) -> Option<&Type> {
     let ReturnType::Type(_, output) = output else {
         return None;
     };
@@ -74,7 +101,7 @@ fn returned_type(output: &ReturnType) -> Option<&Type> {
     let GenericArgument::Type(value) = arguments.args.first()? else {
         return None;
     };
-    (!matches!(value, Type::Tuple(tuple) if tuple.elems.is_empty())).then_some(value)
+    Some(value)
 }
 
 fn is_f64_literal(expression: &Expr) -> bool {
@@ -312,6 +339,7 @@ impl VisitMut for Operations<'_> {
             "get_drive_line" => Ident::new("drive_line", span),
             "get_readout_line" => Ident::new("readout_line", span),
             "get_coupling_line" => Ident::new("coupling_line", span),
+            "coupling_tone" if args.len() == 1 => Ident::new("inferred_coupling_tone", span),
             "drive_calibration" if args.len() == 2 => Ident::new("drive_calibration", span),
             "drive_calibration" | "readout_calibration" => {
                 let Some(receiver) = args.first() else { return };
@@ -354,6 +382,7 @@ impl VisitMut for Operations<'_> {
             | "broadcast_drive_line"
             | "broadcast_drive_line_named"
             | "call"
+            | "call_gate"
             | "compare_classical"
             | "cosine"
             | "coupling_line"

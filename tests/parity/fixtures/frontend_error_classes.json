@@ -1,15 +1,33 @@
 {
   "cudaq_pulse._call_schedule._NotScheduledError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Module::scheduled_duration_cycles",
+        "test": "rust/cudaq-pulse/tests/compiler.rs::retained_call_duration_is_optional_until_placed"
+      }
+    ]
   },
   "cudaq_pulse._classical_report._UnshiftedError": {
     "status": "pending"
   },
   "cudaq_pulse._controller_cost._NotAnalyzableError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::controller::FunctionCost::runs_on_processor",
+        "test": "rust/cudaq-pulse/tests/controller_function_cost.rs::unanalyzable_classical_cost_supports_typed_processor_refusal"
+      }
+    ]
   },
   "cudaq_pulse._coupling_limits._NotSummarizedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::ControllerLimit",
+        "test": "rust/cudaq-pulse/tests/coupling_voltage.rs::coupling_voltage_walk_reports_each_overlapping_arm_execution"
+      }
+    ]
   },
   "cudaq_pulse._device.NoQuantumSystemError": {
     "status": "done",
@@ -30,7 +48,7 @@
     ]
   },
   "cudaq_pulse._editor_setup._NoTomlHeaderError": {
-    "status": "pending"
+    "status": "waived"
   },
   "cudaq_pulse._errors.CompilationError": {
     "status": "done",
@@ -60,7 +78,13 @@
     ]
   },
   "cudaq_pulse._errors.InternalError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Internal",
+        "test": "rust/cudaq-pulse/tests/classical_list_versions.rs::external_list_versions_and_length_diagnostics_match_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.InvalidTypeError": {
     "status": "done",
@@ -99,7 +123,13 @@
     ]
   },
   "cudaq_pulse._errors.PulseWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::PulseWarning",
+        "test": "rust/cudaq-pulse/tests/unit_warnings.rs::opt_in_diagnostics_survive_compilation_without_changing_the_program; rust/cudaq-pulse/tests/controller_description.rs::system_reads_report_each_installed_controller_version_mismatch_once"
+      }
+    ]
   },
   "cudaq_pulse._errors.QuantumSystemDefinitionError": {
     "status": "done",
@@ -124,12 +154,18 @@
     "rust": [
       {
         "path": "cudaq_pulse::ErrorKind::Unsupported",
-        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime"
+        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_uses_cpu_and_refuses_gpu"
       }
     ]
   },
   "cudaq_pulse._errors.UpgradeNotice": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::UpgradeNotice",
+        "test": "rust/cudaq-pulse/tests/controller_description.rs::system_reads_report_each_installed_controller_version_mismatch_once"
+      }
+    ]
   },
   "cudaq_pulse._errors._CallTimeoutError": {
     "status": "done",
@@ -150,7 +186,13 @@
     ]
   },
   "cudaq_pulse._errors._DressedLayoutWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::DressedLayoutWarning",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::a_dressed_layout_warning_matches_python_when_neighbors_are_omitted"
+      }
+    ]
   },
   "cudaq_pulse._errors._SpecializationWarning": {
     "status": "done",
@@ -162,7 +204,13 @@
     ]
   },
   "cudaq_pulse._idle._EmptyFillError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::compiler::IdleWindowStatus::EmptyFill",
+        "test": "rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python"
+      }
+    ]
   },
   "cudaq_pulse._idle._LaneGapError": {
     "status": "pending"
@@ -186,7 +234,13 @@
     "status": "pending"
   },
   "cudaq_pulse._named_lines.LineKeywordError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::BuildError::UnknownNamedLine",
+        "test": "rust/cudaq-pulse/tests/controller_line_records.rs::missing_named_line_diagnostics_match_python"
+      }
+    ]
   },
   "cudaq_pulse._shared_lines._TangledError": {
     "status": "pending"
@@ -198,7 +252,13 @@
     "status": "pending"
   },
   "cudaq_pulse._units.UnitError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::units::Time",
+        "test": "rust/cudaq-pulse/src/units.rs::Time compile-fail doctests"
+      }
+    ]
   },
   "cudaq_pulse.backends.BackendError": {
     "status": "done",
@@ -258,7 +318,13 @@
     "status": "waived"
   },
   "cudaq_pulse.kernel._chosen_numbers._NoAttributeError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Chosen",
+        "test": "rust/cudaq-pulse/src/builder/chosen.rs::Chosen compile-fail doctest"
+      }
+    ]
   },
   "cudaq_pulse.kernel._emitter._ChosenOperandError": {
     "status": "pending"
@@ -301,7 +367,13 @@
     ]
   },
   "cudaq_pulse.kernel.ir_builder.SymbolicValueError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Expr",
+        "test": "rust/cudaq-pulse/src/builder/numeric.rs::Expr compile-fail doctest"
+      }
+    ]
   },
   "cudaq_pulse.quantum_systems._registry.NoProcessQuantumSystemError": {
     "status": "done",
@@ -358,12 +430,30 @@
     ]
   },
   "cudaq_pulse.runtime.simulate._DivergedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Execution",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::dense_cpu_divergence_matches_python"
+      }
+    ]
   },
   "cudaq_pulse.runtime.simulate._ExpectationsHeldError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulate",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble"
+      }
+    ]
   },
   "cudaq_pulse.runtime.simulate._UnbatchedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::simulate_sweep",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble"
+      }
+    ]
   }
 }

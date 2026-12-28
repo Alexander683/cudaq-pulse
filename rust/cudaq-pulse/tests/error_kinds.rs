@@ -4,8 +4,9 @@
 use std::error::Error as _;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, ErrorCode, ErrorKind, LoadOptions, LoadValue, NativeError, Param,
-    Target, compile, kernel, load,
+    BuildResult, CompileOptions, Error, ErrorCode, ErrorKind, LoadOptions, LoadValue, NativeError,
+    Param, Target, compile, kernel, load,
+    system::{Problem, ProblemKind},
 };
 use serde_json::Value;
 
@@ -13,6 +14,29 @@ const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surfac
 const TIMED: &str = include_str!("../../../tests/parity/fixtures/load_timed.mlir");
 const WIDTH: &[u8] = include_bytes!("../../../tests/parity/fixtures/load_width.mlir");
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
+
+#[test]
+fn supplied_diagnostic_displays_problems_like_python() {
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["custom_frontend_diagnostic"];
+    let problem = Problem {
+        path: "readout.gain".into(),
+        kind: ProblemKind::Invalid,
+        message: "expected a positive gain".into(),
+        value: None,
+        fix: Some("use a gain above zero".into()),
+    };
+    for (name, problems) in [("plain", vec![]), ("with_problems", vec![problem])] {
+        let error = Error::Diagnostic {
+            kind: ErrorKind::Execution,
+            message: "calibration could not be applied".into(),
+            problems: problems.clone(),
+        };
+        assert_eq!(error.kind(), ErrorKind::Execution);
+        assert_eq!(error.to_string(), expected[name].as_str().unwrap());
+        assert!(error.problems().eq(problems));
+    }
+}
 
 fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, message: &str) {
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
@@ -31,6 +55,9 @@ fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, messa
     );
     if let Some(expected) = expected["message"].as_str() {
         assert!(message.contains(expected), "{case}: {message:?}");
+    }
+    if let Some(expected) = expected["exact_message"].as_str() {
+        assert_eq!(message, expected, "{case}");
     }
 }
 
@@ -61,6 +88,19 @@ fn load_diagnostic_kinds_and_codes_match_python() {
     let target = Target::from_json(TARGET).unwrap();
     let options = LoadOptions::new("round", target.clock_ghz(), 2);
     let duplicate = load(TIMED.as_bytes(), &target, &[0, 0], &options).unwrap_err();
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    assert_eq!(
+        oracle["load_duplicate_carrier"].get("location"),
+        Some(&Value::Null)
+    );
+    assert!(duplicate.location().is_none());
+    assert_eq!(
+        duplicate.problems().count(),
+        oracle["load_duplicate_carrier"]["problems"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
     assert_diagnostic(
         "load_duplicate_carrier",
         duplicate.kind(),
@@ -86,7 +126,10 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         .unwrap();
     assert_eq!(raw.kind(), ErrorKind::InvalidValue);
     assert_eq!(raw.error_code(), Some(ErrorCode::WrongArgument));
-    assert_eq!(missing.to_string(), raw.to_string());
+    assert_eq!(
+        raw.message.as_deref(),
+        oracle["load_missing_entry"]["exact_message"].as_str()
+    );
 
     let overlapping = TIMED
         .replace("start_cycles = 16 : i64", "start_cycles = 0 : i64")
