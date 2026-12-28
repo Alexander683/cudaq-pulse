@@ -656,6 +656,15 @@ fn lane_span(
     Ok((start, end))
 }
 
+pub(super) fn drive_lanes_over_limit(
+    detail: &Detail,
+    tree: &SiteTree,
+    target: &Target,
+) -> Result<bool, Error> {
+    let [drive, _] = summarize_lanes(detail, tree, target, LaneWindow::Expanded)?;
+    Ok(drive.first_violation_cycle.is_some())
+}
+
 fn summarize_lanes(
     detail: &Detail,
     tree: &SiteTree,
