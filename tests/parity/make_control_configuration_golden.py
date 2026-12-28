@@ -10,7 +10,7 @@ from cudaq_pulse import Capability, Controller, ControlSystem, InvalidValueError
 from cudaq_pulse.controller import OpCycles, UpdateBus
 
 
-def main():
+def configuration_fixture():
     bus = UpdateBus(drive_lines=[1, 0], readout_lines=[1], cycles_per_update=4)
     processor = Processor(
         links=["zeta", 1],
@@ -67,8 +67,12 @@ def main():
         },
         "failures": failures,
     }
+    return fixture
+
+
+def main():
     Path(__file__).with_name("control_configuration.json").write_text(
-        json.dumps(fixture, allow_nan=False, indent=2) + "\n"
+        json.dumps(configuration_fixture(), allow_nan=False, indent=2) + "\n"
     )
 
 
