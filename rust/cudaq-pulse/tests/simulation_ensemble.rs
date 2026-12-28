@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
-    ErrorKind, PulseWarning, Schedule, Scheduled, Target, compile, kernel,
+    Argument, BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions,
+    Error, ErrorKind, Param, PulseWarning, Schedule, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
         SimOptions, SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
+        simulate_sweep,
     },
     system::QuantumSystem,
     wire::Value,
@@ -328,11 +329,12 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
         Complex64::new(-1.0, 0.0),
     ];
     #[kernel]
-    fn turn_and_read(angle: f64) -> BuildResult<()> {
+    fn turn_and_read() -> BuildResult<()> {
+        let angle = Param::<f64>::new(0, "angle");
         let q = qudit(0)?;
         let mut d = drive_line(&q)?;
         let mut r = readout_line(&q)?;
-        let wave = square(40, angle / 20.0)?;
+        let wave = square(40, angle.expr() / 20.0)?;
         drive(&mut d, wave)?;
         expectation(&[q], "pauli_z")?;
         sync(&mut d, &mut r)?;
@@ -353,13 +355,16 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
         expectations: &operators,
         ..SimOptions::default()
     };
-    for case in fixture.cases {
-        let kernel = turn_and_read(&target, case.angle).unwrap();
-        let scheduled = compile(&kernel, &CompileOptions::default())
-            .unwrap()
-            .lower(&[])
-            .unwrap();
-        let result = simulate(&scheduled, &options).unwrap();
+    let kernel = turn_and_read(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let arguments = fixture
+        .cases
+        .iter()
+        .map(|case| [Argument::Float(case.angle)]);
+    let sweep = simulate_sweep(&compiled, &[fixture.cases.len()], arguments, &options).unwrap();
+    assert_eq!(sweep.shape(), [fixture.cases.len()]);
+    assert_eq!(sweep.members().len(), fixture.cases.len());
+    for (result, case) in sweep.members().iter().zip(fixture.cases) {
         assert_eq!(result.measurements.len(), case.measurements.len());
         for (actual, (readout, iteration, qudit, start, end)) in
             result.measurements.iter().zip(case.measurements)
@@ -382,14 +387,10 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
             close(actual.real, real);
             close(actual.imaginary, imag);
         }
-        assert_eq!(result.records.unwrap().len(), 12);
+        assert_eq!(result.records.as_ref().unwrap().len(), 12);
     }
 
-    let kernel = turn_and_read(&target, 1.0).unwrap();
-    let scheduled = compile(&kernel, &CompileOptions::default())
-        .unwrap()
-        .lower(&[])
-        .unwrap();
+    let scheduled = compiled.lower(&[Argument::Float(1.0)]).unwrap();
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/parity/fixtures/frontend_diagnostics.json"
     ))

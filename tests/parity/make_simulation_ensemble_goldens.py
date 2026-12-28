@@ -51,21 +51,21 @@ def pauli_z(a):
     return np.eye(len(a)) - 2 * a.conj().T @ a
 
 
+@pulse.kernel
+def swept_expectations(q, angle: float):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    drive(d, square(40, angle / 20.0))
+    before = expectation(q, pauli_z)
+    sync(d, r)
+    outcome = readout(r, square(32, 0.05))
+    after = expectation(q, pauli_z)
+    return outcome, before, after
+
+
 def oracle(angle):
     """Run a resonant turn on a qubit with one expectation on each side of a readout."""
-
-    @pulse.kernel
-    def turn_and_read(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        drive(d, square(40, angle / 20.0))
-        before = expectation(q, pauli_z)
-        sync(d, r)
-        outcome = readout(r, square(32, 0.05))
-        after = expectation(q, pauli_z)
-        return outcome, before, after
-
-    result = pulse.simulate(turn_and_read, SYSTEM.qudits[0], levels=2, dt_ns=0.05)
+    result = pulse.simulate(swept_expectations, SYSTEM.qudits[0], angle, levels=2, dt_ns=0.05)
     return {
         "angle": angle,
         "measurements": [

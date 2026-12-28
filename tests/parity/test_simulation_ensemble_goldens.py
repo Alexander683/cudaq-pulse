@@ -34,6 +34,7 @@ from .make_simulation_ensemble_goldens import (
     option_results,
     oracle,
     record_oracle,
+    swept_expectations,
     target_dynamics_oracle,
 )
 
@@ -88,6 +89,21 @@ def test_ensemble_matches_python(expected):
         assert got[0] == want[0]
         assert got[1] == pytest.approx(want[1], abs=1e-9, rel=0)
         np.testing.assert_allclose(got[2], want[2], atol=1e-9, rtol=0)
+
+
+def test_expectation_sweep_preserves_member_order_and_values():
+    angles = np.array([case["angle"] for case in CASES])
+    sweep = pulse.simulate(
+        swept_expectations, SYSTEM.qudits[0], angles, levels=2, dt_ns=0.05
+    )
+    assert sweep.shape == angles.shape
+    for result, case in zip(sweep, CASES, strict=True):
+        density = np.array([complex(real, imag) for real, imag in case["density"]])
+        np.testing.assert_allclose(result.density_matrix.flat, density, atol=1e-9, rtol=0)
+        for actual, expected in zip(result.branches, case["branches"], strict=True):
+            assert list(actual.levels) == expected[0]
+            assert actual.probability == pytest.approx(expected[1], abs=1e-9, rel=0)
+            np.testing.assert_allclose(actual.values, expected[2], atol=1e-9, rtol=0)
 
 
 def test_simulation_options_match_python():
