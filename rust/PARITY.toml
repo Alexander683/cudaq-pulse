@@ -1337,7 +1337,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.runtime.GpuDeviceUnavailableError.location" = { status = "pending" }
 "cudaq_pulse.runtime.GpuDeviceUnavailableError.problems" = { status = "pending" }
 "cudaq_pulse.runtime.GpuRuntime.cuda_major" = { status = "pending" }
-"cudaq_pulse.runtime.GpuRuntime.device_count" = { status = "pending" }
+"cudaq_pulse.runtime.GpuRuntime.device_count" = { status = "done", rust = "cudaq_pulse::gpu::GpuRuntime::device_count", test = "rust/cudaq-pulse/tests/gpu_runtime.rs::runtime_abi_and_device_checks_do_not_require_cuda", rust_kind = "value" }
 "cudaq_pulse.runtime.GpuRuntime.library" = { status = "pending" }
 "cudaq_pulse.runtime.GpuRuntime.path" = { status = "pending" }
 "cudaq_pulse.runtime.GpuRuntimeError.location" = { status = "pending" }
