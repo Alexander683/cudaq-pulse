@@ -193,21 +193,24 @@ struct Case {
 }
 
 #[test]
-fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
+fn a_centered_idle_fill_keeps_authored_drives_in_place() {
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
     #[kernel]
-    fn idle_wait() -> BuildResult<()> {
-        let q = qudit(0)?;
-        let mut line = drive_line(&q)?;
+    fn idle_between_syncs() -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut neighbour = drive_line(&qudit(1)?)?;
         let pulse = square(20, 0.25)?;
         drive(&mut line, pulse)?;
-        wait(&mut line, 40)?;
+        drive(&mut neighbour, pulse)?;
+        sync(&mut line, &mut neighbour)?;
+        drive(&mut neighbour, square(40, 0.25)?)?;
+        sync(&mut line, &mut neighbour)?;
         drive(&mut line, pulse)
     }
-    let kernel = idle_wait(&target).unwrap();
+    let kernel = idle_between_syncs(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -240,6 +243,7 @@ fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
             .unwrap()
             .pulses
             .iter()
+            .filter(|pulse| pulse.qudit == Some(0))
             .map(|pulse| pulse.start_cycles.unwrap())
             .collect::<Vec<_>>()
     };
