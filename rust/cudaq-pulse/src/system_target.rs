@@ -105,6 +105,7 @@ fn fail(path: &str, message: &str) -> SystemError {
         path: path.into(),
         kind: ProblemKind::Invalid,
         message: message.into(),
+        value: None,
         fix: None,
     }])
 }

@@ -297,6 +297,16 @@ impl Reader {
         self.record(path, ProblemKind::Invalid, message, None);
     }
 
+    fn invalid_value(&mut self, path: &str, message: &str, value: &Value, fix: Option<&str>) {
+        self.problems.push(Problem {
+            path: path.into(),
+            kind: ProblemKind::Invalid,
+            message: message.into(),
+            value: Some(value.clone()),
+            fix: fix.map(str::to_owned),
+        });
+    }
+
     fn unsupported(&mut self, path: &str, message: &str) {
         self.record(
             path,
@@ -320,6 +330,7 @@ impl Reader {
             path: path.into(),
             kind,
             message: message.into(),
+            value: None,
             fix: fix.map(str::to_owned),
         });
     }
@@ -1904,28 +1915,32 @@ impl Reader {
         let Some(layout) = input.filter(|v| !v.is_null()) else {
             return qudits.keys().copied().collect();
         };
+        let Some(entries) = layout.as_array() else {
+            self.invalid_value("layout", "must be a list", layout, None);
+            return Vec::new();
+        };
         let mut ids = Vec::new();
         let mut seen = BTreeSet::new();
-        for (i, value) in self.list(layout, "layout").iter().enumerate() {
+        for (i, value) in entries.iter().enumerate() {
             let path = format!("layout[{i}]");
             if let Some(id) = value.as_i64() {
                 if !qudits.contains_key(&id) && !self.rejected_qudits.contains(&id) {
-                    self.invalid(&path, "carrier is not in the system");
+                    self.invalid_value(&path, "carrier is not in the system", value, None);
                 } else if !seen.insert(id) {
-                    self.record(
+                    self.invalid_value(
                         &path,
-                        ProblemKind::Invalid,
                         "duplicate carrier",
+                        value,
                         Some("each qudit names a different carrier"),
                     );
                 }
                 ids.push(id);
             } else {
-                self.invalid(&path, "must be a carrier index");
+                self.invalid_value(&path, "must be a carrier index", value, None);
             }
         }
-        if ids.is_empty() && layout.as_array().is_some_and(Vec::is_empty) {
-            self.invalid("layout", "layout needs a qudit");
+        if entries.is_empty() {
+            self.invalid_value("layout", "layout needs a qudit", layout, None);
         }
         ids
     }

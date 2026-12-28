@@ -80,6 +80,7 @@ impl QuantumSystem {
                 path: format!("control_system.controllers[{controller}].move_lines"),
                 kind,
                 message,
+                value: None,
                 fix: None,
             }])
         };

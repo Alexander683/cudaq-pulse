@@ -781,6 +781,7 @@ fn invalid(path: &str, message: impl Into<String>) -> SystemError {
         path: path.into(),
         kind: ProblemKind::Invalid,
         message: message.into(),
+        value: None,
         fix: None,
     }])
 }

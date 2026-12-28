@@ -109,6 +109,12 @@ fn file_problem_locations_and_json_diagnostics_match_python() {
             if let Some(message) = oracle["message"].as_str() {
                 assert_eq!(found.problem.message, message, "{name}");
             }
+            if let Some(value) = oracle.get("value") {
+                assert_eq!(found.problem.value.as_ref(), Some(value), "{name}");
+            }
+            if oracle["value_is_unset"] == true {
+                assert_eq!(found.problem.value, None, "{name}");
+            }
             displayed.push_str(&format!(
                 "\n  {}:{}:{}: {}",
                 path.display(),

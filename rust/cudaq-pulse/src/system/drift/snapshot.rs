@@ -414,6 +414,7 @@ fn problem(path: &str, kind: ProblemKind, message: &str) -> SystemError {
         path: path.into(),
         kind,
         message: message.into(),
+        value: None,
         fix: None,
     }])
 }

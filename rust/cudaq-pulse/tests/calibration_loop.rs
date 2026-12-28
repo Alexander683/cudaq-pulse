@@ -230,6 +230,7 @@ fn calibration_records_and_diagnostics_match_python_display() -> Result<(), Loop
         path: path.into(),
         kind: ProblemKind::Invalid,
         message: message.into(),
+        value: None,
         fix: fix.map(str::to_owned),
     };
     let actual = BTreeMap::from([

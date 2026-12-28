@@ -90,6 +90,9 @@ pub struct Problem {
     /// Explanation of the problem at this path.
     #[doc = include_str!("python_links/system/Problem/message.md")]
     pub message: String,
+    /// The rejected JSON value, when available. An explicit JSON `null`
+    /// is distinct from a diagnostic with no value.
+    pub value: Option<Value>,
     /// A suggested correction, when one is available.
     #[doc = include_str!("python_links/system/Problem/fix.md")]
     pub fix: Option<String>,
@@ -267,6 +270,7 @@ impl Drive {
                 message: format!(
                     "a transition is (lower, upper) levels, 0 <= lower < upper, as (1, 2); got ({lower}, {upper})"
                 ),
+                value: Some(json!(transition)),
                 fix: None,
             }]));
         }
@@ -922,6 +926,7 @@ impl QuantumSystem {
                 path: format!("qudits[{carrier}].drive"),
                 kind: ProblemKind::Invalid,
                 message: "cannot register a Rabi response for an unknown physical carrier".into(),
+                value: None,
                 fix: None,
             }])
         })?;
@@ -1812,6 +1817,7 @@ fn spectral_problem(id: i64, error: dressing::SpectrumError) -> SystemError {
         path: format!("qudits[{id}]"),
         kind: ProblemKind::Invalid,
         message: error.to_string(),
+        value: None,
         fix: None,
     }])
 }
@@ -1868,6 +1874,7 @@ fn derive_spectrum(
             path: "couplings".into(),
             kind: ProblemKind::Invalid,
             message: error.to_string(),
+            value: None,
             fix: None,
         }])
     })

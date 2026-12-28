@@ -226,6 +226,7 @@ fn pulse_problem(suffix: &str, message: &str) -> SystemError {
         path: format!("calibrations[0]{suffix}"),
         kind: ProblemKind::Invalid,
         message: message.into(),
+        value: None,
         fix: None,
     }])
 }

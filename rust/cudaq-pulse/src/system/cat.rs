@@ -186,6 +186,7 @@ impl QuantumSystem {
                             message: format!(
                                 "qudits {storage} and {buffer} have no measured exchange strength"
                             ),
+                            value: None,
                             fix: None,
                         }])
                     })?;
