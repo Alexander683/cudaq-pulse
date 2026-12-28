@@ -8941,8 +8941,8 @@ private:
   readyTimes(mlir::OperandRange values,
              llvm::SmallVectorImpl<int64_t> &times) const {
     times.resize_for_overwrite(values.size());
-    for (auto [time, value] : llvm::zip_equal(times, values))
-      time = ready(value);
+    std::transform(values.begin(), values.end(), times.begin(),
+                   [this](mlir::Value value) { return ready(value); });
   }
 
   // ── Outcomes: when the readouts a value comes from are ready ─────────
