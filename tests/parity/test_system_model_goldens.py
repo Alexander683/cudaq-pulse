@@ -22,6 +22,7 @@ from tests.parity.make_system_model_spectra_golden import spectra_fixture
 from tests.parity.make_transmon_surface17_reference import REFERENCE as SURFACE17_REFERENCE
 from tests.parity.make_transmon_surface17_reference import reference_source
 from tests.parity.make_tuning_curves_golden import system_case as tuning_system_case
+from tests.parity.test_system_targets import _compare_derived_rows
 
 pytestmark = pytest.mark.level0
 
@@ -53,7 +54,14 @@ def test_surface17_factory_applies_a_selected_measurement():
     saved = system.as_dict()
     saved.pop("written_by", None)
     assert canonical_bytes(saved) == canonical_bytes(item["system"])
-    assert canonical_bytes(export(system)) == canonical_bytes(item["target"])
+    actual_target = export(system)
+    expected_target = item["target"]
+    # As for registered measurements, LAPACK can round derived transitions differently.
+    _compare_derived_rows(
+        actual_target["derived_numeric"].pop("line_tones"),
+        expected_target["derived_numeric"].pop("line_tones"),
+    )
+    assert canonical_bytes(actual_target) == canonical_bytes(expected_target)
 
     shipped = systems.transmon_surface17()
     calibrated_pair = next(c for c in system.couplings if c.qudits == (10, 3))
