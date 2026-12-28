@@ -283,5 +283,6 @@
   "answer_errors": {
     "simulation": "decode_slice__3 returned 1 bit as result 1; its result is pulse.Length[pulse.Bits, 2]",
     "emulation": "decode_slice__3 returned 1 bit as result 1; its result is pulse.Length[pulse.Bits, 2]"
-  }
+  },
+  "missing_service": "no service for 'fixed_pair'"
 }

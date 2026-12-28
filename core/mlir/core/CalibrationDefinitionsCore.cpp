@@ -654,20 +654,16 @@ linesOf(pulse::CallOp call, mlir::func::FuncOp definition,
   return found;
 }
 
-/// Refuses `call` of `callee`, made of `definition` with the lines `has`,
+/// Refuses `call` of a callee made of `definition` with the lines `has`,
 /// where it hands a coupling line of other qudits than those the callee's
 /// coupling line reaches (pulse.coupling_qudits): the qudits of the call
 /// are those whose drive and readout lines it passes, and a qudit the
 /// definition reaches only through coupling lines is the one its first
 /// such line is fetched for.
-void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
+void checkCoupledCall(pulse::CallOp call, mlir::ArrayAttr reached,
                       mlir::func::FuncOp definition,
                       llvm::ArrayRef<pulse::QuditLines> has,
                       QuditsOfLines &qudits, const std::string &caller) {
-  auto reached =
-      callee->getAttrOfType<mlir::ArrayAttr>(pulse::kCouplingQuditsAttr);
-  if (!reached)
-    return;
   mlir::OperandRange args = call.getArgs();
   size_t at = 0;
   for (mlir::Type type : definition.getArgumentTypes())
@@ -858,6 +854,7 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   });
   if (calls.empty())
     return false;
+  const bool hasCouplingLines = pulse::holdsCouplingLines(*context);
 
   auto callerOf = [](pulse::CallOp call) {
     return call->getParentOfType<mlir::func::FuncOp>().getSymName().str();
@@ -865,8 +862,6 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   // Each definition read once, and each callee made once for the lines of
   // its qudits.
   std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
-  // The definitions read that get coupling lines, by name.
-  std::set<std::string> coupledDefinitions;
   if (parsed)
     read = std::move(*parsed);
   std::map<std::pair<std::string, std::string>, mlir::func::FuncOp> made;
@@ -890,10 +885,8 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
     if (!source) {
       // A definition that gets coupling lines is called with them: a module
       // read into a context without their ops holds none to hand it.
-      bool coupled = llvm::StringRef(found->second).contains("coupling_line");
-      if (coupled) [[unlikely]]
-        coupledDefinitions.insert(name);
-      if (coupled && !pulse::holdsCouplingLines(*context)) [[unlikely]]
+      if (!hasCouplingLines &&
+          llvm::StringRef(found->second).contains("coupling_line")) [[unlikely]]
         throw std::invalid_argument(
             "load: " + callerOf(call) + " calls @" + name +
             ", whose definition gets coupling lines, and holds none to hand "
@@ -975,8 +968,12 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
           " from it; its definition runs as @" + callee.getSymName().str() +
           ", which takes " + printed(type.getInputs()) + " and returns " +
           printed(type.getResults()));
-    if (definition && coupledDefinitions.count(name)) [[unlikely]]
-      checkCoupledCall(call, callee, definition, has, qudits, callerOf(call));
+    if (hasCouplingLines && definition) [[unlikely]] {
+      if (auto reached = callee->getAttrOfType<mlir::ArrayAttr>(
+              pulse::kCouplingQuditsAttr))
+        checkCoupledCall(call, reached, definition, has, qudits,
+                         callerOf(call));
+    }
     call.setCalleeAttr(
         mlir::FlatSymbolRefAttr::get(context, callee.getSymName()));
     resolved = true;
@@ -1106,6 +1103,12 @@ definitionSignature(const std::string &name, const std::string &text,
         "the definition " + name +
         " does not run on these qudits:" + scratch.taken());
   LoadedDefinitionSignature signature;
+  if (auto defaults =
+          module->getAttrOfType<mlir::DictionaryAttr>("pulse.length_defaults"))
+    for (mlir::NamedAttribute entry : defaults)
+      if (auto value = mlir::dyn_cast<mlir::IntegerAttr>(entry.getValue());
+          value && value.getType().isInteger(64))
+        signature.lengthDefaults.emplace(entry.getName().str(), value.getInt());
   unsigned valueIndex = 0, quditIndex = 0;
   for (mlir::BlockArgument argument : definition.getArguments()) {
     mlir::Type type = argument.getType();

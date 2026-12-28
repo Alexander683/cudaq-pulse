@@ -1,0 +1,41 @@
+{
+  "compiled": {
+    "width": {
+      "call_scheduled": false,
+      "generic_scheduled": false,
+      "waits": {
+        "durations": true,
+        "sigmas": false
+      },
+      "rejects_negative_binding": true
+    },
+    "sigma": {
+      "call_scheduled": true,
+      "generic_scheduled": true,
+      "waits": {
+        "durations": false,
+        "sigmas": true
+      },
+      "rejects_negative_binding": true
+    },
+    "bounded": {
+      "call_scheduled": true,
+      "generic_scheduled": true,
+      "waits": {
+        "durations": true,
+        "sigmas": false
+      },
+      "rejects_negative_binding": true
+    },
+    "fixed": {
+      "call_scheduled": true,
+      "generic_scheduled": true,
+      "waits": null,
+      "rejects_negative_binding": false
+    }
+  },
+  "retained_call": {
+    "before": null,
+    "after": 40
+  }
+}
