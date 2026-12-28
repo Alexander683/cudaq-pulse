@@ -984,11 +984,12 @@ static cqp_status nextClassicalCallWithIq(cqp_module module,
     if (!out)
       throw std::invalid_argument("out must be provided");
     constexpr size_t original = offsetof(cqp_classical_call_iq_stop, timing);
+    constexpr size_t withTiming = original + sizeof(cqp_classical_call_timing);
     const size_t capacity = out->size;
-    if (capacity < (emulation ? sizeof(*out) : original))
+    if (capacity < (emulation ? withTiming : original))
       throw capi::AbiError("classical call result struct is too small");
-    const bool timed = capacity >= sizeof(*out);
-    const size_t written = timed ? sizeof(*out) : original;
+    const bool timed = capacity >= withTiming;
+    const size_t written = timed ? withTiming : original;
     std::memset(out, 0, written);
     out->size = capacity;
     if (!module)

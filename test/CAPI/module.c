@@ -259,12 +259,29 @@ static void check_simulation_stops(void) {
   assert(cqp_module_next_classical_call_iq(module, &path, 1, &call) == CQP_OK);
   assert(!call.call.found && !call.call.storage.data && !call.iq_count);
 
-  call.size = offsetof(cqp_classical_call_iq_stop, timing);
+  const size_t legacy = offsetof(cqp_classical_call_iq_stop, timing);
+  unsigned char timing_canary[sizeof(call.timing)];
+  memset(timing_canary, 0x5a, sizeof(timing_canary));
+  memcpy(&call.timing, timing_canary, sizeof(timing_canary));
+  call.size = legacy + 1;
+  assert(cqp_module_next_classical_call_iq(module, &path, 1, &call) == CQP_OK);
+  assert(call.size == legacy + 1 && !call.call.found && !call.iq_count);
+  assert(memcmp(&call.timing, timing_canary, sizeof(timing_canary)) == 0);
+
+  call.size = legacy;
   assert(cqp_module_next_emulation_call(module, &path, 1, &call) ==
          CQP_ERR_ABI);
-  call.size = sizeof(call);
-  assert(cqp_module_next_emulation_call(module, &path, 1, &call) == CQP_OK);
-  assert(!call.call.found && !call.call.storage.data && !call.iq_count);
+  assert(memcmp(&call.timing, timing_canary, sizeof(timing_canary)) == 0);
+  struct {
+    cqp_classical_call_iq_stop call;
+    unsigned char tail[8];
+  } extended = {.call = {.size = sizeof(extended)}};
+  memset(extended.tail, 0x5a, sizeof(extended.tail));
+  assert(cqp_module_next_emulation_call(module, &path, 1, &extended.call) ==
+         CQP_OK);
+  assert(extended.call.size == sizeof(extended) && !extended.call.call.found);
+  assert(!extended.call.call.storage.data && !extended.call.iq_count);
+  assert(memcmp(extended.tail, timing_canary, sizeof(extended.tail)) == 0);
   cqp_module bound = NULL;
   cqp_span_f64 empty = {0};
   assert(cqp_module_bind_emulation_call(module, 0, empty, -1.0, &bound) ==
