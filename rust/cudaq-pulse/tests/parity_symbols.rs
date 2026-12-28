@@ -217,6 +217,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Event::qudit;
     let _ = cudaq_pulse::Event::start;
     let _ = cudaq_pulse::GenericSchedule::bind;
+    let _ = cudaq_pulse::Module::scheduled_duration_cycles;
     let _ = cudaq_pulse::Pulse::waveform;
     let _ = cudaq_pulse::Scheduled::carriers;
     let _ = cudaq_pulse::Scheduled::classical_report;

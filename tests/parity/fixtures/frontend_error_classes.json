@@ -1,6 +1,12 @@
 {
   "cudaq_pulse._call_schedule._NotScheduledError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Module::scheduled_duration_cycles",
+        "test": "rust/cudaq-pulse/tests/compiler.rs::retained_call_duration_is_optional_until_placed"
+      }
+    ]
   },
   "cudaq_pulse._classical_report._UnshiftedError": {
     "status": "pending"
