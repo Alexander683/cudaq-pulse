@@ -2723,6 +2723,8 @@ public:
   /// (jumpRounds), and the loop to split, and where, whose jump did not
   /// hold: the pass stopped there, so its schedule is not complete.
   bool mayJump = true;
+  /// Whether forward scheduling in this ALAP round may skip fixed requests.
+  bool mayJumpForwardLinks = false;
   std::optional<Regroup> jumpSplit;
   /// The loops gone through without jumps: a jump in each did not hold, and
   /// no value caught up with another where it failed (jumpSplitAt).
@@ -11707,13 +11709,14 @@ private:
     // Under resources, the lanes move by paces of their own too, in a loop
     // without calls (forward; backward, calls too). Value-dependent tone
     // changes need the forward rounds for the answer-crossing checks.
-    bool mayJumpHere =
-        mayJump && !walkAll && !Gridded &&
-        (!resources.enabled || !loopFacts.calls) &&
-        (classical ? !tonesWait && !loopFacts.runTime && !links.empty()
-                   : links.empty()) &&
-        count >= kFewestJumped && (!unjumped || !unjumped->contains(loop)) &&
-        !loopFacts.blocks;
+    bool mayJumpHere = mayJump && !walkAll && !Gridded &&
+                       (!resources.enabled || !loopFacts.calls) &&
+                       (classical ? mayJumpForwardLinks && !tonesWait &&
+                                        !loopFacts.runTime && !links.empty()
+                                  : links.empty()) &&
+                       count >= kFewestJumped &&
+                       (!unjumped || !unjumped->contains(loop)) &&
+                       !loopFacts.blocks;
     bool jumpOverLinks = mayJumpHere && !links.empty();
     RecentPaces lastPaces;
     if (!links.empty()) [[unlikely]]
@@ -17841,6 +17844,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       next.mayRegroup = regroups < kRegroupRounds;
       next.mayPeelHead = headPeels < kRegroupRounds;
       next.mayJump = jumpSplits < kJumpSplitRounds;
+      next.mayJumpForwardLinks = isAlap && !Stated;
       next.unjumped = &unjumped;
       next.runsUnjumped = &runsUnjumped;
       next.splitAfterJump = &splitAfterJump;
