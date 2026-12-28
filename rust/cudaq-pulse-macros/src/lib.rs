@@ -60,19 +60,40 @@ pub fn component(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn kernel(attribute: TokenStream, input: TokenStream) -> TokenStream {
     let mut function = parse_macro_input!(input as ItemFn);
-    match expand(&mut function, &attribute.to_string()) {
+    match expand(&mut function, attribute) {
         Ok(()) => quote!(#function).into(),
         Err(error) => error.into_compile_error().into(),
     }
 }
 
-fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
-    if !matches!(option, "" | "implicit" | "helper") {
-        return Err(Error::new_spanned(
-            &function.sig.ident,
-            "the kernel attribute takes no arguments, `helper`, or `implicit`",
-        ));
-    }
+fn expand(function: &mut ItemFn, attribute: TokenStream) -> syn::Result<()> {
+    let option = attribute.to_string();
+    let unroll_threshold = match option.as_str() {
+        "" | "implicit" | "helper" => None,
+        _ => {
+            let option = syn::parse::<syn::MetaNameValue>(attribute).map_err(|_| {
+                Error::new_spanned(
+                    &function.sig.ident,
+                    "expected `helper` or `unroll_threshold = <nonnegative integer>`",
+                )
+            })?;
+            if !option.path.is_ident("unroll_threshold") {
+                return Err(Error::new_spanned(option.path, "unknown kernel option"));
+            }
+            match option.value {
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(value),
+                    ..
+                }) => Some(value.base10_parse::<usize>()?),
+                value => {
+                    return Err(Error::new_spanned(
+                        value,
+                        "unroll_threshold must be a nonnegative integer",
+                    ));
+                }
+            }
+        }
+    };
     if let Some(token) = function.sig.asyncness {
         return Err(Error::new(token.span, "pulse kernels cannot be async"));
     }
@@ -86,6 +107,14 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
     implicit::lower_calls(&mut function.block, &builder);
     let unit_body = matches!(function.sig.output, ReturnType::Default);
     lower_body(&mut function.block, &builder, unit_body)?;
+    if let Some(threshold) = unroll_threshold {
+        function.block.stmts.insert(
+            0,
+            syn::parse_quote! {
+                ::cudaq_pulse::__rt::set_unroll_threshold(#builder, #threshold);
+            },
+        );
+    }
     if option == "helper" {
         implicit::wrap_helper(function, &builder);
     } else {

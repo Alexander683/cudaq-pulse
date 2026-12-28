@@ -488,6 +488,8 @@ pub struct KernelBuilder<'a> {
     next_id: i64,
     qudit_count: i64,
     op_count: usize,
+    #[cfg(feature = "macros")]
+    pub(crate) unroll_threshold: usize,
     expectation_count: usize,
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
@@ -548,6 +550,8 @@ impl<'a> KernelBuilder<'a> {
             next_id: 0,
             qudit_count: 0,
             op_count: 0,
+            #[cfg(feature = "macros")]
+            unroll_threshold: 8,
             expectation_count: 0,
             has_definition_calls: false,
             has_rolled_classical_calls: false,

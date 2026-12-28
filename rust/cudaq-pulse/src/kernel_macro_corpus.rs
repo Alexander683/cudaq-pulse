@@ -1951,6 +1951,44 @@ fn counted_loops_follow_the_python_trace_threshold() -> BuildResult<()> {
     Ok(())
 }
 
+#[pulse::kernel(helper)]
+fn refocus_rounds(line: &mut pulse::DriveLine, waveform: pulse::Waveform, rounds: usize) {
+    for _ in 0..rounds {
+        drive(line, waveform)?;
+        wait(line, 200)?;
+    }
+}
+
+#[test]
+fn explicit_kernel_unroll_threshold_matches_python_and_applies_in_helpers() -> BuildResult<()> {
+    #[pulse::kernel(unroll_threshold = 0)]
+    fn recorded(rounds: usize) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let waveform = square(40, 0.047)?;
+        wait(&mut line, 100)?;
+        inline(refocus_rounds(&mut line, waveform, rounds))?;
+    }
+
+    #[pulse::kernel(unroll_threshold = 16)]
+    fn expanded(rounds: usize) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let waveform = square(40, 0.047)?;
+        wait(&mut line, 100)?;
+        inline(refocus_rounds(&mut line, waveform, rounds))?;
+    }
+
+    let target = surface_target();
+    assert_eq!(
+        recorded(&target, 4)?.packed_words(),
+        python_words("threshold_refocus_recorded")
+    );
+    assert_eq!(
+        expanded(&target, 8)?.packed_words(),
+        python_words("threshold_refocus_expanded")
+    );
+    Ok(())
+}
+
 #[pulse::kernel]
 fn indexed_and_carried_loops() -> BuildResult<()> {
     let qudit = qudit(0)?;

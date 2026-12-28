@@ -50,6 +50,9 @@ pub mod __rt;
 /// Use `repeat(range, mode, { ... })?` to select a recorded or expanded
 /// loop with [`LoopMode`]. The block has a fixed shape and does not receive
 /// the range index. A Rust `for` loop can use the index in host code.
+/// `#[kernel(unroll_threshold = 0)]` keeps automatically counted loops
+/// recorded. A positive threshold expands a loop when its trip count times
+/// its counted pulse calls fits the threshold. The default is eight.
 ///
 /// Use `repeat_measurement(range, name, { ... })?` to retain the last
 /// measurement of a recorded loop. The block's final expression is a

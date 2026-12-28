@@ -632,11 +632,30 @@ def rotated_calibrations(q):
     drive(d, d.get_calibration(pulse.gates.S))
 
 
-def oracle(kernel, args, target, max_cycles=None, controller=None, sites=False, loop_exit=False):
+@pulse.kernel
+def threshold_refocus(q, rounds):
+    line = get_drive_line(q)
+    waveform = square(40, 0.047)
+    wait(line, 100)
+    for _ in range(rounds):
+        drive(line, waveform)
+        wait(line, 200)
+
+
+def oracle(
+    kernel,
+    args,
+    target,
+    max_cycles=None,
+    controller=None,
+    sites=False,
+    loop_exit=False,
+    unroll_threshold=0,
+):
     fn = kernel.__wrapped__
     builder = PackedIRBuilder(name=fn.__name__, clock_ghz=target.clock_ghz)
     builder.line_tones = target._line_tones
-    builder.unroll_threshold = 0
+    builder.unroll_threshold = unroll_threshold
     if controller is not None:
         builder.machine = SimpleNamespace(controller=controller)
     if sites:
@@ -777,6 +796,10 @@ def timed_period(q0, q1):
     )
     move_box = pulse.Controller(move_lines=[ConstantMoveLine()])
     cases = {
+        "threshold_refocus_recorded": oracle(threshold_refocus, [head, 4], target),
+        "threshold_refocus_expanded": oracle(
+            threshold_refocus, [head, 8], target, unroll_threshold=16
+        ),
         "first_pulse_transmons": oracle(
             rabi, [target.qudits[0], Parameter("amplitude", 0, "f64")], target
         ),
