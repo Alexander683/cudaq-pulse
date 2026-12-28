@@ -295,6 +295,49 @@ def checked_lowering(system):
     return cases
 
 
+def standalone_report():
+    from cudaq_pulse.controller import (
+        ControllerUsage,
+        LimitExceeded,
+        LinkUsage,
+        ProcessorUsage,
+        UsageReport,
+    )
+
+    processor = ProcessorUsage(
+        controller=0,
+        index=0,
+        processor=pulse.Processor(clock_ghz=0.25, max_concurrent_calls=2),
+        clock_ghz=0.25,
+        functions=(),
+        op_count=0,
+        state_bytes=0,
+        calls_per_shot=0,
+        bytes_per_shot=0,
+        peak_concurrent_calls=0,
+    )
+    report = UsageReport(
+        controllers=(ControllerUsage(0, "MeasuredBoard", (processor,)),),
+        off_board=("archive_trace", "send_metrics"),
+        violations=(
+            "link 'telemetry' holds 4 requests at once; it has 2 slots: 2 requests over",
+        ),
+        exceeded=(LimitExceeded("link 'telemetry'", "slots", 4, 2, "requests"),),
+        links=(LinkUsage("telemetry", 6, 4, 2, 48, 64, 256),),
+    )
+    without_text = replace(report, violations=())
+    return {
+        "empty_display": str(UsageReport(controllers=(), off_board=(), violations=())),
+        "display": str(report),
+        "within_limits": report.within_limits,
+        "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+        "without_text": {
+            "display": str(without_text),
+            "within_limits": without_text.within_limits,
+        },
+    }
+
+
 def fixture():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
@@ -359,6 +402,7 @@ def fixture():
         "feasibility": feasibility_cases(system),
         "mixed_report": mixed_report(system),
         "checked_lowering": checked_lowering(system),
+        "standalone_report": standalone_report(),
     }
 
 

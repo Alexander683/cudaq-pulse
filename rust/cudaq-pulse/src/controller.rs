@@ -44,7 +44,7 @@ pub(crate) use usage::report_usage;
 pub use usage::{
     ControllerProcessors, ControllerUsage, FunctionUsage, LimitExceeded, LinkUsage,
     ObservedFunctionCost, OperationObservations, ProcessorStaticLimits, ProcessorTrafficLimits,
-    ProcessorUsage, StaticFunctionCost, StaticProcessorCost,
+    ProcessorUsage, StaticFunctionCost, StaticProcessorCost, UsageReport,
 };
 mod pulse_length;
 mod shot_display;

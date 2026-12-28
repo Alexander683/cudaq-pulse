@@ -1634,6 +1634,25 @@
       ]
     }
   },
+  "standalone_report": {
+    "display": "Controller usage: over limits\ncontroller 0 (MeasuredBoard), processor 0 at 0.25 GHz (links: controller)\n  in all: ops 0, state 0 B, calls per shot 0, bytes per shot 0, at once 0 / 2\nOff the processors: archive_trace, send_metrics\nLinks, per shot\n  link        calls     slots largest B   bytes\n  telemetry       6    4/2      48/64       256\nExceeds:\n  link 'telemetry' holds 4 requests at once; it has 2 slots: 2 requests over",
+    "empty_display": "Controller usage: within limits",
+    "exceeded": [
+      {
+        "limit": "slots",
+        "most": 2,
+        "over": 2,
+        "unit": "requests",
+        "value": 4,
+        "where": "link 'telemetry'"
+      }
+    ],
+    "within_limits": false,
+    "without_text": {
+      "display": "Controller usage: within limits\ncontroller 0 (MeasuredBoard), processor 0 at 0.25 GHz (links: controller)\n  in all: ops 0, state 0 B, calls per shot 0, bytes per shot 0, at once 0 / 2\nOff the processors: archive_trace, send_metrics\nLinks, per shot\n  link        calls     slots largest B   bytes\n  telemetry       6    4/2      48/64       256",
+      "within_limits": true
+    }
+  },
   "standalone_without_clock": {
     "cost": {
       "answer_bytes": 25,

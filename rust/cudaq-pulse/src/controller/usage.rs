@@ -30,6 +30,8 @@ pub struct OperationObservations<'a> {
 }
 
 /// Scheduled classical traffic and measured paths through Rust callbacks.
+///
+/// Use [`UsageReport`] to assemble a report from existing rows and supplied diagnostics.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[doc = include_str!("../python_links/controller/ControllerUsage.md")]
 pub struct ControllerUsage {
@@ -145,6 +147,31 @@ pub struct ControllerProcessors<'a> {
     /// Processors configured on this controller, in target order.
     #[doc = include_str!("../python_links/controller/ControllerProcessors/processors.md")]
     pub processors: &'a [ProcessorUsage],
+}
+
+/// A standalone controller usage report assembled from supplied rows and diagnostics.
+///
+/// Controller rows can borrow processor records from a computed [`ControllerUsage`].
+/// The text and numeric diagnostics are retained in the order supplied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageReport<'a> {
+    /// Controller rows in report order.
+    pub controllers: Vec<ControllerProcessors<'a>>,
+    /// Names of the functions running without an assigned processor.
+    pub off_board: Vec<String>,
+    /// Text of the observed limit violations.
+    pub violations: Vec<String>,
+    /// Structured records for the numeric limits exceeded.
+    pub exceeded: Vec<LimitExceeded>,
+    /// Traffic and slot usage for the reported links.
+    pub links: Vec<LinkUsage>,
+}
+
+impl UsageReport<'_> {
+    /// Whether the report has no text violations.
+    pub fn within_limits(&self) -> bool {
+        self.violations.is_empty()
+    }
 }
 
 /// A numeric controller or link limit exceeded by a program.
