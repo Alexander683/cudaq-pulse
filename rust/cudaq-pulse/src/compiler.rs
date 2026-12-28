@@ -929,7 +929,6 @@ impl ScheduleTarget {
 
 #[derive(Debug)]
 struct RuntimeQudits {
-    count: usize,
     carrier_ids: Vec<i64>,
     drive_frequencies_hz: Vec<f64>,
     readout_frequencies_hz: Vec<f64>,
@@ -964,6 +963,7 @@ pub struct CompiledKernel {
     parameters: Vec<ParameterInfo>,
     unit_warnings: Vec<UnitWarning>,
     warnings: Option<Arc<[SpecializationWarning]>>,
+    runtime_qudit_count: usize,
     runtime_qudits: Option<RuntimeQudits>,
     metrics: CompileMetrics,
     check_program_limits: bool,
@@ -1147,7 +1147,6 @@ pub fn compile(
         .map(|pass| pass.as_c_str())
         .collect::<Vec<_>>();
     let runtime_qudits = (kernel.slot_count > 0).then(|| RuntimeQudits {
-        count: kernel.slot_count as usize,
         carrier_ids: kernel.target.carrier_ids().to_vec(),
         drive_frequencies_hz: kernel.target.qudit_frequencies_hz().to_vec(),
         readout_frequencies_hz: kernel.target.readout_frequencies_hz().to_vec(),
@@ -1220,6 +1219,7 @@ pub fn compile(
         parameters: kernel.parameters().to_vec(),
         unit_warnings: kernel.unit_warnings().to_vec(),
         warnings: kernel.warnings.clone(),
+        runtime_qudit_count: kernel.slot_count as usize,
         runtime_qudits,
         metrics,
         check_program_limits: options.check_program_limits,
@@ -1479,7 +1479,7 @@ impl CompiledKernel {
                 found: arguments.len(),
             });
         }
-        let expected = self.runtime_qudits.as_ref().map_or(0, |slots| slots.count);
+        let expected = self.runtime_qudit_count;
         if carriers.len() != expected {
             return Err(CompileError::CarrierCount {
                 expected,
