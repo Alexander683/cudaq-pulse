@@ -294,11 +294,11 @@ fn measured_tone_changes_keep_their_python_conditions_and_frequencies() {
         let bit = readout(&mut r, square(32, 0.05)?)?;
         sync(&mut r, &mut d)?;
         if bit {
+            drive(&mut d, square(16, 0.1)?)?;
             set_frequency(d.tone(), 5.01e9)?;
-            drive(&mut d, square(16, 0.1)?)?;
         } else {
-            set_frequency(d.tone(), 5.02e9)?;
             drive(&mut d, square(16, 0.1)?)?;
+            set_frequency(d.tone(), 5.02e9)?;
         }
     }
 

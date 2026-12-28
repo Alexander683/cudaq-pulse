@@ -2186,11 +2186,11 @@ def test_measured_detail_tone_changes_keep_conditions_and_frequencies():
         bit = readout(r, square(32, 0.05))
         sync(r, d)
         if bit:
+            drive(d, square(16, 0.1))
             set_frequency(d.tone, 5.01e9)
-            drive(d, square(16, 0.1))
         else:
-            set_frequency(d.tone, 5.02e9)
             drive(d, square(16, 0.1))
+            set_frequency(d.tone, 5.02e9)
 
     detail = pulse.compile(retuned, passes=()).lower(Q[0]).detail()
     changes = [event for event in detail.events if isinstance(event, ToneChange)]
