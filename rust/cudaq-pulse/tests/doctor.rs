@@ -72,11 +72,13 @@ fn compiler_only_doctor_reports_unconfigured_gpu_and_process_system() {
     assert_eq!(gpu["checked"], true);
     assert_eq!(gpu["ok"], true);
     assert_eq!(gpu["available"], false);
-    assert!(
-        gpu["message"]
-            .as_str()
-            .unwrap()
-            .contains("this build has no GPU runtime")
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        gpu["message"],
+        oracle["gpu_support_not_built"]["exact_message"]
     );
     assert_eq!(
         report["process_quantum_system"],

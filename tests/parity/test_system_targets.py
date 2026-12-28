@@ -103,6 +103,18 @@ def test_measurement_circuit_values_match_python():
     assert canonical_bytes(saved) == raw
     current = measurement_circuit_data()
     assert current.keys() == saved.keys()
+    assert canonical_bytes(current.pop("configuration")) == canonical_bytes(
+        saved.pop("configuration")
+    )
+    responses = current.pop("physical_responses")
+    expected_responses = saved.pop("physical_responses")
+    assert responses.keys() == expected_responses.keys()
+    for name, actual in responses.items():
+        expected = expected_responses[name]
+        assert actual.keys() == expected.keys()
+        assert canonical_bytes(actual.pop("system")) == canonical_bytes(expected.pop("system"))
+        for field, value in expected.items():
+            assert actual[field] == pytest.approx(value, rel=1e-12, abs=0), (name, field)
     # Charging energy is read directly from the calibration, with no eigensolve.
     assert current.pop("d4_charging_energy_hz") == saved.pop("d4_charging_energy_hz")
     for name, expected in saved.items():

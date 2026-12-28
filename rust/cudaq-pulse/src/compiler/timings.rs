@@ -87,13 +87,13 @@ impl CompiledKernel {
     /// Read the timing recorded during compilation. Lowering a call preserves
     /// these measurements.
     pub fn compile_timings(&self) -> &CompileTimings {
-        &self.state.target.properties.timings
+        &self.call_target.properties.timings
     }
 
     /// Name of the quantum system that produced the compile target. A raw target
     /// document without a system object has an empty name.
     pub fn quantum_system_name(&self) -> &str {
-        self.state.target.target.system_name()
+        self.call_target.target.system_name()
     }
 
     /// The compile counts, target name and timing measurements together.

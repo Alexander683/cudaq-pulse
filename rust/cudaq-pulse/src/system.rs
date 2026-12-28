@@ -152,7 +152,15 @@ impl fmt::Display for SystemError {
         match self {
             Self::NoProcessSystem => write!(
                 f,
-                "no process quantum system is configured; set {PROCESS_SYSTEM_ENV} to a system name or file"
+                concat!(
+                    "quantum_system() with no argument returns the process quantum system, and none is ",
+                    "configured: name one, as quantum_system(\"transmon_surface17\"), or set one of:\n",
+                    "    {env}=transmon_surface17 python script.py\n",
+                    "    python -m cudaq_pulse --quantum-system transmon_surface17 script.py\n",
+                    "Available quantum systems: {}",
+                ),
+                available_quantum_systems().join(", "),
+                env = PROCESS_SYSTEM_ENV,
             ),
             Self::Io(error) => write!(f, "could not read quantum system: {error}"),
             Self::Json(error) => write!(f, "invalid quantum system JSON: {error}"),
@@ -1712,7 +1720,7 @@ mod tests {
             assert_eq!(target.carrier_count(), count);
             let preset = super::target::registered(name).unwrap();
             assert_eq!(target.canonical_json(), preset.target);
-            assert_eq!(system.qudit_freq(), preset.frame_frequencies);
+            assert_eq!(system.qudit_freq(), preset.carrier_frequencies);
             assert_eq!(system.as_dict(), reference);
             for &id in target.carrier_ids() {
                 assert_eq!(

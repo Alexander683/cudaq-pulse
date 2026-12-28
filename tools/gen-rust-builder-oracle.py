@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import difflib
 import json
 import math
 import struct
@@ -18,7 +20,7 @@ from cudaq_pulse.classical import _unpickled_version
 from cudaq_pulse.controller import MoveLine
 from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
 from cudaq_pulse.kernel.ir_builder import Parameter, larger, rounded_up
-from cudaq_pulse.kernel.packed_ir_builder import _WF_CUSTOM, PackedIRBuilder
+from cudaq_pulse.kernel.packed_ir_builder import _ALLOC_TONE, _WF_CUSTOM, PackedIRBuilder, _header
 from cudaq_pulse.ops import expectation
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
@@ -712,7 +714,33 @@ def tutorial_oracles(target, one_clock_target):
     }
 
 
+def normalize_derived_tone_frequency(cases, reference):
+    # The named 1→2 tone uses a LAPACK-derived line frequency. Preserve the
+    # checked-in frequency word when Python agrees to the target fixture's
+    # tolerance. The packed opcode, operands and all other words stay exact.
+    actual = cases.get("alternate_transition", {}).get("packed_words", [])
+    expected = reference.get("alternate_transition", {}).get("packed_words", [])
+    tone_index = 9
+    frequency_word = tone_index + 2
+    tone_header = _header(_ALLOC_TONE, 3)
+    if (
+        len(actual) <= frequency_word
+        or len(expected) <= frequency_word
+        or actual[tone_index] != tone_header
+        or expected[tone_index] != tone_header
+    ):
+        return
+    actual_hz = struct.unpack("<d", struct.pack("<q", actual[frequency_word]))[0]
+    expected_hz = struct.unpack("<d", struct.pack("<q", expected[frequency_word]))[0]
+    if math.isclose(actual_hz, expected_hz, rel_tol=1e-12, abs_tol=0.0):
+        actual[frequency_word] = expected[frequency_word]
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare without rewriting the oracle")
+    args = parser.parse_args()
+
     rabi = from_tutorial("first_pulse_program-transmons.py", "rabi")
     hold = from_tutorial("coupling_lines-cat-qubits.py", "hold")
     decode = from_tutorial("classical_calls.py", "decode")
@@ -839,7 +867,23 @@ def timed_period(q0, q1):
         **tutorial_oracles(target, move_target),
     }
     path = REPO / "rust/cudaq-pulse/tests/builder_oracle.json"
-    path.write_text(json.dumps(cases, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    expected = path.read_text(encoding="utf-8") if args.check else None
+    if expected is not None:
+        normalize_derived_tone_frequency(cases, json.loads(expected))
+    generated = json.dumps(cases, indent=2, sort_keys=True) + "\n"
+    if expected is None:
+        path.write_text(generated, encoding="utf-8")
+        return
+    if expected != generated:
+        sys.stderr.writelines(
+            difflib.unified_diff(
+                expected.splitlines(keepends=True),
+                generated.splitlines(keepends=True),
+                fromfile=str(path.relative_to(REPO)),
+                tofile="current Python frontend",
+            )
+        )
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

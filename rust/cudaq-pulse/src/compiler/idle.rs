@@ -19,6 +19,7 @@ use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
     SiteLineRole, SiteTree, Target,
     exposure::{IdleInterval, fixed_idle_intervals},
+    formatting::{PythonOption, PythonString},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
@@ -28,7 +29,9 @@ mod rolled;
 /// Compile a recorded kernel and retain source sites for its idle-window report.
 ///
 /// Use the returned kernel just as with [`compile`]. The site records are
-/// added to a copy of the packed input used for this compilation.
+/// added to a copy of the packed input used for this compilation. Authored
+/// readout fetches are retained to diagnose a fill whose line is unavailable
+/// at its source insertion point.
 pub fn compile_for_idle(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
@@ -46,7 +49,53 @@ pub(super) struct IdleRecording {
 #[derive(Debug)]
 pub(super) struct IdleSources {
     kernel: &'static str,
-    locations: Vec<&'static Location<'static>>,
+    sites: Vec<IdleSite>,
+    readout_fetches: Vec<(ReadoutLine, AuthoredPoint)>,
+    scope_parents: Vec<usize>,
+    has_definition_calls: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AuthoredPoint {
+    offset: usize,
+    scope: usize,
+}
+
+#[derive(Debug)]
+struct IdleSite {
+    location: &'static Location<'static>,
+    point: AuthoredPoint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ReadoutLine {
+    carrier: i64,
+    number: i64,
+}
+
+impl ReadoutLine {
+    fn from_record(words: &[i64], offset: usize) -> Option<Self> {
+        let header = words[offset];
+        if header & packed::OPCODE_MASK != packed::OP_ALLOC_READOUT {
+            return None;
+        }
+        let length = (header >> packed::PAYLOAD_LEN_SHIFT) & packed::PAYLOAD_LEN_MASK;
+        Some(Self {
+            carrier: words[offset + 1],
+            number: if length == 7 { words[offset + 4] } else { 0 },
+        })
+    }
+
+    fn with_carriers(self, carriers: &[i64]) -> Option<Self> {
+        if self.carrier >= 0 {
+            return Some(self);
+        }
+        let slot = usize::try_from(-1 - self.carrier).ok()?;
+        Some(Self {
+            carrier: *carriers.get(slot)?,
+            ..self
+        })
+    }
 }
 
 impl IdleRecording {
@@ -57,16 +106,39 @@ impl IdleRecording {
             sources: Vec::with_capacity(kernel.sources.len()),
             sites: IdleSources {
                 kernel: kernel.source_name,
-                locations: Vec::new(),
+                sites: Vec::new(),
+                readout_fetches: Vec::new(),
+                scope_parents: vec![0],
+                has_definition_calls: kernel.has_definition_calls,
             },
         };
         let mut copied = 0;
+        let mut scope = 0;
         for &(offset, location) in &kernel.sources {
             result.words.extend_from_slice(&input[copied..offset]);
             result.sources.push((result.words.len(), location));
             copied = offset;
             let header = input[offset];
-            let kind = match header & packed::OPCODE_MASK {
+            let opcode = header & packed::OPCODE_MASK;
+            let point = AuthoredPoint { offset, scope };
+            match opcode {
+                packed::OP_FOR_BEGIN | packed::OP_IF_BEGIN | packed::OP_BLOCK_BEGIN => {
+                    scope = result.sites.enter_scope(scope);
+                }
+                packed::OP_ELSE => {
+                    scope = result.sites.enter_scope(result.sites.scope_parents[scope]);
+                }
+                packed::OP_FOR_END | packed::OP_IF_END | packed::OP_BLOCK_END => {
+                    scope = result.sites.scope_parents[scope];
+                }
+                packed::OP_ALLOC_READOUT => {
+                    if let Some(line) = ReadoutLine::from_record(input, offset) {
+                        result.sites.readout_fetches.push((line, point));
+                    }
+                }
+                _ => {}
+            }
+            let kind = match opcode {
                 packed::OP_DRIVE => packed::SITE_KIND_D,
                 packed::OP_READOUT => packed::SITE_KIND_R,
                 packed::OP_WAIT | packed::OP_VARIABLE_WAIT => packed::SITE_KIND_W,
@@ -85,11 +157,11 @@ impl IdleRecording {
                 1 + length
             };
             result.words.extend_from_slice(&input[offset..copied]);
-            let site = i32::try_from(result.sites.locations.len())
-                .map_err(|_| BuildError::ValueOverflow)?;
+            let site =
+                i32::try_from(result.sites.sites.len()).map_err(|_| BuildError::ValueOverflow)?;
             packed::write_site(&mut result.words, &[i64::from(site), kind], 0)
                 .map_err(BuildError::Encoding)?;
-            result.sites.locations.push(location);
+            result.sites.sites.push(IdleSite { location, point });
         }
         result.words.extend_from_slice(&input[copied..]);
         Ok(result)
@@ -107,6 +179,90 @@ impl IdleRecording {
 
     pub(super) fn into_sites(self) -> Arc<IdleSources> {
         Arc::new(self.sites)
+    }
+}
+
+impl IdleSources {
+    fn enter_scope(&mut self, parent: usize) -> usize {
+        let scope = self.scope_parents.len();
+        self.scope_parents.push(parent);
+        scope
+    }
+
+    fn common_scope(&self, mut left: usize, mut right: usize) -> usize {
+        // Every scope has a larger ID than its parent.
+        while left != right {
+            if left > right {
+                left = self.scope_parents[left];
+            } else {
+                right = self.scope_parents[right];
+            }
+        }
+        left
+    }
+
+    fn site(&self, site: &Site) -> Option<&IdleSite> {
+        self.sites.get(usize::try_from(site.number?).ok()?)
+    }
+
+    fn insertion_point(
+        &self,
+        start: Option<&Site>,
+        end: Option<&Site>,
+        trailing: bool,
+    ) -> Option<AuthoredPoint> {
+        let start = start.and_then(|site| self.site(site));
+        let end = end.and_then(|site| self.site(site));
+        let scope = start.zip(end).map_or(0, |(start, end)| {
+            self.common_scope(start.point.scope, end.point.scope)
+        });
+        if let Some(end) = end.filter(|end| end.point.scope == scope) {
+            return Some(end.point);
+        }
+        if let Some(start) = start.filter(|start| start.point.scope == scope) {
+            return Some(AuthoredPoint {
+                offset: start.point.offset + 1,
+                scope,
+            });
+        }
+        trailing.then_some(AuthoredPoint {
+            offset: usize::MAX,
+            scope: 0,
+        })
+    }
+}
+
+struct ReadoutFetchCheck<'a> {
+    host: &'a IdleSources,
+    carriers: &'a [i64],
+    at: AuthoredPoint,
+}
+
+impl ReadoutFetchCheck<'_> {
+    fn validate(&self, donor: &Kernel<'_>) -> IdleResult<()> {
+        for &(offset, location) in &donor.sources {
+            let Some(line) = ReadoutLine::from_record(donor.packed_words(), offset) else {
+                continue;
+            };
+            let held = self.host.readout_fetches.iter().any(|(fetch, point)| {
+                fetch.with_carriers(self.carriers) == Some(line)
+                    && point.offset < self.at.offset
+                    && self.host.common_scope(point.scope, self.at.scope) == point.scope
+            });
+            if !held {
+                return Err(CompileError::UnsupportedConstruct {
+                    message: format!(
+                        "idle replacement: fill {}() fetches a readout line the kernel does not hold \
+                         (fetch the qudit's readout line in the kernel, before the window); in this version \
+                         a fill plays on its own qudit's drive line and readout line and nothing else",
+                        donor.source_name,
+                    ),
+                    location,
+                }
+                .into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -203,6 +359,7 @@ pub enum IdleWindowStatus {
     /// The rule excludes idle time after the carrier's last operation.
     Trailing,
     /// The callback produced no drives or readouts.
+    #[doc = include_str!("../python_links/compiler/IdleWindowStatus/EmptyFill.md")]
     EmptyFill,
     /// The readout fill does not fit in the available window.
     ReadoutDoesNotFit,
@@ -321,6 +478,27 @@ impl IdleWindow {
                 "left alone: {fill}() shares qudit {carrier}'s drive line with another fill"
             ),
         }
+    }
+}
+
+impl fmt::Display for IdleWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let before = self.before.map(|boundary| boundary.to_string());
+        let filled = if self.status == IdleWindowStatus::Filled {
+            "True"
+        } else {
+            "False"
+        };
+        write!(
+            f,
+            "IdleWindow(qudit={}, start={}, end={}, rounds={}, before={}, filled={filled}, result={})",
+            self.interval.qudit,
+            self.interval.start_cycles,
+            self.interval.end_cycles,
+            self.rounds(),
+            PythonOption(before.as_deref().map(PythonString)),
+            PythonString(&self.result()),
+        )
     }
 }
 
@@ -624,11 +802,25 @@ impl Scheduled {
                 let leading = if authored_branches { interval } else { span }.start_cycles == 0;
                 let trailing =
                     if authored_branches { interval } else { span }.end_cycles == duration;
+                let boundary = syncs
+                    .get(&span.qudit)
+                    .and_then(|timed| timed.get(&end))
+                    .or_else(|| operation_starts.get(&(span.qudit, end)))
+                    .map(|&index| &authored.sites[index]);
                 let (mut status, mut placement, fill_name) = match fill {
                     _ if leading && !rule.leading => (IdleWindowStatus::Leading, None, None),
                     _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None, None),
                     None => (IdleWindowStatus::NoFill, None, None),
-                    Some(fill) => record(target, interval, rule.align, fill)?,
+                    Some(fill) => {
+                        let fetches = self.readout_fetch_check(
+                            &authored,
+                            interval,
+                            &syncs,
+                            boundary,
+                            end == duration,
+                        );
+                        record(target, interval, rule.align, fill, fetches)?
+                    }
                 };
                 if let Some(fill) = &placement {
                     if fill.readout_qudits.iter().any(|&qudit| {
@@ -652,11 +844,7 @@ impl Scheduled {
                         placement = None;
                     }
                 }
-                let boundary = syncs
-                    .get(&span.qudit)
-                    .and_then(|timed| timed.get(&end))
-                    .or_else(|| operation_starts.get(&(span.qudit, end)));
-                let before = boundary.map(|&index| self.idle_boundary(&authored.sites[index]));
+                let before = boundary.map(|site| self.idle_boundary(site));
                 windows.push(IdleWindow {
                     interval,
                     status,
@@ -704,6 +892,47 @@ impl Scheduled {
         Ok(IdleOutcome { schedule, windows })
     }
 
+    fn readout_fetch_check(
+        &self,
+        tree: &SiteTree,
+        interval: IdleInterval,
+        syncs: &LineSyncs,
+        end: Option<&Site>,
+        trailing: bool,
+    ) -> Option<ReadoutFetchCheck<'_>> {
+        // Calibrations loaded by name can acquire lines in native code. The
+        // authored packed stream is complete only without those definitions.
+        let host = self.target.idle_sites.as_deref()?;
+        if host.has_definition_calls {
+            return None;
+        }
+        let start = syncs
+            .get(&interval.qudit)
+            .and_then(|cycles| cycles.get(&interval.start_cycles))
+            .map(|&index| &tree.sites[index])
+            .or_else(|| {
+                tree.sites.iter().rev().find(|site| {
+                    let end = site
+                        .start_cycles
+                        .zip(site.duration_cycles)
+                        .and_then(|(at, duration)| at.checked_add(duration));
+                    end == Some(interval.start_cycles)
+                        && site
+                            .line
+                            .and_then(|line| tree.lines.get(line))
+                            .is_some_and(|line| {
+                                line.role == SiteLineRole::Drive
+                                    && line.carrier == Some(interval.qudit)
+                            })
+                })
+            });
+        Some(ReadoutFetchCheck {
+            host,
+            carriers: self.carriers(),
+            at: host.insertion_point(start, end, trailing)?,
+        })
+    }
+
     fn idle_boundary(&self, site: &Site) -> IdleBoundary {
         let operation = match site.operation.as_str() {
             "drive" => "drive",
@@ -713,11 +942,9 @@ impl Scheduled {
             _ => "sync",
         };
         let sources = self.target.idle_sites.as_deref();
-        let location = site
-            .number
-            .and_then(|number| usize::try_from(number).ok())
-            .and_then(|number| sources?.locations.get(number))
-            .copied();
+        let location = sources
+            .and_then(|sources| sources.site(site))
+            .map(|site| site.location);
         IdleBoundary {
             operation,
             location,
@@ -749,7 +976,7 @@ impl Scheduled {
         schedule.module = Arc::new(module);
         schedule.callback_source = None;
         schedule.loaded = None;
-        schedule.compiled_binding = None;
+        schedule.clear_compiled_binding();
         check_schedule(
             &schedule.module,
             schedule.schedule.readout_latency,
@@ -972,6 +1199,7 @@ fn record(
     interval: IdleInterval,
     align: IdleAlign,
     fill: Fill<'_>,
+    fetches: Option<ReadoutFetchCheck<'_>>,
 ) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>, Option<&'static str>)> {
     let carrier = interval.qudit;
     if carrier < 0 || target.carrier_ids().binary_search(&carrier).is_err() {
@@ -1000,6 +1228,9 @@ fn record(
         .sites
         .iter()
         .any(|site| matches!(site.operation.as_str(), "readout" | "pulse.readout"));
+    if reads_out && let Some(fetches) = fetches {
+        fetches.validate(&kernel)?;
+    }
     // The submit may begin at the end of a reading fill's physical window.
     let fill_duration = if reads_out {
         tree.sites.iter().try_fold(0, |end, site| {

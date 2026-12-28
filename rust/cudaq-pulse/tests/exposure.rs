@@ -4,9 +4,9 @@
 use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
-    IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target,
-    compile, compile_for_idle,
+    BuildResult, CompileOptions, ErrorCode, ErrorKind, IdleAlign, IdleFill, IdleReplacement,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions,
+    Schedule, Scheduled, Target, compile, compile_for_idle,
     exposure::{CoherenceTimes, Exposure},
     kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
@@ -14,7 +14,7 @@ use cudaq_pulse::{
 use serde::Deserialize;
 
 #[kernel]
-fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
+fn reset_host(idle: i64, hold_readout: bool, sync_readout_inside: bool) -> BuildResult<()> {
     let q = qudit(0)?;
     let mut d = drive_line(&q)?;
     let mut busy = drive_line(&qudit(1)?)?;
@@ -23,7 +23,14 @@ fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
     if hold_readout {
         let mut probe = readout_line(&q)?;
         sync(&mut d, &mut busy, &mut probe)?;
-        drive(&mut busy, square(idle, 0.01)?)?;
+        if sync_readout_inside {
+            let first = idle / 2;
+            drive(&mut busy, square(first, 0.01)?)?;
+            sync(&mut busy, &mut probe)?;
+            drive(&mut busy, square(idle - first, 0.01)?)?;
+        } else {
+            drive(&mut busy, square(idle, 0.01)?)?;
+        }
         sync(&mut d, &mut busy, &mut probe)?;
         drive(&mut d, square(40, 0.05)?)?;
         sync(&mut d, &mut probe)?;
@@ -51,16 +58,61 @@ fn active_reset(carrier: i64, _duration: i64) -> BuildResult<()> {
     Ok(())
 }
 
+#[kernel]
+fn reset_host_authored_fetch(early: bool, late: bool) -> BuildResult<()> {
+    let q = runtime_qudit(0)?;
+    let mut line = drive_line(&q)?;
+    let mut busy = drive_line(&runtime_qudit(1)?)?;
+    if early {
+        let _unused = readout_line(&q)?;
+    }
+    drive(&mut line, square(40, 0.1)?)?;
+    drive(&mut busy, square(40, 0.1)?)?;
+    sync(&mut line, &mut busy)?;
+    drive(&mut busy, square(2000, 0.01)?)?;
+    sync(&mut line, &mut busy)?;
+    drive(&mut line, square(40, 0.05)?)?;
+    if late {
+        let mut probe = readout_line(&q)?;
+        sync(&mut line, &mut probe)?;
+        readout(&mut probe, square(200, 0.05)?)?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct ActiveResetReference {
+    filled_window: ActiveResetWindow,
+    short_window: ActiveResetWindow,
+    busy_readout_window: ActiveResetWindow,
     pulses: Vec<(String, i64, i64, i64)>,
     branches: Vec<(Vec<i64>, f64)>,
 }
 
+#[derive(Deserialize)]
+struct ActiveResetWindow {
+    qudit: i64,
+    start_cycles: i64,
+    end_cycles: i64,
+    filled: bool,
+}
+
+impl ActiveResetWindow {
+    fn assert_matches(&self, window: &IdleWindow) {
+        assert_eq!(window.interval.qudit, self.qudit);
+        assert_eq!(window.interval.start_cycles, self.start_cycles);
+        assert_eq!(window.interval.end_cycles, self.end_cycles);
+        assert_eq!(window.status == IdleWindowStatus::Filled, self.filled);
+    }
+}
+
+fn active_reset_reference() -> ActiveResetReference {
+    serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap()
+}
+
 #[test]
 fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
-    let expected: ActiveResetReference =
-        serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap();
+    let expected = active_reset_reference();
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -69,7 +121,7 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    let kernel = reset_host(&target, 2000, true).unwrap();
+    let kernel = reset_host(&target, 2000, true, false).unwrap();
     let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
     let outcome = plain
         .replace_idle(
@@ -83,8 +135,15 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
             },
         )
         .unwrap();
-    assert_eq!(outcome.windows[0].status, IdleWindowStatus::Filled);
-    assert_eq!(outcome.windows[0].fill_start_cycles, Some(40));
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected one held-readout idle window");
+    };
+    expected.filled_window.assert_matches(window);
+    assert_eq!(window.status, IdleWindowStatus::Filled);
+    assert_eq!(
+        window.fill_start_cycles,
+        Some(expected.filled_window.start_cycles)
+    );
     let filled = outcome.schedule;
     assert_eq!(
         filled.duration_cycles().unwrap(),
@@ -152,6 +211,7 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
 
 #[test]
 fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
+    let expected = active_reset_reference();
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -160,12 +220,36 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    for (span, held, status) in [
-        (120, true, IdleWindowStatus::ReadoutDoesNotFit),
-        (2000, false, IdleWindowStatus::ReadoutUnavailable),
+    for (span, held, sync_inside, status, reference) in [
+        (
+            120,
+            true,
+            false,
+            IdleWindowStatus::ReadoutDoesNotFit,
+            Some(&expected.short_window),
+        ),
+        (
+            2000,
+            true,
+            true,
+            IdleWindowStatus::ReadoutUnavailable,
+            Some(&expected.busy_readout_window),
+        ),
+        (
+            2000,
+            false, // The host does not acquire the readout line.
+            false,
+            IdleWindowStatus::ReadoutUnavailable,
+            None,
+        ),
     ] {
-        let kernel = reset_host(&target, span, held).unwrap();
-        let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let kernel = reset_host(&target, span, held, sync_inside).unwrap();
+        let compiled = if held {
+            compile_for_idle(&kernel, &options).unwrap()
+        } else {
+            compile(&kernel, &options).unwrap()
+        };
+        let plain = compiled.lower(&[]).unwrap();
         let outcome = plain
             .replace_idle(
                 &target,
@@ -178,9 +262,65 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
                 },
             )
             .unwrap();
-        assert_eq!(outcome.windows[0].status, status);
+        let [window] = outcome.windows.as_slice() else {
+            panic!("expected one unfilled idle window");
+        };
+        if let Some(reference) = reference {
+            reference.assert_matches(window);
+        }
+        assert_eq!(window.status, status);
+        assert_eq!(window.fill_start_cycles, None);
         assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
     }
+}
+
+#[test]
+fn authored_idle_fetch_diagnostics_distinguish_absent_late_and_unused_lines() {
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let rule = IdleReplacement {
+        threshold_cycles: 100,
+        qudits: Some(&[0]),
+        align: IdleAlign::Start,
+        fill: Some(&active_reset),
+        ..Default::default()
+    };
+    for (early, late) in [(false, false), (false, true)] {
+        let kernel = reset_host_authored_fetch(&target, early, late).unwrap();
+        let plain = compile_for_idle(&kernel, &options)
+            .unwrap()
+            .lower_placed(&[], &[0, 1])
+            .unwrap();
+        let Err(IdleReplacementError::Compile(error)) = plain.replace_idle(&target, &rule) else {
+            panic!("expected an authored readout fetch error, late = {late}");
+        };
+        assert_eq!(error.kind(), ErrorKind::Compilation);
+        assert_eq!(error.error_code(), Some(ErrorCode::UnsupportedConstruct));
+        assert!(error.location().is_some());
+        assert!(error.to_string().starts_with(
+            "idle replacement: fill active_reset() fetches a readout line the kernel does not hold \
+             (fetch the qudit's readout line in the kernel, before the window)"
+        ));
+    }
+
+    let kernel = reset_host_authored_fetch(&target, true, false).unwrap();
+    let plain = compile_for_idle(&kernel, &options)
+        .unwrap()
+        .lower_placed(&[], &[0, 1])
+        .unwrap();
+    let outcome = plain.replace_idle(&target, &rule).unwrap();
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected one unfilled idle window");
+    };
+    assert_eq!(window.status, IdleWindowStatus::ReadoutUnavailable);
+    assert_eq!(window.fill_start_cycles, None);
+    assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
 }
 
 #[derive(Deserialize)]
@@ -322,6 +462,7 @@ struct IdleSyncCase {
     threshold: i64,
     enabled: bool,
     windows: Vec<(i64, i64, String)>,
+    display: Vec<String>,
     pulses: Vec<(i64, i64, i64)>,
 }
 
@@ -708,6 +849,14 @@ fn idle_sync_windows_and_statuses_match_python() {
             )
             .unwrap();
         assert_eq!(filled.windows.len(), case.windows.len());
+        assert_eq!(
+            filled
+                .windows
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            case.display
+        );
         for (window, (start, end, result)) in filled.windows.iter().zip(&case.windows) {
             let status = if result.starts_with("filled by") {
                 IdleWindowStatus::Filled

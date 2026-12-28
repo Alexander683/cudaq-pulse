@@ -73,14 +73,13 @@ static void *build_and_schedule(void *data) {
                                          .max_readouts = 2};
   const int64_t words[] = {
       // Allocate qudit 0's drive line and tone.
-      (3 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_ALLOC_DRIVE,
-      0, 1, 2,
+      (3 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_ALLOC_DRIVE, 0, 1, 2,
       // Record a square with the worker's duration and amplitude 0.5.
-      (4 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_WF_SQUARE,
-      3, worker->cycles, INT64_C(0x3fe0000000000000), 0,
+      (4 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_WF_SQUARE, 3, worker->cycles,
+      INT64_C(0x3fe0000000000000), 0,
       // Drive the square on the allocated line and tone.
-      (7 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_DRIVE,
-      1, 3, 2, 4, 5, CQP_PACKED_UNSCHEDULED, CQP_PACKED_UNSCHEDULED};
+      (7 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_DRIVE, 1, 3, 2, 4, 5,
+      CQP_PACKED_UNSCHEDULED, CQP_PACKED_UNSCHEDULED};
   for (int i = 0; i < 8; ++i) {
     cqp_module module = NULL;
     assert(cqp_module_build_packed(context, words,
@@ -125,10 +124,22 @@ static void check_modules(void) {
   assert(first == NULL && cqp_last_error()->status == CQP_ERR_ABI);
   assert(cqp_last_error()->message != NULL);
 
+  size_t short_input = sizeof(short_input);
+  assert(cqp_module_build_packed(context, NULL, 0,
+                                 (const cqp_build_inputs *)&short_input,
+                                 &first) == CQP_ERR_ABI);
+  assert(first == NULL);
+
   inputs.schema_major = CQP_PACKED_SCHEMA_MAJOR;
   assert(cqp_module_build_packed(context, NULL, 0, &inputs, &first) == CQP_OK);
-  inputs.name = "second";
-  assert(cqp_module_build_packed(context, NULL, 0, &inputs, &second) == CQP_OK);
+  struct {
+    cqp_build_inputs inputs;
+    uint64_t extension;
+  } extended = {inputs, UINT64_MAX};
+  extended.inputs.size = sizeof(extended);
+  extended.inputs.name = "second";
+  assert(cqp_module_build_packed(context, NULL, 0, &extended.inputs, &second) ==
+         CQP_OK);
   cqp_context_release(context);
 
   struct reads left = {first, second};
@@ -204,6 +215,26 @@ static void check_modules(void) {
   assert(cqp_module_lines(first, &lines) == CQP_OK);
   assert(lines.line_count == 0 && lines.qudits.size == 0);
   cqp_buffer_free(lines.storage);
+
+  // An old library can fill the known prefix of a newer caller's result.
+  struct {
+    cqp_program_line_table view;
+    uint64_t extension;
+  } extended_lines = {{.size = sizeof(extended_lines)}, UINT64_MAX};
+  assert(cqp_module_lines(first, &extended_lines.view) == CQP_OK);
+  assert(extended_lines.view.size == sizeof(extended_lines));
+  assert(extended_lines.view.line_count == 0);
+  assert(extended_lines.extension == UINT64_MAX);
+  cqp_buffer_free(extended_lines.view.storage);
+
+  // The error path can only rely on the caller supplying the size field.
+  size_t small_result = sizeof(small_result);
+  assert(cqp_module_lines(first, (cqp_program_line_table *)&small_result) ==
+         CQP_ERR_ABI);
+  assert(small_result == sizeof(small_result));
+  assert(cqp_module_lines(first, NULL) == CQP_ERR_INVALID_VALUE);
+  assert(cqp_module_lines(NULL, &lines) == CQP_ERR_INVALID_VALUE);
+  assert(lines.size == sizeof(lines) && lines.storage.data == NULL);
 
   cqp_site_table sites = {.size = sizeof(sites) - 1};
   assert(cqp_module_site_tree(first, &sites) == CQP_ERR_ABI);
@@ -335,12 +366,29 @@ static void check_simulation_stops(void) {
   assert(cqp_module_next_classical_call_iq(module, &path, 1, &call) == CQP_OK);
   assert(!call.call.found && !call.call.storage.data && !call.iq_count);
 
-  call.size = offsetof(cqp_classical_call_iq_stop, timing);
+  const size_t legacy = offsetof(cqp_classical_call_iq_stop, timing);
+  unsigned char timing_canary[sizeof(call.timing)];
+  memset(timing_canary, 0x5a, sizeof(timing_canary));
+  memcpy(&call.timing, timing_canary, sizeof(timing_canary));
+  call.size = legacy + 1;
+  assert(cqp_module_next_classical_call_iq(module, &path, 1, &call) == CQP_OK);
+  assert(call.size == legacy + 1 && !call.call.found && !call.iq_count);
+  assert(memcmp(&call.timing, timing_canary, sizeof(timing_canary)) == 0);
+
+  call.size = legacy;
   assert(cqp_module_next_emulation_call(module, &path, 1, &call) ==
          CQP_ERR_ABI);
-  call.size = sizeof(call);
-  assert(cqp_module_next_emulation_call(module, &path, 1, &call) == CQP_OK);
-  assert(!call.call.found && !call.call.storage.data && !call.iq_count);
+  assert(memcmp(&call.timing, timing_canary, sizeof(timing_canary)) == 0);
+  struct {
+    cqp_classical_call_iq_stop call;
+    unsigned char tail[8];
+  } extended = {.call = {.size = sizeof(extended)}};
+  memset(extended.tail, 0x5a, sizeof(extended.tail));
+  assert(cqp_module_next_emulation_call(module, &path, 1, &extended.call) ==
+         CQP_OK);
+  assert(extended.call.size == sizeof(extended) && !extended.call.call.found);
+  assert(!extended.call.call.storage.data && !extended.call.iq_count);
+  assert(memcmp(extended.tail, timing_canary, sizeof(extended.tail)) == 0);
   cqp_module bound = NULL;
   cqp_span_f64 empty = {0};
   assert(cqp_module_bind_emulation_call(module, 0, empty, -1.0, &bound) ==
@@ -428,6 +476,11 @@ static void check_unclocked_alignment(void) {
                                    .max_readouts = 2};
   assert(cqp_module_schedule(module, &schedule) == CQP_OK);
   // A caller with the older input size has no alignment policy.
+  assert(cqp_module_check_program_limits(module, 0) == CQP_OK);
+
+  // A partial optional span does not enable alignment checking.
+  facts.size += sizeof(facts.unclocked_alignment_tolerances) - 1;
+  assert(cqp_control_system_attributes(module, &facts) == CQP_OK);
   assert(cqp_module_check_program_limits(module, 0) == CQP_OK);
 
   facts.size = sizeof(facts);
@@ -742,15 +795,19 @@ static void check_wire(void) {
   request.payload_size = payload.size;
   cqp_buffer encoded = {0};
   assert(cqp_wire_encode_request(&request, &encoded) == CQP_OK);
-  cqp_wire_packet decoded = {0};
-  decoded.size = sizeof(decoded);
-  assert(cqp_wire_decode_request(encoded.data, encoded.size, &key, &decoded) ==
-         CQP_OK);
-  assert(decoded.request_id == 42 && decoded.dispatch_key == key);
+  struct {
+    cqp_wire_packet packet;
+    uint64_t extension;
+  } decoded = {{.size = sizeof(decoded)}, UINT64_MAX};
+  assert(cqp_wire_decode_request(encoded.data, encoded.size, &key,
+                                 &decoded.packet) == CQP_OK);
+  assert(decoded.packet.size == sizeof(decoded));
+  assert(decoded.packet.request_id == 42 && decoded.packet.dispatch_key == key);
+  assert(decoded.extension == UINT64_MAX);
   cqp_wire_output destination = {&unpacked, 1};
-  assert(cqp_wire_unpack_payload(&schema, CQP_WIRE_ARGUMENTS, decoded.payload,
-                                 decoded.payload_size, &destination,
-                                 1) == CQP_OK);
+  assert(cqp_wire_unpack_payload(
+             &schema, CQP_WIRE_ARGUMENTS, decoded.packet.payload,
+             decoded.packet.payload_size, &destination, 1) == CQP_OK);
   assert(unpacked == value);
   cqp_buffer_free(encoded);
   cqp_buffer_free(payload);

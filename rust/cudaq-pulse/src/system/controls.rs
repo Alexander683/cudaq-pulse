@@ -13,6 +13,8 @@ use crate::controller::{
     ReadoutLine, UpdateBus, UpdateBusError,
 };
 
+mod display;
+
 /// The loaded control configuration and its controller and link order.
 #[derive(Clone, Copy)]
 #[doc = include_str!("../python_links/system/ControlSystem.md")]

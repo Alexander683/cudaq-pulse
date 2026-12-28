@@ -8,7 +8,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cudaq_pulse::gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions};
+use cudaq_pulse::{
+    Error, NativeError,
+    gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
+};
 
 struct FixtureDirectory(PathBuf);
 
@@ -56,6 +59,32 @@ impl Drop for FixtureDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn missing_gpu_support_displays_like_python() {
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let native = Error::Native(NativeError {
+        status: cudaq_pulse_sys::CQP_ERR_UNSUPPORTED,
+        code: 0,
+        packed_word: None,
+        message: Some("this build has no GPU runtime".into()),
+    });
+    let native_message = native.to_string();
+    let error = GpuRuntimeError::SupportNotBuilt(native);
+    assert_eq!(
+        error.to_string(),
+        oracle["gpu_support_not_built"]["exact_message"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        native_message
+    );
 }
 
 #[test]

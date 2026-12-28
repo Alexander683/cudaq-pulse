@@ -186,7 +186,8 @@ pub struct Measurement {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/simulation/CallRecord.md")]
 pub struct CallRecord {
-    /// Name of the called function.
+    /// Compiled name of the called function, including any specialization suffix.
+    #[doc = include_str!("../python_links/simulation/CallRecord/function.md")]
     pub function: String,
     /// Time at which this path submitted the call, in nanoseconds.
     #[doc = include_str!("../python_links/simulation/CallRecord/start_ns.md")]
@@ -200,7 +201,16 @@ pub struct CallRecord {
     #[doc = include_str!("../python_links/simulation/CallRecord/arguments.md")]
     pub arguments: Vec<crate::wire::Value>,
     /// Decoded response values, empty for a late answer.
+    #[doc = include_str!("../python_links/simulation/CallRecord/answer.md")]
     pub answer: Vec<crate::wire::Value>,
+}
+
+impl CallRecord {
+    /// Name under which the classical function was declared.
+    #[doc = include_str!("../python_links/simulation/CallRecord/declared_name.md")]
+    pub fn declared_name(&self) -> &str {
+        crate::classical::base_name(&self.function)
+    }
 }
 
 /// One wire-precision IQ pair supplied to a classical callback.
@@ -251,7 +261,7 @@ impl Branch {
         &self.true_levels
     }
 
-    /// Answers recorded for the given callable, in execution order.
+    /// Answers recorded for the compiled callable name, in execution order.
     pub fn answers<'a>(
         &'a self,
         function: &'a str,
@@ -260,6 +270,39 @@ impl Branch {
             .iter()
             .filter(move |call| call.function == function)
             .map(|call| call.answer.as_slice())
+    }
+
+    /// Answers in call order for a declared function name, across its specializations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when this branch made no call to `function`.
+    #[doc = include_str!("../python_links/simulation/Branch/answers_for.md")]
+    pub fn answers_for(&self, function: &str) -> Result<Vec<&[Value]>, Error> {
+        let answers: Vec<_> = self
+            .calls
+            .iter()
+            .filter(|call| call.declared_name() == function)
+            .map(|call| call.answer.as_slice())
+            .collect();
+        if !answers.is_empty() {
+            return Ok(answers);
+        }
+        let mut seen = BTreeSet::new();
+        let called: Vec<_> = self
+            .calls
+            .iter()
+            .map(CallRecord::declared_name)
+            .filter(|name| seen.insert(*name))
+            .collect();
+        let called = if called.is_empty() {
+            "no classical function".into()
+        } else {
+            format!("'{}'", called.join("', '"))
+        };
+        Err(Error::NotFound(format!(
+            "this branch made no call to '{function}'; it called {called}"
+        )))
     }
 }
 
@@ -668,6 +711,22 @@ pub struct SweepResult {
 }
 
 impl SweepResult {
+    /// Assemble simulation results into a sweep in row-major order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the shape is too large or its size differs from the member count.
+    pub fn from_members(members: Vec<SimulationResult>, shape: &[usize]) -> Result<Self, Error> {
+        let expected = sweep_size(shape)?;
+        if members.len() != expected {
+            return Err(invalid(format!("sweep shape requires {expected} members")));
+        }
+        Ok(Self {
+            shape: shape.to_vec(),
+            members,
+        })
+    }
+
     /// Extent of each sweep axis.
     #[doc = include_str!("../python_links/SweepResult/shape.md")]
     pub fn shape(&self) -> &[usize] {
@@ -743,14 +802,18 @@ pub(super) fn sweep_offset(shape: &[usize], index: &[usize]) -> Option<usize> {
         .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))
 }
 
+fn sweep_size(shape: &[usize]) -> Result<usize, Error> {
+    shape
+        .iter()
+        .try_fold(1usize, |size, dim| size.checked_mul(*dim))
+        .ok_or_else(|| invalid("sweep shape exceeds the supported range"))
+}
+
 pub(super) fn sweep_rows<A>(
     shape: &[usize],
     arguments: impl IntoIterator<Item = A>,
 ) -> Result<Vec<A>, Error> {
-    let expected = shape
-        .iter()
-        .try_fold(1usize, |size, dim| size.checked_mul(*dim))
-        .ok_or_else(|| invalid("sweep shape exceeds the supported range"))?;
+    let expected = sweep_size(shape)?;
     let rows: Vec<_> = arguments
         .into_iter()
         .take(expected.saturating_add(1))

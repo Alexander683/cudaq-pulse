@@ -34,7 +34,7 @@ def compile_violations(program, system, controller, qudits):
     return []
 
 
-def main():
+def fixture():
     source = {
         "format": "cudaq-pulse.system/1",
         "name": "waveform_scope",
@@ -102,17 +102,16 @@ def main():
             except pulse.InvalidValueError:
                 continue
             raise AssertionError(f"{field} accepted {value!r}")
-    fixture = {
+    return {
         "members": {member.name: str(member) for member in WaveformMemoryScope},
         "source": source,
         "cases": cases,
         "related": related,
         "rejected": rejected,
     }
-    Path(__file__).with_name("waveform_memory_scope.json").write_text(
-        json.dumps(fixture, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
 
 
 if __name__ == "__main__":
-    main()
+    Path(__file__).with_name("waveform_memory_scope.json").write_text(
+        json.dumps(fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )

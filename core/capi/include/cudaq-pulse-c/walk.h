@@ -331,7 +331,7 @@ typedef struct {
   int64_t start;
   int has_start;
   cqp_walk_range conditions;
-} cqp_detail_frame_update;
+} cqp_detail_tone_state_update;
 
 typedef struct {
   int64_t node;
@@ -391,8 +391,8 @@ typedef struct {
   const size_t *callees;
   const size_t *wait_modes;
   const double *timeouts;
-  const size_t *frame_changes;
-  const int32_t *frame_values;
+  const size_t *tone_state_changes;
+  const int32_t *tone_state_values;
   const int64_t *segments;
   const int32_t *runtime_indices;
   const cqp_walk_range *acquisitions_by_event;
@@ -412,12 +412,12 @@ typedef struct {
   size_t expression_count;
   const cqp_detail_runtime_value *runtime_values;
   size_t runtime_value_count;
-  const cqp_detail_frame_update *frame_updates;
-  size_t frame_update_count;
+  const cqp_detail_tone_state_update *tone_state_updates;
+  size_t tone_state_update_count;
   const cqp_detail_waveform_operand *waveform_operands;
   size_t waveform_operand_count;
-  const cqp_detail_tone *final_frames;
-  size_t final_frame_count;
+  const cqp_detail_tone *final_tone_states;
+  size_t final_tone_state_count;
   const cqp_detail_tone *runtime_tones;
   size_t runtime_tone_count;
 
