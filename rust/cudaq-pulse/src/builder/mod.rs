@@ -1436,6 +1436,18 @@ impl<'a> Kernel<'a> {
         &self.parameters
     }
 
+    /// Borrow the named runtime numeric arguments in declaration order.
+    pub fn runtime_parameter_names(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.parameters
+            .iter()
+            .map(|parameter| parameter.name.as_ref())
+    }
+
+    /// Number of physical carrier bindings required by the recorded runtime slots.
+    pub const fn runtime_qudit_count(&self) -> i64 {
+        self.slot_count
+    }
+
     /// Unit warnings captured while recording the kernel.
     pub fn unit_warnings(&self) -> &[UnitWarning] {
         &self.unit_warnings
