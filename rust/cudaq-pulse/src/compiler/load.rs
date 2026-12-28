@@ -143,7 +143,7 @@ fn load_program(
         ));
     }
     if carriers.iter().collect::<BTreeSet<_>>().len() != carriers.len() {
-        return Err(Error::InvalidLoadInput("each carrier must be distinct"));
+        return Err(Error::DuplicateLoadCarrier);
     }
     if carriers
         .iter()
@@ -177,8 +177,8 @@ fn load_program(
         random_indices,
         Vec::new(),
         ProgramQudits::Allocated(Arc::from(carriers)),
-        false,
-        false,
+        super::ScheduleProperties::default(),
+        None,
         None,
     );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
@@ -291,7 +291,7 @@ fn load_entry(
         )
     } else {
         let concrete = if arguments.is_empty() {
-            loaded.place_qudits(carriers, drive, readout)?
+            loaded.place_qudits_owned(carriers, drive, readout)?
         } else {
             loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
         };
@@ -306,7 +306,7 @@ fn load_entry(
         controller_limits,
     )?;
     let metrics = CompileMetrics {
-        op_count: module.events(-1)?.root_operation_count(),
+        op_count: module.root_operation_count()?,
         parameter_count: floats.len(),
     };
     Ok((
@@ -372,7 +372,7 @@ fn verify_bound(
     if as_written_links.is_some() {
         // The limits check accounts for line delays on a timed entry. Apply
         // them to the bound copy before verifying the played schedule.
-        module.check_program_limits(schedule.readout_latency)?;
+        module.check_target_program_limits(schedule.readout_latency, target)?;
         if target.native_control().has_line_delays() {
             module
                 .apply_loaded_line_delays(schedule.readout_latency)
@@ -386,7 +386,7 @@ fn verify_bound(
         Some(links) if !links.is_empty() => module
             .run_passes(&["pulse-classical-check"])
             .map_err(|error| load_compilation_error(error, ErrorCode::Timing))?,
-        None => module.check_program_limits(schedule.readout_latency)?,
+        None => module.check_target_program_limits(schedule.readout_latency, target)?,
         _ => {}
     }
     if let Some(limits) = controller_limits {
@@ -530,6 +530,12 @@ impl LoadedRequest {
 #[derive(Clone, Copy, Debug)]
 pub struct GenericSchedule<'a> {
     program: &'a Scheduled,
+}
+
+impl std::fmt::Display for GenericSchedule<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.program.write_display(f, &self.parameters())
+    }
 }
 
 impl GenericSchedule<'_> {
@@ -874,7 +880,7 @@ impl Scheduled {
                     source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
-                rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
+                rebound.metrics.op_count = concrete.root_operation_count()?;
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return rebound.apply_instruction_limits();
