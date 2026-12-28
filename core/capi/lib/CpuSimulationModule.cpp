@@ -13,6 +13,7 @@
 #include "mlir/IR/BuiltinOps.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <iterator>
@@ -23,6 +24,7 @@
 #include <numeric>
 #include <span>
 #include <string>
+#include <tuple>
 
 using namespace cudaq_pulse;
 
@@ -296,6 +298,91 @@ PairControlTables pairControlTables(mlir::DenseF64ArrayAttr attr,
   return tables;
 }
 
+using ControlPair = std::pair<int64_t, int64_t>;
+
+class PairControlCallbacks {
+public:
+  explicit PairControlCallbacks(const cqp_cpu_program_options &options) {
+    if (!capi::hasPairControlCallbacks(options))
+      return;
+    for (const auto &callback : input(options.pair_control_callbacks,
+                                      options.pair_control_callback_count)) {
+      if (callback.size != sizeof(callback))
+        throw capi::AbiError("unsupported pair control callback input layout");
+      const auto a = callback.carriers[0];
+      const auto b = callback.carriers[1];
+      if (a < 0 || b < 0 || a == b || !callback.evaluate)
+        throw InvalidValue(
+            "a coupling control callback needs a pair and an evaluator");
+      if (!callbacks.try_emplace({std::min(a, b), std::max(a, b)}, &callback)
+               .second)
+        throw InvalidValue(
+            "a pair may have only one coupling control callback");
+    }
+  }
+
+  bool empty() const { return callbacks.empty(); }
+
+  const std::vector<simulation::Complex> *
+  changes(ControlPair pair, bool pumped, std::span<const double> samples) {
+    const auto control = callbacks.find(pair);
+    if (control == callbacks.end())
+      return nullptr;
+    Key key{pair, pumped, {}};
+    auto &bits = std::get<2>(key);
+    bits.reserve(samples.size());
+    for (double value : samples) {
+      if (!std::isfinite(value))
+        throw InvalidValue("coupling control callback input must be finite");
+      bits.push_back(std::bit_cast<uint64_t>(value));
+    }
+    if (const auto present = cached.find(key); present != cached.end())
+      return &present->second;
+
+    const size_t stride = pumped ? 2 : 1;
+    std::vector<cqp_complex_f64> amplitudes;
+    amplitudes.reserve(samples.size() / stride);
+    for (size_t i = 0; i < samples.size(); i += stride)
+      amplitudes.push_back({samples[i], pumped ? samples[i + 1] : 0.0});
+    const auto &callback = *control->second;
+    const double invalid = std::numeric_limits<double>::quiet_NaN();
+    std::vector<cqp_complex_f64> rates(amplitudes.size(), {invalid, invalid});
+    cqp_complex_f64 idle{invalid, invalid};
+    if (callback.evaluate(callback.context, pumped,
+                          {amplitudes.data(), amplitudes.size()}, rates.data(),
+                          &idle) != CQP_OK)
+      throw InvalidValue(
+          "coupling control callback failed for physical carriers " +
+          std::to_string(pair.first) + " and " + std::to_string(pair.second));
+    auto finite = [](cqp_complex_f64 rate) {
+      return std::isfinite(rate.real) && std::isfinite(rate.imaginary);
+    };
+    if (!finite(idle) || !std::ranges::all_of(rates, finite))
+      throw InvalidValue("coupling control callback rates must be finite");
+    if (!pumped && (idle.imaginary != 0.0 ||
+                    std::ranges::any_of(rates, [](cqp_complex_f64 rate) {
+                      return rate.imaginary != 0.0;
+                    })))
+      throw InvalidValue(
+          "a baseband coupling control callback must give real rates");
+    std::vector<simulation::Complex> changes;
+    changes.reserve(rates.size());
+    for (const auto rate : rates) {
+      const cqp_complex_f64 difference{rate.real - idle.real,
+                                       rate.imaginary - idle.imaginary};
+      if (!finite(difference))
+        throw InvalidValue("coupling control callback changes must be finite");
+      changes.emplace_back(difference.real, difference.imaginary);
+    }
+    return &cached.emplace(std::move(key), std::move(changes)).first->second;
+  }
+
+private:
+  using Key = std::tuple<ControlPair, bool, std::vector<uint64_t>>;
+  std::map<ControlPair, const cqp_pair_control_callback *> callbacks;
+  std::map<Key, std::vector<simulation::Complex>> cached;
+};
+
 TuningPoint calibrated(TuningPoints points, double amplitude) {
   if (!std::isfinite(amplitude) || amplitude < points.front().amplitude ||
       amplitude > points.back().amplitude)
@@ -349,7 +436,8 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
                            std::span<const cqp_two_photon_coupling> pairs,
                            mlir::DenseF64ArrayAttr catCalibration,
                            mlir::DenseF64ArrayAttr pairCalibration,
-                           double clockGHz, bool chooseSteps) {
+                           PairControlCallbacks &callbacks, double clockGHz,
+                           bool chooseSteps) {
   // PulseToQOp emits the sampled waveform header followed by the observable,
   // sign, carrier count, carrier IDs, and the original envelope samples.
   constexpr int32_t sampled = 7;
@@ -360,26 +448,36 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
   auto &terms = std::get<1>(program);
   const auto catTables = pairControlTables(catCalibration, "cat pump");
   const auto controls = pairControlTables(pairCalibration, "coupling control");
+  const bool customControl = pairCalibration || !callbacks.empty();
   std::vector<simulation::Term> extra;
   for (auto &[real, imaginary, kind, parameters, factors] : terms) {
     if (kind != unmapped) {
       if (kind && kind != kSumKind && parameters.size() >= h &&
-          (!pairCalibration || kind != 1 || parameters[2] != 0.0))
+          (!customControl || kind != 1 || parameters[2] != 0.0))
         fastest = std::max(fastest, std::abs(parameters[9]));
       continue;
     }
-    if (parameters.size() >= h + 6 && parameters[h] == 3.0 &&
+    if (parameters.size() >= h + 6 &&
+        (parameters[h] == 2.0 || parameters[h] == 3.0) &&
         parameters[h + 2] == 2.0) {
       const auto a = static_cast<int64_t>(parameters[h + 3]);
       const auto b = static_cast<int64_t>(parameters[h + 4]);
-      const auto table = controls.find({std::min(a, b), std::max(a, b)});
-      if (table == controls.end())
+      const ControlPair key{std::min(a, b), std::max(a, b)};
+      const auto sampleBegin = h + 5;
+      const auto *changes = callbacks.changes(
+          key, false, std::span<const double>(parameters).subspan(sampleBegin));
+      const auto table = controls.find(key);
+      if (!changes && table == controls.end())
         throw InvalidValue("no control calibration for this coupling line");
-      const double idle = table->second.interpolate(0.0);
-      const double scale = 2.0 * radiansPerNs * parameters[h + 1];
-      for (size_t i = h + 5; i < parameters.size(); ++i) {
-        const double coefficient =
-            scale * (table->second.interpolate(parameters[i]) - idle);
+      const double idle = changes ? 0.0 : table->second.interpolate(0.0);
+      const double scale =
+          (parameters[h] == 2.0 ? radiansPerNs : 2.0 * radiansPerNs) *
+          parameters[h + 1];
+      for (size_t i = sampleBegin; i < parameters.size(); ++i) {
+        const double change =
+            changes ? (*changes)[i - sampleBegin].real()
+                    : table->second.interpolate(parameters[i]) - idle;
+        const double coefficient = scale * change;
         parameters[i - 5] = coefficient;
         fastest = std::max(fastest, std::abs(coefficient));
       }
@@ -389,7 +487,8 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
       mapped = true;
       continue;
     }
-    if (parameters.size() >= h + 9 && parameters[h] == 4.0 &&
+    if (parameters.size() >= h + 9 &&
+        (parameters[h] == 4.0 || parameters[h] == 5.0) &&
         parameters[h + 2] == 2.0 && (parameters.size() - h - 7) % 2 == 0) {
       const auto a = static_cast<int64_t>(parameters[h + 3]);
       const auto b = static_cast<int64_t>(parameters[h + 4]);
@@ -399,20 +498,27 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
       });
       const double rate = parameters[9];
       const double side = rate < 0.0 ? 1.0 : -1.0;
-      const auto key = std::pair{std::min(a, b), std::max(a, b)};
+      const ControlPair key{std::min(a, b), std::max(a, b)};
+      const auto sampleBegin = h + 7;
+      const auto *changes = callbacks.changes(
+          key, true, std::span<const double>(parameters).subspan(sampleBegin));
       const auto control = controls.find(key);
       const auto cat = catTables.find(key);
       const auto *table = control != controls.end() ? &control->second
                           : cat != catTables.end()  ? &cat->second
                                                     : nullptr;
-      if (control == controls.end() &&
+      if (!changes && control == controls.end() &&
           (pair == pairs.end() || (catCalibration && !table)))
         throw InvalidValue(
             "no two-photon pump calibration for this coupling line");
       const double idle = table ? table->interpolate(0.0) : 0.0;
       const double gain =
-          rate == 0.0 ? 0.0 : 2.0 * radiansPerNs * parameters[h + 1];
-      const double scale = table ? gain : gain * pair->pump_hz_per_amplitude;
+          rate == 0.0
+              ? 0.0
+              : (parameters[h] == 5.0 ? radiansPerNs : 2.0 * radiansPerNs) *
+                    parameters[h + 1];
+      const double scale =
+          table || changes ? gain : gain * pair->pump_hz_per_amplitude;
       // Keep the sideband close to resonance. A term at a negative rate
       // uses the conjugate of the complex pump amplitude.
       std::fill(parameters.begin() + 2, parameters.begin() + 7, 0.0);
@@ -424,9 +530,11 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
       bool hasQuadrature = false;
       bool nonzero = false;
       size_t at = h;
-      for (size_t i = h + 7; i < parameters.size(); i += 2) {
+      for (size_t i = sampleBegin; i < parameters.size(); i += 2) {
         const simulation::Complex input(parameters[i], parameters[i + 1]);
-        const auto change = table ? table->change(input, idle) : input;
+        const auto change = changes ? (*changes)[(i - sampleBegin) / 2]
+                            : table ? table->change(input, idle)
+                                    : input;
         const double x = scale * change.real();
         const double y = -side * scale * change.imag();
         parameters[at++] = x;
@@ -435,7 +543,7 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
         nonzero |= x != 0.0 || y != 0.0;
         fastest = std::max(fastest, std::hypot(x, y));
       }
-      if (!pairCalibration || nonzero)
+      if (!customControl || nonzero)
         fastest = std::max(fastest, std::abs(parameters[9]));
       parameters.resize(at);
       kind = sampled;
@@ -475,11 +583,11 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
   }
   terms.insert(terms.end(), std::make_move_iterator(extra.begin()),
                std::make_move_iterator(extra.end()));
-  if ((mapped || pairCalibration) && chooseSteps) {
+  if ((mapped || customControl) && chooseSteps) {
     // Resolve the fast phase of a flux shift with steps that subdivide
     // scheduled cycles. Use at most 0.05 radians per step.
     const double minSteps =
-        pairCalibration ? std::ceil(1.0 / (0.05 * clockGHz)) : 1.0;
+        customControl ? std::ceil(1.0 / (0.05 * clockGHz)) : 1.0;
     const double perCycle =
         std::max(minSteps, std::ceil(fastest / (0.05 * clockGHz)));
     const double cycles =
@@ -591,11 +699,12 @@ static std::shared_ptr<const cqp_cached_cpu_program>
 prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
   const auto tunings = fluxTunings(*options);
   const auto pairs = twoPhotonCouplings(*options);
+  PairControlCallbacks callbacks(*options);
   // Measurement branches have varying paths. Flux data also affects the
   // program after the attributes have been lowered.
-  const bool cacheable =
-      !options->path_count && tunings.empty() && pairs.empty();
-  std::lock_guard guard(module->mutex);
+  const bool cacheable = !options->path_count && tunings.empty() &&
+                         pairs.empty() && callbacks.empty();
+  std::unique_lock guard(module->mutex);
   auto lowered =
       mlir::OwningOpRef<mlir::ModuleOp>(module->decoded.module->clone());
   capi::applySimulationOptions(*lowered, *options);
@@ -613,7 +722,8 @@ prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
     (*lowered)->setAttr("pulse.bounded_classical_window",
                         mlir::UnitAttr::get(lowered->getContext()));
   }
-  if (!tunings.empty() || !pairs.empty() || pairCalibration)
+  if (!tunings.empty() || !pairs.empty() || pairCalibration ||
+      !callbacks.empty())
     (*lowered)->setAttr("pulse.simulate_coupling_lines",
                         mlir::BoolAttr::get(lowered->getContext(), true));
   const auto attributes = (*lowered)->getAttrDictionary();
@@ -623,11 +733,15 @@ prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
     return cache->cpuProgram;
   auto program = simulation::programAt(
       simulation::lowerOperatorProgram(*lowered, true), {});
-  if (!tunings.empty() || !pairs.empty() || pairCalibration)
+  const double clockGHz = pulse::clockGHz(*lowered);
+  if (!callbacks.empty())
+    guard.unlock();
+  if (!tunings.empty() || !pairs.empty() || pairCalibration ||
+      !callbacks.empty())
     resolveCouplingDrives(
         program, tunings, pairs,
         attributes.getAs<mlir::DenseF64ArrayAttr>("qop.cat_coupling_tables"),
-        pairCalibration, pulse::clockGHz(*lowered),
+        pairCalibration, callbacks, clockGHz,
         !options->step_count && !attributes.get("qop.eliminated_cat_modes"));
   auto result = std::make_shared<const cqp_cached_cpu_program>(
       attributes, std::move(program));

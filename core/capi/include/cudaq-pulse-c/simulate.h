@@ -125,6 +125,21 @@ typedef struct {
   double pump_hz_per_amplitude;
 } cqp_two_photon_coupling;
 
+/* Synchronously evaluate one waveform's amplitudes in order. Pump samples
+ * are complex. Baseband samples have zero imaginary part and require real
+ * rates. Write amplitudes.size rates and the rate at real amplitude zero.
+ * The buffers are borrowed only for this call. Return CQP_OK on success. */
+typedef cqp_status (*cqp_pair_control_evaluator)(
+    void *context, uint8_t pumped, cqp_span_complex_f64 amplitudes,
+    cqp_complex_f64 *rates_hz, cqp_complex_f64 *idle_hz);
+
+typedef struct {
+  size_t size;
+  int64_t carriers[2];
+  cqp_pair_control_evaluator evaluate;
+  void *context;
+} cqp_pair_control_callback;
+
 typedef struct {
   size_t size;
   uint32_t version;
@@ -171,6 +186,10 @@ typedef struct {
   /* Optional modeled storage-buffer couplings for CPU simulation. */
   const cqp_two_photon_coupling *two_photon_couplings;
   size_t two_photon_coupling_count;
+  /* ABI 0.54. Callbacks and contexts are caller-owned, synchronous, and
+   * never retained. Each pair may supply one evaluator. */
+  const cqp_pair_control_callback *pair_control_callbacks;
+  size_t pair_control_callback_count;
 } cqp_cpu_program_options;
 
 /* Evolve one interval of a concrete scheduled module along the given path.

@@ -218,6 +218,13 @@ impl QuantumSystem {
                 "the custom operator is a callback, which a system file cannot hold",
             ));
         }
+        if let Some(control) = self.coupling_control_callbacks.values().next() {
+            return Err(operator_problem(
+                format!("couplings[{}].control", control.index),
+                ProblemKind::Unsupported,
+                "the coupling control is a callback, which a system file cannot hold",
+            ));
+        }
         Ok(self.as_dict())
     }
 

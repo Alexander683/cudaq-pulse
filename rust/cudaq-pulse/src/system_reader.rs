@@ -2673,6 +2673,7 @@ fn read_definition(
         geometry,
         couplings,
         coupling_operators: Default::default(),
+        coupling_control_callbacks: Default::default(),
         tuning_curves,
         residual_zz,
         readout_crosstalk,

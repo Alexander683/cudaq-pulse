@@ -4,7 +4,11 @@
 use std::{f64::consts::TAU, fmt::Write};
 
 use super::{Complex64, ensemble::invalid};
-use crate::{Error, Scheduled, system::CustomCouplingOperator, target::SimulationFrequencyFrame};
+use crate::{
+    Error, Scheduled,
+    system::{CustomCouplingOperator, PairControlCallback},
+    target::SimulationFrequencyFrame,
+};
 
 const RAD_PER_NS_PER_HZ: f64 = TAU * 1e-9;
 
@@ -27,6 +31,7 @@ pub(super) fn prepare(
     levels: &[i64],
     frequencies: &[f64],
     frame: SimulationFrequencyFrame,
+    callbacks: &[PairControlCallback],
 ) -> Result<(Option<Scheduled>, OperatorTiming), Error> {
     let mut terms = Terms::default();
     let mut controls = Vec::new();
@@ -64,6 +69,10 @@ pub(super) fn prepare(
             controls.extend(table.amplitudes());
             controls.extend(table.values());
         }
+        let controlled = operator.control.is_some()
+            || callbacks
+                .iter()
+                .any(|callback| callback.carriers == [a, b] || callback.carriers == [b, a]);
         terms.append_pair(PairOperator {
             qudits: operator.qudits,
             levels: dimensions,
@@ -71,7 +80,7 @@ pub(super) fn prepare(
             strength,
             matrix: &matrix,
             frame,
-            controlled: operator.control.is_some(),
+            controlled,
         })?;
     }
     if terms.values.is_empty() {

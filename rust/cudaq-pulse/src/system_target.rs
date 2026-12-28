@@ -1063,7 +1063,12 @@ fn measured_couplings(system: &QuantumSystem) -> Vec<Value> {
             reached.insert(vec![qudit]);
         }
     }
-    for pair in system.tuning_curves.controls.keys() {
+    for pair in system
+        .tuning_curves
+        .controls
+        .keys()
+        .chain(system.coupling_control_callbacks.keys())
+    {
         reached.insert(pair.to_vec());
     }
     reached
@@ -1103,7 +1108,7 @@ fn coupling_lines(system: &QuantumSystem, controls: &Value) -> Result<Vec<Value>
             let options = line.options();
             let reached = match line.qudits() {
                 [qudit] => system.has_qudit_tuning(*qudit),
-                [a, b] => system.coupling_control(*a, *b).is_some(),
+                [a, b] => system.has_pair_control(*a, *b),
                 _ => false,
             };
             if !reached {

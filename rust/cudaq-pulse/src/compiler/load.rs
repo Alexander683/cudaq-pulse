@@ -311,6 +311,7 @@ fn load_entry(
     };
     Ok((
         Scheduled {
+            pair_controls: None,
             module: Arc::new(module),
             callback_source: None,
             carriers: None,

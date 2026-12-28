@@ -587,7 +587,7 @@ impl QuantumSystem {
                 None,
             )]);
         };
-        if self.coupling_control(a, b).is_some() {
+        if self.has_pair_control(a, b) {
             return Err(vec![invalid(
                 control_path,
                 format!(

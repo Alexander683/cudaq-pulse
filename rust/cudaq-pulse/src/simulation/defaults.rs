@@ -36,7 +36,7 @@ pub(super) fn with_simulation_options<T>(
     let target_has_operators = program
         .target()
         .simulation_interactions()
-        .is_some_and(|model| !model.operators.is_empty());
+        .is_some_and(|model| !model.operators.is_empty() || !model.control_callbacks.is_empty());
     if system.is_none()
         && !infer_modes
         && !options.program.level_counts.is_empty()
@@ -67,7 +67,7 @@ pub(super) fn with_simulation_options<T>(
     let carrier_slots = target.qudit_frequencies_hz().len();
     let has_operators = target
         .simulation_interactions()
-        .is_some_and(|model| !model.operators.is_empty());
+        .is_some_and(|model| !model.operators.is_empty() || !model.control_callbacks.is_empty());
     let infer_model = infer_modes || system.is_some() || has_operators;
     let infer_thermal = infer_model && explicit.thermal_populations.is_empty();
     let model = target.simulation_interactions().filter(|_| infer_model);
@@ -204,7 +204,23 @@ pub(super) fn with_simulation_options<T>(
         .unwrap_or_default();
     let program = cat_program.as_ref().unwrap_or(program);
     let frequency = inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz);
-    let (operator_program, operator_timing) =
+    let callbacks: Vec<_> = model
+        .into_iter()
+        .flat_map(|model| &model.control_callbacks)
+        .filter(|callback| {
+            callback
+                .carriers
+                .iter()
+                .all(|carrier| modes.contains(carrier))
+        })
+        .cloned()
+        .collect();
+    if !callbacks.is_empty() && !matches!(options.backend, SimulationBackend::Cpu) {
+        return Err(invalid(
+            "coupling control callbacks require the CPU backend",
+        ));
+    }
+    let (operator_program, mut operator_timing) =
         if let Some(model) = model.filter(|model| !model.operators.is_empty()) {
             if !matches!(options.backend, SimulationBackend::Cpu) {
                 return Err(invalid(
@@ -233,11 +249,15 @@ pub(super) fn with_simulation_options<T>(
                 &levels,
                 inferred_or(frequency, target.qudit_frequencies_hz()),
                 model.reference,
+                &callbacks,
             )?
         } else {
             (None, OperatorTiming::default())
         };
     let program = operator_program.as_ref().unwrap_or(program);
+    operator_timing.native_steps |= !callbacks.is_empty();
+    let prepared = (!callbacks.is_empty()).then(|| program.with_pair_controls(callbacks));
+    let program = prepared.as_ref().unwrap_or(program);
     let settings = CpuProgramOptions {
         modes,
         level_counts: &levels,

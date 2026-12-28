@@ -768,16 +768,24 @@ impl Module {
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
     ) -> Result<crate::simulation::CpuSimulationResult, Error> {
-        self.propagate_cpu_window(options, false)
+        self.propagate_cpu_window(options, false, None)
     }
 
     pub(crate) fn propagate_cpu_window(
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
         bounded_classical: bool,
+        controls: Option<&crate::simulation::PreparedPairControls>,
     ) -> Result<crate::simulation::CpuSimulationResult, Error> {
         // SAFETY: Borrowing this module keeps its native handle live.
-        unsafe { crate::simulation::propagate_cpu(self.raw.as_ptr(), options, bounded_classical) }
+        unsafe {
+            crate::simulation::propagate_cpu(
+                self.raw.as_ptr(),
+                options,
+                bounded_classical,
+                controls,
+            )
+        }
     }
 
     /// Bind flattened reply values at a classical submit site on a new module.
@@ -836,6 +844,7 @@ impl Module {
         state: &mut [crate::simulation::Complex64],
         threshold: &mut f64,
         random: &mut u64,
+        controls: Option<&crate::simulation::PreparedPairControls>,
     ) -> Result<(), Error> {
         // SAFETY: Borrowing the module keeps the native handle live.
         unsafe {
@@ -845,6 +854,7 @@ impl Module {
                 state,
                 threshold,
                 random,
+                controls,
             )
         }
     }
@@ -853,6 +863,7 @@ impl Module {
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
         state: &[crate::simulation::Complex64],
+        controls: Option<&crate::simulation::PreparedPairControls>,
     ) -> Result<Vec<sys::cqp_cpu_first_jump>, Error> {
         let values: Vec<_> = state.iter().copied().map(Into::into).collect();
         let input = sys::cqp_span_complex_f64 {
@@ -868,7 +879,7 @@ impl Module {
             channels: std::ptr::null(),
             count: 0,
         };
-        let status = crate::simulation::with_program_options(options, false, |settings| {
+        crate::simulation::with_program_control_options(options, false, controls, |settings| {
             // SAFETY: The module, settings, input and output live through the call.
             unsafe {
                 sys::cqp_module_cpu_trajectory_first_jumps(
@@ -878,8 +889,7 @@ impl Module {
                     &mut raw,
                 )
             }
-        });
-        check_status(status)?;
+        })?;
         let storage = Buffer(raw.storage);
         // SAFETY: The checked native result contains initialized records in storage.
         let channels =

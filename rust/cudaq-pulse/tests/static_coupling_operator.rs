@@ -7,9 +7,9 @@ use std::sync::{
 };
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, CouplingPump, SimOptions, compile, kernel,
-    simulation::{Complex64, CpuProgramOptions, simulate},
-    system::{QuantumSystem, SystemError},
+    Argument, BuildResult, CompileOptions, CouplingPump, Error, Param, SimOptions, compile, kernel,
+    simulation::{Complex64, CpuProgramOptions, simulate, simulate_sweep},
+    system::{CouplingControlSamples, QuantumSystem, SystemError},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -32,6 +32,20 @@ struct ControlledCases {
     levels: [i64; 2],
     initial: Vec<[f64; 2]>,
     cases: std::collections::BTreeMap<String, Vec<[f64; 2]>>,
+}
+
+#[derive(Deserialize)]
+struct ArbitraryControl {
+    definition: Value,
+    window_ns: f64,
+    initial: Vec<[f64; 2]>,
+    cases: std::collections::BTreeMap<String, ArbitraryCase>,
+}
+
+#[derive(Deserialize)]
+struct ArbitraryCase {
+    density: Vec<[f64; 2]>,
+    calls: Vec<(String, usize, f64, f64)>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +101,164 @@ fn controlled_pump() -> BuildResult<()> {
     )?;
     shift_phase(tone, 0.31)?;
     drive_coupling_with_tone(&mut pair, square(40, 0.4)?, tone)
+}
+
+#[kernel]
+fn arbitrary_pump() -> BuildResult<()> {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut pair = coupling_line(&[a, b])?;
+    let tone = coupling_tone(&pair)?;
+    let amplitude = Param::<f64>::new(0, "amplitude");
+    shift_phase(tone, 0.31)?;
+    drive_coupling_with_tone(&mut pair, square_complex(40, &amplitude, 0.21)?, tone)?;
+    drive_coupling_with_tone(&mut pair, square_complex(40, -0.33, 0.42)?, tone)
+}
+
+#[test]
+fn arbitrary_control_matches_python_batches_in_windows_and_sweeps()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture: ArbitraryControl = serde_json::from_str(include_str!(
+        "../../../tests/parity/arbitrary_coupling_control.json"
+    ))?;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let trace = calls.clone();
+    let system = QuantumSystem::from_dict(&fixture.definition)?.with_coupling_control_callback(
+        [1, 0],
+        move |samples| match samples {
+            CouplingControlSamples::Baseband(samples) => {
+                trace
+                    .lock()
+                    .unwrap()
+                    .push(("baseband".to_owned(), samples.len(), samples[0], 0.0));
+                Ok(samples
+                    .iter()
+                    .map(|x| Complex64::new(1e6 + 17e6 * x * x, 0.0))
+                    .collect())
+            }
+            CouplingControlSamples::Pump(samples) => {
+                trace.lock().unwrap().push((
+                    "pump".to_owned(),
+                    samples.len(),
+                    samples[0].real,
+                    samples[0].imaginary,
+                ));
+                Ok(samples
+                    .iter()
+                    .map(|z| {
+                        let (x, y) = (z.real, z.imaginary);
+                        Complex64::new(1e6 + 18e6 * x * x + 9e6 * y, 7e6 * x - 13e6 * x * y)
+                    })
+                    .collect())
+            }
+        },
+    )?;
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [("baseband".to_owned(), 1, 0.0, 0.0)]
+    );
+    assert!(
+        system
+            .try_as_dict()
+            .unwrap_err()
+            .to_string()
+            .contains("couplings[0].control")
+    );
+    let system = system.with_coupling_operator([0, 1], |input| {
+        let dim = input.levels.iter().product();
+        let [a, b] = input.lowering;
+        Ok(rotating_matrix(a, b, dim))
+    })?;
+    let target = system.target()?;
+    let options = CompileOptions::default();
+    let baseband = compile(&controlled_baseband(&target)?, &options)?.lower(&[])?;
+    let pump = compile(&arbitrary_pump(&target)?, &options)?;
+    let initial: Vec<_> = fixture
+        .initial
+        .iter()
+        .map(|&[re, im]| Complex64::new(re, im))
+        .collect();
+    let options = SimOptions {
+        initial_state_vector: Some(&initial),
+        program: CpuProgramOptions {
+            window_ns: Some([0.0, fixture.window_ns]),
+            ..CpuProgramOptions::default()
+        },
+        ..SimOptions::default()
+    };
+    calls.lock().unwrap().clear();
+    let result = simulate(&baseband, &options)?;
+    compare(
+        result.density.density(),
+        &fixture.cases["baseband"].density,
+        2e-6,
+    );
+    assert_eq!(*calls.lock().unwrap(), fixture.cases["baseband"].calls);
+
+    calls.lock().unwrap().clear();
+    let sweep = simulate_sweep(
+        &pump,
+        &[3],
+        [
+            [Argument::Float(0.26)],
+            [Argument::Float(0.41)],
+            [Argument::Float(0.26)],
+        ],
+        &options,
+    )?;
+    let mut expected_calls = Vec::new();
+    for (result, label) in sweep.members().iter().zip(["pump_a", "pump_b", "pump_a"]) {
+        compare(
+            result.density.density(),
+            &fixture.cases[label].density,
+            2e-6,
+        );
+        expected_calls.extend_from_slice(&fixture.cases[label].calls);
+    }
+    assert_eq!(*calls.lock().unwrap(), expected_calls);
+    Ok(())
+}
+
+#[test]
+fn pair_control_callback_preserves_errors_and_releases_its_context()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture: ArbitraryControl = serde_json::from_str(include_str!(
+        "../../../tests/parity/arbitrary_coupling_control.json"
+    ))?;
+    let mode = Arc::new(AtomicUsize::new(0));
+    let lifetime = Arc::downgrade(&mode);
+    {
+        let observed = mode.clone();
+        let plain = QuantumSystem::from_dict(&fixture.definition)?;
+        let system = plain.with_coupling_control_callback([0, 1], move |samples| {
+            let CouplingControlSamples::Baseband(samples) = samples else {
+                return Err(Error::NotFound("unexpected pump callback".into()));
+            };
+            match observed.load(Ordering::Relaxed) {
+                1 => return Err(Error::NotFound("test callback calibration".into())),
+                2 => panic!("test callback panic"),
+                _ => {}
+            }
+            Ok(vec![Complex64::new(1e6, 0.0); samples.len()])
+        })?;
+        let target = system.target()?;
+        let program =
+            compile(&controlled_baseband(&target)?, &CompileOptions::default())?.lower(&[])?;
+        drop(mode);
+        let state = lifetime.upgrade().expect("the system owns the callback");
+        state.store(1, Ordering::Relaxed);
+        let error = simulate(&program, &SimOptions::default()).unwrap_err();
+        assert!(matches!(error, Error::NotFound(ref name) if name == "test callback calibration"));
+        state.store(2, Ordering::Relaxed);
+        let error = simulate(&program, &SimOptions::default()).unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidSimulationInput(ref reason) if reason.contains("panicked"))
+        );
+        state.store(0, Ordering::Relaxed);
+        simulate(&program, &SimOptions::default())?;
+    }
+    assert!(lifetime.upgrade().is_none());
+    Ok(())
 }
 
 #[kernel]

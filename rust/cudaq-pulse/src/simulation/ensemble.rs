@@ -1277,6 +1277,7 @@ fn evolve(
                     !options.handlers.is_empty()
                         || !options.handlers_with_history.is_empty()
                         || !program.random_indices().is_empty(),
+                    program.pair_controls(),
                 )?,
             SimulationBackend::Gpu(runtime) => program.propagate_gpu(runtime, &settings)?,
         };

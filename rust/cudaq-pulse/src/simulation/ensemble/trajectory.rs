@@ -304,6 +304,7 @@ fn evolve(
             &mut trajectory.ket,
             &mut trajectory.threshold,
             &mut trajectory.random,
+            program.pair_controls(),
         )?;
     }
     Ok(())
@@ -354,7 +355,8 @@ fn unresolved_jumps(
     let settings = interval_options(options, times)?;
     let mut probabilities: Option<Vec<sys::cqp_cpu_first_jump>> = None;
     let mut add_channels = |ket: &[Complex64], weight: f64| -> Result<(), Error> {
-        let mut channels = module.cpu_trajectory_first_jumps(&settings, ket)?;
+        let mut channels =
+            module.cpu_trajectory_first_jumps(&settings, ket, program.pair_controls())?;
         for channel in &mut channels {
             if !(channel.probability >= 0.0 && channel.probability.is_finite()) {
                 return Err(invalid("CPU trajectory first-jump probabilities diverged"));

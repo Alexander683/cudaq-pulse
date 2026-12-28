@@ -14,6 +14,7 @@ mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
 mod operator;
+mod pair_control;
 mod pulses;
 mod register;
 mod registry;
@@ -24,6 +25,8 @@ pub mod tuning;
 
 pub use operator::CouplingOperatorInput;
 pub(crate) use operator::CustomCouplingOperator;
+pub use pair_control::CouplingControlSamples;
+pub(crate) use pair_control::PairControlCallback;
 
 #[path = "dressing.rs"]
 mod dressing;
@@ -896,6 +899,7 @@ pub struct QuantumSystem {
     geometry: SiteGeometry,
     couplings: Vec<Coupling>,
     coupling_operators: BTreeMap<[i64; 2], CustomCouplingOperator>,
+    coupling_control_callbacks: BTreeMap<[i64; 2], PairControlCallback>,
     tuning_curves: tuning::SystemCurves,
     residual_zz: Vec<ResidualZZ>,
     readout_crosstalk: Vec<ReadoutCrosstalk>,
@@ -1258,6 +1262,7 @@ impl QuantumSystem {
         crate::target::SimulationInteractions {
             exchange,
             operators: self.coupling_operators.values().cloned().collect(),
+            control_callbacks: self.coupling_control_callbacks.values().cloned().collect(),
             residual_zz: self.residual_zz.clone(),
             cat: self
                 .model
@@ -1692,7 +1697,7 @@ impl QuantumSystem {
     /// Return the inline definition or registered reference as system-file data.
     ///
     /// Rust callbacks registered in memory are outside the system-file format.
-    /// Use [Self::try_as_dict] to reject systems with custom coupling operators.
+    /// Use [Self::try_as_dict] to reject systems with custom coupling callbacks.
     #[doc = include_str!("python_links/system/QuantumSystem/as_dict.md")]
     pub fn as_dict(&self) -> Value {
         if self.factory_reference {
