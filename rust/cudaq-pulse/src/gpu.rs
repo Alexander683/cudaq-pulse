@@ -145,6 +145,7 @@ fn path_string(path: &Path) -> Result<CString, GpuRuntimeError> {
 /// # Ok(())
 /// # }
 /// ```
+#[doc = include_str!("python_links/gpu/require_gpu_runtime.md")]
 pub fn require_gpu_runtime() -> Result<GpuRuntime, GpuRuntimeError> {
     GpuRuntime::load()
 }
@@ -245,11 +246,13 @@ impl GpuRuntime {
     }
 
     /// Path or library name selected by the native runtime loader.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/path.md")]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Selected CUDA major, when the runtime configuration identifies it.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/cuda_major.md")]
     pub fn cuda_major(&self) -> Option<i32> {
         self.cuda_major
     }

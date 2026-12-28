@@ -447,10 +447,13 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::gates::Gate::Y;
     let _ = cudaq_pulse::gates::Gate::Y90;
     let _ = cudaq_pulse::gates::Gate::Z;
+    let _ = cudaq_pulse::gpu::GpuRuntime::cuda_major;
     let _ = cudaq_pulse::gpu::GpuRuntime::device_count;
+    let _ = cudaq_pulse::gpu::GpuRuntime::path;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::DeviceUnavailable;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::Load;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::SupportNotBuilt;
+    let _ = cudaq_pulse::gpu::require_gpu_runtime;
     let _ = cudaq_pulse::simulation::Branch::answers_for;
     let _ = cudaq_pulse::simulation::CallRecord::declared_name;
     let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
@@ -1569,6 +1572,9 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::system::Problem| {
         let _ = &record.path;
+    };
+    let _ = |record: &cudaq_pulse::system::Problem| {
+        let _ = &record.value;
     };
     let _ = |record: &cudaq_pulse::system::ReadoutCrosstalk| {
         let _ = &record.chi_hz;

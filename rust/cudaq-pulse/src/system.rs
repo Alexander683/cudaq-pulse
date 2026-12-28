@@ -94,6 +94,7 @@ pub struct Problem {
     pub message: String,
     /// The rejected JSON value, when available. An explicit JSON `null`
     /// is distinct from a diagnostic with no value.
+    #[doc = include_str!("python_links/system/Problem/value.md")]
     pub value: Option<Value>,
     /// A suggested correction, when one is available.
     #[doc = include_str!("python_links/system/Problem/fix.md")]
