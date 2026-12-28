@@ -286,7 +286,8 @@ pub struct ChannelReply {
 pub trait Channel {
     /// Send the encoded request described by `function` and `schema` and return its response.
     ///
-    /// `history` contains calls already completed on the current shot.
+    /// `history` contains earlier calls on the current shot in submission order,
+    /// including calls whose answers the program discards.
     fn call(
         &mut self,
         function: &ManifestFunction,
@@ -296,10 +297,28 @@ pub trait Channel {
     ) -> Result<ChannelReply, Error>;
 }
 
+/// An in-process callback that receives decoded arguments and earlier calls on its shot.
+pub type CallHandlerWithHistory<'a> =
+    dyn Fn(&[Value], &[CallTrace]) -> Result<Vec<Value>, Error> + 'a;
+
+/// Register a shot-history callback by exact compiled name or unspecialized name.
+#[derive(Clone, Copy)]
+pub struct ClassicalHandlerWithHistory<'a> {
+    /// The callback's classical function name.
+    pub function: &'a str,
+    /// The callback, returning values in the function's declared wire order.
+    pub handle: &'a CallHandlerWithHistory<'a>,
+}
+
+enum InProcessHandler<'a> {
+    Plain(&'a crate::simulation::CallHandler<'a>),
+    WithHistory(&'a CallHandlerWithHistory<'a>),
+}
+
 /// A channel that runs named Rust callbacks in this process.
 #[doc = include_str!("../python_links/classical/emulation/InProcess.md")]
 pub struct InProcess<'a> {
-    handlers: BTreeMap<&'a str, &'a crate::simulation::CallHandler<'a>>,
+    handlers: BTreeMap<&'a str, InProcessHandler<'a>>,
 }
 
 impl fmt::Display for InProcess<'_> {
@@ -320,11 +339,33 @@ impl<'a> InProcess<'a> {
     ///
     /// Returns an error if a handler name is empty or appears more than once.
     pub fn new(handlers: &[ClassicalHandler<'a>]) -> Result<Self, Error> {
+        Self::new_with_history(handlers, &[])
+    }
+
+    /// Bind callbacks that can also read the earlier calls on their current shot.
+    ///
+    /// History handlers take precedence over ordinary handlers. Within either
+    /// group an exact compiled name takes precedence over an unspecialized name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a handler name is empty or repeated across the supplied registrations.
+    pub fn new_with_history(
+        handlers: &[ClassicalHandler<'a>],
+        history_handlers: &[ClassicalHandlerWithHistory<'a>],
+    ) -> Result<Self, Error> {
+        let ordinary = handlers
+            .iter()
+            .map(|handler| (handler.function, InProcessHandler::Plain(handler.handle)));
+        let with_history = history_handlers.iter().map(|handler| {
+            (
+                handler.function,
+                InProcessHandler::WithHistory(handler.handle),
+            )
+        });
         let mut by_name = BTreeMap::new();
-        for handler in handlers {
-            if handler.function.is_empty()
-                || by_name.insert(handler.function, handler.handle).is_some()
-            {
+        for (name, handler) in ordinary.chain(with_history) {
+            if name.is_empty() || by_name.insert(name, handler).is_some() {
                 return Err(invalid("handler names must be nonempty and distinct"));
             }
         }
@@ -342,18 +383,24 @@ impl Channel for InProcess<'_> {
         function: &ManifestFunction,
         schema: &Schema,
         request: &[u8],
-        _history: &[CallTrace],
+        history: &[CallTrace],
     ) -> Result<ChannelReply, Error> {
         let name = function.name.as_str();
-        let handler = self
-            .handlers
-            .get(name)
-            .or_else(|| self.handlers.get(base_name(name)))
-            .ok_or_else(|| Error::NotFound(format!("no service for {}", PythonString(name))))?;
+        let exact = self.handlers.get(name);
+        let base = self.handlers.get(base_name(name));
+        let handler = match (exact, base) {
+            (Some(InProcessHandler::WithHistory(_)), _) => exact,
+            (_, Some(InProcessHandler::WithHistory(_))) => base,
+            _ => exact.or(base),
+        }
+        .ok_or_else(|| Error::NotFound(format!("no service for {}", PythonString(name))))?;
         let request = Request::decode(request, Some(function.dispatch_key))?;
         let inputs = schema.unpack(Part::Arguments, request.payload)?;
         let start = Instant::now();
-        let answer = handler(&inputs);
+        let answer = match handler {
+            InProcessHandler::Plain(handle) => handle(&inputs),
+            InProcessHandler::WithHistory(handle) => handle(&inputs, history),
+        };
         let service_ns = start.elapsed().as_secs_f64() * 1e9;
         let (status, payload) = match answer {
             Ok(answer) => {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    cell::RefCell,
     f64::consts::PI,
     slice::Iter,
     thread,
@@ -12,9 +13,9 @@ use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
     CompileOptions, Error, ErrorKind, IrLevel, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
-        CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
-        InProcess, LinkSelector, NumpyEmulationRandom, RealtimeChannel, ServiceTime, Transport,
-        device_call_text, emulate, emulate_with,
+        CallTrace, Channel, ChannelReply, ClassicalHandlerWithHistory, EmulationOptions,
+        EmulationRandom, EmulationResult, InProcess, LinkSelector, NumpyEmulationRandom,
+        RealtimeChannel, ServiceTime, Transport, device_call_text, emulate, emulate_with,
     },
     classical::qec::DecoderEndpoint,
     compile,
@@ -30,6 +31,7 @@ use serde::Deserialize;
 struct Reference {
     blocking: Vec<BlockingOracle>,
     decoder: Oracle,
+    history: HistoryOracle,
     service: ServiceOracle,
     wait: Oracle,
 }
@@ -41,6 +43,13 @@ struct BlockingOracle {
     calls: Vec<Trace>,
     end_ns: f64,
     late_fraction: f64,
+}
+
+#[derive(Deserialize)]
+struct HistoryOracle {
+    levels: Vec<i64>,
+    seen: Vec<Vec<String>>,
+    answers: Vec<Vec<u8>>,
 }
 
 #[derive(Deserialize)]
@@ -508,10 +517,8 @@ fn bounded_reply_moves_the_rest_of_the_shot_as_in_python() {
     });
 }
 
-#[test]
-fn blocking_replies_and_discarded_answers_match_python() {
-    let reference = oracle();
-    let target = Target::from_json(reference.decoder.target.to_string()).unwrap();
+fn blocking_program(reference: &Oracle) -> Scheduled {
+    let target = Target::from_json(reference.target.to_string()).unwrap();
     let mut decide = ClassicalFunction::new("decide__1", 200.0);
     decide.mode = LatencyMode::Blocking;
     decide.args = vec![ClassicalType::Bits(1)];
@@ -546,10 +553,16 @@ fn blocking_replies_and_discarded_answers_match_python() {
         Ok(())
     }
     let kernel = blocking_reply(&target, &decide, &log).unwrap();
-    let program = compile(&kernel, &CompileOptions::default())
+    compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn blocking_replies_and_discarded_answers_match_python() {
+    let reference = oracle();
+    let program = blocking_program(&reference.decoder);
     let echo = |inputs: &[Value]| Ok(inputs.to_vec());
     let always_false = |_: &[Value]| Ok(vec![Value::U8(vec![0])]);
     let mut channel = InProcess::new(&[
@@ -603,6 +616,82 @@ fn blocking_replies_and_discarded_answers_match_python() {
             assert_eq!(actual.answer, [Value::U8(vec![1])]);
         }
     }
+}
+
+#[test]
+fn in_process_history_is_per_shot_and_matches_python_dispatch() {
+    let reference = oracle();
+    let program = blocking_program(&reference.decoder);
+    let expected = reference.history;
+    let seen = RefCell::new(Vec::new());
+    let record = |history: &[CallTrace]| {
+        seen.borrow_mut().push(
+            history
+                .iter()
+                .map(|call| call.function.clone())
+                .collect::<Vec<_>>(),
+        );
+    };
+    let bit = |values: &[Value]| {
+        let [Value::U8(bits)] = values else {
+            panic!("expected one bit field");
+        };
+        let [value] = bits.as_slice() else {
+            panic!("expected a scalar bit");
+        };
+        *value
+    };
+    let remember = |inputs: &[Value], history: &[CallTrace]| {
+        record(history);
+        let previous = history.last().map_or(0, |call| bit(&call.answer));
+        Ok(vec![Value::U8(vec![bit(inputs) ^ previous])])
+    };
+    let decide = |_: &[Value], history: &[CallTrace]| {
+        record(history);
+        Ok(vec![Value::U8(vec![1 ^ bit(&history[0].answer)])])
+    };
+    let unexpected =
+        |_: &[Value]| Err(Error::InvalidWireInput("selected a lower-priority handler"));
+    let base_decide = |inputs: &[Value], _: &[CallTrace]| unexpected(inputs);
+    let mut channel = InProcess::new_with_history(
+        &[ClassicalHandler {
+            function: "log__1",
+            handle: &unexpected,
+        }],
+        &[
+            ClassicalHandlerWithHistory {
+                function: "log",
+                handle: &remember,
+            },
+            ClassicalHandlerWithHistory {
+                function: "decide",
+                handle: &base_decide,
+            },
+            ClassicalHandlerWithHistory {
+                function: "decide__1",
+                handle: &decide,
+            },
+        ],
+    )
+    .unwrap();
+    let options = EmulationOptions {
+        shots_count: expected.answers.len(),
+        service_time: ServiceTime::None,
+        ..EmulationOptions::default()
+    };
+    let mut replay = Replay {
+        levels: expected.levels.iter(),
+        jitters: [].iter(),
+    };
+    let result = emulate_with(&program, &options, &mut channel, &mut replay).unwrap();
+    assert_eq!(result.outcomes.concat(), expected.levels);
+    assert_eq!(*seen.borrow(), expected.seen);
+    let answers: Vec<Vec<_>> = result
+        .calls
+        .iter()
+        .map(|calls| calls.iter().map(|call| bit(&call.answer)).collect())
+        .collect();
+    assert_eq!(answers, expected.answers);
 }
 
 struct StubReply {
