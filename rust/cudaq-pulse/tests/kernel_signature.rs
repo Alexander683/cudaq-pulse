@@ -39,10 +39,26 @@ fn declared(
     drive(&mut second, square(duration, offset)?)
 }
 
+#[kernel(signature = ARRAY_STATIC, runtime_signature = ARRAY_RUNTIME)]
+fn float_array(
+    #[runtime] first: f64,
+    #[runtime] carrier: Qudit,
+    #[runtime] middle: [f64; 2],
+    width: i64,
+    #[runtime] last: f64,
+) -> BuildResult<()> {
+    let mut line = drive_line(&carrier)?;
+    for amplitude in [first].into_iter().chain(middle).chain([last]) {
+        drive(&mut line, square(width, amplitude)?)?;
+    }
+    Ok(())
+}
+
 #[kernel(runtime_signature = INTEGER_RUNTIME)]
 fn integer_duration(
     #[runtime] cycles: i64,
     #[runtime] _empty: [Qudit; 0],
+    #[runtime] _empty_numbers: [f64; 0],
     #[runtime] _unused: f64,
 ) -> BuildResult<i64> {
     let carrier = qudit(0)?;
@@ -56,7 +72,7 @@ struct Signature {
     #[serde(rename = "static")]
     static_names: Vec<String>,
     runtime: Vec<String>,
-    runtime_carriers: Vec<String>,
+    runtime_numeric_slots: Vec<String>,
     runtime_carrier_slots: i64,
 }
 
@@ -82,13 +98,10 @@ fn static_arguments_and_runtime_slots_match_python() -> Result<(), Box<dyn std::
         ("fixed", FIXED_SIGNATURE, fixed(&target, 0, 40)?),
         ("placed", PLACED_SIGNATURE, placed(&target, 40)?),
         ("declared", DECLARED_STATIC, declared_kernel),
+        ("float_array", ARRAY_STATIC, float_array(&target, 40)?),
     ] {
         let expected = &expected[name];
-        let numeric = expected
-            .runtime
-            .iter()
-            .filter(|name| !expected.runtime_carriers.contains(name))
-            .map(String::as_str);
+        let numeric = expected.runtime_numeric_slots.iter().map(String::as_str);
         assert!(
             static_names
                 .iter()
@@ -107,13 +120,50 @@ fn static_arguments_and_runtime_slots_match_python() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn declared_float_array_has_one_name_and_consecutive_numeric_slots()
+-> Result<(), Box<dyn std::error::Error>> {
+    let expected: BTreeMap<String, Signature> =
+        serde_json::from_str(include_str!("../../../tests/parity/kernel_signature.json"))?;
+    let expected = &expected["float_array"];
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    let recorded = float_array(&target, 40)?;
+    assert!(
+        ARRAY_RUNTIME
+            .iter()
+            .copied()
+            .eq(expected.runtime.iter().map(String::as_str))
+    );
+    for (index, parameter) in recorded.parameters().iter().enumerate() {
+        assert_eq!(parameter.index, index);
+        assert_eq!(parameter.dtype, NumericType::F64);
+    }
+    let compiled = compile(&recorded, &CompileOptions::default())?;
+    let amplitudes = [0.0625, 0.125, 0.25, 0.5].map(Argument::Float);
+    let lowered = compiled.lower_placed(&amplitudes, &[0])?;
+    assert!(
+        lowered
+            .generic()
+            .parameters()
+            .into_iter()
+            .eq(expected.runtime_numeric_slots.iter().map(String::as_str))
+    );
+    assert_eq!(lowered.duration_cycles()?, 160);
+    Ok(())
+}
+
+#[test]
 fn declared_integer_and_unused_numeric_keep_their_slots() -> Result<(), Box<dyn std::error::Error>>
 {
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))?;
     let kernel = integer_duration(&target)?;
-    assert_eq!(INTEGER_RUNTIME, ["cycles", "_empty", "_unused"]);
+    assert_eq!(
+        INTEGER_RUNTIME,
+        ["cycles", "_empty", "_empty_numbers", "_unused"]
+    );
     assert_eq!(kernel.runtime_qudit_count(), 0);
     assert_eq!(kernel.parameters()[0].index, 0);
     assert_eq!(kernel.parameters()[0].dtype, NumericType::I64);

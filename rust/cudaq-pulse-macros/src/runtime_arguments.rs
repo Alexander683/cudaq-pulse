@@ -10,6 +10,7 @@ use syn::{
 
 enum Kind {
     Float,
+    FloatArray(Expr),
     Integer,
     Qudit,
     Register(Expr),
@@ -113,9 +114,13 @@ impl RuntimeArguments {
         }
     }
 
-    pub(super) fn recording(&self, builder: &Ident) -> (Vec<TokenStream>, Vec<&str>, TokenStream) {
+    pub(super) fn recording(
+        &self,
+        builder: &Ident,
+    ) -> (Vec<TokenStream>, Vec<TokenStream>, TokenStream) {
         let mut declarations = Vec::new();
         let mut numeric = Vec::new();
+        let mut numeric_count = quote!(0usize);
         let mut carrier_count = quote!(0usize);
         for Argument {
             name,
@@ -126,23 +131,31 @@ impl RuntimeArguments {
         {
             let init = match kind {
                 Kind::Float | Kind::Integer => {
-                    let index = numeric.len();
-                    numeric.push(name.as_str());
+                    numeric
+                        .push(quote!(::cudaq_pulse::__rt::RuntimeNumericArgument::Scalar(#name)));
+                    let index = numeric_count;
+                    numeric_count = slot_sum(&index, quote!(1usize));
                     let dtype = match kind {
                         Kind::Float => quote!(::cudaq_pulse::NumericType::F64),
                         _ => quote!(::cudaq_pulse::NumericType::I64),
                     };
                     quote!(::cudaq_pulse::__rt::runtime_numeric(#builder, #index, #name, #dtype)?)
                 }
+                Kind::FloatArray(length) => {
+                    numeric.push(quote!(::cudaq_pulse::__rt::RuntimeNumericArgument::FloatArray(#name, #length)));
+                    let first = numeric_count;
+                    numeric_count = slot_sum(&first, quote!(#length));
+                    quote!(::cudaq_pulse::__rt::runtime_float_array::<{#length}>(#builder, #first, #name)?)
+                }
                 Kind::Qudit => {
                     let init =
                         quote!(::cudaq_pulse::__rt::runtime_carrier(#builder, #carrier_count)?);
-                    carrier_count = carrier_sum(carrier_count, quote!(1usize));
+                    carrier_count = slot_sum(&carrier_count, quote!(1usize));
                     init
                 }
                 Kind::Register(length) => {
                     let init = quote!(::cudaq_pulse::__rt::runtime_register::<{#length}>(#builder, #carrier_count)?);
-                    carrier_count = carrier_sum(carrier_count, quote!(#length));
+                    carrier_count = slot_sum(&carrier_count, quote!(#length));
                     init
                 }
             };
@@ -152,7 +165,7 @@ impl RuntimeArguments {
     }
 }
 
-fn carrier_sum(left: TokenStream, right: TokenStream) -> TokenStream {
+fn slot_sum(left: &TokenStream, right: TokenStream) -> TokenStream {
     quote!((#left).checked_add(#right).ok_or(::cudaq_pulse::BuildError::ValueOverflow)?)
 }
 
@@ -176,12 +189,17 @@ fn kind(ty: &Type) -> syn::Result<Kind> {
         }
     }
     if let Type::Array(array) = ty
-        && terminal_name(&array.elem).is_some_and(|name| name == "Qudit")
+        && let Some(name) = terminal_name(&array.elem)
     {
-        return Ok(Kind::Register(array.len.clone()));
+        if name == "Qudit" {
+            return Ok(Kind::Register(array.len.clone()));
+        }
+        if name == "f64" {
+            return Ok(Kind::FloatArray(array.len.clone()));
+        }
     }
     Err(Error::new_spanned(
         ty,
-        "a runtime argument takes f64, i64, Qudit or [Qudit; N]",
+        "a runtime argument takes f64, i64, [f64; N], Qudit or [Qudit; N]",
     ))
 }

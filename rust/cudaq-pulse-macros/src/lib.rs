@@ -63,10 +63,11 @@ pub fn component(input: TokenStream) -> TokenStream {
 /// A match statement on a chosen value accepts literals and `|` alternatives
 /// followed by a wildcard arm.
 /// `signature = NAME` also emits a constant slice of the named static arguments.
-/// Mark `f64`, `i64`, `Qudit`, and `[Qudit; N]` arguments with `#[runtime]` to bind
+/// Mark `f64`, `i64`, `[f64; N]`, `Qudit`, and `[Qudit; N]` arguments with `#[runtime]` to bind
 /// them when the compiled kernel is placed or lowered. The recording function takes
 /// its target and static arguments. Inside the kernel, numeric arguments are
-/// recorded expressions, and a register binds `N` consecutive carrier slots.
+/// recorded expressions. A float array or register uses `N` consecutive slots
+/// and contributes one name to the runtime signature.
 /// `runtime_signature = NAME` emits the runtime names in declaration order.
 #[proc_macro_attribute]
 pub fn kernel(attribute: TokenStream, input: TokenStream) -> TokenStream {

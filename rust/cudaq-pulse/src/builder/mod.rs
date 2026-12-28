@@ -37,6 +37,7 @@ mod definitions;
 mod gates;
 mod motion;
 mod numeric;
+pub(crate) use numeric::float_array_element_name;
 mod pulse;
 mod regions;
 mod returns;
@@ -1446,7 +1447,7 @@ impl<'a> Kernel<'a> {
         &self.parameters
     }
 
-    /// Borrow the named runtime numeric arguments in declaration order.
+    /// Borrow the flattened runtime numeric slot names in binding order.
     pub fn runtime_parameter_names(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
         self.parameters
             .iter()

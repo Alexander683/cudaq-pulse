@@ -6,6 +6,7 @@ use std::ops::Range;
 use crate::{
     BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Expr, Kernel, KernelReturn,
     LoopMode, Measurement, NumericType, Qudit, ReturningKernel, Target,
+    builder::float_array_element_name,
 };
 
 pub use crate::builder::KernelBuilder as Recorder;
@@ -48,6 +49,16 @@ pub fn runtime_numeric(
     recorder.declare_numeric_parameter(index, name, dtype)
 }
 
+/// Declare an array of runtime float expressions.
+#[track_caller]
+pub fn runtime_float_array<const N: usize>(
+    recorder: &mut Recorder<'_>,
+    first: usize,
+    name: &'static str,
+) -> BuildResult<[Expr; N]> {
+    recorder.declare_float_array(first, name)
+}
+
 /// Bind a declared runtime carrier slot.
 #[track_caller]
 pub fn runtime_carrier(recorder: &mut Recorder<'_>, index: usize) -> BuildResult<Qudit> {
@@ -68,13 +79,31 @@ pub fn runtime_register<const N: usize>(
     Ok(qudits.map(|qudit| qudit.expect("each declared runtime slot was bound")))
 }
 
+/// One declaration in the numeric portion of a kernel signature.
+pub enum RuntimeNumericArgument {
+    /// A scalar's slot name.
+    Scalar(&'static str),
+    /// An array's group name and number of numeric slots.
+    FloatArray(&'static str, usize),
+}
+
 /// Check that manual runtime bindings agree with the macro's declaration.
 pub fn validate_runtime_arguments(
     kernel: &Kernel<'_>,
-    numeric: &[&str],
+    numeric: &[RuntimeNumericArgument],
     carriers: usize,
 ) -> BuildResult<()> {
-    if !kernel.runtime_parameter_names().eq(numeric.iter().copied())
+    let mut names = kernel.runtime_parameter_names();
+    let matches = numeric.iter().all(|argument| match *argument {
+        RuntimeNumericArgument::Scalar(name) => names.next() == Some(name),
+        RuntimeNumericArgument::FloatArray(name, len) => (0..len).all(|index| {
+            names
+                .next()
+                .is_some_and(|slot| slot == float_array_element_name(name, index))
+        }),
+    });
+    if !matches
+        || names.next().is_some()
         || usize::try_from(kernel.runtime_qudit_count()) != Ok(carriers)
     {
         return Err(BuildError::InvalidInput(
