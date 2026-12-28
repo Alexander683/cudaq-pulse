@@ -284,17 +284,24 @@ fn main() -> ExampleResult {
     // [docs:train_refused]
     docs_snippets::region("train_refused"); // docs:hide
     let error = lower(&train(&qpu)?).unwrap_err();
-    show(&error.to_string());
+    let CompileError::Native {
+        error: Error::ControlSystemLimit { violations },
+        ..
+    } = &error
+    else {
+        return Err(error.into());
+    };
+    show(&violations[0]);
     // [/docs:train_refused]
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
     assert_eq!(
-        error.to_string(),
-        concat!(
+        violations.as_slice(),
+        [concat!(
             "controllers[0] (toy.sequencer): 1000 drives and readouts; ",
             "the controller plays at most 256. It does not support 'loop', ",
             "so rolled loops are unrolled for it: the loop of 1000 iterations ",
             "from cycle 0 plays 999 more"
-        )
+        )]
     );
 
     // [docs:train_kept]
@@ -446,7 +453,7 @@ fn main() -> ExampleResult {
         let error = lower(&kernel).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ControllerLimit);
         let CompileError::Native {
-            error: Error::ControllerLimit { violations },
+            error: Error::ControlSystemLimit { violations },
             ..
         } = error
         else {
