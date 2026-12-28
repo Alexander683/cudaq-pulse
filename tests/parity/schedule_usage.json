@@ -601,5 +601,117 @@
       }
     ],
     "violation_count": 100
+  },
+  "variable_sliding": {
+    "duration_cycles": 416,
+    "clock_ghz": 2.0,
+    "exact": false,
+    "pulses": 3,
+    "min_feedback_cycles": null,
+    "lanes": {
+      "drive": {
+        "peak": null,
+        "most": null
+      },
+      "readout": {
+        "peak": null,
+        "most": null
+      }
+    },
+    "lines": [
+      {
+        "line": 0,
+        "role": "drive",
+        "qudit": 0,
+        "controller": null,
+        "pulses": 1,
+        "busy_cycles": 40,
+        "idle_cycles": 376,
+        "tones": 1,
+        "waveform_samples": 40
+      },
+      {
+        "line": 1,
+        "role": "drive",
+        "qudit": 1,
+        "controller": null,
+        "pulses": 2,
+        "busy_cycles": 416,
+        "idle_cycles": 0,
+        "tones": 1,
+        "waveform_samples": 416
+      }
+    ],
+    "detectors": [],
+    "links": [
+      {
+        "link": 0,
+        "controller": null,
+        "calls": 1,
+        "busy_cycles": 1,
+        "peak_slots": 1,
+        "slots": 64,
+        "min_slack_cycles": 0
+      }
+    ],
+    "loops": [],
+    "exceeded": [],
+    "violation_count": 0
+  },
+  "variable_tied": {
+    "duration_cycles": 448,
+    "clock_ghz": 2.0,
+    "exact": false,
+    "pulses": 3,
+    "min_feedback_cycles": null,
+    "lanes": {
+      "drive": {
+        "peak": 2,
+        "most": null
+      },
+      "readout": {
+        "peak": 0,
+        "most": null
+      }
+    },
+    "lines": [
+      {
+        "line": 0,
+        "role": "drive",
+        "qudit": 0,
+        "controller": null,
+        "pulses": 1,
+        "busy_cycles": 40,
+        "idle_cycles": 408,
+        "tones": 1,
+        "waveform_samples": 40
+      },
+      {
+        "line": 1,
+        "role": "drive",
+        "qudit": 1,
+        "controller": null,
+        "pulses": 2,
+        "busy_cycles": 416,
+        "idle_cycles": 32,
+        "tones": 1,
+        "waveform_samples": 416
+      }
+    ],
+    "detectors": [],
+    "links": [
+      {
+        "link": 0,
+        "controller": null,
+        "calls": 1,
+        "busy_cycles": 1,
+        "peak_slots": 1,
+        "slots": 64,
+        "min_slack_cycles": 299
+      }
+    ],
+    "loops": [],
+    "exceeded": [],
+    "violation_count": 0
   }
 }

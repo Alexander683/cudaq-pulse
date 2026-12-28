@@ -33,6 +33,7 @@ pub struct Detail {
     expressions: Vec<DetailExpression>,
     waveform_operands: BTreeMap<usize, Vec<RuntimeWaveformOperand>>,
     selected_lines: Option<Arc<BTreeMap<usize, Option<f64>>>>,
+    event_segments: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +76,10 @@ impl Detail {
     /// Read a value used by a tone change, branch condition or another expression.
     pub fn expression(&self, index: usize) -> Option<&DetailExpression> {
         self.expressions.get(index)
+    }
+
+    pub(crate) fn event_segment(&self, event: usize) -> Option<i64> {
+        self.event_segments.get(event).copied()
     }
 
     pub(crate) fn with_native_frequencies(mut self, options: &ExportOptions<'_>) -> Self {
@@ -662,8 +667,19 @@ impl Module {
         self.detail_with_flags(0)
     }
 
-    pub(crate) fn rolled_detail(&self) -> Result<Detail, Error> {
-        self.detail_with_flags(sys::CQP_DETAIL_ROLLED_LOOPS)
+    pub(crate) fn summary_detail(
+        &self,
+        rolled_loops: bool,
+        segments: bool,
+    ) -> Result<Detail, Error> {
+        let mut flags = 0;
+        if rolled_loops {
+            flags |= sys::CQP_DETAIL_ROLLED_LOOPS;
+        }
+        if segments {
+            flags |= sys::CQP_DETAIL_SEGMENTS;
+        }
+        self.detail_with_flags(flags)
     }
 
     fn detail_with_flags(&self, flags: u32) -> Result<Detail, Error> {
@@ -674,7 +690,7 @@ impl Module {
         let status = unsafe { sys::cqp_module_detail(self.raw.as_ptr(), flags, &mut raw) };
         let storage = Buffer(raw.storage);
         check_status(status)?;
-        copy_detail(&raw, &storage)
+        copy_detail(&raw, &storage, flags & sys::CQP_DETAIL_SEGMENTS != 0)
     }
 
     pub(crate) fn controller_detail_part(&self, controller: usize) -> Result<Buffer, Error> {
@@ -739,7 +755,17 @@ impl Module {
     }
 }
 
-fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, Error> {
+fn copy_detail(
+    raw: &sys::cqp_detail_table,
+    storage: &Buffer,
+    segments: bool,
+) -> Result<Detail, Error> {
+    let event_segments = if segments {
+        // SAFETY: The native detail puts one segment number per event in storage.
+        unsafe { storage.column(raw.segments, raw.count, OPERATION)? }.to_vec()
+    } else {
+        Vec::new()
+    };
     // SAFETY: A successful native call supplies typed columns in this live buffer.
     let (strings, lines, waveform_ranges, nodes, acquisitions, integers, numbers) = unsafe {
         (
@@ -947,5 +973,6 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         records,
         expressions,
         waveform_operands,
+        event_segments,
     })
 }

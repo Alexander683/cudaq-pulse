@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use super::{
     Argument, CompileError, CompileOptions, CompiledKernel, ConfiguredControllerLimitReport,
@@ -21,7 +24,7 @@ pub use limits::{ScheduleLimitValue, ScheduleLimitViolation};
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ScheduleSummary {
-    /// Length of the placed schedule in program cycles.
+    /// Length of the placed schedule in program cycles, using minimum waits when timing can move.
     pub duration_cycles: i64,
     /// Program clock frequency in GHz.
     pub clock_ghz: f64,
@@ -178,16 +181,20 @@ impl Scheduled {
     /// Measure the scheduled program's resource use.
     ///
     /// Pulse counts and loop metadata are computed from the retained site tree.
+    /// Variable waits use their scheduled minimum durations. When pulse timelines
+    /// can move independently, both lane peaks are unknown.
     /// [`CompiledKernel::summary`] can also inspect placements rejected by controller checks.
     pub fn summary(&self) -> Result<ScheduleSummary, Error> {
         let tree = self.module.site_tree()?;
         let duration_cycles = self.duration_cycles()?;
         let timing = self.timing()?;
         let placement = Placement::read(&tree)?;
-        let detail = if placement.loops.is_empty() {
+        let rolled = !placement.loops.is_empty();
+        let segments = !timing.exact() || !timing.reserved.is_empty();
+        let detail = if !rolled && !segments {
             self.detail()?
         } else {
-            self.module.rolled_detail()?
+            self.module.summary_detail(rolled, segments)?
         };
         let lines = summarize_lines(
             &tree,
@@ -198,18 +205,21 @@ impl Scheduled {
         )?;
         let loops = placement.loop_rows(&lines)?;
         let detectors = summarize_detectors(self.target(), &lines)?;
-        let window = if !timing.exact() || !timing.reserved.is_empty() {
-            LaneWindow::Unknown
-        } else if placement.loops.is_empty() || placement.events <= MAX_DETAIL_EVENTS {
+        let mut window = if !rolled || placement.events <= MAX_DETAIL_EVENTS {
             LaneWindow::Expanded
+        } else if !timing.exact() {
+            LaneWindow::Unknown
         } else {
             isolated_period(&tree, &detail, &loops)
                 .map_or(LaneWindow::Unknown, LaneWindow::FirstRound)
         };
-        let expanded = (matches!(window, LaneWindow::Expanded) && !placement.loops.is_empty())
-            .then(|| self.detail())
+        let expanded = (matches!(window, LaneWindow::Expanded) && rolled)
+            .then(|| self.module.summary_detail(false, segments))
             .transpose()?;
         let timed = expanded.as_ref().unwrap_or(&detail);
+        if segments && lanes_slide(timed) {
+            window = LaneWindow::Sliding;
+        }
         let [drive, readout] = summarize_lanes(timed, self.target(), window)?;
         let mut programs = Vec::new();
         if self.programs().len() > 1 {
@@ -303,7 +313,7 @@ impl Placement {
         let mut index = range.start;
         while index < range.end {
             let site = &tree.sites[index];
-            if site.subtree_end > range.end || site.variable {
+            if site.subtree_end > range.end || (site.variable && site.operation != "wait") {
                 return Err(UNSUPPORTED);
             }
             match &site.kind {
@@ -542,8 +552,51 @@ fn summarize_detectors(target: &Target, lines: &[LineUsage]) -> Result<Vec<Detec
 
 enum LaneWindow {
     Unknown,
+    Sliding,
     Expanded,
     FirstRound(i64),
+}
+
+fn lanes_slide(detail: &Detail) -> bool {
+    for kind in [PulseKind::Drive, PulseKind::Readout] {
+        let mut roots: Vec<_> = (0..detail.lines.len()).collect();
+        let mut used = BTreeSet::new();
+        let mut segments = BTreeMap::new();
+        for pulse in detail.pulses.iter().filter(|pulse| pulse.kind == kind) {
+            let (Some(line), Some(segment)) = (pulse.line, detail.event_segment(pulse.index))
+            else {
+                return true;
+            };
+            used.insert(line);
+            if segment > 0 {
+                // Every segment after the first belongs to one timing timeline.
+                let other = *segments.entry(segment).or_insert(line);
+                let a = timeline_root(&mut roots, line);
+                let b = timeline_root(&mut roots, other);
+                roots[a] = b;
+            }
+        }
+        if !segments.is_empty()
+            && let Some(&first) = used.first()
+        {
+            let root = timeline_root(&mut roots, first);
+            if used
+                .into_iter()
+                .any(|line| timeline_root(&mut roots, line) != root)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn timeline_root(roots: &mut [usize], mut line: usize) -> usize {
+    while roots[line] != line {
+        roots[line] = roots[roots[line]];
+        line = roots[line];
+    }
+    line
 }
 
 fn isolated_period(tree: &SiteTree, detail: &Detail, loops: &[ScheduleLoopUsage]) -> Option<i64> {
@@ -585,6 +638,9 @@ fn summarize_lanes(
         most,
         first_violation_cycle: None,
     });
+    if matches!(window, LaneWindow::Sliding) {
+        return Ok(lanes);
+    }
     let mut edges = [Vec::new(), Vec::new()];
     for pulse in &detail.pulses {
         let role = match pulse.kind {

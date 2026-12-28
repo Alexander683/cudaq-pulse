@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, ErrorKind, Gate, LineRole, LoopMode, Param, Schedule,
-    Target, compile,
+    Argument, BuildResult, ClassicalAnswer, ClassicalFunction, ClassicalType, CompileOptions,
+    ErrorKind, Gate, LineRole, LoopMode, Param, Schedule, Target, compile,
     compiler::{FlatScheduleUsage, LineUsage, ScheduleSummary, compile_summary},
     kernel,
 };
@@ -116,6 +116,12 @@ fn compare_summary(report: &ScheduleSummary, expected: &Value) {
             })
         })
         .collect::<Vec<_>>();
+    let links = report.links.iter().map(|row| json!({
+        "link": row.name.as_ref().map_or_else(|| json!(row.link), |name| json!(name)),
+        "controller": row.controller, "calls": row.calls_per_shot, "busy_cycles": row.busy_cycles,
+        "peak_slots": row.peak_slots_used, "slots": row.slots,
+        "min_slack_cycles": row.min_slack_cycles,
+    })).collect::<Vec<_>>();
     assert_eq!(
         json!({
             "duration_cycles": report.duration_cycles, "clock_ghz": report.clock_ghz,
@@ -126,11 +132,10 @@ fn compare_summary(report: &ScheduleSummary, expected: &Value) {
                 "readout": {"peak": report.readout.peak, "most": report.readout.most},
             },
             "lines": line_rows(&report.lines), "loops": loops, "detectors": detectors,
-            "links": [], "exceeded": report.exceeded, "violation_count": report.violation_count(),
+            "links": links, "exceeded": report.exceeded, "violation_count": report.violation_count(),
         }),
         *expected
     );
-    assert!(report.links.is_empty());
     assert!(report.programs.is_empty());
 }
 
@@ -303,4 +308,40 @@ fn a_long_repeated_round_reports_exact_lane_peaks() {
     };
     let report = compile_summary(&long_rounds(&target).unwrap(), &options, &[], &[]).unwrap();
     compare_summary(&report, &expected["long_rounds"]);
+}
+
+#[test]
+fn variable_waits_match_the_python_minimum_schedule_and_lane_certainty() {
+    #[kernel]
+    fn variable_round(delay: &ClassicalFunction, tied: bool) -> BuildResult<()> {
+        let mut a = drive_line(&qudit(0)?)?;
+        let mut b = drive_line(&qudit(1)?)?;
+        drive(&mut b, square(400, 0.01)?)?;
+        if tied {
+            sync(&mut a, &mut b)?;
+        }
+        let mut pending = submit_classical(delay, &[])?;
+        let reply = wait_classical(&mut pending, None)?;
+        let [ClassicalAnswer::Number(cycles)] = reply.answers.as_slice() else {
+            unreachable!("schedule_delay returns one scalar");
+        };
+        variable_wait(&mut a, cycles.clone(), 8, Some(100))?;
+        drive(&mut a, square(40, 0.1)?)?;
+        drive(&mut b, square(16, 0.1)?)
+    }
+
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let target = Target::from_json(UNLIMITED).unwrap();
+    let mut delay = ClassicalFunction::new("schedule_delay", 50.0);
+    delay.results = vec![ClassicalType::F64];
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    for (tied, label) in [(false, "variable_sliding"), (true, "variable_tied")] {
+        let kernel = variable_round(&target, &delay, tied).unwrap();
+        let report = compile_summary(&kernel, &options, &[], &[]).unwrap();
+        compare_summary(&report, &expected[label]);
+    }
 }

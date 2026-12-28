@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Record Python's schedule summaries for flat, rolled, and conditional kernels."""
+"""Record Python's schedule summaries for fixed and variable placements."""
 
 import json
 from pathlib import Path
@@ -42,6 +42,25 @@ def long_rounds(a, b):
         sync(da, db)
 
 
+@pulse.classical(max_latency_ns=50.0)
+def schedule_delay() -> float:
+    return 20.0
+
+
+def variable_round(tied):
+    @pulse.kernel
+    def timed(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        drive(db, square(400, 0.01))
+        if tied:
+            sync(da, db)
+        wait(da, schedule_delay.submit().result(), bounds=(8, 100))
+        drive(da, square(40, 0.1))
+        drive(db, square(16, 0.1))
+
+    return timed
+
+
 def fixture():
     unlimited = pulse.ControlSystem()
     rows = {
@@ -68,6 +87,9 @@ def fixture():
         pulse.compile(short_rounds, quantum_system=QS, control_system=controller, schedule="asap"),
         Q[0],
     )
+    for tied, label in [(False, "sliding"), (True, "tied")]:
+        compiled = pulse.compile(variable_round(tied), quantum_system=QS, schedule="asap")
+        rows[f"variable_{label}"] = summary(compiled, *Q[:2])
     return rows
 
 
