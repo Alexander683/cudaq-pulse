@@ -14,7 +14,12 @@ export default function RunWorkspace({ toolchain, recipeRevision }: {
   const [search] = useSearchParams();
   return (
     <div className="min-w-0 space-y-4">
-      <h1 className="text-lg font-black tracking-tight">Run</h1>
+      <div className="pl-page-head">
+        <div>
+          <h1 className="pl-page-head__title">Run</h1>
+          <p className="pl-page-head__lede">Execute the saved recipe, then step through its recorded schedule, readout and artifacts.</p>
+        </div>
+      </div>
       <SweepsTab mode="experiment" embedded toolchain={toolchain} recipeRevision={recipeRevision} renderInspection={({ recipe, ...selection }) => {
         const run = selection.run;
         const recorded = run?.recipe_path && run.execution?.mode !== "recorded" ? run : null;

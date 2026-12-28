@@ -8,6 +8,7 @@ import { useExperimentStore } from "../../stores/experimentStore";
 import SweepBuilder from "./SweepBuilder";
 import SweepResults from "./SweepResults";
 import "./sweeps.css";
+import RunHistory from "../history/RunHistory";
 import { activeRun, type Execution, type Recipe, type RecipeFile, type RecipeSummary, type SweepRun } from "./sweepData";
 import { deleteSweepDraft, readSweepDraft, saveSweepDraft, subscribeSweepDrafts, type AxisDraft } from "./sweepDrafts";
 
@@ -359,20 +360,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
         <section id="queue" className={part}>
           <SectionHeader label="Scheduler" title="Recorded and queued runs" />
           <Panel title="Run history">
-            {runs.length ? (
-              <ul className="max-h-72 space-y-1 overflow-auto text-xs">
-                {runs.map(item => (
-                  <li key={item.id}>
-                    <button type="button" disabled={busy} aria-pressed={item.id === run?.id}
-                      className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-[var(--border)] px-2 py-1 text-left hover:border-[var(--accent)] disabled:opacity-50"
-                      onClick={() => chooseRecipe(item.recipe_path, item)}>
-                      <span className="min-w-0 break-words">{item.recipe.name}</span>
-                      <span className="min-w-0 break-words font-mono text-xs text-[var(--muted)]">{item.id.slice(0, 12)} · {item.action} · {item.status}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="text-xs text-[var(--muted)]">No runs recorded yet.</p>}
+            <RunHistory runs={runs} selectedId={run?.id} busy={busy} onChoose={item => chooseRecipe(item.recipe_path, item)} />
           </Panel>
         </section>
       )}

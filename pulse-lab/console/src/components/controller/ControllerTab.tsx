@@ -499,7 +499,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
             </div>
             {artifact.loading && <p role="status" className="text-xs text-[var(--muted)]">Loading artifact…</p>}
             {artifact.error && <p role="alert" className="text-xs text-rose-400">{artifact.error}</p>}
-            {artifact.value?.encoding === "utf-8" ? <pre className="max-h-72 max-w-full overflow-auto rounded border border-[var(--border)] bg-[var(--bg)] p-2 text-[10px]" aria-label={artifactLabel(selectedArtifact)}>
+            {artifact.value?.encoding === "utf-8" ? <pre tabIndex={0} className="max-h-72 max-w-full overflow-auto rounded border border-[var(--border)] bg-[var(--bg)] p-2 text-[10px]" aria-label={artifactLabel(selectedArtifact)}>
               {artifact.value.text.length > 80000 ? artifact.value.text.slice(0, 80000) + "\n… Download the full artifact." : artifact.value.text}
             </pre> : artifact.value && <p className="text-xs text-[var(--muted)]">Download this file to inspect the full artifact.</p>}
           </> : <p className="text-xs text-[var(--muted)]">No artifacts retained for this selection.</p>}

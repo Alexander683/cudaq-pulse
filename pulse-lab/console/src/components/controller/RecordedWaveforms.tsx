@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useCanvasResize } from "../../hooks/useCanvasResize";
 import { useExperimentStore } from "../../stores/experimentStore";
 import { getCssVar } from "../../utils/themeColors";
-import { formatValue, getWaveforms, record, scalar, type ScheduleEvent, type Waveform } from "./recordedTypes";
+import { formatValue, getWaveforms, operationTone, record, scalar, type ScheduleEvent, type Waveform } from "./recordedTypes";
 
-const SIGNALS = ["#76b900", "#38bdf8"];
+const SIGNALS = ["var(--pl-sig-drive)", "var(--pl-sig-probe)"];
 const MONO = "'JetBrains Mono', monospace";
 
 function WaveformCanvas({ waveform }: { waveform: Waveform }) {
@@ -64,7 +64,7 @@ function WaveformCanvas({ waveform }: { waveform: Waveform }) {
 
     for (const [index, values] of [waveform.i, waveform.q].entries()) {
       if (!values.length) continue;
-      ctx.strokeStyle = SIGNALS[index];
+      ctx.strokeStyle = operationTone(index === 0 ? "pulse" : "readout");
       ctx.lineWidth = 1.4;
       ctx.setLineDash(index ? [4, 2] : []);
       ctx.beginPath();

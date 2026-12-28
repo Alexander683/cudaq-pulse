@@ -11,7 +11,8 @@ import { broadcastQudits, formatValue, operationTone, type RecordedTimeline, typ
 const MONO = "'JetBrains Mono', monospace";
 const AXIS_HEIGHT = 26;
 const TIER_HEIGHT = 23;
-const buttonStyle = "rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[10px] text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40";
+const DAC_SUBTICKS = 4;
+const buttonStyle = "rounded border border-[var(--pl-line)] bg-[var(--pl-surface-0)] px-2 py-1 text-[11px] text-[var(--pl-fg)] hover:border-[var(--pl-accent)] disabled:opacity-40";
 
 interface TimelineProps {
   timeline: RecordedTimeline;
@@ -56,6 +57,7 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
   const [pan, setPan] = useState(0);
   const [hovered, setHovered] = useState<ScheduleEvent>();
   const [dragging, setDragging] = useState(false);
+  const [showDacGrid, setShowDacGrid] = useState(true);
   const total = timeline.max - timeline.min;
   const factor = Math.max(1, zoom);
   const maxPan = 1 - 1 / factor;
@@ -71,11 +73,11 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
     const right = width - 15;
     plotWidth.current = Math.max(1, right - gutter);
     const mapTime = (time: number) => gutter + (time - visibleStart) * plotWidth.current / visibleSpan;
-    const bg = getCssVar("--bg", "#0a0e14");
-    const panel = getCssVar("--panel", "#0f1318");
-    const border = getCssVar("--border", "#334155");
-    const muted = getCssVar("--muted", "#94a3b8");
-    const foreground = getCssVar("--text", "#e2e8f0");
+    const bg = getCssVar("--pl-surface-0", "#0c0e10");
+    const panel = getCssVar("--pl-surface-1", "#131619");
+    const border = getCssVar("--pl-line", "#2a3137");
+    const muted = getCssVar("--pl-fg-muted", "#a3adb4");
+    const foreground = getCssVar("--pl-fg", "#e8ecef");
     hitAreas.current = [];
 
     ctx.fillStyle = bg;
@@ -93,6 +95,28 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
     ctx.fillText(`Time (${timeline.unit})`, 8, AXIS_HEIGHT / 2, gutter - 15);
 
     const ticks = timeTicks(visibleStart, visibleSpan, bounded(Math.floor(plotWidth.current / 82), 2, 12));
+    const subStep = ticks.length >= 2 ? (ticks[1] - ticks[0]) / DAC_SUBTICKS : 0;
+    if (showDacGrid && subStep > 0) {
+      ctx.save();
+      ctx.setLineDash([2, 3]);
+      ctx.globalAlpha = 0.6;
+      ctx.strokeStyle = border;
+      // Bound by the visible tick count even when absolute times have large offsets.
+      const firstStep = Math.ceil(visibleStart / subStep - 1e-9);
+      const stepCount = Math.ceil(visibleSpan / subStep) + 1;
+      for (let offset = 0; offset < stepCount; offset++) {
+        const step = firstStep + offset;
+        if (step * subStep > visibleStart + visibleSpan) break;
+        if (step % DAC_SUBTICKS === 0) continue;
+        const x = Math.round(mapTime(step * subStep)) + 0.5;
+        if (x <= gutter || x >= right) continue;
+        ctx.beginPath();
+        ctx.moveTo(x, AXIS_HEIGHT);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
     for (const time of ticks) {
       const x = mapTime(time);
       ctx.strokeStyle = border;
@@ -153,7 +177,7 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
     if (selection?.start !== undefined && selection.unit === timeline.unit) {
       const x = mapTime(selection.start);
       if (x >= gutter && x <= right) {
-        ctx.strokeStyle = "#ef4444";
+        ctx.strokeStyle = getCssVar("--pl-danger-fill", "#e5484d");
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(x + 0.5, AXIS_HEIGHT);
@@ -161,7 +185,7 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
         ctx.stroke();
       }
     }
-  }, [dimensions, prepareCanvas, selection, theme, timeline, visibleSpan, visibleStart]);
+  }, [dimensions, prepareCanvas, selection, showDacGrid, theme, timeline, visibleSpan, visibleStart]);
 
   function changeZoom(next: number) {
     const anchor = bounded(pan, 0, maxPan) + 1 / (2 * factor);
@@ -185,6 +209,9 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
         <button type="button" className={buttonStyle} aria-label="Zoom out pulse timeline" disabled={factor <= 1} onClick={() => changeZoom(factor / 1.5)}>−</button>
         <span className="font-mono text-[var(--muted)]" aria-live="polite">{formatValue(factor)}×</span>
         <button type="button" className={buttonStyle} aria-label="Zoom in pulse timeline" disabled={factor >= 4} onClick={() => changeZoom(factor * 1.5)}>+</button>
+        <button type="button" aria-pressed={showDacGrid} onClick={() => setShowDacGrid(shown => !shown)}
+          title={`Dashed DAC sub-grid, ${DAC_SUBTICKS} divisions per major tick`}
+          className={`${buttonStyle} ${showDacGrid ? "border-[var(--pl-accent-line)] bg-[var(--pl-accent-soft)] text-[var(--pl-accent-fg)]" : ""}`}>DAC grid</button>
         {factor > 1 && <label className="flex items-center gap-1.5 text-[var(--muted)]">
           Pan <input type="range" aria-label="Pan pulse timeline" min="0" max={maxPan} step={maxPan / 100} value={bounded(pan, 0, maxPan)}
             onChange={event => setPan(event.currentTarget.valueAsNumber)} className="max-w-24 accent-[var(--accent)]" />
@@ -233,8 +260,9 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
           onPointerLeave={() => setHovered(undefined)}
         />
       </div>
-      <div className="border-t border-[var(--border)] px-3 py-1.5 font-mono text-[10px] text-[var(--muted)]">
-        {hovered ? `${displayLabel(hovered)} · ${hovered.lane} · ${formatValue(hovered.start)} ${hovered.unit}${hovered.conditions.length ? " · conditional" : ""}` :
+      <div className="border-t border-[var(--pl-line)] px-3 py-1.5 font-mono text-[11px] tabular-nums text-[var(--pl-fg-muted)]" aria-live="polite">
+        {hovered ? `${displayLabel(hovered)} · ${hovered.lane} · start ${formatValue(hovered.start)} ${hovered.unit}${
+          hovered.duration !== undefined ? ` · duration ${formatValue(hovered.duration)} ${hovered.unit}` : ""}${hovered.conditions.length ? " · conditional" : ""}` :
           selection ? `Selected #${selection.index} · ${displayLabel(selection)} · ${selection.lane}` : "Select an instruction on the timeline or in the instruction list."}
       </div>
     </div>

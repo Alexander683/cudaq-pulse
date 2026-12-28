@@ -326,15 +326,22 @@ export function buildTimeline(events: ScheduleEvent[], schedule: unknown): Recor
 }
 
 const shades = {
-  readout: "#38bdf8", time: "#a855f7", control: "#f59e0b", pulse: "#76b900", motion: "#2dd4bf",
-};
+  readout: ["--pl-sig-probe", "#38bdf8"], time: ["--pl-sig-wait", "#a855f7"], control: ["--pl-sig-control", "#f59e0b"], pulse: ["--pl-sig-drive", "#76b900"],
+  motion: ["--pl-sig-feedback", "#2dd4bf"],
+} as const;
+
+// Canvas fills cannot read var(), so resolve the signal token for the active theme.
+function tone([token, fallback]: readonly [string, string]) {
+  if (typeof document === "undefined") return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(token).trim() || fallback;
+}
 
 export function operationTone(kind: string) {
-  if (kind === "move") return shades.motion;
-  if (/acq|measure|capture|readout/i.test(kind)) return shades.readout;
-  if (/wait|sync|barrier|delay/i.test(kind)) return shades.time;
-  if (/freq|phase|frame|gain|offset|register|set_/i.test(kind)) return shades.control;
-  return shades.pulse;
+  if (kind === "move") return tone(shades.motion);
+  if (/acq|measure|capture|readout/i.test(kind)) return tone(shades.readout);
+  if (/wait|sync|barrier|delay/i.test(kind)) return tone(shades.time);
+  if (/freq|phase|frame|gain|offset|register|set_/i.test(kind)) return tone(shades.control);
+  return tone(shades.pulse);
 }
 
 export function formatValue(value: unknown): string {
