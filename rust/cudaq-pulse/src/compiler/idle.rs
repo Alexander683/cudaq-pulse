@@ -485,7 +485,7 @@ impl Scheduled {
                 "an idle fill changed the authored schedule",
             ));
         }
-        Ok(schedule)
+        Ok(schedule.apply_instruction_limits()?)
     }
 }
 

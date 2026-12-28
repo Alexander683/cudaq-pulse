@@ -1583,6 +1583,13 @@ a fact a split needs, or with ``tones_across_programs`` not stated where a
 tone plays on both sides of every cut, the program is refused, the refusal
 naming the fact.
 
+.. lang-only:: rust
+
+   In Rust, ``Scheduled::programs()`` returns the programs in shot order,
+   and ``Scheduled::program_starts()`` gives their start cycles in the whole
+   schedule. Export each program to get its local timeline. The whole
+   schedule's ``shot_duration`` includes the configured gaps between programs.
+
 .. _control-systems-update-buses:
 
 Update buses

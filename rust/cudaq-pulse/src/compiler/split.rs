@@ -166,11 +166,11 @@ impl Scheduled {
     }
 
     pub(super) fn apply_instruction_limits(mut self) -> Result<Self, Error> {
-        if !self.target.has_instruction_limits {
-            return Ok(self);
-        }
         if self.target.split_programs.is_some() {
             Arc::make_mut(&mut self.target).split_programs = None;
+        }
+        if !self.target.has_instruction_limits {
+            return Ok(self);
         }
         let (program, limit) = instruction_budget(&self)?;
         if limit.violations.is_empty() {
