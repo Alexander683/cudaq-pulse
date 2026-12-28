@@ -1008,6 +1008,12 @@ fn timing_breaks_report_authored_wait_locations() {
             point.source_line(&program),
             Some(u32::try_from(line + 1).unwrap())
         );
+        let display = point.display_in(&program).to_string();
+        assert!(display.contains(file!()), "{display}");
+        assert!(
+            display.contains(&format!("source_line={},", line + 1)),
+            "{display}"
+        );
     }
 
     let options = LoadOptions {
@@ -1023,6 +1029,7 @@ fn timing_breaks_report_authored_wait_locations() {
     for point in &loaded_timing.breaks {
         assert_eq!(point.source_file(&loaded), None);
         assert_eq!(point.source_line(&loaded), None);
+        assert_eq!(point.display_in(&loaded).to_string(), point.to_string());
     }
 }
 
