@@ -162,6 +162,66 @@ impl ReadOptions<'_> {
     }
 }
 
+fn with_load_options<T>(
+    options: &LoadOptions<'_>,
+    call: impl FnOnce(&sys::cqp_load_options) -> T,
+) -> T {
+    let values = options
+        .values
+        .iter()
+        .map(|&(name, value)| load_value(name, value))
+        .collect::<Vec<_>>();
+    let latencies = options
+        .latencies
+        .iter()
+        .map(
+            |&(name, [minimum_ns, nominal_ns, maximum_ns])| sys::cqp_load_latency {
+                name: text(name),
+                minimum_ns,
+                nominal_ns,
+                maximum_ns,
+            },
+        )
+        .collect::<Vec<_>>();
+    let dispatch_keys = options
+        .dispatch_keys
+        .iter()
+        .map(|&(name, key)| sys::cqp_load_dispatch_key {
+            name: text(name),
+            key,
+        })
+        .collect::<Vec<_>>();
+    let link_ids = options
+        .link_ids
+        .iter()
+        .map(|&(written_id, device_id)| sys::cqp_load_link_id {
+            written_id,
+            device_id,
+        })
+        .collect::<Vec<_>>();
+    call(&sys::cqp_load_options {
+        size: mem::size_of::<sys::cqp_load_options>(),
+        version: sys::CQP_LOAD_OPTIONS_VERSION,
+        flags: if options.copy_called_functions {
+            sys::CQP_LOAD_COPY_CALLED_FUNCTIONS
+        } else {
+            0
+        },
+        entry: text(options.entry),
+        clock_ghz: options.clock_ghz,
+        qudit_count: options.qudit_count,
+        schedule: text(options.schedule.unwrap_or_default()),
+        values: values.as_ptr(),
+        value_count: values.len(),
+        latencies: latencies.as_ptr(),
+        latency_count: latencies.len(),
+        dispatch_keys: dispatch_keys.as_ptr(),
+        dispatch_key_count: dispatch_keys.len(),
+        link_ids: link_ids.as_ptr(),
+        link_id_count: link_ids.len(),
+    })
+}
+
 impl Module {
     /// Read a verified Pulse module from MLIR text or bytecode.
     pub fn read(bytes: &[u8], options: &ReadOptions<'_>) -> Result<Self, Error> {
@@ -175,6 +235,31 @@ impl Module {
             })
         })?;
         Self::from_raw(out, "read module")
+    }
+
+    pub(crate) fn read_entry(
+        bytes: &[u8],
+        read: &ReadOptions<'_>,
+        options: &LoadOptions<'_>,
+    ) -> Result<Self, Error> {
+        check_abi()?;
+        let mut out = ptr::null_mut();
+        read.with_native(|read| {
+            with_load_options(options, |options| {
+                // SAFETY: Both option records and the input bytes are live
+                // for this call. The output receives an owned module.
+                check_status(unsafe {
+                    sys::cqp_module_read_entry(
+                        bytes.as_ptr().cast(),
+                        bytes.len(),
+                        read,
+                        options,
+                        &mut out,
+                    )
+                })
+            })
+        })?;
+        Self::from_raw(out, "load module function")
     }
 
     /// Supply named calibration definitions for resolution during scheduling.
@@ -204,65 +289,13 @@ impl Module {
 
     /// Load the selected entry and apply its overrides in an independently owned module.
     pub fn load_function(&self, options: &LoadOptions<'_>) -> Result<Self, Error> {
-        let values = options
-            .values
-            .iter()
-            .map(|&(name, value)| load_value(name, value))
-            .collect::<Vec<_>>();
-        let latencies = options
-            .latencies
-            .iter()
-            .map(
-                |&(name, [minimum_ns, nominal_ns, maximum_ns])| sys::cqp_load_latency {
-                    name: text(name),
-                    minimum_ns,
-                    nominal_ns,
-                    maximum_ns,
-                },
-            )
-            .collect::<Vec<_>>();
-        let dispatch_keys = options
-            .dispatch_keys
-            .iter()
-            .map(|&(name, key)| sys::cqp_load_dispatch_key {
-                name: text(name),
-                key,
-            })
-            .collect::<Vec<_>>();
-        let link_ids = options
-            .link_ids
-            .iter()
-            .map(|&(written_id, device_id)| sys::cqp_load_link_id {
-                written_id,
-                device_id,
-            })
-            .collect::<Vec<_>>();
-        let options = sys::cqp_load_options {
-            size: mem::size_of::<sys::cqp_load_options>(),
-            version: sys::CQP_LOAD_OPTIONS_VERSION,
-            flags: if options.copy_called_functions {
-                sys::CQP_LOAD_COPY_CALLED_FUNCTIONS
-            } else {
-                0
-            },
-            entry: text(options.entry),
-            clock_ghz: options.clock_ghz,
-            qudit_count: options.qudit_count,
-            schedule: text(options.schedule.unwrap_or_default()),
-            values: values.as_ptr(),
-            value_count: values.len(),
-            latencies: latencies.as_ptr(),
-            latency_count: latencies.len(),
-            dispatch_keys: dispatch_keys.as_ptr(),
-            dispatch_key_count: dispatch_keys.len(),
-            link_ids: link_ids.as_ptr(),
-            link_id_count: link_ids.len(),
-        };
         let mut out = ptr::null_mut();
-        // SAFETY: The source handle and the options borrow live inputs for
-        // this call. `out` receives an independently owned module.
-        check_status(unsafe {
-            sys::cqp_module_load_function(self.raw.as_ptr(), &options, &mut out, ptr::null_mut())
+        with_load_options(options, |options| {
+            // SAFETY: The source handle and the options borrow live inputs
+            // for this call. The output receives an owned module.
+            check_status(unsafe {
+                sys::cqp_module_load_function(self.raw.as_ptr(), options, &mut out, ptr::null_mut())
+            })
         })?;
         Self::from_raw(out, "load module function")
     }
@@ -389,5 +422,41 @@ impl Module {
                     })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::IrLevel;
+
+    #[test]
+    fn fresh_entry_matches_borrowed_load_for_text_bytecode_and_errors() {
+        let text = include_bytes!("../../../../tests/parity/fixtures/load_timed.mlir");
+        let read = ReadOptions::default();
+        let options = LoadOptions::new("round", 2.0, 2);
+        let missing = LoadOptions {
+            entry: "missing",
+            ..options
+        };
+        let serialized = Module::read(text, &read).unwrap().serialize().unwrap();
+        for bytes in [text.as_slice(), serialized.as_slice()] {
+            let parsed = Module::read(bytes, &read).unwrap();
+            let borrowed = parsed.load_function(&options).unwrap();
+            let fresh = Module::read_entry(bytes, &read, &options).unwrap();
+            assert_eq!(
+                fresh.print(IrLevel::Pulse).unwrap(),
+                borrowed.print(IrLevel::Pulse).unwrap()
+            );
+            let borrowed_error = parsed.load_function(&missing).err().unwrap();
+            let fresh_error = Module::read_entry(bytes, &read, &missing).err().unwrap();
+            assert_eq!(fresh_error.to_string(), borrowed_error.to_string());
+        }
+        let malformed = b"module {";
+        let read_error = Module::read(malformed, &read).err().unwrap();
+        let fresh_error = Module::read_entry(malformed, &read, &missing)
+            .err()
+            .unwrap();
+        assert_eq!(fresh_error.to_string(), read_error.to_string());
     }
 }

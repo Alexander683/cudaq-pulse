@@ -54,6 +54,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
@@ -2210,6 +2211,22 @@ quditPlacement(const cqp_qudit_placement *placement) {
           {readout.data(), readout.size()}};
 }
 
+static void placeModuleQudits(mlir::ModuleOp module,
+                              const RuntimeQuditPlacement &slots) {
+  bindRuntimeQudits(module, slots);
+  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  llvm::BitVector qudits(main.getNumArguments());
+  for (auto [index, arg] : llvm::enumerate(main.getArguments())) {
+    if (!mlir::isa<pulse::QuditType>(arg.getType()))
+      continue;
+    if (!arg.use_empty())
+      throw std::invalid_argument("place: a qudit argument has no carrier");
+    qudits.set(index);
+  }
+  if (mlir::failed(main.eraseArguments(qudits)))
+    throw std::runtime_error("place: could not remove bound qudit arguments");
+}
+
 cqp_status cqp_module_place_qudits(cqp_module module,
                                    const cqp_qudit_placement *placement,
                                    cqp_module *out) {
@@ -2221,19 +2238,22 @@ cqp_status cqp_module_place_qudits(cqp_module module,
     std::lock_guard guard(handle.mutex);
     auto placed =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
-    bindRuntimeQudits(*placed, slots);
-    auto main = placed->lookupSymbol<mlir::func::FuncOp>("main");
-    llvm::BitVector qudits(main.getNumArguments());
-    for (auto [index, arg] : llvm::enumerate(main.getArguments())) {
-      if (!mlir::isa<pulse::QuditType>(arg.getType()))
-        continue;
-      if (!arg.use_empty())
-        throw std::invalid_argument("place: a qudit argument has no carrier");
-      qudits.set(index);
-    }
-    if (mlir::failed(main.eraseArguments(qudits)))
-      throw std::runtime_error("place: could not remove bound qudit arguments");
+    placeModuleQudits(*placed, slots);
     result = derivedModule(handle, std::move(placed));
+  });
+}
+
+cqp_status cqp_module_place_qudits_owned(cqp_module *module,
+                                         const cqp_qudit_placement *placement) {
+  return capi::protect([&] {
+    auto &result = require(module, "module");
+    auto owned = std::unique_ptr<cqp_module_s>(std::exchange(result, nullptr));
+    auto &handle = require(owned.get(), "owned module");
+    auto slots = quditPlacement(placement);
+    std::lock_guard guard(handle.mutex);
+    handle.clearCachedModuleState();
+    placeModuleQudits(*handle.decoded.module, slots);
+    result = owned.release();
   });
 }
 

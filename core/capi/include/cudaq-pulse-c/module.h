@@ -162,6 +162,12 @@ CQP_API cqp_status cqp_module_place_qudits(cqp_module module,
                                            const cqp_qudit_placement *placement,
                                            cqp_module *out);
 
+/* Place runtime qudits in an exclusively owned module, retaining its numeric
+ * arguments. A successful call leaves the placed module in *module. On
+ * failure the input module is freed and *module is NULL. */
+CQP_API cqp_status cqp_module_place_qudits_owned(
+    cqp_module *module, const cqp_qudit_placement *placement);
+
 /* Bind runtime qudits and numeric arguments on a copy before scheduling.
  * The input module and all spans are borrowed for the call. */
 CQP_API cqp_status cqp_module_specialize_placed(
