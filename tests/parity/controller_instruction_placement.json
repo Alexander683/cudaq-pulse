@@ -487,7 +487,134 @@
     },
     "violations": [
       "the drive on the drive line of qudit 2 at cycle 40 depends on 2 readouts (qudits 0, 1, in nested measured branches); the controller decides on at most 1 (max_condition_readouts)"
-    ]
+    ],
+    "routing": {
+      "named": {
+        "controller": {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": null,
+          "waveform_memory_samples": null,
+          "max_frequencies_per_line": null,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudit": 2,
+              "feedback_from": [
+                "feed"
+              ]
+            }
+          ],
+          "readout_lines": [
+            {
+              "qudit": 0,
+              "name": "feed"
+            },
+            {
+              "qudit": 1,
+              "name": "deny"
+            }
+          ],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        },
+        "violations": [
+          "the drive on the drive line of qudit 2 at cycle 40 branches on the readout of qudit 1 on the readout line 'deny'; the drive line takes feedback only from 'feed' (DriveLine.feedback_from)",
+          "the drive on the drive line of qudit 2 at cycle 64 branches on the readout of qudit 1 on the readout line 'deny'; the drive line takes feedback only from 'feed' (DriveLine.feedback_from)"
+        ]
+      },
+      "shared": {
+        "controller": {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": null,
+          "waveform_memory_samples": null,
+          "max_frequencies_per_line": null,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudit": 2,
+              "feedback_from": [
+                0
+              ]
+            }
+          ],
+          "readout_lines": [
+            {
+              "qudits": [
+                0,
+                1
+              ],
+              "max_concurrent_tones": 2,
+              "name": "feed"
+            }
+          ],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        },
+        "violations": []
+      },
+      "none": {
+        "controller": {
+          "clock_ghz": null,
+          "cycles_per_timestep": 1,
+          "instruction_cycles": 1,
+          "min_idle_cycles": 0,
+          "sample_rate_ghz": null,
+          "waveform_memory_samples": null,
+          "max_frequencies_per_line": null,
+          "detectors": {},
+          "detector_recovery_cycles": 0,
+          "feedback_latency_cycles": 0,
+          "max_pulses": null,
+          "max_fine_delay_ns": 0.0,
+          "alignment_tolerance_cycles": 0,
+          "supports_timeouts": true,
+          "drive_lines": [
+            {
+              "qudit": 2,
+              "feedback_from": []
+            }
+          ],
+          "readout_lines": [
+            0,
+            1
+          ],
+          "clock_skew_cycles": 0,
+          "supports": null,
+          "backend": null,
+          "model": null,
+          "version": null
+        },
+        "violations": [
+          "the drive on the drive line of qudit 2 at cycle 40 branches on the readout of qudit 0 on the readout line of qudit 0; the drive line takes feedback only from no readout line (DriveLine.feedback_from)",
+          "the drive on the drive line of qudit 2 at cycle 40 branches on the readout of qudit 1 on the readout line of qudit 1; the drive line takes feedback only from no readout line (DriveLine.feedback_from)",
+          "the drive on the drive line of qudit 2 at cycle 64 branches on the readout of qudit 1 on the readout line of qudit 1; the drive line takes feedback only from no readout line (DriveLine.feedback_from)"
+        ]
+      }
+    }
   },
   "line_instruction_overrides": {
     "system": {

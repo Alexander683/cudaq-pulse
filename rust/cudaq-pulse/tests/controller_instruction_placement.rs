@@ -168,6 +168,26 @@ fn explicit_condition_readout_limit_matches_python() {
         ..limited
     };
     assert_eq!(check(&placed, Some(&fits)).unwrap().violation_count, 0);
+
+    for (name, route) in case["routing"].as_object().unwrap() {
+        let mut alternate = case["system"].clone();
+        alternate["control_system"]["controllers"][0] = route["controller"].clone();
+        let alternate = QuantumSystem::from_dict(&alternate).unwrap();
+        let configuration = alternate
+            .control_configuration()
+            .unwrap()
+            .controllers()
+            .next()
+            .unwrap();
+        let limits = ControllerLimits {
+            instruction_lines: Some(configuration),
+            ..Default::default()
+        };
+        let expected: Vec<String> = serde_json::from_value(route["violations"].clone()).unwrap();
+        let result = check(&placed, Some(&limits)).unwrap();
+        assert_eq!(result.violations, expected, "{name}");
+        assert_eq!(result.violation_count, expected.len() as u64, "{name}");
+    }
 }
 
 #[kernel]

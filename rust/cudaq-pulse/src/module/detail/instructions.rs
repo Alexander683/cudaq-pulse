@@ -6,7 +6,12 @@ use std::{collections::BTreeSet, mem};
 use cudaq_pulse_sys as sys;
 
 use super::{Buffer, Module, OPERATION, check_status, expression_index, invalid, section};
-use crate::Error;
+use crate::{
+    Error,
+    controller::{DriveLine, ReadoutLine, ReadoutSource},
+    formatting::PythonString,
+    system::ControllerConfiguration,
+};
 
 pub(crate) struct InstructionEvent {
     pub kind: InstructionKind,
@@ -45,11 +50,22 @@ impl Module {
         read_events(&raw, &storage)
     }
 
-    pub(crate) fn condition_readout_violations(&self, most: u64) -> Result<Vec<String>, Error> {
-        if most == 0 {
+    pub(crate) fn condition_readout_violations(
+        &self,
+        most: Option<u64>,
+        configuration: Option<ControllerConfiguration<'_>>,
+    ) -> Result<Vec<String>, Error> {
+        if most == Some(0) {
             return Err(Error::UnsupportedControllerReport(
                 "Controller.max_condition_readouts must be a positive integer",
             ));
+        }
+        let feedback = configuration
+            .map(FeedbackRouting::for_controller)
+            .transpose()?
+            .flatten();
+        if most.is_none() && feedback.is_none() {
+            return Ok(Vec::new());
         }
         let (raw, storage) = self.instruction_table()?;
         // SAFETY: These columns belong to the successful native detail table.
@@ -94,22 +110,34 @@ impl Module {
                     }
                 }
             }
-            if readouts.len() as u64 > most {
-                let role = strings.get(line.role)?;
-                let at = if present[index] & 1 == 0 {
-                    String::new()
-                } else {
-                    format!(" at cycle {}", starts[index])
-                };
+            let role = strings.get(line.role)?;
+            let sources = feedback
+                .as_ref()
+                .filter(|_| role == "drive")
+                .and_then(|routing| routing.sources(line.qudit));
+            let exceeded = most.filter(|&most| readouts.len() as u64 > most);
+            if exceeded.is_none() && sources.is_none() {
+                continue;
+            }
+            let at = if present[index] & 1 == 0 {
+                String::new()
+            } else {
+                format!(" at cycle {}", starts[index])
+            };
+            let what = format!("the {kind} on the {role} line of qudit {}{at}", line.qudit);
+            if let Some(most) = exceeded {
                 let qudits = readouts
                     .iter()
                     .map(i64::to_string)
                     .collect::<Vec<_>>()
                     .join(", ");
                 violations.push(format!(
-                    "the {kind} on the {role} line of qudit {}{at} depends on {} readouts (qudits {qudits}, in nested measured branches); the controller decides on at most {most} (max_condition_readouts)",
-                    line.qudit, readouts.len(),
+                    "{what} depends on {} readouts (qudits {qudits}, in nested measured branches); the controller decides on at most {most} (max_condition_readouts)",
+                    readouts.len(),
                 ));
+            }
+            if let (Some(routing), Some(sources)) = (&feedback, sources) {
+                routing.check(&what, sources, &readouts, &mut violations);
             }
         }
         Ok(violations)
@@ -126,6 +154,99 @@ impl Module {
         let storage = Buffer(raw.storage);
         check_status(status)?;
         Ok((raw, storage))
+    }
+}
+
+struct FeedbackRouting {
+    drives: Vec<DriveLine>,
+    readouts: Vec<ReadoutLine>,
+}
+
+impl FeedbackRouting {
+    fn for_controller(configuration: ControllerConfiguration<'_>) -> Result<Option<Self>, Error> {
+        let drives = configuration
+            .drive_lines()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                Error::UnsupportedControllerReport("invalid drive line in feedback wiring")
+            })?;
+        if drives
+            .iter()
+            .all(|line| line.options().feedback_from.is_none())
+        {
+            return Ok(None);
+        }
+        let readouts = configuration
+            .readout_lines()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                Error::UnsupportedControllerReport("invalid readout line in feedback wiring")
+            })?;
+        Ok(Some(Self { drives, readouts }))
+    }
+
+    fn sources(&self, qudit: i64) -> Option<&[ReadoutSource]> {
+        self.drives
+            .iter()
+            .filter(|line| line.qudits().contains(&qudit))
+            .min_by_key(|line| line.options().line.name.is_some())?
+            .options()
+            .feedback_from
+            .as_deref()
+    }
+
+    fn check(
+        &self,
+        what: &str,
+        allowed: &[ReadoutSource],
+        readouts: &[i64],
+        violations: &mut Vec<String>,
+    ) {
+        for qudit in readouts {
+            let line = self
+                .readouts
+                .iter()
+                .filter(|line| line.qudits().contains(qudit))
+                .min_by_key(|line| line.options().name.is_some());
+            if line.is_some_and(|line| {
+                allowed.iter().any(|source| match source {
+                    ReadoutSource::Qudit(carrier) => line.qudits().contains(carrier),
+                    ReadoutSource::Name(name) => line.options().name.as_ref() == Some(name),
+                })
+            }) {
+                continue;
+            }
+            let location = line.map_or_else(String::new, |line| match &line.options().name {
+                Some(name) => format!(" on the readout line {}", PythonString(name)),
+                None if line.qudits().len() == 1 => {
+                    format!(" on the readout line of qudit {qudit}")
+                }
+                None => {
+                    let qudits = line
+                        .qudits()
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(" on the readout line of qudits {qudits}")
+                }
+            });
+            let allowed = if allowed.is_empty() {
+                "no readout line".into()
+            } else {
+                allowed
+                    .iter()
+                    .map(|source| match source {
+                        ReadoutSource::Qudit(carrier) => carrier.to_string(),
+                        ReadoutSource::Name(name) => PythonString(name).to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            violations.push(format!(
+                "{what} branches on the readout of qudit {qudit}{location}; the drive line takes feedback only from {allowed} (DriveLine.feedback_from)",
+            ));
+        }
     }
 }
 

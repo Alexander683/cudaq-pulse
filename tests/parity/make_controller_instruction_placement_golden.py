@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.controller import ControllerLimitError, DriveLine
+from cudaq_pulse.controller import ControllerLimitError, DriveLine, ReadoutLine
 from cudaq_pulse.ops import (
     acquire,
     drive,
@@ -120,7 +120,29 @@ def condition_readouts():
     assert not pulse.controller.check(placed, limits=fits)
     data = target.as_dict()
     data.pop("written_by", None)
-    return {"system": data, "violations": list(pulse.controller.check(placed, limits=limited))}
+    return {
+        "system": data,
+        "violations": list(pulse.controller.check(placed, limits=limited)),
+        "routing": feedback_routes(placed),
+    }
+
+
+def feedback_routes(placed):
+    routes = {}
+    for name, sources, readouts in (
+        ("named", ["feed"], [ReadoutLine(0, name="feed"), ReadoutLine(1, name="deny")]),
+        ("shared", [0], [ReadoutLine([0, 1], name="feed", max_concurrent_tones=2)]),
+        ("none", [], [0, 1]),
+    ):
+        controller = pulse.Controller(
+            drive_lines=[DriveLine(2, feedback_from=sources)], readout_lines=readouts
+        )
+        control = pulse.ControlSystem(controllers=[controller])
+        routes[name] = {
+            "controller": system(control, count=3).as_dict()["control_system"]["controllers"][0],
+            "violations": list(pulse.controller.check(placed, limits=controller)),
+        }
+    return routes
 
 
 @pulse.kernel(unroll_threshold=0)

@@ -49,7 +49,7 @@ pub struct ControllerLimits<'a> {
     pub supports_loops: bool,
     /// Maximum distinct readouts governing an operation in measured branches.
     pub max_condition_readouts: Option<u64>,
-    /// Alternate wiring and per-line instruction capacities for this check.
+    /// Alternate wiring, per-line instruction capacities, and feedback routing for this check.
     pub instruction_lines: Option<crate::system::ControllerConfiguration<'a>>,
     /// Alternate drive slew and frequency-offset limits for a placed schedule.
     /// Supply these through [`crate::Scheduled::check_limits`] so the program's
@@ -497,11 +497,10 @@ impl Module {
             )?;
             report.violations.extend(violations);
         }
-        if let Some(most) = limits.max_condition_readouts {
-            report
-                .violations
-                .extend(self.condition_readout_violations(most)?);
-        }
+        report.violations.extend(self.condition_readout_violations(
+            limits.max_condition_readouts,
+            limits.instruction_lines,
+        )?);
         report.violation_count = report.violations.len() as u64;
         if limits.min_pulse_cycles != 0 || limits.max_pulse_cycles.is_some() {
             if limits
