@@ -698,10 +698,10 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<(usize, Option<Vec<i64>>)> {
         self.ready()?;
         for (index, other) in self.classical_functions.iter().enumerate() {
-            if function == other {
-                return Ok((index, None));
-            }
             if function.name == other.name {
+                if function == other {
+                    return Ok((index, None));
+                }
                 return Err(BuildError::InvalidInput(
                     "two classical functions have the same name",
                 ));
