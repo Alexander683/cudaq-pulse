@@ -569,6 +569,21 @@ fn idle_windows_report_the_rust_site_that_ends_them() {
     assert_eq!(before.operation, "drive");
     let location = before.location.expect("source location for authored drive");
     assert!(location.file().ends_with("exposure.rs"), "{location}");
+    let boundary = format!(
+        "drive() at line {} of idle_before_a_drive()",
+        location.line()
+    );
+    assert_eq!(before.to_string(), boundary);
+    assert_eq!(window.rounds(), 1);
+    assert_eq!(window.result(), "not filled: the rule has no fill");
+    let width = boundary.len();
+    assert_eq!(
+        reported.window_report().to_string(),
+        format!(
+            "qudit  start  end  cycles  rounds  {:<width$}  result\n    0     40  120      80       1  {boundary}  not filled: the rule has no fill",
+            "before",
+        )
+    );
     assert!(original.windows[0].before.unwrap().location.is_none());
     assert_eq!(
         drive_times(&reported.schedule),
@@ -585,14 +600,14 @@ fn idle_sync_windows_and_statuses_match_python() {
     ))
     .unwrap();
     #[kernel]
-    fn drive_fill(carrier: i64, _window: i64) -> BuildResult<()> {
+    fn early(carrier: i64, _window: i64) -> BuildResult<()> {
         let qudit = qudit(carrier)?;
         let mut line = drive_line(&qudit)?;
         let pulse = square(40, 0.2)?;
         drive(&mut line, pulse)
     }
     #[kernel]
-    fn wait_fill(carrier: i64, duration: i64) -> BuildResult<()> {
+    fn wait_only(carrier: i64, duration: i64) -> BuildResult<()> {
         let qudit = qudit(carrier)?;
         let mut line = drive_line(&qudit)?;
         wait(&mut line, duration)
@@ -636,8 +651,8 @@ fn idle_sync_windows_and_statuses_match_python() {
                     leading: leading && case.enabled,
                     trailing: trailing && case.enabled,
                     fill: match case.fill.as_str() {
-                        "drive" => Some(&drive_fill),
-                        "wait" => Some(&wait_fill),
+                        "drive" => Some(&early),
+                        "wait" => Some(&wait_only),
                         "none" => None,
                         fill => panic!("unexpected fill {fill}"),
                     },
@@ -663,6 +678,7 @@ fn idle_sync_windows_and_statuses_match_python() {
             assert_eq!(window.interval.start_cycles, *start);
             assert_eq!(window.interval.end_cycles, *end);
             assert_eq!(window.status, status);
+            assert_eq!(&window.result(), result);
         }
         assert_eq!(drive_times(&filled.schedule), case.pulses);
         assert_eq!(

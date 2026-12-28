@@ -38,7 +38,13 @@ pub fn compile_for_idle(
 pub(super) struct IdleRecording {
     words: Vec<i64>,
     sources: Vec<(usize, &'static Location<'static>)>,
-    sites: Vec<&'static Location<'static>>,
+    sites: IdleSources,
+}
+
+#[derive(Debug)]
+pub(super) struct IdleSources {
+    kernel: &'static str,
+    locations: Vec<&'static Location<'static>>,
 }
 
 impl IdleRecording {
@@ -47,7 +53,10 @@ impl IdleRecording {
         let mut result = Self {
             words: Vec::with_capacity(input.len()),
             sources: Vec::with_capacity(kernel.sources.len()),
-            sites: Vec::new(),
+            sites: IdleSources {
+                kernel: kernel.source_name,
+                locations: Vec::new(),
+            },
         };
         let mut copied = 0;
         for &(offset, location) in &kernel.sources {
@@ -74,10 +83,11 @@ impl IdleRecording {
                 1 + length
             };
             result.words.extend_from_slice(&input[offset..copied]);
-            let site = i32::try_from(result.sites.len()).map_err(|_| BuildError::ValueOverflow)?;
+            let site = i32::try_from(result.sites.locations.len())
+                .map_err(|_| BuildError::ValueOverflow)?;
             packed::write_site(&mut result.words, &[i64::from(site), kind], 0)
                 .map_err(BuildError::Encoding)?;
-            result.sites.push(location);
+            result.sites.locations.push(location);
         }
         result.words.extend_from_slice(&input[copied..]);
         Ok(result)
@@ -93,8 +103,8 @@ impl IdleRecording {
         Some(self.sources[index.checked_sub(1)?].1)
     }
 
-    pub(super) fn into_sites(self) -> Arc<[&'static Location<'static>]> {
-        self.sites.into()
+    pub(super) fn into_sites(self) -> Arc<IdleSources> {
+        Arc::new(self.sites)
     }
 }
 
@@ -221,6 +231,18 @@ pub struct IdleBoundary {
     /// Where the Rust kernel wrote the operation, when compiled with
     /// [`compile_for_idle`].
     pub location: Option<&'static Location<'static>>,
+    /// Recorded kernel whose source has the boundary.
+    pub kernel: Option<&'static str>,
+}
+
+impl fmt::Display for IdleBoundary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}()", self.operation)?;
+        if let Some((location, kernel)) = self.location.zip(self.kernel) {
+            write!(formatter, " at line {} of {kernel}()", location.line())?;
+        }
+        Ok(())
+    }
 }
 
 /// One idle interval reported by a replacement rule.
@@ -238,12 +260,61 @@ pub struct IdleWindow {
     pub colour: Option<IdleColour>,
     /// Operation at the end of this window, when one was scheduled there.
     pub before: Option<IdleBoundary>,
+    /// Rust kernel selected to fill the interval, if it was recorded.
+    pub fill_name: Option<&'static str>,
 }
 
 impl IdleWindow {
     /// Length of the window in program cycles.
     pub const fn cycles(&self) -> i64 {
         self.interval.end_cycles - self.interval.start_cycles
+    }
+
+    /// Number of occurrences of a window in the fixed placement report.
+    pub const fn rounds(&self) -> usize {
+        1
+    }
+
+    /// Report the fill kernel or the reason the window was left alone.
+    pub fn result(&self) -> String {
+        let fill = self.fill_name.unwrap_or("idle fill");
+        match self.status {
+            IdleWindowStatus::Filled => {
+                let mut description = format!("filled by {fill}()");
+                if let Some(colour) = self.colour {
+                    description.push_str(&format!(", colour {} of {}", colour.index, colour.count));
+                }
+                description
+            }
+            IdleWindowStatus::NoFill => "not filled: the rule has no fill".into(),
+            IdleWindowStatus::Leading => {
+                "left alone: before the qudit's first operation (leading=True fills it)".into()
+            }
+            IdleWindowStatus::Trailing => {
+                "left alone: after the qudit's last operation (trailing=True fills it)".into()
+            }
+            IdleWindowStatus::EmptyFill => format!(
+                "left alone: {fill}() plays no pulse in a window of {} cycles",
+                self.cycles()
+            ),
+            IdleWindowStatus::ReadoutDoesNotFit => {
+                format!("left alone: {fill}() does not fit its readout inside the window")
+            }
+            IdleWindowStatus::ReadoutUnavailable => {
+                format!(
+                    "left alone: {fill}() uses a readout line that is unavailable in the window"
+                )
+            }
+            IdleWindowStatus::ResetRefused => format!(
+                "left alone: {fill}() would change authored timing or violate a controller limit"
+            ),
+            IdleWindowStatus::OtherCarrierBusy(carrier) => {
+                format!("left alone: {fill}() uses qudit {carrier}, which is busy in the window")
+            }
+            IdleWindowStatus::ConflictingFill(carrier) => format!(
+                "left alone: {fill}() shares qudit {carrier}'s drive line with another fill"
+            ),
+        }
     }
 }
 
@@ -255,6 +326,66 @@ pub struct IdleOutcome {
     /// Candidate intervals and their dispositions.
     #[doc = include_str!("../python_links/compiler/IdleOutcome/windows.md")]
     pub windows: Vec<IdleWindow>,
+}
+
+impl IdleOutcome {
+    /// View the considered windows as a displayable report.
+    pub fn window_report(&self) -> IdleWindows<'_> {
+        IdleWindows(&self.windows)
+    }
+}
+
+/// Display of the idle windows considered in one replacement.
+#[derive(Clone, Copy, Debug)]
+pub struct IdleWindows<'a>(&'a [IdleWindow]);
+
+impl fmt::Display for IdleWindows<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return formatter.write_str("no idle windows");
+        }
+        let mut table = vec![
+            [
+                "qudit", "start", "end", "cycles", "rounds", "before", "result",
+            ]
+            .map(str::to_owned),
+        ];
+        table.extend(self.0.iter().map(|window| {
+            [
+                window.interval.qudit.to_string(),
+                window.interval.start_cycles.to_string(),
+                window.interval.end_cycles.to_string(),
+                window.cycles().to_string(),
+                window.rounds().to_string(),
+                window.before.map_or_else(
+                    || "the end of the program".into(),
+                    |source| source.to_string(),
+                ),
+                window.result(),
+            ]
+        }));
+        let mut widths = [0; 6];
+        for row in &table {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = (*width).max(cell.chars().count());
+            }
+        }
+        for (line, row) in table.iter().enumerate() {
+            if line > 0 {
+                writeln!(formatter)?;
+            }
+            for (column, &width) in widths.iter().enumerate() {
+                let cell = &row[column];
+                if column < 5 {
+                    write!(formatter, "{cell:>width$}  ")?;
+                } else {
+                    write!(formatter, "{cell:<width$}  ")?;
+                }
+            }
+            formatter.write_str(&row[6])?;
+        }
+        Ok(())
+    }
 }
 
 /// Failure while identifying idle intervals or constructing their fills.
@@ -473,10 +604,10 @@ impl Scheduled {
                 let leading = if authored_branches { interval } else { span }.start_cycles == 0;
                 let trailing =
                     if authored_branches { interval } else { span }.end_cycles == duration;
-                let (mut status, mut placement) = match fill {
-                    _ if leading && !rule.leading => (IdleWindowStatus::Leading, None),
-                    _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None),
-                    None => (IdleWindowStatus::NoFill, None),
+                let (mut status, mut placement, fill_name) = match fill {
+                    _ if leading && !rule.leading => (IdleWindowStatus::Leading, None, None),
+                    _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None, None),
+                    None => (IdleWindowStatus::NoFill, None, None),
                     Some(fill) => record(target, interval, rule.align, fill)?,
                 };
                 if let Some(fill) = &placement {
@@ -513,14 +644,16 @@ impl Scheduled {
                         "probe" => "probe",
                         _ => "sync",
                     };
+                    let sources = self.target.idle_sites.as_deref();
                     let location = site
                         .number
                         .and_then(|number| usize::try_from(number).ok())
-                        .and_then(|number| self.target.idle_sites.as_ref()?.get(number))
+                        .and_then(|number| sources?.locations.get(number))
                         .copied();
                     IdleBoundary {
                         operation,
                         location,
+                        kernel: sources.map(|sources| sources.kernel),
                     }
                 });
                 windows.push(IdleWindow {
@@ -529,6 +662,7 @@ impl Scheduled {
                     fill_start_cycles: placement.as_ref().map(|fill| fill.start_cycles),
                     colour: placement.as_ref().and(colour),
                     before,
+                    fill_name,
                 });
                 if let Some(fill) = placement {
                     recorded.push((windows.len() - 1, fill));
@@ -812,7 +946,7 @@ fn record(
     interval: IdleInterval,
     align: IdleAlign,
     fill: Fill<'_>,
-) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>)> {
+) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>, Option<&'static str>)> {
     let carrier = interval.qudit;
     if carrier < 0 || target.carrier_ids().binary_search(&carrier).is_err() {
         return Err(BuildError::InvalidInput("qudit index is not a physical carrier").into());
@@ -827,6 +961,7 @@ fn record(
             "an idle fill must use its supplied target",
         ));
     }
+    let fill_name = Some(kernel.source_name);
     // Keep the donor's internal symbol independent of the factory's function name.
     kernel.name = Ok(c"idle_fill".to_owned());
     let options = CompileOptions {
@@ -858,7 +993,7 @@ fn record(
     };
     if fill_duration > length {
         if reads_out {
-            return Ok((IdleWindowStatus::ReadoutDoesNotFit, None));
+            return Ok((IdleWindowStatus::ReadoutDoesNotFit, None, fill_name));
         }
         return Err(IdleReplacementError::InvalidFill(
             "the fill is longer than its idle interval",
@@ -925,7 +1060,7 @@ fn record(
         ));
     }
     if drives + readouts == 0 {
-        return Ok((IdleWindowStatus::EmptyFill, None));
+        return Ok((IdleWindowStatus::EmptyFill, None, fill_name));
     }
     let lines = std::iter::once(carrier)
         .chain(carriers.iter().copied())
@@ -960,6 +1095,7 @@ fn record(
             other_qudits: carriers,
             readout_qudits,
         }),
+        fill_name,
     ))
 }
 

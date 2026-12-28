@@ -39,7 +39,7 @@ mod timings;
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
     IdleAlign, IdleBoundary, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, StaggeredIdleFill,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, IdleWindows, StaggeredIdleFill,
     StaggeredIdleReplacement, compile_for_idle,
 };
 pub use load::{GenericSchedule, load, load_with_classical};
@@ -997,7 +997,7 @@ struct ScheduleTarget {
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
-    idle_sites: Option<Arc<[&'static std::panic::Location<'static>]>>,
+    idle_sites: Option<Arc<idle::IdleSources>>,
     program_qudits: ProgramQudits,
     properties: ScheduleProperties,
     split_programs: Option<Arc<split::ProgramSplit>>,
@@ -1017,7 +1017,7 @@ impl ScheduleTarget {
         timing_break_sources: Vec<(&'static str, u32)>,
         program_qudits: ProgramQudits,
         properties: ScheduleProperties,
-        idle_sites: Option<Arc<[&'static std::panic::Location<'static>]>>,
+        idle_sites: Option<Arc<idle::IdleSources>>,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
