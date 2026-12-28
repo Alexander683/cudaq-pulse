@@ -12,10 +12,22 @@
     "status": "pending"
   },
   "cudaq_pulse._controller_cost._NotAnalyzableError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::controller::FunctionCost::runs_on_processor",
+        "test": "rust/cudaq-pulse/tests/controller_function_cost.rs::unanalyzable_classical_cost_supports_typed_processor_refusal"
+      }
+    ]
   },
   "cudaq_pulse._coupling_limits._NotSummarizedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::ControllerLimit",
+        "test": "rust/cudaq-pulse/tests/coupling_voltage.rs::coupling_voltage_walk_reports_each_overlapping_arm_execution"
+      }
+    ]
   },
   "cudaq_pulse._device.NoQuantumSystemError": {
     "status": "done",
