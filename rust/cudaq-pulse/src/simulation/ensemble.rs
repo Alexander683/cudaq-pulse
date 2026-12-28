@@ -591,13 +591,30 @@ impl SimulationResult {
             .map(|statistics| statistics.value)
     }
 
-    /// Return the value, statistical error, and reaching weight for an expectation.
+    /// Read the uncertainty in both components of an expectation.
     ///
-    /// The mean uses the branch probabilities, even when shots were requested.
+    /// The real component agrees with [ExpectationStatistics::error]. For
+    /// a non-Hermitian trajectory expectation, the imaginary component
+    /// gives the uncertainty in the imaginary part of the mean.
+    pub fn expectation_error(&self, number: i64) -> Option<Complex64> {
+        if let Some(trajectory) = &self.trajectory {
+            let &(statistics, imaginary) = trajectory.expectations.get(&number)?;
+            return Some(Complex64::new(statistics.error, imaginary));
+        }
+        self.expectation_statistics(number)
+            .map(|statistics| Complex64::new(statistics.error, 0.0))
+    }
+
+    /// Return the value, real statistical error, and reaching weight for an expectation.
+    ///
+    /// The density-matrix solver uses branch probabilities for the mean, even with shots.
     /// An expectation beyond the simulation's time window has no statistics.
     pub fn expectation_statistics(&self, number: i64) -> Option<ExpectationStatistics> {
         if let Some(trajectory) = &self.trajectory {
-            return trajectory.expectations.get(&number).copied();
+            return trajectory
+                .expectations
+                .get(&number)
+                .map(|(statistics, _)| *statistics);
         }
         let mut mean = Complex64::default();
         let mut probability = 0.0;

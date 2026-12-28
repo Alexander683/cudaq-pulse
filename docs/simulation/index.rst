@@ -531,11 +531,12 @@ ensemble's value.
 
    For a modeled Cat system above its ``dense_up_to`` threshold, set
    ``shots_count`` to the number of CPU trajectories and ``seed`` for replay.
-   This path supports up to 2,048 register levels with a ket or diagonal
-   initial density and real diagonal expectation operators. Read the
-   total with ``trajectory_count()``. The result of
-   ``expectation_statistics(number)`` gives the estimate, its error, and
-   the number of trajectories that reached the expectation. The error
+   This path supports up to 2,048 register levels with an initial ket or
+   density matrix. Read the total with ``trajectory_count()``. The result
+   of ``expectation_statistics(number)`` gives the estimate, the real
+   part's error, and the number of trajectories that reached the
+   expectation. For a non-Hermitian operator, use
+   ``expectation_error(number)`` to get both parts' errors. The error
    includes the probability of negligible first-jump channels scaled
    by the operator's range. If a first-jump channel contributes appreciably
    but the requested count cannot resolve it, simulation reports the channel

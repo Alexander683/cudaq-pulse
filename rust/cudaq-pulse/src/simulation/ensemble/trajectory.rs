@@ -15,10 +15,17 @@ use super::{
 };
 use crate::{Error, Scheduled};
 
+mod initial;
+mod observable;
+mod spectrum;
+
+use initial::Initial;
+use observable::Observable;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Summary {
     pub(super) count: usize,
-    pub(super) expectations: BTreeMap<i64, ExpectationStatistics>,
+    pub(super) expectations: BTreeMap<i64, (ExpectationStatistics, f64)>,
 }
 
 struct Trajectory {
@@ -64,28 +71,8 @@ pub(super) fn simulate(
         invalid("this register is simulated by trajectories, one per shot; pass shots_count")
     })?;
     let dimension = dims.iter().product::<usize>();
-    let initial = options.initial_state_vector;
-    if initial.is_none()
-        && density
-            .chunks_exact(dimension)
-            .enumerate()
-            .any(|(row, entries)| {
-                entries
-                    .iter()
-                    .enumerate()
-                    .any(|(column, value)| row != column && *value != Complex64::default())
-            })
-    {
-        return Err(invalid(
-            "CPU trajectories require an initial ket or a diagonal density",
-        ));
-    }
-    let populations = density
-        .iter()
-        .step_by(dimension + 1)
-        .map(|entry| entry.real.max(0.0))
-        .collect::<Vec<_>>();
-    let unresolved = unresolved_jumps(program, options, initial, &populations, times, count)?;
+    let initial = Initial::prepare(options.initial_state_vector, density, dimension)?;
+    let unresolved = unresolved_jumps(program, options, &initial, times, count)?;
     let seed = options.seed.unwrap_or_else(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -98,14 +85,7 @@ pub(super) fn simulate(
         .map_err(|_| invalid("the trajectory count exceeds the available storage"))?;
     for _ in 0..count {
         let threshold = root.unit().max(f64::EPSILON / 4.0);
-        let ket = initial.map_or_else(
-            || {
-                let mut ket = vec![Complex64::default(); dimension];
-                ket[root.draw(&populations)].real = 1.0;
-                ket
-            },
-            <[Complex64]>::to_vec,
-        );
+        let ket = initial.draw(&mut root);
         trajectories.push(Trajectory {
             ket,
             threshold,
@@ -116,24 +96,36 @@ pub(super) fn simulate(
     let mut time = times[0];
     let mut expectations = BTreeMap::new();
     for operator in operators {
-        let (diagonal, low, high) = expectation_diagonal(&dims, &operator)?;
+        let observable = Observable::new(&dims, &operator)?;
         let stop = time.max(operator.time);
         evolve(program, options, &mut trajectories, [time, stop])?;
         time = stop;
-        let samples = trajectories
-            .iter()
-            .map(|trajectory| {
-                let norm = norm(&trajectory.ket);
-                trajectory
-                    .ket
-                    .iter()
-                    .zip(&diagonal)
-                    .map(|(&amplitude, &value)| squared(amplitude) * value)
-                    .sum::<f64>()
-                    / norm
-            })
-            .collect::<Vec<_>>();
-        expectations.insert(operator.number, estimate(&samples, low, high, unresolved));
+        let mut real = Vec::with_capacity(count);
+        let mut imaginary = observable.imaginary.map(|_| Vec::with_capacity(count));
+        for trajectory in &trajectories {
+            let sample = observable.sample(&trajectory.ket);
+            real.push(sample.real);
+            if let Some(imaginary) = &mut imaginary {
+                imaginary.push(sample.imaginary);
+            }
+        }
+        let (value, error) = estimate(&real, observable.real, unresolved);
+        let (imaginary, imaginary_error) = imaginary
+            .zip(observable.imaginary)
+            .map_or((0.0, 0.0), |(samples, bounds)| {
+                estimate(&samples, bounds, unresolved)
+            });
+        expectations.insert(
+            operator.number,
+            (
+                ExpectationStatistics {
+                    value: Complex64::new(value, imaginary),
+                    error,
+                    weight: ExpectationWeight::Trajectories(count),
+                },
+                imaginary_error,
+            ),
+        );
     }
     evolve(program, options, &mut trajectories, [time, times[1]])?;
 
@@ -158,7 +150,7 @@ pub(super) fn simulate(
         calls: Vec::new(),
         values: expectations
             .iter()
-            .map(|(&key, result)| (key, result.value))
+            .map(|(&key, (result, _))| (key, result.value))
             .collect(),
         true_levels: Vec::new(),
         state: Arc::new(density.clone()),
@@ -240,8 +232,7 @@ fn negligible(count: usize) -> f64 {
 fn unresolved_jumps(
     program: &Scheduled,
     options: &SimOptions<'_>,
-    initial: Option<&[Complex64]>,
-    populations: &[f64],
+    initial: &Initial<'_>,
     times: [f64; 2],
     count: usize,
 ) -> Result<f64, Error> {
@@ -269,19 +260,18 @@ fn unresolved_jumps(
         Ok(())
     };
     let mut left_out = 0.0;
-    if let Some(ket) = initial {
-        add_channels(ket, 1.0)?;
-    } else {
-        let total = populations.iter().sum::<f64>();
-        let mut ket = vec![Complex64::default(); populations.len()];
-        for (basis, population) in populations.iter().enumerate() {
-            let weight = population / total;
-            if weight <= negligible(count) {
-                left_out += weight;
-            } else {
-                ket[basis].real = 1.0;
-                add_channels(&ket, weight)?;
-                ket[basis].real = 0.0;
+    match initial {
+        Initial::Ket(ket) => add_channels(ket, 1.0)?,
+        Initial::Mixture(mixture) => {
+            let bound = negligible(count);
+            let mut ket = vec![Complex64::default(); mixture.weights.len()];
+            for (basis, &weight) in mixture.weights.iter().enumerate() {
+                if weight <= bound {
+                    left_out += weight;
+                } else {
+                    mixture.state(basis, &mut ket);
+                    add_channels(&ket, weight)?;
+                }
             }
         }
     }
@@ -371,52 +361,10 @@ fn norm(ket: &[Complex64]) -> f64 {
     ket.iter().copied().map(squared).sum()
 }
 
-fn expectation_diagonal(
-    dims: &[usize],
-    operator: &Operator<'_>,
-) -> Result<(Vec<f64>, f64, f64), Error> {
-    let width = operator
-        .modes
-        .iter()
-        .map(|&mode| dims[mode])
-        .product::<usize>();
-    for (index, value) in operator.matrix.iter().enumerate() {
-        if value.imaginary != 0.0 || (index % (width + 1) != 0 && value.real != 0.0) {
-            return Err(invalid(
-                "CPU trajectory expectations require real diagonal operators",
-            ));
-        }
-    }
-    let diagonal = operator
-        .matrix
-        .iter()
-        .step_by(width + 1)
-        .map(|value| value.real);
-    let low = diagonal.clone().fold(f64::INFINITY, f64::min);
-    let high = diagonal.fold(f64::NEG_INFINITY, f64::max);
-    let strides: Vec<_> = dims
-        .iter()
-        .scan(1, |stride, &levels| {
-            let prior = *stride;
-            *stride *= levels;
-            Some(prior)
-        })
-        .collect();
-    let values = (0..dims.iter().product::<usize>())
-        .map(|basis| {
-            let index = operator.modes.iter().fold(0, |index, &mode| {
-                index * dims[mode] + basis / strides[mode] % dims[mode]
-            });
-            operator.matrix[index * (width + 1)].real
-        })
-        .collect();
-    Ok((values, low, high))
-}
-
 // ln(2 / alpha) for the two-sided confidence of four normal standard errors.
 const LOG_CAPITAL: f64 = 10.360101486527292;
 
-fn estimate(samples: &[f64], low: f64, high: f64, unresolved: f64) -> ExpectationStatistics {
+fn estimate(samples: &[f64], (low, high): (f64, f64), unresolved: f64) -> (f64, f64) {
     let count = samples.len() as f64;
     let average = samples.iter().sum::<f64>() / count;
     let span = high - low;
@@ -454,11 +402,7 @@ fn estimate(samples: &[f64], low: f64, high: f64, unresolved: f64) -> Expectatio
         let upper = 1.0 - lowest_mean(&complement, &bets);
         span * ((centre - lower).max(upper - centre).max(0.0) + unresolved)
     };
-    ExpectationStatistics {
-        value: Complex64::new(average, 0.0),
-        error,
-        weight: ExpectationWeight::Trajectories(samples.len()),
-    }
+    (average, error)
 }
 
 fn lowest_mean(values: &[f64], bets: &[f64]) -> f64 {
