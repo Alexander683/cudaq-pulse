@@ -4,12 +4,14 @@
 use std::{array, cell::OnceCell, collections::BTreeMap, ops::Deref};
 
 use super::{
-    Complex64, SimOptions, SimulationResult, TwoQubitGateMetrics, gate_reference_turns,
+    Complex64, SimOptions, SimulationResult, TwoQubitGateMetrics,
+    ensemble::{sweep_offset, sweep_rows},
+    gate_reference_turns,
     qubit_gate::{inner, simulate_gate_state},
     simulate,
     two_qubit_gate::{computational_map, conjugate, multiply, pauli_probability, pauli_transfer},
 };
-use crate::{Error, Gate, Scheduled};
+use crate::{Argument, CompileError, CompiledKernel, Error, Gate, Scheduled};
 
 /// A named or row-major ideal operation on the computational subspace.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,8 +48,22 @@ impl From<[[Complex64; 4]; 4]> for GateUnitary {
 /// and custom simulation data through its original options.
 pub struct GateMetricsResult<'a> {
     result: SimulationResult,
-    origin: Option<(&'a Scheduled, SimOptions<'a>)>,
+    origin: Option<(GateProgram<'a>, SimOptions<'a>)>,
     map: OnceCell<GateMap>,
+}
+
+enum GateProgram<'a> {
+    Borrowed(&'a Scheduled),
+    Owned(Box<Scheduled>),
+}
+
+impl AsRef<Scheduled> for GateProgram<'_> {
+    fn as_ref(&self) -> &Scheduled {
+        match self {
+            Self::Borrowed(program) => program,
+            Self::Owned(program) => program,
+        }
+    }
 }
 
 /// Simulate a concrete schedule and retain the context for lazy gate analysis.
@@ -55,11 +71,7 @@ pub fn simulate_for_gate_metrics<'a>(
     program: &'a Scheduled,
     options: &SimOptions<'a>,
 ) -> Result<GateMetricsResult<'a>, Error> {
-    Ok(GateMetricsResult {
-        result: simulate(program, options)?,
-        origin: Some((program, *options)),
-        map: OnceCell::new(),
-    })
+    GateMetricsResult::simulate(GateProgram::Borrowed(program), options)
 }
 
 impl Deref for GateMetricsResult<'_> {
@@ -70,8 +82,17 @@ impl Deref for GateMetricsResult<'_> {
     }
 }
 
-impl GateMetricsResult<'_> {
+impl<'a> GateMetricsResult<'a> {
+    fn simulate(program: GateProgram<'a>, options: &SimOptions<'a>) -> Result<Self, Error> {
+        Ok(Self {
+            result: simulate(program.as_ref(), options)?,
+            origin: Some((program, *options)),
+            map: OnceCell::new(),
+        })
+    }
+
     /// Mean gate infidelity against the ideal unitary, including population loss.
+    #[doc = include_str!("../python_links/simulation/GateMetricsResult/gate_error.md")]
     pub fn gate_error(&self, gate: impl Into<GateUnitary>) -> Result<f64, Error> {
         let map = self.process_map()?;
         match (map, gate.into().resolve()?) {
@@ -86,6 +107,7 @@ impl GateMetricsResult<'_> {
     }
 
     /// Mean population lost from levels 0 and 1 of every simulated carrier.
+    #[doc = include_str!("../python_links/simulation/GateMetricsResult/leakage.md")]
     pub fn leakage(&self) -> Result<f64, Error> {
         let survival = match self.process_map()? {
             GateMap::One(columns) => survival::<2, 4>(columns),
@@ -95,6 +117,7 @@ impl GateMetricsResult<'_> {
     }
 
     /// Nonidentity Pauli probabilities of the run after undoing the ideal unitary.
+    #[doc = include_str!("../python_links/simulation/GateMetricsResult/pauli_error.md")]
     pub fn pauli_error(
         &self,
         gate: impl Into<GateUnitary>,
@@ -129,16 +152,114 @@ impl GateMetricsResult<'_> {
         if let Some(map) = self.map.get() {
             return Ok(map);
         }
-        let (program, options) = self.origin.ok_or_else(|| {
+        let (program, options) = self.origin.as_ref().ok_or_else(|| {
             Error::UnsupportedGateMetrics(
                 "this result holds no program to read gate_error, leakage or pauli_error from: a \
                  post-selected result keeps none; read them on the result simulate returned"
                     .into(),
             )
         })?;
-        let prepared = GateMap::read(program, &options, &self.result.dims)?;
+        let program = program.as_ref();
+        let prepared = super::ensemble::with_simulation_options(program, options, |options| {
+            GateMap::read(program, options, &self.result.dims)
+        })?;
         let _ = self.map.set(prepared);
         Ok(self.map.get().expect("initialized gate process map"))
+    }
+}
+
+/// Simulation results and cached gate analyses over a row-major argument grid.
+pub struct GateMetricsSweep<'a> {
+    shape: Vec<usize>,
+    members: Vec<GateMetricsResult<'a>>,
+}
+
+/// Specialize and simulate each argument row, retaining each concrete schedule
+/// for lazy gate analysis. Callback and custom model data stay borrowed.
+pub fn simulate_sweep_for_gate_metrics<'a, A: AsRef<[Argument]>>(
+    program: &CompiledKernel,
+    shape: &[usize],
+    arguments: impl IntoIterator<Item = A>,
+    options: &SimOptions<'a>,
+) -> Result<GateMetricsSweep<'a>, CompileError> {
+    let members = sweep_rows(shape, arguments)?
+        .into_iter()
+        .map(|args| {
+            let schedule = program.lower(args.as_ref())?;
+            Ok(GateMetricsResult::simulate(
+                GateProgram::Owned(Box::new(schedule)),
+                options,
+            )?)
+        })
+        .collect::<Result<_, CompileError>>()?;
+    Ok(GateMetricsSweep {
+        shape: shape.to_vec(),
+        members,
+    })
+}
+
+impl<'a> GateMetricsSweep<'a> {
+    /// Extent of each sweep axis.
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    /// Total number of members in the sweep.
+    pub fn size(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Number of sweep axes.
+    pub fn ndim(&self) -> usize {
+        self.shape.len()
+    }
+
+    /// Results in row-major order.
+    pub fn members(&self) -> &[GateMetricsResult<'a>] {
+        &self.members
+    }
+
+    /// A member by its index on each sweep axis.
+    pub fn get(&self, index: &[usize]) -> Option<&GateMetricsResult<'a>> {
+        self.members.get(sweep_offset(&self.shape, index)?)
+    }
+
+    /// Each member's infidelity against the same ideal gate, in row-major order.
+    #[doc = include_str!("../python_links/simulation/GateMetricsSweep/gate_error.md")]
+    pub fn gate_error(&self, gate: impl Into<GateUnitary>) -> Result<Vec<f64>, Error> {
+        let gate = gate.into();
+        self.members
+            .iter()
+            .map(|member| member.gate_error(gate))
+            .collect()
+    }
+
+    /// Each member's leakage in row-major order.
+    #[doc = include_str!("../python_links/simulation/GateMetricsSweep/leakage.md")]
+    pub fn leakage(&self) -> Result<Vec<f64>, Error> {
+        self.members
+            .iter()
+            .map(GateMetricsResult::leakage)
+            .collect()
+    }
+
+    /// Row-major vectors of error probabilities for each nonidentity Pauli label.
+    #[doc = include_str!("../python_links/simulation/GateMetricsSweep/pauli_error.md")]
+    pub fn pauli_error(
+        &self,
+        gate: impl Into<GateUnitary>,
+    ) -> Result<BTreeMap<&'static str, Vec<f64>>, Error> {
+        let gate = gate.into();
+        let mut probabilities = BTreeMap::new();
+        for member in &self.members {
+            for (label, probability) in member.pauli_error(gate)? {
+                probabilities
+                    .entry(label)
+                    .or_insert_with(|| Vec::with_capacity(self.size()))
+                    .push(probability);
+            }
+        }
+        Ok(probabilities)
     }
 }
 

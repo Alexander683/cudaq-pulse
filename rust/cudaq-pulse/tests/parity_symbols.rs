@@ -116,28 +116,29 @@ pub use cudaq_pulse::system::QuditHandle as Symbol109;
 pub use cudaq_pulse::system::ReadoutCrosstalk as Symbol110;
 pub use cudaq_pulse::system::Register as Symbol111;
 pub use cudaq_pulse::system::ResidualZZ as Symbol112;
-pub use cudaq_pulse::system::available_quantum_systems as Symbol113;
-pub use cudaq_pulse::system::drift::ConstantRate as Symbol114;
-pub use cudaq_pulse::system::drift::LogWalk as Symbol115;
-pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol116;
-pub use cudaq_pulse::system::drift::ParameterDrift as Symbol117;
-pub use cudaq_pulse::system::drift::RandomWalk as Symbol118;
-pub use cudaq_pulse::system::drift::Telegraph as Symbol119;
-pub use cudaq_pulse::system::register_quantum_system as Symbol120;
-pub use cudaq_pulse::system::tuning::ChargeCoupledPair as Symbol121;
-pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol122;
-pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol123;
-pub use cudaq_pulse::system::tuning::FluxTuning as Symbol124;
-pub use cudaq_pulse::system::tuning::Table as Symbol125;
-pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol126;
-pub use cudaq_pulse::system::tuning::anchored_charge_coupling_hz as Symbol127;
-pub use cudaq_pulse::units::MS as Symbol128;
-pub use cudaq_pulse::units::NS as Symbol129;
-pub use cudaq_pulse::units::RoundDirection as Symbol130;
-pub use cudaq_pulse::units::S as Symbol131;
-pub use cudaq_pulse::units::Time as Symbol132;
-pub use cudaq_pulse::units::US as Symbol133;
-pub use cudaq_pulse::wire::dispatch_key as Symbol134;
+pub use cudaq_pulse::system::SystemModel as Symbol113;
+pub use cudaq_pulse::system::available_quantum_systems as Symbol114;
+pub use cudaq_pulse::system::drift::ConstantRate as Symbol115;
+pub use cudaq_pulse::system::drift::LogWalk as Symbol116;
+pub use cudaq_pulse::system::drift::OrnsteinUhlenbeck as Symbol117;
+pub use cudaq_pulse::system::drift::ParameterDrift as Symbol118;
+pub use cudaq_pulse::system::drift::RandomWalk as Symbol119;
+pub use cudaq_pulse::system::drift::Telegraph as Symbol120;
+pub use cudaq_pulse::system::register_quantum_system as Symbol121;
+pub use cudaq_pulse::system::tuning::ChargeCoupledPair as Symbol122;
+pub use cudaq_pulse::system::tuning::CouplingPoint as Symbol123;
+pub use cudaq_pulse::system::tuning::ExchangeControl as Symbol124;
+pub use cudaq_pulse::system::tuning::FluxTuning as Symbol125;
+pub use cudaq_pulse::system::tuning::Table as Symbol126;
+pub use cudaq_pulse::system::tuning::TransmonCircuit as Symbol127;
+pub use cudaq_pulse::system::tuning::anchored_charge_coupling_hz as Symbol128;
+pub use cudaq_pulse::units::MS as Symbol129;
+pub use cudaq_pulse::units::NS as Symbol130;
+pub use cudaq_pulse::units::RoundDirection as Symbol131;
+pub use cudaq_pulse::units::S as Symbol132;
+pub use cudaq_pulse::units::Time as Symbol133;
+pub use cudaq_pulse::units::US as Symbol134;
+pub use cudaq_pulse::wire::dispatch_key as Symbol135;
 
 #[test]
 fn parity_value_symbols() {
@@ -154,14 +155,18 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::NotFound;
     let _ = cudaq_pulse::ErrorKind::Timing;
     let _ = cudaq_pulse::ErrorKind::Unsupported;
+    let _ = cudaq_pulse::Scheduled::carriers;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
     let _ = cudaq_pulse::Scheduled::latest_end_cycles;
+    let _ = cudaq_pulse::Scheduled::rebind_definitions;
     let _ = cudaq_pulse::Scheduled::shot_duration;
     let _ = cudaq_pulse::SimulationResult::iq;
     let _ = cudaq_pulse::SimulationResult::iq_trace;
     let _ = cudaq_pulse::SimulationResult::level_population;
     let _ = cudaq_pulse::SimulationResult::level_populations;
+    let _: fn(_, fn(&cudaq_pulse::simulation::Branch) -> bool) -> _ =
+        cudaq_pulse::SimulationResult::postselect;
     let _ = cudaq_pulse::SimulationResult::true_records;
     let _ = cudaq_pulse::SweepResult::density_matrices;
     let _ = cudaq_pulse::SweepResult::dims;
@@ -174,6 +179,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Timing::exact;
     let _ = cudaq_pulse::TimingBreak::bounds_cycles;
     let _ = cudaq_pulse::TimingBreak::shift_cycles;
+    let _ = cudaq_pulse::TimingBreak::source_file;
+    let _ = cudaq_pulse::TimingBreak::source_line;
     let _ = cudaq_pulse::TimingBreak::wait_line;
     let _ = cudaq_pulse::backends::BackendError::Incompatible;
     let _ = cudaq_pulse::backends::BackendError::NotFound;
@@ -323,6 +330,16 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::gpu::GpuRuntimeError::DeviceUnavailable;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::Load;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::SupportNotBuilt;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsResult::gate_error;
+    let _ = cudaq_pulse::simulation::GateMetricsResult::leakage;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsResult::pauli_error;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsSweep::gate_error;
+    let _ = cudaq_pulse::simulation::GateMetricsSweep::leakage;
+    let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
+        cudaq_pulse::simulation::GateMetricsSweep::pauli_error;
     let _ = cudaq_pulse::simulation::SimulationResult::code_state;
     let _ = cudaq_pulse::system::CatModel::alpha;
     let _ = cudaq_pulse::system::CatModel::buffer;
@@ -351,7 +368,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::NeutralAtomModel::blockade_radius_um;
     let _ = cudaq_pulse::system::NeutralAtomModel::c6_hz_um6;
     let _ = cudaq_pulse::system::NeutralAtomModel::interaction_hz;
+    let _ = cudaq_pulse::system::QuantumSystem::anharmonicities;
     let _ = cudaq_pulse::system::QuantumSystem::as_dict;
+    let _ = cudaq_pulse::system::QuantumSystem::attribution;
+    let _ = cudaq_pulse::system::QuantumSystem::connectivity_graph;
     let _ = cudaq_pulse::system::QuantumSystem::controller_acquisition_stop_dead_cycles;
     let _ = cudaq_pulse::system::QuantumSystem::controller_max_amplitude;
     let _ = cudaq_pulse::system::QuantumSystem::controller_max_frequencies_per_line;
@@ -360,6 +380,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory;
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory_samples;
     let _ = cudaq_pulse::system::QuantumSystem::coupling;
+    let _ = cudaq_pulse::system::QuantumSystem::coupling_map;
+    let _ = cudaq_pulse::system::QuantumSystem::couplings;
+    let _ = cudaq_pulse::system::QuantumSystem::drive_amplitude_scale;
+    let _ = cudaq_pulse::system::QuantumSystem::frequency_frame;
     let _ = cudaq_pulse::system::QuantumSystem::from_dict;
     let _: fn(std::path::PathBuf) -> _ = cudaq_pulse::system::QuantumSystem::load;
     let _ = cudaq_pulse::system::QuantumSystem::mlir_definitions;
@@ -372,6 +396,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::replace_mlir_definitions;
     let _ = cudaq_pulse::system::QuantumSystem::residual_zz;
     let _ = cudaq_pulse::system::QuantumSystem::sites;
+    let _ = cudaq_pulse::system::QuantumSystem::t1_times;
+    let _ = cudaq_pulse::system::QuantumSystem::t2_echo_times;
+    let _ = cudaq_pulse::system::QuantumSystem::t2_times;
+    let _ = cudaq_pulse::system::QuantumSystem::thermal_populations;
     let _ = cudaq_pulse::system::QuantumSystem::zones;
     let _ = cudaq_pulse::system::QuditHandle::carrier;
     let _ = cudaq_pulse::system::QuditHandle::carrier_kind;
@@ -384,6 +412,13 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::SystemError::UnknownSystem;
     let _ = cudaq_pulse::system::SystemError::location;
     let _ = cudaq_pulse::system::SystemError::problems;
+    let _ = cudaq_pulse::system::SystemModel::DEFAULT_TRANSITION;
+    let _ = cudaq_pulse::system::SystemModel::default_levels;
+    let _ = cudaq_pulse::system::SystemModel::energies_hz;
+    let _ = cudaq_pulse::system::SystemModel::levels_of;
+    let _ = cudaq_pulse::system::SystemModel::transitions_hz;
+    let _ = cudaq_pulse::system::atom_array;
+    let _ = cudaq_pulse::system::cat_chain;
     let _ = cudaq_pulse::system::drift::ConstantRate::per;
     let _ = cudaq_pulse::system::drift::ConstantRate::sigma;
     let _ = cudaq_pulse::system::drift::Drift::laws;
@@ -401,6 +436,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::drift::RandomWalk::sigma;
     let _ = cudaq_pulse::system::drift::Telegraph::dwell_time;
     let _ = cudaq_pulse::system::drift::Telegraph::low_fraction;
+    let _ = cudaq_pulse::system::transmon_lattice;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::a;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::b;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::dressed_spectrum;
@@ -919,6 +955,12 @@ fn parity_public_fields() {
         let _ = &record.state_bytes;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.controller;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.deadline_cycles;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.due_cycles;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
@@ -929,6 +971,9 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.function;
+    };
+    let _ = |record: &cudaq_pulse::export::ControllerCall| {
+        let _ = &record.iteration;
     };
     let _ = |record: &cudaq_pulse::export::ControllerCall| {
         let _ = &record.link;

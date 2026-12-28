@@ -21,6 +21,15 @@ struct Reference {
     variance: [f64; 2],
     groups: Vec<(i64, i64, f64, f64, f64)>,
     correlations: Vec<(i64, i64, f64, f64, f64)>,
+    postselection: Postselection,
+}
+
+#[derive(Deserialize)]
+struct Postselection {
+    acceptance: f64,
+    records_retained: bool,
+    true_records_retained: bool,
+    iq_retained: bool,
 }
 
 fn target() -> Target {
@@ -248,7 +257,24 @@ fn sampled_iq_callback_retimes_the_following_readout() {
         branch.calls[0].answer == [Value::F64(vec![240.0])]
     };
     assert!(plain.postselect(keep).unwrap().records.is_none());
-    let postselected = result.postselect(keep).unwrap();
+    let selected = result.postselect(keep).unwrap();
+    assert_eq!(
+        selected.records.is_some(),
+        reference.postselection.records_retained
+    );
+    assert_eq!(
+        selected.true_records().is_some(),
+        reference.postselection.true_records_retained
+    );
+    assert_eq!(selected.iq().is_ok(), reference.postselection.iq_retained);
+    assert_eq!(
+        selected.iq_trace(0).is_ok(),
+        reference.postselection.iq_retained
+    );
+    assert!(selected.callback_iq().is_none());
+    assert!((selected.acceptance - reference.postselection.acceptance).abs() < 0.04);
+    let postselected = result.postselect_with_shot_identity(keep).unwrap();
+    assert_eq!(selected.density, postselected.density);
     let kept_rows: Vec<_> = shots
         .iter()
         .enumerate()
@@ -371,7 +397,7 @@ fn timed_out_callbacks_keep_each_iq_argument() {
     retained.sort_unstable();
     assert_eq!(retained, points);
     let late = result
-        .postselect(|branch| !branch.calls[0].in_time)
+        .postselect_with_shot_identity(|branch| !branch.calls[0].in_time)
         .unwrap();
     let shots = late.callback_iq().unwrap();
     assert!((16..48).contains(&shots.len()));

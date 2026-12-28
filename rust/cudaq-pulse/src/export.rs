@@ -425,6 +425,7 @@ pub struct ControllerCall {
     #[doc = include_str!("python_links/export/ControllerCall/link_name.md")]
     pub link_name: Option<String>,
     /// Instance of a link assigned to one controller.
+    #[doc = include_str!("python_links/export/ControllerCall/controller.md")]
     pub controller: Option<usize>,
     /// Timing segment containing the call.
     #[doc = include_str!("python_links/export/ControllerCall/segment.md")]
@@ -445,11 +446,13 @@ pub struct ControllerCall {
     #[doc = include_str!("python_links/export/ControllerCall/first_use_cycles.md")]
     pub first_use_cycles: Option<i64>,
     /// Latest time the reply may be used to meet the schedule, in program clock cycles.
+    #[doc = include_str!("python_links/export/ControllerCall/deadline_cycles.md")]
     pub deadline_cycles: Option<i64>,
     /// Exposed wait in program clock cycles.
     #[doc = include_str!("python_links/export/ControllerCall/exposed_cycles.md")]
     pub exposed_cycles: Option<i64>,
     /// Enclosing loop iteration coordinates, with `None` for an unspecified index.
+    #[doc = include_str!("python_links/export/ControllerCall/iteration.md")]
     #[serde(default)]
     pub iteration: Vec<Option<i64>>,
 }

@@ -168,7 +168,7 @@ fn load_program(
     if !classical.is_empty() {
         validate_classical_overrides(&parsed, classical)?;
     }
-    let schedule_target = ScheduleTarget::new(target, random_indices);
+    let schedule_target = ScheduleTarget::new(target, random_indices, Vec::new());
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
     let (mut program, bindings) = load_entry(
         &parsed,
@@ -301,6 +301,7 @@ fn load_entry(
         Scheduled {
             module: Arc::new(module),
             callback_source: None,
+            carriers: None,
             metrics,
             schedule,
             clock_ghz: target.clock_ghz(),
@@ -583,6 +584,7 @@ impl Scheduled {
     }
 
     /// Reload with replacements for definitions invoked by the loaded program.
+    #[doc = include_str!("../python_links/Scheduled/rebind_definitions.md")]
     pub fn rebind_definitions(&self, definitions: &[(&str, &str)]) -> Result<Self, Error> {
         if definitions.is_empty() {
             return Ok(self.clone());

@@ -5,13 +5,16 @@
 
 mod cat;
 mod crosstalk;
+mod description;
 mod display;
 pub mod drift;
+mod factories;
 mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
 mod register;
 mod registry;
+mod spectra;
 pub(crate) mod stagger;
 pub mod tuning;
 
@@ -28,6 +31,7 @@ pub use cat::{CatBuffer, CatModel};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
+pub use factories::{LatticeTopology, atom_array, cat_chain, transmon_lattice};
 pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
@@ -588,6 +592,7 @@ impl ResidualZZ {
 }
 
 /// The system's model and its level counts for simulation and spectral data.
+#[doc = include_str!("python_links/system/SystemModel.md")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemModel {
     /// The model selected in the system document, if any.
@@ -601,11 +606,12 @@ pub struct SystemModel {
 impl SystemModel {
     /// Return the qudit's level count, using the model's default if omitted.
     /// A system with no model uses the generic default.
+    #[doc = include_str!("python_links/system/SystemModel/levels_of.md")]
     pub fn levels_of(&self, qudit: i64) -> usize {
         self.levels
             .get(&qudit)
             .copied()
-            .unwrap_or_else(|| self.kind.unwrap_or(ModelKind::Generic).default_levels())
+            .unwrap_or_else(|| self.default_levels())
     }
 
     /// The neutral-atom parameters of this system, if it uses that model.
@@ -906,12 +912,8 @@ impl QuantumSystem {
     pub fn per_transition_carrier(&self, id: i64) -> Option<bool> {
         let qudit = self.qudit(id)?;
         Some(
-            BareQudit {
-                frequency: qudit.frequency,
-                anharmonicity_hz: qudit.anharmonicity_hz,
-                levels: self.model.levels_of(id),
-            }
-            .per_transition(self.model.kind.unwrap_or(ModelKind::Generic)),
+            self.model
+                .per_transition_carrier(qudit, self.model.levels_of(id)),
         )
     }
 
@@ -950,6 +952,7 @@ impl QuantumSystem {
         })
     }
 
+    /// Find the coupling of two carriers, in either order.
     #[doc = include_str!("python_links/system/QuantumSystem/coupling.md")]
     pub fn coupling(&self, a: i64, b: i64) -> Option<&Coupling> {
         self.couplings
@@ -1521,15 +1524,14 @@ mod tests {
     }
 
     #[test]
-    fn registered_overrides_and_unembedded_names_require_python() {
-        for data in [
-            json!({"name": "transmon_lattice:4", "clock_ghz": 2.0}),
-            json!({"name": "transmon_lattice:12"}),
-        ] {
-            let error = QuantumSystem::from_dict(&data).err().unwrap();
-            assert_eq!(error.problems()[0].path, "name");
-            assert_eq!(error.problems()[0].kind, ProblemKind::Unsupported);
-        }
+    fn registered_overrides_still_use_the_system_file_rules() {
+        let error = QuantumSystem::from_dict(&json!({
+            "name": "transmon_lattice:4", "clock_ghz": 2.0
+        }))
+        .err()
+        .unwrap();
+        assert_eq!(error.problems()[0].path, "name");
+        assert_eq!(error.problems()[0].kind, ProblemKind::Unsupported);
     }
 
     fn calibration_input() -> Value {

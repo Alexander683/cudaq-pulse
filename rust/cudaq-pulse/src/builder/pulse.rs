@@ -489,6 +489,23 @@ impl KernelBuilder<'_> {
         )
     }
 
+    /// Record a Gaussian with scalar operands written directly by the kernel macro.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn __literal_gaussian(
+        &mut self,
+        duration: impl Into<Duration>,
+        amplitude: f64,
+        sigma: f64,
+    ) -> BuildResult<Waveform> {
+        let duration = duration.into();
+        self.warn_duration("gaussian", "duration", &duration);
+        self.warn_literal_shape("gaussian", "sigma", sigma);
+        let duration = self.duration(duration, 1)?;
+        let operands = [float_bits(amplitude)?, float_bits(sigma)?];
+        self.record_waveform(packed::write_wf_gaussian, duration, &[], &operands)
+    }
+
     /// Drive a Gaussian whose resonant rotation is `area` radians.
     ///
     /// The duration is fixed during recording and sigma is one quarter of it.
@@ -1004,6 +1021,28 @@ impl KernelBuilder<'_> {
             &[],
         )?;
         waveform.has_imaginary = has_imaginary;
+        Ok(waveform)
+    }
+
+    /// Record a DRAG envelope with scalar operands written directly by the kernel macro.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn __literal_drag(
+        &mut self,
+        duration: impl Into<Duration>,
+        amplitude: f64,
+        sigma: f64,
+        beta: f64,
+    ) -> BuildResult<Waveform> {
+        let duration = duration.into();
+        self.warn_duration("drag", "duration", &duration);
+        self.warn_literal_shape("drag", "sigma", sigma);
+        self.warn_literal_shape("drag", "beta", beta);
+        let quadrature = float_bits(beta)?;
+        let duration = self.duration(duration, 1)?;
+        let operands = [float_bits(amplitude)?, float_bits(sigma)?, quadrature];
+        let mut waveform = self.record_waveform(packed::write_wf_drag, duration, &[], &operands)?;
+        waveform.has_imaginary = beta != 0.0;
         Ok(waveform)
     }
 
@@ -1523,6 +1562,21 @@ impl KernelBuilder<'_> {
         let runtime = duration.contains_runtime_choice();
         let rounded = (duration + 0.5).cast(NumericType::I64);
         let length = self.numeric(&rounded, NumericType::I64)?;
+        let runtime_site = if runtime {
+            let caller = std::panic::Location::caller();
+            let next_site = self.timing_break_sites.len();
+            let site = *self
+                .timing_break_sites
+                .entry((caller.file(), caller.line()))
+                .or_insert(next_site);
+            // Zero means a non-runtime wait, and one means a runtime wait
+            // without a source site. The remaining values encode a site.
+            word(site)?
+                .checked_add(2)
+                .ok_or(BuildError::ValueOverflow)?
+        } else {
+            0
+        };
         self.op(
             packed::write_variable_wait,
             &[
@@ -1531,7 +1585,7 @@ impl KernelBuilder<'_> {
                 length,
                 lowest_cycles,
                 highest_cycles.unwrap_or(-1),
-                i64::from(runtime),
+                runtime_site,
             ],
             0,
         )?;
@@ -1755,6 +1809,18 @@ impl KernelBuilder<'_> {
         tail: &[i64],
     ) -> BuildResult<Waveform> {
         let duration = self.duration(duration, 1)?;
+        self.record_waveform(writer, duration, floats, tail)
+    }
+
+    #[inline(always)]
+    #[track_caller]
+    fn record_waveform(
+        &mut self,
+        writer: Writer,
+        duration: Duration,
+        floats: &[Expr],
+        tail: &[i64],
+    ) -> BuildResult<Waveform> {
         // Primitive shapes have at most three operands after the duration.
         let mut payload = [0; 5];
         let end = 2 + floats.len();

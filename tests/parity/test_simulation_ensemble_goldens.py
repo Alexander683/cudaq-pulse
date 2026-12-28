@@ -5,10 +5,21 @@
 
 import json
 
+import cudaq_pulse as pulse
 import numpy as np
 import pytest
 
-from .make_simulation_ensemble_goldens import GOLDEN, oracle
+from .make_simulation_ensemble_goldens import (
+    DEFAULTS_GOLDEN,
+    GOLDEN,
+    OPTIONS_GOLDEN,
+    SYSTEM,
+    default_options_oracle,
+    delayed_readout,
+    option_case,
+    option_results,
+    oracle,
+)
 
 CASES = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
 
@@ -22,3 +33,61 @@ def test_ensemble_matches_python(expected):
         assert got[0] == want[0]
         assert got[1] == pytest.approx(want[1], abs=1e-9, rel=0)
         np.testing.assert_allclose(got[2], want[2], atol=1e-9, rtol=0)
+
+
+def test_simulation_options_match_python():
+    expected = json.loads(OPTIONS_GOLDEN.read_text(encoding="utf-8"))
+    results = option_results()
+    for name, case in expected.items():
+        actual = option_case(results[name])
+        assert actual["dims"] == case["dims"]
+        assert actual["times_ns"] == case["times_ns"]
+        assert actual["measurements"] == case["measurements"]
+        np.testing.assert_allclose(actual["density"], case["density"], atol=1e-9, rtol=0)
+        for got, want in zip(actual["branches"], case["branches"], strict=True):
+            assert got[0] == want[0]
+            assert got[1] == pytest.approx(want[1], abs=1e-9, rel=0)
+
+    exact, sampled = results["exact"], results["sampled"]
+    assert exact.records.shape == (1, 1)
+    assert sampled.records.shape == (1, 1)
+    assert exact.records[0, 0] in {branch.levels[0] for branch in exact.branches}
+    (branch,) = sampled.branches
+    assert branch.probability == 1.0
+    assert list(branch.levels) == sampled.records[0].tolist()
+    # The result must be the exact conditional density for whichever level was drawn.
+    conditioned = exact.postselect(lambda path: path.levels == branch.levels)
+    np.testing.assert_allclose(
+        sampled.density_matrix, conditioned.density_matrix, atol=1e-9, rtol=0
+    )
+    for name in ("mixed", "cutoff", "near_limit"):
+        assert results[name].records is None
+
+
+def test_simulation_defaults_match_python():
+    expected = json.loads(DEFAULTS_GOLDEN.read_text(encoding="utf-8"))
+    actual = default_options_oracle()
+    for name, case in expected["cases"].items():
+        observed = actual["cases"][name]
+        assert observed["qudits"] == case["qudits"]
+        observed, case = observed["options"], case["options"]
+        assert observed["dims"] == case["dims"]
+        assert observed["times_ns"] == case["times_ns"]
+        np.testing.assert_allclose(observed["density"], case["density"], atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"shots_count": 0}, "shots_count must be a positive int"),
+        ({"branches": "sampled"}, "pass shots_count"),
+        ({"levels": 1}, "at least two"),
+        ({"initial_state": [1, 0, 0]}, "must have shape"),
+        ({"initial_state": [[1.002, 0], [0, -0.002]]}, "none below -0.001"),
+        ({"initial_state": [[0.5, 0.502j], [-0.502j, 0.5]]}, "none below -0.001"),
+    ],
+)
+def test_simulation_rejects_invalid_options(options, message):
+    program = delayed_readout.lower(SYSTEM.qudits[0])
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        pulse.simulate(program, **{"levels": 2, **options})
