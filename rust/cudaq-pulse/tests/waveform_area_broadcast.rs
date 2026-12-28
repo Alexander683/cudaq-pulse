@@ -4,7 +4,8 @@
 #![cfg(feature = "macros")]
 
 use cudaq_pulse::{
-    AreaEnvelope, AreaLength, BuildError, CompileOptions, LoopMode, Scheduled, compile,
+    AreaEnvelope, AreaLength, AreaSelection, BuildError, CompileOptions, LoopMode, Scheduled,
+    compile,
     export::{ExportOptions, Waveform, sample_waveform},
     kernel,
     system::QuantumSystem,
@@ -24,6 +25,7 @@ struct Fixture {
     combined: RepeatedCase,
     selected: Vec<Case>,
     selected_shapes: Vec<Case>,
+    sampled_shapes: Vec<Case>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -71,6 +73,31 @@ fn rotate_selected_shape(envelope: AreaEnvelope) {
     let mut line = broadcast_drive_line(&[a, b])?;
     let waveform = area_pulse_for_qudit(&line, &b, envelope, AreaLength::Fixed(40.into()), 1.0)?;
     drive(&mut line, waveform)?;
+}
+
+fn sample_shape(time: f64) -> f64 {
+    0.25 + time / 160.0
+}
+
+#[kernel]
+fn rotate_sampled_shapes() {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut line = broadcast_drive_line(&[a, b])?;
+    let selection = AreaSelection {
+        qudit: Some(&b),
+        tone: None,
+    };
+    let square = gaussian_square_area_with_shape_on(&line, selection, 40, 5.0, 20, 1.0)?;
+    let ramp = tanh_ramp_area_with_sigma_on(&line, selection, 40, 7.0, 1.0)?;
+    let sampled = custom_area_on(&line, selection, 40, sample_shape, 1.0)?;
+    let samples = custom_samples_area_on(&line, selection, &[0.5; 40], None, 1.0)?;
+    let drag = drag_area_with_shape_on(&line, selection, 40, 10.0, 0.25, 1.0)?;
+    drive(&mut line, square)?;
+    drive(&mut line, ramp)?;
+    drive(&mut line, sampled)?;
+    drive(&mut line, samples)?;
+    drive(&mut line, drag)?;
 }
 
 #[kernel]
@@ -284,6 +311,23 @@ fn area_envelope_family_selects_the_broadcast_calibration() -> Result<(), Box<dy
             let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
             check_drives(&program, &export, &[case])?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn shaped_and_sampled_areas_use_the_selected_broadcast_carrier()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+        "../../../tests/parity/waveform_area_broadcast.json"
+    ))?;
+    for fixture in fixtures {
+        let system = QuantumSystem::from_dict(&fixture.system)?;
+        let target = system.target()?;
+        let export = ExportOptions::new(system.name(), &target);
+        let kernel = rotate_sampled_shapes(&target)?;
+        let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        check_drives(&program, &export, &fixture.sampled_shapes)?;
     }
     Ok(())
 }

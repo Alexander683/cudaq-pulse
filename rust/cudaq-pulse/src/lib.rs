@@ -329,8 +329,8 @@ pub mod viz;
 pub mod wire;
 
 pub use builder::{
-    AreaEnvelope, AreaLength, AreaShape, BlockPolicy, BuildError, BuildResult, Chosen,
-    ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
+    AreaEnvelope, AreaLength, AreaSelection, AreaShape, BlockPolicy, BuildError, BuildResult,
+    Chosen, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
     ClassicalReply, ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement,
     CouplingPump, Definition, DefinitionLines, DriveLine, Duration, ExitWhen, Expr, Kernel,
     KernelReturn, KernelRunError, LatencyMode, Line, LoopExit, Measurement, MoveLine, NumericType,

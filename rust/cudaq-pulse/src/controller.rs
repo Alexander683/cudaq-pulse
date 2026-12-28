@@ -10,6 +10,7 @@ mod line_display;
 mod lines;
 mod operation_cost;
 mod settings;
+mod update_bus;
 mod usage;
 
 use std::fmt;
@@ -24,6 +25,7 @@ pub use lines::{
 };
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
 pub use settings::ControllerSettings;
+pub use update_bus::{UpdateBus, UpdateBusError};
 pub(crate) use usage::report_usage;
 pub use usage::{
     ControllerProcessors, ControllerUsage, FunctionUsage, LimitExceeded, LinkUsage,
