@@ -5,10 +5,11 @@ use cudaq_pulse::{
     BuildResult, CompileOptions, IdleReplacement, IdleWindowStatus, NS, Schedule, Scheduled,
     Target, compile, kernel,
     simulation::CpuProgramOptions,
-    system::{cat_chain, pump_fill},
+    system::{QuantumSystem, cat_chain, pump_fill},
 };
 use cudaq_pulse_examples::ExampleResult;
 use serde::Deserialize;
+use serde_json::json;
 
 use super::{HOLD_NS, check_matrix, close, record_hold, stabilized_cat_simulation::evolve_storage};
 
@@ -147,7 +148,14 @@ pub(super) fn verify(
     gain_hz: f64,
     photons: f64,
 ) -> ExampleResult {
-    let system = cat_chain(2)?;
+    let mut description = cat_chain(2)?.as_dict();
+    let model = &mut description["model"];
+    model["photons"] = json!(photons);
+    model["buffer"] = json!("eliminated");
+    for (carrier, levels) in reference.levels.iter().enumerate() {
+        model["levels"][carrier.to_string()] = json!(levels);
+    }
+    let system = QuantumSystem::from_dict(&description)?;
     let target = system.target()?;
     let left = schedule_in_turn(&target, reference, amplitude)?;
     let fill = pump_fill(&system, 1.0)?;
