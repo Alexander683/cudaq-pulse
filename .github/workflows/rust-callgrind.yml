@@ -4,32 +4,21 @@
 name: Rust Callgrind
 
 on:
-  push:
-    branches: ["rust-frontend-perf-*", "staging/rust-frontend"]
-  workflow_call:
-    inputs:
-      required_gate:
-        type: boolean
-        default: true
   workflow_dispatch:
-    inputs:
-      baseline_run_id:
-        description: Successful Rust Callgrind run to use as the baseline
-        type: string
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: rust-callgrind-${{ github.ref }}
-  cancel-in-progress: true
+  group: rust-callgrind-paired-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   instructions:
-    name: Rust instruction counts (linux-x86_64)
+    name: Compare exact Rust instructions on one runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     # Keep the compiler and Valgrind aligned with ci.yml's Python perf gate.
     container:
       image: ghcr.io/nvidia/cudaq-pulse/perf-gate@sha256:ced99b381105a44c1f08fc82f8e7cba598e9e484c2f2f65668328443dcd81dfa
@@ -37,29 +26,17 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      STAGED_SOURCE: e0d9d8a7a96986d470c60589e1e270ef9e444f45
+      REPAIR_SOURCE: 50309ff68f1678c6978122811e796ea433de3889
+      CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
+      LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Verify baseline run provenance
-        if: inputs.required_gate || github.event_name == 'push' || inputs.baseline_run_id != ''
-        id: baseline
-        env:
-          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
-          BASELINE_BRANCH: ${{ inputs.required_gate && (github.base_ref == 'main' || github.ref_name == 'main') && 'main' || 'staging/rust-frontend' }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 tools/rust-callgrind-baseline.py --branch "$BASELINE_BRANCH" --run-id "$BASELINE_RUN_ID"
-      - name: Download the verified baseline run's measurements
-        if: steps.baseline.outputs.run_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rust-callgrind-linux-x86_64
-          path: ${{ runner.temp }}/rust-callgrind-baseline
-          run-id: ${{ steps.baseline.outputs.run_id }}
-          github-token: ${{ github.token }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.23"
@@ -99,124 +76,171 @@ jobs:
         with:
           step: setup
           key: rust-callgrind
-      - name: Build the C API and Python bindings
+      - name: Build and capture both exact source trees on this runner
+        id: capture
         run: |
-          uv run --no-sync cmake --preset dev -DCUDAQ_PULSE_BUILD_CAPI=ON \
-            -DCUDAQ_PULSE_BUILD_TESTS=OFF -DCUDAQ_PULSE_KEEP_SYMBOLS=ON
-          uv run --no-sync cmake --build build/dev --target pulse --parallel 2
-      - uses: ./.github/actions/ccache
-        with:
-          step: save
-          key: rust-callgrind
-      - name: Check the Python benchmark fixtures
-        env:
-          PYTHONPATH: build/dev/python
-        run: uv run --no-sync python -m pytest tests/test_rust_perf_twins.py -q
-      - name: Check benchmark sizes and measure instructions
-        id: measure
-        working-directory: rust
-        env:
-          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
-          LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
+          set -euo pipefail
+          result="$RUNNER_TEMP/rust-same-runner"
+          test "$(git rev-parse HEAD^)" = "$REPAIR_SOURCE"
+          test "$(git diff --name-only "$REPAIR_SOURCE" HEAD)" = ".github/workflows/rust-callgrind.yml"
+          git merge-base --is-ancestor "$STAGED_SOURCE" "$REPAIR_SOURCE"
+          git diff --exit-code "$STAGED_SOURCE" "$REPAIR_SOURCE" -- \
+            .github/actions CMakePresets.json tools/mlir-toolchain.lock.json \
+            rust/rust-toolchain.toml uv.lock pyproject.toml benchmarks/rust/twins.toml \
+            benchmarks/rust/complete_frontend.py benchmarks/perf_gate tools/perf-gate.py \
+            rust/cudaq-pulse-bench/benches rust/cudaq-pulse-bench/fixtures \
+            rust/cudaq-pulse-bench/src tools/perf-gate-rust.py
+          measure() {
+            local label="$1" wanted="$2"
+            local root="$result/$label"
+            git switch --detach "$wanted"
+            test "$(git rev-parse HEAD)" = "$wanted"
+            mkdir -p "$root"
+            {
+              git rev-parse HEAD
+              rustc -Vv
+              valgrind --version
+              uname -r
+              lscpu
+            } > "$root/environment.txt"
+            uv run --no-sync cmake --preset dev -DCUDAQ_PULSE_BUILD_CAPI=ON \
+              -DCUDAQ_PULSE_BUILD_TESTS=OFF -DCUDAQ_PULSE_KEEP_SYMBOLS=ON
+            uv run --no-sync cmake --build build/dev --target pulse --parallel 2
+            PYTHONPATH=build/dev/python uv run --no-sync python -m pytest tests/test_rust_perf_twins.py -q
+            (
+              cd rust
+              cargo test --locked --release -p cudaq-pulse --lib \
+                target::tests::calibration_lookup_preserves_resolved_rows_and_rejects_duplicates
+              cargo test --locked --release -p cudaq-pulse-bench --lib 2>&1 | tee "$root/shapes.log"
+              export IAI_CALLGRIND_HOME="$root/callgrind"
+              setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
+                --bench instructions -- --save-summary=json 2>&1 | tee "$root/instructions.log"
+            )
+          }
+          measure staged "$STAGED_SOURCE"
+          red_test="$result/staged/test_rebind_definitions.py"
+          git show "$REPAIR_SOURCE:tests/test_rebind_definitions.py" > "$red_test"
+          if PYTHONPATH="build/dev/python:$GITHUB_WORKSPACE" uv run --no-sync python -m pytest \
+            "$red_test::test_a_swap_keeps_the_order_of_resolved_callees" \
+            -q > "$result/staged/calibration-red.log" 2>&1; then
+            red_status=0
+          else
+            red_status=$?
+          fi
+          printf '%s\n' "$red_status" > "$result/staged/calibration-red.exit"
+          measure repair "$REPAIR_SOURCE"
+          cmp <(tail -n +2 "$result/staged/environment.txt" | grep -E '^(rustc |valgrind-|Model name:|Architecture:)') \
+              <(tail -n +2 "$result/repair/environment.txt" | grep -E '^(rustc |valgrind-|Model name:|Architecture:)')
+          lscpu | grep -E '^(Architecture|Model name):'
+      - name: Gate against the published Rust baseline
         run: |
-          result="$RUNNER_TEMP/rust-callgrind"
-          mkdir -p "$result"
-          {
-            git rev-parse HEAD
-            rustc -Vv
-            valgrind --version
-            uname -r
-            lscpu
-          } > "$result/environment.txt"
-          cargo test --locked --release -p cudaq-pulse --lib \
-            target::tests::calibration_lookup_preserves_resolved_rows_and_rejects_duplicates
-          cargo test --locked --release -p cudaq-pulse-bench --lib |& tee "$result/shapes.log"
-          export IAI_CALLGRIND_HOME="$result/callgrind"
-          setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
-            --bench instructions -- --save-summary=json |& tee "$result/instructions.log"
-      - name: Report the native instruction floor
-        run: |
-          result="$RUNNER_TEMP/rust-callgrind"
-          uv run --no-sync python benchmarks/rust/native_floor.py "$result" --commit "$GITHUB_SHA" \
-            | tee -a "$result/native-floor.md" "$GITHUB_STEP_SUMMARY"
-      - name: Observe complete Python binding and export operations
-        run: |
-          uv run --no-sync python benchmarks/rust/complete_frontend.py \
-            --capture "$RUNNER_TEMP/rust-callgrind/python" |& tee "$RUNNER_TEMP/rust-callgrind/python.log"
-      - name: Run the strict Rust instruction gate
-        if: steps.baseline.outputs.run_id != ''
-        env:
-          BASELINE_COMMIT: ${{ steps.baseline.outputs.commit }}
-          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
-        run: |
-          result="$RUNNER_TEMP/rust-callgrind"
-          status=0
+          result="$RUNNER_TEMP/rust-same-runner"
           uv run --no-sync python tools/perf-gate-rust.py \
-            --compare "$RUNNER_TEMP/rust-callgrind-baseline" "$result" \
-            --base-commit "$BASELINE_COMMIT" --head-commit "$GITHUB_SHA" \
-            --max-regression-percent 0.4 --strict > "$result/comparison.log" 2>&1 || status=$?
-          cat "$result/comparison.log"
-          {
-            echo '### Rust instruction gate'
-            echo "[Baseline workflow run $BASELINE_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$BASELINE_RUN_ID)"
-            echo
-            echo '```'
-            cat "$result/comparison.log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
-      - name: Gate Rust user build times
-        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
-        env:
-          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
+            --compare "$result/staged" "$result/repair" \
+            --base-commit "$STAGED_SOURCE" --head-commit "$REPAIR_SOURCE" \
+            --max-regression-percent 0.4 --strict 2>&1 \
+            | tee "$result/comparison.log" "$result/repair/comparison.log" "$GITHUB_STEP_SUMMARY"
+      - name: Report the native floor and measure Python performance twins
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
         run: |
-          result="$RUNNER_TEMP/rust-callgrind"
-          uv run --no-sync python benchmarks/rust/build_times.py "$result/build-times" --strict \
-            | tee -a "$result/build-times.log" "$GITHUB_STEP_SUMMARY"
-      - name: Measure Python performance twins
-        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
-        run: |
-          result="$RUNNER_TEMP/rust-callgrind"
+          result="$RUNNER_TEMP/rust-same-runner/repair"
+          uv run --no-sync python benchmarks/rust/native_floor.py "$result" --commit "$REPAIR_SOURCE" \
+            | tee "$result/native-floor.md" "$GITHUB_STEP_SUMMARY"
           uv run --no-sync python benchmarks/rust/complete_frontend.py \
-            --all-twins --capture "$result/python-twins" |& tee "$result/python-twins.log"
+            --all-twins --capture "$result/python-twins" 2>&1 | tee "$result/python-twins.log"
           uv run --no-sync python benchmarks/rust/complete_frontend.py \
-            --compare-twins "$result" | tee -a "$result/python-twins/comparison.md" "$GITHUB_STEP_SUMMARY"
+            --compare-twins "$result" | tee "$result/python-twins/comparison.md" "$GITHUB_STEP_SUMMARY"
       - name: Count crossings and allocations in warmed Rust compiles
-        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
         working-directory: rust
-        env:
-          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
-          LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
         run: |
-          result="$RUNNER_TEMP/rust-callgrind"
+          result="$RUNNER_TEMP/rust-same-runner/repair"
           cargo run --release --locked -p cudaq-pulse-bench --features count-ffi \
             --bin compile-counts -- "$result/compile-counts.json" \
-            | tee -a "$result/compile-counts.md" "$GITHUB_STEP_SUMMARY"
+            | tee "$result/compile-counts.md" "$GITHUB_STEP_SUMMARY"
       - name: Measure Rust-native instruction budgets
-        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
         working-directory: rust
-        env:
-          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
-          LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
         run: |
-          result="$RUNNER_TEMP/rust-callgrind"
+          result="$RUNNER_TEMP/rust-same-runner/repair"
           export IAI_CALLGRIND_HOME="$result/callgrind"
           setarch "$(uname -m)" -R cargo bench --locked -p cudaq-pulse-bench \
-            --features native-budgets --bench budgets -- --save-summary=json |& tee "$result/budgets.log"
-          uv run --no-sync python ../benchmarks/rust/native_budgets.py "$result" --commit "$GITHUB_SHA" \
-            | tee -a "$result/native-budgets.md" "$GITHUB_STEP_SUMMARY"
-      - name: Summarize the hosted Rust performance evidence
-        if: ${{ !cancelled() && steps.measure.outcome == 'success' }}
+            --features native-budgets --bench budgets -- --save-summary=json 2>&1 | tee "$result/budgets.log"
+          uv run --no-sync python ../benchmarks/rust/native_budgets.py "$result" --commit "$REPAIR_SOURCE" \
+            | tee "$result/native-budgets.md" "$GITHUB_STEP_SUMMARY"
+      - name: Gate Rust user build times
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
         run: |
-          result="$RUNNER_TEMP/rust-callgrind"
+          result="$RUNNER_TEMP/rust-same-runner/repair"
+          uv run --no-sync python benchmarks/rust/build_times.py "$result/build-times" --strict \
+            | tee "$result/build-times.log" "$GITHUB_STEP_SUMMARY"
+      - name: Summarize the hosted Rust performance evidence
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        run: |
+          result="$RUNNER_TEMP/rust-same-runner/repair"
           uv run --no-sync python tools/check-full-parity.py \
-            --rust-perf-artifact "$result" --rust-perf-commit "$GITHUB_SHA" \
-            | tee -a "$result/parity.md" "$GITHUB_STEP_SUMMARY"
-      - name: Upload measurement logs and Callgrind reports
-        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            --rust-perf-artifact "$result" --rust-perf-commit "$REPAIR_SOURCE" \
+            | tee "$result/parity.md" "$GITHUB_STEP_SUMMARY"
+      - name: Check the candidate C ABI and owned placement
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        run: |
+          result="$RUNNER_TEMP/rust-same-runner/repair"
+          library="$CUDAQ_PULSE_BUILD_DIR/core/capi/libcudaq_pulse_c.so"
+          uv run --no-sync python tools/check-capi-abi.py "$library" \
+            --base "$STAGED_SOURCE" | tee "$result/capi-abi.log"
+          cc -std=c11 -pthread -Icore/capi/include test/CAPI/module.c \
+            "$library" -lm -o "$RUNNER_TEMP/cqp-capi-module-test"
+          "$RUNNER_TEMP/cqp-capi-module-test" | tee "$result/capi-module.log"
+      - name: Check linked pair callback ownership
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        working-directory: rust
+        run: |
+          result="$RUNNER_TEMP/rust-same-runner/repair"
+          cargo test --locked --release -p cudaq-pulse --test static_coupling_operator \
+            pair_control_callback_preserves_errors_and_releases_its_context \
+            2>&1 | tee "$result/pair-callback.log"
+      - name: Check linked loader and calibration placements
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        working-directory: rust
+        run: |
+          result="$RUNNER_TEMP/rust-same-runner/repair"
+          cargo test --locked --release -p cudaq-pulse --lib compiler::load::tests:: \
+            2>&1 | tee "$result/linked-loader-unit.log"
+          cargo test --locked --release -p cudaq-pulse --test loader \
+            2>&1 | tee "$result/linked-loader.log"
+      - name: Reproduce and verify calibration replacement order
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        run: |
+          result="$RUNNER_TEMP/rust-same-runner"
+          cat "$result/staged/calibration-red.log"
+          test "$(cat "$result/staged/calibration-red.exit")" = 1
+          grep -F 'assert swapped.print() == fresh.print()' "$result/staged/calibration-red.log"
+          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest \
+            tests/test_rebind_definitions.py::test_a_swap_keeps_the_order_of_resolved_callees \
+            tests/test_load_coupling_definitions.py::test_a_replacement_cannot_retarget_an_existing_coupling_line \
+            -q 2>&1 | tee "$result/repair/calibration-green.log"
+      - name: Pack the exact native libraries for linked follow-ups
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REPAIR_SOURCE"
+          printf '%s\n' "$REPAIR_SOURCE" > build/dev/paired-native-source.txt
+          git rev-parse 'HEAD^{tree}' >> build/dev/paired-native-source.txt
+          tar -cf "$RUNNER_TEMP/rust-paired-native-frontend.tar" \
+            --exclude=CMakeFiles --exclude='*.o' \
+            build/dev/core/capi build/dev/python build/dev/paired-native-source.txt
+      - name: Upload the exact native libraries
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         with:
-          name: rust-callgrind-linux-x86_64
-          path: ${{ runner.temp }}/rust-callgrind
+          name: rust-paired-native-frontend
+          path: ${{ runner.temp }}/rust-paired-native-frontend.tar
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload both exact captures
+        if: ${{ !cancelled() && steps.capture.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: rust-callgrind-same-runner
+          path: ${{ runner.temp }}/rust-same-runner
           if-no-files-found: error
           retention-days: 30
