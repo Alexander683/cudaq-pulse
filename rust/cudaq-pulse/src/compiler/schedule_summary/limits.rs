@@ -1,0 +1,505 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::borrow::Cow;
+
+use serde::Serialize;
+
+use super::{ConfiguredControllerLimitReport, LaneSummary, Target};
+use crate::{
+    Error, ErrorCode, ErrorKind,
+    controller::{ControllerUsage, PulseLengthBound, PulseLengthViolation},
+};
+
+const CONTROLLER: &str = "controllers[0]";
+
+/// The required or allowed value of a schedule resource.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum ScheduleLimitValue {
+    /// A whole resource count.
+    Count(u64),
+    /// A signed number of clock cycles.
+    Cycles(i64),
+    /// A continuous resource value, such as amplitude.
+    Scalar(f64),
+}
+
+/// Violations grouped by controller, limit, and schedule line.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ScheduleLimitViolation {
+    /// Controller or control-system label named by the diagnostic.
+    #[serde(rename = "where")]
+    pub location: Option<String>,
+    /// Name of the configuration field defining the limit.
+    pub limit: Option<Cow<'static, str>>,
+    /// Affected line in the scheduled module, when reported.
+    pub line: Option<i64>,
+    /// Number of violations represented by this row.
+    pub count: u64,
+    /// Most extreme required resource value in this group.
+    pub value: Option<ScheduleLimitValue>,
+    /// Configured bound that corresponds to the reported value.
+    pub bound: Option<ScheduleLimitValue>,
+    /// Unit of both the measured value and bound.
+    pub unit: Option<Cow<'static, str>>,
+    /// First offending cycle, when reported.
+    pub cycle: Option<i64>,
+}
+
+impl ScheduleLimitViolation {
+    fn numeric(
+        location: &str,
+        limit: &'static str,
+        unit: &'static str,
+        value: ScheduleLimitValue,
+        bound: ScheduleLimitValue,
+    ) -> Self {
+        Self {
+            location: Some(location.to_owned()),
+            limit: Some(Cow::Borrowed(limit)),
+            count: 1,
+            value: Some(value),
+            bound: Some(bound),
+            unit: Some(Cow::Borrowed(unit)),
+            line: None,
+            cycle: None,
+        }
+    }
+
+    fn unclassified() -> Self {
+        Self {
+            location: None,
+            limit: None,
+            count: 1,
+            value: None,
+            bound: None,
+            unit: None,
+            line: None,
+            cycle: None,
+        }
+    }
+
+    fn pulse_length(
+        controller: Option<&str>,
+        limit: PulseLengthBound,
+        line: i64,
+        count: u64,
+        duration: u64,
+        cycle: i64,
+    ) -> Self {
+        use ScheduleLimitValue::Count;
+        let mut row = Self::numeric(
+            controller.unwrap_or(CONTROLLER),
+            limit.limit_name(),
+            "cycles",
+            Count(duration),
+            Count(limit.cycles()),
+        );
+        row.line = Some(line);
+        row.cycle = Some(cycle);
+        row.count = count;
+        row
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.count = self.count.saturating_add(other.count);
+        if let Some(cycle) = other.cycle {
+            self.cycle = Some(self.cycle.map_or(cycle, |first| first.min(cycle)));
+        }
+        if let (Some(value), Some(bound)) = (other.value, other.bound) {
+            if self
+                .value
+                .zip(self.bound)
+                .is_none_or(|(old, old_bound)| further_over(value, bound, old, old_bound))
+            {
+                self.value = Some(value);
+                self.bound = Some(bound);
+            }
+        }
+    }
+}
+
+fn further_over(
+    value: ScheduleLimitValue,
+    bound: ScheduleLimitValue,
+    current: ScheduleLimitValue,
+    current_bound: ScheduleLimitValue,
+) -> bool {
+    use ScheduleLimitValue::{Count, Cycles, Scalar};
+
+    match (value, bound, current, current_bound) {
+        (Count(a), Count(b), Count(c), Count(d)) => a.abs_diff(b) > c.abs_diff(d),
+        (Cycles(a), Cycles(b), Cycles(c), Cycles(d)) => a.abs_diff(b) > c.abs_diff(d),
+        (Scalar(a), Scalar(b), Scalar(c), Scalar(d)) => (a - b).abs() > (c - d).abs(),
+        _ => false,
+    }
+}
+
+pub(in crate::compiler) fn exceeded(
+    target: &Target,
+    report: &ConfiguredControllerLimitReport,
+    drive: LaneSummary,
+    readout: LaneSummary,
+) -> Vec<ScheduleLimitViolation> {
+    let mut groups = Vec::new();
+    let mut index = 0;
+    let mut samples = report.sampled_pulse_lengths.iter().peekable();
+    while let Some(message) = report.violations.get(index) {
+        if let Some(batch) = samples.peek()
+            && batch.samples.start == index
+        {
+            for row in &batch.exceeded {
+                add_group(&mut groups, pulse_length_entry(row));
+            }
+            index = batch.samples.end;
+            samples.next();
+            continue;
+        }
+        add_group(&mut groups, diagnostic_entry(Some(target), message));
+        index += 1;
+    }
+    for (lane, kind, limit) in [
+        (drive, "drives", "max_concurrent_drives"),
+        (readout, "readouts", "max_concurrent_readouts"),
+    ] {
+        if let (Some(peak), Some(most), Some(first)) =
+            (lane.peak, lane.most, lane.first_violation_cycle)
+        {
+            use ScheduleLimitValue::Count;
+            let mut row = ScheduleLimitViolation::numeric(
+                "control system",
+                limit,
+                kind,
+                Count(peak as u64),
+                Count(most as u64),
+            );
+            row.cycle = Some(first);
+            add_group(&mut groups, row);
+        }
+    }
+    groups
+}
+
+fn pulse_length_entry(row: &PulseLengthViolation) -> ScheduleLimitViolation {
+    ScheduleLimitViolation::pulse_length(
+        row.controller.as_deref(),
+        row.bound,
+        row.line,
+        row.count,
+        row.duration_cycles,
+        row.first_cycle,
+    )
+}
+
+pub(crate) fn error_entries(error: &Error) -> Vec<ScheduleLimitViolation> {
+    let mut groups = Vec::new();
+    let messages = match error {
+        Error::ControllerLimit { violations }
+        | Error::ControlSystemLimit { violations }
+        | Error::UnclockedAlignment { violations, .. }
+        | Error::SummarizedControllerLimit { violations, .. }
+        | Error::SummarizedPulseLengthLimits { violations, .. } => violations.as_slice(),
+        Error::Compilation {
+            error,
+            code: ErrorCode::ControllerLimit,
+        } => error.message.as_slice(),
+        Error::Native(error) if error.kind() == ErrorKind::ControllerLimit => {
+            error.message.as_slice()
+        }
+        _ => return groups,
+    };
+    for message in messages {
+        add_group(&mut groups, diagnostic_entry(None, message));
+    }
+    match error {
+        Error::SummarizedControllerLimit { minimum_pulses, .. } => {
+            for row in &minimum_pulses.exceeded {
+                add_group(
+                    &mut groups,
+                    ScheduleLimitViolation::pulse_length(
+                        row.controller.as_deref(),
+                        PulseLengthBound::Minimum(row.minimum_cycles),
+                        row.line,
+                        row.count,
+                        row.shortest_cycles,
+                        row.first_cycle,
+                    ),
+                );
+            }
+        }
+        Error::SummarizedPulseLengthLimits { pulses, .. } => {
+            for row in &pulses.exceeded {
+                add_group(&mut groups, pulse_length_entry(row));
+            }
+        }
+        _ => {}
+    }
+    groups
+}
+
+pub(in crate::compiler) fn usage_entries(
+    usage: &ControllerUsage,
+    messages: &[String],
+) -> Result<Vec<ScheduleLimitViolation>, Error> {
+    let mut numeric = usage.limits_exceeded()?.into_iter().peekable();
+    let mut groups = Vec::new();
+    for message in messages {
+        let row = if let Some(entry) = numeric.next_if(|entry| {
+            message.ends_with(&format!(": {:.0} {} over", entry.over(), entry.unit))
+        }) {
+            let mut row = ScheduleLimitViolation::unclassified();
+            row.location = Some(entry.location);
+            row.limit = Some(Cow::Owned(entry.limit));
+            row.unit = Some(Cow::Owned(entry.unit));
+            row.value = Some(ScheduleLimitValue::Scalar(entry.value));
+            row.bound = Some(ScheduleLimitValue::Scalar(entry.most));
+            row
+        } else {
+            diagnostic_entry(None, message)
+        };
+        add_group(&mut groups, row);
+    }
+    Ok(groups)
+}
+
+fn add_group(groups: &mut Vec<ScheduleLimitViolation>, row: ScheduleLimitViolation) {
+    if let Some(group) = groups.iter_mut().find(|group| {
+        group.location == row.location && group.limit == row.limit && group.line == row.line
+    }) {
+        group.merge(row);
+    } else {
+        groups.push(row);
+    }
+}
+
+fn diagnostic_entry(target: Option<&Target>, message: &str) -> ScheduleLimitViolation {
+    // A split program's textual diagnostics identify its piece before its controller.
+    let message = message
+        .strip_prefix("program ")
+        .and_then(|text| text.split_once(": "))
+        .filter(|(index, _)| index.parse::<usize>().is_ok())
+        .map_or(message, |(_, text)| text);
+    let controllers =
+        target.and_then(|target| target.export_control_system()["controllers"].as_array());
+    let by_name = controllers
+        .into_iter()
+        .flatten()
+        .filter_map(|controller| controller["name"].as_str())
+        .find_map(|name| {
+            let suffix = message.strip_prefix(name)?.strip_prefix(": ")?;
+            Some((name, suffix))
+        });
+    if let Some((location, body)) = by_name
+        && let Some(row) = read_entry(location, body)
+    {
+        return row;
+    }
+    if let Some(controller) = message.strip_prefix("controllers[")
+        && let Some((index, suffix)) = controller.split_once(']')
+        && index.parse::<usize>().is_ok()
+    {
+        let label_end = "controllers[".len() + index.len() + 1;
+        if let Some(body) = suffix.strip_prefix(": ")
+            && let Some(row) = read_entry(&message[..label_end], body)
+        {
+            return row;
+        }
+        if suffix.starts_with(" (") {
+            for (end, _) in suffix.rmatch_indices("): ") {
+                let cut = label_end + end + 1;
+                if let Some(row) = read_entry(&message[..cut], &message[cut + 2..]) {
+                    return row;
+                }
+            }
+        }
+    }
+    read_entry(CONTROLLER, message).unwrap_or_else(ScheduleLimitViolation::unclassified)
+}
+
+fn read_entry(location: &str, message: &str) -> Option<ScheduleLimitViolation> {
+    let (line, message) = if let Some(message) = message.strip_prefix("line ") {
+        let (label, body) = message.split_once(": ")?;
+        (Some(label.split_whitespace().next()?.parse().ok()?), body)
+    } else {
+        (None, message)
+    };
+    if let Some((readout, free)) = message.split_once(" starts before the detector is free at ") {
+        use ScheduleLimitValue::Cycles;
+        let start = readout.rsplit_once(" at ")?.1.parse().ok()?;
+        let free = free.split_whitespace().next()?.parse().ok()?;
+        let mut row = ScheduleLimitViolation::numeric(
+            location,
+            "detector_recovery_cycles",
+            "cycles",
+            Cycles(start),
+            Cycles(free),
+        );
+        row.cycle = Some(start);
+        return Some(row);
+    }
+    let (measured, configured) = message.split_once("; ")?;
+    if let Some(row) = shared_tone_entry(measured, configured) {
+        return Some(row);
+    }
+    let mut row = numeric_entry(location, measured, configured)?;
+    row.line = line;
+    Some(row)
+}
+
+fn shared_tone_entry(measured: &str, configured: &str) -> Option<ScheduleLimitViolation> {
+    use ScheduleLimitValue::Count;
+
+    let bound = configured
+        .strip_prefix("it plays at most ")?
+        .split_once(" (max_concurrent_tones)")?
+        .0
+        .parse()
+        .ok()?;
+    let (head, start) = measured.split_once(" tones at once from cycle ")?;
+    let (line, count) = head
+        .rsplit_once(" plays ")
+        .or_else(|| head.rsplit_once(" can play "))?;
+    let cycle = start.split([' ', ',']).next()?.parse().ok()?;
+    let peak = measured
+        .split_once(", and up to ")
+        .and_then(|(_, peak)| first_integer(peak))
+        .unwrap_or(0)
+        .max(count.parse().ok()?);
+    let owner = line
+        .rfind(" (controllers[")
+        .and_then(|start| line[start + 2..].rsplit_once('.'))
+        .map(|(owner, _)| owner);
+    let mut row = ScheduleLimitViolation::numeric(
+        owner.unwrap_or_default(),
+        "max_concurrent_tones",
+        "tones",
+        Count(peak),
+        Count(bound),
+    );
+    if owner.is_none() {
+        row.location = None;
+    }
+    row.cycle = Some(cycle);
+    Some(row)
+}
+
+fn numeric_entry(
+    location: &str,
+    measured: &str,
+    configured: &str,
+) -> Option<ScheduleLimitViolation> {
+    use ScheduleLimitValue::{Count, Cycles, Scalar};
+
+    let count = |limit, unit, value: &str, bound: &str| {
+        Some(ScheduleLimitViolation::numeric(
+            location,
+            limit,
+            unit,
+            Count(first_integer(value)?),
+            Count(first_integer(bound)?),
+        ))
+    };
+    if let Some((value, context)) = measured.split_once(" instructions")
+        && matches!(context, "" | ", a rolled loop's body counted once")
+        && let Some(bound) = configured.strip_prefix("the controller holds at most ")
+    {
+        return count("max_instructions", "instructions", value, bound);
+    }
+    let timed = |limit, cycle, value, bound| {
+        let mut row = ScheduleLimitViolation::numeric(
+            location,
+            limit,
+            "cycles",
+            Cycles(value),
+            Cycles(bound),
+        );
+        row.cycle = Some(cycle);
+        row
+    };
+    if let Some((value, _)) = measured.split_once(" drives and readouts") {
+        let bound = configured
+            .strip_prefix("the controller holds at most ")
+            .or_else(|| configured.strip_prefix("the controller plays at most "))?;
+        return count("max_pulses", "pulses", value, bound);
+    }
+    if let Some(value) = measured.strip_suffix(" tone frequencies") {
+        let bound = configured
+            .strip_prefix("the controller holds ")?
+            .strip_suffix(" per line")?;
+        return count("max_frequencies_per_line", "tones", value, bound);
+    }
+    if let Some(value) = measured
+        .strip_prefix("its waveforms take ")
+        .and_then(|value| value.strip_suffix(" samples"))
+    {
+        let (_, bound) = configured.split_once("waveform memory holds ")?;
+        return count("waveform_memory_samples", "samples", value, bound);
+    }
+    if let Some((pulse, value)) = measured.split_once(" lasts ") {
+        let (limit, bound) = if let Some(bound) =
+            configured.strip_prefix("the controller plays none shorter than ")
+        {
+            ("min_pulse_cycles", bound)
+        } else {
+            (
+                "max_pulse_cycles",
+                configured.strip_prefix("the controller plays none longer than ")?,
+            )
+        };
+        let cycle = pulse.rsplit_once(" at ")?.1.parse().ok()?;
+        let mut row = count(limit, "cycles", value, bound)?;
+        row.cycle = Some(cycle);
+        return Some(row);
+    }
+    if let Some((pulse, amplitude)) = measured.split_once(" peaks at amplitude ") {
+        let bound = configured.strip_prefix("the controller plays at most ")?;
+        let mut row = ScheduleLimitViolation::numeric(
+            location,
+            "max_amplitude",
+            "amplitude",
+            Scalar(amplitude.parse().ok()?),
+            Scalar(bound.split_whitespace().next()?.parse().ok()?),
+        );
+        row.cycle = Some(pulse.rsplit_once(" at ")?.1.parse().ok()?);
+        return Some(row);
+    }
+    if let Some((pulse, history)) = measured.split_once(" starts ") {
+        let (distance, _) = history.split_once(" cycles after the ")?;
+        let (_, bound) = configured
+            .strip_prefix("the controller needs exactly ")?
+            .split_once(" or at least ")?;
+        return Some(timed(
+            "min_idle_cycles",
+            pulse.rsplit_once(" at ")?.1.parse().ok()?,
+            distance.parse().ok()?,
+            i64::try_from(first_integer(bound)?).ok()?,
+        ));
+    }
+    if let Some((pulse, readout)) = measured.split_once(" depends on the ") {
+        let start: i64 = pulse.rsplit_once(" at ")?.1.parse().ok()?;
+        let end = readout.rsplit_once(" ending at ")?.1.parse().ok()?;
+        let bound = configured
+            .strip_prefix("the controller needs ")?
+            .split_once(" cycles of feedback latency")?
+            .0
+            .parse()
+            .ok()?;
+        return Some(timed(
+            "feedback_latency_cycles",
+            start,
+            start.checked_sub(end)?,
+            bound,
+        ));
+    }
+    None
+}
+
+fn first_integer(text: &str) -> Option<u64> {
+    let end = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
+    text[..end].parse().ok()
+}
