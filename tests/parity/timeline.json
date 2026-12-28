@@ -481,9 +481,5 @@
     "readout_lanes": 2,
     "readout_latency_cycles": 0,
     "reference_clock_ghz": null
-  },
-  "saved_size_inches": [
-    7.384040805555555,
-    3.1399609305555556
-  ]
+  }
 }

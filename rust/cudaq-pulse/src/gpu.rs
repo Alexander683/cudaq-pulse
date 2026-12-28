@@ -48,6 +48,10 @@ impl fmt::Display for GpuRuntimeError {
                 "`pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with ",
                 "-DCUDAQ_PULSE_ENABLE_GPU=ON.",
             )),
+            Self::DeviceUnavailable(Error::Native(crate::NativeError {
+                message: Some(message),
+                ..
+            })) => f.write_str(message),
             Self::Load(error) | Self::DeviceUnavailable(error) | Self::Native(error) => {
                 error.fmt(f)
             }

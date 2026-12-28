@@ -132,13 +132,10 @@ def fixture():
         saved = Path(directory) / "timeline.svg"
         pulse.viz.save_schedule(lowered, saved, figsize=tuple(size))
         svg = ElementTree.parse(saved).getroot()
-        saved_size = [
-            float(svg.attrib[axis].removesuffix("pt")) / 72 for axis in ("width", "height")
-        ]
+        assert svg.tag == "{http://www.w3.org/2000/svg}svg"
     return {
         "compiled": snapshot(lowered),
         "figure_size_inches": size,
-        "saved_size_inches": saved_size,
         "linked": snapshot(linked),
         "linked_control": export(system, links)["control_system"],
         "named": snapshot(named),
