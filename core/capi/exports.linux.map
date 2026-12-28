@@ -64,6 +64,7 @@
     cqp_module_next_emulation_call;
     cqp_module_next_measurement;
     cqp_module_place_qudits;
+    cqp_module_place_qudits_owned;
     cqp_module_print;
     cqp_module_program_window;
     cqp_module_read;

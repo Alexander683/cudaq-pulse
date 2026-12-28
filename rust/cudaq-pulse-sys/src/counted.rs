@@ -353,6 +353,10 @@ counted_functions! {
         placement: *const cqp_qudit_placement,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_place_qudits_owned(
+        module: *mut cqp_module,
+        placement: *const cqp_qudit_placement,
+    ) -> cqp_status;
     pub fn cqp_module_specialize_placed(
         module: cqp_module,
         floats: cqp_span_f64,
