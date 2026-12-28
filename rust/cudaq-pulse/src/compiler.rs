@@ -530,6 +530,7 @@ impl Scheduled {
 
     /// Whether float arguments supplied an operation's duration when lowering
     /// this call. Cached calls retain the provenance of their schedule.
+    #[doc = include_str!("python_links/compiler/Scheduled/rescheduled.md")]
     pub fn rescheduled(&self) -> bool {
         self.target.uses_float_duration
     }

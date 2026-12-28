@@ -117,6 +117,7 @@ impl ScheduleEvents {
 impl Scheduled {
     /// Read the drives, measurements, waits, and classical timing events.
     /// Each executed loop iteration appears separately in the sequence.
+    #[doc = include_str!("../python_links/compiler/Scheduled/schedule.md")]
     pub fn schedule(&self) -> Result<ScheduleEvents, Error> {
         ScheduleEvents::from_table(self.events(INLINE_LIMIT)?)
     }
@@ -127,6 +128,7 @@ impl CompiledKernel {
     /// arguments. A bounded wait uses its shortest duration in this view.
     /// Use `lower` or `lower_placed` to inspect a call specialized on integer
     /// arguments or runtime qudits.
+    #[doc = include_str!("../python_links/compiler/CompiledKernel/schedule.md")]
     pub fn schedule(&self) -> Result<ScheduleEvents, CompileError> {
         if let Some(slots) = &self.state.runtime_qudits {
             return Err(CompileError::CarrierCount {
