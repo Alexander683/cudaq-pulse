@@ -70,11 +70,17 @@ pub(super) fn has_instruction_limits(limits: &Value) -> bool {
     })
 }
 
-pub(super) fn check(
+#[derive(Default)]
+pub(super) struct InstructionBudget {
+    pub(super) violations: Vec<String>,
+    pub(super) least: u64,
+}
+
+pub(super) fn backend_budget(
     scheduled: &Scheduled,
     controller: usize,
     backend: &impl Backend,
-) -> Result<(), Error> {
+) -> Result<Option<InstructionBudget>, Error> {
     let target = scheduled.target();
     let controllers = target.export_control_system()["controllers"]
         .as_array()
@@ -88,7 +94,7 @@ pub(super) fn check(
     };
     let limits = &row["limits"];
     if !has_instruction_limits(limits) {
-        return Ok(());
+        return Ok(None);
     }
     let partition = (controllers.len() > 1).then_some(controller);
     let bytes = scheduled.export_v1(&ExportOptions::new("", target), partition)?;
@@ -113,13 +119,13 @@ pub(super) fn check(
         })
         .collect::<Vec<_>>();
     if limited.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(reported) = backend
         .count_instructions(&program)
         .map_err(backend_failure)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     if let Some(line) = reported
         .keys()
@@ -145,21 +151,17 @@ pub(super) fn check(
             ))
         })?;
     }
-    let violations = physical
-        .into_values()
-        .filter(|(line, count)| *count > line.limit)
-        .map(|(line, count)| {
-            format!(
+    let mut budget = InstructionBudget::default();
+    for (line, count) in physical.into_values() {
+        budget.least = budget.least.max(count.div_ceil(line.limit));
+        if count > line.limit {
+            budget.violations.push(format!(
                 "{}: {count} instructions, as backend {} counts them; the line holds at most {}",
                 line.label(),
                 PythonString(backend.name()),
                 line.limit
-            )
-        })
-        .collect::<Vec<_>>();
-    if violations.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::ControllerLimit { violations })
+            ));
+        }
     }
+    Ok(Some(budget))
 }

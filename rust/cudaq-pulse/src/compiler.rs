@@ -1450,12 +1450,13 @@ impl CompiledKernel {
                 )?;
             }
         }
-        if self.state.check_program_limits {
-            backend_limits::check(&scheduled, controller, backend)?;
-        }
         // Rebinding without the backend would bypass its timing and limit checks.
         scheduled.compiled_binding = None;
-        Ok(scheduled)
+        if self.state.check_program_limits {
+            Ok(scheduled.apply_backend_instruction_limits(controller, backend)?)
+        } else {
+            Ok(scheduled)
+        }
     }
 
     fn prepare_backend_timing_source(

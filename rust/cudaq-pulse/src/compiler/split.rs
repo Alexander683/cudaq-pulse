@@ -9,10 +9,12 @@ use std::{
 
 use serde_json::Value;
 
-use super::backend_limits::{PhysicalLine, has_instruction_limits, physical_limit};
+use super::backend_limits::{
+    InstructionBudget, PhysicalLine, backend_budget, has_instruction_limits, physical_limit,
+};
 use crate::{
     Error, LineRole, Scheduled,
-    backends::FlatProgram,
+    backends::{Backend, FlatProgram},
     controller::{ProgramCut, Shot, ShotTones},
     export::{ControllerEvent, ControllerProgram, EventKind, ExportOptions},
 };
@@ -174,7 +176,57 @@ impl Scheduled {
         if limit.violations.is_empty() {
             return Ok(self);
         }
-        let attempt = find_programs(&self, &program, limit.least);
+        self.split_overrun(&program, limit, &|piece| {
+            instruction_budget(piece).map(|(_, budget)| budget.violations.is_empty())
+        })
+    }
+
+    pub(super) fn apply_backend_instruction_limits(
+        self,
+        controller: usize,
+        backend: &impl Backend,
+    ) -> Result<Self, Error> {
+        let Some(budget) = backend_budget(&self, controller, backend)? else {
+            return self.apply_instruction_limits();
+        };
+        if budget.violations.is_empty() {
+            return Ok(self);
+        }
+        if self.controller_shot(controller).is_none() {
+            return Err(Error::ControllerLimit {
+                violations: budget.violations,
+            });
+        }
+        let program = controller_program(&self)?;
+        self.split_overrun(&program, budget, &|piece| {
+            let budget = match backend_budget(piece, controller, backend)? {
+                Some(budget) => budget,
+                None => instruction_budget(piece)?.1,
+            };
+            Ok(budget.violations.is_empty())
+        })
+    }
+
+    fn controller_shot(&self, controller: usize) -> Option<Shot> {
+        self.shot_hardware
+            .as_ref()
+            .and_then(|hardware| hardware.controller_shot(controller))
+            .cloned()
+            .or_else(|| {
+                Shot::from_dict(
+                    &self.target().export_control_system()["controllers"][controller]["shot"],
+                )
+                .ok()
+            })
+    }
+
+    fn split_overrun(
+        self,
+        program: &ControllerProgram,
+        limit: InstructionBudget,
+        check: &dyn Fn(&Scheduled) -> Result<bool, Error>,
+    ) -> Result<Self, Error> {
+        let attempt = find_programs(&self, program, limit.least, check);
         match attempt {
             Ok((starts, pieces, gap)) => Ok(self.with_program_split(starts, pieces, gap)),
             Err(error) => {
@@ -201,19 +253,17 @@ fn window_options(shot: &Shot, program: &Scheduled) -> Result<(f64, bool), Error
     Ok((gap, restart))
 }
 
-#[derive(Default)]
-struct InstructionBudget {
-    violations: Vec<String>,
-    least: u64,
+fn controller_program(scheduled: &Scheduled) -> Result<ControllerProgram, Error> {
+    let bytes = scheduled.export_v2(&ExportOptions::new("", scheduled.target()))?;
+    ControllerProgram::from_bytes(&bytes)
+        .map_err(|_| Error::InvalidExport("could not read the program's instruction counts"))
 }
 
 fn instruction_budget(
     scheduled: &Scheduled,
 ) -> Result<(ControllerProgram, InstructionBudget), Error> {
     let target = scheduled.target();
-    let bytes = scheduled.export_v2(&ExportOptions::new("", target))?;
-    let program = ControllerProgram::from_bytes(&bytes)
-        .map_err(|_| Error::InvalidExport("could not read the program's instruction counts"))?;
+    let program = controller_program(scheduled)?;
     let mut counts = BTreeMap::new();
     count_events(&program.events, 1, &mut counts);
     let control = target.export_control_system();
@@ -328,6 +378,7 @@ fn find_programs(
     scheduled: &Scheduled,
     compact: &ControllerProgram,
     least: u64,
+    check: &dyn Fn(&Scheduled) -> Result<bool, Error>,
 ) -> Result<Pieces, Error> {
     let target = scheduled.target();
     let control = target.export_control_system();
@@ -361,11 +412,10 @@ fn find_programs(
     }) {
         return Err(refusal("its controller has a clock of its own"));
     }
-    let fallback = Shot::from_dict(&rows[0]["shot"]).ok();
-    let shot = scheduled.shot_hardware.as_ref().and_then(|hardware| hardware.controller_shot(0)).or(fallback.as_ref()).ok_or_else(|| refusal("the controller does not state how many programs one shot runs (Shot.programs_per_shot)"))?;
+    let shot = scheduled.controller_shot(0).ok_or_else(|| refusal("the controller does not state how many programs one shot runs (Shot.programs_per_shot)"))?;
     let options = shot.options();
     let most = options.programs_per_shot.ok_or_else(|| refusal("the controller does not state how many programs one shot runs (Shot.programs_per_shot)"))?;
-    let (gap_ns, restart) = window_options(shot, scheduled)?;
+    let (gap_ns, restart) = window_options(&shot, scheduled)?;
     if least > most || most < 2 {
         return Err(refusal(format!(
             "it needs at least {} programs, and one shot runs {most} (Shot.programs_per_shot)",
@@ -417,6 +467,7 @@ fn find_programs(
     };
     let (starts, pieces) = CutSearch {
         cutter,
+        check,
         candidates,
         most,
         built: 0,
@@ -489,6 +540,7 @@ fn legal_cuts(flat: &FlatProgram, tones_known: bool) -> Vec<i64> {
 
 struct CutSearch<'a> {
     cutter: WindowCutter<'a>,
+    check: &'a dyn Fn(&Scheduled) -> Result<bool, Error>,
     candidates: Vec<i64>,
     most: u64,
     built: usize,
@@ -509,8 +561,7 @@ impl CutSearch<'_> {
             Err(error) if error.kind() == crate::ErrorKind::InvalidValue => return Ok(None),
             Err(error) => return Err(error),
         };
-        let (_, budget) = instruction_budget(&piece)?;
-        Ok(budget.violations.is_empty().then_some(piece))
+        Ok((self.check)(&piece)?.then_some(piece))
     }
 
     fn first_after(&self, start: i64) -> usize {
