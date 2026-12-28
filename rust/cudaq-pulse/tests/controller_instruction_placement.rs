@@ -245,6 +245,21 @@ fn explicit_line_instructions_combine_parallel_outputs_like_python() {
         let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
         assert_eq!(check(&placed, Some(&limits)).unwrap().violations, expected);
     }
+    for case in group["pulse_memory"].as_object().unwrap().values() {
+        let most = case["max_pulses"].as_u64().unwrap();
+        let limits = ControllerLimits {
+            max_pulses: Some(most),
+            supports_loops: case["runs_loops"].as_bool().unwrap(),
+            ..Default::default()
+        };
+        let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+        assert_eq!(check(&placed, Some(&limits)).unwrap().violations, expected);
+        let fits = ControllerLimits {
+            max_pulses: Some(most + 1),
+            ..limits
+        };
+        assert_eq!(check(&placed, Some(&fits)).unwrap().violation_count, 0);
+    }
 }
 
 #[kernel]

@@ -182,7 +182,18 @@ def line_instruction_overrides():
         }
     data = target.as_dict()
     data.pop("written_by", None)
-    return {"system": data, "cases": cases}
+    memory = {}
+    for runs_loops, count in ((True, 2), (False, 6)):
+        settings = {} if runs_loops else {"supports": ("play", "wait", "sync")}
+        limit = pulse.Controller(max_pulses=count - 1, **settings)
+        fits = pulse.Controller(max_pulses=count, **settings)
+        assert not pulse.controller.check(placed, limits=fits)
+        memory["rolled" if runs_loops else "expanded"] = {
+            "max_pulses": count - 1,
+            "runs_loops": runs_loops,
+            "violations": list(pulse.controller.check(placed, limits=limit)),
+        }
+    return {"system": data, "cases": cases, "pulse_memory": memory}
 
 
 @pulse.kernel

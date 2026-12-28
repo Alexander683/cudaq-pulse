@@ -38,6 +38,9 @@ pub struct ControllerLimits<'a> {
     pub max_frequencies_per_line: Option<i64>,
     /// Maximum scheduled pulse occurrences, counting loop repetitions, if limited.
     pub max_events: Option<i64>,
+    /// Maximum drive and readout instructions held by the controller.
+    /// Retained loops count according to [`Self::supports_loops`].
+    pub max_pulses: Option<u64>,
     /// Minimum drive or readout duration in program cycles. Zero leaves it unbounded.
     pub min_pulse_cycles: u64,
     /// Maximum drive or readout duration in program cycles.
@@ -45,7 +48,7 @@ pub struct ControllerLimits<'a> {
     /// Maximum instructions held across all lines of the controller.
     /// A supplied limit must be positive.
     pub max_instructions: Option<u64>,
-    /// Whether the instruction budget counts a retained loop body once.
+    /// Whether pulse and instruction budgets count a retained loop body once.
     pub supports_loops: bool,
     /// Maximum distinct readouts governing an operation in measured branches.
     pub max_condition_readouts: Option<u64>,
@@ -95,6 +98,7 @@ impl Default for ControllerLimits<'_> {
             waveform_samples: None,
             max_frequencies_per_line: None,
             max_events: None,
+            max_pulses: None,
             min_pulse_cycles: 0,
             max_pulse_cycles: None,
             max_instructions: None,
@@ -524,6 +528,26 @@ impl Module {
                 .saturating_add(pulses.violation_count);
             pulses.diagnostics.append(&mut report.violations);
             report.violations = pulses.diagnostics;
+        }
+        if let Some(most) = limits.max_pulses {
+            let most = i64::try_from(most).ok().filter(|&value| value > 0).ok_or(
+                Error::UnsupportedControllerReport(
+                    "Controller.max_pulses must be a supported positive integer",
+                ),
+            )?;
+            let mut memory = self.check_pulse_memory(
+                &PulseMemory {
+                    max_pulses: most,
+                    clock_ratio: [1, 1],
+                    runs_loops: limits.supports_loops,
+                },
+                &[],
+            )?;
+            report.violation_count = report
+                .violation_count
+                .saturating_add(memory.violation_count);
+            memory.violations.append(&mut report.violations);
+            report.violations = memory.violations;
         }
         Ok(report)
     }

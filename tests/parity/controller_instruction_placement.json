@@ -774,6 +774,22 @@
           "drive line of qudits 0, 1: 6 instructions, a rolled loop's body counted once; the line holds at most 5"
         ]
       }
+    },
+    "pulse_memory": {
+      "rolled": {
+        "max_pulses": 1,
+        "runs_loops": true,
+        "violations": [
+          "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1"
+        ]
+      },
+      "expanded": {
+        "max_pulses": 5,
+        "runs_loops": false,
+        "violations": [
+          "6 drives and readouts; the controller plays at most 5. It does not support 'loop', so rolled loops are unrolled for it: the loop of 3 iterations from cycle 0 plays 4 more"
+        ]
+      }
     }
   },
   "drive_analog_overrides": {
