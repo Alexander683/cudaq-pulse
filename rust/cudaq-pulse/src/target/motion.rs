@@ -3,31 +3,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
     sync::Arc,
 };
 
 use super::{Target, TargetError, invalid};
-use crate::Error;
-
-type ShortestMove = dyn Fn(&[Vec<f64>], &BTreeMap<i64, i64>, &BTreeMap<i64, i64>) -> Result<f64, Error>
-    + Send
-    + Sync;
-
-#[derive(Clone)]
-struct MoveRule(Arc<ShortestMove>);
-
-impl fmt::Debug for MoveRule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MoveRule").finish_non_exhaustive()
-    }
-}
+use crate::{Error, controller::MoveLine};
 
 #[derive(Clone, Debug)]
 pub(crate) struct MotionSettings {
     positions: Vec<Vec<f64>>,
     pub(crate) initial_sites: BTreeMap<i64, i64>,
-    rules: BTreeMap<i64, MoveRule>,
+    lines: BTreeMap<i64, MoveLine>,
 }
 
 impl MotionSettings {
@@ -41,9 +27,9 @@ impl MotionSettings {
         at: &BTreeMap<i64, i64>,
         moving: &BTreeMap<i64, i64>,
     ) -> Option<Result<f64, Error>> {
-        self.rules
+        self.lines
             .get(&line)
-            .map(|rule| (rule.0)(&self.positions, at, moving))
+            .map(|line| line.shortest_ns(&self.positions, at, moving))
     }
 }
 
@@ -93,11 +79,26 @@ impl Target {
         + Sync
         + 'static,
     ) -> Result<(), TargetError> {
-        let index = self.resolve_move_line(line).map_err(invalid)?;
-        self.motion_settings()?
-            .rules
-            .insert(index, MoveRule(Arc::new(shortest_ns)));
+        self.set_move_line(
+            MoveLine::new(line, shortest_ns).map_err(|error| invalid(error.to_string()))?,
+        )
+    }
+
+    /// Attach timing and trajectory rules to a move line published by this target.
+    /// With an unnamed rule, the target must publish exactly one move line.
+    pub fn set_move_line(&mut self, line: MoveLine) -> Result<(), TargetError> {
+        let index = self.resolve_move_line(line.name()).map_err(invalid)?;
+        self.motion_settings()?.lines.insert(index, line);
         Ok(())
+    }
+
+    /// Look up the rules attached to the target's named or only move line.
+    pub fn move_line_rule(&self, name: Option<&str>) -> Result<Option<&MoveLine>, TargetError> {
+        let index = self.resolve_move_line(name).map_err(invalid)?;
+        Ok(self
+            .motion
+            .as_ref()
+            .and_then(|motion| motion.lines.get(&index)))
     }
 
     pub(crate) fn resolve_move_line(&self, name: Option<&str>) -> Result<i64, &'static str> {
@@ -137,7 +138,7 @@ impl Target {
             self.motion = Some(Arc::new(MotionSettings {
                 positions,
                 initial_sites: BTreeMap::new(),
-                rules: BTreeMap::new(),
+                lines: BTreeMap::new(),
             }));
         }
         Ok(Arc::make_mut(
