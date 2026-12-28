@@ -32,6 +32,7 @@ pub(crate) use dressing::{
 pub(crate) use reader::pair_text;
 pub(crate) use target::controller_ratio;
 
+pub(crate) use cat::CatSimulation;
 pub use cat::{CatBuffer, CatModel};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
@@ -1013,6 +1014,10 @@ impl QuantumSystem {
         crate::target::SimulationInteractions {
             exchange,
             residual_zz: self.residual_zz.clone(),
+            cat: self
+                .model
+                .cat()
+                .map(|model| CatSimulation::new(self, model)),
             dressed_frames: self.dress,
             reference: match self.qudits.values().next().map(|qudit| qudit.frequency) {
                 Some(Frequency::Offset(_)) => SimulationFrequencyFrame::SharedReference,

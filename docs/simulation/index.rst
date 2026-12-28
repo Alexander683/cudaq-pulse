@@ -448,6 +448,12 @@ unless it is given an ``accuracy`` itself.
    propagator choose longer clock-aligned steps for shaped stretches within
    that error budget. Set either ``accuracy`` or ``dt_ns`` for a simulation.
 
+   Set ``SimOptions::quantum_system`` to simulate a schedule with another
+   system's model and calibrations. An eliminated-buffer cat model evolves
+   the storage and any other retained modes on the CPU, including shaped
+   pumps. Match the initial state to the retained modes. The result's
+   ``qudits`` and ``dims`` describe that reduced register.
+
 Expectation values
 ~~~~~~~~~~~~~~~~~~
 

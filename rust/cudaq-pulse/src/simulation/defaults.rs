@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 
 use super::{
-    CpuProgramOptions, Dephasing, SimOptions, alternate_system, ensemble::invalid,
+    CpuProgramOptions, Dephasing, SimOptions, alternate_system, cat, ensemble::invalid,
     readout_model::with_readouts, transition_decay,
 };
 use crate::{
     Error, LineRole, Scheduled, Target,
     system::{
-        Coupling, ResidualZZ, dressed_second_level, project_layout_anharmonicities,
+        CatModel, Coupling, ResidualZZ, dressed_second_level, project_layout_anharmonicities,
         project_layout_frequencies,
     },
     target::SimulationInteractions,
@@ -19,12 +19,14 @@ use crate::{
 pub(super) fn with_simulation_options<T>(
     program: &Scheduled,
     options: &SimOptions<'_>,
-    run: impl FnOnce(&Scheduled, &SimOptions<'_>) -> Result<T, Error>,
+    run: impl FnOnce(&Scheduled, &SimOptions<'_>, Option<&CatModel>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let infer_modes = options.program.modes.is_empty();
     let system = options.quantum_system;
     if system.is_none() && !infer_modes && !options.program.level_counts.is_empty() {
-        return with_readouts(program.target(), options, |options| run(program, options));
+        return with_readouts(program.target(), options, |options| {
+            run(program, options, None)
+        });
     }
     let scheduled_carriers = if infer_modes || system.is_some() {
         program.simulation_carriers()?
@@ -138,18 +140,15 @@ pub(super) fn with_simulation_options<T>(
     } else {
         InferredInteractions::default()
     };
-    let two_photon = system
-        .map(|system| {
-            alternate_system::model_terms(
-                system,
-                modes,
-                &levels,
-                explicit,
-                &mut interactions.residual_zz,
-            )
-        })
-        .transpose()?
-        .unwrap_or_default();
+    if let Some(system) = system {
+        alternate_system::model_terms(
+            system,
+            modes,
+            &levels,
+            explicit,
+            &mut interactions.residual_zz,
+        )?;
+    }
     let borrowed;
     let collapse_operators = if transition_operators.is_empty() {
         explicit.collapse_operators
@@ -170,6 +169,14 @@ pub(super) fn with_simulation_options<T>(
         .as_ref()
         .map(|target| program.with_simulation_target(target))
         .transpose()?;
+    let program = alternate_program.as_ref().unwrap_or(program);
+    let cat = model.and_then(|model| model.cat.as_ref());
+    let (cat_program, two_photon) = cat
+        .filter(|_| explicit.two_photon_couplings.is_empty())
+        .map(|model| cat::model_couplings(program, model, modes))
+        .transpose()?
+        .unwrap_or_default();
+    let program = cat_program.as_ref().unwrap_or(program);
     let settings = CpuProgramOptions {
         modes,
         level_counts: &levels,
@@ -198,7 +205,7 @@ pub(super) fn with_simulation_options<T>(
             quantum_system: None,
             ..*options
         },
-        |resolved| run(alternate_program.as_ref().unwrap_or(program), resolved),
+        |resolved| run(program, resolved, cat.map(|cat| &cat.model)),
     )
 }
 

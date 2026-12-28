@@ -239,6 +239,7 @@ pub(crate) struct SimulationTransitionDecay {
 pub(crate) struct SimulationInteractions {
     pub(crate) exchange: Vec<crate::system::Coupling>,
     pub(crate) residual_zz: Vec<crate::system::ResidualZZ>,
+    pub(crate) cat: Option<crate::system::CatSimulation>,
     pub(crate) dressed_frames: bool,
     pub(crate) reference: SimulationFrequencyFrame,
 }
