@@ -359,6 +359,10 @@ fn kernel_limit_cycles_reports_declared_duration_error() {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle["compile_duration_budget"];
     assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
+    assert_eq!(
+        error.fix().unwrap_or_default(),
+        expected["fix"].as_str().unwrap()
+    );
     assert_timing_problems(error.timing_problems(), expected);
     let problems: Vec<_> = error
         .problems()

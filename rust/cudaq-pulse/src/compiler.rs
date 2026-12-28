@@ -348,6 +348,7 @@ impl CompileError {
     }
 
     /// A suggested correction for a rejected scheduling option.
+    /// Declared timing failures list corrections with their [`Self::timing_problems`].
     pub fn fix(&self) -> Option<&'static str> {
         match self {
             Self::ScheduleBlockBudget { .. } => Some("compile without flatten_schedules"),

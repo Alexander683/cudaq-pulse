@@ -235,6 +235,53 @@ fn checked_lowering_reports_classical_costs_in_python_order() {
 }
 
 #[test]
+fn unanalyzable_classical_cost_supports_typed_processor_refusal() {
+    #[kernel]
+    fn source_only_call(callback: &ClassicalFunction) -> BuildResult<()> {
+        let values = [1_i64.into()];
+        let mut pending = submit_classical(callback, &[ClassicalArgument::Numbers(&values)])?;
+        wait_classical(&mut pending, None)?;
+        let mut line = drive_line(&qudit(0)?)?;
+        drive(&mut line, square(20, 0.1)?)
+    }
+
+    let reference = fixture();
+    let case = &reference["source_only_lowering"];
+    let mut control = case["control_system"].clone();
+    let cost = profile(&case["profile"]);
+    assert!(!cost.runs_on_processor());
+    let costs = &[cost];
+    let callback = declaration("source_only", 100.0);
+    let target = processor_target(&control);
+    let kernel = source_only_call(&target, &callback).unwrap();
+    let error = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower_with_controller_costs(&[], costs)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        case["code"].as_str()
+    );
+    assert_eq!(error.to_string(), case["exact_message"]);
+    let usage = error.controller_usage().unwrap();
+    assert_eq!(json!(usage.violations().unwrap()), case["violations"]);
+
+    control["controllers"][0]["limits"]["processors"][0]["fixed_cost_only"] = json!(false);
+    let target = processor_target(&control);
+    let kernel = source_only_call(&target, &callback).unwrap();
+    let accepted = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower_with_controller_costs(&[], costs)
+        .unwrap();
+    let usage = accepted.controller_usage_with_costs(&[], costs).unwrap();
+    assert_eq!(
+        json!(usage.violations().unwrap()),
+        case["accepted_violations"]
+    );
+}
+
+#[test]
 fn static_processor_feasibility_matches_python() {
     let reference = fixture();
     let profiles = [

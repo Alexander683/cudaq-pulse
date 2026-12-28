@@ -60,6 +60,21 @@ def has_signal(value: int) -> bool:
     return value > 7
 
 
+def declare_source_only(function):
+    function.__name__ = function.__qualname__ = "source_only"
+    function.__annotations__ = {"value": int, "return": int}
+    return pulse.classical(max_latency_ns=100, link="controller")(function)
+
+
+source_only = declare_source_only(lambda value: value + 1)
+
+
+@pulse.kernel
+def source_only_call(q):
+    source_only.submit(1).result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
 @pulse.kernel
 def two_calls(q):
     first = accumulate.submit(5)
@@ -338,6 +353,33 @@ def standalone_report():
     }
 
 
+def source_only_lowering(system):
+    board = pulse.Controller(processors=[pulse.Processor(fixed_cost_only=True)], model="CostBoard")
+    link = pulse.Link()
+    strict = pulse.ControlSystem(controllers=[board], links={"controller": link})
+    relaxed = pulse.ControlSystem(
+        controllers=[pulse.Controller(processors=[pulse.Processor()], model="CostBoard")],
+        links={"controller": link},
+    )
+    qudit = system.qudits[0]
+    accepted = pulse.compile(source_only_call, quantum_system=system, control_system=relaxed).lower(
+        qudit
+    )
+    compiled = pulse.compile(source_only_call, quantum_system=system, control_system=strict)
+    try:
+        compiled.lower(qudit)
+    except ControllerLimitError as error:
+        return {
+            "control_system": export(system, strict)["control_system"],
+            "profile": profile(board.processors[0].usage(source_only).cost),
+            "accepted_violations": accepted.controller_usage.violations,
+            "code": error.code,
+            "exact_message": str(error),
+            "violations": error.violations,
+        }
+    raise AssertionError("the fixed-cost processor should reject unreadable callable source")
+
+
 def fixture():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
@@ -403,6 +445,7 @@ def fixture():
         "mixed_report": mixed_report(system),
         "checked_lowering": checked_lowering(system),
         "standalone_report": standalone_report(),
+        "source_only_lowering": source_only_lowering(system),
     }
 
 
