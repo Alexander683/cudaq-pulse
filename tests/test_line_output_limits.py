@@ -2340,6 +2340,18 @@ def _walked(lowered, box=None):
 
 @settings(max_examples=examples(60), deadline=None)
 @example(
+    # The last drive's join with the next copy is visible one copy earlier.
+    plan=(
+        [],
+        [("turn", 0.5, 0), ("drive", 1, 0), ("drive", 0, 1)],
+        ([("drive", 0, 1), ("loose", 0.5, 0)], 65),
+        [],
+        -3.0e8,
+        False,
+    ),
+    rounds=8,
+)
+@example(
     # A nested retune changes the frequency played after the first round.
     plan=(
         [],
