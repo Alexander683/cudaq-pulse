@@ -282,12 +282,11 @@ numbers of 16 bytes.
 
       .. lang-only:: rust
 
-         In this constant resonant hold, the buffer has no pure dephasing.
-         Its elimination gives one collapse operator
-         ``2 sqrt(T1_buffer) (g2 a² + drive I)`` on the storage. Its diagonal
-         entries come from the buffer drive, and each ``a²`` entry removes
-         two photons. Evolve the storage for the hold duration with this
-         operator and the storage's Kerr and decay.
+         Pass the eliminated-buffer system in ``SimOptions::quantum_system``
+         to evolve the same scheduled hold on the reduced register. In this
+         resonant example the model applies the collapse operator
+         ``2 sqrt(T1_buffer) (g2 a² + drive I)`` alongside the storage's
+         Kerr and decay.
 
       .. code-block:: python
 
