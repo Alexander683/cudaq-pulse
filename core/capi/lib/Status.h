@@ -34,6 +34,8 @@ cqp_status protect(F &&call) noexcept {
   } catch (const PackedValueError &error) {
     return setError(CQP_ERR_PACKED, error.what(), packedCode(error.failure),
                     static_cast<int64_t>(error.word));
+  } catch (const PackedTimingError &error) {
+    return setError(CQP_ERR_INTERNAL, error.what(), CQP_CODE_OTHER, error.word);
   } catch (const InvalidValue &error) {
     return setError(CQP_ERR_INVALID_VALUE, error.what(),
                     CQP_CODE_WRONG_ARGUMENT);

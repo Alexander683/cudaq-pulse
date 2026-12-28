@@ -1322,6 +1322,7 @@ pub struct Kernel<'a> {
     pub(crate) op_count: usize,
     pub(crate) has_definition_calls: bool,
     pub(crate) has_rolled_classical_calls: bool,
+    pub(crate) has_classical_timing_limits: bool,
     pub(crate) uses_float_duration: bool,
     pub(crate) uses_float_sigma: bool,
     pub(crate) reused_trace_for_line_delays: bool,
@@ -1433,6 +1434,9 @@ impl<'a> Kernel<'a> {
             unit_warnings,
             warnings,
             used_links,
+            has_classical_timing_limits: builder.classical_functions.iter().any(|function| {
+                function.deadline_ns.is_some() || function.reaction_deadline_ns.is_some()
+            }),
             random_indices: builder
                 .classical_functions
                 .into_iter()

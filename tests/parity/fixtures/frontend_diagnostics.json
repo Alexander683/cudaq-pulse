@@ -199,6 +199,20 @@
       }
     ]
   },
+  "compile_classical_deadline_location": {
+    "kind": "TimingError",
+    "code": "timing",
+    "location": {
+      "path": "",
+      "source": "tight.submit([result]).result()"
+    },
+    "problems": [
+      {
+        "message": "'tight' cannot meet its deadline: its answer is due 2001 cycles after the submission starts, but the deadline is 1600 (slack -401)",
+        "fix": "raise deadline_ns to 1000.001 or more, lower max_latency_ns or use a faster link"
+      }
+    ]
+  },
   "resource_constrained_schedule_block": {
     "kind": "CompilationError",
     "code": "schedule_block",

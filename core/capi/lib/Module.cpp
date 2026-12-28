@@ -1492,7 +1492,8 @@ cqp_status cqp_module_build_packed(cqp_context context, const int64_t *words,
                         input.readout_freqs ? std::optional{readout}
                                             : std::nullopt,
                         lost,
-                        (input.flags & CQP_BUILD_DEFINITION_CALLS) != 0};
+                        (input.flags & CQP_BUILD_DEFINITION_CALLS) != 0,
+                        true};
     std::lock_guard guard(lease.mutex);
     auto count = static_cast<int64_t>(word_count);
     SharedContextPool::charge(lease.context.get(), count);

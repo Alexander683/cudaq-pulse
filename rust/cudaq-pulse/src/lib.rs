@@ -692,6 +692,8 @@ impl fmt::Display for Error {
                         f,
                         "kernel '{kernel}' cannot meet a timing it declares:\n  {problem}"
                     )
+                } else if let Some(problem) = error.classical_timing_diagnostic() {
+                    problem.fmt(f)
                 } else {
                     error.fmt(f)
                 }
@@ -910,7 +912,8 @@ impl Error {
                 code: ErrorCode::Timing,
             } => error
                 .declared_duration_diagnostic()
-                .map(|(_, problem)| problem),
+                .map(|(_, problem)| problem)
+                .or_else(|| error.classical_timing_diagnostic()),
             _ => None,
         }
         .into_iter()

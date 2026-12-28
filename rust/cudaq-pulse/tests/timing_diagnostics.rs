@@ -380,6 +380,92 @@ fn kernel_limit_cycles_reports_declared_duration_error() {
     assert_eq!(serde_json::json!(problems), expected["problems"]);
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn classical_deadline_reports_the_authored_submission_like_python() {
+    use cudaq_pulse::{
+        BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Target,
+        compile, kernel,
+    };
+
+    #[kernel]
+    fn fixed(tight: &ClassicalFunction) -> BuildResult<()> {
+        let mut line = readout_line(&qudit(0)?)?;
+        let result = readout(&mut line, square(100, 0.05)?)?;
+        let args = [ClassicalArgument::Measurements(&[result])];
+        let mut pending = submit_classical(tight, &args)?;
+        wait_classical(&mut pending, None)?;
+        Ok(())
+    }
+
+    #[kernel]
+    fn placed(tight: &ClassicalFunction) -> BuildResult<()> {
+        let mut line = readout_line(&runtime_qudit(0)?)?;
+        let result = readout(&mut line, square(100, 0.05)?)?;
+        let args = [ClassicalArgument::Measurements(&[result])];
+        let mut staged = submit_classical(tight, &args)?;
+        wait_classical(&mut staged, None)?;
+        Ok(())
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let mut tight = ClassicalFunction::new("tight", 1000.0);
+    tight.args = vec![ClassicalType::Bits(1)];
+    tight.results = vec![ClassicalType::Bits(1)];
+    tight.deadline_ns = Some(800.0);
+    let options = CompileOptions::default();
+    let fixed = compile(&fixed(&target, &tight).unwrap(), &options).unwrap_err();
+    let placed = compile(&placed(&target, &tight).unwrap(), &options)
+        .unwrap()
+        .lower_placed(&[], &[0])
+        .unwrap_err();
+
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["compile_classical_deadline_location"];
+    for (error, authored) in [
+        (fixed, "let mut pending = submit_classical(tight, &args)?;"),
+        (placed, "let mut staged = submit_classical(tight, &args)?;"),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::Timing);
+        assert_eq!(
+            error.error_code().map(ErrorCode::as_str),
+            expected["code"].as_str()
+        );
+        let problem = error.timing_problems().next().unwrap();
+        assert_eq!(problem.message, expected["problems"][0]["message"]);
+        let (_, python_advice) = expected["problems"][0]["fix"]
+            .as_str()
+            .unwrap()
+            .split_once(", ")
+            .unwrap();
+        assert_eq!(problem.fix, format!("raise deadline_ns, {python_advice}"));
+        let location = error.location().unwrap();
+        assert_eq!(location.file(), file!());
+        assert_eq!(
+            include_str!("timing_diagnostics.rs")
+                .lines()
+                .nth(usize::try_from(location.line() - 1).unwrap())
+                .unwrap()
+                .trim(),
+            authored,
+        );
+        assert_eq!(
+            expected["location"]["source"],
+            "tight.submit([result]).result()"
+        );
+        let raw = error.source().unwrap().source().unwrap();
+        assert!(
+            raw.downcast_ref::<NativeError>()
+                .unwrap()
+                .packed_word
+                .is_some()
+        );
+    }
+}
+
 #[test]
 fn schedule_duration_budget_matches_python() {
     let program = br#"

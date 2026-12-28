@@ -212,6 +212,20 @@ def compile_duration_budget(system):
     run.lower(system.qudits[0])
 
 
+def compile_classical_deadline_location(system):
+    @pulse.classical(max_latency_ns=1000, deadline_ns=800, name="tight")
+    def tight(bits: pulse.Bits) -> pulse.Bits:
+        return bits
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        line = get_readout_line(qudit)
+        result = readout(line, square(100, 0.05))
+        tight.submit([result]).result()
+
+    run.lower(system.qudits[0])
+
+
 def resource_constrained_schedule_block(system):
     @pulse.kernel(schedule="asap")
     def own_schedule(qudit: pulse.Qudit):
@@ -444,6 +458,7 @@ def test_dressed_layout_warning_matches_python():
         compile_minimum_pulse,
         lower_minimum_pulse_rolled,
         compile_duration_budget,
+        compile_classical_deadline_location,
         resource_constrained_schedule_block,
         flatten_schedule_block_budget,
         classical_link_slot_overflow,

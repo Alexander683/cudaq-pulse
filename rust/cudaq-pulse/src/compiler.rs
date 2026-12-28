@@ -278,6 +278,20 @@ pub enum CompileError {
 }
 
 impl CompileError {
+    fn from_schedule(
+        error: Error,
+        source_at: impl FnOnce(u64) -> Option<&'static Location<'static>>,
+    ) -> Self {
+        let location = match &error {
+            Error::Compilation {
+                error,
+                code: ErrorCode::Timing,
+            } => error.packed_word.and_then(source_at),
+            _ => None,
+        };
+        Self::Native { error, location }
+    }
+
     /// Location of the recorded Rust operation that triggered the diagnostic.
     #[doc = include_str!("python_links/CompileError/location.md")]
     pub const fn location(&self) -> Option<&'static Location<'static>> {
@@ -1298,6 +1312,7 @@ struct CompiledState {
     callback_source: Option<Arc<Module>>,
     backend_timing_source: Option<BackendTimingSource>,
     has_rolled_classical_calls: bool,
+    timing_origins: Box<[(usize, &'static Location<'static>)]>,
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
     detectors: Option<Arc<BTreeMap<i64, i64>>>,
@@ -1429,6 +1444,15 @@ struct FlattenedBlocks {
     removed: Vec<(usize, usize)>,
 }
 
+fn packed_payload_bounds(words: &[i64], offset: usize) -> (usize, usize) {
+    let length = ((words[offset] >> packed::PAYLOAD_LEN_SHIFT) & packed::PAYLOAD_LEN_MASK) as usize;
+    if length == packed::EXTENDED_PAYLOAD {
+        (offset + 2, offset + 2 + words[offset + 1] as usize)
+    } else {
+        (offset + 1, offset + 1 + length)
+    }
+}
+
 impl FlattenedBlocks {
     fn from_words(
         words: &[i64],
@@ -1441,13 +1465,7 @@ impl FlattenedBlocks {
         let mut offset = 0;
         while offset < words.len() {
             let header = words[offset];
-            let length =
-                ((header >> packed::PAYLOAD_LEN_SHIFT) & packed::PAYLOAD_LEN_MASK) as usize;
-            let (payload, end) = if length == packed::EXTENDED_PAYLOAD {
-                (offset + 2, offset + 2 + words[offset + 1] as usize)
-            } else {
-                (offset + 1, offset + 1 + length)
-            };
+            let (payload, end) = packed_payload_bounds(words, offset);
             match header & packed::OPCODE_MASK {
                 packed::OP_BLOCK_BEGIN => {
                     let name_len = words[payload + 1] as usize;
@@ -1516,6 +1534,13 @@ fn compile_recorded(
     let words = flattened
         .as_ref()
         .map_or(words, |input| input.words.as_slice());
+    let decoded_source_at = |word| {
+        source_at(
+            flattened
+                .as_ref()
+                .map_or(word, |input| input.original_offset(word)),
+        )
+    };
     let module =
         Module::from_recorded(words, &inputs, kernel.name.as_deref()).map_err(|error| {
             let Error::Native(native) = error else {
@@ -1524,13 +1549,7 @@ fn compile_recorded(
                     location: None,
                 };
             };
-            let location = native.packed_word.and_then(|word| {
-                source_at(
-                    flattened
-                        .as_ref()
-                        .map_or(word, |input| input.original_offset(word)),
-                )
-            });
+            let location = native.packed_word.and_then(decoded_source_at);
             // Python reports a rejected sigma literal as a wrong argument to
             // the kernel operation. Preserve the decoder's original code in
             // the native diagnostic for callers that inspect the error chain.
@@ -1646,9 +1665,30 @@ fn compile_recorded(
             options.check_program_limits,
             kernel.target,
             controller_limits.as_ref(),
-        )?;
+        )
+        .map_err(|error| {
+            // A loaded calibration can contribute operations from its own
+            // packed stream. Its offsets do not identify sites in this kernel.
+            CompileError::from_schedule(error, |word| {
+                (!kernel.has_definition_calls)
+                    .then(|| decoded_source_at(word))
+                    .flatten()
+            })
+        })?;
         passes_finished.elapsed()
     };
+    let mut timing_origins = Vec::new();
+    if specialize && kernel.has_classical_timing_limits && !kernel.has_definition_calls {
+        let mut offset = 0;
+        while offset < words.len() {
+            if words[offset] & packed::OPCODE_MASK == packed::OP_CLASSICAL_SUBMIT
+                && let Some(location) = decoded_source_at(offset as u64)
+            {
+                timing_origins.push((offset, location));
+            }
+            offset = packed_payload_bounds(words, offset).1;
+        }
+    }
     let metrics = CompileMetrics {
         op_count: kernel.op_count,
         parameter_count: parameters.len(),
@@ -1659,6 +1699,7 @@ fn compile_recorded(
         callback_source,
         backend_timing_source,
         has_rolled_classical_calls: kernel.has_rolled_classical_calls,
+        timing_origins: timing_origins.into_boxed_slice(),
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
@@ -2169,7 +2210,17 @@ impl CompiledKernel {
                 &self.call_target.target,
                 self.state.controller_limits.as_ref(),
                 self.state.has_rolled_classical_calls,
-            )?;
+            )
+            .map_err(|error| {
+                CompileError::from_schedule(error, |word| {
+                    let index = usize::try_from(word).ok()?;
+                    let sites = &self.state.timing_origins;
+                    let at = sites
+                        .binary_search_by_key(&index, |(offset, _)| *offset)
+                        .ok()?;
+                    Some(sites[at].1)
+                })
+            })?;
             ConcreteSchedule {
                 module: Arc::new(module),
                 callback_source,

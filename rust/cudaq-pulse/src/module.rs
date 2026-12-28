@@ -99,6 +99,14 @@ impl NativeError {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
     }
 
+    pub(crate) fn classical_timing_diagnostic(&self) -> Option<TimingProblem<'_>> {
+        let diagnostic = self.single_diagnostic("pulse scheduling failed")?;
+        let (message, fix) = diagnostic.split_once("; ")?;
+        let (_, reason) = message.strip_prefix('\'')?.split_once("' cannot ")?;
+        (reason.starts_with("meet its deadline:") || reason.starts_with("react in time:"))
+            .then_some(TimingProblem { message, fix })
+    }
+
     fn program_limit_error(self) -> Error {
         const ALIGNMENT_ADVICE: &str = "; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to ";
         if self.status != sys::CQP_ERR_CONTROLLER_LIMIT || self.code != sys::CQP_CODE_LIMIT_EXCEEDED
@@ -138,7 +146,9 @@ impl NativeError {
              their own schedule yet; drop schedule= from the called kernels, or flatten them \
              with flatten_schedules=True";
         let diagnostic = self.single_diagnostic("pulse scheduling failed")?;
-        if Self::declared_duration_details(diagnostic).is_some() {
+        if Self::declared_duration_details(diagnostic).is_some()
+            || self.classical_timing_diagnostic().is_some()
+        {
             Some(crate::ErrorCode::Timing)
         } else if diagnostic == RESOURCE_CONSTRAINED_BLOCK {
             Some(crate::ErrorCode::ScheduleBlock)
