@@ -329,6 +329,7 @@ fn lower_entry(
             placed: placed.map(|module| PlacedCalls {
                 module: Arc::new(module),
                 definitions: BTreeMap::new(),
+                op_count: metrics.op_count,
             }),
         },
     ))
@@ -454,6 +455,7 @@ struct ReadSource {
 struct PlacedCalls {
     module: Arc<Module>,
     definitions: BTreeMap<String, String>,
+    op_count: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -717,7 +719,9 @@ impl Scheduled {
                     source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
-                rebound.metrics.op_count = concrete.root_operation_count()?;
+                // The placed swap checks the ordered timed operations of
+                // each replacement callee before reusing the schedule.
+                rebound.metrics.op_count = placed.op_count;
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return Ok(rebound);
@@ -794,6 +798,10 @@ mod tests {
         let rebound = original.rebind_definitions(&[("cx", &same)]).unwrap();
         assert!(Arc::ptr_eq(placement(&original), placement(&rebound)));
         assert_eq!(original.events(100).unwrap(), rebound.events(100).unwrap());
+        assert_eq!(
+            rebound.metrics().op_count,
+            rebound.module.root_operation_count().unwrap()
+        );
 
         let export = crate::export::ExportOptions::new("perf-gate", &target);
         let reverted = rebound.rebind_definitions(&[("cx", definition)]).unwrap();
