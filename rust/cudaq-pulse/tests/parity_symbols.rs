@@ -175,11 +175,13 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::Event::operation;
     let _ = cudaq_pulse::Event::qudit;
     let _ = cudaq_pulse::Event::start;
+    let _ = cudaq_pulse::GenericSchedule::bind;
     let _ = cudaq_pulse::Pulse::waveform;
     let _ = cudaq_pulse::Scheduled::carriers;
     let _ = cudaq_pulse::Scheduled::classical_report;
     let _ = cudaq_pulse::Scheduled::export_emulator;
     let _ = cudaq_pulse::Scheduled::export_v2;
+    let _ = cudaq_pulse::Scheduled::generic;
     let _ = cudaq_pulse::Scheduled::latest_end_cycles;
     let _ = cudaq_pulse::Scheduled::rebind;
     let _ = cudaq_pulse::Scheduled::rebind_definitions;

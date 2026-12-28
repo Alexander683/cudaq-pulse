@@ -328,6 +328,70 @@ fn rebind_compiled_values_matches_fresh_lowering() {
 }
 
 #[test]
+fn generic_bind_retains_runtime_carriers_and_argument_order() {
+    use cudaq_pulse::LoadValue;
+
+    #[kernel]
+    fn drive_with_duration() -> BuildResult<()> {
+        let length = Param::<i64>::new(0, "length");
+        let amplitude = Param::<f64>::new(1, "amplitude");
+        let qudit = runtime_qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let waveform = square(length.expr(), amplitude.expr())?;
+        drive(&mut line, waveform)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = drive_with_duration(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let original = compiled
+        .lower_placed(&[Argument::Integer(20), Argument::Float(0.125)], &[3])
+        .unwrap();
+    let fresh = compiled
+        .lower_placed(&[Argument::Integer(32), Argument::Float(0.25)], &[3])
+        .unwrap();
+    let generic = original.generic();
+    assert_eq!(generic.parameters(), ["length", "amplitude"]);
+    assert_eq!(generic.mlir().unwrap(), compiled.mlir().unwrap());
+    drop(compiled);
+    let rebound = generic
+        .bind(&[LoadValue::Integer(32), LoadValue::Float(0.25)])
+        .unwrap();
+    assert_eq!(rebound.carriers(), [3]);
+    assert_eq!(rebound.generic().parameters(), generic.parameters());
+    assert_eq!(
+        rebound.mlir(IrLevel::Pulse).unwrap(),
+        fresh.mlir(IrLevel::Pulse).unwrap()
+    );
+    assert_eq!(original.duration_cycles().unwrap(), 20);
+    assert_eq!(rebound.duration_cycles().unwrap(), 32);
+    assert_eq!(
+        original.bind(&[]).unwrap().mlir(IrLevel::Pulse).unwrap(),
+        original.mlir(IrLevel::Pulse).unwrap()
+    );
+    assert_eq!(
+        original.bind(&[LoadValue::Float(0.25)]).unwrap_err().kind(),
+        ErrorKind::InvalidType
+    );
+    assert_eq!(
+        generic.bind(&[]).unwrap_err().kind(),
+        ErrorKind::InvalidType
+    );
+    assert_eq!(
+        generic
+            .bind(&[LoadValue::Integer(32), LoadValue::Float(f64::NAN)])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidValue
+    );
+    assert!(
+        original
+            .rebind(&[("amplitude", LoadValue::Float(0.25))])
+            .is_err()
+    );
+}
+
+#[test]
 fn specialization_fuses_two_drives_using_the_same_square() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]
