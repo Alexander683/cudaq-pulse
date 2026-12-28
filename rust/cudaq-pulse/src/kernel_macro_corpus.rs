@@ -1955,7 +1955,7 @@ fn counted_loops_follow_the_python_trace_threshold() -> BuildResult<()> {
 fn refocus_rounds(line: &mut pulse::DriveLine, waveform: pulse::Waveform, rounds: usize) {
     for _ in 0..rounds {
         drive(line, waveform)?;
-        wait(line, 200)?;
+        wait(&mut *line, 200)?;
     }
 }
 
