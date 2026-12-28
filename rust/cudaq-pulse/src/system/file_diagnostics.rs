@@ -104,7 +104,7 @@ pub(super) fn read(
     let document: Value =
         serde_json::from_str(&text).map_err(|error| syntax_error(path, &text, error))?;
     let problems = if !document.is_object() {
-        let kind = match document {
+        let kind = match &document {
             Value::Array(_) => "list",
             Value::String(_) => "str",
             Value::Bool(_) => "bool",
