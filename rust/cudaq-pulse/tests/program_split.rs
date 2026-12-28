@@ -12,9 +12,22 @@ use cudaq_pulse::{
     export::ExportOptions,
     kernel, load,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
+
+#[derive(Deserialize)]
+struct PythonSplit {
+    starts: Vec<i64>,
+    whole: Vec<(i64, i64)>,
+    pieces: Vec<Vec<(i64, i64)>>,
+    gap_ns: f64,
+}
+
+fn python_reference() -> PythonSplit {
+    serde_json::from_str(include_str!("../../../tests/parity/program_split.json")).unwrap()
+}
 
 #[kernel]
 fn rounds() -> BuildResult<()> {
@@ -48,6 +61,7 @@ fn plays(program: &cudaq_pulse::Scheduled, target: &Target, shift: i64) -> Vec<(
 
 #[test]
 fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
+    let expected = python_reference();
     let target = Target::from_json(TARGET).unwrap();
     let kernel = rounds(&target).unwrap();
     let full = compile(&kernel, &CompileOptions::default())
@@ -64,8 +78,10 @@ fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
     assert_eq!(full.program_starts(), [0]);
     assert_eq!(full.programs().len(), 1);
     assert!(full.with_program_cuts(&[4], &shot).is_err());
-    let split = full.with_program_cuts(&[32, 64], &shot).unwrap();
-    assert_eq!(split.program_starts(), [0, 32, 64]);
+    let split = full
+        .with_program_cuts(&expected.starts[1..], &shot)
+        .unwrap();
+    assert_eq!(split.program_starts(), expected.starts);
     let stitched = split
         .programs()
         .iter()
@@ -76,17 +92,24 @@ fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
         })
         .collect::<Vec<_>>();
     assert_eq!(stitched, plays(&full, &target, 0));
+    assert_eq!(stitched, expected.whole);
+    let local: Vec<_> = split
+        .programs()
+        .iter()
+        .map(|piece| plays(piece, &target, 0))
+        .collect();
+    assert_eq!(local, expected.pieces);
     let options = ShotTimingOptions::default();
     let difference = split.shot_duration(&options).unwrap().as_nanoseconds()
         - full.shot_duration(&options).unwrap().as_nanoseconds();
-    assert_eq!(difference, 4000.0);
+    assert_eq!(difference, expected.gap_ns);
 }
 
 #[test]
 fn undersized_line_splits_on_legal_round_boundaries() {
     let mut record: Value = serde_json::from_str(TARGET).unwrap();
     let controller = &mut record["control_system"]["controllers"][0];
-    controller["limits"]["supports"] = json!(["drive", "wait", "sync"]);
+    controller["limits"]["supports"] = json!(["play", "wait", "sync"]);
     controller["limits"]["max_line_instructions"] = json!({"drive": 4});
     controller["shot"] =
         json!({"programs_per_shot": 3, "program_gap": 2000.0, "tones_across_programs": "continue"});
@@ -96,7 +119,7 @@ fn undersized_line_splits_on_legal_round_boundaries() {
         .unwrap()
         .lower(&[])
         .unwrap();
-    assert_eq!(result.program_starts(), [0, 32, 64]);
+    assert_eq!(result.program_starts(), python_reference().starts);
     let stitched = result
         .programs()
         .iter()
@@ -110,7 +133,7 @@ fn undersized_line_splits_on_legal_round_boundaries() {
 fn an_insufficient_shot_budget_reports_the_line_and_round_demand() {
     let mut record: Value = serde_json::from_str(TARGET).unwrap();
     let controller = &mut record["control_system"]["controllers"][0];
-    controller["limits"]["supports"] = json!(["drive", "wait", "sync"]);
+    controller["limits"]["supports"] = json!(["play", "wait", "sync"]);
     controller["limits"]["max_line_instructions"] = json!({"drive": 4});
     controller["shot"] =
         json!({"programs_per_shot": 2, "program_gap": 2000.0, "tones_across_programs": "continue"});
