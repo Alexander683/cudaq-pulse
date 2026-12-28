@@ -1118,7 +1118,14 @@ impl KernelBuilder<'_> {
         duration: impl Into<Duration>,
         amplitude: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        self.square_complex(duration, amplitude, 0.0)
+        let duration = duration.into();
+        self.warn_duration("square", "duration", &duration);
+        self.waveform(
+            packed::write_wf_square,
+            duration,
+            &[amplitude.into()],
+            &[bits(0.0)],
+        )
     }
 
     /// Create a square waveform of the given duration with real and imaginary amplitudes.
