@@ -42,7 +42,8 @@ pub(crate) use ensemble::Sampler;
 pub use ensemble::{
     Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Dephasing,
     ExpectationStatistics, ExpectationWeight, Measurement, ReadoutAssignment, SimOptions,
-    SimulationBackend, SimulationResult, SweepResult, simulate, simulate_sweep,
+    SimulationBackend, SimulationIntegrator, SimulationResult, SweepResult, simulate,
+    simulate_sweep,
 };
 pub use gate_frames::gate_reference_turns;
 pub use gate_result::{

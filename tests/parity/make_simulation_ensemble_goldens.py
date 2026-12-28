@@ -5,6 +5,7 @@
 
 import json
 import math
+import warnings
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -84,7 +85,9 @@ def option_results():
     program = delayed_readout.lower(SYSTEM.qudits[0])
     state = [math.sqrt(0.25), 1j * math.sqrt(0.75)]
     mixed = [[0.25, 0, 0], [0, 0.5, 0], [0, 0, 0.25]]
-    common = dict(levels=2, initial_state=state, shots_count=1, seed=17, dt_ns=0.05)
+    common = dict(
+        levels=2, initial_state=state, shots_count=1, seed=17, dt_ns=0.05, integrator="rk4"
+    )
     return {
         "exact": pulse.simulate(program, branches="all", **common),
         "sampled": pulse.simulate(program, branches="sampled", **common),
@@ -315,6 +318,23 @@ def target_dynamics_oracle():
         dt_ns=0.005,
     )
     results.update(transition_results)
+    warning_messages = {}
+    for name, program, state, step in (
+        (
+            "coarse_ladder",
+            wait_one.lower(transition_systems["chain"].qudits[0]),
+            [0.5, 0.5j, -0.5, -0.5j],
+            0.25,
+        ),
+        ("coarse_exchange", pair, pair_state, 8.0),
+    ):
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always", pulse.PulseWarning)
+            results[name] = pulse.simulate(program, initial_state=state, dt_ns=step)
+        (message,) = [
+            str(item.message) for item in raised if isinstance(item.message, pulse.PulseWarning)
+        ]
+        warning_messages[name] = message
     missing_echo = {}
     for name, system in (
         ("dressed", dressed),
@@ -339,6 +359,7 @@ def target_dynamics_oracle():
             for name, result in results.items()
         },
         "missing_echo": missing_echo,
+        "coarse_step_warnings": warning_messages,
     }
 
 

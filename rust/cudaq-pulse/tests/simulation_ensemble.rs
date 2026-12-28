@@ -5,7 +5,7 @@ use cudaq_pulse::{
     BuildResult, CompileOptions, ErrorKind, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, Complex64, CpuProgramOptions, ReadoutAssignment, SimOptions,
-        SimulationResult, qubit_gate_metrics, simulate,
+        SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
     },
 };
 use serde::Deserialize;
@@ -464,6 +464,7 @@ fn simulation_options_match_python() {
         branches: BranchCoverage::All,
         shots_count: Some(1),
         seed: Some(17),
+        integrator: Some(SimulationIntegrator::Rk4),
         ..common
     };
     let exact = simulate(&program, &exact_options).unwrap();
@@ -477,6 +478,47 @@ fn simulation_options_match_python() {
             .any(|branch| branch.levels == exact_records[0]),
         "{exact_records:?}"
     );
+    for (integrator, name) in [
+        (SimulationIntegrator::Rk1, "rk1"),
+        (SimulationIntegrator::Rk2, "rk2"),
+        (SimulationIntegrator::Magnus, "magnus"),
+        (SimulationIntegrator::CrankNicolson, "crank_nicolson"),
+    ] {
+        let error = simulate(
+            &program,
+            &SimOptions {
+                integrator: Some(integrator),
+                ..exact_options
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("integrator='{name}' is for backend='gpu'"))
+        );
+    }
+    for branches in [BranchCoverage::All, BranchCoverage::Sampled] {
+        let replay = |seed| {
+            simulate(
+                &program,
+                &SimOptions {
+                    branches,
+                    shots_count: Some(32),
+                    seed: Some(seed),
+                    ..exact_options
+                },
+            )
+            .unwrap()
+            .records
+            .unwrap()
+        };
+        let first = replay(0);
+        let last = replay(u64::MAX);
+        assert_eq!(first, replay(0));
+        assert_eq!(last, replay(u64::MAX));
+        assert_ne!(first, last);
+    }
 
     let sampled = simulate(
         &program,
@@ -579,6 +621,27 @@ fn simulation_options_match_python() {
         Complex64::default(),
     ];
     let invalid = [
+        (
+            SimOptions {
+                dt_ns: Some(0.0),
+                ..common
+            },
+            "dt_ns must be finite and positive",
+        ),
+        (
+            SimOptions {
+                dt_ns: Some(f64::NAN),
+                ..common
+            },
+            "dt_ns must be finite and positive",
+        ),
+        (
+            SimOptions {
+                dt_ns: Some(f64::INFINITY),
+                ..common
+            },
+            "dt_ns must be finite and positive",
+        ),
         (
             SimOptions {
                 shots_count: Some(0),
@@ -721,6 +784,7 @@ struct TargetDynamicsFixture {
     systems: std::collections::BTreeMap<String, serde_json::Value>,
     cases: std::collections::BTreeMap<String, DefaultsCase>,
     missing_echo: std::collections::BTreeMap<String, String>,
+    coarse_step_warnings: std::collections::BTreeMap<String, String>,
 }
 
 #[test]
@@ -862,6 +926,83 @@ fn bare_simulation_target_dynamics_matches_python() {
         let case = &fixture.cases[name];
         assert_eq!(result.qudits, case.qudits, "{name}");
         check_simulation_options(&result, &case.options);
+    }
+}
+
+#[test]
+fn explicit_timestep_warnings_match_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = |name: &str| {
+        QuantumSystem::from_dict(&fixture.systems[name])
+            .unwrap()
+            .target()
+            .unwrap()
+    };
+    #[kernel]
+    fn wait_one() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        wait(&mut line, 32)
+    }
+    #[kernel]
+    fn wait_pair() -> BuildResult<()> {
+        let high = qudit(1)?;
+        let low = qudit(0)?;
+        let mut high_line = drive_line(&high)?;
+        let mut low_line = drive_line(&low)?;
+        wait(&mut high_line, 32)?;
+        wait(&mut low_line, 32)
+    }
+    let compile_options = CompileOptions::default();
+    let ladder = compile(&wait_one(&target("chain")).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let exchange = compile(&wait_pair(&target("bare")).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let ladder_state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, -0.5),
+    ];
+    let exchange_state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+    ];
+    for (name, program, state, dt_ns) in [
+        ("coarse_ladder", &ladder, &ladder_state, 0.25),
+        ("coarse_exchange", &exchange, &exchange_state, 8.0),
+    ] {
+        let options = SimOptions {
+            initial_state_vector: Some(state),
+            dt_ns: Some(dt_ns),
+            ..SimOptions::default()
+        };
+        let result = simulate(program, &options).unwrap();
+        check_simulation_options(&result, &fixture.cases[name].options);
+        assert_eq!(
+            result.coarse_step_warning().unwrap().to_string(),
+            fixture.coarse_step_warnings[name]
+        );
+        let fine = simulate(
+            program,
+            &SimOptions {
+                dt_ns: Some(0.005),
+                ..options
+            },
+        )
+        .unwrap();
+        assert!(fine.coarse_step_warning().is_none());
     }
 }
 

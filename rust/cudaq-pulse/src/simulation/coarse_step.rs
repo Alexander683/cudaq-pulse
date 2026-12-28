@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use super::CpuProgramOptions;
 use crate::{formatting::PythonGeneral, system::ResidualZZ};
 
 const STEPS_PER_PERIOD: u32 = 20;
@@ -20,6 +21,75 @@ impl fmt::Display for CoarseStepWarning {
 }
 
 impl CoarseStepWarning {
+    pub(super) fn oscillator(
+        dt_ns: f64,
+        clock_ghz: f64,
+        options: &CpuProgramOptions<'_>,
+        compiled_frequencies: &[f64],
+    ) -> Option<Self> {
+        let mut fastest = None;
+        for &carrier in options.modes {
+            let index = carrier as usize;
+            let count = options.level_counts.get(index).copied().unwrap_or(2);
+            if count < 3 {
+                continue;
+            }
+            let alpha = options.anharmonicity_hz.get(index).copied().unwrap_or(0.0);
+            let high = (count - 1) as f64;
+            let spread = alpha.abs() * high * (high - 1.0) / 2.0;
+            keep_fastest(&mut fastest, spread, Source::Ladder(carrier, count));
+        }
+        let frequencies = if options.qudit_frequency_hz.is_empty() {
+            compiled_frequencies
+        } else {
+            options.qudit_frequency_hz
+        };
+        for coupling in options.couplings {
+            let [left, right] = coupling.qudits;
+            if !options.modes.contains(&left) || !options.modes.contains(&right) {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (
+                frequencies.get(left as usize),
+                frequencies.get(right as usize),
+            ) {
+                keep_fastest(&mut fastest, (a - b).abs(), Source::Exchange(left, right));
+            }
+        }
+        let (hz, source) = fastest.filter(|(hz, _)| hz * dt_ns > MAX_HZ_NS)?;
+        let frequency = if hz >= 1e9 {
+            format!("{:.4} GHz", PythonGeneral(hz / 1e9))
+        } else {
+            format!("{:.4} MHz", PythonGeneral(hz / 1e6))
+        };
+        let cause = match source {
+            Source::Ladder(carrier, count) => format!(
+                "qudit {carrier} has {count} levels, and in its frame the coherence of levels \
+                 0 and {} turns at {frequency}",
+                count - 1
+            ),
+            Source::Exchange(a, b) => format!(
+                "the exchange coupling of qudits {a} and {b} turns at their detuning, {frequency}"
+            ),
+        };
+        let step = PythonGeneral(dt_ns);
+        let per_period = PythonGeneral(1e9 / (hz * dt_ns));
+        let cycle = clock_ghz.recip();
+        let bound = 1e9 / STEPS_PER_PERIOD as f64 / hz;
+        let suggestion = suggested_step(cycle, bound).map_or_else(
+            || "Leave dt_ns out.".to_owned(),
+            |(dt, steps)| format!(
+                "Pass dt_ns={dt} or less ({steps} steps per {} ns clock cycle keep pulse edges on the step grid).",
+                PythonGeneral(cycle)
+            ),
+        );
+        Some(Self(format!(
+            "simulate(dt_ns={step}): {cause}, so a step of {step} ns takes {per_period:.3} steps \
+             per period of it. A fixed-step integrator damps and dephases what it resolves with \
+             fewer than {STEPS_PER_PERIOD} steps per period, so the result may be wrong. {suggestion}"
+        )))
+    }
+
     pub(super) fn neutral_atom(
         dt_ns: f64,
         clock_ghz: f64,
@@ -67,6 +137,17 @@ impl CoarseStepWarning {
              and dephases what it resolves with fewer than {STEPS_PER_PERIOD} steps per period, \
              so the result may be wrong. {suggestion}"
         )))
+    }
+}
+
+enum Source {
+    Ladder(i64, i64),
+    Exchange(i64, i64),
+}
+
+fn keep_fastest(fastest: &mut Option<(f64, Source)>, hz: f64, source: Source) {
+    if hz.is_finite() && fastest.as_ref().is_none_or(|(current, _)| hz > *current) {
+        *fastest = Some((hz, source));
     }
 }
 
