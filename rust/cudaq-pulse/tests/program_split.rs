@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
+
 use cudaq_pulse::{
-    BuildResult, CompileOptions, LoopMode, Target, compile,
+    BuildResult, CompileOptions, LoadOptions, LoopMode, Target,
+    backends::{Backend, BackendError, FlatProgram},
+    compile,
     compiler::ShotTimingOptions,
     controller::{Shot, ShotOptions, ShotTones},
     export::ExportOptions,
-    kernel,
+    kernel, load,
 };
 use serde_json::{Value, json};
 
@@ -100,4 +104,100 @@ fn undersized_line_splits_on_legal_round_boundaries() {
         .flat_map(|(piece, &start)| plays(piece, &target, start))
         .collect::<Vec<_>>();
     assert_eq!(stitched, plays(&result, &target, 0));
+}
+
+struct TwoInstructionsPerDrive;
+
+impl Backend for TwoInstructionsPerDrive {
+    type Artifact = ();
+    type Output = ();
+
+    fn name(&self) -> &str {
+        "two-instructions-per-drive"
+    }
+
+    fn control_system(&self) -> Value {
+        json!({})
+    }
+
+    fn emit(&self, _: &FlatProgram) -> Result<(), BackendError> {
+        unreachable!("the splitter does not emit hardware instructions")
+    }
+
+    fn run(&self, _: &(), _: usize) -> Result<(), BackendError> {
+        unreachable!("the splitter does not run hardware")
+    }
+
+    fn count_instructions(
+        &self,
+        program: &FlatProgram,
+    ) -> Result<Option<BTreeMap<i64, u64>>, BackendError> {
+        let mut counts = BTreeMap::new();
+        for event in &program.events {
+            if event.kind == "drive"
+                && let Some(line) = event.line
+            {
+                *counts.entry(line).or_default() += 2;
+            }
+        }
+        Ok(Some(counts))
+    }
+}
+
+#[test]
+fn backend_native_budget_drives_the_split_search() {
+    let mut record: Value = serde_json::from_str(TARGET).unwrap();
+    let controller = &mut record["control_system"]["controllers"][0];
+    // With native retained loop instruction counts the original program fits.
+    controller["limits"]["max_line_instructions"] = json!({"drive": 4});
+    controller["shot"] =
+        json!({"programs_per_shot": 3, "program_gap": 2000.0, "tones_across_programs": "continue"});
+    let target = Target::from_json(record.to_string()).unwrap();
+    let kernel = rounds(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    assert_eq!(compiled.lower(&[]).unwrap().program_starts(), [0]);
+    let split = compiled
+        .lower_placed_with_backend(&[], &[], 0, &TwoInstructionsPerDrive)
+        .unwrap();
+    assert_eq!(split.program_starts(), [0, 32, 64]);
+}
+
+#[test]
+fn loaded_timing_can_be_split_without_rescheduling() {
+    let mlir = br#"module {
+      func.func @shot(%q: !pulse.qudit) attributes {
+          pulse.schedule_state = #pulse.schedule_state<timed>} {
+        %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+        %duration = arith.constant 16 : i64
+        %amplitude = arith.constant 0.1 : f64
+        %zero = arith.constant 0.0 : f64
+        %wave = pulse.square %duration, %amplitude, %zero : i64, f64, f64 -> !pulse.waveform
+        %d1, %t1 = pulse.drive %d, %wave, %t <{duration_cycles = 16 : i64, start_cycles = 0 : i64}> :
+            !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+        %d2, %t2 = pulse.drive %d1, %wave, %t1 <{duration_cycles = 16 : i64, start_cycles = 24 : i64}> :
+            !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+        return
+      }
+    }"#;
+    let mut record: Value = serde_json::from_str(TARGET).unwrap();
+    let controller = &mut record["control_system"]["controllers"][0];
+    controller["limits"]["max_line_instructions"] = json!({"drive": 1});
+    controller["shot"] =
+        json!({"programs_per_shot": 2, "program_gap": 2000.0, "tones_across_programs": "continue"});
+    let target = Target::from_json(record.to_string()).unwrap();
+    let loaded = load(
+        mlir,
+        &target,
+        &[0],
+        &LoadOptions::new("shot", target.clock_ghz(), 1),
+    )
+    .unwrap();
+    assert_eq!(loaded.program_starts(), [0, 16]);
+    let pieces = loaded
+        .programs()
+        .iter()
+        .zip(loaded.program_starts())
+        .flat_map(|(piece, &start)| plays(piece, &target, start))
+        .collect::<Vec<_>>();
+    assert_eq!(pieces, [(0, 16), (24, 16)]);
 }
