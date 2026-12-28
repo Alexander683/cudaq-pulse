@@ -968,6 +968,7 @@ impl ScheduleTarget {
         program_qudits: ProgramQudits,
         uses_float_duration: bool,
         reused_trace_for_line_delays: bool,
+        placed_binding: Option<Arc<CompiledState>>,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -984,7 +985,7 @@ impl ScheduleTarget {
             uses_float_duration,
             reused_trace_for_line_delays,
             split_programs: None,
-            placed_binding: None,
+            placed_binding,
         })
     }
 }
@@ -1021,7 +1022,6 @@ struct CompiledState {
     schedule: ScheduleOptions<'static>,
     clock_ghz: f64,
     detectors: Option<Arc<BTreeMap<i64, i64>>>,
-    target: Arc<ScheduleTarget>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
     acquisition_timing: AcquisitionTiming,
@@ -1265,14 +1265,6 @@ pub fn compile(
         schedule,
         clock_ghz: kernel.target.clock_ghz(),
         detectors: kernel.target.single_controller_detectors().map(Arc::new),
-        target: ScheduleTarget::new(
-            kernel.target,
-            kernel.random_indices.clone(),
-            kernel.timing_break_sources.clone(),
-            kernel.program_qudits.clone(),
-            kernel.uses_float_duration,
-            kernel.reused_trace_for_line_delays,
-        ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
         acquisition_timing: kernel.target.acquisition_timing.clone(),
@@ -1296,15 +1288,19 @@ pub fn compile(
         controller_limits,
         cache: Mutex::default(),
     });
-    let call_target = if state.runtime_qudits.is_some() && !state.parameters.is_empty() {
-        // A placed call already keeps this target alive. Share its binding
-        // source with the target, outside the compiled state's own cache.
-        let mut target = (*state.target).clone();
-        target.placed_binding = Some(Arc::clone(&state));
-        Arc::new(target)
-    } else {
-        Arc::clone(&state.target)
-    };
+    // A placed call already keeps its target alive. Share its binding source
+    // with that target, outside the compiled state's own cache.
+    let placed_binding = (state.runtime_qudits.is_some() && !state.parameters.is_empty())
+        .then(|| Arc::clone(&state));
+    let call_target = ScheduleTarget::new(
+        kernel.target,
+        kernel.random_indices.clone(),
+        kernel.timing_break_sources.clone(),
+        kernel.program_qudits.clone(),
+        kernel.uses_float_duration,
+        kernel.reused_trace_for_line_delays,
+        placed_binding,
+    );
     Ok(CompiledKernel {
         state,
         metrics,
@@ -1569,7 +1565,7 @@ impl CompiledKernel {
         arguments: &[Argument],
         carriers: &[i64],
     ) -> Result<Scheduled, CompileError> {
-        if self.state.check_program_limits && self.state.target.target.has_instruction_limits() {
+        if self.state.check_program_limits && self.call_target.target.has_instruction_limits() {
             return Ok(self
                 .lower_placed_unchecked(arguments, carriers)?
                 .apply_instruction_limits()?);
@@ -1608,7 +1604,7 @@ impl CompiledKernel {
                 schedule: self.state.schedule,
                 clock_ghz: self.state.clock_ghz,
                 detectors: self.state.detectors.clone(),
-                target: Arc::clone(&self.state.target),
+                target: Arc::clone(&self.call_target),
                 cpu_only_model: self.state.cpu_only_model,
                 system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
                 acquisition_timing: self.state.acquisition_timing.clone(),

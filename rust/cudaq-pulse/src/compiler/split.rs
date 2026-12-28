@@ -81,7 +81,7 @@ impl WindowCutter<'_> {
         let mut piece = self.program.clone();
         piece.module = Arc::new(module);
         piece.loaded = None;
-        piece.compiled_binding = None;
+        piece.clear_compiled_binding();
         piece.callback_source = None;
         Ok(piece)
     }
