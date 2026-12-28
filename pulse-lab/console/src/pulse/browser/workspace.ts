@@ -6,7 +6,7 @@ import type { RecordedSourceInput } from "../../components/controller/recordedTy
 import { PulseRpcError, workspaceId } from "../rpc";
 import { runEngine, type EnginePoint, type EngineRequest } from "./engine";
 import { BrowserStore } from "./storage";
-import { analyzePoints } from "./analysis";
+import { analyzePoints, requireRabiAmplitudeAxis } from "./analysis";
 import { assistantPrompt, editPulse, editSweep, isPulseEdit } from "./assistant";
 import { linearAreaDrives } from "./gaussianArea";
 import { compositionControls } from "./compositionControls";
@@ -15,8 +15,8 @@ import { decodeShare, portableExperiment } from "./portable";
 import { compositionExtension } from "../../components/topology/controlComposition";
 import { parseTargetProfile, parseVisualChannels } from "../../components/topology/workspaceHardware";
 import type { WorkspaceEntry } from "../Workspace";
-import { readWorkspaceBundle, workspaceFormat } from "../workspaceTransfer";
-import { validateIqRecording, type IqRecording } from "../recordedIq";
+import { isWorkspacePath, readWorkspaceBundle, workspaceFormat, type WorkspaceRecord } from "../workspaceTransfer";
+import { decodeIqSamples, validateIqRecording, type IqRecording } from "../recordedIq";
 import {
   browserVisualCatalog, emitGraph, encodeGraph, graphExtension, matchingVisualLink, parseGraph, sourceLinkPath,
   unifiedVisualDiff, visualLink, type VisualEmission, type VisualLink,
@@ -35,7 +35,7 @@ const catalog = [
       "experiments/browser-classical-reset.lab.json", "routines/classical-reset.mlir",
       "experiments/browser-classical-wait.lab.json", "routines/classical-wait.mlir",
       "experiments/browser-visual-wait.lab.json", "routines/visual_adaptive_delay.pulse.json"], directory: "",
-    deviceFiles: ["surface17-system.json", "surface17-target.json", "surface17-d1-target.json"],
+    deviceFiles: ["surface17-system.json", "surface17-target.json", "surface17-d1-system.json", "surface17-d1-target.json"],
     sdkRoutines: ["transmon-drive", "transmon-ramsey"] },
   { id: "neutral-atoms", name: "Neutral Atoms", root: "browser/neutral-atoms", starter: "neutral-atoms",
     description: "Explore a 16-site atom chain and sweep a laser pulse on one site.", experiment: "Rydberg chain Rabi sweep · Pulse Builder",
@@ -57,6 +57,12 @@ const starter = workspaceId === null ? catalog[0] : catalog.find(project => proj
 const registry = new BrowserStore();
 const store = starter === catalog[0] ? registry : new BrowserStore(workspaceId ?? undefined);
 const active = new Map<string, AbortController>();
+const runLock = (id: string) => `cudaq-pulse-lab:${import.meta.env.BASE_URL}:${id}`;
+const cancellations = typeof BroadcastChannel === "function"
+  ? new BroadcastChannel(runLock("cancellations")) : undefined;
+if (cancellations) cancellations.onmessage = ({ data }) => {
+  if (typeof data === "string") active.get(data)?.abort();
+};
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 interface SourceFile {
@@ -90,6 +96,7 @@ interface UserWorkspace extends WorkspaceEntry {
 
 interface BrowserPoint extends EnginePoint {
   index: number;
+  point: Record<string, unknown>;
   display_point: Record<string, AxisValue>;
 }
 
@@ -142,8 +149,7 @@ function calibrationOptions(value: unknown, label: string): Record<string, unkno
 }
 
 function projectPath(path: unknown): string {
-  if (typeof path !== "string" || path.includes("\\") || path.includes("\0") ||
-      path.split("/").some(part => !part || part.startsWith("."))) fail("Choose a project-relative file path.");
+  if (!isWorkspacePath(path)) fail("Choose a project-relative file path.");
   return path;
 }
 
@@ -153,6 +159,7 @@ async function revision(text: string) {
 }
 
 async function file(path: string, text: string): Promise<SourceFile> {
+  if (text.includes("\0") || /\p{Surrogate}/u.test(text)) fail("Workspace files must contain readable UTF-8 text.");
   if (bytes(text).byteLength > 2 * 1024 * 1024) fail("Workspace files can contain at most 2 MiB.", "too_large");
   return { path, text, revision: await revision(text) };
 }
@@ -175,7 +182,7 @@ async function capturedSources(value: unknown): Promise<SourceFile[]> {
   const inputs = value.map(item => {
     const input = calibrationOptions(item, "Captured source");
     const path = projectPath(input.path);
-    if (/[\x00-\x1f\x7f]/.test(path) || bytes(path).byteLength > 512 || /\p{Surrogate}/u.test(path)) {
+    if (path.includes(String.fromCharCode(127)) || bytes(path).byteLength > 512) {
       fail("Captured sources require a readable project-relative path.");
     }
     if (paths.has(path)) fail(`Duplicate captured source: ${path}.`);
@@ -196,6 +203,7 @@ async function capturedSources(value: unknown): Promise<SourceFile[]> {
 }
 
 let seeded: Promise<void> | undefined;
+const unavailableStarterFiles = new Set<string>();
 let sharedOpening: { link: string; result: Promise<{ shared?: string; share_error?: string }> } | undefined;
 
 function seed() {
@@ -210,13 +218,25 @@ function seed() {
         asset: `sdk-sources/${starter.starter}/${name}.${extension}`,
       }))),
     ];
-    const prepared = await Promise.all(sources.map(async ({ path, asset }) => {
+    const saved = new Set((await store.list<SourceFile>("file/")).map(({ path }) => path));
+    const missing = sources.filter(({ path }) => !saved.has(path));
+    unavailableStarterFiles.clear();
+    const prepared = await Promise.allSettled(missing.map(async ({ path, asset }) => {
       const response = await fetch(new URL("starter/" + asset, root));
       if (!response.ok) fail(`The public lab is missing ${path}.`, "starter_unavailable");
       return file(path, await response.text());
     }));
-    await store.seedFiles(prepared);
-  })();
+    const files = prepared.flatMap((result, index) => {
+      if (result.status === "fulfilled") return [result.value];
+      unavailableStarterFiles.add(missing[index].path);
+      return [];
+    });
+    if (files.length) await store.seedFiles(files);
+    if (unavailableStarterFiles.size) seeded = undefined;
+  })().catch(error => {
+    seeded = undefined;
+    throw error;
+  });
   return seeded;
 }
 
@@ -234,7 +254,10 @@ async function openSharedExperiment() {
 
 async function read(path: unknown): Promise<SourceFile> {
   const name = projectPath(path);
-  return await store.get<SourceFile>("file/" + name) ?? fail(`Workspace file unavailable: ${name}.`, "not_found");
+  const saved = await store.get<SourceFile>("file/" + name);
+  if (saved) return saved;
+  if (unavailableStarterFiles.has(name)) fail(`The starter file ${name} could not be loaded. Try again.`, "starter_unavailable");
+  return fail(`Workspace file unavailable: ${name}.`, "not_found");
 }
 
 async function write(path: unknown, text: unknown, expected: unknown) {
@@ -499,14 +522,16 @@ async function configureDevice(params: Record<string, unknown>) {
 async function prepareBundle(payload: string, capture?: SourceFile[], suffix = "") {
   const portable = portableExperiment(JSON.parse(payload));
   const inputs = capture?.length ? JSON.stringify(capture.map(({ path, revision }) => [path, revision])) : "";
-  const hash = (await revision(inputs ? `${payload}\0${inputs}${suffix}` : payload)).slice(0, 16);
+  const hash = (await revision(inputs || suffix ? `${payload}\0${inputs}${suffix}` : payload)).slice(0, 16);
   const extension = portable.recipe.routine.kind === "visual" ? graphExtension : ".mlir";
   const sourcePath = `routines/shared-${hash}${extension}`;
   const targetPath = `devices/shared-${hash}.json`;
+  const inventoryPath = `devices/shared-${hash}-inventory.json`;
   const compositionPath = `devices/shared-${hash}${compositionExtension}`;
   const recipePath = `experiments/shared-${hash}.lab.json`;
   const options = { ...portable.recipe.routine.options };
-  delete options.device_profile;
+  if (portable.inventory !== undefined) options.device_profile = inventoryPath;
+  else delete options.device_profile;
   delete options.system_file;
   delete options.target_json;
   if (portable.target !== undefined) options.target_profile = targetPath;
@@ -516,26 +541,24 @@ async function prepareBundle(payload: string, capture?: SourceFile[], suffix = "
   const recipe = { ...portable.recipe, routine: { ...portable.recipe.routine, source: sourcePath, options } };
   const source = await file(sourcePath, portable.source);
   const target = portable.target === undefined ? undefined : await file(targetPath, portable.target);
+  const inventory = portable.inventory === undefined ? undefined : await file(inventoryPath, portable.inventory);
   const composition = portable.electronics === undefined ? undefined : await file(compositionPath, portable.electronics);
-  await plan(recipe, source, target, composition);
+  await plan(recipe, source, target, composition, inventory);
   const saved = await file(recipePath, JSON.stringify(recipe, null, 2) + "\n");
-  return { recipePath, source, files: [source, ...(target ? [target] : []), ...(composition ? [composition] : []), saved] };
+  return { recipePath, source, files: [source, target, inventory, composition, saved].filter((input): input is SourceFile => !!input) };
 }
 
 async function importBundle(payload: string, sources?: unknown) {
   const captured = await capturedSources(sources);
-  let prepared = await prepareBundle(payload, captured);
-  if (!captured.length) {
-    await store.seedFiles(prepared.files);
-    return prepared.recipePath;
+  // Preserve local edits, while reusing an unedited copy of this bundle when one exists.
+  for (let attempt = 0; ; attempt++) {
+    const prepared = await prepareBundle(payload, captured, attempt ? `\0${attempt}` : "");
+    const saved = await store.seedFiles(prepared.files, {
+      requireMatch: true,
+      capture: captured.length ? { key: captureKey(prepared.source), value: captured } : undefined,
+    });
+    if (saved) return prepared.recipePath;
   }
-  const save = (value: typeof prepared) => store.seedFiles(value.files, { key: captureKey(value.source), value: captured });
-  if (!await save(prepared)) {
-    // A fresh capture keeps its generated inputs even when an earlier experiment was edited.
-    prepared = await prepareBundle(payload, captured, `\0${crypto.randomUUID()}`);
-    if (!await save(prepared)) fail("The generated experiment path changed. Compile the source again.", "conflict");
-  }
-  return prepared.recipePath;
 }
 
 function checkedBundle(payload: unknown): string {
@@ -588,6 +611,105 @@ async function prepareFolder(inputs: unknown, allowEmpty = false, preferred?: st
   return { files, recipePath, preferredRecipe };
 }
 
+const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const jobKey = /^job\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const capturedSourceKey = /^source-capture\/[a-f0-9]{64}\/(.+)$/s;
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const timestamp = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+async function checkSavedFile(value: unknown) {
+  if (!object(value) || typeof value.text !== "string" || !digest(value.revision)) fail("A recorded workspace file is invalid.");
+  const saved = await file(projectPath(value.path), value.text);
+  if (saved.revision !== value.revision) fail(`Recorded workspace file does not match its revision: ${saved.path}.`, "conflict");
+  return saved;
+}
+
+function checkRunStatus(value: unknown, key: string) {
+  const axes = (value: unknown) => Array.isArray(value) && value.every(axis => object(axis) && typeof axis.name === "string");
+  if (!object(value) || value.id !== key.slice(4) ||
+      typeof value.status !== "string" || !["queued", "running", "succeeded", "failed", "cancelled", "interrupted"].includes(value.status) ||
+      (value.action !== "run" && value.action !== "compile") || !count(value.point_count) || !count(value.completed_points) ||
+      (value.created_at !== undefined && !timestamp(value.created_at)) ||
+      !object(value.recipe) || typeof value.recipe.name !== "string" || typeof value.recipe.target !== "string" ||
+      !axes(value.recipe.axes) || (value.axes !== undefined && !axes(value.axes)) ||
+      !object(value.recipe.routine) || typeof value.recipe.routine.kind !== "string") {
+    fail("The workspace bundle contains an invalid browser run.");
+  }
+  projectPath(value.recipe_path);
+}
+
+async function restoredHistory(records: WorkspaceRecord[]) {
+  const entries = new Map(records.map(({ key, value }) => [key, value]));
+  if (entries.size !== records.length) fail("The workspace history contains duplicate records.");
+  const restored: WorkspaceRecord[] = [];
+  for (const { key, value } of records) {
+    if (jobKey.test(key)) {
+      const run = value as BrowserRun | null;
+      checkRunStatus(run?.status, key);
+      if (!run || !digest(run.input_revision) || !object(run.engine) || typeof run.engine.source !== "string" ||
+          !Array.isArray(run.engine.points) || !Array.isArray(run.displayed) || !Array.isArray(run.results) ||
+          run.results.some(point => !object(point) || !count(point.index) || !object(point.point) ||
+            !object(point.display_point) || (point.artifacts !== undefined &&
+              (!object(point.artifacts) || Object.values(point.artifacts).some(text => typeof text !== "string"))))) {
+        fail("The workspace bundle contains an invalid browser run.");
+      }
+      await Promise.all([run.source, run.recipe, ...[run.pythonScript, run.profile, run.inventory, run.composition, run.graph, run.sourceLink]
+        .filter(input => input !== undefined)].map(checkSavedFile));
+      if (run.status.recipe_path !== run.recipe.path || run.status.recipe_revision !== run.recipe.revision) {
+        fail("The workspace bundle contains a run with mismatched recipe inputs.");
+      }
+      if (run.capture) {
+        const files = entries.get(run.capture.key);
+        if (typeof run.capture.key !== "string" || !run.capture.key.startsWith("source-capture/") ||
+            !Array.isArray(files) || !Array.isArray(run.capture.files) || run.capture.files.some(input =>
+          !files.some(file => file?.path === input?.path && file?.revision === input?.revision))) {
+          fail("The workspace bundle is missing captured inputs for a browser run.");
+        }
+      }
+      restored.push({ key, value: interruptedRun(run) });
+    } else if (capturedSourceKey.test(key)) {
+      projectPath(key.match(capturedSourceKey)?.[1]);
+      if (!Array.isArray(value) || !value.length || value.length > 36) fail("The workspace bundle contains invalid captured sources.");
+      await Promise.all(value.map(checkSavedFile));
+      restored.push({ key, value });
+    } else if (/^archive\/iq-[a-f0-9]{32}$/.test(key)) {
+      const recording = value as ArchivedIq | null;
+      const id = key.slice("archive/".length);
+      const artifact = entries.get("archive-artifact/" + id);
+      if (!recording || !object(artifact) || recording.id !== id ||
+          typeof artifact.text !== "string" || !digest(recording.artifact_revision) ||
+          recording.artifact_revision !== artifact.revision || recording.artifact_size !== bytes(artifact.text).byteLength ||
+          !object(recording.origin) || typeof recording.origin.id !== "string" || !digest(recording.origin.input_revision) ||
+          typeof recording.origin.name !== "string" || typeof recording.origin.target !== "string" ||
+          !timestamp(recording.origin.created_at) || (recording.origin.adapter !== "python" && recording.origin.adapter !== "rust") ||
+          !object(recording.point) || !count(recording.point.index) || !object(recording.point.point) ||
+          !object(recording.point.display_point) || !object(recording.point.metrics)) {
+        fail("The workspace bundle contains an incomplete I/Q recording.");
+      }
+      restored.push({ key, value });
+    } else if (/^archive-artifact\/iq-[a-f0-9]{32}$/.test(key)) {
+      if (!object(value) || typeof value.text !== "string" || !digest(value.revision) ||
+          !entries.has("archive/" + key.slice("archive-artifact/".length)) || bytes(value.text).byteLength > 2 * 1024 * 1024 ||
+          !decodeIqSamples(value.text) || await revision(value.text) !== value.revision) {
+        fail("The workspace bundle contains an invalid I/Q artifact.");
+      }
+      restored.push({ key, value });
+    } else if (key === "calibrations") {
+      if (!Array.isArray(value) || value.some(entry => !object(entry) || typeof entry.id !== "string" ||
+          typeof entry.parameter !== "string" || typeof entry.target !== "string" ||
+          (entry.status !== "proposed" && entry.status !== "promoted") || typeof entry.run_id !== "string" ||
+          !entries.has("job/" + entry.run_id) || !object(entry.analysis))) {
+        fail("The workspace bundle contains an invalid calibration.");
+      }
+      restored.push({ key, value });
+    } else {
+      fail("The workspace bundle contains an unsupported browser history record.");
+    }
+  }
+  return restored;
+}
+
 async function createWorkspace(params: Record<string, unknown>) {
   const name = requiredName(params.name);
   const id = "project-" + crypto.randomUUID();
@@ -599,33 +721,33 @@ async function createWorkspace(params: Record<string, unknown>) {
     params.mode === "blank" ? { files: [], recipePath: undefined } : fail("Choose how to initialize the browser workspace.");
   const workspace: UserWorkspace = { id, name, root: `browser/projects/${id}`, default_recipe: prepared.recipePath,
     preferred_recipe: prepared.preferredRecipe };
-  await registry.createWorkspace(workspace, prepared.files);
+  const records = transfer?.history ? await restoredHistory(transfer.history) : [];
+  await registry.createWorkspace(workspace, prepared.files, records);
   return workspace;
 }
 
 async function exportWorkspace(id: unknown) {
   let project: UserWorkspace;
-  let snapshot: SourceFile[];
-  if (starter && starter.id === id) {
-    await seed();
-    project = { ...starter, default_recipe: starter.files[0] };
-    snapshot = await store.list<SourceFile>("file/");
+  const currentStarter = starter?.id === id ? starter : undefined;
+  if (currentStarter) await seed();
+  else userWorkspaceKey(id);
+  const { entry, files: snapshot, records } = await (currentStarter ? store.projectSnapshot<UserWorkspace, SourceFile>()
+    : registry.projectSnapshot<UserWorkspace, SourceFile>(id as string));
+  if (currentStarter) {
+    project = { ...currentStarter, default_recipe: currentStarter.files[0] };
   } else {
-    userWorkspaceKey(id);
-    const [saved, files] = await registry.projectSnapshot<UserWorkspace, SourceFile>(id as string);
-    if (!saved) fail("This browser project was removed.", "workspace_not_found");
-    project = saved;
-    snapshot = files;
+    if (!entry) fail("This browser project was removed.", "workspace_not_found");
+    project = entry;
   }
   const omitted: string[] = [];
   const files = snapshot.filter(saved => {
     if (saved.path.toLowerCase() === "pulse-lab.json") return false;
-    if (!saved.text.includes("\0")) return true;
+    if (isWorkspacePath(saved.path) && !saved.text.includes("\0") && !/\p{Surrogate}/u.test(saved.text)) return true;
     omitted.push(saved.path);
     return false;
   });
   const defaultRecipe = project.preferred_recipe ?? project.default_recipe;
-  const bundle = readWorkspaceBundle({ format: workspaceFormat, name: project.name, files,
+  const bundle = readWorkspaceBundle({ format: workspaceFormat, name: project.name, files, ...(records.length && { history: records }),
     default_recipe: files.some(input => input.path === defaultRecipe) ? defaultRecipe : undefined });
   return { bundle, omitted };
 }
@@ -687,7 +809,10 @@ function samplingOptions(recipe: Recipe, options: Record<string, unknown>) {
   return { shots, seed };
 }
 
-async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile?: SourceFile, suppliedComposition?: SourceFile) {
+async function plan(
+  recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile?: SourceFile, suppliedComposition?: SourceFile,
+  suppliedInventory?: SourceFile,
+) {
   if (!recipe?.name?.trim() || !recipe.target?.trim() || !recipe.routine?.source?.trim() ||
       !Array.isArray(recipe.axes) || recipe.axes.length > 12) fail("Give the experiment a name, target and routine.");
   const graphRoutine = recipe.routine.kind === "visual";
@@ -711,7 +836,8 @@ async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile
   const profilePath = options.target_profile;
   const candidate = suppliedProfile ?? (typeof profilePath === "string" ? await store.get<SourceFile>("file/" + projectPath(profilePath)) : undefined);
   const profile = candidate && deviceProfile(candidate) ? candidate : undefined;
-  const inventory = await deviceInventory(options.device_profile, profile);
+  if (suppliedInventory && !deviceProfile(suppliedInventory)) fail("The bundle needs a valid physical device profile.");
+  const inventory = suppliedInventory ?? await deviceInventory(options.device_profile, profile);
   const composition = options.control_composition === undefined ? undefined
     : suppliedComposition ?? await compositionFile(options.control_composition);
   if (composition) {
@@ -854,12 +980,26 @@ function currentCalibration(records: BrowserCalibration[], target: string, param
 }
 
 function coordinate(point: BrowserPoint) {
-  return JSON.stringify(Object.entries(point.display_point).sort(([left], [right]) => left.localeCompare(right)));
+  return JSON.stringify(Object.entries(point.point ?? {}).sort(([left], [right]) => left.localeCompare(right)));
+}
+
+function interruptedRun(run: BrowserRun): BrowserRun {
+  if (run.status.status !== "running" && run.status.status !== "queued") return run;
+  return { ...run, status: { ...run.status, status: "interrupted", error: "The browser session closed before the run completed." } };
+}
+
+async function reconcileRun(run: BrowserRun) {
+  const id = run.status.id;
+  if (!navigator.locks || active.has(id) || interruptedRun(run) === run) return run;
+  return navigator.locks.request(runLock(id), { ifAvailable: true }, lock => lock
+    ? store.update<BrowserRun>("job/" + id, current => interruptedRun(current ?? run))
+    : run);
 }
 
 async function getRun(id: unknown) {
   if (typeof id !== "string") fail("Choose a recorded run.");
-  return await store.get<BrowserRun>("job/" + id) ?? fail("Run unavailable in this browser.", "not_found");
+  const run = await store.get<BrowserRun>("job/" + id) ?? fail("Run unavailable in this browser.", "not_found");
+  return reconcileRun(run);
 }
 
 function proposalKey(id: unknown) {
@@ -969,11 +1109,17 @@ async function start(input: Omit<BrowserRun, "status" | "results">, status: Omit
   const engine = { ...input.engine, target: input.engine.target ?? status.recipe.target };
   const job: BrowserRun = { ...input, engine, status: { ...status, id, status: "running", completed_points: 0 }, results: [] };
   const key = "job/" + id;
-  await store.update<BrowserRun>(key, () => job);
   const controller = new AbortController();
-  active.set(id, controller);
-  void finish();
-  return publicRun(job);
+  return new Promise<ReturnType<typeof publicRun>>((resolve, reject) => {
+    const execute = async () => {
+      await store.update<BrowserRun>(key, () => job);
+      active.set(id, controller);
+      resolve(publicRun(job));
+      await finish();
+    };
+    // The lock is released by the browser even when the tab closes without cleanup.
+    void (navigator.locks ? navigator.locks.request(runLock(id), execute) : execute()).catch(reject);
+  });
 
   async function finish() {
     try {
@@ -1159,10 +1305,9 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       const saved = await read(params.path);
       const recipe = recipeFrom(saved);
       const validated = await plan(recipe);
-      const { device_profile: inventoryPath, ...options } = recipe.routine.options ?? {};
-      const portableRecipe = inventoryPath === undefined ? recipe : { ...recipe, routine: { ...recipe.routine, options } };
-      return { format: "cudaq-pulse.lab.experiment/1", recipe: portableRecipe,
-        source: validated.source.text, target: validated.profile?.text, electronics: validated.composition?.text };
+      return { format: "cudaq-pulse.lab.experiment/1", recipe,
+        source: validated.source.text, target: validated.profile?.text, inventory: validated.inventory?.text,
+        electronics: validated.composition?.text };
     }
     case "import_browser_experiment": {
       const payload = checkedBundle(params.payload);
@@ -1201,7 +1346,8 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     case "compile_source": return submit(params, true);
     case "list_runs": {
       const [runs, recordings] = await Promise.all([store.list<BrowserRun>("job/"), store.list<ArchivedIq>("archive/")]);
-      return [...runs.map(run => publicRun(run, true)), ...recordings.map(archived => archivedIqRun(archived, true))]
+      const reconciled = await Promise.all(runs.map(reconcileRun));
+      return [...reconciled.map(run => publicRun(run, true)), ...recordings.map(archived => archivedIqRun(archived, true))]
         .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
     }
     case "get_run": return publicRun(await getRun(params.id));
@@ -1246,6 +1392,7 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       const updated = await store.update<BrowserRun>("job/" + run.status.id, current => current?.status.status === "running"
         ? { ...current, status: { ...current.status, status: "cancelled" } } : current ?? run);
       active.get(run.status.id)?.abort();
+      cancellations?.postMessage(run.status.id);
       return publicRun(updated);
     }
     case "reproduce_run": {
@@ -1278,6 +1425,11 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       return records[0];
     }
     case "promote_calibration": {
+      const proposal = (await store.get<BrowserCalibration[]>("calibrations"))?.find(entry => entry.id === params.id);
+      if (proposal?.status === "proposed" && proposal.analysis.method === "rabi") {
+        const run = await getRun(proposal.run_id);
+        requireRabiAmplitudeAxis(run.status.axes?.find(axis => axis.name === proposal.analysis.axis));
+      }
       const records = await store.update<BrowserCalibration[]>("calibrations", (existing = []) => {
         const entry = existing.find(record => record.id === params.id);
         if (!entry || entry.status !== "proposed") fail("Choose a saved calibration proposal.");
@@ -1290,15 +1442,16 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     }
     case "compare_runs": {
       const [first, second] = await Promise.all([getRun(params.first), getRun(params.second)]);
+      if (first.status.status !== "succeeded" || second.status.status !== "succeeded") fail("Choose two completed runs to compare.");
       const paired = new Map(second.results.map(point => [coordinate(point), point]));
       const points = first.results.flatMap(point => {
         const other = paired.get(coordinate(point));
         if (!other) return [];
         const delta = Object.fromEntries(Object.entries(point.metrics ?? {}).flatMap(([name, value]) => {
           const rhs = other.metrics?.[name];
-          return typeof value === "number" && typeof rhs === "number" ? [[name, rhs - value]] : [];
+          return typeof value === "number" && typeof rhs === "number" ? [[name, value - rhs]] : [];
         }));
-        return [{ index: point.index, point: point.display_point, delta }];
+        return [{ index: point.index, point: point.point, delta }];
       });
       return { matched_points: points.length, points };
     }

@@ -566,7 +566,7 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
               step={contrastStep}
               value={contrastMin}
               onChange={(e) => setContrastMin(Math.min(contrastMax - contrastStep, Number(e.target.value)))}
-              className="h-1 min-w-0 flex-1 accent-[var(--accent)]"
+              className="h-[24px] min-w-0 flex-1 accent-[var(--accent)]"
             />
             <span className="min-w-[6ch] text-right font-mono">{formatValue(contrastMin, 4)}</span>
           </div>
@@ -580,12 +580,22 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
               step={contrastStep}
               value={contrastMax}
               onChange={(e) => setContrastMax(Math.max(contrastMin + contrastStep, Number(e.target.value)))}
-              className="h-1 min-w-0 flex-1 accent-[var(--accent)]"
+              className="h-[24px] min-w-0 flex-1 accent-[var(--accent)]"
             />
             <span className="min-w-[6ch] text-right font-mono">{formatValue(contrastMax, 4)}</span>
           </div>
         </div>
 
+        <div role="status" aria-atomic="true" className="sr-only">
+          {showCrosshair && <>
+            {xAxis.name || "X"} {withUnit(xValues[crosshairColumn], xAxis.unit)}, {yAxis.name || "Y"} {withUnit(yValues[crosshairRow], yAxis.unit)}.
+            {" "}{valueLabel || "Value"} {formatValue(data[crosshairRow]?.[crosshairColumn])}.
+          </>}
+          {summary && <>
+            {" "}Selected region: {summary.count} {summary.count === 1 ? "point" : "points"}.
+            {summary.count > 0 && ` Mean ${formatValue(summary.mean)}, minimum ${formatValue(summary.minimum)}, maximum ${formatValue(summary.maximum)}.`}
+          </>}
+        </div>
         {(showCrosshair || hover) && (
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-[0.625rem] text-[var(--muted)]">
             <span className="min-w-0 break-words">X = <span className="font-mono text-[var(--text)]">{formatValue(xValues[cursor.column], 4)}</span></span>

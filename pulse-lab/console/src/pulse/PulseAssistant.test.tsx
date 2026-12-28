@@ -19,6 +19,7 @@ function CurrentUrl() {
 
 function show(proposal: object) {
   vi.mocked(rpc).mockImplementation(async (method) => {
+    if (method === "agent_list") return [];
     if (method === "list_recipes") return [{ path, name: "Drive" }];
     if (method === "agent_status") return { id, path, state: "prepared", summary: "Sweep change", diff: "-7\n+5", ...proposal };
     if (method === "agent_apply") return { revision: "applied-revision" };
@@ -63,4 +64,42 @@ it("opens a source proposal in Compiler without treating it as a recipe", async 
   show({ path: "routines/drive.rs", source_text: "fn main() {}" });
   expect(await screen.findByRole("link", { name: "Open source" })).toHaveAttribute("href", "/?source=routines%2Fdrive.rs");
   expect(screen.queryByRole("link", { name: "Open sweep builder" })).toBeNull();
+});
+
+it("reopens a native proposal by URL after reload without preparing or applying it again", async () => {
+  const prepared = { id, path, state: "prepared", summary: "Sweep change", diff: "-7\n+5", recipe: {} };
+  vi.mocked(rpc).mockImplementation(async method => {
+    if (method === "list_recipes") return [{ path, name: "Drive" }];
+    if (method === "agent_list") return [];
+    if (method === "read_recipe") return { revision: "start" };
+    if (method === "agent_propose" || method === "agent_status") return prepared;
+    throw new Error(`Unexpected RPC ${method}`);
+  });
+  function RoutedAssistant() {
+    const { search } = useLocation();
+    const requestedProposal = new URLSearchParams(search).get("proposal") ?? undefined;
+    return <PulseAssistant requestedProposal={requestedProposal} onApplied={vi.fn()} onNavigate={vi.fn()} />;
+  }
+  function openPath(route: string) {
+    return render(<MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <RoutedAssistant />
+      <CurrentUrl />
+    </MemoryRouter>);
+  }
+  const original = openPath("/run#measurements");
+  const prompt = await screen.findByLabelText("Propose a sweep change");
+  fireEvent.change(prompt, { target: { value: "Set amplitude from 0 to 1 with 5 points" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Prepare proposal" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Prepare proposal" }));
+  expect(await screen.findByText(id)).toBeInTheDocument();
+  const route = screen.getByTestId("url").textContent!;
+  expect(route).toBe(`/run?proposal=${id}`);
+  original.unmount();
+
+  openPath(route);
+  expect(await screen.findByRole("button", { name: "Apply reviewed change" })).toBeEnabled();
+  expect(rpc).toHaveBeenCalledWith("agent_status", { id });
+  expect(vi.mocked(rpc).mock.calls.filter(([method]) => method === "agent_propose")).toHaveLength(1);
+  expect(rpc).not.toHaveBeenCalledWith("agent_apply", expect.anything());
+  expect(rpc).not.toHaveBeenCalledWith("submit", expect.anything());
 });

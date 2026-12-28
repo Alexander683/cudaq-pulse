@@ -42,7 +42,7 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
   const pointIndex = requestedPoint && /^\d+$/.test(requestedPoint) ? Number(requestedPoint) : undefined;
   const point = pinned?.results?.find(item => item.index === pointIndex);
   const measurements = point && query.get("view") === "measurements";
-  const runPath = workingRecipe && recipes.some(item => item.path === workingRecipe) ? workingRecipe : path;
+  const runPath = pinned ? [workingRecipe, path].find(candidate => recipes.some(item => item.path === candidate)) : path;
   const runQuery = new URLSearchParams();
   if (runPath) runQuery.set("recipe", runPath);
   if (pinned) runQuery.set("run", pinned.id);
@@ -52,7 +52,7 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
   const runLink = `/run?${runQuery}${anchor}`;
   const routine = experiment?.recipe.routine;
   const browserDeviceEditable = routine?.kind === "mlir" || (routine?.kind === "visual" && routine.options?.language === "mlir");
-  const needsRackRecipe = browserRuntime && experiment && !canAttachRack(routine, experiment.recipe.backend);
+  const needsRackRecipe = browserRuntime && !pinned && experiment && !canAttachRack(routine, experiment.recipe.backend);
   const alternatives = needsRackRecipe ? recipes.filter(recipe => recipe.path !== path && canAttachRack(recipe, recipe.backend)) : [];
   const relatedName = experiment?.recipe.name.replace(/ · Pulse MLIR$/, " · Pulse Builder");
   const alternate = alternatives.find(recipe => recipe.name === relatedName) ??
@@ -69,18 +69,22 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
       const defaultPath = [workspace.default_recipe, listed[0]?.path].find(item => listed.some(recipe => recipe.path === item));
       const candidate = requested ?? explicitRun?.recipe_path ?? defaultPath;
       const selected = listed.find(recipe => recipe.path === candidate);
-      const recent = explicitRun?.recipe_path === candidate ? explicitRun
-        : !requestedRun && selected ? history.find(run => run.recipe_path === selected.path && run.status === "succeeded") : undefined;
+      const recorded = explicitRun?.recipe_path === candidate ? explicitRun : undefined;
+      const recent = !requestedRun && selected
+        ? history.find(run => run.recipe_path === selected.path && run.status === "succeeded") : undefined;
+      const runId = recorded?.id ?? recent?.id;
       const [experiment, run] = await Promise.all([
-        selected ? rpc<RecipeFile>("read_recipe", { path: selected.path }) : null,
-        recent ? rpc<SweepRun>("get_run", { id: recent.id }) : null,
+        !requestedRun && selected ? rpc<RecipeFile>("read_recipe", { path: selected.path }) : null,
+        runId ? rpc<SweepRun>("get_run", { id: runId }) : null,
       ]);
       if (!current) return;
       setRecipes(listed);
-      setSelection({ key: selectionKey, experiment, run });
+      setSelection({ key: selectionKey, experiment: recorded && run
+        ? { path: run.recipe_path, revision: run.recipe_revision, recipe: run.recipe }
+        : experiment, run });
       if (experiment) setWorkspaceRecipe(experiment.path);
-      if (candidate && !selected) setError(`Experiment unavailable: ${candidate}. Choose another experiment.`);
-      else if (requestedRun && (!explicitRun || explicitRun.recipe_path !== candidate)) setError("This run was recorded for another experiment or workspace. Open it from Run, or choose one of this experiment’s runs.");
+      if (requestedRun && !recorded) setError("This recorded run is unavailable for the selected experiment and workspace.");
+      else if (!recorded && candidate && !selected) setError(`Experiment unavailable: ${candidate}. Choose another experiment.`);
     }
     void load().catch(reason => {
       if (current) {
@@ -97,14 +101,19 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
         <h1 className="pl-page-head__title">Device</h1>
         <p className="pl-page-head__lede">Target profile, topology, control electronics and hardware adapters for the selected experiment.</p>
       </div>
-      {(path || pinned) && <Link className="pl-button" to={runLink}>{pinned ? "Return to recorded run" : "Open in Run"}</Link>}
+      <div className="flex flex-wrap gap-2">
+        {pinned && runPath && recipes.some(item => item.path === runPath) &&
+          <Link className="pl-button" to={{ pathname: "/device", search: new URLSearchParams({ recipe: runPath }).toString() }}>Open working device</Link>}
+        {(path || pinned) && <Link className="pl-button" to={runLink}>{pinned ? "Return to recorded run" : "Open in Run"}</Link>}
+      </div>
     </header>
     {!!recipes.length && <label className="grid max-w-md gap-1 text-xs text-[var(--pl-fg-muted)]">
       Experiment
       <select value={requested ?? path ?? ""} disabled={loading}
         className="min-w-0 rounded-[var(--pl-radius-md)] border border-[var(--pl-line)] bg-[var(--pl-surface-1)] px-2 py-1.5 text-xs text-[var(--pl-fg)]"
         onChange={event => setQuery({ recipe: event.target.value })}>
-        {(requested ?? path) && !recipes.some(item => item.path === (requested ?? path)) && <option value={requested ?? path}>Choose an experiment</option>}
+        {(requested ?? path) && !recipes.some(item => item.path === (requested ?? path)) &&
+          <option value={requested ?? path}>{pinned ? experiment?.recipe.name : "Choose an experiment"}</option>}
         {recipes.map(recipe => <option key={recipe.path} value={recipe.path}>{recipe.name}</option>)}
       </select>
     </label>}
@@ -123,8 +132,8 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
         <div aria-hidden="true" className="pl-skeleton h-24" />
       </>}
     </div>}
-    <WorkspaceHardwareTab workspace={workspace} experiment={experiment ?? null} run={run ?? null}
-      targetEditor={browserRuntime && browserDeviceEditable && experiment && experiment.path === (requested ?? path) &&
+    <WorkspaceHardwareTab workspace={workspace} experiment={experiment ?? null} run={run ?? null} recorded={Boolean(requestedRun)}
+      targetEditor={!requestedRun && browserRuntime && browserDeviceEditable && experiment && experiment.path === (requested ?? path) &&
         <BrowserDeviceSetup key={experiment.path} experiment={experiment} onSaved={reload} />}
       onAttached={reload} onAdaptersChanged={refreshWorkspace} />
   </div>;

@@ -9,6 +9,7 @@ export interface AxisDraft {
   name: string;
   label: string;
   unit: string;
+  analysisRole?: SweepAxis["analysis_role"];
   type: AxisKind;
   spacing: Spacing;
   start: string;
@@ -17,6 +18,8 @@ export interface AxisDraft {
   values: string;
 }
 
+export interface SweepEditBase { revision: string }
+
 export interface SweepDraft {
   revision: string;
   axes: AxisDraft[];
@@ -24,6 +27,7 @@ export interface SweepDraft {
 
 const storageKey = "pulse-console.sweep-drafts.v1";
 const drafts = new Map<string, SweepDraft>();
+const editBases = new Map<string, SweepEditBase>();
 const listeners = new Set<() => void>();
 const keyFor = (workspace: string, path: string) => JSON.stringify([workspace, path]);
 let loaded = false;
@@ -91,4 +95,14 @@ export function deleteSweepDraft(workspace: string, path: string, expected: Swee
   if (drafts.get(key) !== expected) return;
   drafts.delete(key);
   writeSession();
+}
+
+/** Edits on the same saved revision share a base that advances only on a successful local save. */
+export function sweepEditBase(workspace: string, path: string, revision: string): SweepEditBase {
+  const key = keyFor(workspace, path);
+  const current = editBases.get(key);
+  if (current?.revision === revision) return current;
+  const next = { revision };
+  editBases.set(key, next);
+  return next;
 }

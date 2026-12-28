@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { rpc } from "./rpc";
 import { type WorkspaceEntry, workspaceUrl } from "./Workspace";
-import { workspaceBundleFromFile, type WorkspaceBundle } from "./workspaceTransfer";
+import { nativeWorkspaceTransferLimit, workspaceBundleFromFile, type WorkspaceBundle } from "./workspaceTransfer";
 
 const input = "w-full min-w-0 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs text-[var(--text)]";
 const action = "w-fit rounded-md bg-[var(--accent)] px-3 py-2 text-xs font-bold text-black disabled:opacity-50";
@@ -38,8 +38,13 @@ export default function LocalWorkspaceImport({ entries, currentRoot, disabled }:
     setError("");
     setBusy(true);
     try {
+      const { files, default_recipe, name, format } = bundle;
+      const editable = { files, default_recipe, name, format };
+      if (new TextEncoder().encode(JSON.stringify(editable)).byteLength > nativeWorkspaceTransferLimit) {
+        throw new Error("Local Lab workspace imports accept up to 4 MiB of editable files.");
+      }
       const project = await rpc<WorkspaceEntry>("import_workspace_bundle", {
-        bundle,
+        bundle: editable,
         ...(parent.trim() ? { parent: parent.trim() } : {}),
         ...(toolchain ? { toolchain_workspace: toolchain } : {}),
       });
@@ -57,6 +62,9 @@ export default function LocalWorkspaceImport({ entries, currentRoot, disabled }:
       </label>
       {bundle && <p role="status" className="break-words text-[var(--muted)]">
         {bundle.name} · {bundle.files.length.toLocaleString()} saved files
+      </p>}
+      {!!bundle?.history?.length && <p className="text-[var(--muted)]">
+        Import this bundle in the browser Lab to restore its browser run history and calibrations.
       </p>}
       <label className="grid min-w-0 gap-1">Parent folder (optional)
         <input className={input} value={parent} placeholder="Pulse Lab imports folder" disabled={blocked}

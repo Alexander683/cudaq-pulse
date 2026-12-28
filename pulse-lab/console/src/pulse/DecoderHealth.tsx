@@ -114,6 +114,9 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
   const [search, setSearch] = useSearchParams();
   const requestedRun = search.get("run");
   const discoverDefault = requestedRun === null;
+  const showMemory = discoverDefault && !search.has("point");
+  const [openedMemory, setOpenedMemory] = useState(showMemory);
+  if (showMemory && !openedMemory) setOpenedMemory(true);
   const fixture = discoverDefault ? starterDetectorFixture(starter) : undefined;
   const [revision, refresh] = useState(0);
   const [listing, setListing] = useState<{ runs?: RecordedRun[]; error?: string }>();
@@ -242,8 +245,10 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
           <p className="pl-page-head__lede">Detector events and recorded decoder telemetry, one run and point at a time.</p>
         </div>
       </header>
-      {discoverDefault && !search.has("point") && <QecMemoryPanel key={starter ?? "workspace"} starter={starter}
-        workspaceRevision={workspaceRevision} onInterpreterSettings={onInterpreterSettings} />}
+      {openedMemory && <div hidden={!showMemory}>
+        <QecMemoryPanel key={starter ?? "workspace"} starter={starter}
+          workspaceRevision={workspaceRevision} onInterpreterSettings={onInterpreterSettings} />
+      </div>}
       {fixture && <StarterDetectorPanel key={fixture.name} fixture={fixture} />}
       {discoverDefault && <h2 className="pl-section-title pt-2">Recorded runs</h2>}
       <div className="flex flex-wrap items-end gap-2 rounded-md border border-[var(--pl-line)] bg-[var(--pl-surface-1)] p-2.5">

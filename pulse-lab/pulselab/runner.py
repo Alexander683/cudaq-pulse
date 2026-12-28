@@ -532,7 +532,7 @@ class RunManager:
             if other is None:
                 continue
             deltas = {
-                key: other["metrics"][key] - value
+                key: value - other["metrics"][key]
                 for key, value in point["metrics"].items()
                 if type(value) in {int, float} and type(other["metrics"].get(key)) in {int, float}
             }

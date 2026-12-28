@@ -3,9 +3,12 @@
 
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from pulselab.agent import Proposals, atomic_json
 from pulselab.client import Client
 from pulselab.mcp import dispatch
 
@@ -31,3 +34,16 @@ class ProposalReviewLinkTest(unittest.TestCase):
         client = Client("http://localhost:8765")
         url = client.proposal_review_url({"id": "b" * 32, "path": "routines/main.rs", "source_text": ""})
         self.assertEqual(url, f"http://localhost:8765/#/run?proposal={'b' * 32}")
+
+    def test_saved_proposals_list_exposes_summaries_newest_first(self):
+        with TemporaryDirectory() as directory:
+            proposals = Proposals(None, None, Path(directory))
+            old = {"id": "a" * 32, "path": "routines/main.rs", "summary": "Original",
+                   "state": "applied", "created_at": 1, "diff": "source diff"}
+            new = {**old, "id": "b" * 32, "summary": "Pending", "state": "prepared", "created_at": 2}
+            for proposal in (old, new):
+                atomic_json(Path(directory) / (proposal["id"] + ".json"), proposal)
+            self.assertEqual(proposals.list(), [
+                {field: proposal[field] for field in ("id", "path", "state", "summary")}
+                for proposal in (new, old)
+            ])

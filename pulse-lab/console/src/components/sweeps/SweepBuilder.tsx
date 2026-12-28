@@ -10,16 +10,17 @@ import type { SweepDraft, AxisDraft } from "./sweepDrafts";
 import "./sweeps.css";
 
 type SweepAction = "validate" | "save" | "compile" | "run";
-type AxisField = "name" | "label" | "unit" | "type" | "spacing" | "start" | "stop" | "count" | "values";
+type AxisField = "name" | "label" | "unit" | "type" | "spacing" | "start" | "stop" | "count" | "values" | "analysisRole";
 
 const fieldNames: Record<AxisField, string> = {
   name: "parameter name", label: "display label", unit: "unit", type: "type", spacing: "spacing",
-  start: "start", stop: "stop", count: "points", values: "points",
+  start: "start", stop: "stop", count: "points", values: "points", analysisRole: "analysis role",
 };
 
 interface SweepBuilderProps {
   record: RecipeFile;
   executionOnly?: boolean;
+  historyScope: string;
   readiness?: ReactNode;
   experimentPicker: ReactNode;
   run: SweepRun | null;
@@ -67,6 +68,7 @@ function axisDraft(axis: SweepAxis, id: number): AxisDraft {
     name: axis.name,
     label: axis.label ?? "",
     unit: axis.unit ?? "",
+    analysisRole: axis.analysis_role,
     type: axis.type ?? "float",
     spacing: axis.spacing ?? "linear",
     start: String(axis.start ?? 0),
@@ -110,6 +112,8 @@ function toAxis(draft: AxisDraft): SweepAxis {
     type: draft.type,
     spacing: draft.spacing,
   };
+  if (draft.analysisRole) axis.analysis_role = draft.analysisRole;
+  else delete axis.analysis_role;
   if (!axis.name) throw new Error("Every sweep axis needs a parameter name.");
   if (draft.spacing === "values") {
     axis.values = valuesArray(draft.values);
@@ -133,7 +137,7 @@ function toAxis(draft: AxisDraft): SweepAxis {
 }
 
 const SweepBuilder = ({
-  record, experimentPicker, run, busy, draft, hardwareReview, hardwarePreview, onChange, onRebase, onDiscard, onAction, onCancel,
+  record, historyScope, experimentPicker, run, busy, draft, hardwareReview, hardwarePreview, onChange, onRebase, onDiscard, onAction, onCancel,
   onConfirmHardware, onDismissHardware, message, error, executionOnly = false, readiness,
 }: SweepBuilderProps) => {
   const recipe = record.recipe;
@@ -160,7 +164,7 @@ const SweepBuilder = ({
     const axis = axes[index];
     commit(`edit ${axis.label || axis.name} ${fieldNames[changed]}`,
       axes.map((item, position) => position === index ? { ...item, ...fields } : item),
-      `sweep:${record.path}:${axis.id}:${changed}`);
+      `sweep:${JSON.stringify([historyScope, record.path, record.revision, axis.id, changed])}`);
   }
 
   function changeType(index: number, type: AxisKind) {
@@ -169,6 +173,7 @@ const SweepBuilder = ({
     if (type === "string" || type === "boolean") {
       typeFields.spacing = "values";
       typeFields.unit = "";
+      typeFields.analysisRole = undefined;
       if (axis.type !== type) typeFields.values = type === "boolean" ? "[false, true]" : '["first", "second"]';
     } else if (type === "integer" && axis.spacing === "log") {
       typeFields.spacing = "linear";
@@ -249,6 +254,14 @@ const SweepBuilder = ({
                       <option value="float">Float</option><option value="integer">Integer</option><option value="boolean">Boolean</option><option value="string">Text</option>
                     </select>
                   </label>
+                  {(axis.type === "float" || axis.type === "integer") && <label className={field}>Analysis role
+                    <select className={control} value={axis.analysisRole ?? ""}
+                      onChange={event => update(index, {
+                        analysisRole: event.target.value === "drive_amplitude" ? "drive_amplitude" : undefined,
+                      }, "analysisRole")}>
+                      <option value="">Automatic</option><option value="drive_amplitude">Drive amplitude</option>
+                    </select>
+                  </label>}
                   <label className={field}>Spacing
                     <select className={control} value={axis.spacing} onChange={event => update(index, { spacing: event.target.value as Spacing }, "spacing")}>
                       <option value="linear" disabled={axis.type === "string" || axis.type === "boolean"}>Linear</option>

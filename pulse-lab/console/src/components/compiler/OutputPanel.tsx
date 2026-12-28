@@ -39,6 +39,7 @@ type OutputPanelProps = {
   source: string;
   revision?: string;
   recipeRevision?: string;
+  selectedPoint?: number;
   saved: boolean;
   sourceText: string;
   fontSize: number;
@@ -147,7 +148,7 @@ function compileTime(run?: Run) {
   return Number.isFinite(duration) && duration >= 0 ? `${(duration / 1000).toFixed(2)} s` : "";
 }
 
-const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, saved, sourceText, fontSize, snapshot, onJump, onMappedLines, onController, onSaveMlir }: OutputPanelProps) => {
+const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, selectedPoint, saved, sourceText, fontSize, snapshot, onJump, onMappedLines, onController, onSaveMlir }: OutputPanelProps) => {
   const filters = useCompilerStore((state) => state.filters);
   const setFilter = useCompilerStore((state) => state.setFilter);
   const theme = useExperimentStore((state) => state.theme);
@@ -164,7 +165,8 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
   const run = result?.run;
   const routine = run?.recipe?.routine;
   const python = routine?.kind === "python" || (routine?.kind === "visual" && routine.options?.language === "python");
-  const browserPoint = result?.pointIndex ?? run?.point_index;
+  const recordedPoint = result?.pointIndex ?? run?.point_index;
+  const differentPoint = !snapshot && selectedPoint !== undefined && recordedPoint !== undefined && recordedPoint !== selectedPoint;
   const choices = useMemo<Choice[]>(() => {
     if (!run) return [];
     const names = Object.keys(run.artifacts ?? {});
@@ -201,7 +203,7 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
   }, [key, result?.pointIndex, run, selected]);
 
   const notice = error || (run?.error ? describeError(run.error) : "");
-  const status = busy ? "Compiling…" : run?.status === "cancelled" ? "Cancelled" : notice ? "Error" : run?.status === "succeeded" ?
+  const status = busy ? "Compiling…" : differentPoint ? `Earlier output · Point ${recordedPoint + 1}` : run?.status === "cancelled" ? "Cancelled" : notice ? "Error" : run?.status === "succeeded" ?
     run.action === "compile" ? "Compiled" : "Recorded" : run?.status ?? "";
   const diagnostics = run?.diagnostics ?? [];
   const currentSource = Boolean(run && (snapshot === run.id || source === run.recipe?.routine.source &&
@@ -285,7 +287,7 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
           ))}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {status && <span role="status" className={`text-[10px] ${notice ? "text-rose-400" : busy ? "text-amber-400" : "text-[var(--accent)]"}`}>{status}</span>}
+          {status && <span role="status" className={`text-[10px] ${notice && !differentPoint ? "text-rose-400" : busy || differentPoint ? "text-amber-400" : "text-[var(--accent)]"}`}>{status}</span>}
           {!busy && compileTime(run) && <span className="text-[10px] text-[var(--muted)]">{compileTime(run)}</span>}
           {!!diagnostics.length && (
             <button type="button" aria-expanded={showDiagnostics} onClick={() => setShowDiagnostics(!showDiagnostics)}
@@ -295,6 +297,9 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
           )}
         </div>
       </div>
+      {differentPoint && <p className="border-b border-[var(--border)] px-3 py-2 text-xs text-[var(--muted)]">
+        Point {selectedPoint + 1} is selected. Compile it to update this output.
+      </p>}
       {showDiagnostics && !!diagnostics.length && (
         <div className="max-h-40 overflow-y-auto border-b border-[var(--border)] bg-[var(--bg)] px-3 py-2">
           {diagnostics.map((message, index) => <pre key={index} className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-amber-500">{describeError(message)}</pre>)}
@@ -339,17 +344,19 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
         }}>{copyState || "Copy"}</button>}
         {downloadHref && <a className={action} href={downloadHref} download={browserRuntime ? undefined : true}>Download</a>}
         {selected?.name === "scheduled_mlir" && artifact?.encoding === "utf-8" && run.status === "succeeded" && (
-          <button type="button" className={action} onClick={() => onSaveMlir(artifact.text, run, result?.pointIndex)}>
+          <button type="button" className={action} onClick={() => onSaveMlir(artifact.text, run, recordedPoint)}>
             Save MLIR source
           </button>
         )}
         {!browserRuntime && python && run.action === "compile" && run.execution?.mode === "simulator" && run.status === "succeeded" && run.input_revision &&
-          browserPoint !== undefined && run.artifacts?.scheduled_mlir && !run.schedule?.motion_events?.length && !run.schedule?.truncated && (
-          <BrowserPythonPoint key={`${run.id}:${browserPoint}`} runId={run.id} inputRevision={run.input_revision} index={browserPoint}
+          recordedPoint !== undefined && run.artifacts?.scheduled_mlir && !run.schedule?.motion_events?.length && !run.schedule?.truncated && (
+          <BrowserPythonPoint key={`${run.id}:${recordedPoint}`} runId={run.id} inputRevision={run.input_revision} index={recordedPoint}
             sweepAvailable={Boolean(run.artifacts.python_symbolic_sweep)} />
         )}
         {visible[selectedLine - 1]?.source && <button className={action} onClick={() => onOpen(selectedLine)}>Source line</button>}
-        {run.schedule && <button type="button" className={action} onClick={() => onController(run, result?.pointIndex)}>Inspect recorded run</button>}
+        {run.schedule && <button type="button" className={action} onClick={() => onController(run, recordedPoint)}>
+          {differentPoint ? `Inspect recorded point ${recordedPoint + 1}` : "Inspect recorded run"}
+        </button>}
       </div>}
     </div>
   );

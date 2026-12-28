@@ -69,18 +69,18 @@ describe("QEC detector panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Round 1" }));
     const toggle = screen.getByRole("button", { name: "Inject faults" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("img", { name: "Data qubit 0 in this check" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "q0, data qubit 0 in this check" })).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "Data qubit 0 in this check" }));
-    expect(screen.getByRole("button", { name: "Data qubit 0 in this check, injected X fault" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "q0, data qubit 0 in this check" }));
+    expect(screen.getByRole("button", { name: "q0, data qubit 0 in this check, injected X fault" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Reference outcomes + user-injected faults · 1 detector event");
     expect(screen.getByRole("button", { name: "Round 1 check Z1: syndrome 1, detector event" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Round 1 check X0: syndrome 0, no event" })).toBeInTheDocument();
     expect(screen.getByText(/not part of the recorded example/)).toHaveTextContent("X on q0");
 
-    fireEvent.keyDown(screen.getByRole("button", { name: "Data qubit 0 in this check, injected X fault" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "q0, data qubit 0 in this check, injected X fault" }), { key: "Enter" });
     expect(screen.getByRole("button", { name: "Round 1 check X0: syndrome 1, detector event" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Round 1 check Z1: syndrome 0, no event" })).toBeInTheDocument();
 
@@ -91,7 +91,7 @@ describe("QEC detector panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear faults" }));
     expect(screen.getByRole("status")).toHaveTextContent("Reference outcomes · 0 detector events");
     expect(screen.getByRole("button", { name: "Round 1 check Z1: syndrome 0, no event" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Data qubit 0" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "q0, data qubit 0" })).toBeInTheDocument();
     expect(screen.queryByText(/not part of the recorded example/)).not.toBeInTheDocument();
   });
 });

@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { rpc } from "../../pulse/rpc";
+import { readExperimentFile, readExperimentVisual } from "../../pulse/experimentInputs";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import type { Workspace } from "../../pulse/Workspace";
 import Panel from "../common/Panel";
@@ -15,7 +15,6 @@ import { parseTargetProfile, parseVisualChannels, type HardwareChannel, type Har
 
 type Profile = { path: string; target?: TargetProfile; error?: string };
 type RecipeHardware = {
-  path: string;
   profile?: Profile;
   execution?: Profile;
   inventory?: Profile;
@@ -63,9 +62,9 @@ function sweepCarriers(recipe: Recipe | undefined, execution: TargetProfile | un
   return carriers.length === 1 && typeof carriers[0].id === "number" ? [carriers[0].id] : [];
 }
 
-async function readProfile(path: string): Promise<Profile> {
+async function readProfile(path: string, runId?: string): Promise<Profile> {
   try {
-    const file = await rpc<{ text: string }>("read_file", { path });
+    const file = await readExperimentFile(path, runId);
     const target = parseTargetProfile(JSON.parse(file.text));
     return target ? { path, target } : { path, error: "This document uses an unrecognized device schema." };
   } catch (error) {
@@ -73,19 +72,18 @@ async function readProfile(path: string): Promise<Profile> {
   }
 }
 
-async function readRecipeHardware(path: string, recipe: Recipe): Promise<RecipeHardware> {
+async function readRecipeHardware(recipe: Recipe, runId?: string): Promise<RecipeHardware> {
   const profile = profilePath(recipe);
   const execution = executionProfilePath(recipe);
   const source = recipe.routine?.kind === "visual" ? recipe.routine.source : undefined;
   const inventory = recipe.routine?.options?.target_profile;
   const [resolvedProfile, program, resolvedInventory, resolvedExecution] = await Promise.allSettled([
-    profile ? readProfile(profile) : undefined,
-    source ? rpc<{ program: unknown }>("read_visual", { path: source }) : undefined,
-    typeof inventory === "string" && inventory !== profile && inventory !== execution ? readProfile(inventory) : undefined,
-    execution && execution !== profile ? readProfile(execution) : undefined,
+    profile ? readProfile(profile, runId) : undefined,
+    source ? readExperimentVisual(source, runId) : undefined,
+    typeof inventory === "string" && inventory !== profile && inventory !== execution ? readProfile(inventory, runId) : undefined,
+    execution && execution !== profile ? readProfile(execution, runId) : undefined,
   ]);
   return {
-    path,
     profile: resolvedProfile.status === "fulfilled" ? resolvedProfile.value : undefined,
     execution: execution === profile && resolvedProfile.status === "fulfilled" ? resolvedProfile.value
       : resolvedExecution.status === "fulfilled" ? resolvedExecution.value : undefined,
@@ -151,31 +149,35 @@ function Channels({ title, channels }: { title: string; channels: HardwareChanne
 const ghz = (value?: number) => value === undefined ? undefined : `${Number(value.toPrecision(8))} GHz`;
 const hz = (value?: number) => value === undefined ? undefined : ghz(value / 1e9);
 
-export default function WorkspaceHardwareTab({ workspace, experiment, run, targetEditor, onAttached, onAdaptersChanged }: {
+export default function WorkspaceHardwareTab({ workspace, experiment, run, recorded, targetEditor, onAttached, onAdaptersChanged }: {
   workspace: Workspace;
   experiment: RecipeFile | null;
   run: SweepRun | null;
+  recorded: boolean;
   targetEditor?: ReactNode;
   onAttached?: () => void;
   onAdaptersChanged?: () => void;
 }) {
-  const [detail, setDetail] = useState<{ path: string; value?: RecipeHardware; error?: string }>();
+  const [detail, setDetail] = useState<{ key: string; value?: RecipeHardware; error?: string }>();
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [selection, setSelection] = useState<{ path?: string; carriers: HardwareId[] }>();
+  const [selection, setSelection] = useState<{ key: string; carriers: HardwareId[] }>();
   const path = experiment?.path;
   const recipe = experiment?.recipe;
+  const runId = recorded ? run?.id : undefined;
+  const deviceKey = JSON.stringify([workspace.root, path, experiment?.revision, runId]);
   const recordedPath = run?.recipe ? profilePath(run.recipe) : undefined;
   const recordedProfile = run && recordedPath && run.files && Object.prototype.hasOwnProperty.call(run.files, recordedPath)
     ? `/?${new URLSearchParams({ run: run.id, source: recordedPath })}`
     : undefined;
-  const current = detail?.path === path ? detail : undefined;
+  const current = detail?.key === deviceKey ? detail : undefined;
   const profile = current?.value?.profile;
   const execution = current?.value?.execution;
   const inventory = current?.value?.inventory;
-  const target = profile?.target ?? inventory?.target;
-  const selected = selection?.path === path ? selection?.carriers ?? [] : [];
+  const target = recorded && profile ? profile.target : profile?.target ?? inventory?.target;
+  const selected = selection?.key === deviceKey ? selection.carriers : [];
   const physical = selected.filter(id => typeof id === "number");
   const calibrationQuery = path ? new URLSearchParams({ recipe: path }) : undefined;
+  if (runId) calibrationQuery?.set("run", runId);
   if (physical.length) calibrationQuery?.set("carrier", String(physical[0]));
   if (physical.length > 1) calibrationQuery?.set("peer", String(physical[1]));
   const channels = profile?.target?.controllers?.length ? profile.target.channels : inventory?.target?.channels ?? target?.channels;
@@ -207,18 +209,18 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
   useEffect(() => {
     if (!path || !recipe) return;
     let active = true;
-    readRecipeHardware(path, recipe).then(value => {
-      if (active) setDetail({ path, value });
+    readRecipeHardware(recipe, runId).then(value => {
+      if (active) setDetail({ key: deviceKey, value });
     }).catch(error => {
-      if (active) setDetail({ path, error: message(error) });
+      if (active) setDetail({ key: deviceKey, error: message(error) });
     });
     return () => { active = false; };
-  }, [path, recipe, workspace.root, refreshVersion]);
+  }, [path, recipe, runId, deviceKey, refreshVersion]);
 
   return (
     <div id="device" className="min-w-0 space-y-4 scroll-mt-24" aria-label="Device configuration">
       <section id="target" className="scroll-mt-24">
-        <Panel title="Current target profile" actions={<div className="flex flex-wrap gap-2">
+        <Panel title={recorded ? "Recorded target profile" : "Current target profile"} actions={<div className="flex flex-wrap gap-2">
           {recordedProfile && <Link className={cardLink} to={recordedProfile}>View recorded profile</Link>}
           {recordedComposition && <Link className={cardLink} to={recordedComposition}>View recorded composition</Link>}
           {calibrationQuery && <Link className={cardLink}
@@ -231,8 +233,9 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
               <div aria-hidden="true" className="pl-skeleton h-4 w-2/3" />
               <div aria-hidden="true" className="pl-skeleton h-4 w-1/2" />
             </div>}
-            {!recipe && <p className="pl-empty">Select an experiment to see its device profile.</p>}
+            {!recipe && <p className="pl-empty">{recorded ? "Open a recorded run to see its device profile." : "Select an experiment to see its device profile."}</p>}
             {recipe && <Facts values={{
+              Run: runId?.slice(0, 8),
               Source: recipe.routine?.source,
               Calibration: recipe.calibration,
               "Device profile": profile?.path,
@@ -244,6 +247,7 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
               Clock: ghz(target?.clockGHz),
             }} />}
             {profile?.error && <p role="alert" className={alertText}>{profile.error}</p>}
+            {execution?.path !== profile?.path && execution?.error && <p role="alert" className={alertText}>{execution.error}</p>}
             {targetEditor}
           </div>
         </Panel>
@@ -252,11 +256,11 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
       <section id="topology" className="scroll-mt-24">
         <Panel title="Device topology">
           <div key={path} className="min-w-0 space-y-4">
-            {!hasTopology && <p className={muted}>{recipe && !profile
+            {!hasTopology && <p className={muted}>{recorded ? "No topology was captured for this selection." : recipe && !profile
               ? "This recipe resolves its target through the toolchain. Attach a saved system or target profile to inspect its topology here."
               : "No carrier, coupling, or site data is available for the selected recipe."}</p>}
-            {hasTopology && <CarrierGraph key={path} carriers={physicalCarriers} couplings={target?.couplings ?? []}
-              sites={target?.sites} selected={selected} activeCarriers={active} onSelect={carriers => setSelection({ path, carriers })} />}
+            {hasTopology && <CarrierGraph key={deviceKey} carriers={physicalCarriers} couplings={target?.couplings ?? []}
+              sites={target?.sites} selected={selected} activeCarriers={active} onSelect={carriers => setSelection({ key: deviceKey, carriers })} />}
             {calibrationQuery && physical.length > 0 && <Link className={cardLink}
               to={`/calibration?${calibrationQuery}#calibration-database`}>
               {physical.length === 1 ? `Open calibrations for q${physical[0]}` : `Open calibrations for q${physical[0]}–q${physical[1]}`}
@@ -287,12 +291,12 @@ export default function WorkspaceHardwareTab({ workspace, experiment, run, targe
         </Panel>
       </section>
 
-      <section id="control-composition" className="scroll-mt-24">
+      {!recorded && <section id="control-composition" className="scroll-mt-24">
         <ControlComposer key={workspace.root} workspace={workspace} experiment={experiment} onAttached={onAttached}
           deviceCarriers={target?.carriers?.flatMap(carrier => typeof carrier.id === "number" ? [carrier.id] : [])} />
-      </section>
+      </section>}
 
-      {!browserRuntime && <section id="adapters" className="scroll-mt-24">
+      {!recorded && !browserRuntime && <section id="adapters" className="scroll-mt-24">
         <HardwareAdapterPanel key={workspace.root} workspace={workspace} experiment={experiment}
           onChanged={onAdaptersChanged} onSelected={onAttached} />
       </section>}

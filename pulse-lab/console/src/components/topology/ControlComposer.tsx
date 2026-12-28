@@ -11,6 +11,7 @@ import Panel from "../common/Panel";
 import { formatValue, record, requestedControllerPartition, scalar, sharedOutput } from "../controller/recordedTypes";
 import type { RecipeFile } from "../sweeps/sweepData";
 import ControlWiringCanvas from "./ControlWiringCanvas";
+import { useControlDraft, type ControlDraft } from "./ControlDraft";
 import type { WiringSelection } from "./controlWiring";
 import { dacBadge, dacGridNs, formatDelayNs } from "./partCatalog";
 import {
@@ -24,7 +25,6 @@ import {
 } from "./controlComposition";
 
 type TextFile = { path: string; text: string; revision: string };
-type Saved = { path: string; revision: string; contents: string };
 type Sheet = "parts" | "lines" | "wires" | "measurements";
 type PreviewState = { scope: string; attachedScope?: string; contents: string; value: CompositionPreview };
 type DiscardPrompt = { message: string; run: () => void };
@@ -33,7 +33,6 @@ const sheets: [Sheet, string][] = [
   ["parts", "Parts"], ["lines", "Analog lines"], ["wires", "Feedback wires"], ["measurements", "Measured delays"],
 ];
 
-const historyPrefix = "electronics:";
 let historySerial = 0;
 
 function isCompositionPath(path: string) {
@@ -212,13 +211,12 @@ function DerivedSystem({ preview, document, experiment }: {
 export default function ControlComposer({ workspace, experiment, onAttached, deviceCarriers }: {
   workspace: Workspace; experiment: RecipeFile | null; onAttached?: () => void; deviceCarriers?: number[];
 }) {
-  const [document, setDocument] = useState(blankComposition);
+  const [{ document, path, saved }, setDraft] = useControlDraft();
+  const historyPrefix = `electronics:${JSON.stringify(workspace.root)}:`;
   const [sheet, setSheet] = useState<Sheet>("parts");
   const [selection, setSelection] = useState<WiringSelection>();
   const [focusToken, setFocusToken] = useState(0);
   const editors = useRef<HTMLDivElement>(null);
-  const [path, setPath] = useState(defaultCompositionPath);
-  const [saved, setSaved] = useState<Saved>();
   const [files, setFiles] = useState<string[]>([]);
   const [chosen, setChosen] = useState("");
   const [pending, setPending] = useState<"load" | "import" | "save" | "preview" | "attach">();
@@ -245,7 +243,7 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   const contents = JSON.stringify(document);
   const destination = path.trim();
   const isSaved = saved?.path === destination && saved.contents === contents;
-  const dirty = saved ? !isSaved : contents !== JSON.stringify(blankComposition());
+  const dirty = saved ? !isSaved : path !== defaultCompositionPath || contents !== JSON.stringify(blankComposition());
   const scope = recipeScope(eligible ? experiment : null);
   const previewForDevice = preview?.scope === scope || preview?.attachedScope === scope ? preview : undefined;
   const result = previewForDevice?.contents === contents ? previewForDevice.value : undefined;
@@ -265,26 +263,27 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     if (focusToken) editors.current?.focus({ preventScroll: true });
   }, [focusToken]);
 
-  useEffect(() => () => history.clear(historyPrefix), []);
-
   useEffect(() => {
     if (discard) keepEditing.current?.focus({ preventScroll: true });
   }, [discard]);
 
-  function edit(next: Composition) {
-    setDocument(next);
+  function clearFeedback() {
     setDiscard(undefined);
     setError("");
     setNotice("");
   }
 
   function change(label: string, next: Composition, key = `${historyPrefix}${++historySerial}`) {
-    recordChange(label, document, next, edit, key);
+    recordChange(label, document, next, value => {
+      setDraft(current => ({ ...current, document: value }));
+      clearFeedback();
+    }, key);
   }
 
-  function replaceDocument(next: Composition) {
+  function replaceDraft(next: ControlDraft) {
     history.clear(historyPrefix);
-    edit(next);
+    setDraft(next);
+    clearFeedback();
   }
 
   async function work(action: NonNullable<typeof pending>, operation: () => Promise<void>) {
@@ -337,9 +336,9 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     void work("load", async () => {
       const opened = await rpc<TextFile>("read_file", { path: file });
       const next = parseComposition(opened.text);
-      replaceDocument(next);
-      setPath(opened.path);
-      setSaved({ path: opened.path, revision: opened.revision, contents: JSON.stringify(next) });
+      replaceDraft({ document: next, path: opened.path, saved: {
+        path: opened.path, revision: opened.revision, contents: JSON.stringify(next),
+      } });
       setChosen(opened.path);
       setPreview(undefined);
       setSheet("parts");
@@ -357,9 +356,9 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     void work("import", async () => {
       if (file.size > 2 * 1024 * 1024) throw new Error("Choose an electronics file of at most 2 MiB.");
       const next = parseComposition(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()));
-      replaceDocument(next);
-      setPath(file.name.endsWith(compositionExtension) ? "devices/" + file.name : defaultCompositionPath);
-      setSaved(undefined);
+      replaceDraft({ document: next,
+        path: file.name.endsWith(compositionExtension) ? "devices/" + file.name : defaultCompositionPath,
+      });
       setChosen("");
       setPreview(undefined);
       setSheet("parts");
@@ -369,7 +368,7 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     });
   }
 
-  function useExample(shared = false) {
+  function askToLoadExample(shared = false) {
     const name = shared ? "shared readout" : "one-carrier feedback";
     confirmDiscard(`Load the ${name} example? Unsaved changes to this draft will be lost.`, () => loadExample(shared));
   }
@@ -379,10 +378,9 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     const second = carriers[1] ?? (first === 0 ? 1 : 0);
     const sample = shared ? sharedReadoutExample(first, second) : exampleComposition();
     if (!shared && first !== 0) sample.lines = sample.lines.map(line => ({ ...line, carrier: first }));
-    replaceDocument(sample);
-    setSaved(undefined);
+    replaceDraft({ document: sample, path: shared
+      ? "devices/shared-readout.electronics.json" : "devices/one-carrier-feedback.electronics.json" });
     setChosen("");
-    setPath(shared ? "devices/shared-readout.electronics.json" : "devices/one-carrier-feedback.electronics.json");
     setPreview(undefined);
     setSheet("parts");
     setSelection(undefined);
@@ -394,10 +392,8 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   }
 
   function resetBlank() {
-    replaceDocument(blankComposition());
-    setSaved(undefined);
+    replaceDraft({ document: blankComposition(), path: defaultCompositionPath });
     setChosen("");
-    setPath(defaultCompositionPath);
     setPreview(undefined);
     setSheet("parts");
     setSelection(undefined);
@@ -412,8 +408,9 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
       const written = await rpc<TextFile>(existing ? "write_file" : "create_file", {
         path: destination, text, ...(existing ? { revision: existing } : {}),
       });
-      setSaved({ path: written.path, revision: written.revision, contents });
-      setPath(written.path);
+      setDraft(current => current.path === path && current.saved === saved ? {
+        ...current, path: written.path, saved: { path: written.path, revision: written.revision, contents },
+      } : current);
       setChosen(written.path);
       setFiles(current => [...new Set([...current, written.path])].sort());
       setNotice(`Saved ${written.path}.`);
@@ -493,8 +490,8 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
       {filesError && <p className="text-xs text-[var(--pl-danger-fg)]" role="alert">{filesError}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={controlButton} onClick={startBlank}>New blank composition</button>
-        <button type="button" className={controlButton} onClick={() => useExample()}>Load one-carrier feedback example</button>
-        <button type="button" className={controlButton} onClick={() => useExample(true)}>Load shared readout example</button>
+        <button type="button" className={controlButton} onClick={() => askToLoadExample()}>Load one-carrier feedback example</button>
+        <button type="button" className={controlButton} onClick={() => askToLoadExample(true)}>Load shared readout example</button>
         <label className={`${controlButton} cursor-pointer focus-within:outline`}>
           Import electronics file
           <input type="file" accept=".json,application/json" className="sr-only" onChange={event => {
@@ -588,7 +585,11 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
       <div className="flex flex-wrap items-end gap-2 border-t border-[var(--pl-line)] pt-3">
         <Field label="Composition path" className="flex-1 basis-64">
           <input className={`${controlInput} font-mono`} value={path} placeholder={defaultCompositionPath}
-            spellCheck={false} onChange={event => { setPath(event.target.value); setNotice(""); }} />
+            spellCheck={false} onChange={event => {
+              const next = event.target.value;
+              setDraft(current => ({ ...current, path: next }));
+              setNotice("");
+            }} />
         </Field>
         <button type="button" className={controlButton} disabled={isSaved || !destination} onClick={save}>Save composition</button>
         {browserRuntime && <a className={controlButton}

@@ -107,6 +107,7 @@ class Service:
             "agent_prepare": self.proposals.prepare,
             "agent_prepare_source": self.proposals.prepare_source,
             "agent_prepare_visual": self.proposals.prepare_visual,
+            "agent_list": self.proposals.list,
             "agent_status": lambda id: self.proposals.get(id),
             "agent_apply": lambda id: self.proposals.apply(id),
         }

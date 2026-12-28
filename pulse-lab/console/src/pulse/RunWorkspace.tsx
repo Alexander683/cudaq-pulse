@@ -34,11 +34,11 @@ export default function RunWorkspace({ toolchain, recipeRevision }: {
         }
         return <RecordedController {...selection} actions={
           <div className="flex flex-wrap gap-2">
-            {device && (!recorded || separate) && <Link className={deviceLink} to={`/device?${device}`}>
-              {separate ? "Working experiment device" : "View device configuration"}
+            {device && <Link className={deviceLink} to={`/device?${device}`}>
+              {recorded ? "Working experiment device" : "View device configuration"}
             </Link>}
             {snapshot && <Link className={deviceLink} to={`/device?${snapshot}`}>
-              {separate || !recipe ? "View recorded device" : "View device configuration"}
+              View recorded device
             </Link>}
           </div>
         } />;

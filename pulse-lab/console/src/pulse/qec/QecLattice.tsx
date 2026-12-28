@@ -97,7 +97,7 @@ export default function QecLattice({
         const active = support.has(index);
         const paulis = [...faults.data.get(index) ?? []].sort();
         const userPauli = injected?.data.get(index);
-        const label = `Data qubit ${index}${active ? " in this check" : ""}${userPauli ? `, injected ${userPauli} fault` : ""}`;
+        const label = `q${index}, data qubit ${index}${active ? " in this check" : ""}${userPauli ? `, injected ${userPauli} fault` : ""}`;
         const interactive = faultMode && cycleDataFault ? {
           role: "button", tabIndex: 0, "aria-describedby": faultHint,
           onClick: () => cycleDataFault(index), onKeyDown: (event: KeyboardEvent<SVGGElement>) => onKey(event, () => cycleDataFault(index)),

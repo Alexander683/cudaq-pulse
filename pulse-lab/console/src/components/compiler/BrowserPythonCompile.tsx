@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PulseRpcError, rpc } from "../../pulse/rpc";
 import { captureBrowserPython, MAX_BROWSER_PYTHON_CARRIERS } from "../../pulse/browser/pythonCapture";
+import { pythonStarters } from "../../pulse/browser/pythonStarters";
 import type { BrowserDeviceProfile } from "../../pulse/browser/workspace";
 import waveformExampleSource from "../../pulse/browser/examples/waveform-suite.py?raw";
 import fluxExampleSource from "../../pulse/browser/examples/flux-pair.py?raw";
@@ -97,8 +98,12 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
   const [recipe, setRecipe] = useState("");
   const [profiles, setProfiles] = useState<BrowserDeviceProfile[]>([]);
   const [deviceBySource, setDeviceBySource] = useState<Record<string, string>>({});
+  const [bindingsBySource, setBindingsBySource] = useState<Record<string, string>>({});
   const pythonSource = /\.py$/i.test(path);
-  const devicePath = deviceBySource[path] ?? exampleDevices[path] ?? "";
+  const starter = pythonStarters.get(path);
+  const defaultDevice = starter && paths.includes(starter.device) ? starter.device : exampleDevices[path];
+  const devicePath = deviceBySource[path] ?? defaultDevice ?? "";
+  const bindingsText = bindingsBySource[path] ?? "";
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (!pythonSource) return;
@@ -157,14 +162,30 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
     setRecipe("");
     setPhase("capture");
     try {
-      const device = devicePath ? await rpc<ProjectFile>("read_file", { path: devicePath }) : undefined;
+      const preset = starter?.device === devicePath ? starter : undefined;
+      const overrides: unknown = bindingsText.trim() ? JSON.parse(bindingsText) : {};
+      if (!overrides || typeof overrides !== "object" || Array.isArray(overrides) ||
+          !Object.values(overrides).every(value => typeof value === "number" && Number.isFinite(value))) {
+        throw new Error("Python parameter bindings use JSON names and finite numbers.");
+      }
+      const bindings = { ...preset?.bindings, ...overrides };
+      const [device, inventory] = await Promise.all([
+        devicePath ? rpc<ProjectFile>("read_file", { path: devicePath }) : undefined,
+        preset?.inventory ? rpc<ProjectFile>("read_file", { path: preset.inventory }) : undefined,
+      ]);
       controller.signal.throwIfAborted();
-      const { experiment, sources } = await captureBrowserPython({ source, path, device: device?.text }, controller.signal);
+      const { experiment, sources } = await captureBrowserPython({
+        source, path, device: device?.text, inventory: inventory?.text, bindings,
+        recipe: preset && {
+          target: preset.target, projection: preset.projection, metricLevel: preset.metricLevel, dt: preset.dt,
+          axes: preset.axes.filter(axis => !Object.prototype.hasOwnProperty.call(overrides, axis.name)),
+        },
+      }, controller.signal);
       controller.signal.throwIfAborted();
       setPhase("save");
       const result = await rpc<{ path: string }>("import_browser_experiment", {
         payload: JSON.stringify(experiment),
-        captured_sources: device ? [...sources, { path: device.path, text: device.text }] : sources,
+        captured_sources: [...sources, ...[device, inventory].flatMap(input => input ? [{ path: input.path, text: input.text }] : [])],
       });
       if (!controller.signal.aborted) setRecipe(result.path);
     } catch (reason) {
@@ -193,6 +214,19 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
         {devicePath && !profiles.some(profile => profile.path === devicePath) && <option value={devicePath}>{devicePath}</option>}
         {profiles.map(profile => <option key={profile.path} value={profile.path} title={profile.path}>{profile.name ?? profile.path}</option>)}
       </select>
+      <details className="text-xs">
+        <summary className="cursor-pointer">Python parameter bindings</summary>
+        <label className="mt-1 grid gap-1">Fixed values (JSON)
+          <input className="min-w-0 rounded border border-[var(--border)] bg-[var(--bg)] p-1.5 font-mono"
+            value={bindingsText} placeholder={'{"amplitude": 0.15}'} disabled={loading || !!phase}
+            onChange={event => {
+              const value = event.currentTarget.value;
+              setBindingsBySource(previous => ({ ...previous, [path]: value }));
+              setRecipe("");
+              setError("");
+            }} />
+        </label>
+      </details>
       <button type="button" className={button} disabled={loading || !source.trim() || !!phase}
         title="Capture this editor draft with the browser Python runtime" onClick={() => void compile()}>Compile Python</button>
     </>}

@@ -6,6 +6,7 @@ import { cloneElement, useState, type ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeAll, expect, it, vi } from "vitest";
 import { history } from "../../design/history";
+import { analyzePoints } from "../../pulse/browser/analysis";
 import { COLORMAP_NAMES, colormapEntries, type Colormap } from "./colormaps";
 import Heatmap from "./Heatmap";
 import SweepBuilder from "./SweepBuilder";
@@ -48,10 +49,13 @@ it("draws continuous colormaps with the origin at the bottom-left", () => {
   fireEvent.keyDown(canvas, { key: "ArrowUp" });
   expect(container.textContent).toContain("Y = 30");
   expect(select).toHaveBeenLastCalledWith(5);
+  expect(screen.getByRole("status")).toHaveTextContent("Drive amplitude 1 V, Detuning 30 Hz. population 5.");
   fireEvent.keyDown(canvas, { key: "ArrowDown" });
   fireEvent.keyDown(canvas, { key: "ArrowDown" });
   expect(container.textContent).toContain("Y = 10");
   expect(select).toHaveBeenLastCalledWith(1);
+  fireEvent.keyDown(canvas, { key: "ArrowLeft", shiftKey: true });
+  expect(screen.getByRole("status")).toHaveTextContent("Selected region: 2 points. Mean 0.5, minimum 0, maximum 1.");
 });
 
 function lightness([r, g, b]: readonly [number, number, number]) {
@@ -81,7 +85,7 @@ it("builds 256-entry perceptual LUTs that match published endpoints and rise in 
   }
 });
 
-it("selects a 1-D sweep point from its chart dot", () => {
+it("selects 1-D sweep points with chart dots and a single keyboard stop", () => {
   const axis = { name: "amplitude", label: "Drive amplitude", unit: "V", start: 0, stop: 1, count: 3 };
   const run: SweepRun = {
     id: "line-run", status: "running", action: "run", recipe_path: "experiments/rabi.lab.json", recipe_revision: "r1",
@@ -94,13 +98,15 @@ it("selects a 1-D sweep point from its chart dot", () => {
   </MemoryRouter>);
   const point = screen.getByRole("combobox", { name: "Point" });
   expect(point).toHaveValue("");
-  const dot = screen.getByRole("button", { name: "Select point 2: Drive amplitude (V) 0.5, population 0.4" });
-  fireEvent.click(dot);
+  const plot = screen.getByRole("group", { name: "Sweep plot" });
+  const dots = plot.querySelectorAll(".sweep-line-dot");
+  expect(dots).toHaveLength(3);
+  expect(plot).toHaveAttribute("tabindex", "0");
+  expect(plot.querySelector(".sweep-line-dot[tabindex]")).toBeNull();
+  fireEvent.click(dots[1]);
   expect(point).toHaveValue("1");
-  expect(dot).toHaveAttribute("aria-pressed", "true");
-  const last = screen.getByRole("button", { name: /^Select point 3:/ });
-  expect(last).toHaveAttribute("tabindex", "0");
-  fireEvent.keyDown(last, { key: "Enter" });
+  expect(dots[1]).toHaveClass("is-selected");
+  fireEvent.keyDown(plot, { key: "End" });
   expect(point).toHaveValue("2");
   expect(screen.getByRole("heading", { name: "Point 3" })).toBeInTheDocument();
 });
@@ -108,6 +114,31 @@ it("selects a 1-D sweep point from its chart dot", () => {
 it("picks the diverging map for comparisons", () => {
   render(<Heatmap {...projection} heatmapData={heatmap} selectedIndex={null} onSelect={vi.fn()} controls={null} valueLabel="Δ population" />);
   expect(screen.getByRole("combobox", { name: "Colormap" })).toHaveValue("Diverging");
+});
+
+it("requires a drive amplitude axis for Rabi analysis in results and the browser runtime", () => {
+  const axis = { name: "phase_rad", label: "Displacement phase", unit: "rad" };
+  const run: SweepRun = {
+    id: "phase-run", status: "succeeded", action: "run", recipe_path: "experiments/phase.lab.json", recipe_revision: "r1",
+    recipe: { name: "Displacement cancellation", target: "cat", routine: { kind: "mlir", source: "cat.mlir", entry: "run" }, axes: [axis] },
+    point_count: 7, completed_points: 7,
+    results: Array.from({ length: 7 }, (_, index) => {
+      const phase = index / 20;
+      const point = { phase_rad: phase };
+      return { index, point, display_point: point, metrics: { population: Math.sin(Math.PI * phase / 0.4) ** 2 } };
+    }),
+  };
+  render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <SweepResults run={run} runs={[run]} experimentMode={false} />
+  </MemoryRouter>);
+  expect(screen.getByRole("button", { name: "Fit Rabi" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Find peak" })).toBeEnabled();
+  const points = run.results!.map(point => ({ ...point, display_point: point.point }));
+  expect(() => analyzePoints(points, [axis], { method: "rabi" })).toThrow("drive amplitude");
+  expect(analyzePoints(points, [axis], { method: "peak" }).value).toBe(0.2);
+  const customAxis = { name: "control", analysis_role: "drive_amplitude" } as const;
+  const amplitudePoints = points.map(point => ({ ...point, display_point: { control: point.display_point.phase_rad } }));
+  expect(analyzePoints(amplitudePoints, [customAxis], { method: "rabi" }).value).toBeCloseTo(0.2, 4);
 });
 
 const record: RecipeFile = {
@@ -119,7 +150,7 @@ const record: RecipeFile = {
 function Builder() {
   const [draft, setDraft] = useState<SweepDraft>();
   return <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-    <SweepBuilder record={record} experimentPicker={null} run={null} busy={false} draft={draft} hardwareReview={null}
+    <SweepBuilder record={record} historyScope="/test" experimentPicker={null} run={null} busy={false} draft={draft} hardwareReview={null}
       onChange={axes => setDraft({ revision: record.revision, axes })} onRebase={vi.fn()} onDiscard={vi.fn()} onAction={vi.fn()}
       onCancel={vi.fn()} onConfirmHardware={vi.fn()} onDismissHardware={vi.fn()} message={null} error={null} />
   </MemoryRouter>;

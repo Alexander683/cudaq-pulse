@@ -3,16 +3,18 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CalibrationDatabase from "./CalibrationDatabase";
+import DeviceWorkspace from "./DeviceWorkspace";
 import { calibrationForCarrier, collectDefinitionCalls, parseCalibrationProfile } from "./calibrationData";
 import { rpc } from "./rpc";
 import systemFile from "./test-fixtures/surface17-system.json";
 import targetFile from "./test-fixtures/surface17-target.json";
 
 vi.mock("./rpc", () => ({ rpc: vi.fn() }));
-vi.mock("reactflow", () => ({
+vi.mock("reactflow", async importOriginal => ({
+  ...await importOriginal<typeof import("reactflow")>(),
   default: ({ nodes }: { nodes: { id: string; data: { label: ReactNode } }[] }) =>
     <>{nodes.map(node => <div key={node.id}>{node.data.label}</div>)}</>,
   Background: () => null,
@@ -61,11 +63,11 @@ describe("calibration database workspace view", () => {
     render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <CalibrationDatabase workspace={{ name: "Device lab", root: "/lab", default_recipe: recipePath, environment: {} }} />
     </MemoryRouter>);
-    const q13 = await screen.findByRole("button", { name: "Carrier 13" });
+    const q13 = await screen.findByRole("button", { name: /Carrier 13$/ });
     expect(screen.getByText(revision)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "x 1 call" })).toBeInTheDocument();
     fireEvent.click(q13);
-    expect(screen.getByRole("button", { name: "Carrier 13" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Carrier 13$/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("button", { name: "x 1 call" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "readout q13" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "readout q0" })).not.toBeInTheDocument();
@@ -73,6 +75,71 @@ describe("calibration database workspace view", () => {
     fireEvent.click(screen.getByRole("button", { name: "x_q13 Unbound template" }));
     expect(screen.getByLabelText("Stored Pulse MLIR").textContent).toBe(systemFile.calibrations.definitions.x_q13.join("\n"));
     expect(screen.getByText('calibrations.definitions["x_q13"]')).toBeInTheDocument();
+  });
+
+  const recorded = {
+    id: "recorded",
+    status: "succeeded",
+    recipe_path: "experiments/removed.lab.json",
+    recipe_revision: "old-recipe-revision",
+    recipe: { name: "Recorded square calibration", target: "surface17", axes: [], routine: {
+      kind: "visual", source: "visual/recorded.pulse.json", entry: "gate",
+      options: { language: "mlir", target_profile: "devices/recorded.json" },
+    } },
+  };
+  const lab = { name: "Device lab", root: "/lab", default_recipe: "experiments/default.lab.json", environment: {} };
+
+  function mockRecordedInputs() {
+    vi.mocked(rpc).mockImplementation(async (method, params) => {
+      switch (method) {
+        case "list_recipes": return [{ name: "Default", path: lab.default_recipe }] as never;
+        case "list_files": return [{ path: "devices/current.json", size: 100 }] as never;
+        case "list_runs": return [recorded] as never;
+        case "get_run":
+          if (params?.id === recorded.id) return recorded as never;
+          throw new Error("Run unavailable.");
+        case "read_snapshot_file": {
+          const path = params?.path;
+          const text = path === recorded.recipe.routine.source
+            ? { operations: calls, channels: [{ id: "drive", kind: "drive", carrier: 0 }] }
+            : systemFile;
+          return { path, revision: "pinned-profile-revision", text: JSON.stringify(text) } as never;
+        }
+        default: throw new Error(`Unexpected workspace read: ${method}`);
+      }
+    });
+  }
+
+  it("loads the non-default captured profile for a run-only calibration URL after recipe deletion", async () => {
+    mockRecordedInputs();
+    render(<MemoryRouter initialEntries={["/calibration?run=recorded&carrier=0"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <CalibrationDatabase workspace={lab} />
+    </MemoryRouter>);
+    expect(await screen.findByText("Recorded profile · Recorded square calibration · Run recorded")).toBeInTheDocument();
+    expect(await screen.findByText("pinned-profile-revision")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "x 1 call" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Carrier 0$/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Measured Rabi response · q0")).not.toBeInTheDocument();
+    expect(rpc).not.toHaveBeenCalledWith("read_recipe", expect.anything());
+    expect(rpc).not.toHaveBeenCalledWith("read_file", expect.anything());
+  });
+
+  it("shows captured topology and keeps the run when opening qubit calibrations from Device", async () => {
+    mockRecordedInputs();
+    render(<MemoryRouter initialEntries={["/device?run=recorded"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Routes>
+        <Route path="/device" element={<DeviceWorkspace workspace={lab} refreshWorkspace={vi.fn()} />} />
+        <Route path="/calibration" element={<CalibrationDatabase workspace={lab} />} />
+      </Routes>
+    </MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Recorded target profile" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Carrier 13$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Control electronics" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Qubit calibrations" }));
+    expect(await screen.findByText("pinned-profile-revision")).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledWith("read_snapshot_file", { id: recorded.id, path: "devices/recorded.json" });
+    expect(rpc).not.toHaveBeenCalledWith("read_recipe", expect.anything());
+    expect(rpc).not.toHaveBeenCalledWith("read_file", expect.anything());
   });
 
   it("keeps a measured curve draft when an external edit changes the recipe revision", async () => {

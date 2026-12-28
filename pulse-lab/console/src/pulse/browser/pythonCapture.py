@@ -122,11 +122,57 @@ def flux_device(document, clock, carriers):
             ]}]}
 
 
-def browser_device(text):
+def projected_single_carrier(device, projection):
+    message = "The stock Python capture needs a single-carrier projection from its CUDA-Q Pulse system."
+    if (not isinstance(device, dict) or device.get("format") != "cudaq-pulse.system/1" or
+            not isinstance(device.get("model"), dict) or device["model"].get("kind") != projection):
+        raise ValueError(message)
+    rows, layout = device.get("qudits"), device.get("layout")
+    if not isinstance(rows, list) or not isinstance(layout, list) or 0 not in layout:
+        raise ValueError(message)
+    row = next((row for row in rows if isinstance(row, dict) and row.get("index") == 0), None)
+    clock, name = device.get("clock_ghz"), device.get("name")
+    if (not row or not isinstance(row.get("drive"), dict) or
+            type(clock) not in (int, float) or not 0.001 <= clock <= 1000 or not isinstance(name, str) or not name.strip()):
+        raise ValueError(message)
+    readout = row.get("readout") or {}
+    levels = device["model"].get("levels", {})
+    if not isinstance(readout, dict) or not isinstance(levels, dict):
+        raise ValueError(message)
+    level_count = levels.get("0", 2)
+    if type(level_count) is not int or not 2 <= level_count <= 32:
+        raise ValueError(message)
+    values = {"frequency": row.get("frequency_hz") or 0, "scale": row["drive"].get("amplitude_scale_rad_per_ns"),
+              "anharmonicity": row.get("anharmonicity_hz") or 0, "t1_us": row.get("t1_us") or 0,
+              "t2_us": row.get("t2_star_us") or 0, "thermal_population": row.get("thermal_population") or 0}
+    if values["scale"] is None:
+        values["scale"] = 1
+    if (any(type(value) not in (float, int) or not math.isfinite(value) for value in values.values()) or
+            not 0 <= values["frequency"] <= 1e12 or not 0 < values["scale"] <= 1e6 or
+            not abs(values["anharmonicity"]) <= 1e12 or min(values["t1_us"], values["t2_us"]) < 0 or
+            not 0 <= values["thermal_population"] <= 1):
+        raise ValueError(message)
+    frequency = readout.get("frequency_hz")
+    if frequency is not None:
+        if type(frequency) not in (int, float) or not 0 < frequency <= 1e12:
+            raise ValueError(message)
+        values["readout"] = frequency
+    return {"name": name.strip(), "clock": clock, "layout": [0], "carriers": [{**values, "levels": level_count}]}
+
+
+def browser_device(text, projection=None):
     if text is None:
         return {"name": "Browser Python single-carrier simulator", "clock": 2, "layout": [0],
                 "carriers": [{"frequency": 5e9, "scale": 1}]}
     device = json.loads(text)
+    if projection in ("transmon", "neutral_atom", "cat"):
+        return projected_single_carrier(device, projection)
+    if isinstance(device, dict):
+        model = device.get("model")
+        if (isinstance(model, dict) and model.get("kind") == "transmon" and model.keys() == {"kind", "levels"} and
+                device.get("layout") == [0] and isinstance(device.get("qudits"), list) and len(device["qudits"]) == 1 and
+                not any(device.get(key) for key in ("couplings", "residual_zz", "tunings", "control_system"))):
+            return projected_single_carrier(device, "transmon")
     has_flux = isinstance(device, dict) and bool(device.get("tunings"))
     fields = {"format", "name", "clock_ghz", "model", "layout", "qudits", "attribution", "written_by"}
     if has_flux:
@@ -351,12 +397,13 @@ def symbol(name, node, forbidden):
     require(valid, node, "Choose a distinct name that does not shadow a pulse operation.")
 
 
-def parameters(kernel, carrier_count, inverter, constants):
+def parameters(kernel, carrier_count, inverter, constants, supplied):
     args = kernel.args
-    qudit_count = len(args.args) - len(args.defaults)
+    qudit_count = next((index for index, arg in enumerate(args.args) if named(arg.annotation, "float")), len(args.args))
+    defaults = dict(zip((arg.arg for arg in args.args[len(args.args) - len(args.defaults):]), args.defaults, strict=True))
     require(not (args.posonlyargs or args.vararg or args.kwonlyargs or args.kwarg or kernel.type_params or kernel.returns)
-            and 1 <= qudit_count <= MAX_CARRIERS and len(args.defaults) <= 8,
-            kernel, f"Use one to {MAX_CARRIERS} leading qudit parameters followed by up to eight float parameters with numeric defaults.")
+            and 1 <= qudit_count <= MAX_CARRIERS and len(args.args) - qudit_count <= 8,
+            kernel, f"Use one to {MAX_CARRIERS} leading qudit parameters followed by up to eight float parameters.")
     carriers = "1 carrier" if carrier_count == 1 else f"{carrier_count} carriers"
     require(qudit_count == carrier_count, kernel, f"The selected Python device has {carriers}. Match its carrier count to the kernel's leading qudits.")
     qudits, bindings = args.args[:qudit_count], args.args[qudit_count:]
@@ -365,14 +412,21 @@ def parameters(kernel, carrier_count, inverter, constants):
         reserved.add(inverter)
     for qudit in qudits:
         symbol(qudit.arg, qudit, reserved)
-        require((qudit_count == 1 and qudit.annotation is None) or attribute(qudit.annotation, "pulse", "Qudit"),
-                qudit, "Annotate each qudit as pulse.Qudit.")
+        require(qudit.arg not in defaults and ((qudit_count == 1 and qudit.annotation is None) or
+                attribute(qudit.annotation, "pulse", "Qudit")), qudit, "Declare qudits without defaults and use pulse.Qudit for the annotation.")
         reserved.add(qudit.arg)
     values = {}
-    for binding, default in zip(bindings, args.defaults, strict=True):
+    require(isinstance(supplied, dict) and supplied.keys() <= {binding.arg for binding in bindings},
+            kernel, "Supply values for trailing float parameters by name.")
+    for binding in bindings:
         symbol(binding.arg, binding, reserved | values.keys())
         require(named(binding.annotation, "float"), binding, "Annotate this parameter as float.")
-        value = number(default, {}, 1e12, "the parameter default")
+        # Validate source defaults even when a capture supplies a binding. CPython evaluates them at definition time.
+        default = defaults.get(binding.arg)
+        value = number(default, {}, 1e12, "the parameter default") if default is not None else None
+        value = supplied.get(binding.arg, value)
+        require(type(value) in (int, float) and abs(value) <= 1e12,
+                binding, f"Give {binding.arg} a finite numeric default or supply its value under Python parameter bindings.")
         values[binding.arg] = float(value)
     return [qudit.arg for qudit in qudits], values, reserved
 
@@ -746,10 +800,10 @@ def staged_imports(imports, workspace):
             del sys.modules[name]
 
 
-def validate(tree, kernel, inverter, device, constants):
+def validate(tree, kernel, inverter, device, constants, supplied):
     symbol(kernel.name, kernel, RESERVED | {inverter} | constants.keys())
     retained = retains_loops(kernel)
-    qudits, bindings, reserved = parameters(kernel, len(device["layout"]), inverter, constants)
+    qudits, bindings, reserved = parameters(kernel, len(device["layout"]), inverter, constants, supplied)
     numbers = constants | bindings
     statements = kernel.body[1:] if ast.get_docstring(kernel) is not None else kernel.body
     ports, readouts, flux_ports, statements = line_allocations(statements, qudits, numbers, reserved, device)
@@ -829,11 +883,12 @@ def registered_reply(builder, namespace, inverter):
     return {declaration.name: {"kind": "not_bit"}}
 
 
-def capture(source, device_text=None, workspace_text=None, source_path="<Pulse Lab editor>"):
+def capture(source, device_text=None, workspace_text=None, source_path="<Pulse Lab editor>", bindings_text=None, projection=None):
     try:
-        device = browser_device(device_text)
+        device = browser_device(device_text, projection)
         tree, declaration, inverter, imports = program(source, source_path)
         workspace = json.loads(workspace_text) if workspace_text else {}
+        supplied = json.loads(bindings_text) if bindings_text else {}
         install_frontend_bridge()
         import cudaq_pulse as pulse
         from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
@@ -844,7 +899,7 @@ def capture(source, device_text=None, workspace_text=None, source_path="<Pulse L
         namespace = {"__name__": "pulse_lab_editor", "__file__": source_path}
         name = declaration.name
         with staged_imports(imports, workspace) as constants:
-            bindings, measurement, measurement_loop, durations = validate(tree, declaration, inverter, device, constants)
+            bindings, measurement, measurement_loop, durations = validate(tree, declaration, inverter, device, constants, supplied)
             exec(compile(tree, source_path, "exec"), namespace)
         handle = types.SimpleNamespace(fingerprint="pulse-lab-browser-transmons")
         qudits = tuple(pulse.Qudit(handle, physical, logical) for logical, physical in enumerate(device["layout"]))

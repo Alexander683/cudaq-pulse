@@ -112,7 +112,7 @@ export default function WorkspaceFiles({ paths, experiments, activePath, activeE
       <span className="font-semibold">Workspace files</span>
       <div className="flex items-center gap-2">
         <button type="button" className="rounded px-2 py-1 hover:bg-[var(--border)]/30" onClick={onNew}>New file</button>
-        <button type="button" className="rounded px-2 py-1 hover:bg-[var(--border)]/30" aria-label="Hide workspace files" onClick={onClose}>×</button>
+        <button type="button" className="min-w-[24px] rounded px-2 py-1 hover:bg-[var(--border)]/30" aria-label="Hide workspace files" onClick={onClose}>×</button>
       </div>
     </div>
     <div className="mx-2 flex h-5 min-w-0 shrink-0 items-center">

@@ -51,6 +51,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   const [externalId, setExternalId] = useState("");
   const [proposal, setProposal] = useState<Proposal>();
   const [savedProposals, setSavedProposals] = useState<SavedProposal[]>([]);
+  const [listRevision, refreshList] = useState(0);
   const [reviewedLink, setReviewedLink] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -84,7 +85,6 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   }, [defaultRecipe, routeRecipe, run]);
 
   useEffect(() => {
-    if (!browserRuntime) return;
     let active = true;
     rpc<SavedProposal[]>("agent_list").then(items => {
       if (active) setSavedProposals(items);
@@ -92,7 +92,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
       if (active) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => { active = false; };
-  }, []);
+  }, [listRevision]);
 
   useEffect(() => {
     if (!requestedProposal || requestedProposal === reviewedLink) return;
@@ -118,6 +118,18 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
     finally { setBusy(false); }
   }
 
+  function proposalLink(id: string) {
+    const query = new URLSearchParams(location.search);
+    query.set("proposal", id);
+    return { pathname: location.pathname, search: query.toString(), hash: location.hash };
+  }
+
+  function openProposal(current: Proposal) {
+    setProposal(current);
+    setReviewedLink(current.id);
+    navigate(proposalLink(current.id), { replace: true });
+  }
+
   function propose(event: FormEvent) {
     event.preventDefault();
     void act(async () => {
@@ -128,15 +140,8 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
         ? { run_id: run, point_index: Number(point) }
         : {};
       const result = await rpc<Proposal>("agent_propose", { path: recipe, revision: current.revision, prompt, ...context });
-      setProposal(result);
-      if (browserRuntime) {
-        const { id, path, state, summary } = result;
-        setSavedProposals(items => [{ id, path, state, summary }, ...items.filter(item => item.id !== id)]);
-        setReviewedLink(id);
-        const query = new URLSearchParams(location.search);
-        query.set("proposal", id);
-        navigate({ pathname: location.pathname, search: query.toString(), hash: location.hash }, { replace: true });
-      }
+      openProposal(result);
+      refreshList(revision => revision + 1);
     });
   }
 
@@ -144,9 +149,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
     void act(async () => {
       const saved = await rpc<{ revision: string }>("agent_apply", { id: current.id });
       setProposal({ ...current, state: "applied", applied_revision: saved.revision });
-      if (browserRuntime) {
-        setSavedProposals(items => items.map(item => item.id === current.id ? { ...item, state: "applied" } : item));
-      }
+      refreshList(revision => revision + 1);
       onApplied();
     });
   }
@@ -203,6 +206,9 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
             {[proposal.path, checkpoint?.target, checkpoint?.backend, checkpoint?.check,
               checkpoint?.point_count !== undefined ? `${checkpoint.point_count} points` : null].filter(Boolean).join(" · ")}
           </p>
+          <p className="mt-1 break-all text-[11px] text-[var(--muted)]">
+            Proposal ID <code>{proposal.id}</code>
+          </p>
           <ProposalDiff diff={proposal.diff} />
           {proposal.state === "applied" && <p role="status" className="mb-2 text-xs text-[var(--accent)]">Proposal applied</p>}
           <div className="flex flex-wrap items-center gap-2">
@@ -230,26 +236,27 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
           </div>
         </Panel>
       )}
-      {browserRuntime ? <details className="rounded-md border border-[var(--border)] p-2 text-xs">
+      <details className="rounded-md border border-[var(--border)] p-2 text-xs"
+        onToggle={event => { if (event.currentTarget.open) refreshList(revision => revision + 1); }}>
         <summary className="cursor-pointer">Saved proposals</summary>
         {savedProposals.length ? <ul className="mt-2 divide-y divide-[var(--border)]">
-          {savedProposals.map(item => {
-            const query = new URLSearchParams(location.search);
-            query.set("proposal", item.id);
-            return <li key={item.id}>
-              <Link className="flex items-start justify-between gap-2 py-2 hover:text-[var(--accent)]"
-                to={{ pathname: location.pathname, hash: location.hash, search: query.toString() }}>
-                <span className="min-w-0 break-words">{item.summary}</span>
-                <span className="shrink-0 text-[var(--muted)]">{item.state === "applied" ? "Applied" : "Prepared"}</span>
-              </Link>
-            </li>;
-          })}
+          {savedProposals.map(item => <li key={item.id}>
+            <Link className="flex items-start justify-between gap-2 py-2 hover:text-[var(--accent)]" to={proposalLink(item.id)}>
+              <span className="min-w-0 break-words">
+                {item.summary}
+                <span className="block text-[var(--muted)]">{item.path}</span>
+                <code className="break-all text-[var(--muted)]">{item.id}</code>
+              </span>
+              <span className="shrink-0 text-[var(--muted)]">{item.state === "applied" ? "Applied" : "Prepared"}</span>
+            </Link>
+          </li>)}
         </ul> : <p className="mt-2 text-[var(--muted)]">Prepared changes appear here.</p>}
-      </details> : <details className="rounded-md border border-[var(--border)] p-2 text-xs">
+      </details>
+      {!browserRuntime && <details className="rounded-md border border-[var(--border)] p-2 text-xs">
         <summary>Review an MCP proposal</summary>
         <form className="mt-2 flex flex-wrap gap-2" onSubmit={event => {
           event.preventDefault();
-          void act(async () => setProposal(await rpc<Proposal>("agent_status", { id: externalId.trim() })));
+          void act(async () => openProposal(await rpc<Proposal>("agent_status", { id: externalId.trim() })));
         }}>
           <input className={input} aria-label="MCP proposal ID" value={externalId} required pattern="[a-f0-9]{32}"
             onChange={event => setExternalId(event.target.value)} />

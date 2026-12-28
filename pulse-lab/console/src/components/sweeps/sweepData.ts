@@ -8,6 +8,7 @@ export type Spacing = "linear" | "log" | "values";
 
 export interface SweepAxis {
   name: string;
+  analysis_role?: "drive_amplitude";
   label?: string;
   unit?: string;
   type?: AxisKind;
@@ -123,6 +124,16 @@ export interface HeatmapData {
 }
 
 export const displayPoint = (point: SweepPoint) => point.display_point ?? point.point;
+
+const amplitudeAxisNames = new Set([
+  "amp", "amplitude", "driveamp", "driveamplitude", "drivegain", "rabiamplitude", "rabirate", "rabiratehz",
+]);
+
+export function isRabiAmplitudeAxis(axis: SweepAxis | undefined): boolean {
+  if (!axis || axis.type === "boolean" || axis.type === "string") return false;
+  return axis.analysis_role === "drive_amplitude" || [axis.name, axis.label].some(value =>
+    value !== undefined && amplitudeAxisNames.has(value.toLowerCase().replace(/[^a-z0-9]/g, "")));
+}
 
 export function axisLabel(axis: SweepAxis) {
   return [axis.label || axis.name, axis.unit && "(" + axis.unit + ")"].filter(Boolean).join(" ");

@@ -143,6 +143,7 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
         {source?.kind === "bundle" && <p role="status" className="break-all text-[var(--muted)]">{source.name} selected.</p>}
         {source?.kind === "workspace" && <p role="status" className="break-words text-[var(--muted)]">
           {source.bundle.name} · {source.bundle.files.length.toLocaleString()} saved files
+          {!!source.bundle.history?.length && " · browser history included"}
         </p>}
         {creationError && <p role="alert" className="break-words text-[var(--danger)]">{creationError}</p>}
         <button type="submit" className={primary} disabled={blocked || !name.trim() || (mode !== "blank" && source?.kind !== mode)}>

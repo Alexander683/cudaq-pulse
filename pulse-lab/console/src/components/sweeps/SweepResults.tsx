@@ -11,7 +11,7 @@ import RecordedMeasurements from "../controller/RecordedMeasurements";
 import Heatmap from "./Heatmap";
 import "./sweeps.css";
 import {
-  axisLabel, axisValues, buildHeatmap, displayPoint, formatValue, getMetrics, matchingPoints, metricValues, sweepAxes,
+  axisLabel, axisValues, buildHeatmap, displayPoint, formatValue, getMetrics, isRabiAmplitudeAxis, matchingPoints, metricValues, sweepAxes,
   type Calibration, type Comparison, type Coordinates, type Fit, type SweepAxis, type SweepPoint, type SweepRun,
 } from "./sweepData";
 
@@ -149,21 +149,15 @@ function LineResults({ run, points, values, metric, selectedIndex, onSelect }: {
   const xName = axisLabel(axis);
   const renderDot = ({ cx, cy, payload }: { cx?: number; cy?: number; payload?: typeof plotted[number] }) => {
     if (!payload || payload.value === null || typeof cx !== "number" || typeof cy !== "number") return <g key={payload?.index} />;
-    const { index, coordinate, value } = payload;
+    const { index } = payload;
     const pressed = index === selectedIndex;
     function choose() {
       setHoverTooltip(false);
       onSelect(index);
     }
     return <circle key={index} cx={cx} cy={cy} r={pressed ? 4.5 : 3}
-      className={`sweep-line-dot ${pressed ? "is-selected" : ""}`} role="button" tabIndex={0} aria-pressed={pressed}
-      aria-label={`Select point ${index + 1}: ${xName} ${formatValue(coordinate)}, ${metric} ${formatValue(value)}`}
-      onClick={event => { event.stopPropagation(); choose(); }}
-      onKeyDown={event => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        choose();
-      }} />;
+      className={`sweep-line-dot ${pressed ? "is-selected" : ""}`} aria-hidden="true"
+      onClick={event => { event.stopPropagation(); choose(); }} />;
   };
   return (
     <div className="min-w-0">
@@ -249,6 +243,7 @@ function AnalysisPanel({ run, metric, point, slices, defaultAxis, onCalibrationC
     ...(run.recipe_path ? { recipe: run.recipe_path } : {}),
   });
   const fitAxis = axes.find(item => item.name === axis);
+  const rabiAvailable = isRabiAmplitudeAxis(fitAxis);
   const fitAxisLabel = fitAxis ? axisLabel(fitAxis) : fit?.unit ? `${axis} (${fit.unit})` : axis;
 
   async function work(action: () => Promise<void>) {
@@ -289,8 +284,9 @@ function AnalysisPanel({ run, metric, point, slices, defaultAxis, onCalibrationC
             </label>
           )}
           <button type="button" disabled={busy} className={button} onClick={() => analyze("peak")}>Find peak</button>
-          <button type="button" disabled={!axis || busy} className={button} onClick={() => analyze("rabi")}>Fit Rabi</button>
+          <button type="button" disabled={!rabiAvailable || busy} className={button} onClick={() => analyze("rabi")}>Fit Rabi</button>
         </div>
+        {!rabiAvailable && <p className="text-[var(--pl-fg-muted)]">Rabi fitting requires a drive amplitude axis.</p>}
         {fit && (
           <>
             <div className="flex flex-wrap items-center gap-2">

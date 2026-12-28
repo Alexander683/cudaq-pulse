@@ -133,7 +133,7 @@ export default function CarrierGraph({
       data: { label: <div className="flex items-stretch">
         <span aria-hidden="true" title="Drag to arrange" className="pulse-carrier-grip flex cursor-grab items-center px-1 text-[var(--pl-fg-subtle)]">⠿</span>
         {onSelect
-          ? <button type="button" aria-label={`Carrier ${id}`} aria-pressed={active}
+          ? <button type="button" aria-label={`${carrierLabel(id)}, Carrier ${id}`} aria-pressed={active}
               title={[inSweep ? "Used by this sweep" : "", count ? `${count} calibration records` : ""].filter(Boolean).join(" · ") || undefined}
               className="nodrag nopan flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1 px-1 font-mono text-xs font-semibold tabular-nums hover:bg-[var(--pl-surface-3)]"
               onClick={() => onSelect([id])}>

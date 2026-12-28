@@ -10,7 +10,7 @@ import SweepResults from "./SweepResults";
 import "./sweeps.css";
 import RunHistory from "../history/RunHistory";
 import { activeRun, type Execution, type Recipe, type RecipeFile, type RecipeSummary, type SweepRun } from "./sweepData";
-import { deleteSweepDraft, readSweepDraft, saveSweepDraft, subscribeSweepDrafts, type AxisDraft } from "./sweepDrafts";
+import { deleteSweepDraft, readSweepDraft, saveSweepDraft, subscribeSweepDrafts, sweepEditBase, type AxisDraft, type SweepEditBase } from "./sweepDrafts";
 
 interface SweepsTabProps {
   mode?: "experiment" | "sweeps";
@@ -75,7 +75,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
           rpc<SweepRun[]>("list_runs"),
         ]);
         const history = mergedRun ? allRuns : allRuns.filter(item => item.execution?.mode !== "recorded");
-        const selected = chosenRun === null ? undefined : history.find(item => item.id === chosenRun);
+        const selected = chosenRun === null ? undefined : allRuns.find(item => item.id === chosenRun);
         const requestedRecipe = chosenRecipe ?? selected?.recipe_path;
         const exact = registered.find(recipe => recipe.path === requestedRecipe);
         let selectionError: string | null = null;
@@ -198,12 +198,17 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
     });
   }
 
+  // Undo entries keep this base even after the builder remounts for a new revision.
+  let editBase: SweepEditBase | undefined;
   function rememberAxes(axes: AxisDraft[]) {
     if (!record || !workspaceRoot || !matchesRequestedRecipe || experimentMode) return;
-    saveSweepDraft(workspaceRoot, record.path, { revision: record.revision, axes });
-    setHardware(null);
-    setMessage(null);
-    setError(null);
+    editBase ??= sweepEditBase(workspaceRoot, record.path, record.revision);
+    saveSweepDraft(workspaceRoot, record.path, { revision: editBase.revision, axes });
+    if (displayedRecord.current?.path === record.path) {
+      setHardware(null);
+      setMessage(null);
+      setError(null);
+    }
   }
 
   function discardDraft() {
@@ -232,8 +237,15 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
         if (!draft || experimentMode) return;
         // Other tabs can open this recipe while a save is pending. Remove only the submitted draft.
         try {
+          const base = sweepEditBase(workspaceRoot, record.path, draft.revision);
           const saved = await rpc<RecipeFile>("write_recipe", { path: record.path, revision: draft.revision, recipe });
-          deleteSweepDraft(workspaceRoot, record.path, draft);
+          base.revision = saved.revision;
+          const newerDraft = readSweepDraft(workspaceRoot, record.path);
+          if (newerDraft && newerDraft !== draft && newerDraft.revision === draft.revision) {
+            saveSweepDraft(workspaceRoot, record.path, { ...newerDraft, revision: saved.revision });
+          } else {
+            deleteSweepDraft(workspaceRoot, record.path, draft);
+          }
           if (displayedRecord.current?.path === record.path && displayedRecord.current.revision === record.revision) {
             setRecord(saved);
             setHardware(null);
@@ -279,7 +291,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
           {!renderInspection && <SectionHeader label={experimentMode ? "Run Control" : "Sweep Builder"} title={experimentMode ? "Configure and execute" : "Define parameters and ranges"} />}
           {record ? (
             <SweepBuilder key={record.path + record.revision} record={record} run={executionRun} busy={busy || !matchesRequestedRecipe}
-              draft={draft} executionOnly={experimentMode}
+              draft={draft} executionOnly={experimentMode} historyScope={workspaceRoot}
               hardwareReview={hardware?.execution ?? null} hardwarePreview={hardware?.request_preview} onChange={rememberAxes}
               onRebase={() => { if (draft) rememberAxes(draft.axes); }} onDiscard={discardDraft}
               experimentPicker={beforeBuilder ? null : picker}

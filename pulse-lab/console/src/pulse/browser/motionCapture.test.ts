@@ -10,6 +10,7 @@ const stored = vi.hoisted(() => new Map<string, unknown>());
 vi.mock("./storage", () => ({
   BrowserStore: class {
     async get(key: string) { return stored.get(key); }
+    async list() { return []; }
     async update(key: string, change: (value: unknown) => unknown) {
       const next = change(stored.get(key));
       stored.set(key, next);
@@ -17,6 +18,7 @@ vi.mock("./storage", () => ({
     }
     async seedFiles(files: Array<{ path: string }>) {
       files.forEach(file => stored.set("file/" + file.path, file));
+      return true;
     }
   },
 }));

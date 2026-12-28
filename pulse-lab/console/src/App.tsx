@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { ControlDraftProvider } from "./components/topology/ControlDraft";
 import ThemeSwitcher from "./components/common/ThemeSwitcher";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import ErrorToast from "./components/common/ErrorToast";
@@ -47,6 +48,53 @@ function isTextTarget(target: EventTarget | null) {
     Boolean(target.closest("input, textarea, select, [contenteditable='true'], [role='textbox'], .monaco-editor"));
 }
 
+const assistantDockQuery = "(min-width: 1280px)";
+
+function usePanelDialog(open: boolean, fallback: RefObject<HTMLButtonElement | null>, dockQuery?: string) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    if (!panel) return;
+    if (!open) {
+      if (panel.open) {
+        const restoreFocus = panel.contains(document.activeElement) || panel.matches(":modal");
+        panel.close();
+        if (restoreFocus) {
+          opener.current?.focus({ preventScroll: true });
+          if (document.activeElement !== opener.current) fallback.current?.focus({ preventScroll: true });
+        }
+      }
+      opener.current = null;
+      return;
+    }
+
+    const dock = dockQuery ? window.matchMedia(dockQuery) : undefined;
+    function sync() {
+      if (!panel) return;
+      const modal = !dock?.matches;
+      if (panel.open && panel.matches(":modal") === modal) return;
+      const focused = document.activeElement;
+      if (panel.open) panel.close();
+      else if (focused instanceof HTMLElement && focused !== document.body) opener.current = focused;
+      if (modal) panel.showModal();
+      else panel.show();
+      if (focused instanceof HTMLElement && panel.contains(focused)) focused.focus({ preventScroll: true });
+    }
+    sync();
+    dock?.addEventListener("change", sync);
+    return () => dock?.removeEventListener("change", sync);
+  }, [open, fallback, dockQuery]);
+  return ref;
+}
+
+function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
+  const panel = event.currentTarget;
+  if (event.target !== panel || !panel.matches(":modal")) return false;
+  const { left, right, top, bottom } = panel.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+}
+
 const AppShell = () => {
   const { pathname, search, hash } = useLocation();
   const navigate = useNavigate();
@@ -66,9 +114,10 @@ const AppShell = () => {
   const setLearnTopic = useExperimentStore((state) => state.setLearnPanelTopic);
   const [assistantMounted, setAssistantMounted] = useState(copilotOpen);
   const assistantToggle = useRef<HTMLButtonElement>(null);
-  const assistantClose = useRef<HTMLButtonElement>(null);
-  const settingsClose = useRef<HTMLButtonElement>(null);
+  const settingsToggle = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsPanelRef = usePanelDialog(settingsOpen, settingsToggle);
+  const assistantPanelRef = usePanelDialog(assistantMounted && copilotOpen && Boolean(workspace), assistantToggle, assistantDockQuery);
   const [settingsField, setSettingsField] = useState<string>();
   const [environmentVersion, setEnvironmentVersion] = useState(0);
   const [recipeRevision, setRecipeRevision] = useState(0);
@@ -102,12 +151,6 @@ const AppShell = () => {
     setCopilotOpen(true);
   }, [workspaceReady, proposalId, setCopilotOpen]);
   useEffect(() => {
-    if (copilotOpen) assistantClose.current?.focus({ preventScroll: true });
-  }, [copilotOpen]);
-  useEffect(() => {
-    if (settingsOpen) settingsClose.current?.focus({ preventScroll: true });
-  }, [settingsOpen]);
-  useEffect(() => {
     if (!workspaceReady) return;
     let current = true;
     rpc<Array<{ path: string; name: string; kind?: string }>>("list_recipes").then(list => { if (current) setRecipes(list); }).catch(() => {});
@@ -121,7 +164,6 @@ const AppShell = () => {
       next.delete("proposal");
       navigate({ pathname, search: next.toString(), hash }, { replace: true });
     }
-    assistantToggle.current?.focus({ preventScroll: true });
   }, [hash, navigate, pathname, proposalId, search, setCopilotOpen]);
 
   const openAssistant = useCallback(() => {
@@ -139,21 +181,27 @@ const AppShell = () => {
   useEffect(() => {
     function close(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented || workspaceDialogOpen || paletteOpen || shortcutsOpen) return;
-      if (settingsOpen) setSettingsOpen(false);
-      else if (copilotOpen) closeAssistant();
+      if (event.target instanceof Element && event.target.closest("dialog:modal")) return;
+      if (copilotOpen && !settingsOpen && !assistantPanelRef.current?.matches(":modal")) closeAssistant();
     }
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [copilotOpen, closeAssistant, settingsOpen, workspaceDialogOpen, paletteOpen, shortcutsOpen]);
+  }, [copilotOpen, closeAssistant, settingsOpen, workspaceDialogOpen, paletteOpen, shortcutsOpen, assistantPanelRef]);
+
+  useEffect(() => {
+    function paletteShortcut(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPaletteOpen(open => !open);
+    }
+    window.addEventListener("keydown", paletteShortcut, true);
+    return () => window.removeEventListener("keydown", paletteShortcut, true);
+  }, []);
 
   useEffect(() => {
     function global(event: KeyboardEvent) {
       const mod = event.metaKey || event.ctrlKey;
-      if (mod && !event.altKey && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen(open => !open);
-        return;
-      }
       if (event.defaultPrevented || isTextTarget(event.target)) return;
       if (mod && !event.altKey && event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -245,17 +293,18 @@ const AppShell = () => {
     paletteFiles, learnTerms, setLearnTopic]);
 
   const assistantControl = <button ref={assistantToggle} type="button" className="pl-topbar__button"
-    aria-controls="pulse-assistant" aria-expanded={copilotOpen}
+    aria-label="Assistant" aria-haspopup="dialog" aria-controls="pulse-assistant" aria-expanded={copilotOpen}
     onClick={() => { if (copilotOpen) closeAssistant(); else openAssistant(); }}>
     <Icon name="assistant" size={16} /><span className="pl-topbar__label">Assistant</span>
   </button>;
 
   const assistantPanel = assistantMounted && (
-    <aside id="pulse-assistant" aria-labelledby="pulse-assistant-title" hidden={!copilotOpen}
-      className={copilotOpen ? "pl-assistant" : "hidden"}>
+    <dialog ref={assistantPanelRef} id="pulse-assistant" className="pl-assistant" aria-labelledby="pulse-assistant-title"
+      onCancel={event => { event.preventDefault(); closeAssistant(); }}
+      onClick={event => { if (isBackdropClick(event)) closeAssistant(); }}>
       <div className="pl-assistant__head">
         <h2 id="pulse-assistant-title" className="text-sm font-semibold">Experiment assistant</h2>
-        <button ref={assistantClose} type="button" onClick={closeAssistant} className="pl-icon-button"
+        <button type="button" onClick={closeAssistant} className="pl-icon-button"
           aria-label="Close experiment assistant"><Icon name="close" size={16} /></button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -264,7 +313,7 @@ const AppShell = () => {
             onApplied={() => setRecipeRevision(revision => revision + 1)} onNavigate={() => setCopilotOpen(false)} />
         </Suspense>
       </div>
-    </aside>
+    </dialog>
   );
 
   const brand = <div className="pl-brand">
@@ -273,11 +322,12 @@ const AppShell = () => {
     <h1 className="pl-brand__name"><span className="pl-brand__accent">Pulse</span> Lab</h1>
   </div>;
 
-  const settingsButton = <button
+  const settingsButton = <button ref={settingsToggle}
     type="button"
     onClick={() => { if (settingsOpen) setSettingsOpen(false); else openSettings(undefined); }}
     className="pl-icon-button pl-topbar__icon"
     aria-label="Settings"
+    aria-haspopup="dialog"
     aria-controls="pulse-settings"
     aria-expanded={settingsOpen}
   >
@@ -368,29 +418,31 @@ const AppShell = () => {
           {(compilerOpened || compilerActive) && <div hidden={!compilerActive}>
             <CompilerTab active={compilerActive} toolchain={toolchain} savedRevision={recipeRevision} />
           </div>}
-          <Routes>
-            <Route path="/" element={null} />
-            <Route path="/run" element={deviceAnchors.has(hash) ? <LegacyRoute to="/device" />
-              : <RunWorkspace key={sharedLink} toolchain={toolchain} recipeRevision={recipeRevision} />} />
-            <Route path="/device" element={<DeviceWorkspace workspace={workspace} recipeRevision={recipeRevision} refreshWorkspace={refresh} />} />
-            <Route path="/calibration" element={<CalibrationWorkspace workspace={workspace} toolchain={toolchain}
-              recipeRevision={recipeRevision} onRecipeSaved={() => setRecipeRevision(revision => revision + 1)} />} />
-            <Route path="/qec" element={<DecoderHealth starter={starter} workspaceRevision={recipeRevision}
-              onInterpreterSettings={() => toolchain.openSettings("qec_python")} />} />
-            {browserRuntime && <Route path="/artifact" element={<BrowserArtifact />} />}
-            {/* Legacy redirects */}
-            <Route path="/compiler" element={<LegacyRoute to="/" />} />
-            <Route path="/hardware" element={<LegacyRoute to="/device" anchor="#adapters" />} />
-            <Route path="/topology" element={<LegacyRoute to="/device" anchor="#topology" />} />
-            <Route path="/controller" element={<LegacyRoute to="/run" anchor="#recorded-run" />} />
-            <Route path="/experiment" element={<LegacyRoute to="/run" />} />
-            <Route path="/acquisition" element={<LegacyRoute to="/run" anchor="#measurements" />} />
-            <Route path="/sweeps" element={<LegacyRoute to="/calibration" anchor="#builder" />} />
-            <Route path="/history" element={<LegacyRoute to="/calibration" anchor="#archive" />} />
-            <Route path="/pulse-lab" element={<LegacyRoute to="/calibration" />} />
-            <Route path="/settings" element={<Navigate to="/" replace />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <ControlDraftProvider key={workspace.root}>
+            <Routes>
+              <Route path="/" element={null} />
+              <Route path="/run" element={deviceAnchors.has(hash) ? <LegacyRoute to="/device" />
+                : <RunWorkspace key={sharedLink} toolchain={toolchain} recipeRevision={recipeRevision} />} />
+              <Route path="/device" element={<DeviceWorkspace workspace={workspace} recipeRevision={recipeRevision} refreshWorkspace={refresh} />} />
+              <Route path="/calibration" element={<CalibrationWorkspace workspace={workspace} toolchain={toolchain}
+                recipeRevision={recipeRevision} onRecipeSaved={() => setRecipeRevision(revision => revision + 1)} />} />
+              <Route path="/qec" element={<DecoderHealth starter={starter} workspaceRevision={recipeRevision}
+                onInterpreterSettings={() => toolchain.openSettings("qec_python")} />} />
+              {browserRuntime && <Route path="/artifact" element={<BrowserArtifact />} />}
+              {/* Legacy redirects */}
+              <Route path="/compiler" element={<LegacyRoute to="/" />} />
+              <Route path="/hardware" element={<LegacyRoute to="/device" anchor="#adapters" />} />
+              <Route path="/topology" element={<LegacyRoute to="/device" anchor="#topology" />} />
+              <Route path="/controller" element={<LegacyRoute to="/run" anchor="#recorded-run" />} />
+              <Route path="/experiment" element={<LegacyRoute to="/run" />} />
+              <Route path="/acquisition" element={<LegacyRoute to="/run" anchor="#measurements" />} />
+              <Route path="/sweeps" element={<LegacyRoute to="/calibration" anchor="#builder" />} />
+              <Route path="/history" element={<LegacyRoute to="/calibration" anchor="#archive" />} />
+              <Route path="/pulse-lab" element={<LegacyRoute to="/calibration" />} />
+              <Route path="/settings" element={<Navigate to="/" replace />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </ControlDraftProvider>
         </Suspense>
       </LayoutFrame> : (
         <div className="pl-hub">
@@ -427,12 +479,12 @@ const AppShell = () => {
       </Suspense>}
 
       {/* Settings Slide-over */}
-      {settingsOpen && <div className="pl-scrim" aria-hidden="true" onClick={() => setSettingsOpen(false)} />}
-      <div id="pulse-settings" hidden={!settingsOpen} role="dialog" aria-modal="false" aria-labelledby="pulse-settings-title"
-        className={settingsOpen ? "pl-drawer" : "hidden"}>
+      <dialog ref={settingsPanelRef} id="pulse-settings" className="pl-drawer" aria-labelledby="pulse-settings-title"
+        onCancel={event => { event.preventDefault(); setSettingsOpen(false); }}
+        onClick={event => { if (isBackdropClick(event)) setSettingsOpen(false); }}>
         <div className="pl-drawer__head">
           <h2 id="pulse-settings-title" className="text-sm font-semibold text-[var(--text)]">Settings</h2>
-          <button ref={settingsClose} onClick={() => setSettingsOpen(false)} className="pl-icon-button" aria-label="Close settings"><Icon name="close" size={16} /></button>
+          <button type="button" onClick={() => setSettingsOpen(false)} className="pl-icon-button" aria-label="Close settings"><Icon name="close" size={16} /></button>
         </div>
         <div className="pl-drawer__body">
           <section className="pl-setting">
@@ -469,7 +521,7 @@ const AppShell = () => {
               void refresh();
             }} />}
         </div>
-      </div>
+      </dialog>
 
     </div>
   );

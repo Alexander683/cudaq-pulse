@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
+import { history } from "../../design/history";
 import { PulseRpcError, rpc } from "../../pulse/rpc";
 import { deleteSweepDraft, readSweepDraft } from "./sweepDrafts";
 import SweepsTab from "./SweepsTab";
@@ -81,6 +82,7 @@ function canLeave() {
 }
 
 afterEach(() => {
+  history.clear();
   for (const root of testRoots) {
     for (const path of [primary, secondary]) {
       const draft = readSweepDraft(root, path);
@@ -161,4 +163,72 @@ it("reopens conflict review when a newer recipe is first discovered during savin
   expect(readSweepDraft(root, primary)?.revision).toBe("saved-1");
   expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({ revision: "saved-1" }));
   expect(rpc).not.toHaveBeenCalledWith("write_recipe", expect.objectContaining({ revision: "external-save" }));
+});
+
+it("undoes a saved axis edit against the locally written revision", async () => {
+  const root = "/workspace/draft-undo-save";
+  const records = fixtures(root);
+  open();
+  fireEvent.change(await screen.findByLabelText("Start"), { target: { value: "0.25" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save recipe" }));
+  expect(await screen.findByText("Recipe saved.")).toBeInTheDocument();
+  act(() => { expect(history.undo()).toBe(true); });
+  expect(screen.getByLabelText("Start")).toHaveValue("0");
+  expect(readSweepDraft(root, primary)?.revision).toBe("saved-after-draft");
+  expect(screen.queryByText(/The saved recipe changed/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Save recipe" }));
+  await waitFor(() => expect(records[primary].recipe.axes[0].start).toBe(0));
+  expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({ revision: "saved-after-draft" }));
+});
+
+it("keeps a history edit in conflict with a separately changed recipe", async () => {
+  const root = "/workspace/draft-undo-external";
+  const records = fixtures(root);
+  open(() => {
+    records[primary] = { ...records[primary], revision: "external-overwrite", recipe: { ...records[primary].recipe, target: "other" } };
+  });
+  fireEvent.change(await screen.findByLabelText("Start"), { target: { value: "0.25" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save recipe" }));
+  await screen.findByText("Recipe saved.");
+  fireEvent.click(screen.getByRole("button", { name: "Apply assistant change" }));
+  act(() => { expect(history.undo()).toBe(true); });
+  expect(await screen.findByText(/The saved recipe changed/)).toBeInTheDocument();
+  expect(readSweepDraft(root, primary)?.revision).toBe("saved-after-draft");
+  expect(screen.getByRole("button", { name: "Save recipe" })).toBeDisabled();
+});
+
+it("opens a recorded-only sweep when its recipe is gone without reading the default experiment", async () => {
+  const root = "/workspace/recorded-only";
+  const records = fixtures(root);
+  const run = {
+    id: "archived-sweep", action: "run", status: "succeeded", recipe_path: "experiments/deleted.lab.json",
+    execution: { mode: "recorded" }, recipe: { ...records[primary].recipe, name: "Archived sweep" },
+    point_count: 1, completed_points: 1, results: [],
+  };
+  const fallback = vi.mocked(rpc).getMockImplementation()!;
+  vi.mocked(rpc).mockImplementation(async (method, params) => {
+    if (method === "list_runs") return [run] as never;
+    if (method === "get_run") return run as never;
+    return fallback(method, params);
+  });
+  render(<MemoryRouter initialEntries={["/calibration?run=archived-sweep"]}
+    future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <SweepsTab embedded />
+  </MemoryRouter>);
+  expect(await screen.findByText("The recorded experiment is no longer in this workspace.")).toBeInTheDocument();
+  expect(rpc).toHaveBeenCalledWith("get_run", { id: run.id });
+  expect(rpc).not.toHaveBeenCalledWith("read_recipe", expect.anything());
+});
+
+it("saves the drive amplitude analysis role on a custom parameter", async () => {
+  const root = "/workspace/draft-analysis-role";
+  const records = fixtures(root);
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit axes" }));
+  const axis = screen.getByRole("group", { name: "amplitude" });
+  fireEvent.change(within(axis).getByLabelText("Parameter name"), { target: { value: "tone_scale" } });
+  fireEvent.change(within(axis).getByLabelText("Analysis role"), { target: { value: "drive_amplitude" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save recipe" }));
+  await screen.findByText("Recipe saved.");
+  expect(records[primary].recipe.axes[0]).toMatchObject({ name: "tone_scale", analysis_role: "drive_amplitude" });
 });

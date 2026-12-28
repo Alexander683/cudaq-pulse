@@ -129,6 +129,19 @@ class Proposals:
         except FileNotFoundError as exc:
             raise ValueError("Proposal not found") from exc
 
+    def list(self):
+        fields = ("id", "path", "state", "summary")
+        proposals = []
+        for path in self.directory.glob("*.json"):
+            try:
+                proposal = self.get(path.stem)
+                summary = {field: proposal[field] for field in fields}
+                proposals.append((float(proposal["created_at"]), summary))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        proposals.sort(key=lambda entry: entry[0], reverse=True)
+        return [summary for _, summary in proposals]
+
     def prepare_source(self, path, revision, text, summary="Proposed routine change"):
         if not isinstance(text, str) or len(text.encode("utf-8")) > 1024 * 1024:
             raise ValueError("Provide source text up to 1 MiB")

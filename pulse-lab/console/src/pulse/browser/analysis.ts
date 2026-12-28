@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { AxisValue, SweepAxis } from "../../components/sweeps/sweepData";
+import { isRabiAmplitudeAxis, type AxisValue, type SweepAxis } from "../../components/sweeps/sweepData";
 
 interface Point {
   index: number;
@@ -10,6 +10,10 @@ interface Point {
 }
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+export function requireRabiAmplitudeAxis(axis: SweepAxis | undefined) {
+  if (!isRabiAmplitudeAxis(axis)) throw new Error("A Rabi fit requires a drive amplitude axis.");
+}
 
 function fitRabi(samples: Array<[number, number]>) {
   const end = samples[samples.length - 1]?.[0] ?? 0;
@@ -62,6 +66,7 @@ export function analyzePoints(points: Point[], axes: SweepAxis[], input: Record<
   const axis = input.axis ?? axes[0]?.name;
   const definition = axes.find(candidate => candidate.name === axis);
   if (axis !== undefined && !definition) throw new Error("Select an axis from the run.");
+  if (method === "rabi") requireRabiAmplitudeAxis(definition);
   const metric = typeof input.metric === "string" ? input.metric : "population";
   const fixed = input.fixed as Record<string, AxisValue> | undefined;
   const candidates = points.flatMap(point => {

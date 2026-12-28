@@ -665,7 +665,7 @@ try {
     document.querySelector("#control-composition"))`), "the calibrated graph device setup and electronics composer");
   const compose = label => evaluate(`(() => {
     const button = [...document.querySelectorAll("#control-composition button")]
-      .find(item => item.textContent.trim() === ${JSON.stringify(label)} && !item.disabled);
+      .find(item => item.textContent.trim() === ${JSON.stringify(label)} && !item.matches(":disabled"));
     if (!button) return false;
     button.click();
     return true;
@@ -1103,8 +1103,11 @@ try {
     const populations = run.results.map(point => point.metrics.population);
     assert(Math.max(...populations) - Math.min(...populations) > 0.01, `${workspace} sweep response`);
     const portable = await rpc("export_browser_experiment", { path: recipePath });
-    assert.equal(portable.recipe.routine.options.device_profile, undefined);
+    assert.equal(portable.inventory, physical.text);
     assert.equal(typeof portable.target, "string");
+    const shared = await rpc("import_browser_experiment", { payload: JSON.stringify(portable) });
+    const { recipe: reopened } = await rpc("read_recipe", shared);
+    assert.equal((await rpc("read_file", { path: reopened.routine.options.device_profile })).text, physical.text);
 
     const device = new URL(defaultRun);
     device.hash = "/device?" + new URLSearchParams({ recipe: recipePath, run: run.id });
@@ -1119,7 +1122,7 @@ try {
     const calibration = new URL(defaultRun);
     calibration.hash = "/calibration?" + new URLSearchParams({ recipe: recipePath }) + "#calibration-database";
     await navigate(calibration.href);
-    await until(() => evaluate(`document.querySelectorAll('#calibration-database [aria-label="Calibration carrier graph"] button[aria-label^="Carrier "]').length === ${system.qudits.length}`),
+    await until(() => evaluate(`document.querySelectorAll('#calibration-database [aria-label="Calibration carrier graph"] button[aria-label*="Carrier "]').length === ${system.qudits.length}`),
       `${workspace} full Calibration carrier graph`);
 
     const qec = new URL(url);
@@ -1292,6 +1295,24 @@ try {
     assert.deepEqual([...served].filter(path => path.startsWith(base + "engine/python/"))
       .map(path => path.slice((base + "engine/python/").length)).sort(), pythonAssets);
     console.log("Chrome edited, captured and simulated a Python draft using only the packaged runtime.");
+
+    const stockDrivePath = "routines/transmon-drive.py";
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: stockDrivePath });
+    await navigate(pythonRoute.href);
+    await until(() => evaluate(`document.querySelector('[aria-label="Python device profile"]')?.value
+      === "devices/surface17-d1-system.json"`), "the stock Python Surface-17 D1 profile");
+    const stock = await capturePython((await rpc("read_file", { path: stockDrivePath })).text);
+    assert.deepEqual(stock.recipe.axes.map(axis => axis.name), ["amplitude"]);
+    assert.deepEqual(stock.recipe.routine.options.modes, [0]);
+    assert.deepEqual(stock.recipe.routine.options.level_counts, [3]);
+    const physical = await rpc("read_file", { path: stock.recipe.routine.options.device_profile });
+    assert.equal(JSON.parse(physical.text).layout.length, 17);
+    const stockRun = await runPythonExperiment(stock.path);
+    assert.equal(stockRun.completed_points, 7);
+    const stockPoint = await rpc("get_point", { id: stockRun.id, index: 3 });
+    assert.equal(stockPoint.populations.length, 3);
+    assert(Math.abs(stockPoint.metrics.population) > 0.01);
+    console.log("Chrome captured the stock Surface-17 Python Rabi sweep on D1 with the full physical inventory.");
 
     const ramseySource = "routines/browser-python-ramsey.py";
     await rpc("create_file", { path: ramseySource, text: `import cudaq_pulse as pulse

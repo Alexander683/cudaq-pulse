@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { history } from "../../design/history";
 import { rpc } from "../../pulse/rpc";
 import ControlComposer from "./ControlComposer";
+import { ControlDraftProvider } from "./ControlDraft";
 import { exampleComposition } from "./controlComposition";
 
 vi.mock("../../pulse/rpc", () => ({ rpc: vi.fn() }));
@@ -170,4 +171,23 @@ it("reorders analog stages by keyboard buttons and drag, recording undoable step
   expect(stages()).toEqual(["attenuator", "cable"]);
   expect(history.snapshot().undoLabel).toBe("move attenuator to position 1 on drive line");
   expect(within(screen.getByRole("group", { name: "Line probe" })).getAllByRole("listitem")[0]).not.toHaveAttribute("draggable");
+});
+
+it("keeps a workspace draft and its undo history when returning to Device", async () => {
+  function view(open: boolean) {
+    return <ControlDraftProvider>{open && <ControlComposer workspace={workspace} experiment={null} />}</ControlDraftProvider>;
+  }
+  const { rerender } = render(view(true));
+  await screen.findByRole("option", { name: saved });
+  dirtyDraft();
+  const path = "devices/custom-draft.electronics.json";
+  fireEvent.change(screen.getByLabelText("Composition path"), { target: { value: path } });
+  rerender(view(false));
+  rerender(view(true));
+  await screen.findByRole("option", { name: saved });
+  expect(partIds()).toEqual(["cable"]);
+  expect(screen.getByLabelText("Composition path")).toHaveValue(path);
+  act(() => { expect(history.undo()).toBe(true); });
+  expect(partIds()).toEqual([]);
+  expect(screen.getByLabelText("Composition path")).toHaveValue(path);
 });

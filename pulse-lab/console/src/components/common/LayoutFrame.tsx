@@ -17,9 +17,12 @@ interface LayoutFrameProps {
 const LayoutFrame = ({ children, topbar, railUtilities, inspector, detectorExamples, detectorSimulation }: LayoutFrameProps) => {
   const { pathname, search, hash } = useLocation();
   const head = useRef<HTMLDivElement>(null);
+  const focusedAnchor = useRef("");
+  const deviceHistory = pathname === "/device" && new URLSearchParams(search).has("run");
   const sections = (SECTION_NAV[pathname] ?? []).filter(section =>
     (section.id !== "detector-examples" || detectorExamples) &&
     (section.id !== "detector-simulation" || detectorSimulation) &&
+    (!deviceHistory || (section.id !== "control-composition" && section.id !== "adapters")) &&
     (!browserRuntime || section.id !== "adapters"));
 
   useLayoutEffect(() => {
@@ -37,11 +40,25 @@ const LayoutFrame = ({ children, topbar, railUtilities, inspector, detectorExamp
   }, []);
 
   useEffect(() => {
-    if (!hash) return;
+    if (!hash) {
+      focusedAnchor.current = "";
+      return;
+    }
     const main = document.getElementById("main-content");
     if (!main) return;
     const section = hash.slice(1);
-    const align = () => scrollToSection(section);
+    const anchor = pathname + hash;
+    let focusFrame = 0;
+    const align = () => {
+      const found = scrollToSection(section);
+      if (found && focusedAnchor.current !== anchor && !focusFrame) {
+        focusFrame = requestAnimationFrame(() => {
+          focusFrame = 0;
+          if (scrollToSection(section, true)) focusedAnchor.current = anchor;
+        });
+      }
+      return found;
+    };
     const layout = new ResizeObserver(align);
     const content = new MutationObserver(() => {
       if (align()) content.disconnect();
@@ -51,6 +68,7 @@ const LayoutFrame = ({ children, topbar, railUtilities, inspector, detectorExamp
       layout.disconnect();
       content.disconnect();
       interaction.abort();
+      cancelAnimationFrame(focusFrame);
     }
     if (!align()) content.observe(main, { childList: true, subtree: true });
     // Sections can move as the recipe, profile, and recorded data arrive.

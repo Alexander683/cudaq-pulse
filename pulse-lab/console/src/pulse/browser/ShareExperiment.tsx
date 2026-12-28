@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { rpc } from "../rpc";
 import { labRoot } from "../runtimeMode";
-import { encodeShare, type PortableExperiment } from "./portable";
+import { encodeShare, shareLinkLimit, type PortableExperiment } from "./portable";
 import RustRecorderImport from "./RustRecorderImport";
 
 const button = "min-h-8 rounded border border-[var(--border)] px-3 text-xs hover:border-[var(--accent)]";
@@ -80,6 +80,9 @@ export default function ShareExperiment({ path }: { path?: string }) {
         <button type="button" className={button} onClick={() => dialog.current?.close()}>Close</button>
       </div>
       {bundle && <p className="text-xs text-[var(--muted)]">The bundle includes the saved pulse program, recipe, and any attached device profile or control composition.</p>}
+      {bundle && !encoded && <p className="text-xs text-[var(--muted)]">
+        This experiment exceeds the {shareLinkLimit.toLocaleString()}-byte share link limit. Download the bundle to share it.
+      </p>}
       {url && <label className="grid gap-1 text-xs">
         Link
         <input readOnly value={url} onFocus={event => event.currentTarget.select()}

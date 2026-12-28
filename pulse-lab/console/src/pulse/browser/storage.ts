@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { WorkspaceRecord } from "../workspaceTransfer";
+
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -40,14 +42,23 @@ export class BrowserStore {
     return result(db.transaction("documents").objectStore("documents").getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")));
   }
 
-  async projectSnapshot<T, F>(id: string): Promise<[T | undefined, F[]]> {
+  async projectSnapshot<T, F>(id = this.scope) {
     const db = await this.connection;
     const store = db.transaction("documents").objectStore("documents");
-    const files = this.base + id + "\0file/";
-    return Promise.all([
-      result<T | undefined>(store.get(this.base + "workspace/" + id)),
-      result<F[]>(store.getAll(IDBKeyRange.bound(files, files + "\uffff"))),
+    const prefix = this.base + (id ? id + "\0" : "");
+    const range = (directory: string) => IDBKeyRange.bound(prefix + directory, prefix + directory + "\uffff");
+    const [entry, files, calibration, ...history] = await Promise.all([
+      id?.startsWith("project-") ? result<T | undefined>(store.get(this.base + "workspace/" + id)) : undefined,
+      result<F[]>(store.getAll(range("file/"))),
+      result<unknown>(store.get(prefix + "calibrations")),
+      ...["job/", "archive/", "archive-artifact/", "source-capture/"].map(async directory => {
+        const [keys, values] = await Promise.all([result(store.getAllKeys(range(directory))), result(store.getAll(range(directory)))]);
+        return keys.map((key, index): WorkspaceRecord => ({ key: String(key).slice(prefix.length), value: values[index] }));
+      }),
     ]);
+    const records = history.flat();
+    if (calibration !== undefined) records.push({ key: "calibrations", value: calibration });
+    return { entry, files, records };
   }
 
   private async write<T>(apply: (store: IDBObjectStore) => Promise<T> | T): Promise<T> {
@@ -111,15 +122,17 @@ export class BrowserStore {
     });
   }
 
-  seedFiles<T extends WorkspaceFile>(files: T[], capture?: { key: string; value: unknown }) {
+  seedFiles<T extends WorkspaceFile>(files: T[], options?: { requireMatch: true; capture?: { key: string; value: unknown } }) {
     return this.write(async store => {
       await this.requireWorkspace(store);
       const keys = files.map(file => this.prefix + "file/" + file.path);
       const records = await Promise.all(keys.map(key => result<WorkspaceFile | undefined>(store.get(key))));
-      if (capture && records.some((record, index) => record && record.revision !== files[index].revision)) return false;
+      if (options?.requireMatch && records.some(Boolean) &&
+          records.some((record, index) => record?.revision !== files[index].revision)) return false;
       files.forEach((file, index) => {
         if (records[index] === undefined) store.add(file, keys[index]);
       });
+      const capture = options?.capture;
       if (capture) {
         const key = this.prefix + capture.key;
         if (await result(store.get(key)) === undefined) store.add(capture.value, key);
@@ -128,10 +141,12 @@ export class BrowserStore {
     });
   }
 
-  createWorkspace(entry: { id: string }, files: Array<{ path: string }>) {
+  createWorkspace(entry: { id: string }, files: Array<{ path: string }>, history: WorkspaceRecord[] = []) {
     return this.write(store => {
       store.add(entry, `${this.base}workspace/${entry.id}`);
-      for (const file of files) store.add(file, `${this.base}${entry.id}\0file/${file.path}`);
+      const prefix = `${this.base}${entry.id}\0`;
+      for (const file of files) store.add(file, prefix + "file/" + file.path);
+      for (const { key, value } of history) store.add(value, prefix + key);
     });
   }
 

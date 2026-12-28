@@ -4,9 +4,11 @@
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 from pulselab.analysis import Calibrations, analyze_run
+from pulselab.runner import RunManager
 from pulselab.service import Service
 
 
@@ -60,3 +62,41 @@ class CalibrationScopeTests(unittest.TestCase):
         self.assertAlmostEqual(by_slice["value"], 0.2, places=4)
         with self.assertRaisesRegex(ValueError, "selected sweep slice"):
             analyze_run(run, **options, fixed={"bias": 2})
+
+    def test_rabi_analysis_and_promotion_require_drive_amplitude(self):
+        run = run_with_samples([
+            (x, x, math.sin(math.pi * x / 0.4) ** 2) for x in [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3]
+        ])
+        run["recipe"]["axes"] = [{"name": "phase_rad", "unit": "rad"}]
+        for row in run["results"]:
+            row["display_point"] = {"phase_rad": row["display_point"]["bias"]}
+        with self.assertRaisesRegex(ValueError, "drive amplitude"):
+            analyze_run(run, axis="phase_rad", metric="population", method="rabi")
+        peak = analyze_run(run, axis="phase_rad", metric="population", method="peak")
+        with TemporaryDirectory() as directory:
+            archive = Calibrations(directory, SimpleNamespace(get=lambda _id: run))
+            legacy = archive.propose("sweep", "q0.pi_amplitude", {**peak, "method": "rabi"})
+            with self.assertRaisesRegex(ValueError, "drive amplitude"):
+                archive.promote(legacy["id"])
+            self.assertEqual(archive.list()[0]["status"], "proposed")
+
+        run["recipe"]["axes"] = [{"name": "control", "analysis_role": "drive_amplitude"}]
+        for row in run["results"]:
+            row["display_point"] = {"control": row["display_point"]["phase_rad"]}
+        fit = analyze_run(run, axis="control", metric="population", method="rabi")
+        self.assertAlmostEqual(fit["value"], 0.2, places=4)
+
+    def test_comparison_matches_resolved_coordinates_and_subtracts_comparison(self):
+        first = {"status": "succeeded", "results": [
+            {"point": {"detuning_hz": 1000000.0}, "display_point": {"detuning_hz": 1.0}, "metrics": {"population": 0.75}},
+            {"point": {"detuning_hz": 2000000.0}, "display_point": {"detuning_hz": 2.0}, "metrics": {"population": 0.5}},
+        ]}
+        second = {"status": "succeeded", "results": [
+            {"point": {"detuning_hz": 1000.0}, "display_point": {"detuning_hz": 1.0}, "metrics": {"population": 0.125}},
+            {"point": {"detuning_hz": 2000000.0}, "display_point": {"detuning_hz": 2000.0}, "metrics": {"population": 0.25}},
+        ]}
+        runner = SimpleNamespace(get={"selected": first, "comparison": second}.__getitem__)
+        result = RunManager.compare(runner, "selected", "comparison")
+        self.assertEqual(result["matched_points"], 1)
+        self.assertEqual(result["points"][0]["point"], {"detuning_hz": 2000000.0})
+        self.assertEqual(result["points"][0]["delta"], {"population": 0.25})

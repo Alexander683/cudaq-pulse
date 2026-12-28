@@ -17,6 +17,17 @@ def _finite(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def _require_rabi_amplitude_axis(axis):
+    names = {"amp", "amplitude", "driveamp", "driveamplitude", "drivegain", "rabiamplitude", "rabirate", "rabiratehz"}
+    if axis and axis.get("type", "float") in {"float", "integer"}:
+        if axis.get("analysis_role") == "drive_amplitude" or any(
+            re.sub(r"[^a-z0-9]", "", axis.get(field, "").lower()) in names
+            for field in ("name", "label")
+        ):
+            return
+    raise ValueError("A Rabi fit requires a drive amplitude axis.")
+
+
 def _fit_rabi(samples):
     # Solve offset and contrast exactly for each candidate pi amplitude and
     # then refine the scalar search around the best positive-contrast fit.
@@ -73,6 +84,8 @@ def analyze_run(run, *, metric, axis, method, point_index=None, fixed=None):
         axis = next(iter(axes), None)
     if axis is not None and axis not in axes:
         raise ValueError("Select an axis from the run")
+    if method == "rabi":
+        _require_rabi_amplitude_axis(axes.get(axis))
     if fixed is not None:
         if not isinstance(fixed, dict) or any(
             name not in axes or name == axis or (type(value) not in (str, bool) and not _finite(value))
@@ -98,8 +111,6 @@ def analyze_run(run, *, metric, axis, method, point_index=None, fixed=None):
     if fixed:
         result["fixed"] = fixed
     if method == "rabi":
-        if axis is None:
-            raise ValueError("Select the Rabi amplitude axis")
         fit_slice = {name: value for name, value in basis.items() if name != axis}
         samples = {}
         for _, row in candidates:
@@ -154,6 +165,11 @@ class Calibrations:
             raise ValueError("Calibration proposal not found") from exc
         if record["status"] != "proposed":
             raise ValueError("This calibration proposal is already promoted")
+        if record["analysis"]["method"] == "rabi":
+            run = self.runner.get(record["run_id"])
+            axis = next((axis for axis in run["recipe"].get("axes", [])
+                         if axis["name"] == record["analysis"]["axis"]), None)
+            _require_rabi_amplitude_axis(axis)
         previous = self._latest(record["parameter"], record["target"], record["backend"])
         if record["base_revision"] != (previous["id"] if previous else None):
             raise ValueError("This parameter has a newer revision. Prepare a fresh calibration proposal.")

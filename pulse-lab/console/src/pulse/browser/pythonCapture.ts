@@ -3,6 +3,7 @@
 
 import { PulseRpcError, rpc } from "../rpc";
 import type { PortableExperiment } from "./portable";
+import type { SweepAxis } from "../../components/sweeps/sweepData";
 
 export const MAX_BROWSER_PYTHON_CARRIERS = 4;
 const maxSourceBytes = 16 * 1024;
@@ -10,7 +11,11 @@ const encoder = new TextEncoder();
 
 export type WorkspacePythonModule = { path: string; source: string };
 type CapturedPython = { experiment: PortableExperiment; sources: { path: string; text: string }[] };
-export type PythonCaptureRequest = { source: string; path: string; base: string; device?: string };
+type PythonCaptureInputs = {
+  source: string; path: string; device?: string; inventory?: string; bindings?: Record<string, number>;
+  recipe?: { target: string; axes: SweepAxis[]; projection?: "transmon" | "cat" | "neutral_atom"; metricLevel: number; dt: number };
+};
+export type PythonCaptureRequest = PythonCaptureInputs & { base: string };
 export type WorkspacePythonImports = { modules: Record<string, WorkspacePythonModule> } | { error: string };
 
 async function readModules(names: string[], path: string) {
@@ -40,9 +45,8 @@ async function readModules(names: string[], path: string) {
   return Object.fromEntries(modules);
 }
 
-export function captureBrowserPython({ source, path, device }: {
-  source: string; path: string; device?: string;
-}, signal: AbortSignal): Promise<CapturedPython> {
+export function captureBrowserPython(inputs: PythonCaptureInputs, signal: AbortSignal): Promise<CapturedPython> {
+  const { source, path, device } = inputs;
   const size = encoder.encode(source).byteLength;
   if (!size || size > maxSourceBytes) return Promise.reject(new Error("Choose a Python kernel under 16 KiB."));
   if (device !== undefined && encoder.encode(device).byteLength > maxSourceBytes) {
@@ -86,7 +90,7 @@ export function captureBrowserPython({ source, path, device }: {
       else resolve({ experiment: data.result, sources: [...captured].map(([path, text]) => ({ path, text })) });
     };
     worker.onerror = event => { close(); reject(new Error(event.message || "Could not start browser Python.")); };
-    const request: PythonCaptureRequest = { source, device, path, base: new URL(import.meta.env.BASE_URL, location.href).href };
+    const request: PythonCaptureRequest = { ...inputs, base: new URL(import.meta.env.BASE_URL, location.href).href };
     worker.postMessage(request);
   });
 }

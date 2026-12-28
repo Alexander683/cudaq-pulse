@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import DecoderHealth from "./DecoderHealth";
 import { rpc } from "./rpc";
@@ -18,6 +18,7 @@ beforeEach(() => {
 function open(route = "/qec", starter?: string) {
   render(<MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <DecoderHealth starter={starter} />
+    <Link to="/qec">Open default QEC view</Link>
   </MemoryRouter>);
 }
 
@@ -270,4 +271,24 @@ describe("Decoder health workspace", () => {
     expect(screen.getByText("10")).toBeInTheDocument();
     expect(screen.queryByText("40")).not.toBeInTheDocument();
   });
+});
+
+it("restores the memory simulation settings when returning from recorded decoder evidence", async () => {
+  const run = { id: "memory-recorded", action: "run", status: "succeeded", results: [{ index: 0 }, { index: 1 }] };
+  vi.mocked(rpc).mockImplementation(async (method, params) => {
+    if (method === "read_file") throw { code: "not_found" };
+    if (method === "list_runs") return [run] as never;
+    if (method === "get_run") return run as never;
+    if (method === "get_point") return { index: params?.index, artifacts: {} } as never;
+    throw new Error(method);
+  });
+  open("/qec", "transmons");
+  const shots = await screen.findByRole("spinbutton", { name: "Shots" });
+  fireEvent.change(shots, { target: { value: "333" } });
+  const point = await screen.findByRole("combobox", { name: "Point" });
+  await waitFor(() => expect(point).toBeEnabled());
+  fireEvent.change(point, { target: { value: "1" } });
+  await waitFor(() => expect(shots).not.toBeVisible());
+  fireEvent.click(screen.getByRole("link", { name: "Open default QEC view" }));
+  expect(await screen.findByRole("spinbutton", { name: "Shots" })).toHaveValue(333);
 });
