@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import TabNav from "./TabNav";
 import SectionNav, { scrollToSection } from "./SectionNav";
@@ -7,18 +7,34 @@ import { browserRuntime } from "../../pulse/runtimeMode";
 
 interface LayoutFrameProps {
   children: ReactNode;
-  toolbarAction?: ReactNode;
+  topbar: ReactNode;
+  railUtilities?: ReactNode;
   inspector?: ReactNode;
   detectorExamples?: boolean;
   detectorSimulation?: boolean;
 }
 
-const LayoutFrame = ({ children, toolbarAction, inspector, detectorExamples, detectorSimulation }: LayoutFrameProps) => {
+const LayoutFrame = ({ children, topbar, railUtilities, inspector, detectorExamples, detectorSimulation }: LayoutFrameProps) => {
   const { pathname, search, hash } = useLocation();
+  const head = useRef<HTMLDivElement>(null);
   const sections = (SECTION_NAV[pathname] ?? []).filter(section =>
     (section.id !== "detector-examples" || detectorExamples) &&
     (section.id !== "detector-simulation" || detectorSimulation) &&
     (!browserRuntime || section.id !== "adapters"));
+
+  useLayoutEffect(() => {
+    const element = head.current;
+    if (!element) return;
+    const root = document.documentElement;
+    const measure = () => root.style.setProperty("--pulse-tabs-height", `${element.offsetHeight}px`);
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--pulse-tabs-height");
+    };
+  }, []);
 
   useEffect(() => {
     if (!hash) return;
@@ -46,21 +62,19 @@ const LayoutFrame = ({ children, toolbarAction, inspector, detectorExamples, det
   }, [pathname, search, hash]);
 
   return (
-    <>
-      <TabNav action={toolbarAction}>
-        {sections.length > 0 && <>
-          <div className="hidden border-b border-[var(--border)] lg:block"><SectionNav sections={sections} /></div>
-          <details key={pathname} className="border-b border-[var(--border)] lg:hidden">
-            <summary className="min-h-9 cursor-pointer px-4 py-2 text-xs font-medium text-[var(--text)] sm:px-6">Sections</summary>
-            <SectionNav sections={sections} />
-          </details>
-        </>}
-      </TabNav>
-      <div className="mx-auto flex w-full min-w-0 max-w-screen-2xl gap-4 px-4 py-4 sm:px-6 lg:px-8 2xl:px-12">
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1">{children}</main>
-        {inspector}
+    <div className="pl-shell">
+      <TabNav utilities={railUtilities} />
+      <div className="pl-shell__body">
+        <div ref={head} className="pl-shell__head">
+          {topbar}
+          {sections.length > 0 && <SectionNav sections={sections} />}
+        </div>
+        <div className="pl-shell__content">
+          <main id="main-content" tabIndex={-1} className="min-w-0 flex-1">{children}</main>
+          {inspector}
+        </div>
       </div>
-    </>
+    </div>
   );
 };
 

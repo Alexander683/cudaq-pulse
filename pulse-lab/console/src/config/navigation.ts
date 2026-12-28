@@ -1,9 +1,11 @@
-export const NAV_TABS = [
-  { label: "Compiler", to: "/" },
-  { label: "Device", to: "/device" },
-  { label: "Run", to: "/run" },
-  { label: "Calibration", to: "/calibration" },
-  { label: "QEC", to: "/qec" },
+import type { IconName } from "../design/icons";
+
+export const NAV_TABS: Array<{ label: string; to: string; icon: IconName; hint: string }> = [
+  { label: "Compiler", to: "/", icon: "compiler", hint: "Edit source, build pulses, compile" },
+  { label: "Device", to: "/device", icon: "device", hint: "Topology, electronics, adapters" },
+  { label: "Run", to: "/run", icon: "run", hint: "Execute and inspect recorded runs" },
+  { label: "Calibration", to: "/calibration", icon: "calibration", hint: "Sweeps, heatmaps, fits, revisions" },
+  { label: "QEC", to: "/qec", icon: "qec", hint: "Detector rounds and decoder health" },
 ];
 
 export const SECTION_NAV: Record<string, Array<{ id: string; label: string }>> = {
