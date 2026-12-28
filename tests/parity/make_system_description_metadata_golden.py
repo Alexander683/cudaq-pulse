@@ -8,7 +8,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from cudaq_pulse import NotFoundError, QuantumSystem
+from cudaq_pulse import NotFoundError, QuantumSystem, quantum_system
 
 
 def decay_values(values):
@@ -50,11 +50,29 @@ def describe(system):
     }
 
 
+def constructor_sources(path):
+    registered = quantum_system("transmon_surface17")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["control_system"] = {"controllers": [{}]}
+    inline = QuantumSystem.from_dict(data)
+    loaded = QuantumSystem.load(path)
+    return {
+        "registered": registered.source,
+        "registered_data": QuantumSystem.from_dict({"name": registered.name}).source,
+        "parameterized": quantum_system("transmon_lattice:3").source,
+        "data": inline.source,
+        "file": loaded.source.replace(str(path), "{path}", 1),
+        "controller_replacement": inline.replace(control_system=inline.control_system).source,
+        "definitions_replacement": registered.replace(mlir_definitions={}).source,
+    }
+
+
 def metadata_fixture():
     directory = Path(__file__).with_name("systems")
     files = ("oscillator.system.json", "offset.system.json", "neutral-atom.system.json")
     inputs = {file: json.loads((directory / file).read_text()) for file in files}
     result = {file: describe(QuantumSystem.from_dict(source)) for file, source in inputs.items()}
+    result["constructor_sources"] = constructor_sources(directory / "oscillator.system.json")
 
     source = copy.deepcopy(inputs["oscillator.system.json"])
     del source["qudits"][0]["drive"]["amplitude_scale_rad_per_ns"]

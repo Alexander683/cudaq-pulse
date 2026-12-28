@@ -891,6 +891,8 @@ enum CompileData {
 #[derive(Clone)]
 pub struct QuantumSystem {
     name: String,
+    // In-memory data uses a static label. Copies share all other source labels.
+    source: Option<Arc<str>>,
     factory_reference: bool,
     attribution: String,
     model: SystemModel,
@@ -1027,15 +1029,14 @@ impl QuantumSystem {
             let json_path = path
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
-            if target::registered(name).is_some() {
-                return Self::from_dict(&json!({"name": name}));
-            }
-            if !json_path && !path.is_file() {
+            let registered = target::registered(name).is_some();
+            if registered || (!json_path && !path.is_file()) {
                 let stem = name.split_once(':').map_or(name, |(stem, _)| stem);
-                if !target::registered_names().contains(&stem) {
+                if !registered && !target::registered_names().contains(&stem) {
                     return Err(SystemError::UnknownSystem(name.to_owned()));
                 }
-                return Self::from_dict(&json!({"name": name}));
+                return Self::from_dict(&json!({"name": name}))
+                    .map(|system| system.with_registered_source(name));
             }
         }
         Self::load(path)
@@ -1062,6 +1063,22 @@ impl QuantumSystem {
     /// The system's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The source label for this system, such as its registered name or the file it came from.
+    /// The label is excluded from the serialized definition and compile target.
+    pub fn source(&self) -> &str {
+        self.source.as_deref().unwrap_or("data")
+    }
+
+    fn with_registered_source(mut self, spec: &str) -> Self {
+        self.source = Some(format!("quantum system {spec}").into());
+        self
+    }
+
+    fn with_replacement_source(mut self) -> Self {
+        self.source = Some(format!("{}.replace()", self.name()).into());
+        self
     }
 
     /// The program clock rate in gigahertz.

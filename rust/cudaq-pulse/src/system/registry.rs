@@ -109,7 +109,7 @@ impl RegisteredSystem {
             active.push(spec.to_owned());
             Ok(Resolving)
         })?;
-        let mut system = (self.factory)(argument)?;
+        let mut system = (self.factory)(argument)?.with_registered_source(spec);
         drop(active);
         system.name = spec.to_owned();
         system.factory_reference = true;

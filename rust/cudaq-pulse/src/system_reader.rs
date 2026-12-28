@@ -2325,6 +2325,7 @@ pub(super) fn read_with_backends(
     backend_given: &dyn Fn(&str, &str) -> bool,
 ) -> Result<QuantumSystem, SystemError> {
     let mut system = read_definition(input, None, None, backend_given)?;
+    system.source = file.map(|path| format!("file {}", path.display()).into());
     super::upgrade_notice::collect(&mut system.upgrade_notices, input, file);
     Ok(system)
 }
@@ -2670,6 +2671,7 @@ fn read_definition(
         .unwrap_or_default();
     let mut system = QuantumSystem {
         name,
+        source: None,
         factory_reference: false,
         model,
         qudits: Arc::new(qudits),

@@ -64,7 +64,7 @@ impl QuantumSystem {
     ) -> Result<Self, SystemError> {
         let mut updated = self.clone();
         super::reader::replace_coupling_lines(&mut updated, controller, lines)?;
-        Ok(updated)
+        Ok(updated.with_replacement_source())
     }
 
     /// Copy an inline system with one controller's move rules replaced.
@@ -122,7 +122,7 @@ impl QuantumSystem {
         } else {
             updated.controller_move_rules.insert(controller, lines);
         }
-        Ok(updated)
+        Ok(updated.with_replacement_source())
     }
 
     pub(super) fn authored_move_lines(&self) -> impl Iterator<Item = (usize, &MoveLine)> {
