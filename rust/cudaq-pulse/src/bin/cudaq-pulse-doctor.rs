@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Command-line installation and system diagnostics for CUDA-Q Pulse.
+
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
