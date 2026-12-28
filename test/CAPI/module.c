@@ -371,6 +371,11 @@ static void check_unclocked_alignment(void) {
   // A caller with the older input size has no alignment policy.
   assert(cqp_module_check_program_limits(module, 0) == CQP_OK);
 
+  // A partial optional span does not enable alignment checking.
+  facts.size += sizeof(facts.unclocked_alignment_tolerances) - 1;
+  assert(cqp_control_system_attributes(module, &facts) == CQP_OK);
+  assert(cqp_module_check_program_limits(module, 0) == CQP_OK);
+
   facts.size = sizeof(facts);
   assert(cqp_control_system_attributes(module, &facts) == CQP_OK);
   assert(cqp_module_check_program_limits(module, 0) ==
