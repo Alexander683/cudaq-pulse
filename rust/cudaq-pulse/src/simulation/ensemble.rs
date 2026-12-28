@@ -1528,12 +1528,16 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     if options.shots_count == Some(0) {
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
-    with_simulation_options(program, options, simulate_resolved)
+    let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
+    with_simulation_options(program, options, |program, options| {
+        simulate_resolved(program, options, infer_timestep)
+    })
 }
 
 fn simulate_resolved(
     program: &Scheduled,
     options: &SimOptions<'_>,
+    infer_timestep: bool,
 ) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
@@ -1688,8 +1692,10 @@ fn simulate_resolved(
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
     let explicit_timestep = options.dt_ns;
-    // Preserve native step selection for flux tuning and the larger CPU registers.
-    let automatic_timestep = (explicit_timestep.is_none()
+    // The native interval can choose its own grid when callers supply modes,
+    // drive flux or two-photon terms, or propagate larger CPU registers.
+    let automatic_timestep = (infer_timestep
+        && explicit_timestep.is_none()
         && options.program.steps == 0
         && options.program.flux_tunings.is_empty()
         && options.program.two_photon_couplings.is_empty()
