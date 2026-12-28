@@ -11,19 +11,19 @@ permissions:
 
 jobs:
   compare:
-    name: Attribute cached Rust binding costs
+    name: Compare exact #1440 and staging native costs
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Compare the consolidated and rounded cached-bind profiles
+      - name: Compare exact Rust benchmark profiles
         shell: bash
         run: |
-          profile_root="$RUNNER_TEMP/surface-d5-capacity"
-          gh run download 52177318158 --name rust-callgrind-linux-x86_64 --dir "$profile_root/paired"
-          gh run download 52182234151 --name rust-callgrind-linux-x86_64 --dir "$profile_root/capacity"
+          profile_root="$RUNNER_TEMP/e12-1440-native-delta"
+          gh run download 52188986683 --name rust-callgrind-linux-x86_64 --dir "$profile_root/staged"
+          gh run download 52190802079 --name rust-callgrind-linux-x86_64 --dir "$profile_root/candidate"
           python3 - "$profile_root" <<'PY'
           from collections import Counter
           from pathlib import Path
@@ -31,11 +31,13 @@ jobs:
 
           root = Path(sys.argv[1])
           expected = {
-              "paired": "79ee0c6a4d434ded252706adc5a3f3cc170cfbed",
-              "capacity": "9ad651cd181bd0869912f0d49f9fe055eec52f74",
+              "staged": "15b1a0d841c74e6fecdbd28a0f2f730f43940563",
+              "candidate": "6d191cc70df2483fc6d55a0c41a9f416431c0d99",
           }
           for label, commit in expected.items():
-              assert (root / label / "environment.txt").read_text().splitlines()[0] == commit
+              environment = (root / label / "environment.txt").read_text().splitlines()
+              assert environment[0] == commit
+              print(label, commit, next(line for line in environment if line.startswith("Model name:")))
 
           def profile(artifact, case):
               path, = (root / artifact / "callgrind").rglob(f"callgrind.*.{case}.out")
@@ -99,7 +101,7 @@ jobs:
                   if delta:
                       print(f"{delta:+,} Ir ({before[key]:,} -> {after[key]:,}): {key}")
 
-          for case in ("bind_cached",):
+          for case in ("bind_cached", "compile_kept_requests", "compile_surface_d5"):
               before, after = (profile(label, case) for label in expected)
               print(f"### {case} ({before[0]:,} -> {after[0]:,} total Ir)")
               compare("Largest self-cost deltas", before[1], after[1], 25)
