@@ -82,6 +82,21 @@ fn scheduled_detail_display_matches_python() {
             .unwrap();
         check_display(&detail, expected);
     }
+
+    let fine_delay = &expected["fine_delay"];
+    let mut source = expected["system"].clone();
+    source["control_system"] = fine_delay["control_system"].clone();
+    let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+    let delayed = compile(&snapshot(&target).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let expected_detail = fine_delay["detail"].as_str().unwrap();
+    assert_eq!(delayed.detail().unwrap().to_string(), expected_detail);
+    assert_eq!(
+        delayed.detail_for_controller(0).unwrap().to_string(),
+        expected_detail
+    );
 }
 
 fn check_display(detail: &Detail, expected: &Value) {

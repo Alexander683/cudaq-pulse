@@ -78,10 +78,28 @@ def fixture():
     qudit = system.qudits[0]
     concrete = pulse.compile(snapshot, quantum_system=system, schedule="asap").lower(qudit)
     symbolic = pulse.compile(symbolic_snapshot, quantum_system=system, schedule="asap").lower(qudit)
+    control = {
+        "controllers": [
+            {
+                "clock_ghz": 2.0,
+                "max_fine_delay_ns": 0.375,
+                "fine_delay_step_ns": 0.125,
+                "drive_lines": [{"qudit": 0, "delay_ns": 0.125}],
+                "readout_lines": [0],
+            }
+        ]
+    }
+    delayed_system = pulse.QuantumSystem.from_dict({**source, "control_system": control})
+    delayed = pulse.compile(snapshot, quantum_system=delayed_system, schedule="asap").lower(
+        delayed_system.qudits[0]
+    )
+    delayed_detail = repr(delayed.detail())
+    assert repr(delayed.detail(controller=0)) == delayed_detail
     return {
         "system": source,
         **display_cases(concrete.detail()),
         "symbolic": display_cases(symbolic.detail()),
+        "fine_delay": {"control_system": control, "detail": delayed_detail},
     }
 
 

@@ -31,6 +31,17 @@ impl Detail {
             acquisition,
         }
     }
+
+    fn line_fine_delay(&self, line: &DetailLine) -> Option<f64> {
+        let delays = self.fine_delays.as_ref()?;
+        let delay = line
+            .target_role()
+            .zip(line.qudit)
+            .and_then(|key| delays.get(&key))
+            .copied()
+            .unwrap_or_default();
+        Some(delay)
+    }
 }
 
 impl Display for Detail {
@@ -45,6 +56,7 @@ impl Display for Detail {
             .map(|(index, line, frequency)| LineDisplay {
                 index,
                 line,
+                fine_delay: self.line_fine_delay(line),
                 frequency,
             })
             .collect();
@@ -69,6 +81,7 @@ impl Display for Detail {
 struct LineDisplay<'a> {
     index: usize,
     line: &'a DetailLine,
+    fine_delay: Option<f64>,
     frequency: Option<f64>,
 }
 
@@ -83,6 +96,9 @@ impl Display for LineDisplay<'_> {
         )?;
         if let Some(slot) = self.line.slot {
             write!(f, ", 'slot': {slot}")?;
+        }
+        if let Some(delay) = self.fine_delay {
+            write!(f, ", 'fine_delay_ns': {}", PythonFloat(delay))?;
         }
         if let Some(frequency) = self.frequency {
             write!(f, ", 'native_frequency_hz': {}", PythonFloat(frequency))?;

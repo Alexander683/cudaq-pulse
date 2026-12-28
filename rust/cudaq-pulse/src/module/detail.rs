@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{Buffer, Module, TableStrings, check_status, controller_selector};
 use crate::{
-    Error,
+    Error, LineRole,
     export::{ExportOptions, Expression, Scalar, Waveform},
 };
 
@@ -33,6 +33,7 @@ pub struct Detail {
     expressions: Vec<DetailExpression>,
     waveform_operands: BTreeMap<usize, Vec<RuntimeWaveformOperand>>,
     selected_lines: Option<Arc<BTreeMap<usize, Option<f64>>>>,
+    fine_delays: Option<BTreeMap<(LineRole, i64), f64>>,
     event_segments: Vec<i64>,
 }
 
@@ -82,16 +83,21 @@ impl Detail {
         self.event_segments.get(event).copied()
     }
 
-    pub(crate) fn with_native_frequencies(mut self, options: &ExportOptions<'_>) -> Self {
+    pub(crate) fn with_line_metadata(
+        mut self,
+        options: &ExportOptions<'_>,
+        fine_delays: Option<BTreeMap<(LineRole, i64), f64>>,
+    ) -> Self {
+        self.fine_delays = fine_delays;
         self.selected_lines = Some(Arc::new(
             self.lines
                 .iter()
                 .enumerate()
                 .map(|(index, line)| {
-                    let frequencies = match line.role.as_str() {
-                        "drive" => options.drive_frequencies_hz,
-                        "readout" => options.readout_frequencies_hz,
-                        _ => &[],
+                    let frequencies = match line.target_role() {
+                        Some(LineRole::Drive) => options.drive_frequencies_hz,
+                        Some(LineRole::Readout) => options.readout_frequencies_hz,
+                        None => &[],
                     };
                     let frequency = line
                         .qudit
@@ -359,6 +365,16 @@ pub struct DetailLine {
     pub qudit: Option<i64>,
     /// Runtime carrier slot index, if the line was allocated from a slot.
     pub slot: Option<i64>,
+}
+
+impl DetailLine {
+    fn target_role(&self) -> Option<LineRole> {
+        match self.role.as_str() {
+            "drive" => Some(LineRole::Drive),
+            "readout" => Some(LineRole::Readout),
+            _ => None,
+        }
+    }
 }
 
 /// The operation that produces a pulse envelope on a control line.
@@ -965,6 +981,7 @@ fn copy_detail(
     }
     Ok(Detail {
         selected_lines: None,
+        fine_delays: None,
         clock_ghz: raw.clock_ghz,
         lines,
         pulses,

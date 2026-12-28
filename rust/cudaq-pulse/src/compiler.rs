@@ -764,23 +764,27 @@ impl Scheduled {
     pub fn detail(&self) -> Result<crate::Detail, Error> {
         // The flat writer and the detailed walk use the same target tables.
         // The typed walk also covers probe windows and multi-controller programs.
-        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
-        let detail = self.module.detail()?.with_native_frequencies(&options);
+        let detail = self.detail_with_line_metadata()?;
         self.detail_with_acquisition_timing(detail, self.detectors.as_deref())
     }
 
     /// Read one controller's detail in its own clock cycles. Event and line
     /// numbers still identify their positions in the whole program.
     pub fn detail_for_controller(&self, controller: usize) -> Result<crate::Detail, Error> {
-        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
         let projection = self.module.controller_detail_part(controller)?;
         let detail = self
-            .module
-            .detail()?
-            .with_native_frequencies(&options)
+            .detail_with_line_metadata()?
             .select_controller(projection.bytes()?)?;
         let detectors = self.target().controller_detectors(controller);
         self.detail_with_acquisition_timing(detail, detectors.as_ref())
+    }
+
+    fn detail_with_line_metadata(&self) -> Result<crate::Detail, Error> {
+        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
+        Ok(self
+            .module
+            .detail()?
+            .with_line_metadata(&options, self.fine_delays()))
     }
 
     fn detail_with_acquisition_timing(
