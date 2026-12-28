@@ -469,6 +469,10 @@ fn cats(reference: &Cats) -> Result {
     let eliminated = simulate(
         &held,
         &SimOptions {
+            program: CpuProgramOptions {
+                modes: &pump.modes,
+                ..CpuProgramOptions::default()
+            },
             quantum_system: Some(&reduced),
             dt_ns: Some(DEFAULT_STEP_NS),
             ..Default::default()
