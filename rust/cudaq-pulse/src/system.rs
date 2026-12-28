@@ -466,7 +466,45 @@ pub enum Readout<'a> {
     Fluorescence(&'a FluorescenceReadout),
 }
 
+/// An owned, file-backed readout component that can be applied to a qudit.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OwnedReadout {
+    /// A dispersive receiver with a readout resonator.
+    Dispersive(DispersiveReadout),
+    /// Fluorescence imaging with assignment errors.
+    Fluorescence(FluorescenceReadout),
+}
+
+impl OwnedReadout {
+    /// Borrow this component through the ordinary readout view.
+    pub fn as_readout(&self) -> Readout<'_> {
+        match self {
+            Self::Dispersive(readout) => Readout::Dispersive(readout),
+            Self::Fluorescence(readout) => Readout::Fluorescence(readout),
+        }
+    }
+
+    /// Write the component in the form accepted by [`PhysicalQudit::replace`].
+    pub fn as_value(&self) -> Value {
+        match self {
+            Self::Dispersive(readout) => Value::Object(readout.input_fields()),
+            Self::Fluorescence(readout) => readout.as_value(),
+        }
+    }
+}
+
 impl Readout<'_> {
+    /// Validate an owned copy with the given system-file fields replaced.
+    /// The result keeps the receiver's readout modality.
+    #[doc = include_str!("python_links/system/Readout/replace.md")]
+    pub fn replace(self, fields: &Map<String, Value>) -> Result<OwnedReadout, SystemError> {
+        match self {
+            Self::Dispersive(readout) => readout.replace(fields).map(OwnedReadout::Dispersive),
+            Self::Fluorescence(readout) => readout.replace(fields).map(OwnedReadout::Fluorescence),
+        }
+    }
+
     /// The default readout frequency, preserving absolute and offset values.
     /// An absent frequency lets the readout line use the qudit's frequency.
     #[doc = include_str!("python_links/system/Readout/frequency.md")]

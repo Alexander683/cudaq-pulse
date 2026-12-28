@@ -497,7 +497,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::DispersiveReadout::photons_at_unit_amplitude;
     let _ = cudaq_pulse::system::DispersiveReadout::replace;
     let _ = cudaq_pulse::system::Drive::rabi_rate_rad_per_ns;
-    let _ = cudaq_pulse::system::FluorescenceReadout::new;
+    let _ = cudaq_pulse::system::FluorescenceReadout::replace;
     let _ = cudaq_pulse::system::Frequency::Offset;
     let _ = cudaq_pulse::system::MeasurementCalibration::charge_coupling_hz;
     let _ = cudaq_pulse::system::MeasurementCalibration::circuit;
@@ -567,6 +567,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuditHandle::logical;
     let _ = cudaq_pulse::system::QuditHandle::system;
     let _ = cudaq_pulse::system::Readout::frequency;
+    let _ = cudaq_pulse::system::Readout::replace;
     let _ = cudaq_pulse::system::RegisterCompileError::NoQudits;
     let _ = cudaq_pulse::system::RegisterCompileError::location;
     let _ = cudaq_pulse::system::RegisterCompileError::problems;

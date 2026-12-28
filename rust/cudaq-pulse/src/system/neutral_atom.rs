@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Problem, ProblemKind, SystemError};
 use crate::formatting::PythonFloat;
@@ -83,7 +83,6 @@ pub struct FluorescenceReadout {
 impl FluorescenceReadout {
     /// Construct the readout model from two assignment-error probabilities.
     /// Both probabilities must be finite and in `[0, 1]`.
-    #[doc = include_str!("../python_links/system/FluorescenceReadout/new.md")]
     pub fn new(error_1to0: f64, error_0to1: f64) -> Result<Self, SystemError> {
         for (path, probability) in [("error_1to0", error_1to0), ("error_0to1", error_0to1)] {
             if !(0.0..=1.0).contains(&probability) {
@@ -94,6 +93,14 @@ impl FluorescenceReadout {
             error_1to0,
             error_0to1,
         })
+    }
+
+    /// Revalidate a copy with the given system-file fields replaced.
+    #[doc = include_str!("../python_links/system/FluorescenceReadout/replace.md")]
+    pub fn replace(&self, fields: &Map<String, Value>) -> Result<Self, SystemError> {
+        let mut input = self.as_value();
+        super::merge_record_fields(&mut input, fields);
+        super::reader::read_fluorescence(&input)
     }
 
     pub(super) fn as_value(self) -> Value {

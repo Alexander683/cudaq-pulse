@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::Path;
+
 use cudaq_pulse::{
     Gate,
     system::{
         Amplifier, CalibrationEdit, CalibrationPulse, DragPulse, Drive, FluorescenceReadout,
-        FluxCZ, QuantumSystem,
+        FluxCZ, QuantumSystem, Readout,
         tuning::{ExchangeControl, FluxTuning, Table},
     },
 };
@@ -55,10 +57,7 @@ fn system_component_replacements_match_python() -> Result<(), Box<dyn std::error
         case["before"]["error_1to0"].as_f64().unwrap(),
         case["before"]["error_0to1"].as_f64().unwrap(),
     )?;
-    let edited = FluorescenceReadout::new(
-        case["changes"]["error_1to0"].as_f64().unwrap(),
-        original.error_0to1,
-    )?;
+    let edited = original.replace(case["changes"].as_object().unwrap())?;
     assert_eq!(
         json!({"error_1to0": edited.error_1to0, "error_0to1": edited.error_0to1}),
         case["after"]
@@ -135,6 +134,48 @@ fn system_component_replacements_match_python() -> Result<(), Box<dyn std::error
         case["after"]
     );
     assert!((edited.frequency_at(amplitude)? - case["at"].as_f64().unwrap()).abs() < 0.01);
+    Ok(())
+}
+
+#[test]
+fn readout_edits_round_trip_through_immutable_qudit_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Value = serde_json::from_str(FIXTURE)?;
+    let systems = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity/systems");
+    for case in fixture["readout_records"].as_array().unwrap() {
+        let source = case["source"].as_str().unwrap();
+        let carrier = case["carrier"].as_i64().unwrap();
+        let original = QuantumSystem::load(systems.join(source))?;
+        let before = original.as_dict();
+        let qudit = original.qudit(carrier).unwrap();
+        let readout = qudit.readout().unwrap();
+        let replacement = readout.replace(case["changes"].as_object().unwrap())?;
+        let fields = json!({"readout": replacement.as_value()});
+        let edited = qudit.replace(fields.as_object().unwrap(), &[])?;
+        assert_eq!(edited.readout(), Some(replacement.as_readout()), "{source}");
+        assert_eq!(edited.as_value()["readout"], case["readout"], "{source}");
+
+        if let Some(Readout::Dispersive(readout)) = edited.readout() {
+            let expected = case["changes"]["phase_rad"].as_f64().unwrap();
+            assert_eq!(readout.phase_rad().to_bits(), expected.to_bits());
+        }
+
+        let mut updated = before.clone();
+        let entry = updated["qudits"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["index"].as_i64() == Some(carrier))
+            .unwrap();
+        *entry = edited.as_value();
+        let read_back = QuantumSystem::from_dict(&updated)?;
+        assert_eq!(
+            read_back.qudit(carrier).unwrap().as_value()["readout"],
+            case["readout"],
+            "{source}"
+        );
+        assert_eq!(original.as_dict(), before, "{source}");
+    }
     Ok(())
 }
 

@@ -65,6 +65,42 @@ def model_record_replacements():
     return {"before": source, "qudit": updated["qudits"][0], "coupling": updated["couplings"][0]}
 
 
+def readout_record_replacements():
+    cases = [
+        (
+            "readout-crosstalk.json",
+            1,
+            {
+                "frequency_hz": None,
+                "depletion_ns": 17.0,
+                "delay_ns": 6.5,
+                "phase_rad": -0.0,
+                "confusion": [[0.85, 0.15], [0.18, 0.82]],
+            },
+        ),
+        ("neutral-atom.json", 0, {"error_1to0": 0.35}),
+    ]
+    records = []
+    for source, carrier, changes in cases:
+        system = pulse.QuantumSystem.load(GOLDEN.parent / "systems" / source)
+        original = system.as_dict()
+        qudit = system.physical_qudits[carrier]
+        readout = qudit.readout.replace(**changes)
+        edited = qudit.replace(readout=readout)
+        updated = system.replace(qudits={**system.physical_qudits, carrier: edited})
+        updated_qudits = updated.as_dict()["qudits"]
+        assert system.as_dict() == original
+        records.append(
+            {
+                "source": source,
+                "carrier": carrier,
+                "changes": changes,
+                "readout": next(q["readout"] for q in updated_qudits if q["index"] == carrier),
+            }
+        )
+    return records
+
+
 def replacement_fixture():
     amplitude = 0.25
     cases = {
@@ -116,6 +152,7 @@ def replacement_fixture():
         "amplitude": amplitude,
         "components": records,
         "model_records": model_record_replacements(),
+        "readout_records": readout_record_replacements(),
     }
 
 

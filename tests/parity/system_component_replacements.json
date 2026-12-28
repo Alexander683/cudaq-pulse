@@ -273,5 +273,58 @@
       "t2_star_us": 30.0,
       "thermal_population": 0.0
     }
-  }
+  },
+  "readout_records": [
+    {
+      "carrier": 1,
+      "changes": {
+        "confusion": [
+          [
+            0.85,
+            0.15
+          ],
+          [
+            0.18,
+            0.82
+          ]
+        ],
+        "delay_ns": 6.5,
+        "depletion_ns": 17.0,
+        "frequency_hz": null,
+        "phase_rad": -0.0
+      },
+      "readout": {
+        "confusion": [
+          [
+            0.85,
+            0.15
+          ],
+          [
+            0.18,
+            0.82
+          ]
+        ],
+        "delay_ns": 6.5,
+        "depletion_ns": 17.0,
+        "dispersive_shift_hz": -1000000.0,
+        "frequency_hz": null,
+        "kind": "dispersive",
+        "linewidth_hz": 8000000.0,
+        "photons_at_unit_amplitude": 40.0
+      },
+      "source": "readout-crosstalk.json"
+    },
+    {
+      "carrier": 0,
+      "changes": {
+        "error_1to0": 0.35
+      },
+      "readout": {
+        "error_0to1": 0.01,
+        "error_1to0": 0.35,
+        "kind": "fluorescence"
+      },
+      "source": "neutral-atom.json"
+    }
+  ]
 }
