@@ -8,6 +8,9 @@ use cudaq_pulse::{
     kernel,
     system::QuantumSystem,
 };
+use serde_json::{Value, json};
+
+const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
 
 #[test]
 fn minimum_pulse_report_keeps_nested_counts_and_caps_diagnostics() {
@@ -106,20 +109,14 @@ fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
     let error = compile(&kernel, &CompileOptions::default())
         .expect_err("the controller should refuse the short pulses");
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/parity/fixtures/frontend_diagnostics.json"
-    ))
-    .unwrap();
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle["compile_minimum_pulse"];
     assert_eq!(
         error.error_code().map(ErrorCode::as_str),
         expected["code"].as_str()
     );
-    let message = error.to_string();
-    assert!(
-        message.contains(expected["message"].as_str().unwrap()),
-        "{message}"
-    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert!(error.controller_usage().is_none());
     let CompileError::Native {
         error: Error::ControllerLimit { violations },
         ..
@@ -127,13 +124,8 @@ fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
     else {
         unreachable!();
     };
-    assert_eq!(violations.len(), 2);
-    for (message, cycle) in violations.iter().zip([0, 12]) {
-        assert!(
-            message.contains(&format!("the drive at {cycle} lasts 8 cycles")),
-            "{message}"
-        );
-    }
+    assert_eq!(json!(violations.len()), expected["violation_count"]);
+    assert_eq!(json!(violations), expected["violation_prefix"]);
 }
 
 #[test]
@@ -152,7 +144,14 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let error = compiled.lower_placed(&[], &[0]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["lower_minimum_pulse_rolled"];
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert!(error.controller_usage().is_none());
     let CompileError::Native {
         error: Error::SummarizedControllerLimit { minimum_pulses, .. },
         ..
@@ -160,12 +159,33 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
     else {
         panic!("expected a summarized minimum-pulse error");
     };
-    assert_eq!(minimum_pulses.violation_count, 100_000);
+    assert_eq!(
+        json!(minimum_pulses.violation_count),
+        expected["violation_count"]
+    );
     assert_eq!(minimum_pulses.diagnostics.len(), 64);
-    assert!(minimum_pulses.diagnostics[1].contains("the drive at 16 lasts 16 cycles"));
-    assert_eq!(minimum_pulses.exceeded[0].line, 0);
-    assert_eq!(minimum_pulses.exceeded[0].minimum_cycles, 64);
-    assert_eq!(minimum_pulses.exceeded[0].first_cycle, 0);
+    let prefix_count = expected["violation_prefix"].as_array().unwrap().len();
+    assert_eq!(
+        json!(minimum_pulses.diagnostics[..prefix_count]),
+        expected["violation_prefix"]
+    );
+    let exceeded: Vec<_> = minimum_pulses
+        .exceeded
+        .iter()
+        .map(|row| {
+            json!({
+                "where": row.controller.as_deref().unwrap_or("controllers[0]"),
+                "limit": "min_pulse_cycles",
+                "line": row.line,
+                "count": row.count,
+                "value": row.shortest_cycles,
+                "bound": row.minimum_cycles,
+                "unit": "cycles",
+                "cycle": row.first_cycle,
+            })
+        })
+        .collect();
+    assert_eq!(json!(exceeded), expected["exceeded"]);
     let unchecked = CompileOptions {
         check_program_limits: false,
         ..CompileOptions::default()

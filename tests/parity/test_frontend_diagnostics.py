@@ -56,15 +56,30 @@ def compile_duplicate_qudit(system):
 
 
 def compile_minimum_pulse(system):
+    qudit = system.qudits[0]
+
     @pulse.kernel
-    def short(qudit: pulse.Qudit):
+    def short():
         line = get_drive_line(qudit)
         drive(line, square(16, 0.1))
         wait(line, 8)
         drive(line, square(16, 0.1))
 
     machine = ControlSystem(controllers=[Controller(clock_ghz=1.0, min_pulse_cycles=16)])
-    pulse.compile(short, control_system=machine).lower(system.qudits[0])
+    pulse.compile(short, control_system=machine).lower()
+
+
+def lower_minimum_pulse_rolled(system):
+    qudit = system.qudits[0]
+
+    @pulse.kernel
+    def short():
+        line = get_drive_line(qudit)
+        for _ in range(100_000):
+            drive(line, square(16, 0.1))
+
+    machine = ControlSystem(controllers=[Controller(clock_ghz=2.0, min_pulse_cycles=64)])
+    pulse.compile(short, control_system=machine).lower()
 
 
 def compile_duration_budget(system):
@@ -231,6 +246,7 @@ def simulate_cpu_only_model(_system):
         compile_missing_value,
         compile_duplicate_qudit,
         compile_minimum_pulse,
+        lower_minimum_pulse_rolled,
         compile_duration_budget,
         resource_constrained_schedule_block,
         classical_link_slot_overflow,
@@ -266,6 +282,12 @@ def test_frontend_diagnostic_oracle(case):
         assert expected["message"] in str(error)
     if "exact_message" in expected:
         assert str(error) == expected["exact_message"]
+    if "violation_prefix" in expected:
+        prefix = expected["violation_prefix"]
+        assert list(error.violations[: len(prefix)]) == prefix
+        assert len(error.violations) == expected["violation_count"]
+        assert list(error.exceeded) == expected["exceeded"]
+        assert error.usage is None
     if "problems" in expected:
         assert [
             {"message": problem.message, "fix": problem.fix} for problem in error.problems
