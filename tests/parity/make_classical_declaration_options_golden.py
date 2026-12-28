@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.classical import ClassicalFunction, emulation, random_index
+from cudaq_pulse.classical import ClassicalFunction, emulation, external, function, random_index
 from cudaq_pulse.ops import drive, get_drive_line, square
 
 
@@ -34,6 +34,80 @@ def random_index_manifest(system, options):
 
     lowered = pulse.compile(scheduled, quantum_system=system).lower(system.qudits[0])
     return emulation.manifest(lowered)
+
+
+def public_declaration_case(system):
+    host_options = {
+        "name": "local_step",
+        "link": "control",
+        "max_latency_ns": 12.0,
+        "min_latency_ns": 3.0,
+        "nominal_latency_ns": 7.0,
+    }
+    external_options = {"name": "external_step", "link": "random", "max_latency_ns": 8.0}
+    argument = 1.25
+    invocations = []
+
+    def reference_step(value: float) -> float:
+        invocations.append(value)
+        return value + 0.5
+
+    def external_schema(value: float) -> float:
+        return float()
+
+    def handler(value: float) -> float:
+        return 2 * value
+
+    snapshots = []
+    for declare, declare_external in (
+        (function, external),
+        (pulse.classical, pulse.classical.external),
+        (pulse.classical.function, pulse.classical.external),
+        (ClassicalFunction, external),
+    ):
+        invocations.clear()
+        local = declare(reference_step, **host_options)
+        remote = declare_external(**external_options)(external_schema)
+
+        @pulse.kernel
+        def scheduled(q):
+            value = local.submit(argument).result()
+            remote.submit(value).result()
+            drive(get_drive_line(q), square(20, 0.25))
+
+        answer = local.submit(argument)
+        assert local.implementation is reference_step and answer.done()
+        assert answer.result(timeout=1.0) == (True, answer.result())
+        assert invocations == [argument]
+        assert remote.implementation is None
+        lowered = pulse.compile(scheduled, quantum_system=system).lower(system.qudits[0])
+        result = pulse.simulate(lowered, backend="cpu", levels=2, handlers={remote.name: handler})
+        assert invocations == [argument, argument]
+        (branch,) = result.branches
+        try:
+            pulse.simulate(lowered, backend="cpu", levels=2)
+        except pulse.NotFoundError as error:
+            assert remote.name in str(error) and "has no handler" in str(error)
+        else:
+            raise AssertionError("an external CPU call accepted a missing handler")
+        snapshots.append(
+            {
+                "manifest": emulation.manifest(lowered),
+                "host_answer": answer.result(),
+                "calls": [
+                    {"name": call.compiled_name, "input": call.inputs[0], "answer": call.answer}
+                    for call in branch.calls
+                ],
+            }
+        )
+    first, *others = snapshots
+    assert all(other == first for other in others)
+    return {
+        "host_options": host_options,
+        "external_options": external_options,
+        "argument": argument,
+        **first,
+    }
 
 
 def fixture():
@@ -94,6 +168,7 @@ def fixture():
         "system": source,
         "cases": cases,
         "random_index": {"options": options, "manifest": random_index_manifest(system, options)},
+        "public_declarations": public_declaration_case(system),
     }
 
 

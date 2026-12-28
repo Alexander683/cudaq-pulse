@@ -170,6 +170,7 @@ impl fmt::Display for ClassicalFunction {
 impl ClassicalFunction {
     /// Create a bounded declaration on link zero with an empty wire signature.
     /// The nominal latency equals the given maximum and the minimum is zero.
+    #[doc = include_str!("../python_links/ClassicalFunction/new.md")]
     pub fn new(name: impl Into<String>, maximum_ns: f64) -> Self {
         Self {
             name: name.into(),

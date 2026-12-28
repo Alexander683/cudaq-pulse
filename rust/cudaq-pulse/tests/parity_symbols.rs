@@ -169,6 +169,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol162;
 
 #[test]
 fn parity_value_symbols() {
+    let _: fn(String, f64) -> _ = cudaq_pulse::ClassicalFunction::new;
     let _ = cudaq_pulse::ClassicalType::Bits;
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::CompileError::location;
@@ -229,6 +230,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
     let _ = cudaq_pulse::backends::GROUP;
+    let _: fn(cudaq_pulse::ClassicalFunction, fn(f64) -> f64) -> _ =
+        cudaq_pulse::classical::HostFunction::new;
     let _ = cudaq_pulse::classical::Link::attribute;
     let _ = cudaq_pulse::classical::Link::bytes_per_ns;
     let _ = cudaq_pulse::classical::Link::controllers;
