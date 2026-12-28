@@ -226,6 +226,7 @@ mod fill {
                 path: "pump_fill".into(),
                 kind: ProblemKind::Invalid,
                 message,
+                value: None,
                 fix: None,
             }])
         };
