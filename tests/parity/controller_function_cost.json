@@ -119,9 +119,15 @@
         "reference_clock_ghz": null
       },
       "cost": {
+        "answer_bytes": 32,
+        "calls_per_shot": null,
         "compute_cycles": 73,
         "compute_ns": 292.0,
+        "function": "accumulate",
+        "link": "controller",
+        "max_latency_ns": 240.0,
         "op_count": 8,
+        "request_bytes": 32,
         "slack_ns": -52.0,
         "state_bytes": 40,
         "unrolled": false
@@ -384,9 +390,15 @@
         "reference_clock_ghz": null
       },
       "cost": {
+        "answer_bytes": 32,
+        "calls_per_shot": null,
         "compute_cycles": 28,
         "compute_ns": 112.0,
+        "function": "accumulate",
+        "link": "controller",
+        "max_latency_ns": 240.0,
         "op_count": 10,
+        "request_bytes": 32,
         "slack_ns": 128.0,
         "state_bytes": 40,
         "unrolled": true
@@ -1619,6 +1631,68 @@
         "accumulate",
         "dynamic"
       ]
+    }
+  },
+  "standalone_without_clock": {
+    "cost": {
+      "answer_bytes": 25,
+      "calls_per_shot": null,
+      "compute_cycles": 1,
+      "compute_ns": null,
+      "function": "has_signal",
+      "link": 9,
+      "max_latency_ns": 85.0,
+      "op_count": 1,
+      "request_bytes": 32,
+      "slack_ns": null,
+      "state_bytes": 9,
+      "unrolled": false
+    },
+    "processor": {
+      "clock_ghz": null,
+      "cycles_per_op": {},
+      "dispatch_keys": {},
+      "fixed_cost_only": false,
+      "links": [
+        9
+      ],
+      "max_bytes_per_shot": null,
+      "max_calls_per_shot": null,
+      "max_concurrent_calls": 1,
+      "max_ops_per_function": null,
+      "max_ops_total": null,
+      "max_state_bytes_per_function": null,
+      "max_state_bytes_total": null,
+      "unsupported": []
+    },
+    "profile": {
+      "helpers": [],
+      "iteration_count": 0,
+      "local_count": 0,
+      "loop_count": 0,
+      "name": "has_signal",
+      "ops": {
+        "add": 0,
+        "branch": 0,
+        "compare": 1,
+        "convert": 0,
+        "div": 0,
+        "exp": 0,
+        "load": 0,
+        "log": 0,
+        "mul": 0,
+        "popcount": 0,
+        "sqrt": 0,
+        "trig": 0
+      },
+      "runs_on_processor": true,
+      "size": 1,
+      "total": 1,
+      "unrolled_size": 1,
+      "uses": {
+        "compare": "has_signal line 60"
+      },
+      "violations": []
     }
   }
 }

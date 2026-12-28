@@ -6,7 +6,7 @@ use cudaq_pulse::{
     Error, ErrorCode, ErrorKind, Scheduled, Target, classical_cost, compile,
     controller::{
         ControllerUsage, FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles,
-        OperationObservations,
+        OperationObservations, Processor,
     },
     kernel,
 };
@@ -382,6 +382,68 @@ fn static_function_cost_matches_python_for_rolled_and_unrolled_processors() {
             .unwrap()
     );
     assert!(!dynamic.violations.is_empty());
+}
+
+#[test]
+fn standalone_processor_usage_matches_python_with_and_without_clock() {
+    let reference = fixture();
+    for case in reference["cases"].as_object().unwrap().values() {
+        let control = &case["control_system"];
+        let settings = &control["controllers"][0]["limits"]["processors"][0];
+        let processor = Processor::from_dict(settings).unwrap();
+        let mut expected = case["cost"].clone();
+        let link = control["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["name"] == expected["link"])
+            .unwrap();
+        // The declaration carries the ID that resolves Python's named link.
+        expected["link"] = link["id"].clone();
+        let mut function = declaration("accumulate", 240.0);
+        function.link = serde_json::from_value(expected["link"].clone()).unwrap();
+        assert_standalone_usage(&processor, &function, &case["profile"], &expected);
+    }
+
+    let case = &reference["standalone_without_clock"];
+    let processor = Processor::from_dict(&case["processor"]).unwrap();
+    let mut function = declaration("has_signal", 85.0);
+    function.link = 9;
+    function.results = vec![ClassicalType::Bits(1)];
+    assert_standalone_usage(&processor, &function, &case["profile"], &case["cost"]);
+    let mismatched = profile(&reference["cases"]["rolled"]["profile"]);
+    assert!(matches!(
+        processor.usage(&function, mismatched),
+        Err(Error::UnsupportedControllerReport(_))
+    ));
+}
+
+fn assert_standalone_usage(
+    processor: &Processor,
+    function: &ClassicalFunction,
+    cost: &Value,
+    expected: &Value,
+) {
+    let cost = profile(cost);
+    let usage = processor.usage(function, cost.clone()).unwrap();
+    assert_eq!(usage.cost, cost);
+    assert_eq!(
+        json!({
+            "function": usage.function,
+            "link": usage.link,
+            "op_count": usage.op_count,
+            "unrolled": usage.unrolled,
+            "state_bytes": usage.state_bytes,
+            "request_bytes": usage.request_bytes,
+            "answer_bytes": usage.answer_bytes,
+            "compute_cycles": usage.compute_cycles,
+            "compute_ns": usage.compute_ns,
+            "max_latency_ns": usage.max_latency_ns,
+            "calls_per_shot": usage.calls_per_shot(),
+            "slack_ns": usage.slack_ns(),
+        }),
+        *expected
+    );
 }
 
 #[test]

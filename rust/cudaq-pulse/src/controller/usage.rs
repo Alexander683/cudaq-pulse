@@ -483,6 +483,7 @@ impl ProcessorUsage {
     /// The configuration retains link selector types, clock overrides, operation
     /// costs, and dispatch keys. It is validated when read so a report from a
     /// manually supplied compile target can still describe its scheduled traffic.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/processor_configuration.md")]
     pub fn processor_configuration(&self) -> Result<Processor, ProcessorError> {
         Processor::from_dict(&self.configuration)
     }

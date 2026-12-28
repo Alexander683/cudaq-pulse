@@ -384,8 +384,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::controller::Processor::links;
     let _ = cudaq_pulse::controller::Processor::loops;
     let _ = cudaq_pulse::controller::Processor::unsupported;
+    let _ = cudaq_pulse::controller::Processor::usage;
     let _ = cudaq_pulse::controller::ProcessorUsage::bytes_per_shot;
     let _ = cudaq_pulse::controller::ProcessorUsage::calls_per_shot;
+    let _ = cudaq_pulse::controller::ProcessorUsage::processor_configuration;
     let _ = cudaq_pulse::controller::ReadoutLine::amplitude_scale_rad_per_ns;
     let _ = cudaq_pulse::controller::ReadoutLine::broadcast;
     let _ = cudaq_pulse::controller::ReadoutLine::feedback_from;
