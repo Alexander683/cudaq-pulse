@@ -45,6 +45,17 @@ std::vector<SegmentBoundary> readSegments(mlir::ModuleOp module);
 std::vector<LoopTiming> readLoopTimings(mlir::ModuleOp module);
 std::vector<int64_t> readLinePlaces(mlir::ModuleOp module);
 
+enum class ProgramLineRole { Drive, Readout, Coupling };
+
+struct ProgramLine {
+  ProgramLineRole role;
+  int64_t place;
+  std::vector<int64_t> qudits;
+};
+
+/// Drive, readout and coupling acquisitions in the event walk's line order.
+std::vector<ProgramLine> readProgramLines(mlir::ModuleOp module);
+
 } // namespace cudaq_pulse
 
 #endif // CUDAQ_PULSE_CORE_EVENTTIMING_H

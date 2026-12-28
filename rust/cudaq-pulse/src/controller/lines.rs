@@ -115,7 +115,7 @@ pub enum ReadoutReturnDelay {
 
 /// Invalid physical line settings.
 #[derive(Debug)]
-pub struct LineError(String);
+pub struct LineError(pub(crate) String);
 
 impl fmt::Display for LineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

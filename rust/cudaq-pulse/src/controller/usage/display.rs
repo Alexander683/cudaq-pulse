@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fmt;
+
+use super::{ControllerUsage, ProcessorUsage};
+use crate::{classical::emulation::LinkSelector, formatting::PythonGeneral};
+
+impl fmt::Display for ControllerUsage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let violations = match self.violations() {
+            Ok(violations) => violations,
+            Err(error) => return write!(f, "Controller usage: {error}"),
+        };
+        f.write_str(if violations.is_empty() {
+            "Controller usage: within limits"
+        } else {
+            "Controller usage: over limits"
+        })?;
+        for processor in &self.processors {
+            processor.write_table(f)?;
+        }
+        let off_board = self.off_board_functions().collect::<Vec<_>>();
+        if !off_board.is_empty() {
+            write!(f, "\nOff the processors: {}", off_board.join(", "))?;
+        }
+        if !self.links.is_empty() {
+            write!(
+                f,
+                "\nLinks, per shot\n  {:<11} {:>5} {:>9} {:>9} {:>7}",
+                "link", "calls", "slots", "largest B", "bytes"
+            )?;
+        }
+        for link in &self.links {
+            let mut name = match link.selector() {
+                LinkSelector::Name(name) => name.to_owned(),
+                LinkSelector::Id(id) => id.to_string(),
+            };
+            if let Some(controller) = link.controller {
+                name.push('@');
+                name.push_str(&controller.to_string());
+            }
+            write!(
+                f,
+                "\n  {name:<11} {:>5} {:>4}/{:<4} {:>4}/{:<4} {:>7}",
+                link.calls_per_shot,
+                link.peak_slots_used,
+                link.slots,
+                link.largest_message_bytes,
+                link.slot_bytes,
+                link.bytes_per_shot,
+            )?;
+        }
+        if !violations.is_empty() {
+            f.write_str("\nExceeds:")?;
+            for violation in violations {
+                write!(f, "\n  {violation}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ProcessorUsage {
+    fn write_table(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\ncontroller {}", self.controller)?;
+        if let Some(model) = self
+            .controller_model
+            .as_deref()
+            .filter(|model| !model.is_empty())
+        {
+            write!(f, " ({model})")?;
+        }
+        write!(
+            f,
+            ", processor {} at {} GHz (links: {})",
+            self.processor,
+            PythonGeneral(self.clock_ghz),
+            self.configured_links.join(", "),
+        )?;
+        let cost = self.static_cost().map_err(|_| fmt::Error)?;
+        let ops = budget(
+            cost.map(|cost| cost.op_count),
+            self.static_limits.max_ops_total,
+            "",
+        );
+        let state = budget(
+            cost.map(|cost| cost.state_bytes),
+            self.static_limits.max_state_bytes_total,
+            " B",
+        );
+        let calls = self.calls_per_shot().map_err(|_| fmt::Error)? as u128;
+        let bytes = self.bytes_per_shot().map_err(|_| fmt::Error)? as u128;
+        write!(
+            f,
+            "\n  in all: ops {ops}, state {state}, calls per shot {}, bytes per shot {}, at once {} / {}",
+            budget(Some(calls), self.traffic_limits.max_calls_per_shot, ""),
+            budget(Some(bytes), self.traffic_limits.max_bytes_per_shot, ""),
+            self.peak_concurrent_calls,
+            self.traffic_limits.max_concurrent_calls,
+        )?;
+        if !self.functions.is_empty() {
+            write!(
+                f,
+                "\n  {:<24} {:>13} {:>13} {:>20} {:>5}",
+                "function", "ops", "state B", "compute / budget", "calls"
+            )?;
+        }
+        for function in &self.functions {
+            let cost = function.static_cost.as_ref();
+            let mut ops = budget(
+                cost.map(|cost| cost.op_count.into()),
+                self.static_limits.max_ops_per_function,
+                "",
+            );
+            let state = budget(
+                cost.map(|cost| cost.state_bytes),
+                self.static_limits.max_state_bytes_per_function,
+                "",
+            );
+            if cost.is_some_and(|cost| cost.unrolled) {
+                ops.push_str(" unrolled");
+            }
+            let compute = match (cost, function.max_latency_ns) {
+                (Some(cost), Some(limit)) => format!("{:.0} / {limit:.0} ns", cost.compute_ns),
+                (Some(cost), None) => format!("{:.0} ns", cost.compute_ns),
+                _ => "unknown".into(),
+            };
+            write!(
+                f,
+                "\n  {:<24} {ops:>13} {state:>13} {compute:>20} {:>5}",
+                function.function, function.calls_per_shot
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn budget(value: Option<u128>, maximum: Option<u64>, unit: &str) -> String {
+    match (value, maximum) {
+        (Some(value), Some(maximum)) => format!("{value} / {maximum}{unit}"),
+        (Some(value), None) => format!("{value}{unit}"),
+        (None, _) => "unknown".into(),
+    }
+}

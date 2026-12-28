@@ -166,8 +166,28 @@ def mixed_report(system):
     )
     report = controller_usage(snapshot)
     target = pulse.ControlSystem(controllers=controllers, links={"controller": open_link})
+    off_board = pulse.ControlSystem(links={"controller": open_link})
+    off_board_report = controller_usage(
+        SimpleNamespace(
+            options=replace(lowered.options, machine=off_board._machine),
+            classical=lowered.classical,
+            scheduled=True,
+            quantum_system=system,
+            classical_report=lambda: calls,
+        )
+    )
     return {
         "control_system": export(system, target)["control_system"],
+        "display": str(report),
+        "controllers": [
+            [row.controller, row.model, [processor.index for processor in row.processors]]
+            for row in report.controllers
+        ],
+        "without_processors": {
+            "control_system": export(system, off_board)["control_system"],
+            "off_board": off_board_report.off_board,
+            "display": str(off_board_report),
+        },
         "slots": tight_link.slots,
         "slot_bytes": tight_link.slot_bytes,
         "violations": report.violations,

@@ -49,6 +49,29 @@ impl fmt::Display for GoldenSection {
 }
 
 impl GoldenSection {
+    /// Restore an interval, its two interior points, and their measured costs.
+    pub fn new(
+        lo: f64,
+        hi: f64,
+        c: f64,
+        d: f64,
+        fc: f64,
+        fd: f64,
+        tolerance: f64,
+    ) -> Result<Self, SearchError> {
+        let mut state = Self::start(lo, hi, tolerance)?;
+        if !(lo <= c && c <= d && d <= hi) {
+            return Err(SearchError(
+                "the packed golden-section points must lie inside the interval",
+            ));
+        }
+        state.c = c;
+        state.d = d;
+        state.fc = fc;
+        state.fd = fd;
+        Ok(state)
+    }
+
     /// Start a search for a minimum in `[lo, hi]` with a positive tolerance.
     #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/start.md")]
     pub fn start(lo: f64, hi: f64, tolerance: f64) -> Result<Self, SearchError> {
@@ -155,21 +178,7 @@ impl GoldenSection {
         let [lo, hi, c, d, fc, fd, tolerance, ..] = *values else {
             return Err(SearchError("the golden-section state needs seven floats"));
         };
-        Self::start(lo, hi, tolerance)?;
-        if !(lo <= c && c <= d && d <= hi) {
-            return Err(SearchError(
-                "the packed golden-section points must lie inside the interval",
-            ));
-        }
-        Ok(Self {
-            lo,
-            hi,
-            c,
-            d,
-            fc,
-            fd,
-            tolerance,
-        })
+        Self::new(lo, hi, c, d, fc, fd, tolerance)
     }
 }
 
@@ -286,6 +295,55 @@ impl fmt::Display for NelderMead {
 }
 
 impl NelderMead {
+    /// Restore vertices, measurements, and the trial point of a simplex search.
+    pub fn new(
+        simplex: Vec<Vec<f64>>,
+        costs: Vec<f64>,
+        stage: u8,
+        index: usize,
+        trial: Vec<f64>,
+        trial_cost: f64,
+        tolerance: f64,
+    ) -> Result<Self, SearchError> {
+        let dim = trial.len();
+        if dim == 0
+            || simplex.len().checked_sub(1) != Some(dim)
+            || costs.len() != simplex.len()
+            || simplex.iter().any(|point| point.len() != dim)
+        {
+            return Err(SearchError(
+                "the Nelder–Mead state does not match its dimension",
+            ));
+        }
+        let stage = Stage::unpack(f64::from(stage))?;
+        if index > dim
+            || !tolerance.is_finite()
+            || tolerance < 0.0
+            || !simplex
+                .iter()
+                .flatten()
+                .chain(&trial)
+                .all(|value| value.is_finite())
+        {
+            return Err(SearchError(
+                "the packed Nelder–Mead state has invalid coordinates, index or tolerance",
+            ));
+        }
+        let simplex = simplex
+            .into_iter()
+            .zip(costs)
+            .map(|(point, cost)| Vertex { point, cost })
+            .collect();
+        Ok(Self {
+            simplex,
+            stage,
+            index,
+            trial,
+            trial_cost,
+            tolerance,
+        })
+    }
+
     /// Start with `x0` and vertices moved by `step` in one coordinate each.
     #[doc = include_str!("../../python_links/classical/calibration/NelderMead/start.md")]
     pub fn start(x0: &[f64], step: f64, tolerance: f64) -> Result<Self, SearchError> {
@@ -547,6 +605,7 @@ pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f6
             if cost < state.simplex[0].cost {
                 state.trial = along(&worst.point, &state.centroid(), 3.0);
                 state.stage = Stage::Expand;
+                state.index = 0;
                 state.trial_cost = cost;
                 return state.answer(false);
             }
@@ -561,6 +620,7 @@ pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f6
                 };
                 state.trial = along(&state.centroid(), other, 0.5);
                 state.stage = Stage::Contract;
+                state.index = 0;
                 state.trial_cost = if worst.cost < cost { worst.cost } else { cost };
                 return state.answer(false);
             }

@@ -6,8 +6,8 @@
 use std::{collections::BTreeMap, error::Error, f64::consts::PI};
 
 use cudaq_pulse::{
-    AreaEnvelope, AreaLength, Argument, BuildError, CompileOptions, LineRole, Param, Scheduled,
-    compile,
+    AreaEnvelope, AreaLength, AreaSelection, Argument, BuildError, CompileOptions, LineRole, Param,
+    Scheduled, compile,
     export::{ExportOptions, Waveform, sample_waveform},
     kernel,
     system::QuantumSystem,
@@ -20,6 +20,9 @@ struct Fixture {
     retargeted: Vec<Run>,
     named_system: serde_json::Value,
     named: Vec<Pulse>,
+    retargeted_shapes: Vec<Pulse>,
+    retargeted_sampled_shapes: Vec<Pulse>,
+    readout_tone_frequencies: Vec<f64>,
     expanded: Vec<Pulse>,
     rejected: BTreeMap<String, String>,
 }
@@ -81,6 +84,63 @@ fn named() {
     let mut destination = drive_line_named(&carrier, "ef")?;
     let waveform = gaussian_area_with_sigma(&source, 40, 10.0, 0.5)?;
     drive(&mut destination, waveform)?;
+}
+
+#[kernel]
+fn retarget_shape(envelope: AreaEnvelope) {
+    let carrier = qudit(0)?;
+    let mut line = drive_line(&carrier)?;
+    let alternate = transition_tone(&carrier, LineRole::Drive, [1, 2])?;
+    let waveform = area_pulse_with_tone(
+        &line,
+        alternate,
+        envelope,
+        AreaLength::Fixed(40.into()),
+        0.5,
+    )?;
+    drive(&mut line, waveform)?;
+    drive_with_tone(&mut line, waveform, alternate)?;
+}
+
+#[kernel]
+fn explicit_readout_tone() {
+    let carrier = qudit(0)?;
+    let mut line = readout_line(&carrier)?;
+    readout(&mut line, square(100, 0.1)?)?;
+    shift_frequency(line.tone(), 2e6)?;
+    // Python's line.tones[(0, 1)] refers to this same frame.
+    let tone = line.tone();
+    readout_with_tone(&mut line, square(100, 0.1)?, tone)?;
+}
+
+fn sample_shape(time: f64) -> f64 {
+    0.25 + time / 160.0
+}
+
+#[kernel]
+fn retarget_sampled_shapes() {
+    let carrier = qudit(0)?;
+    let mut line = drive_line(&carrier)?;
+    let alternate = transition_tone(&carrier, LineRole::Drive, [1, 2])?;
+    let selection = AreaSelection {
+        qudit: None,
+        tone: Some(alternate),
+    };
+    let square = gaussian_square_area_with_shape_on(&line, selection, 40, 5.0, 20, 0.5)?;
+    let ramp = tanh_ramp_area_with_sigma_on(&line, selection, 40, 7.0, 0.5)?;
+    let sampled = custom_area_on(&line, selection, 40, sample_shape, 0.5)?;
+    let samples = custom_samples_area_on(&line, selection, &[0.5; 40], None, 0.5)?;
+    let drag = drag_area_with_shape_on(&line, selection, 40, 10.0, 0.25, 0.5)?;
+    drive(&mut line, square)?;
+    drive_with_tone(&mut line, square, alternate)?;
+    drive(&mut line, ramp)?;
+    drive_with_tone(&mut line, ramp, alternate)?;
+    drive(&mut line, sampled)?;
+    drive_with_tone(&mut line, sampled, alternate)?;
+    drive(&mut line, samples)?;
+    drive_with_tone(&mut line, samples, alternate)?;
+    drive(&mut line, drag)?;
+    drive_with_tone(&mut line, drag, alternate)?;
 }
 
 #[kernel]
@@ -152,6 +212,64 @@ fn tone_and_same_carrier_named_line_retargeting_match_python() -> Result<(), Box
     let export = ExportOptions::new(system.name(), &target);
     check_pulses(&program, &export, &fixture.sample_indices, &fixture.named)?;
     Ok(())
+}
+
+#[test]
+fn area_envelope_family_uses_the_selected_transition_tone() -> Result<(), Box<dyn Error>> {
+    let fixture = fixture()?;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let export = ExportOptions::new(system.name(), &target);
+    let shapes = [
+        AreaEnvelope::Square,
+        AreaEnvelope::Cosine,
+        AreaEnvelope::TanhRamp,
+    ];
+    assert_eq!(fixture.retargeted_shapes.len(), shapes.len() * 2);
+    for (shape, expected) in shapes
+        .into_iter()
+        .zip(fixture.retargeted_shapes.chunks_exact(2))
+    {
+        let kernel = retarget_shape(&target, shape)?;
+        let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        check_pulses(&program, &export, &fixture.sample_indices, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_readout_tone_shares_the_resonator_frame() -> Result<(), Box<dyn Error>> {
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let kernel = explicit_readout_tone(&target)?;
+    let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    let export = ExportOptions::new(system.name(), &target);
+    let document: serde_json::Value = serde_json::from_slice(&program.export_v1(&export, None)?)?;
+    let frequencies: Vec<_> = document["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "readout")
+        .map(|event| event["frequency_hz"].as_f64().unwrap())
+        .collect();
+    assert_eq!(frequencies, fixture()?.readout_tone_frequencies);
+    Ok(())
+}
+
+#[test]
+fn shaped_and_sampled_areas_use_the_selected_transition() -> Result<(), Box<dyn Error>> {
+    let fixture = fixture()?;
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let target = system.target()?;
+    let kernel = retarget_sampled_shapes(&target)?;
+    let programme = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+    let export = ExportOptions::new(system.name(), &target);
+    check_pulses(
+        &programme,
+        &export,
+        &fixture.sample_indices,
+        &fixture.retargeted_sampled_shapes,
+    )
 }
 
 #[test]

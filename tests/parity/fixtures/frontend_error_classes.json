@@ -12,7 +12,13 @@
     "status": "pending"
   },
   "cudaq_pulse._device.NoQuantumSystemError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::system::RegisterCompileError::NoQudits",
+        "test": "rust/cudaq-pulse/tests/register_target_inference.rs::captured_handles_infer_one_system_and_reject_mixed_targets"
+      }
+    ]
   },
   "cudaq_pulse._device.QuantumSystemMismatchError": {
     "status": "done",
@@ -118,7 +124,7 @@
     "rust": [
       {
         "path": "cudaq_pulse::ErrorKind::Unsupported",
-        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime"
+        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_uses_cpu_and_refuses_gpu"
       }
     ]
   },
@@ -244,7 +250,7 @@
     "rust": [
       {
         "path": "cudaq_pulse::ErrorKind::ControllerLimit",
-        "test": "rust/cudaq-pulse/tests/controller_pulse_length.rs::small_compilation_failures_keep_each_diagnostic_in_controller_cycles"
+        "test": "rust/cudaq-pulse/tests/controller_pulse_length.rs::small_compilation_failures_keep_each_diagnostic_in_controller_cycles; rust/cudaq-pulse/tests/controller_function_cost.rs::checked_lowering_reports_classical_costs_in_python_order"
       }
     ]
   },

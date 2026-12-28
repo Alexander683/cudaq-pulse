@@ -908,6 +908,14 @@ def print_summary(symbols: dict[str, Any], pending_opcodes: list[str]) -> None:
     print("| --- | ---: | ---: | ---: |")
     for name, counts in sorted(totals.items()):
         print(f"| {name} | {counts['done']} | {counts['pending']} | {counts['waived']} |")
+    done_options = [
+        option
+        for entry in symbols.values()
+        for option in entry.get("options", {}).values()
+        if option["status"] == "done"
+    ]
+    direct_tests = sum(bool(option.get("test")) for option in done_options)
+    print(f"\n- {direct_tests}/{len(done_options)} done options cite a test directly.")
     if pending_opcodes:
         print(f"\n### Packed opcodes awaiting Rust writers ({len(pending_opcodes)})\n")
         print(", ".join(f"`{opcode}`" for opcode in pending_opcodes))

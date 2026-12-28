@@ -8,11 +8,19 @@ use std::{ffi::c_void, mem, ptr};
 use cudaq_pulse_sys as sys;
 
 use crate::{
-    Error, check_abi,
+    ClassicalFunction, ClassicalType, Error, check_abi,
     module::{Buffer, check_status},
 };
 
-pub(crate) const HEADER_BYTES: usize = 24;
+/// Size of either wire packet header, in bytes.
+#[doc = include_str!("python_links/wire/HEADER_BYTES.md")]
+pub const HEADER_BYTES: usize = 24;
+/// First word in a little-endian request packet.
+#[doc = include_str!("python_links/wire/REQUEST_MAGIC.md")]
+pub const REQUEST_MAGIC: u32 = 0x43555152;
+/// First word in a little-endian response packet.
+#[doc = include_str!("python_links/wire/RESPONSE_MAGIC.md")]
+pub const RESPONSE_MAGIC: u32 = 0x43555153;
 
 /// Read the correlation fields needed to answer a malformed request.
 pub(crate) fn request_correlation(slot: &[u8]) -> Option<(u32, u64)> {
@@ -267,6 +275,23 @@ impl Schema {
         })
     }
 
+    /// Build the wire schema directly from a resolved classical declaration.
+    pub fn for_function(function: &ClassicalFunction) -> Result<Self, Error> {
+        fn descriptors(fields: &[ClassicalType]) -> Vec<String> {
+            fields
+                .iter()
+                .copied()
+                .map(ClassicalType::descriptor)
+                .collect()
+        }
+        let arguments = descriptors(&function.args);
+        let results = descriptors(&function.results);
+        Self::new(
+            &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
+            &results.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+
     /// Return the selected argument or result field types in signature order.
     pub fn fields(&self, part: Part) -> &[FieldType] {
         match part {
@@ -362,6 +387,84 @@ impl Schema {
             )
         })?;
         Ok(values)
+    }
+}
+
+/// Reusable packet encoder and decoder for a declared classical function.
+#[derive(Clone, Debug)]
+pub struct FunctionCodec {
+    schema: Schema,
+    dispatch_key: u32,
+}
+
+impl FunctionCodec {
+    /// Snapshot the function's resolved wire signature and dispatch key.
+    pub fn new(function: &ClassicalFunction) -> Result<Self, Error> {
+        Ok(Self {
+            schema: Schema::for_function(function)?,
+            dispatch_key: function.dispatch_key()?,
+        })
+    }
+
+    /// Encode typed arguments. An omitted key uses the function's declared key.
+    pub fn encode_request(
+        &self,
+        args: &[Field<'_>],
+        request_id: u32,
+        timestamp: u64,
+        dispatch_key: Option<u32>,
+    ) -> Result<Vec<u8>, Error> {
+        let payload = self.schema.pack(Part::Arguments, args)?;
+        Request {
+            dispatch_key: dispatch_key.unwrap_or(self.dispatch_key),
+            request_id,
+            timestamp,
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// Validate the key and decode the request header and its typed arguments.
+    pub fn decode_request<'slot>(
+        &self,
+        slot: &'slot [u8],
+        dispatch_key: Option<u32>,
+    ) -> Result<(Request<'slot>, Vec<Value>), Error> {
+        let request = Request::decode(slot, Some(dispatch_key.unwrap_or(self.dispatch_key)))?;
+        let args = self.schema.unpack(Part::Arguments, request.payload)?;
+        Ok((request, args))
+    }
+
+    /// Encode the function's typed results with the given response status.
+    pub fn encode_answer(
+        &self,
+        answer: &[Field<'_>],
+        request_id: u32,
+        timestamp: u64,
+        status: i32,
+    ) -> Result<Vec<u8>, Error> {
+        let payload = self.schema.pack(Part::Results, answer)?;
+        Response {
+            status,
+            request_id,
+            timestamp,
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// Decode a response header, returning typed results for a successful answer.
+    pub fn decode_answer<'slot>(
+        &self,
+        slot: &'slot [u8],
+    ) -> Result<(Response<'slot>, Option<Vec<Value>>), Error> {
+        let response = Response::decode(slot)?;
+        let values = if response.status == 0 && !self.schema.fields(Part::Results).is_empty() {
+            Some(self.schema.unpack(Part::Results, response.payload)?)
+        } else {
+            None
+        };
+        Ok((response, values))
     }
 }
 

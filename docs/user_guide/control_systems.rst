@@ -973,19 +973,31 @@ from ``detail()`` or from the line. A system file holds them as
 controller, where they are set.
 
 In a system file a delayed line is ``{"qudit": 0, "delay_ns": 2.3}`` and an
-undelayed one its carrier index. Compiling a kernel again with only other
-delays, such as a control system calibrated again, reuses its trace and
-optimized module and schedules it again, with the same result, byte for
-byte, as compiling it anew. The ``rescheduled_for_line_delays`` of what
-``lower()`` returns says which it did, so a calibration loop can check
-that each round took that path: ``True`` when the earlier trace was
-scheduled again, ``False`` when the kernel was traced, such as the first
-time, with the line delays it was last compiled with, the first time it
-is compiled with line delays at all (only a compile with line delays keeps
-its trace), for a kernel with list or qudit parameters, and after a change
-to what the kernel read while it was traced. A call's ``rescheduled`` says
-something else: whether its float values set a length and stay values
-(see :ref:`wait-lengths` and :ref:`waveform-lengths`).
+undelayed one its carrier index.
+
+.. lang-only:: python
+
+   Compiling a kernel again with only other delays, such as a control system
+   calibrated again, reuses its trace and optimized module and schedules it
+   again, with the same result, byte for byte, as compiling it anew. The
+   ``rescheduled_for_line_delays`` of what ``lower()`` returns says which it
+   did, so a calibration loop can check that each round took that path:
+   ``True`` when the earlier trace was scheduled again, ``False`` when the
+   kernel was traced, such as the first time, with the line delays it was last
+   compiled with, the first time it is compiled with line delays at all (only
+   a compile with line delays keeps its trace), for a kernel with list or
+   qudit parameters, and after a change to what the kernel read while it was
+   traced. A call's ``rescheduled`` says whether its float values set a length
+   and stay values (see :ref:`wait-lengths` and :ref:`waveform-lengths`).
+
+.. lang-only:: rust
+
+   Keep the recorded ``Kernel`` and call
+   ``reschedule_for_line_delays(&updated_target, &options)`` to reuse its trace
+   with new drive or readout delays. Lower the returned compiled kernel with
+   the usual argument values. The resulting ``Scheduled`` reports the trace
+   reuse through ``rescheduled_for_line_delays()``. Its ``rescheduled()`` flag
+   records whether the supplied floating-point values set an operation's length.
 
 .. _control-systems-shared-lines:
 
@@ -1582,6 +1594,13 @@ program. Without
 a fact a split needs, or with ``tones_across_programs`` not stated where a
 tone plays on both sides of every cut, the program is refused, the refusal
 naming the fact.
+
+.. lang-only:: rust
+
+   In Rust, ``Scheduled::programs()`` returns the programs in shot order,
+   and ``Scheduled::program_starts()`` gives their start cycles in the whole
+   schedule. Export each program to get its local timeline. The whole
+   schedule's ``shot_duration`` includes the configured gaps between programs.
 
 .. _control-systems-update-buses:
 

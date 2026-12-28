@@ -162,6 +162,14 @@ def system_data_type(system):
     pulse.QuantumSystem.from_dict([1])
 
 
+def inferred_system_missing(_system):
+    @pulse.kernel
+    def with_no_handles():
+        pass
+
+    with_no_handles.lower()
+
+
 def unknown_system_name(system):
     pulse.quantum_system("transmon_17")
 
@@ -204,6 +212,16 @@ def record_incomplete_calibration(system):
     run.lower(system.qudits[0])
 
 
+def simulate_cpu_only_model(_system):
+    system = pulse.quantum_system("atom_array:4:grid")
+
+    @pulse.kernel
+    def probe(q):
+        drive(get_drive_line(q), square(16, 0.1))
+
+    pulse.simulate(probe.lower(system.qudits[0]), backend="gpu")
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -225,11 +243,13 @@ def record_incomplete_calibration(system):
         lookup_qudit_label,
         lookup_omitted_qudit,
         system_data_type,
+        inferred_system_missing,
         unknown_system_name,
         record_negative_duration,
         record_empty_envelope,
         record_oversized_envelope,
         record_incomplete_calibration,
+        simulate_cpu_only_model,
     ],
     ids=lambda case: case.__name__,
 )
@@ -249,11 +269,14 @@ def test_frontend_diagnostic_oracle(case):
         ] == expected["problems"]
     if "location" in expected:
         location = error.location
-        assert Path(location.file).resolve() == Path(__file__).resolve()
-        assert location.path == expected["location"]["path"]
-        assert location.source == expected["location"]["source"]
-        source_lines = Path(__file__).read_text(encoding="utf-8").splitlines()
-        assert source_lines[location.line - 1].strip() == location.source
+        if expected["location"] is None:
+            assert location is None
+        else:
+            assert Path(location.file).resolve() == Path(__file__).resolve()
+            assert location.path == expected["location"]["path"]
+            assert location.source == expected["location"]["source"]
+            source_lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+            assert source_lines[location.line - 1].strip() == location.source
 
 
 def test_unconfigured_process_system_diagnostic(monkeypatch):

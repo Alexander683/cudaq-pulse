@@ -38,6 +38,10 @@ def run():
         "bounded segment": Segment(1, "wait", 0, 1264, 0, 160),
         "unbounded segment": Segment(2, "answer", 1, 1292, 0, None),
         "fixed timing summary": program.timing,
+        "bounded wait timing break": point,
+        "unbounded answer timing break": TimingBreak(
+            "answer", None, 0, "dec'ode", None, None, (0, None), (1, 2), (3,), 2, 0
+        ),
         "one elastic timing break": Timing(program, (("drive", 0),), (point,)),
         "multiple elastic timing breaks": Timing(program, (("drive", 0),), (point, point)),
         "scheduled drive": ScheduledEvent("drive", 2, 1, 16, 40),

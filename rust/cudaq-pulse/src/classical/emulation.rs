@@ -232,6 +232,7 @@ impl EmulationResult {
     }
 
     /// Calls made by all shots per second of wall-clock time.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/calls_per_second.md")]
     pub fn calls_per_second(&self) -> f64 {
         if self.wall_s > 0.0 {
             self.calls.iter().map(Vec::len).sum::<usize>() as f64 / self.wall_s

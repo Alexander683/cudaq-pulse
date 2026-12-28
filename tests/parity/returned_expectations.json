@@ -1,0 +1,40 @@
+{
+  "counts": [
+    0.9999999999999998,
+    [
+      0.9999999999999998
+    ],
+    null
+  ],
+  "cutoff": "result.returned reads expectation 1",
+  "errors": [
+    0.0,
+    [
+      0.0
+    ],
+    null
+  ],
+  "returned": [
+    1.0,
+    [
+      1.0
+    ],
+    7
+  ],
+  "sampled": [
+    [
+      0,
+      0,
+      0
+    ],
+    1.0
+  ],
+  "sampled_counts": [
+    null,
+    3
+  ],
+  "sampled_errors": [
+    null,
+    0.0
+  ]
+}
