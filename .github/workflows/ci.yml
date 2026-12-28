@@ -131,6 +131,7 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --all --check
+          cargo test --locked -p cudaq-pulse --lib recording_without_lines_keeps_compact_root_allocations
           tests=(
             --test coupling_calibration_display
             --test program_split --test system_model_spectra
