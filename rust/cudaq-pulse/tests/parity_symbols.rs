@@ -353,6 +353,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::CompiledKernel::schedule;
     let _ = cudaq_pulse::compiler::DEFAULT_PASSES;
     let _ = cudaq_pulse::compiler::IdleWindow::cycles;
+    let _ = cudaq_pulse::compiler::IdleWindow::result;
     let _ = cudaq_pulse::compiler::IdleWindow::rounds;
     let _ = cudaq_pulse::compiler::IdleWindowStatus::EmptyFill;
     let _ = cudaq_pulse::compiler::Scheduled::classical_manifest;
@@ -423,6 +424,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::controller::UpdateBus::cycles_per_update;
     let _ = cudaq_pulse::controller::UpdateBus::drive_lines;
     let _ = cudaq_pulse::controller::UpdateBus::readout_lines;
+    let _ = cudaq_pulse::controller::check;
     let _ = cudaq_pulse::electronics::Line::delay_ns;
     let _ = cudaq_pulse::electronics::Line::element;
     let _ = cudaq_pulse::electronics::Line::gain_db;
