@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -48,6 +49,19 @@ def test_standalone_unroll_oracle():
     copied = unroll(flat)
     assert copied == flat
     assert copied is not flat
+
+
+def test_standalone_unroll_omits_embedded_metadata():
+    path = Path(__file__).parent / "fixtures" / "controller_unroll_symbols.json"
+    expected = json.loads(path.read_bytes())
+    structured = deepcopy(expected["structured"])
+    structured["programs"] = {"embedded": expected["structured"]}
+    structured["bindings"] = {"embedded": {"amplitude": 0.5}}
+    assert unroll(structured) == expected["flat"]
+
+    structured["events"][0]["body"][0]["kind"] = "invoke"
+    with pytest.raises(pulse.InvalidValueError, match="cannot unroll events of kind 'invoke'"):
+        unroll(structured)
 
 
 @pytest.mark.parametrize(

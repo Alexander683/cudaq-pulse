@@ -227,6 +227,39 @@ fn bound_symbols_and_event_provenance_match_python() {
 }
 
 #[test]
+fn concrete_unroll_omits_embedded_metadata_like_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_symbols.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    structured["programs"] = json!({"embedded": fixture["structured"]});
+    structured["bindings"] = json!({"embedded": {"amplitude": 0.5}});
+    assert_eq!(unroll(&structured, 4).unwrap(), fixture["flat"]);
+    assert!(matches!(
+        unroll(&structured, 3),
+        Err(UnrollError::EventLimit(3))
+    ));
+
+    structured["events"][0]["body"][0]["kind"] = json!("invoke");
+    assert!(matches!(
+        unroll(&structured, 4),
+        Err(UnrollError::Decode(_))
+    ));
+}
+
+#[test]
+fn coupling_lines_keep_the_standalone_unroll_refusal() {
+    let mut structured = fixture()["structured"].clone();
+    structured["lines"][0]["role"] = json!("coupling");
+    structured["lines"][0]["qudits"] = json!([0, 1]);
+    assert!(matches!(
+        unroll(&structured, 36),
+        Err(UnrollError::Unsupported("broadcast or coupling lines"))
+    ));
+}
+
+#[test]
 fn offset_loop_coordinates_keep_the_first_placement() {
     let mut structured = fixture()["structured"].clone();
     structured["events"][0]["first_iteration"] = json!(7);
