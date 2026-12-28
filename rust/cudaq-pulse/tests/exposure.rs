@@ -452,6 +452,16 @@ fn active_reset(carrier: i64, _duration: i64) -> BuildResult<()> {
 }
 
 #[kernel]
+fn read_only(carrier: i64, _duration: i64) -> BuildResult<()> {
+    let q = qudit(carrier)?;
+    let mut line = drive_line(&q)?;
+    let mut probe = readout_line(&q)?;
+    sync(&mut line, &mut probe)?;
+    readout(&mut probe, square(200, 0.05)?)?;
+    sync(&mut line, &mut probe)
+}
+
+#[kernel]
 fn reset_host_authored_fetch(early: bool, late: bool) -> BuildResult<()> {
     let q = runtime_qudit(0)?;
     let mut line = drive_line(&q)?;
@@ -480,6 +490,7 @@ struct ActiveResetReference {
     busy_readout_window: ActiveResetWindow,
     authored_readout: AuthoredReadoutReference,
     controller_budget: ControllerBudgetReference,
+    readout_only: ReadoutOnlyReference,
     pulses: Vec<(String, i64, i64, i64)>,
     branches: Vec<(Vec<i64>, f64)>,
 }
@@ -500,6 +511,12 @@ struct IdleFetchError {
 struct ControllerBudgetReference {
     system: serde_json::Value,
     window: ActiveResetWindow,
+}
+
+#[derive(Deserialize)]
+struct ReadoutOnlyReference {
+    window: ActiveResetWindow,
+    readouts: Vec<(i64, i64, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -789,6 +806,62 @@ fn reading_idle_fill_reports_the_controller_pulse_budget_refusal() {
         window.result(),
         format!("left alone: with active_reset() written in, {reason}")
     );
+}
+
+#[test]
+fn synchronized_readout_only_idle_fill_matches_python() {
+    let expected = active_reset_reference().readout_only;
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = reset_host(&target, 2000, true, false).unwrap();
+    let plain = compile_for_idle(
+        &kernel,
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let outcome = plain
+        .replace_idle(
+            &target,
+            &IdleReplacement {
+                threshold_cycles: 100,
+                qudits: Some(&[0]),
+                align: IdleAlign::Start,
+                fill: Some(&read_only),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected a single idle window");
+    };
+    expected.window.assert_matches(window);
+    assert_eq!(window.fill_start_cycles, Some(expected.window.start_cycles));
+    assert_eq!(
+        outcome.schedule.duration_cycles().unwrap(),
+        plain.duration_cycles().unwrap()
+    );
+    let detail = outcome.schedule.detail().unwrap();
+    let readouts: Vec<_> = detail
+        .pulses
+        .iter()
+        .filter(|pulse| pulse.kind == PulseKind::Readout)
+        .map(|pulse| {
+            let start = pulse.start_cycles.unwrap();
+            (
+                pulse.qudit.unwrap(),
+                start,
+                start + pulse.duration_cycles.unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(readouts, expected.readouts);
 }
 
 #[derive(Deserialize)]

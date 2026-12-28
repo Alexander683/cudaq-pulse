@@ -1229,7 +1229,9 @@ bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
   auto readouts = source.getOps<pulse::ReadoutOp>();
   if (!readouts.empty()) {
     const bool submits = !source.getOps<classical::SubmitOp>().empty();
-    if (authoredBranches || submits || !llvm::hasSingleElement(readouts) ||
+    const bool conditional = !source.getOps<mlir::scf::IfOp>().empty();
+    if (authoredBranches || submits || !conditional ||
+        !llvm::hasSingleElement(readouts) ||
         !llvm::hasSingleElement(source.getOps<pulse::GetDriveLineOp>()) ||
         !llvm::hasSingleElement(source.getOps<pulse::GetReadoutLineOp>()))
       placeAnchoredReadingFill(base, main, from, fill);

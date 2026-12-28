@@ -47,6 +47,14 @@ def active_reset(a, _window):
 
 
 @pulse.kernel
+def read_only(a, _window):
+    d, r = get_drive_line(a), get_readout_line(a)
+    sync(d, r)
+    readout(r, square(200, 0.05))
+    sync(d, r)
+
+
+@pulse.kernel
 def reset_host_authored_fetch(a, b, early: bool, late: bool):
     d, busy = get_drive_line(a), get_drive_line(b)
     if early:
@@ -126,6 +134,26 @@ def _authored_readout_cases(system, rule):
     return {"errors": errors, "unused": _window(window)}
 
 
+def _readout_only_case(compiled, system):
+    rule = pulse.IdleReplacement(read_only, threshold=100, align="start", qudits=[system.qudits[0]])
+    plain = compiled.lower(*system.qudits, 2000, False)
+    program = compiled.replace_idle(rule).lower(*system.qudits, 2000, False)
+    (window,) = program.idle_windows
+    assert window.filled
+    assert program.duration == plain.duration
+    assert [event for event in program.schedule if event.kind == "drive"] == [
+        event for event in plain.schedule if event.kind == "drive"
+    ]
+    return {
+        "window": _window(window),
+        "readouts": [
+            (event.qudit, event.start, event.end)
+            for event in program.schedule
+            if event.kind == "readout"
+        ],
+    }
+
+
 def _controller_budget_case(system):
     # The authored program plays five pulses. The idle fill fits the available
     # cycles and the controller by itself, but exceeds the shared pulse budget.
@@ -190,6 +218,7 @@ def fixture():
         ),
         "authored_readout": _authored_readout_cases(system, rule),
         "controller_budget": _controller_budget_case(system),
+        "readout_only": _readout_only_case(compiled, system),
         "pulses": sorted(
             (e.kind, e.qudit, e.start, e.end)
             for e in program.schedule

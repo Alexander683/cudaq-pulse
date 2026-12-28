@@ -139,6 +139,27 @@
       "result": "left alone: with active_reset() at the window's start, where its length is read, the program does not fit the control system"
     }
   },
+  "readout_only": {
+    "window": {
+      "qudit": 0,
+      "start_cycles": 40,
+      "end_cycles": 2040,
+      "filled": true,
+      "result": "filled by read_only()"
+    },
+    "readouts": [
+      [
+        0,
+        40,
+        240
+      ],
+      [
+        0,
+        2080,
+        2280
+      ]
+    ]
+  },
   "pulses": [
     [
       "drive",
