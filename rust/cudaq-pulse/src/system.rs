@@ -1246,6 +1246,30 @@ impl QuantumSystem {
 
     /// Build a compile target from the system's spectral data, layout, and calibrations.
     pub fn target(&self) -> Result<crate::Target, SystemError> {
+        use crate::compiler::ScheduledLineComponent;
+
+        let line_components = self
+            .tuning_curves
+            .qudits
+            .iter()
+            .map(|(&carrier, tuning)| {
+                let component = match tuning {
+                    tuning::QuditTuning::Table(table) => {
+                        ScheduledLineComponent::TuningTable(table.clone())
+                    }
+                    tuning::QuditTuning::Flux(flux) => {
+                        ScheduledLineComponent::FluxTuning(flux.clone())
+                    }
+                };
+                (vec![carrier], component)
+            })
+            .chain(self.tuning_curves.controls.iter().map(|(pair, control)| {
+                (
+                    pair.to_vec(),
+                    ScheduledLineComponent::CouplingControl(control.clone()),
+                )
+            }))
+            .collect();
         let linear_drives = self
             .qudits
             .values()
@@ -1274,6 +1298,7 @@ impl QuantumSystem {
                 let mut target = target.as_ref().clone();
                 target.set_shot_system(self);
                 target.set_linear_drives(linear_drives);
+                target.set_line_components(line_components);
                 if !self.sites().is_empty() {
                     target
                         .set_move_sites(
@@ -1293,6 +1318,7 @@ impl QuantumSystem {
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
         target.set_linear_drives(linear_drives);
+        target.set_line_components(line_components);
         if !self.sites().is_empty() {
             target
                 .set_move_sites(

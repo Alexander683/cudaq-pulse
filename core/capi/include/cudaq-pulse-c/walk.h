@@ -102,6 +102,24 @@ typedef struct {
 #define CQP_SITE_MOVE_LINE UINT8_C(3)
 
 typedef struct {
+  /* CQP_SITE_DRIVE_LINE, CQP_SITE_READOUT_LINE, or CQP_SITE_COUPLING_LINE. */
+  uint8_t role;
+  /* The acquisition's ordinal among named lines reaching the same carrier. */
+  int64_t place;
+  /* Range in the table's qudits column. An unbound carrier is -1. */
+  cqp_walk_range qudits;
+} cqp_program_line;
+
+typedef struct {
+  size_t size;
+  /* Free storage with cqp_buffer_free. All views point inside storage. */
+  cqp_buffer storage;
+  const cqp_program_line *lines;
+  size_t line_count;
+  cqp_span_i64 qudits;
+} cqp_program_line_table;
+
+typedef struct {
   uint8_t role;
   /* Qudit, or -1 for an unbound qudit. A move line holds its own index. */
   int64_t carrier;
@@ -423,6 +441,10 @@ CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
  * program cycles. String offsets point at NUL-terminated UTF-8 strings. */
 CQP_API cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                                      cqp_event_table *out);
+/* Read allocation-order drive, readout, and coupling lines, including unused
+ * lines. */
+CQP_API cqp_status cqp_module_lines(cqp_module module,
+                                    cqp_program_line_table *out);
 /* Read each scheduled window once. Its end is in the first round of its
  * surrounding loops. The rounds are ordered from the outermost loop in. */
 CQP_API cqp_status cqp_module_acquisition_windows(

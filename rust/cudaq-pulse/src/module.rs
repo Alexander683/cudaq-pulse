@@ -14,6 +14,7 @@ mod classical_report;
 mod control;
 mod detail;
 mod limits;
+mod lines;
 mod load;
 mod readout;
 mod schedule;
@@ -27,6 +28,7 @@ pub use detail::{
 };
 pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
+pub(crate) use lines::AllocatedLine;
 pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadOptions};
 pub use readout::{ClassicalCallTiming, ClassicalIqCall, IqInputSource, ReadoutSignal};
 pub use schedule::{

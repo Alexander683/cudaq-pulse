@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use crate::ErrorKind;
+use crate::compiler::ScheduledLineComponent;
 use crate::formatting::write_python_float;
 use crate::gates::{Gate, GateCalibration};
 use crate::module::ControlAttributes;
@@ -256,6 +257,7 @@ struct TargetData {
     has_drive_line_calibrations: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
+    line_components: Option<Arc<BTreeMap<Vec<i64>, ScheduledLineComponent>>>,
 }
 
 impl Target {
@@ -313,6 +315,20 @@ impl Target {
 
     pub(crate) fn set_linear_drives(&mut self, drives: BTreeMap<i64, LinearDrive>) {
         self.linear_drives = (!drives.is_empty()).then(|| Arc::new(drives));
+    }
+
+    pub(crate) fn set_line_components(
+        &mut self,
+        components: BTreeMap<Vec<i64>, ScheduledLineComponent>,
+    ) {
+        if self.data.line_components.is_some() || !components.is_empty() {
+            Arc::make_mut(&mut self.data).line_components =
+                (!components.is_empty()).then(|| Arc::new(components));
+        }
+    }
+
+    pub(crate) fn line_component(&self, qudits: &[i64]) -> Option<&ScheduledLineComponent> {
+        self.data.line_components.as_ref()?.get(qudits)
     }
 
     pub(crate) fn linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
@@ -839,6 +855,7 @@ impl Target {
                 has_drive_line_calibrations,
                 first_transition_gates,
                 gate_calibrations,
+                line_components: None,
             }),
         })
     }

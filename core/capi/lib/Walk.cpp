@@ -739,6 +739,34 @@ cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
   });
 }
 
+cqp_status cqp_module_lines(cqp_module module, cqp_program_line_table *out) {
+  return capi::protect([&] {
+    cqp_program_line_table view{};
+    view.size = prepare(module, out);
+    const auto lines = readModule(module, readProgramLines);
+    std::vector<cqp_program_line> records;
+    records.reserve(lines.size());
+    std::vector<int64_t> qudits;
+    for (const auto &line : lines) {
+      uint8_t role = CQP_SITE_COUPLING_LINE;
+      if (line.role == ProgramLineRole::Drive)
+        role = CQP_SITE_DRIVE_LINE;
+      else if (line.role == ProgramLineRole::Readout)
+        role = CQP_SITE_READOUT_LINE;
+      records.push_back(
+          {role, line.place, {qudits.size(), line.qudits.size()}});
+      qudits.insert(qudits.end(), line.qudits.begin(), line.qudits.end());
+    }
+    TableStorage storage;
+    storage.add(view.lines, records);
+    view.line_count = records.size();
+    storage.add(view.qudits.data, qudits);
+    view.qudits.size = qudits.size();
+    storage.finish(view.storage);
+    *out = view;
+  });
+}
+
 cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out) {
   return capi::protect([&] {
     cqp_site_table view{};
