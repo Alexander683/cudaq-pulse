@@ -47,6 +47,31 @@ impl ScheduleOptions<'_> {
             ..Self::default()
         }
     }
+
+    fn with_native<T>(
+        &self,
+        run: impl FnOnce(&sys::cqp_schedule_options) -> T,
+    ) -> Result<T, Error> {
+        let allocated;
+        let policy = match self.policy {
+            "asap" => c"asap",
+            "alap" => c"alap",
+            "rcp" => c"rcp",
+            "alap_rcp" => c"alap_rcp",
+            name => {
+                allocated = c_string(name, "schedule policy")?;
+                &allocated
+            }
+        };
+        Ok(run(&sys::cqp_schedule_options {
+            size: mem::size_of::<sys::cqp_schedule_options>(),
+            policy: policy.as_ptr(),
+            max_drives: self.max_drives,
+            max_readouts: self.max_readouts,
+            readout_latency: self.readout_latency,
+            switch_penalty: self.switch_penalty,
+        }))
+    }
 }
 
 /// The line on which a branch waits for a readout result.
@@ -336,35 +361,16 @@ impl Module {
         options: &ScheduleOptions<'_>,
         keep_placed: bool,
     ) -> Result<Option<Self>, Error> {
-        let allocated;
-        let policy = match options.policy {
-            "asap" => c"asap",
-            "alap" => c"alap",
-            "rcp" => c"rcp",
-            "alap_rcp" => c"alap_rcp",
-            name => {
-                allocated = c_string(name, "schedule policy")?;
-                &allocated
-            }
-        };
-        let raw_options = sys::cqp_schedule_options {
-            size: mem::size_of::<sys::cqp_schedule_options>(),
-            policy: policy.as_ptr(),
-            max_drives: options.max_drives,
-            max_readouts: options.max_readouts,
-            readout_latency: options.readout_latency,
-            switch_penalty: options.switch_penalty,
-        };
         let mut placed = ptr::null_mut();
         // SAFETY: The module, options and C string remain live for the call.
         // The optional output slot receives an independently owned snapshot.
-        let status = unsafe {
+        let status = options.with_native(|raw_options| unsafe {
             if keep_placed {
-                sys::cqp_module_schedule_with_placed(self.raw.as_ptr(), &raw_options, &mut placed)
+                sys::cqp_module_schedule_with_placed(self.raw.as_ptr(), raw_options, &mut placed)
             } else {
-                sys::cqp_module_schedule(self.raw.as_ptr(), &raw_options)
+                sys::cqp_module_schedule(self.raw.as_ptr(), raw_options)
             }
-        };
+        })?;
         check_status(status).map_err(|error| match error {
             Error::Native(error) => match error.scheduling_error_code() {
                 Some(code) => Error::Compilation { error, code },
@@ -478,6 +484,25 @@ impl Module {
             reason: "missing module handle",
         })?;
         Ok(Self { raw })
+    }
+
+    pub(crate) fn bind_and_schedule(
+        &self,
+        values: &[f64],
+        options: &ScheduleOptions<'_>,
+    ) -> Result<Self, Error> {
+        let values = sys::cqp_span_f64 {
+            data: values.as_ptr(),
+            size: values.len(),
+        };
+        let mut out = ptr::null_mut();
+        // SAFETY: The module, values and options borrow live inputs. On
+        // success the writable output receives an independently owned module.
+        let status = options.with_native(|raw_options| unsafe {
+            sys::cqp_module_bind_and_schedule(self.raw.as_ptr(), values, raw_options, &mut out)
+        })?;
+        check_status(status)?;
+        Self::from_raw(out, "bind and schedule module")
     }
 
     /// Bind numeric arguments and fold a copy before scheduling its durations.

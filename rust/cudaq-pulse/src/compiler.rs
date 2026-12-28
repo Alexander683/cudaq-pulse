@@ -1800,19 +1800,18 @@ impl CompiledKernel {
         }
         let (placed_carriers, placed) =
             cache.placed_source.as_ref().expect("placed binding source");
-        let module = placed.bind_values(values)?;
-        let callback_source = optimize_and_schedule(
-            &module,
-            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
-            &self.state.schedule,
-            self.state.check_program_limits,
-            &self.call_target.target,
-            self.state.controller_limits.as_ref(),
-            self.state.has_rolled_classical_calls,
-        )?;
+        let module = placed.bind_and_schedule(values, &self.state.schedule)?;
+        if self.state.check_program_limits {
+            check_schedule(
+                &module,
+                self.state.schedule.readout_latency,
+                &self.call_target.target,
+                self.state.controller_limits.as_ref(),
+            )?;
+        }
         Ok(ConcreteSchedule {
             module: Arc::new(module),
-            callback_source,
+            callback_source: None,
             carriers: Some(Arc::clone(placed_carriers)),
             shot_qudits: self.specialized_shot_qudits(carriers),
         })
@@ -2134,6 +2133,7 @@ impl CompiledKernel {
             bound
         } else if !keep_refused
             && self.state.bind_placed_values
+            && !self.state.has_rolled_classical_calls
             && floats.iter().all(|value| value.is_finite())
             && let Some(slots) = &self.state.runtime_qudits
             && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
