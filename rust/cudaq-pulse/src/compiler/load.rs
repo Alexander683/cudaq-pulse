@@ -210,17 +210,20 @@ fn load_program(
         let source = ReadSource {
             target: target.clone(),
             carriers: carriers.to_vec(),
+            lines,
             config,
             controller_limits,
         };
         program.loaded = Some(Arc::new(LoadedRequest {
             source: Arc::new(source),
             parsed: Arc::new(ParsedLoad::new(parsed)),
-            values: options
-                .values
-                .iter()
-                .map(|(name, value)| (name.to_string(), OwnedValue::from(*value)))
-                .collect(),
+            values: Arc::new(
+                options
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), OwnedValue::from(*value)))
+                    .collect(),
+            ),
             definitions: BTreeMap::new(),
             bindings,
         }));
@@ -443,6 +446,7 @@ struct LoadConfig {
 struct ReadSource {
     target: Target,
     carriers: Vec<i64>,
+    lines: Vec<(bool, bool)>,
     config: LoadConfig,
     controller_limits: Option<Box<TargetControllerLimits>>,
 }
@@ -500,7 +504,7 @@ impl ParsedLoad {
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
     parsed: Arc<ParsedLoad>,
-    values: BTreeMap<String, OwnedValue>,
+    values: Arc<BTreeMap<String, OwnedValue>>,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
 }
@@ -574,11 +578,12 @@ impl Scheduled {
         let mut seen = BTreeSet::new();
         let mut changes_schedule = false;
         let mut changed_value = false;
+        let updated_values = Arc::make_mut(&mut updated.values);
         for &(name, value) in values {
             if values.len() > 1 && !seen.insert(name) {
                 return Err(Error::InvalidLoadInput("a rebind value was given twice"));
             }
-            let old = updated.values.get_mut(name).ok_or(Error::InvalidLoadInput(
+            let old = updated_values.get_mut(name).ok_or(Error::InvalidLoadInput(
                 "rebind name is not an argument of the loaded program",
             ))?;
             let value = OwnedValue::from(value);
@@ -653,16 +658,17 @@ impl Scheduled {
                     "a replacement definition was given twice",
                 ));
             }
-            if !base.contains_key(name)
-                || called
-                    .binary_search_by(|callee| callee.as_str().cmp(name))
-                    .is_err()
-            {
-                return Err(Error::InvalidLoadInput(
+            let base_definition = base
+                .get(name)
+                .filter(|_| {
+                    called
+                        .binary_search_by(|callee| callee.as_str().cmp(name))
+                        .is_ok()
+                })
+                .ok_or(Error::InvalidLoadInput(
                     "the loaded program calls no calibration definition with this name",
-                ));
-            }
-            let current = original.definitions.get(name).unwrap_or(&base[name]);
+                ))?;
+            let current = original.definitions.get(name).unwrap_or(base_definition);
             if current != definition {
                 changed.insert(name.to_owned(), definition.to_owned());
                 updated
@@ -673,11 +679,10 @@ impl Scheduled {
         if changed.is_empty() {
             return Ok(self.clone());
         }
-        let lines = source.target.line_availability(&source.carriers);
         let read = ReadOptions {
             entry: Some(&source.config.entry),
             definitions: Some(&changed),
-            lines: &lines,
+            lines: &source.lines,
         };
         let swapped = original
             .parsed
