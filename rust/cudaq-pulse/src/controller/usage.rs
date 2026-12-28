@@ -18,6 +18,8 @@ use crate::{
     wire::HEADER_BYTES,
 };
 
+mod display;
+
 /// Executed operation paths for one function in the call manifest.
 #[derive(Clone, Copy, Debug)]
 pub struct OperationObservations<'a> {
@@ -29,6 +31,7 @@ pub struct OperationObservations<'a> {
 
 /// Scheduled classical traffic and measured paths through Rust callbacks.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[doc = include_str!("../python_links/controller/ControllerUsage.md")]
 pub struct ControllerUsage {
     /// Traffic and slot usage for each link instance with scheduled calls.
     #[doc = include_str!("../python_links/controller/ControllerUsage/links.md")]
@@ -41,6 +44,7 @@ pub struct ControllerUsage {
 
 impl ControllerUsage {
     /// Processor reports grouped by controller in target order.
+    #[doc = include_str!("../python_links/controller/ControllerUsage/controllers.md")]
     pub fn controllers(&self) -> impl Iterator<Item = ControllerProcessors<'_>> {
         self.processors
             .chunk_by(|left, right| left.controller == right.controller)
@@ -49,6 +53,16 @@ impl ControllerUsage {
                 model: processors[0].controller_model.as_deref(),
                 processors,
             })
+    }
+
+    /// Names of the functions that run without an assigned processor.
+    #[doc = include_str!("../python_links/controller/ControllerUsage/off_board_functions.md")]
+    pub fn off_board_functions(&self) -> impl Iterator<Item = &str> {
+        let mut seen = BTreeSet::new();
+        self.off_board.iter().filter_map(move |row| {
+            let name = row.function.as_str();
+            seen.insert(name).then_some(name)
+        })
     }
 
     /// Numeric link and processor limits exceeded by the schedule and supplied summaries.
@@ -120,12 +134,16 @@ impl ControllerUsage {
 
 /// Processor reports for a controller of the target.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[doc = include_str!("../python_links/controller/ControllerProcessors.md")]
 pub struct ControllerProcessors<'a> {
     /// Index of the controller in the target.
+    #[doc = include_str!("../python_links/controller/ControllerProcessors/controller.md")]
     pub controller: usize,
     /// Model name configured for the controller.
+    #[doc = include_str!("../python_links/controller/ControllerProcessors/model.md")]
     pub model: Option<&'a str>,
     /// Processors configured on this controller, in target order.
+    #[doc = include_str!("../python_links/controller/ControllerProcessors/processors.md")]
     pub processors: &'a [ProcessorUsage],
 }
 
@@ -378,6 +396,7 @@ pub struct StaticProcessorCost {
 
 /// Functions scheduled on a processor, with observed compute costs when supplied.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/controller/ProcessorUsage.md")]
 pub struct ProcessorUsage {
     /// Index into the target's controllers.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/controller.md")]
@@ -387,6 +406,8 @@ pub struct ProcessorUsage {
     /// Index into the controller's processors.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/processor.md")]
     pub processor: usize,
+    /// Names or numeric IDs of links configured for the processor, in order.
+    pub configured_links: Vec<String>,
     /// Processor clock frequency in GHz used to convert cycles to nanoseconds.
     #[doc = include_str!("../python_links/controller/ProcessorUsage/clock_ghz.md")]
     pub clock_ghz: f64,
@@ -418,6 +439,16 @@ impl ProcessorUsage {
             controller: controller_index,
             controller_model: controller["limits"]["model"].as_str().map(str::to_owned),
             processor,
+            configured_links: settings["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|link| {
+                    link.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| link.as_u64().map(|id| id.to_string()))
+                })
+                .collect(),
             clock_ghz: settings["clock_ghz"]
                 .as_f64()
                 .or_else(|| controller["limits"]["clock_ghz"].as_f64())
@@ -728,6 +759,7 @@ impl ProcessorUsage {
 
 /// Resource usage of a classical function on one link instance.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/controller/FunctionUsage.md")]
 pub struct FunctionUsage {
     /// Function name recorded in the call manifest.
     #[doc = include_str!("../python_links/controller/FunctionUsage/function.md")]

@@ -783,6 +783,7 @@ impl Scheduled {
     /// Evaluate static cost summaries for scheduled functions assigned to processors.
     /// Names identify functions in the call manifest. Each summary states the costs
     /// for a function's body as supplied by the language implementing that function.
+    #[doc = include_str!("python_links/compiler/Scheduled/controller_usage_with_costs.md")]
     pub fn controller_usage_with_costs(
         &self,
         observations: &[crate::controller::OperationObservations<'_>],
