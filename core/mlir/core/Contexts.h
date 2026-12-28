@@ -11,6 +11,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/ThreadPool.h"
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/PassManager.h"
@@ -322,10 +323,11 @@ public:
   static ParsedDefinition parsedDefinition(
       mlir::MLIRContext *context, llvm::StringRef name, llvm::StringRef text,
       llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>()> parse) {
+    const bool cacheable = text.size() <= kMaxDefinitionBytes;
     auto matches = [&](const DefinitionEntry &entry) {
       return name == entry.name && text == entry.text;
     };
-    if (text.size() <= kMaxDefinitionBytes) {
+    if (cacheable) {
       std::lock_guard<std::mutex> guard(lock());
       auto found = contexts().find(context);
       if (found != contexts().end() && found->second->definitions) {
@@ -338,9 +340,14 @@ public:
     auto module = parse();
     if (!module)
       return {};
+    // Deleting an unavailable drive line can compare the source's syncs.
+    // Assign operation order before publishing IR shared by concurrent loads,
+    // since isBeforeInBlock can otherwise populate those indices lazily.
+    if (cacheable)
+      (*module)->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
     auto made = std::make_shared<const mlir::OwningOpRef<mlir::ModuleOp>>(
         std::move(module));
-    if (text.size() > kMaxDefinitionBytes)
+    if (!cacheable)
       return made;
     ParsedDefinition evicted;
     {
