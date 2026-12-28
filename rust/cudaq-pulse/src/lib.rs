@@ -19,7 +19,7 @@ pub fn __doctor_probe(target: &Target) -> BuildResult<Kernel<'_>> {
     })
 }
 
-/// Expansion support for the kernel attribute.
+/// Implementation details for `#[kernel]` from the matching macros crate release.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub mod __rt;
