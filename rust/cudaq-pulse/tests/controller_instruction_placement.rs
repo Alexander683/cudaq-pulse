@@ -171,8 +171,9 @@ fn shared_instructions() -> BuildResult<()> {
         drive(&mut first, square(24, 0.1)?)?;
         sync(&mut first, &mut second)?;
         drive(&mut second, square(24, 0.1)?)?;
-        sync(&mut first, &mut second)
-    })
+        sync(&mut first, &mut second)?;
+    })?;
+    Ok(())
 }
 
 #[test]
