@@ -297,8 +297,7 @@ pub struct ControllerEvent {
     pub max_cycles: Option<i64>,
     /// Timing segment containing the event.
     pub segment: Option<usize>,
-    /// Retained loop period when the document gives it in whole program cycles.
-    #[serde(default, deserialize_with = "whole_loop_period")]
+    /// Retained loop period in program clock cycles.
     pub period_cycles: Option<i64>,
     /// Number of trips for a retained loop.
     pub trips: Option<i64>,
@@ -331,18 +330,6 @@ pub struct ControllerEvent {
     /// Branch conditions governing execution of the event.
     #[serde(default)]
     pub conditions: Vec<Condition>,
-}
-
-fn whole_loop_period<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
-    let period = Option::<serde_json::Number>::deserialize(deserializer)?;
-    match period {
-        None => Ok(None),
-        Some(period) if period.is_f64() => Ok(None),
-        Some(period) => period
-            .as_i64()
-            .map(Some)
-            .ok_or_else(|| de::Error::custom("loop period is outside the supported cycle range")),
-    }
 }
 
 /// Predicate and selected arm of a controller branch.
