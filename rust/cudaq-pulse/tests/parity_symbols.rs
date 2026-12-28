@@ -282,8 +282,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::entries;
     let _: fn(_, Vec<cudaq_pulse::classical::calibration_loop::Estimate>) -> _ =
         cudaq_pulse::classical::calibration_loop::EstimateLog::extend;
+    let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::from_json;
     let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::record;
     let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::series;
+    let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::to_json;
     let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::tracking_error;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::history;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::reader;
@@ -294,6 +296,7 @@ fn parity_value_symbols() {
         cudaq_pulse::classical::calibration_loop::ParameterStore::update;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::values;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::version;
+    let _ = cudaq_pulse::classical::emulation::EmulationResult::calls_per_second;
     let _ = cudaq_pulse::classical::emulation::EmulationResult::late_fraction;
     let _ = cudaq_pulse::classical::emulation::Transport::delay_ns;
     let _ = cudaq_pulse::classical::emulation::emulate;
