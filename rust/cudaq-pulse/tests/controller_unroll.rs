@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use cudaq_pulse::export::{UnrollError, unroll};
+use cudaq_pulse::export::{ControllerProgram, UnrollError, unroll};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
@@ -250,11 +250,9 @@ fn bound_symbols_and_event_provenance_match_python() {
 
     let mut duplicate = listed.clone();
     duplicate.push(listed[0].clone());
-    structured["symbols"] = Value::Array(duplicate);
-    assert!(matches!(
-        unroll(&structured, 4),
-        Err(UnrollError::Decode(_))
-    ));
+    structured["symbols"] = Value::Array(duplicate.clone());
+    assert_eq!(unroll(&structured, 4).unwrap()["symbols"], json!(duplicate));
+    assert!(ControllerProgram::from_bytes(&serde_json::to_vec(&structured).unwrap()).is_err());
 }
 
 #[test]
@@ -277,6 +275,17 @@ fn concrete_unroll_omits_embedded_metadata_like_python() {
         unroll(&structured, 4),
         Err(UnrollError::Decode(_))
     ));
+}
+
+#[test]
+fn saved_fractional_cycles_and_opaque_metadata_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_consumer.json"
+    ))
+    .unwrap();
+    let flat = unroll(&fixture["structured"], 4).unwrap();
+    assert_eq!(flat, fixture["flat"]);
+    assert_eq!(unroll(&flat, 0).unwrap(), flat);
 }
 
 #[test]

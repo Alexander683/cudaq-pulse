@@ -64,6 +64,14 @@ def test_standalone_unroll_omits_embedded_metadata():
         unroll(structured)
 
 
+def test_saved_fractional_cycles_and_opaque_metadata():
+    path = Path(__file__).with_name("fixtures") / "controller_unroll_consumer.json"
+    fixture = json.loads(path.read_bytes())
+    flat = unroll(fixture["structured"])
+    assert canonical(flat) == canonical(fixture["flat"])
+    assert unroll(flat) == flat
+
+
 @pytest.mark.parametrize(
     ("name", "case"),
     [
