@@ -1168,6 +1168,7 @@ impl Target {
     }
 
     /// Get the resolved gate pulse for a physical carrier and transition.
+    #[doc = include_str!("python_links/Target/gate_calibration.md")]
     #[inline]
     pub fn gate_calibration(
         &self,

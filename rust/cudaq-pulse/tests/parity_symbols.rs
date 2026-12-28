@@ -214,6 +214,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::SweepResult::qudits;
     let _ = cudaq_pulse::SweepResult::shape;
     let _ = cudaq_pulse::SweepResult::size;
+    let _ = cudaq_pulse::Target::gate_calibration;
     let _ = cudaq_pulse::Timing::exact;
     let _ = cudaq_pulse::TimingBreak::bounds_cycles;
     let _ = cudaq_pulse::TimingBreak::shift_cycles;
@@ -459,6 +460,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::ControllerConfiguration::supports;
     let _ = cudaq_pulse::system::ControllerConfiguration::supports_capability;
     let _ = cudaq_pulse::system::ControllerConfiguration::update_buses;
+    let _ = cudaq_pulse::system::Coupling::get_calibration;
     let _ = cudaq_pulse::system::DispersiveReadout::amplifiers;
     let _ = cudaq_pulse::system::DispersiveReadout::confusion;
     let _ = cudaq_pulse::system::DispersiveReadout::delay_ns;
@@ -504,6 +506,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory;
     let _ = cudaq_pulse::system::QuantumSystem::controller_waveform_memory_samples;
     let _ = cudaq_pulse::system::QuantumSystem::coupling;
+    let _ = cudaq_pulse::system::QuantumSystem::coupling_control;
     let _ = cudaq_pulse::system::QuantumSystem::coupling_map;
     let _ = cudaq_pulse::system::QuantumSystem::couplings;
     let _ = cudaq_pulse::system::QuantumSystem::drive_amplitude_scale;
@@ -515,6 +518,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::model;
     let _ = cudaq_pulse::system::QuantumSystem::qudit_by_label;
     let _ = cudaq_pulse::system::QuantumSystem::qudit_freq;
+    let _ = cudaq_pulse::system::QuantumSystem::qudit_tuning;
     let _ = cudaq_pulse::system::QuantumSystem::qudits;
     let _ = cudaq_pulse::system::QuantumSystem::readout_crosstalk;
     let _ = cudaq_pulse::system::QuantumSystem::readout_return_delays_ns;
