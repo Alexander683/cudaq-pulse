@@ -490,6 +490,11 @@ pub enum Error {
         /// Diagnostics for the controller limits that were exceeded.
         violations: Vec<String>,
     },
+    /// Limit violations from checking a schedule across its control system.
+    ControlSystemLimit {
+        /// Ordered diagnostics for the limits that were exceeded.
+        violations: Vec<String>,
+    },
     /// Other controller violations and a bounded report for a large minimum-pulse failure.
     SummarizedControllerLimit {
         /// Controller violations other than the summarized minimum-pulse failures.
@@ -669,6 +674,9 @@ impl fmt::Display for Error {
             Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
             Self::ControllerLimit { violations } => {
                 controller::write_limit_error(f, false, violations, violations.len() as u64)
+            }
+            Self::ControlSystemLimit { violations } => {
+                controller::write_limit_error(f, true, violations, violations.len() as u64)
             }
             Self::SummarizedControllerLimit {
                 violations,
@@ -850,6 +858,7 @@ impl Error {
             } => ErrorKind::Timing,
             Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. }
+            | Self::ControlSystemLimit { .. }
             | Self::SummarizedControllerLimit { .. }
             | Self::SummarizedPulseLengthLimits { .. } => ErrorKind::ControllerLimit,
             Self::ClassicalExecution(_)
@@ -890,6 +899,7 @@ impl Error {
             }
             Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. }
+            | Self::ControlSystemLimit { .. }
             | Self::SummarizedControllerLimit { .. }
             | Self::SummarizedPulseLengthLimits { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,

@@ -47,7 +47,8 @@ impl ConfiguredControllerLimitReport {
     fn record(&mut self, result: Result<(), Error>, program: Option<usize>) -> Result<(), Error> {
         let (violations, count) = match result {
             Ok(()) => return Ok(()),
-            Err(Error::ControllerLimit { violations }) => {
+            Err(Error::ControllerLimit { violations })
+            | Err(Error::ControlSystemLimit { violations }) => {
                 let count = violations.len() as u64;
                 (violations, count)
             }

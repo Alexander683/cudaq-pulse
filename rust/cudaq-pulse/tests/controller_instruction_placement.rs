@@ -3,8 +3,8 @@
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileError, CompileOptions, ControllerLimits, Error, ErrorKind, LoopMode, Schedule, compile,
-    controller::check, kernel, system::QuantumSystem,
+    CompileError, CompileOptions, ControllerLimits, Error, ErrorCode, ErrorKind, LoopMode, Schedule,
+    compile, controller::check, kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
@@ -96,13 +96,21 @@ fn configured_instruction_limits_match_python_beyond_controller_exports() {
         lower(0, true).unwrap_or_else(|error| panic!("{name}: {error}"));
         let error = lower(1, true).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{name}: {error}");
+        assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
+        if name == "mixed" {
+            assert_eq!(error.to_string(), case["display"]);
+        }
         let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
-        let CompileError::Native {
-            error: Error::ControllerLimit { violations },
-            ..
-        } = error
-        else {
-            panic!("{name}: expected controller limit diagnostics, got {error}");
+        let violations = match error {
+            CompileError::Native {
+                error: Error::ControlSystemLimit { violations },
+                ..
+            } if name == "mixed" => violations,
+            CompileError::Native {
+                error: Error::ControllerLimit { violations },
+                ..
+            } if name != "mixed" => violations,
+            _ => panic!("{name}: expected controller limit diagnostics, got {error}"),
         };
         assert_eq!(violations, expected, "{name}");
 

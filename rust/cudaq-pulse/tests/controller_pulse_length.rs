@@ -243,7 +243,7 @@ fn minimum_length_uses_the_bound_of_each_lines_controller() {
     }
     let kernel = two_controllers(&target).unwrap();
     let Err(CompileError::Native {
-        error: Error::ControllerLimit { violations },
+        error: Error::ControlSystemLimit { violations },
         ..
     }) = compile(&kernel, &CompileOptions::default())
     else {
