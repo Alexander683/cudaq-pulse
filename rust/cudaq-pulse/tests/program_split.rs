@@ -11,6 +11,7 @@ use cudaq_pulse::{
     controller::{Shot, ShotOptions, ShotTones},
     export::ExportOptions,
     kernel, load,
+    system::QuantumSystem,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,6 +28,37 @@ struct PythonSplit {
 
 fn python_reference() -> PythonSplit {
     serde_json::from_str(include_str!("../../../tests/parity/program_split.json")).unwrap()
+}
+
+fn target_with_budget(instructions: u64, programs: u64, supports: &[&str]) -> Target {
+    let mut controller = json!({
+        "drive_lines": [0],
+        "max_line_instructions": {"drive": instructions},
+        "shot": {
+            "programs_per_shot": programs,
+            "program_gap": 2000.0,
+            "tones_across_programs": "continue",
+        },
+    });
+    if !supports.is_empty() {
+        controller["supports"] = json!(supports);
+    }
+    QuantumSystem::from_dict(&json!({
+        "name": "split",
+        "model": {"kind": "transmon"},
+        "clock_ghz": 2.0,
+        "qudits": [{
+            "index": 0,
+            "frequency_hz": 5.0e9,
+            "anharmonicity_hz": -2.5e8,
+            "t1_us": 30.0,
+            "t2_star_us": 20.0,
+        }],
+        "control_system": {"controllers": [controller]},
+    }))
+    .unwrap()
+    .target()
+    .unwrap()
 }
 
 #[kernel]
@@ -107,13 +139,7 @@ fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
 
 #[test]
 fn undersized_line_splits_on_legal_round_boundaries() {
-    let mut record: Value = serde_json::from_str(TARGET).unwrap();
-    let controller = &mut record["control_system"]["controllers"][0];
-    controller["limits"]["supports"] = json!(["play", "wait", "sync"]);
-    controller["limits"]["max_line_instructions"] = json!({"drive": 4});
-    controller["shot"] =
-        json!({"programs_per_shot": 3, "program_gap": 2000.0, "tones_across_programs": "continue"});
-    let target = Target::from_json(record.to_string()).unwrap();
+    let target = target_with_budget(4, 3, &["play", "wait", "sync"]);
     let kernel = rounds(&target).unwrap();
     let result = compile(&kernel, &CompileOptions::default())
         .unwrap()
@@ -131,13 +157,7 @@ fn undersized_line_splits_on_legal_round_boundaries() {
 
 #[test]
 fn an_insufficient_shot_budget_reports_the_line_and_round_demand() {
-    let mut record: Value = serde_json::from_str(TARGET).unwrap();
-    let controller = &mut record["control_system"]["controllers"][0];
-    controller["limits"]["supports"] = json!(["play", "wait", "sync"]);
-    controller["limits"]["max_line_instructions"] = json!({"drive": 4});
-    controller["shot"] =
-        json!({"programs_per_shot": 2, "program_gap": 2000.0, "tones_across_programs": "continue"});
-    let target = Target::from_json(record.to_string()).unwrap();
+    let target = target_with_budget(4, 2, &["play", "wait", "sync"]);
     let kernel = rounds(&target).unwrap();
     let error = compile(&kernel, &CompileOptions::default())
         .unwrap()
@@ -192,13 +212,8 @@ impl Backend for TwoInstructionsPerDrive {
 
 #[test]
 fn backend_native_budget_drives_the_split_search() {
-    let mut record: Value = serde_json::from_str(TARGET).unwrap();
-    let controller = &mut record["control_system"]["controllers"][0];
     // With native retained loop instruction counts the original program fits.
-    controller["limits"]["max_line_instructions"] = json!({"drive": 4});
-    controller["shot"] =
-        json!({"programs_per_shot": 3, "program_gap": 2000.0, "tones_across_programs": "continue"});
-    let target = Target::from_json(record.to_string()).unwrap();
+    let target = target_with_budget(4, 3, &[]);
     let kernel = rounds(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     assert_eq!(compiled.lower(&[]).unwrap().program_starts(), [0]);
@@ -225,12 +240,7 @@ fn loaded_timing_can_be_split_without_rescheduling() {
         return
       }
     }"#;
-    let mut record: Value = serde_json::from_str(TARGET).unwrap();
-    let controller = &mut record["control_system"]["controllers"][0];
-    controller["limits"]["max_line_instructions"] = json!({"drive": 1});
-    controller["shot"] =
-        json!({"programs_per_shot": 2, "program_gap": 2000.0, "tones_across_programs": "continue"});
-    let target = Target::from_json(record.to_string()).unwrap();
+    let target = target_with_budget(1, 2, &[]);
     let loaded = load(
         mlir,
         &target,
