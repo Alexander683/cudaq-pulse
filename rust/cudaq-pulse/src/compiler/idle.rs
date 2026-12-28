@@ -261,6 +261,7 @@ pub struct IdleWindow {
     /// The colour of a placed staggered fill.
     pub colour: Option<IdleColour>,
     /// Operation at the end of this window, when one was scheduled there.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/before.md")]
     pub before: Option<IdleBoundary>,
     /// Rust kernel selected to fill the interval, if it was recorded.
     pub fill_name: Option<&'static str>,
@@ -269,11 +270,13 @@ pub struct IdleWindow {
 
 impl IdleWindow {
     /// Length of the window in program cycles.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/cycles.md")]
     pub const fn cycles(&self) -> i64 {
         self.interval.end_cycles - self.interval.start_cycles
     }
 
     /// Number of occurrences represented by the window.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/rounds.md")]
     pub const fn rounds(&self) -> usize {
         self.rounds
     }
@@ -340,6 +343,7 @@ impl IdleOutcome {
 
 /// Display of the idle windows considered in one replacement.
 #[derive(Clone, Copy, Debug)]
+#[doc = include_str!("../python_links/compiler/IdleWindows.md")]
 pub struct IdleWindows<'a>(&'a [IdleWindow]);
 
 impl fmt::Display for IdleWindows<'_> {
