@@ -19,6 +19,15 @@ struct Fixture {
     values: Vec<f64>,
     counts: Vec<usize>,
     errors: Vec<f64>,
+    rare_jump: RareJumpFixture,
+}
+
+#[derive(Deserialize)]
+struct RareJumpFixture {
+    negligible_until_ns: f64,
+    allowed_error: f64,
+    unresolved_at_ns: f64,
+    required_shots: usize,
 }
 
 #[test]
@@ -110,6 +119,28 @@ fn model_selects_seeded_cpu_trajectories_and_reports_uncertainty() {
     )
     .unwrap();
     assert_ne!(first.density, other.density);
+
+    let with_end = |end_ns| SimOptions {
+        program: cudaq_pulse::simulation::CpuProgramOptions {
+            window_ns: Some([0.0, end_ns]),
+            ..options.program
+        },
+        ..options
+    };
+    let negligible = simulate(&program, &with_end(fixture.rare_jump.negligible_until_ns))
+        .unwrap()
+        .expectation_statistics(0)
+        .unwrap();
+    assert!((negligible.error - fixture.rare_jump.allowed_error).abs() < 2e-5);
+    assert!(negligible.error - fixture.errors[0] > 4e-4);
+    let error = simulate(&program, &with_end(fixture.rare_jump.unresolved_at_ns))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("decay on qudit 0"));
+    assert!(error.contains(&format!(
+        "use at least {}",
+        fixture.rare_jump.required_shots
+    )));
 }
 
 #[test]

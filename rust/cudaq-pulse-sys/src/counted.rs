@@ -121,6 +121,12 @@ counted_functions! {
         threshold: *mut f64,
         random_state: *mut u64,
     ) -> cqp_status;
+    pub fn cqp_module_cpu_trajectory_first_jumps(
+        module: cqp_module,
+        options: *const cqp_cpu_program_options,
+        state: cqp_span_complex_f64,
+        result: *mut cqp_cpu_first_jumps,
+    ) -> cqp_status;
     pub fn cqp_module_next_measurement(
         module: cqp_module,
         path: *const cqp_span_i64,

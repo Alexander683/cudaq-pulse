@@ -40,7 +40,38 @@ def trajectory_oracle():
     result = pulse.simulate(
         program, shots_count=shots, seed=seed, dt_ns=dt_ns, initial_state=[0, 1, 0]
     )
+    negligible_until_ns = 0.001
+    negligible = pulse.simulate(
+        program,
+        shots_count=shots,
+        seed=seed,
+        dt_ns=dt_ns,
+        initial_state=[0, 1, 0],
+        t_end=negligible_until_ns,
+    )
+    unresolved_at_ns = 1.0
+    try:
+        pulse.simulate(
+            program,
+            shots_count=shots,
+            seed=seed,
+            dt_ns=dt_ns,
+            initial_state=[0, 1, 0],
+            t_end=unresolved_at_ns,
+        )
+    except pulse.InvalidValueError as error:
+        text = str(error)
+        assert "decay on qudit 0" in text
+        required = int(text.rsplit("use at least ", 1)[1])
+    else:
+        raise AssertionError("Python accepted an unresolved trajectory branch")
     return {
+        "rare_jump": {
+            "negligible_until_ns": negligible_until_ns,
+            "allowed_error": negligible.errors[0],
+            "unresolved_at_ns": unresolved_at_ns,
+            "required_shots": required,
+        },
         "system": system,
         "shots": shots,
         "seed": seed,
@@ -61,6 +92,8 @@ def test_seeded_cpu_trajectory_reference_is_reproducible():
     assert actual["shots"] == expected["shots"]
     for key in ("values", "counts", "errors", "density", "times_ns"):
         np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
+    for key, value in actual["rare_jump"].items():
+        np.testing.assert_allclose(value, expected["rare_jump"][key], rtol=0.0, atol=1e-10)
 
 
 @pulse.kernel
@@ -109,4 +142,6 @@ def test_large_cpu_trajectory_reference_is_reproducible():
 
 if __name__ == "__main__":
     GOLDEN.write_text(json.dumps(trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
-    LARGE_GOLDEN.write_text(json.dumps(large_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
+    LARGE_GOLDEN.write_text(
+        json.dumps(large_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
+    )
