@@ -16,12 +16,14 @@ from .make_simulation_ensemble_goldens import (
     DYNAMICS_GOLDEN,
     GOLDEN,
     OPTIONS_GOLDEN,
+    RECORDS_GOLDEN,
     SYSTEM,
     default_options_oracle,
     delayed_readout,
     option_case,
     option_results,
     oracle,
+    record_oracle,
     target_dynamics_oracle,
 )
 
@@ -84,6 +86,18 @@ def test_simulation_defaults_match_python():
         assert observed["dims"] == case["dims"]
         assert observed["times_ns"] == case["times_ns"]
         np.testing.assert_allclose(observed["density"], case["density"], atol=1e-9, rtol=0)
+
+
+def test_simulation_call_records_match_python():
+    expected = json.loads(RECORDS_GOLDEN.read_bytes())
+    actual = json.loads(json.dumps(record_oracle()))
+    np.testing.assert_allclose(actual.pop("density"), expected.pop("density"), atol=1e-9, rtol=0)
+    for (levels, probability), (want_levels, want_probability) in zip(
+        actual.pop("branches"), expected.pop("branches"), strict=True
+    ):
+        assert levels == want_levels
+        assert probability == pytest.approx(want_probability, abs=1e-9, rel=0)
+    assert actual == expected
 
 
 def test_bare_simulation_target_dynamics_matches_python():

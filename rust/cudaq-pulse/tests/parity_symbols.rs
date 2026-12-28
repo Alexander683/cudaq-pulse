@@ -420,6 +420,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::gpu::GpuRuntimeError::DeviceUnavailable;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::Load;
     let _ = cudaq_pulse::gpu::GpuRuntimeError::SupportNotBuilt;
+    let _ = cudaq_pulse::simulation::Branch::answers_for;
+    let _ = cudaq_pulse::simulation::CallRecord::declared_name;
     let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
         cudaq_pulse::simulation::GateMetricsResult::gate_error;
     let _ = cudaq_pulse::simulation::GateMetricsResult::leakage;
@@ -1373,7 +1375,13 @@ fn parity_public_fields() {
         let _ = &record.values;
     };
     let _ = |record: &cudaq_pulse::simulation::CallRecord| {
+        let _ = &record.answer;
+    };
+    let _ = |record: &cudaq_pulse::simulation::CallRecord| {
         let _ = &record.arguments;
+    };
+    let _ = |record: &cudaq_pulse::simulation::CallRecord| {
+        let _ = &record.function;
     };
     let _ = |record: &cudaq_pulse::simulation::CallRecord| {
         let _ = &record.in_time;

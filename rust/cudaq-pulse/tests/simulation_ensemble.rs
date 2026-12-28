@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, ErrorKind, Scheduled, Target, compile, kernel,
+    BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
+    ErrorKind, Schedule, Scheduled, Target, compile, kernel,
     simulation::{
-        BranchCoverage, Complex64, CpuProgramOptions, ReadoutAssignment, SimOptions,
-        SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
+        BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
+        SimOptions, SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
     },
+    wire::Value,
 };
 use serde::Deserialize;
 
@@ -551,6 +553,138 @@ fn check_simulation_options(result: &SimulationResult, case: &OptionCase) {
         close(entry.real, *real);
         close(entry.imaginary, *imaginary);
     }
+}
+
+#[test]
+fn simulation_call_records_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Deserialize)]
+    struct RecordCase {
+        #[serde(flatten)]
+        options: OptionCase,
+        qudits: Vec<i64>,
+        acceptance: f64,
+        records: Vec<Vec<i64>>,
+        true_records: Vec<Vec<i64>>,
+        calls: Vec<ExpectedCall>,
+        answers: Vec<i64>,
+        missing: String,
+    }
+
+    #[derive(Deserialize)]
+    struct ExpectedCall {
+        function: String,
+        compiled_name: String,
+        inputs: Vec<Vec<u8>>,
+        answer: i64,
+        start_ns: f64,
+        in_time: bool,
+    }
+
+    #[kernel]
+    fn read_and_call(one: &ClassicalFunction, two: &ClassicalFunction) -> BuildResult<()> {
+        let mut line = readout_line(&qudit(0)?)?;
+        let probe = square(32, 0.05)?;
+        let first = readout(&mut line, probe)?;
+        let mut pending = submit_classical(one, &[ClassicalArgument::Measurements(&[first])])?;
+        wait_classical(&mut pending, None)?;
+        let second = readout(&mut line, probe)?;
+        let mut pending =
+            submit_classical(two, &[ClassicalArgument::Measurements(&[first, second])])?;
+        wait_classical(&mut pending, None)?;
+        Ok(())
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_ensemble.json"
+    ))?;
+    let case: RecordCase = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_records.json"
+    ))?;
+    let target = Target::from_json(fixture.target.to_string())?;
+    let [one, two] = [1, 2].map(|width| {
+        let mut function = ClassicalFunction::new(format!("inspect_bits__{width}"), 20.0);
+        function.args = vec![ClassicalType::Bits(width)];
+        function.results = vec![ClassicalType::I64];
+        function
+    });
+    let kernel = read_and_call(&target, &one, &two)?;
+    let program = compile(
+        &kernel,
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..Default::default()
+        },
+    )?
+    .lower(&[])?;
+    let inspect_bits = |request: &[Value]| {
+        let [Value::U8(bits)] = request else {
+            panic!("expected one vector of bits")
+        };
+        Ok(vec![Value::I64(vec![
+            bits.iter().copied().map(i64::from).sum(),
+        ])])
+    };
+    let result = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0],
+                level_counts: &[2],
+                ..Default::default()
+            },
+            initial_state_vector: Some(&[Complex64::new(1.0, 0.0), Complex64::default()]),
+            handlers: &[&one, &two].map(|function| ClassicalHandler {
+                function: &function.name,
+                handle: &inspect_bits,
+            }),
+            readout_assignments: &[ReadoutAssignment {
+                qudit: 0,
+                probabilities: &[&[0.0, 1.0], &[1.0, 0.0]],
+            }],
+            shots_count: Some(2),
+            seed: Some(7),
+            ..Default::default()
+        },
+    )?;
+    check_simulation_options(&result, &case.options);
+    assert_eq!(result.qudits, case.qudits);
+    close(result.acceptance, case.acceptance);
+    assert_eq!(result.records.as_deref(), Some(case.records.as_slice()));
+    assert_eq!(result.true_records(), Some(case.true_records.as_slice()));
+    let [branch] = result.branches.as_slice() else {
+        panic!("expected one deterministic branch")
+    };
+    assert_eq!(branch.calls.len(), case.calls.len());
+    for (actual, expected) in branch.calls.iter().zip(case.calls) {
+        assert_eq!(actual.declared_name(), expected.function);
+        assert_eq!(actual.function, expected.compiled_name);
+        assert_eq!(
+            actual.arguments,
+            expected
+                .inputs
+                .into_iter()
+                .map(Value::U8)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(actual.answer, [Value::I64(vec![expected.answer])]);
+        close(actual.start_ns, expected.start_ns);
+        assert_eq!(actual.in_time, expected.in_time);
+    }
+    let answers: Vec<_> = case
+        .answers
+        .into_iter()
+        .map(|answer| [Value::I64(vec![answer])])
+        .collect();
+    let expected_answers: Vec<_> = answers.iter().map(|answer| answer.as_slice()).collect();
+    assert_eq!(branch.answers_for("inspect_bits")?, expected_answers);
+    assert_eq!(
+        branch.answers("inspect_bits__1").next(),
+        Some(answers[0].as_slice())
+    );
+    let error = branch.answers_for("missing").unwrap_err();
+    assert!(matches!(error, Error::NotFound(_)));
+    assert_eq!(error.to_string(), case.missing);
+    Ok(())
 }
 
 #[test]

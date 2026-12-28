@@ -186,7 +186,8 @@ pub struct Measurement {
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/simulation/CallRecord.md")]
 pub struct CallRecord {
-    /// Name of the called function.
+    /// Compiled name of the called function, including any specialization suffix.
+    #[doc = include_str!("../python_links/simulation/CallRecord/function.md")]
     pub function: String,
     /// Time at which this path submitted the call, in nanoseconds.
     #[doc = include_str!("../python_links/simulation/CallRecord/start_ns.md")]
@@ -200,7 +201,16 @@ pub struct CallRecord {
     #[doc = include_str!("../python_links/simulation/CallRecord/arguments.md")]
     pub arguments: Vec<crate::wire::Value>,
     /// Decoded response values, empty for a late answer.
+    #[doc = include_str!("../python_links/simulation/CallRecord/answer.md")]
     pub answer: Vec<crate::wire::Value>,
+}
+
+impl CallRecord {
+    /// Name under which the classical function was declared.
+    #[doc = include_str!("../python_links/simulation/CallRecord/declared_name.md")]
+    pub fn declared_name(&self) -> &str {
+        crate::classical::base_name(&self.function)
+    }
 }
 
 /// One wire-precision IQ pair supplied to a classical callback.
@@ -251,7 +261,7 @@ impl Branch {
         &self.true_levels
     }
 
-    /// Answers recorded for the given callable, in execution order.
+    /// Answers recorded for the compiled callable name, in execution order.
     pub fn answers<'a>(
         &'a self,
         function: &'a str,
@@ -260,6 +270,39 @@ impl Branch {
             .iter()
             .filter(move |call| call.function == function)
             .map(|call| call.answer.as_slice())
+    }
+
+    /// Answers in call order for a declared function name, across its specializations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when this branch made no call to `function`.
+    #[doc = include_str!("../python_links/simulation/Branch/answers_for.md")]
+    pub fn answers_for(&self, function: &str) -> Result<Vec<&[Value]>, Error> {
+        let answers: Vec<_> = self
+            .calls
+            .iter()
+            .filter(|call| call.declared_name() == function)
+            .map(|call| call.answer.as_slice())
+            .collect();
+        if !answers.is_empty() {
+            return Ok(answers);
+        }
+        let mut seen = BTreeSet::new();
+        let called: Vec<_> = self
+            .calls
+            .iter()
+            .map(CallRecord::declared_name)
+            .filter(|name| seen.insert(*name))
+            .collect();
+        let called = if called.is_empty() {
+            "no classical function".into()
+        } else {
+            format!("'{}'", called.join("', '"))
+        };
+        Err(Error::NotFound(format!(
+            "this branch made no call to '{function}'; it called {called}"
+        )))
     }
 }
 
