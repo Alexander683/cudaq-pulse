@@ -10,8 +10,9 @@ use super::{
 };
 use crate::{
     controller::{
-        Capability,
+        Capability, ReadoutLine,
         acquisition::{return_delay_file_value, return_delays_ns},
+        readout_drive_field_default,
     },
     formatting::closest,
     target::line_carriers,
@@ -1305,7 +1306,7 @@ fn pair(value: &Value) -> Option<[i64; 2]> {
     Some([a.as_i64()?, b.as_i64()?])
 }
 
-fn pair_text(value: &str) -> Option<[i64; 2]> {
+pub(crate) fn pair_text(value: &str) -> Option<[i64; 2]> {
     let value = value.strip_prefix('(')?.strip_suffix(')')?;
     let (a, b) = value.split_once(',')?;
     let [a, b] = [a.trim().parse().ok()?, b.trim().parse().ok()?];
@@ -1415,6 +1416,22 @@ impl Reader {
         let mut lines = self.list(input, path).to_vec();
         for (index, item) in lines.iter_mut().enumerate() {
             let location = format!("{path}[{index}]");
+            if readout
+                && item.as_object().is_some_and(|record| {
+                    let shared = record.contains_key("qudits");
+                    record.iter().any(|(key, value)| {
+                        readout_drive_field_default(key, value, shared).is_some()
+                    })
+                })
+            {
+                match ReadoutLine::from_dict(item) {
+                    Ok(line) => *item = line.as_dict(),
+                    Err(error) => {
+                        self.invalid(&location, &error.to_string());
+                        continue;
+                    }
+                }
+            }
             let carriers = line_carriers(item).collect::<Vec<_>>();
             if carriers.is_empty() {
                 self.invalid(&location, "invalid line record");
@@ -2189,7 +2206,7 @@ fn read_definition(
             if let Some(preset) = embedded {
                 let mut target =
                     crate::Target::from_json(preset.target).map_err(SystemError::Target)?;
-                target.set_unit_warning_carriers(preset.frame_frequencies.iter().copied());
+                target.set_unit_warning_carriers(preset.carrier_frequencies.iter().copied());
                 let mut description = preset.description.clone();
                 let layout = fields.get("layout").filter(|layout| !layout.is_null());
                 if let Some(layout) = layout {
@@ -2410,6 +2427,7 @@ fn read_definition(
             layout_explicit,
             calibration,
         }) => {
+            target.set_system_name(&name);
             if target.layout() != layout {
                 target.replace_layout(&layout);
             }

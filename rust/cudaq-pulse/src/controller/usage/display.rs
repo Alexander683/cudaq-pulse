@@ -3,8 +3,44 @@
 
 use std::fmt;
 
-use super::{ControllerUsage, ProcessorUsage};
-use crate::{classical::emulation::LinkSelector, formatting::PythonGeneral};
+use super::{ControllerProcessors, ControllerUsage, ProcessorUsage};
+use crate::{
+    classical::emulation::LinkSelector,
+    formatting::{PythonFloat, PythonGeneral, PythonOption, PythonString, PythonTuple},
+};
+
+impl fmt::Display for ControllerProcessors<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ControllerUsage(controller={}, model={}, processors={})",
+            self.controller,
+            PythonOption(self.model.map(PythonString)),
+            PythonTuple(self.processors),
+        )
+    }
+}
+
+impl fmt::Display for ProcessorUsage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let configuration = self.processor_configuration().ok();
+        let totals = self.static_cost().ok().flatten();
+        write!(
+            f,
+            "ProcessorUsage(controller={}, index={}, processor={}, clock_ghz={}, +             functions={}, op_count={}, state_bytes={}, calls_per_shot={}, +             bytes_per_shot={}, peak_concurrent_calls={})",
+            self.controller,
+            self.processor,
+            PythonOption(configuration),
+            PythonFloat(self.clock_ghz),
+            PythonTuple(&self.functions),
+            PythonOption(totals.as_ref().map(|cost| cost.op_count)),
+            PythonOption(totals.as_ref().map(|cost| cost.state_bytes)),
+            PythonOption(self.calls_per_shot().ok()),
+            PythonOption(self.bytes_per_shot().ok()),
+            self.peak_concurrent_calls,
+        )
+    }
+}
 
 impl fmt::Display for ControllerUsage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

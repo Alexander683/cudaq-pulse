@@ -7,12 +7,23 @@ import json
 import math
 from pathlib import Path
 
-from cudaq_pulse import Controller, ns
+from cudaq_pulse import (
+    CompilationError,
+    Controller,
+    InvalidValueError,
+    QuantumSystem,
+    QuantumSystemDefinitionError,
+    UnsupportedError,
+    compile,
+    kernel,
+    ns,
+)
 from cudaq_pulse.controller import DriveLine, ReadoutLine
+from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square
 from cudaq_pulse.quantum_systems.base import DragPulse, VirtualZ
 
 
-def main():
+def configuration_fixture():
     controller = Controller(
         clock_ghz=2.0,
         drive_lines=[
@@ -56,8 +67,108 @@ def main():
         "drive_lines": [repr(line) for line in controller.drive_lines],
         "readout_lines": [repr(line) for line in controller.readout_lines],
     }
+    records["readout_role"] = readout_role_cases()
+    records["missing_names"] = missing_name_cases()
+    return records
+
+
+def readout_role_cases():
+    source = json.loads(
+        (Path(__file__).with_name("systems") / "oscillator.system.json").read_text(encoding="utf-8")
+    )
+    restricted = {
+        "broadcast": True,
+        "frequency_hz": 5.1e9,
+        "amplitude_scale_rad_per_ns": 0.15,
+        "max_slew_per_ns": 0.3,
+        "max_frequency_offset_hz": 2e7,
+        "feedback_from": ["feed"],
+        "reaches_moving": True,
+    }
+    base = {"qudits": [1, 0], "name": "feed", "max_concurrent_tones": 2}
+    valid = ReadoutLine(**base)
+    properties = {key: getattr(valid, key) for key in restricted}
+    explicit = {
+        **base,
+        **{key: value for key, value in properties.items() if key != "amplitude_scale_rad_per_ns"},
+    }
+
+    def system_with(record):
+        control = {"controllers": [{"readout_lines": [record]}]}
+        return QuantumSystem.from_dict({**source, "control_system": control})
+
+    controller = system_with(explicit).control_system.controllers[0]
+    (record,) = controller.as_dict()["readout_lines"]
+    assert record == base
+    assert {key: getattr(controller.readout_lines[0], key) for key in restricted} == properties
+    rejected = []
+    for key, value in restricted.items():
+        invalid = {**base, key: value}
+        try:
+            ReadoutLine(**invalid)
+        except (InvalidValueError, UnsupportedError):
+            pass
+        else:
+            raise AssertionError(f"ReadoutLine accepted {key}")
+        try:
+            system_with(invalid)
+        except (QuantumSystemDefinitionError, UnsupportedError):
+            rejected.append({key: value})
+        else:
+            raise AssertionError(f"The system reader accepted readout {key}")
+    return {"explicit": explicit, "record": record, "properties": properties, "rejected": rejected}
+
+
+def missing_name_cases():
+    source = json.loads(
+        (Path(__file__).with_name("systems") / "oscillator.system.json").read_text(encoding="utf-8")
+    )
+    plain = {"controllers": [{"drive_lines": [0, 1], "readout_lines": [0, 1]}]}
+    named = {
+        "controllers": [
+            {
+                "drive_lines": [{"qudit": 0, "name": "main"}, {"qudit": 1, "name": "other"}],
+                "readout_lines": [0, {"qudit": 1, "name": "feed"}],
+            }
+        ]
+    }
+    return [
+        missing_name_case(source, plain, 0, "drive", "absent"),
+        missing_name_case(source, plain, 1, "readout", "absent"),
+        missing_name_case(source, named, 0, "drive", "clock's pulse"),
+        missing_name_case(source, named, 0, "readout", "missing"),
+    ]
+
+
+def missing_name_case(source, control, carrier, role, name):
+    @kernel
+    def missing_drive(qudit):
+        drive(get_drive_line(qudit, line=name), square(40, 0.05))
+
+    @kernel
+    def missing_readout(qudit):
+        readout(get_readout_line(qudit, line=name), square(40, 0.05))
+
+    system = QuantumSystem.from_dict({**source, "control_system": control})
+    failed = missing_drive if role == "drive" else missing_readout
+    try:
+        compile(failed, quantum_system=system).lower(system.qudits[carrier])
+    except CompilationError as error:
+        return {
+            "control": control,
+            "carrier": carrier,
+            "role": role,
+            "name": name,
+            "kind": type(error).__name__,
+            "code": error.code,
+            "message": str(error),
+        }
+    raise AssertionError("expected a missing named line")
+
+
+def main():
     Path(__file__).with_name("controller_line_records.json").write_text(
-        json.dumps(records, indent=2) + "\n", encoding="utf-8"
+        json.dumps(configuration_fixture(), indent=2) + "\n", encoding="utf-8"
     )
 
 

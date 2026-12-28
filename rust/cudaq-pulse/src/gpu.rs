@@ -4,6 +4,7 @@
 //! A device-backed cuDensityMat runtime and GPU propagation for Pulse modules.
 
 use std::{
+    env,
     ffi::CString,
     fmt, mem,
     os::unix::ffi::OsStrExt,
@@ -39,10 +40,17 @@ pub enum GpuRuntimeError {
 impl fmt::Display for GpuRuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SupportNotBuilt(error)
-            | Self::Load(error)
-            | Self::DeviceUnavailable(error)
-            | Self::Native(error) => error.fmt(f),
+            Self::SupportNotBuilt(_) => f.write_str(concat!(
+                "This cudaq-pulse build does not include GPU support, so it cannot ",
+                "run GPU simulations; CPU simulation (backend=\"cpu\") works without ",
+                "it. For GPU simulation, install a Linux wheel ",
+                "with GPU support via `pip install \"cudaq-pulse[cu12]\"` or ",
+                "`pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with ",
+                "-DCUDAQ_PULSE_ENABLE_GPU=ON.",
+            )),
+            Self::Load(error) | Self::DeviceUnavailable(error) | Self::Native(error) => {
+                error.fmt(f)
+            }
         }
     }
 }
@@ -103,6 +111,15 @@ impl GpuRuntime {
     pub fn load_with(options: &GpuRuntimeOptions<'_>) -> Result<Self, GpuRuntimeError> {
         check_abi().map_err(GpuRuntimeError::Native)?;
         let library = options.library.map(path_string).transpose()?;
+        let runtime_override = if options
+            .library
+            .is_none_or(|path| path.as_os_str().is_empty())
+            && options.dependencies.is_empty()
+        {
+            env::var("CUDM_RUNTIME_LIB").ok()
+        } else {
+            None
+        };
         let dependencies = options
             .dependencies
             .iter()
@@ -129,7 +146,21 @@ impl GpuRuntime {
         let status = unsafe { sys::cqp_gpu_runtime_load(&options, &mut handle, &mut info) };
         check_status(status).map_err(|error| match info.problem {
             sys::CQP_GPU_SUPPORT_NOT_BUILT => GpuRuntimeError::SupportNotBuilt(error),
-            sys::CQP_GPU_RUNTIME_LOAD_FAILED => GpuRuntimeError::Load(error),
+            sys::CQP_GPU_RUNTIME_LOAD_FAILED => {
+                let error = match (runtime_override, error) {
+                    // A path containing a library name alone can resolve through the
+                    // platform's loader search path. Keep its loader diagnostic.
+                    (Some(path), Error::Native(error))
+                        if error.status == sys::CQP_ERR_EXECUTION
+                            && Path::new(&path).is_absolute()
+                            && !Path::new(&path).is_file() =>
+                    {
+                        Error::GpuRuntimeOverrideNotFile { path, error }
+                    }
+                    (_, error) => error,
+                };
+                GpuRuntimeError::Load(error)
+            }
             sys::CQP_GPU_DEVICE_UNAVAILABLE => GpuRuntimeError::DeviceUnavailable(error),
             _ => GpuRuntimeError::Native(error),
         })?;
@@ -154,6 +185,7 @@ impl GpuRuntime {
     }
 
     /// Number of NVIDIA devices detected when the runtime was loaded.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/device_count.md")]
     pub fn device_count(&self) -> i32 {
         self.device_count
     }

@@ -19,7 +19,7 @@ pub fn __doctor_probe(target: &Target) -> BuildResult<Kernel<'_>> {
     })
 }
 
-/// Expansion support for the kernel attribute.
+/// Implementation details for `#[kernel]` from the matching macros crate release.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub mod __rt;
@@ -50,6 +50,12 @@ pub mod __rt;
 /// Use `repeat(range, mode, { ... })?` to select a recorded or expanded
 /// loop with [`LoopMode`]. The block has a fixed shape and does not receive
 /// the range index. A Rust `for` loop can use the index in host code.
+/// `#[kernel(unroll_threshold = 0)]` keeps automatically counted loops
+/// recorded. A positive threshold expands a loop when its trip count times
+/// its counted pulse calls fits the threshold. The default is eight.
+/// `#[kernel(max_traced_operations = 1000)]` sets a recording budget shared
+/// with inline helpers. Large expanded kernels reach the limit before an
+/// additional operation is recorded. The default is 100 million operations.
 ///
 /// Use `repeat_measurement(range, name, { ... })?` to retain the last
 /// measurement of a recorded loop. The block's final expression is a
@@ -326,6 +332,7 @@ pub mod system;
 mod target;
 pub mod units;
 pub mod viz;
+#[doc = include_str!("python_links/wire.md")]
 pub mod wire;
 
 pub use builder::{
@@ -336,17 +343,21 @@ pub use builder::{
     Expectation, Expr, Kernel, KernelReturn, KernelRunError, LatencyMode, Line, LoopExit,
     Measurement, MoveLine, NumericType, Param, ParameterInfo, Probe, Qudit, ReadoutLine,
     ReturnSources, ReturnedSimulation, ReturningKernel, ShapeTime, ShotRecord, SiteMove,
-    SpecializationWarning, StandInCondition, Tone, UnitWarning, Waveform,
+    SpecializationWarning, StandInCondition, StoredGate, Tone, UnitWarning, Waveform,
 };
 pub use compiler::{
-    Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
-    DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, ScheduleEvents, Scheduled,
-    ScheduledLine, ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions,
-    StaggeredIdleFill, StaggeredIdleReplacement, compile, load, load_with_classical,
+    Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompileReport,
+    CompileTimings, CompiledKernel, DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleBoundary,
+    IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError, IdleWindow,
+    IdleWindowStatus, IdleWindows, Pass, Schedule, ScheduleEvents, Scheduled, ScheduledLine,
+    ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions, StaggeredIdleFill,
+    StaggeredIdleReplacement, compile, compile_for_idle, load, load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
-pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};
+pub use simulation::{
+    Dephasing, ReadoutMode, SimOptions, SimulationIntegrator, SimulationResult, SweepResult,
+    simulate, simulate_sweep,
+};
 pub use target::{LineGrid, LineRole, LineTones, ScheduleSettings, Target, TargetError};
 pub use units::{MS, NS, RoundDirection, S, Time, US, UnitError};
 
@@ -463,6 +474,13 @@ pub enum Error {
         error: NativeError,
         /// Stable compilation diagnostic code.
         code: ErrorCode,
+    },
+    /// An absolute path selected by `CUDM_RUNTIME_LIB` could not load because it was not a file.
+    GpuRuntimeOverrideNotFile {
+        /// Runtime path supplied through the environment.
+        path: String,
+        /// Native loader diagnostic.
+        error: NativeError,
     },
     /// Limit violations reported while checking a scheduled program.
     ControllerLimit {
@@ -597,6 +615,11 @@ impl fmt::Display for Error {
                 }
             }
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
+            Self::GpuRuntimeOverrideNotFile { path, .. } => write!(
+                f,
+                "CUDM_RUNTIME_LIB is set to {}, which is not a file.",
+                formatting::PythonString(path)
+            ),
             Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
             Self::ControllerLimit { violations } => f.write_str(&violations.join("\n")),
             Self::SummarizedControllerLimit {
@@ -664,7 +687,9 @@ impl fmt::Display for Error {
                  {resonator_of}'s resonator, which simulating needs as a DispersiveReadout with its \
                  dispersive_shift_hz and linewidth_hz; qudit {resonator_of} {reason}"
             ),
-            Self::CpuOnlySimulationModel(model) => write!(f, "{model} simulates on the CPU only"),
+            Self::CpuOnlySimulationModel(model) => {
+                write!(f, "{model} simulates on the CPU only; pass backend='cpu'")
+            }
             Self::InvalidExport(reason) => write!(f, "controller format /2: {reason}"),
             Self::AbiMismatch { expected, found } => {
                 write!(f, "CUDA-Q Pulse requires C ABI {expected}, found {found}")
@@ -677,7 +702,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Native(error) | Self::Compilation { error, .. } => Some(error),
+            Self::Native(error)
+            | Self::Compilation { error, .. }
+            | Self::GpuRuntimeOverrideNotFile { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -702,7 +729,7 @@ impl Error {
     /// Return the frontend diagnostic category.
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Native(error) => error.kind(),
+            Self::Native(error) | Self::GpuRuntimeOverrideNotFile { error, .. } => error.kind(),
             Self::NotFound(_) => ErrorKind::NotFound,
             Self::InvalidRebindType(_) => ErrorKind::InvalidType,
             Self::IndexOutOfRange(_) => ErrorKind::IndexOutOfRange,
@@ -742,7 +769,9 @@ impl Error {
     #[doc = include_str!("python_links/Error/error_code.md")]
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
-            Self::Native(error) => error.error_code(),
+            Self::Native(error) | Self::GpuRuntimeOverrideNotFile { error, .. } => {
+                error.error_code()
+            }
             Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 Some(ErrorCode::ControllerLimit)

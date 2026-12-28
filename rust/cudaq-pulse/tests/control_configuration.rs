@@ -13,6 +13,40 @@ use cudaq_pulse::{
 use serde_json::{Value, json};
 
 #[test]
+fn control_system_and_controller_display_match_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/control_configuration.json"
+    ))
+    .unwrap();
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))
+    .unwrap();
+    for (name, case) in fixture["display"].as_object().unwrap() {
+        let mut document = source.clone();
+        if let Some(tunings) = case.get("tunings") {
+            document["tunings"] = tunings.clone();
+        }
+        document["control_system"] = case.get("record").unwrap_or(&fixture["control"]).clone();
+        let system = QuantumSystem::from_dict(&document).unwrap();
+        let control = system.control_configuration().unwrap();
+        assert_eq!(control.to_string(), case["control"], "{name}");
+        let controllers: Vec<_> = control
+            .controllers()
+            .map(|value| value.to_string())
+            .collect();
+        assert_eq!(json!(controllers), case["controllers"], "{name}");
+        for (link, expected) in case["unscoped_links"].as_object().unwrap() {
+            assert_eq!(
+                control.link(link).unwrap().unwrap().to_string(),
+                *expected,
+                "{name}/{link}"
+            );
+        }
+    }
+}
+
+#[test]
 fn typed_control_configuration_matches_python() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/control_configuration.json"
