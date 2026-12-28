@@ -501,6 +501,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::MeasurementCalibration::detuning_for_flux;
     let _ = cudaq_pulse::system::MeasurementCalibration::entry;
     let _: fn(_, _, f64, f64) -> _ = cudaq_pulse::system::MeasurementCalibration::exchange_hz;
+    let _ = cudaq_pulse::system::MeasurementCalibration::fingerprint;
     let _ = cudaq_pulse::system::MeasurementCalibration::flux_for_detuning;
     let _ = cudaq_pulse::system::MeasurementCalibration::flux_qudits;
     let _ = cudaq_pulse::system::MeasurementCalibration::idle_flux;

@@ -418,6 +418,48 @@ fn measurement_configuration_matches_python() {
 }
 
 #[test]
+fn calibration_identity_and_measured_charge_coupling_match_python() {
+    let path = Path::new(SYSTEMS);
+    let reference = read_json(&path.join("../targets/measurement_circuit.json"));
+    let expected = &reference["configuration"];
+    let identity = &expected["identity"];
+    let shipped = MeasurementCalibration::load(None, None).unwrap();
+    assert_eq!(json!(shipped.fingerprint()), identity["shipped"]);
+    let published_file = path.join(
+        "../../../core/frontend/cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json",
+    );
+    let file = MeasurementCalibration::load(Some(&published_file), None).unwrap();
+    assert_eq!(file.fingerprint(), shipped.fingerprint());
+
+    let document = &identity["inline"];
+    let reordered = Value::Object(
+        ["metadata", "measurement_runs", "_schema"]
+            .into_iter()
+            .map(|name| (name.into(), document[name].clone()))
+            .collect(),
+    );
+    for (run, digest) in identity["runs"].as_object().unwrap() {
+        let first = MeasurementCalibration::from_dict(document, "inline", Some(run)).unwrap();
+        let second = MeasurementCalibration::from_dict(&reordered, "renamed", Some(run)).unwrap();
+        assert_eq!(json!(first.fingerprint()), *digest);
+        assert_eq!(first.fingerprint(), second.fingerprint());
+    }
+
+    let calibrated = QuantumSystem::from_spec("transmon_surface17").unwrap();
+    let expected = &expected["measured_charge_coupling"];
+    let [a, b] = serde_json::from_value::<[i64; 2]>(expected["carriers"].clone()).unwrap();
+    let measured = expected["coupling_hz"].as_f64();
+    assert!(measured.is_some());
+    assert_eq!(calibrated.measured_charge_coupling_hz(a, b), measured);
+    assert_eq!(calibrated.measured_charge_coupling_hz(b, a), measured);
+    assert_eq!(calibrated.measured_charge_coupling_hz(a, a), None);
+
+    let unmeasured = QuantumSystem::from_spec("transmon_lattice:4").unwrap();
+    assert!(unmeasured.coupling(0, 1).is_some());
+    assert_eq!(unmeasured.measured_charge_coupling_hz(0, 1), None);
+}
+
+#[test]
 fn physical_drive_and_readout_responses_match_python() {
     let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
     for (name, case) in reference["physical_responses"].as_object().unwrap() {

@@ -1367,6 +1367,22 @@ impl QuantumSystem {
         }
     }
 
+    /// Read the measured charge coupling in hertz for two coupled physical carriers.
+    /// Carrier order is independent of the auxiliary-first labels in the calibration.
+    pub fn measured_charge_coupling_hz(&self, a: i64, b: i64) -> Option<f64> {
+        self.coupling(a, b)?;
+        let calibration = self.measurement_calibration()?;
+        let a = &self.qudit(a)?.label;
+        let b = &self.qudit(b)?.label;
+        if !calibration.has_flux_qudit(a) || !calibration.has_flux_qudit(b) {
+            return None;
+        }
+        calibration
+            .charge_coupling(a, b)
+            .or_else(|_| calibration.charge_coupling(b, a))
+            .ok()
+    }
+
     /// Named calibration definitions published with the system.
     #[doc = include_str!("python_links/system/QuantumSystem/mlir_definitions.md")]
     pub fn mlir_definitions(&self) -> &BTreeMap<String, String> {
