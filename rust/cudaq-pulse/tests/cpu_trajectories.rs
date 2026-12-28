@@ -312,3 +312,85 @@ fn cpu_trajectories_use_coherent_density_and_non_hermitian_expectations() {
         assert!((actual.real - real).hypot(actual.imaginary - imaginary) < 0.08);
     }
 }
+
+#[test]
+fn cpu_trajectories_match_python_through_a_shaped_drive() {
+    #[derive(Deserialize)]
+    struct DrivenFixture {
+        system: serde_json::Value,
+        shots: usize,
+        seed: u64,
+        dt_ns: f64,
+        times_ns: [f64; 2],
+        density: Vec<[f64; 2]>,
+        values: [f64; 2],
+        counts: [usize; 2],
+        errors: [f64; 2],
+    }
+
+    #[kernel]
+    fn shaped_drive_expectations() -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let mut line = drive_line(&storage)?;
+        expectation(&[storage], "pauli_y")?;
+        let wave = gaussian(NS.checked_scale(32.0)?, 0.25, NS.checked_scale(8.0)?)?;
+        drive(&mut line, wave)?;
+        expectation(&[storage], "pauli_y")?;
+        Ok(())
+    }
+
+    let fixture: DrivenFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/cpu_trajectory_driven.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&fixture.system)
+        .unwrap()
+        .target()
+        .unwrap();
+    let program = compile(
+        &shaped_drive_expectations(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let y = [
+        Complex64::default(),
+        Complex64::new(0.0, -1.0),
+        Complex64::new(0.0, 1.0),
+        Complex64::default(),
+    ];
+    let operators = [(0, y.as_slice()), (1, y.as_slice())];
+    let result = simulate(
+        &program,
+        &SimOptions {
+            shots_count: Some(fixture.shots),
+            dt_ns: Some(fixture.dt_ns),
+            seed: Some(fixture.seed),
+            expectations: &operators,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.times_ns, fixture.times_ns);
+    for (entry, [real, imaginary]) in result
+        .density
+        .try_density()
+        .unwrap()
+        .iter()
+        .zip(fixture.density)
+    {
+        assert!((entry.real - real).hypot(entry.imaginary - imaginary) < 2e-6);
+    }
+    for number in 0..2 {
+        let statistic = result.expectation_statistics(number).unwrap();
+        let index = number as usize;
+        assert!((statistic.value.real - fixture.values[index]).abs() < 2e-6);
+        assert_eq!(
+            statistic.weight,
+            ExpectationWeight::Trajectories(fixture.counts[index])
+        );
+        assert!((statistic.error - fixture.errors[index]).abs() < 1e-4);
+    }
+}

@@ -14,6 +14,7 @@ from cudaq_pulse.systems import cat_chain
 GOLDEN = Path(__file__).with_name("cpu_trajectory.json")
 LARGE_GOLDEN = Path(__file__).with_name("cpu_trajectory_large.json")
 COHERENT_GOLDEN = Path(__file__).with_name("cpu_trajectory_coherent.json")
+DRIVEN_GOLDEN = Path(__file__).with_name("cpu_trajectory_driven.json")
 
 
 def centred_population(a):
@@ -216,6 +217,51 @@ def test_coherent_cpu_trajectory_reference_is_reproducible():
         np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
 
 
+def pauli_y(a):
+    return np.array([[0, -1j], [1j, 0]])
+
+
+@pulse.kernel
+def shaped_drive_expectations(storage):
+    line = get_drive_line(storage)
+    before = expectation(storage, pauli_y)
+    drive(line, gaussian(32 * pulse.ns, 0.25, 8 * pulse.ns))
+    return before, expectation(storage, pauli_y)
+
+
+def driven_trajectory_oracle():
+    system = cat_chain(1).as_dict()
+    system["name"] = "driven-trajectory-reference"
+    system["model"]["dense_up_to"] = 1
+    system["model"]["levels"] = {"0": 2, "1": 2}
+    system["qudits"][0].update(t1_us=0, t2_star_us=0)
+    target = pulse.QuantumSystem.from_dict(system)
+    program = shaped_drive_expectations.lower(target.qudits[0])
+    shots, seed, dt_ns = 16, 301, 0.05
+    result = pulse.simulate(program, shots_count=shots, seed=seed, dt_ns=dt_ns)
+    return {
+        "system": system,
+        "shots": shots,
+        "seed": seed,
+        "dt_ns": dt_ns,
+        "solver": type(result).__name__,
+        "times_ns": list(result.times_ns),
+        "density": [[float(value.real), float(value.imag)] for value in result.density_matrix.flat],
+        "values": list(result.returned),
+        "counts": list(result.counts),
+        "errors": list(result.errors),
+    }
+
+
+def test_driven_cpu_trajectory_reference_is_reproducible():
+    expected = json.loads(DRIVEN_GOLDEN.read_text(encoding="utf-8"))
+    actual = driven_trajectory_oracle()
+    assert actual["solver"] == expected["solver"] == "_TrajectoryResult"
+    assert abs(actual["values"][1]) > 0.1
+    for key in ("density", "values", "counts", "errors", "times_ns"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
+
+
 if __name__ == "__main__":
     GOLDEN.write_text(json.dumps(trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
     LARGE_GOLDEN.write_text(
@@ -223,4 +269,7 @@ if __name__ == "__main__":
     )
     COHERENT_GOLDEN.write_text(
         json.dumps(coherent_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
+    )
+    DRIVEN_GOLDEN.write_text(
+        json.dumps(driven_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
     )
