@@ -125,12 +125,22 @@ pub(super) fn coarsest_timestep(
     clock_ghz: f64,
     options: &CpuProgramOptions<'_>,
     compiled_frequencies: &[f64],
-    neutral_atom: bool,
+    schedule_step: f64,
 ) -> f64 {
     let cycle_ns = clock_ghz.recip();
-    let fastest = frequency_bound(options, compiled_frequencies, neutral_atom);
+    let oscillator = oscillator_frequency(options, compiled_frequencies).map_or(0.0, |(hz, _)| hz);
+    let static_zz = options
+        .residual_zz
+        .iter()
+        .map(|term| term.rate_hz.abs())
+        .sum::<f64>();
+    let fastest = oscillator.max(static_zz);
     let timestep = cycle_ns.min(1e9 / STEPS_PER_PERIOD as f64 / fastest);
-    cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0)
+    let bound = cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0);
+    if schedule_step < 0.05_f64.min(bound) * (1.0 - 1e-6) {
+        return schedule_step;
+    }
+    schedule_step.max(bound)
 }
 
 fn frequency_bound(

@@ -1718,9 +1718,12 @@ fn simulate_resolved(
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
     let explicit_timestep = options.dt_ns;
-    // The native interval can choose its own grid when callers supply modes,
-    // drive flux or two-photon terms, or propagate larger CPU registers.
-    let automatic_timestep = (infer_timestep
+    // Explicit accuracy also uses a schedule grid on small CPU registers.
+    // Other callers with explicit modes, coupling drives or larger CPU
+    // registers can let the native interval choose its own grid.
+    let cpu_accuracy =
+        options.accuracy.is_some() && matches!(options.backend, SimulationBackend::Cpu);
+    let automatic_timestep = ((infer_timestep || cpu_accuracy)
         && explicit_timestep.is_none()
         && options.program.steps == 0
         && options.program.flux_tunings.is_empty()
@@ -1758,15 +1761,15 @@ fn simulate_resolved(
         .filter(|_| times[1] > times[0])
         .map(|accuracy| accuracy / (times[1] - times[0]))
         .filter(|accuracy| *accuracy > 0.0 && accuracy.is_finite());
-    let adapted = if automatic_timestep.is_some()
-        && matches!(options.backend, SimulationBackend::Cpu)
+    let adapted = if cpu_accuracy
+        && let Some(schedule_step) = automatic_timestep
         && let Some(tolerance_per_ns) = proportional_accuracy
     {
         let maximum_step = coarsest_timestep(
             clock,
             &options.program,
             program.target().qudit_frequencies_hz(),
-            program.is_neutral_atom_model(),
+            schedule_step,
         );
         Some(program.with_cpu_accuracy(tolerance_per_ns, maximum_step, clock.recip())?)
     } else {

@@ -23,6 +23,9 @@ namespace {
 using Size = std::size_t;
 using Range = std::pair<Size, Size>;
 constexpr Size stepsPerChunk = 512;
+constexpr std::array<Size, 13> stepDivisors{1,  2,  4,  5,  8,  10, 16,
+                                            20, 25, 40, 50, 80, 100};
+constexpr Size minimumEstimateMultiple = 8;
 
 Size registerDimension(std::span<const int64_t> extents) {
   Size dimension = 1;
@@ -220,17 +223,20 @@ bool adaptStretch(const CpuPropagator &propagator,
   if (!(accuracy.tolerancePerNs > 0.0) || count < 64)
     return false;
   const Size perCycle = cycleSteps(accuracy.cycleNs, step);
-  if (perCycle < 4)
+  if (perCycle < minimumEstimateMultiple)
     return false;
   const double maximumStep = envelopeBound(samples, propagator.driveCount(),
                                            step, accuracy.maximumStepNs);
   std::vector<Size> allowed;
-  for (Size multiple = perCycle; multiple > 1; --multiple) {
-    if (perCycle % multiple == 0 && count % multiple == 0 &&
+  for (Size divisor : stepDivisors) {
+    if (perCycle % divisor != 0)
+      continue;
+    const Size multiple = perCycle / divisor;
+    if (multiple > 1 && count % multiple == 0 &&
         step * multiple <= maximumStep * (1.0 + 1e-9))
       allowed.push_back(multiple);
   }
-  if (allowed.empty() || allowed.front() < 4)
+  if (allowed.empty() || allowed.front() < minimumEstimateMultiple)
     return false;
   const Size candidate = allowed.front();
   const Size coarse = count % (2 * candidate) == 0 ? 2 * candidate : candidate;

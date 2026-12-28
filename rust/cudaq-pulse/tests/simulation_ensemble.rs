@@ -1201,6 +1201,19 @@ fn shaped_pulse_accuracy_matches_python() {
     let case = &fixture.cases["accuracy_shaped_drive"];
     assert_eq!(adaptive.qudits, case.qudits);
     check_simulation_options(&adaptive, &case.options);
+    let explicit_modes = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0],
+                ..options.program
+            },
+            accuracy: Some(1e-10),
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit_modes.density, adaptive.density);
     assert_ne!(adaptive.density, default.density);
     for (left, right) in adaptive
         .density
