@@ -91,19 +91,26 @@ def test_native_standalone_unroll_matches_the_python_reference(name, case):
     assert actual == canonical(unroll(structured)) == canonical(flat)
 
 
-@pytest.mark.parametrize("outer_delta,inner_delta", [(0.1, 0.25), (0.0, 0.25), (0.5, 0.0)])
-def test_native_standalone_unroll_preserves_fractional_periods(outer_delta, inner_delta):
+FRACTIONAL_PERIODS = json.loads(
+    Path(__file__).with_name("fixtures").joinpath("controller_unroll_fractional.json").read_bytes()
+)
+
+
+@pytest.mark.parametrize("case", FRACTIONAL_PERIODS)
+def test_native_standalone_unroll_preserves_fractional_periods(case):
     from cudaq_pulse._native._cudaq_pulse_native import _controller_unroll_canonical
 
     path = Path(__file__).parent / "fixtures" / "controller_unroll.json"
     structured = json.loads(path.read_bytes())["structured"]
     outer = structured["events"][0]
     inner = outer["body"][0]
-    if outer_delta:
-        outer["period_cycles"] += outer_delta
-    if inner_delta:
-        inner["period_cycles"] += inner_delta
+    if case["outer_delta"]:
+        outer["period_cycles"] += case["outer_delta"]
+    if case["inner_delta"]:
+        inner["period_cycles"] += case["inner_delta"]
     flat = unroll(structured)
+    times = [[event["start_cycles"], event["end_cycles"]] for event in flat["events"]]
+    assert canonical(times) == canonical(case["times"])
     assert _controller_unroll_canonical(structured, len(flat["events"])) == canonical(flat)
 
 

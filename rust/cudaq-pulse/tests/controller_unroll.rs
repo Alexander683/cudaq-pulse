@@ -26,6 +26,37 @@ fn retained_nested_loops_and_branch_references_match_python() {
 }
 
 #[test]
+fn fractional_loop_periods_match_python_cycle_coordinates() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_fractional.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let mut program = fixture()["structured"].clone();
+        let outer = case["outer_delta"].as_f64().unwrap();
+        let inner = case["inner_delta"].as_f64().unwrap();
+        let loop_ = &mut program["events"][0];
+        if outer != 0.0 {
+            let original = loop_["period_cycles"].as_f64().unwrap();
+            loop_["period_cycles"] = json!(original + outer);
+        }
+        if inner != 0.0 {
+            let period = &mut loop_["body"][0]["period_cycles"];
+            *period = json!(period.as_f64().unwrap() + inner);
+        }
+        let expected = case["times"].as_array().unwrap();
+        let unrolled = unroll(&program, expected.len()).unwrap();
+        let times: Vec<_> = unrolled["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| json!([event["start_cycles"], event["end_cycles"]]))
+            .collect();
+        assert_eq!(&times, expected, "{outer} and {inner} cycle offsets");
+    }
+}
+
+#[test]
 fn phases_preserve_signed_zero_and_negative_pi() {
     let mut structured = fixture()["structured"].clone();
     let tone = &mut structured["events"][0]["body"][0]["body"][2]["tones"][0];
