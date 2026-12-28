@@ -1286,24 +1286,17 @@ impl<'a> Kernel<'a> {
             .filter(|hardware| hardware.has_relaxation())
             .map(|_| builder.physical_qudits().collect())
             .unwrap_or_default();
-        let line_qudits: Vec<_> = builder
-            .lines
-            .iter()
-            .filter_map(|line| match line.kind {
-                LineKind::Qudit(qudit, _, _) => Some(qudit),
-                _ => None,
-            })
-            .collect();
-        let program_qudits = if line_qudits.is_empty() {
-            ProgramQudits::Allocated(
-                builder
-                    .qudits
-                    .keys()
-                    .filter_map(|&(_, qudit)| (qudit >= 0).then_some(qudit))
-                    .collect(),
-            )
+        let line_qudits = builder.lines.iter().filter_map(|line| match line.kind {
+            LineKind::Qudit(qudit, _, _) => Some(qudit),
+            _ => None,
+        });
+        let count = line_qudits.clone().count();
+        let program_qudits = if count == 0 {
+            ProgramQudits::Allocated(builder.physical_qudits().collect())
         } else {
-            ProgramQudits::Lines(line_qudits.into())
+            let mut qudits = Vec::with_capacity(count);
+            qudits.extend(line_qudits);
+            ProgramQudits::Lines(qudits.into())
         };
         let has_selects = builder
             .sources
@@ -1429,6 +1422,26 @@ fn float_bits(number: f64) -> BuildResult<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_without_lines_keeps_compact_root_allocations() -> BuildResult<()> {
+        let target = Target::from_json(include_str!(
+            "../../../../tests/parity/targets/transmon_surface17.json"
+        ))
+        .unwrap();
+        let carriers = &target.carrier_ids()[..BULK_QUDIT_BINDINGS + 1];
+        let kernel = Kernel::new("allocated_only", &target, |builder| {
+            for &carrier in carriers {
+                builder.qudit(carrier)?;
+            }
+            Ok(())
+        })?;
+        match kernel.program_qudits {
+            ProgramQudits::Allocated(qudits) => assert_eq!(qudits.as_ref(), carriers),
+            ProgramQudits::Lines(_) => panic!("the kernel does not acquire lines"),
+        }
+        Ok(())
+    }
 
     #[test]
     fn compact_root_qudits_keep_identity_and_scoped_order() -> BuildResult<()> {
