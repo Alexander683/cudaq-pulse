@@ -16,7 +16,7 @@ use cudaq_pulse::{
 /// The caller must trust the native library and ensure that its `parity`
 /// symbol follows the host-call ABI and the wire slot bounds and lifetimes.
 pub unsafe fn native_parity(library: &Path, bits: [u8; 4]) -> Result<Vec<Value>, Error> {
-    let mut function = ClassicalFunction::new("parity", 0.0);
+    let mut function = ClassicalFunction::new("parity__4", 0.0);
     function.args = vec![ClassicalType::Bits(4)];
     function.results = vec![ClassicalType::Bits(1)];
 
