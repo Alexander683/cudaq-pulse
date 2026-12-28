@@ -163,7 +163,7 @@ jobs:
               curl --fail --silent --show-error --location --retry 3 \
                 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$llvm_key"
               fingerprint="$(gpg --batch --show-keys --with-colons "$llvm_key" |
-                awk -F: '$1 == "fpr" && !seen++ { print $10 }')"
+                awk -F: '$1 == "fpr" && !seen++ { print $10 }')" # codespell:ignore fpr
               test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
               gpg --batch --dearmor --output "$RUNNER_TEMP/cudaq-pulse-llvm.gpg" "$llvm_key"
               sudo install -m 0644 "$RUNNER_TEMP/cudaq-pulse-llvm.gpg" \

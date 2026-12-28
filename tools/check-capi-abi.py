@@ -76,9 +76,7 @@ def previous_file(base: str, path: Path) -> str | None:
 def c_test_calls() -> set[str]:
     # Exclude comments and literals, which commonly contain fixture names or
     # serialized program text. Only lit test sources supply C call coverage.
-    non_code = re.compile(
-        r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S
-    )
+    non_code = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
     calls: set[str] = set()
     for path in _TESTS.rglob("*.c"):
         source = path.read_text(encoding="utf-8")

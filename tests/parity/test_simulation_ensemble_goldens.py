@@ -93,9 +93,7 @@ def test_ensemble_matches_python(expected):
 
 def test_expectation_sweep_preserves_member_order_and_values():
     angles = np.array([case["angle"] for case in CASES])
-    sweep = pulse.simulate(
-        swept_expectations, SYSTEM.qudits[0], angles, levels=2, dt_ns=0.05
-    )
+    sweep = pulse.simulate(swept_expectations, SYSTEM.qudits[0], angles, levels=2, dt_ns=0.05)
     assert sweep.shape == angles.shape
     for result, case in zip(sweep, CASES, strict=True):
         density = np.array([complex(real, imag) for real, imag in case["density"]])

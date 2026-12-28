@@ -72,9 +72,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          STAGING_IDENTITY: ${{ vars.RUST_STAGING_COMMIT_AUTHOR }}
         run: |
           set -euo pipefail
-          identity='A.M. Santana <anthonys@nvidia.com>'
+          identity="${STAGING_IDENTITY:?Configure the Rust staging commit identity}"
           revisions="$(git rev-list "$BASE_SHA..$HEAD_SHA")"
           test -n "$revisions"
           for revision in $revisions; do

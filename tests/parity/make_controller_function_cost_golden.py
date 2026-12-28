@@ -334,9 +334,7 @@ def standalone_report():
     report = UsageReport(
         controllers=(ControllerUsage(0, "MeasuredBoard", (processor,)),),
         off_board=("archive_trace", "send_metrics"),
-        violations=(
-            "link 'telemetry' holds 4 requests at once; it has 2 slots: 2 requests over",
-        ),
+        violations=("link 'telemetry' holds 4 requests at once; it has 2 slots: 2 requests over",),
         exceeded=(LimitExceeded("link 'telemetry'", "slots", 4, 2, "requests"),),
         links=(LinkUsage("telemetry", 6, 4, 2, 48, 64, 256),),
     )

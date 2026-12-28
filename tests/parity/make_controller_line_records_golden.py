@@ -9,8 +9,8 @@ from pathlib import Path
 
 from cudaq_pulse import (
     CompilationError,
-    ControlSystem,
     Controller,
+    ControlSystem,
     InvalidValueError,
     QuantumSystem,
     QuantumSystemDefinitionError,

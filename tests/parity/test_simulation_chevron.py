@@ -26,4 +26,6 @@ def test_simulation_chevron_matches_python():
     )
     assert actual == expected
     with pytest.raises(ValueError):
-        pulse.SweepResult(members=[], shape=(len(actual["amplitudes"]), len(actual["detunings_hz"])))
+        pulse.SweepResult(
+            members=[], shape=(len(actual["amplitudes"]), len(actual["detunings_hz"]))
+        )

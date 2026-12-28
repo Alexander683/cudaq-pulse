@@ -143,8 +143,17 @@ def test_controller_detail_converts_probe_windows_and_their_weights():
     assert slow.clock_ghz == 0.5
     (window,) = slow.acquisitions
     assert window.probe in slow.events
-    assert (window.probe.line, window.probe.start_cycles, window.probe.duration_cycles) == (1, 8, 16)
-    assert (window.index, window.offset_cycles, window.window_start_cycles, window.window_cycles) == (
+    assert (window.probe.line, window.probe.start_cycles, window.probe.duration_cycles) == (
+        1,
+        8,
+        16,
+    )
+    assert (
+        window.index,
+        window.offset_cycles,
+        window.window_start_cycles,
+        window.window_cycles,
+    ) == (
         0,
         2,
         10,

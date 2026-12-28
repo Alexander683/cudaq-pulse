@@ -130,7 +130,7 @@ def measurement_circuit_data():
 def calibration_identity_data(shipped):
     inline = {
         "metadata": {
-            "β": ["quote \" slash \\ tab \t del \x7f rocket 🚀", None, True],
+            "β": ['quote " slash \\ tab \t del \x7f rocket 🚀', None, True],
             "large_integer": 2**90,
             "floats": [-0.0, 5e-324, 1e-7, 1e-4, 1e16],
         },

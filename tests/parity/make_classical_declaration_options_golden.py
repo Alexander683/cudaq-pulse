@@ -71,8 +71,9 @@ def public_declaration_case(system):
 
         @pulse.kernel
         def scheduled(q):
-            value = local.submit(argument).result()
-            remote.submit(value).result()
+            # This kernel is compiled in the same iteration as its declarations.
+            value = local.submit(argument).result()  # noqa: B023
+            remote.submit(value).result()  # noqa: B023
             drive(get_drive_line(q), square(20, 0.25))
 
         answer = local.submit(argument)

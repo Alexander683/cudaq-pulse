@@ -142,7 +142,7 @@ fn installed_and_file_controller_descriptions_match_python()
         installed.configuration().settings()?.version.as_deref(),
         Some("1")
     );
-    let unknown = ControllerDescription::from_name("reference.controler").unwrap_err();
+    let unknown = ControllerDescription::from_name("reference.controler").unwrap_err(); // codespell:ignore controler
     assert!(
         unknown
             .to_string()
