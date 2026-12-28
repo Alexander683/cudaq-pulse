@@ -3,7 +3,7 @@
 
 use cudaq_pulse::{
     CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event, EventKind,
-    EventLayout, PulseKind, Schedule, Target, compile, export::sample_waveform, kernel,
+    EventLayout, LoopMode, PulseKind, Schedule, Target, compile, export::sample_waveform, kernel,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -194,10 +194,10 @@ fn schedule_and_pulse_views_match_python() {
         let q = qudit(0)?;
         let mut d = drive_line(&q)?;
         let mut r = readout_line(&q)?;
-        for _ in 0..12 {
+        repeat(0..12, LoopMode::Recorded, {
             drive(&mut d, square(8, 0.3)?)?;
             shift_phase(d.tone(), 0.125)?;
-        }
+        })?;
         sync(&mut d, &mut r)?;
         readout(&mut r, square(16, 0.05)?)?;
     }
