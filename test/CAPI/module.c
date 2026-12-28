@@ -319,7 +319,13 @@ static void check_modules(void) {
   cqp_buffer_free(bytecode);
   read_ir(loaded);
   cqp_module_free(loaded);
-  cqp_module_free(second);
+  cqp_module original = second, placed = NULL;
+  assert(cqp_module_schedule_owned(&second, &schedule, &placed) == CQP_OK);
+  assert(second == original && placed == NULL);
+  cqp_schedule_options bad_policy = schedule;
+  bad_policy.policy = "unknown";
+  assert(cqp_module_schedule_owned(&second, &bad_policy, &placed) != CQP_OK);
+  assert(second == NULL && placed == NULL);
   cqp_module_free(first);
 }
 

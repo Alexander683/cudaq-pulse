@@ -238,9 +238,12 @@ fn load_entry(
     controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(Scheduled, ArgumentBindings), Error> {
     let target = &schedule_target.target;
-    let loaded = parsed
-        .load_function(options)
-        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+    let load_function = || {
+        parsed
+            .load_function(options)
+            .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))
+    };
+    let loaded = load_function()?;
     let given = options.values.iter().copied().collect::<BTreeMap<_, _>>();
     let arguments = loaded.loaded_arguments()?;
     let floats = argument_values(&arguments, |name| given.get(name).copied())?;
@@ -257,46 +260,38 @@ fn load_entry(
     let keep_placed = !target.calibration_definitions().is_empty()
         && !options.copy_called_functions
         && !has_line_delays;
-    let place_and_schedule = |module: &Module| -> Result<Option<Module>, Error> {
+    let place_and_schedule = |module: Module| -> Result<(Module, Option<Module>), Error> {
         module.apply_target(target, None, &used_links)?;
         if options.schedule.is_some() {
-            if keep_placed {
-                return module.schedule_with_placed(&schedule);
-            }
-            module.schedule(&schedule)?;
+            module.schedule_owned(&schedule, keep_placed)
+        } else {
+            Ok((module, None))
         }
-        Ok(None)
     };
     let drive = target.qudit_frequencies_hz();
     let readout = target.readout_frequencies_hz();
-    let scheduled = if arguments.is_empty() {
-        None
-    } else {
-        // Some retained values in a foreign call may still affect scheduling.
-        // Keep the concrete placement path for modules that need their values
-        // before the schedule passes can run.
-        loaded
-            .place_qudits(carriers, drive, readout)
-            .and_then(|symbolic| {
-                let placed = place_and_schedule(&symbolic)?;
-                Ok((symbolic, placed))
-            })
-            .ok()
-    };
-    let (module, symbolic, placed) = if let Some((symbolic, placed)) = scheduled {
-        (
-            symbolic.bind_values(&floats)?,
-            Some(Arc::new(symbolic)),
-            placed,
-        )
-    } else {
-        let concrete = if arguments.is_empty() {
-            loaded.place_qudits_owned(carriers, drive, readout)?
-        } else {
-            loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
-        };
-        let placed = place_and_schedule(&concrete)?;
+    let scheduled = loaded
+        .place_qudits_owned(carriers, drive, readout)
+        .and_then(place_and_schedule);
+    let (module, symbolic, placed) = if arguments.is_empty() {
+        let (concrete, placed) = scheduled?;
         (concrete, None, placed)
+    } else {
+        match scheduled {
+            Ok((symbolic, placed)) => (
+                symbolic.bind_values(&floats)?,
+                Some(Arc::new(symbolic)),
+                placed,
+            ),
+            Err(_) => {
+                // A retained value may affect scheduling through a foreign call.
+                // Retry with a fresh entry and bind it before scheduling.
+                let concrete =
+                    load_function()?.specialize_placed(&floats, &[], carriers, drive, readout)?;
+                let (concrete, placed) = place_and_schedule(concrete)?;
+                (concrete, None, placed)
+            }
+        }
     };
     verify_bound(
         &module,

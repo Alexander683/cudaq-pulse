@@ -1386,12 +1386,13 @@ bool canShareAmplitudeVerification(mlir::ModuleOp module) {
 
 void scheduleDefinitions(cqp_module_s &handle,
                          const cqp_schedule_options &options,
-                         cqp_module *placed) {
+                         cqp_module *placed, bool owned) {
   const auto &pending = handle.pendingDefinitions;
   if (handle.decoded.kernelCalls && !pending)
     throw Unsupported("definition calls require their resolved native callees");
   auto candidate =
-      mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
+      owned ? std::move(handle.decoded.module)
+            : mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
   // The loader has already resolved its references. Retiming places their
   // callees for the lengths in the loaded program.
   if (!pending || resolveDefinitionsIn(*candidate, pending->definitions, "main",
@@ -1656,7 +1657,7 @@ cqp_status cqp_module_lower_selects(cqp_module module, const char *const *kinds,
 static void scheduleModule(cqp_module module,
                            const cqp_schedule_options *options,
                            cqp_module *placed, bool keepPlaced,
-                           bool foldBoundValues = false) {
+                           bool foldBoundValues = false, bool owned = false) {
   if (keepPlaced)
     require(placed, "placed") = nullptr;
   auto &handle = require(module, "module");
@@ -1675,7 +1676,7 @@ static void scheduleModule(cqp_module module,
   if (handle.decoded.kernelCalls || hasLoadedEntry()) {
     if (foldBoundValues)
       throw InvalidValue("bind and schedule requires a packed entry");
-    scheduleDefinitions(handle, opts, placed);
+    scheduleDefinitions(handle, opts, placed, owned);
     return;
   }
   auto settings = schedulePipelineOptions(
@@ -1702,6 +1703,20 @@ cqp_status cqp_module_schedule_with_placed(cqp_module module,
                                            const cqp_schedule_options *options,
                                            cqp_module *placed) {
   return capi::protect([&] { scheduleModule(module, options, placed, true); });
+}
+
+cqp_status cqp_module_schedule_owned(cqp_module *module,
+                                     const cqp_schedule_options *options,
+                                     cqp_module *placed) {
+  return capi::protect([&] {
+    auto &result = require(module, "module");
+    auto owned = std::unique_ptr<cqp_module_s>(std::exchange(result, nullptr));
+    if (placed == module)
+      throw InvalidValue("placed must be a separate output slot");
+    scheduleModule(owned.get(), options, placed, placed != nullptr,
+                   /*foldBoundValues=*/false, /*owned=*/true);
+    result = owned.release();
+  });
 }
 
 cqp_status cqp_module_with_result_waits(cqp_module module,

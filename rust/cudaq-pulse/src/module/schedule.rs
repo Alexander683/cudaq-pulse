@@ -74,6 +74,16 @@ impl ScheduleOptions<'_> {
     }
 }
 
+fn check_schedule_status(status: sys::cqp_status) -> Result<(), Error> {
+    check_status(status).map_err(|error| match error {
+        Error::Native(error) => match error.scheduling_error_code() {
+            Some(code) => Error::Compilation { error, code },
+            None => Error::Native(error),
+        },
+        error => error,
+    })
+}
+
 /// The line on which a branch waits for a readout result.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ResultWaitLine {
@@ -346,43 +356,34 @@ impl Module {
 
     /// Schedule this module in place with the selected native policy.
     pub fn schedule(&self, options: &ScheduleOptions<'_>) -> Result<(), Error> {
-        self.schedule_native(options, false).map(|_| ())
+        let status = options.with_native(|raw_options| {
+            // SAFETY: The module, options and policy are live for the call.
+            unsafe { sys::cqp_module_schedule(self.raw.as_ptr(), raw_options) }
+        })?;
+        check_schedule_status(status)
     }
 
-    pub(crate) fn schedule_with_placed(
-        &self,
-        options: &ScheduleOptions<'_>,
-    ) -> Result<Option<Self>, Error> {
-        self.schedule_native(options, true)
-    }
-
-    fn schedule_native(
-        &self,
+    pub(crate) fn schedule_owned(
+        self,
         options: &ScheduleOptions<'_>,
         keep_placed: bool,
-    ) -> Result<Option<Self>, Error> {
-        let mut placed = ptr::null_mut();
-        // SAFETY: The module, options and C string remain live for the call.
-        // The optional output slot receives an independently owned snapshot.
-        let status = options.with_native(|raw_options| unsafe {
-            if keep_placed {
-                sys::cqp_module_schedule_with_placed(self.raw.as_ptr(), raw_options, &mut placed)
+    ) -> Result<(Self, Option<Self>), Error> {
+        options.with_native(|raw_options| {
+            let mut module = mem::ManuallyDrop::new(self).raw.as_ptr();
+            let mut placed = ptr::null_mut();
+            let snapshot = if keep_placed {
+                ptr::from_mut(&mut placed)
             } else {
-                sys::cqp_module_schedule(self.raw.as_ptr(), raw_options)
-            }
-        })?;
-        check_status(status).map_err(|error| match error {
-            Error::Native(error) => match error.scheduling_error_code() {
-                Some(code) => Error::Compilation { error, code },
-                None => Error::Native(error),
-            },
-            error => error,
-        })?;
-        if placed.is_null() {
-            Ok(None)
-        } else {
-            Self::from_raw(placed, "retain placed calibration calls").map(Some)
-        }
+                ptr::null_mut()
+            };
+            // SAFETY: The module is exclusively owned and the options and
+            // policy stay live. On failure the call frees the consumed module.
+            check_schedule_status(unsafe {
+                sys::cqp_module_schedule_owned(&mut module, raw_options, snapshot)
+            })?;
+            let placed = ptr::NonNull::new(placed).map(|raw| Self { raw });
+            Ok((Self::from_raw(module, "schedule owned module")?, placed))
+        })?
     }
 
     pub(crate) fn swap_placed(
