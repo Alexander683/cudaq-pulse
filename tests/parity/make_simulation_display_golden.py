@@ -9,9 +9,20 @@ from pathlib import Path
 
 import numpy as np
 from cudaq_pulse import SimulationResult, SweepResult
-from cudaq_pulse.runtime.simulate import Branch, Measurement
+from cudaq_pulse.runtime.simulate import Branch, CallRecord, Measurement
 
 GOLDEN = Path(__file__).with_name("simulation_display.json")
+
+
+def branch_display_cases():
+    ready = CallRecord("decode", "decode__3", -0.0, ([1], [-1.5j]), (9, [0.125]), True)
+    late = replace(ready, start_ns=4.0, answer=None, in_time=False)
+    return {
+        "branch without calls": str(Branch((0,), 1.0)),
+        "branch with calls": str(Branch((-1, 1), 0.125, (ready, late))),
+        "completed call": str(ready),
+        "late call": str(late),
+    }
 
 
 def display_fixture():
@@ -53,6 +64,7 @@ def display_fixture():
         "Sweep with multiple axes": grid,
     }
     return {
+        "branches": branch_display_cases(),
         "display": {name: str(value) for name, value in cases.items()},
         "sweep accessors": {
             "grid": sweep_accessors(grid),
