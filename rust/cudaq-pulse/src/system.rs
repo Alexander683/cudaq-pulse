@@ -130,6 +130,13 @@ pub enum SystemError {
     UnknownSystem(String),
     #[doc = include_str!("python_links/system/SystemError/Definition.md")]
     Definition(Vec<Problem>),
+    /// Definition problems with a caller-supplied summary.
+    DefinitionWithMessage {
+        /// Summary displayed before the individual problems.
+        message: String,
+        /// Validation problems in reporting order.
+        problems: Vec<Problem>,
+    },
     /// A quantum-system file contains malformed JSON or invalid definitions.
     FileDefinition(Box<FileDiagnostics>),
     /// The system could not be converted into a compile target.
@@ -139,11 +146,22 @@ pub enum SystemError {
 }
 
 impl SystemError {
+    /// Report definition problems with a custom summary.
+    /// An empty summary uses the standard problem count.
+    pub fn definition_with_message(message: impl Into<String>, problems: Vec<Problem>) -> Self {
+        let message = message.into();
+        if message.is_empty() {
+            Self::Definition(problems)
+        } else {
+            Self::DefinitionWithMessage { message, problems }
+        }
+    }
+
     /// Return the validation problems, or an empty slice for other errors.
     #[doc = include_str!("python_links/system/SystemError/problems.md")]
     pub fn problems(&self) -> &[Problem] {
         match self {
-            Self::Definition(problems) => problems,
+            Self::Definition(problems) | Self::DefinitionWithMessage { problems, .. } => problems,
             Self::FileDefinition(report) => report.problems(),
             _ => &[],
         }
@@ -207,6 +225,10 @@ impl fmt::Display for SystemError {
                 problems.len(),
                 problems.iter(),
             ),
+            Self::DefinitionWithMessage { message, problems } => {
+                f.write_str(message)?;
+                write_problem_lines(f, problems.len(), problems.iter())
+            }
             Self::FileDefinition(report) => report.fmt(f),
         }
     }
@@ -256,7 +278,8 @@ impl std::error::Error for SystemError {
             Self::NoProcessSystem
             | Self::InvalidType(_)
             | Self::UnknownSystem(_)
-            | Self::Definition(_) => None,
+            | Self::Definition(_)
+            | Self::DefinitionWithMessage { .. } => None,
         }
     }
 }

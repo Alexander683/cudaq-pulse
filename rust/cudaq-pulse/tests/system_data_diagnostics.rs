@@ -8,10 +8,33 @@ use std::{
     process::Command,
 };
 
-use cudaq_pulse::system::{QuantumSystem, SystemError};
+use cudaq_pulse::system::{Problem, ProblemKind, QuantumSystem, SystemError};
 use serde_json::{Value, json};
 
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
+
+#[test]
+fn definition_error_summary_matches_python() {
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["system_definition_message"];
+    let problem = Problem {
+        path: "readout.gain".into(),
+        kind: ProblemKind::Invalid,
+        message: "expected a positive gain".into(),
+        value: None,
+        fix: Some("use a gain above zero".into()),
+    };
+    for (name, message, problems) in [
+        ("custom", "invalid readout settings", vec![problem.clone()]),
+        ("default", "", vec![problem.clone()]),
+        ("summary_only", "invalid readout settings", Vec::new()),
+    ] {
+        let error = SystemError::definition_with_message(message, problems.clone());
+        assert_eq!(error.to_string(), expected[name].as_str().unwrap());
+        assert_eq!(error.problems(), problems);
+        assert!(error.location().is_none());
+    }
+}
 
 #[test]
 fn system_data_type_matches_python() {
