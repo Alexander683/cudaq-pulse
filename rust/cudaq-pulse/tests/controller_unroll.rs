@@ -133,6 +133,14 @@ fn whole_cycle_sample_tables_match_python() {
             "format /1 samples at a whole multiple of the program clock"
         ))
     ));
+    structured
+        .as_object_mut()
+        .unwrap()
+        .remove("sample_rate_ghz");
+    assert!(matches!(
+        unroll(&structured, 2),
+        Err(UnrollError::Invalid("missing sample rate"))
+    ));
 }
 
 #[test]

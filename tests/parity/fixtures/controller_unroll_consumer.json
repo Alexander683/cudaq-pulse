@@ -10,6 +10,9 @@
         "role": "drive",
         "qudits": [
           0
+        ],
+        "native_frequencies_hz": [
+          5000000000
         ]
       }
     ],
@@ -21,7 +24,12 @@
           "duration": 1.25,
           "amplitude": 0.125,
           "sigma": 0.5
-        }
+        },
+        "values": [
+          {
+            "const": 0.25
+          }
+        ]
       }
     ],
     "events": [
@@ -41,8 +49,8 @@
             "waveform": 0,
             "tones": [
               {
-                "frequency_hz": 5000000000.0,
-                "phase_rad": 0.0
+                "frequency_hz": 5000000000,
+                "phase_rad": 0
               }
             ],
             "tone": 3,
@@ -121,7 +129,8 @@
       {
         "line": 0,
         "role": "drive",
-        "qudit": 0
+        "qudit": 0,
+        "native_frequency_hz": 5000000000
       }
     ],
     "events": [
@@ -140,8 +149,8 @@
         "conditions": [],
         "waveform": null,
         "amplitude": null,
-        "frequency_hz": 5000000000.0,
-        "phase_rad": 0.0,
+        "frequency_hz": 5000000000,
+        "phase_rad": 0,
         "tone": 3,
         "frame_updates": [
           {
@@ -172,7 +181,12 @@
             "duration": 1.25,
             "amplitude": 0.125,
             "sigma": 0.5
-          }
+          },
+          "values": [
+            {
+              "const": 0.25
+            }
+          ]
         },
         "amplitude": {
           "re": 0.125,
@@ -196,8 +210,8 @@
         "conditions": [],
         "waveform": null,
         "amplitude": null,
-        "frequency_hz": 5000000000.0,
-        "phase_rad": 0.0,
+        "frequency_hz": 5000000000,
+        "phase_rad": 0,
         "tone": 3,
         "frame_updates": [
           {
@@ -228,7 +242,12 @@
             "duration": 1.25,
             "amplitude": 0.125,
             "sigma": 0.5
-          }
+          },
+          "values": [
+            {
+              "const": 0.25
+            }
+          ]
         },
         "amplitude": {
           "re": 0.125,

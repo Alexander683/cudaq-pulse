@@ -92,14 +92,13 @@ impl FlatLines {
                     row["qudits"] = json!(line.qudits);
                     row["max_concurrent_tones"] = json!(tones);
                 }
-                if wire.get("native_frequencies_hz").is_some() {
-                    let frequency =
-                        line.native_frequencies_hz
-                            .get(position)
-                            .ok_or(UnrollError::Invalid(
-                                "physical line is missing a native frequency",
-                            ))?;
-                    row["native_frequency_hz"] = json!(frequency);
+                if let Some(frequencies) = wire.get("native_frequencies_hz") {
+                    row["native_frequency_hz"] = frequencies
+                        .get(position)
+                        .ok_or(UnrollError::Invalid(
+                            "physical line is missing a native frequency",
+                        ))?
+                        .clone();
                 }
                 if lines.handles.insert((line.line, qudit), index).is_some() {
                     return Err(UnrollError::Invalid("physical line repeats a carrier"));

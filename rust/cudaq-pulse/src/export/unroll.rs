@@ -26,7 +26,7 @@ pub enum UnrollError {
     Invalid(&'static str),
     /// This kind of structured program is outside the standalone converter's scope.
     Unsupported(&'static str),
-    /// The typed controller reader rejected the input.
+    /// A controller document field could not be decoded.
     Decode(serde_json::Error),
     /// Expansion would exceed the requested number of output events.
     EventLimit(usize),
@@ -80,8 +80,16 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         .ok_or(UnrollError::Invalid("expected a controller document"))?;
     let decoded = Program::deserialize(program).map_err(UnrollError::Decode)?;
     let lines = FlatLines::new(&decoded, program)?;
-    let sample_rate = if program.get("samples").is_some() && !program["sample_rate_ghz"].is_null() {
-        let rate = program["sample_rate_ghz"]
+    let sample_rate = if source.contains_key("samples") {
+        source
+            .get("sample_rate_ghz")
+            .cloned()
+            .ok_or(UnrollError::Invalid("missing sample rate"))?
+    } else {
+        Value::Null
+    };
+    if !sample_rate.is_null() {
+        let rate = sample_rate
             .as_f64()
             .ok_or(UnrollError::Invalid("invalid sample rate"))?;
         let clock = program["clock_ghz"]
@@ -92,10 +100,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
                 "format /1 samples at a whole multiple of the program clock",
             ));
         }
-        program["sample_rate_ghz"].clone()
-    } else {
-        Value::Null
-    };
+    }
     let samples = program
         .get("samples")
         .filter(|samples| !samples.is_null())
@@ -751,12 +756,12 @@ impl<'a> Expansion<'a> {
                 .zip(&tone.phase_step_rad)
                 .filter_map(|(round, step)| step.map(|step| round.offset as f64 * step))
                 .sum::<f64>();
-            let phase = tone
-                .phase_rad
-                .map(|phase| stepped_phase(phase, steps))
-                .transpose()?;
-            flat["frequency_hz"] = json!(tone.frequency_hz);
-            flat["phase_rad"] = json!(phase);
+            let raw_tone = &wire["tones"][0];
+            flat["frequency_hz"] = raw_tone["frequency_hz"].clone();
+            flat["phase_rad"] = match tone.phase_rad {
+                Some(phase) if steps != 0.0 => json!(stepped_phase(phase, steps)?),
+                _ => raw_tone["phase_rad"].clone(),
+            };
             if event.kind == EventKind::ToneUpdate {
                 flat["op"] = wire["op"].clone();
                 flat["value"] = self.expression(&wire["value"])?;
