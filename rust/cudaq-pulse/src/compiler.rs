@@ -395,11 +395,12 @@ fn matches_call(key: &[ArgumentKey], arguments: &[Argument], carriers: &[i64]) -
             .all(|(key, &carrier)| *key == ArgumentKey::Carrier(carrier))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct ConcreteSchedule {
     module: Arc<Module>,
     callback_source: Option<Arc<Module>>,
     carriers: Option<Arc<[i64]>>,
+    shot_qudits: Option<Arc<[i64]>>,
 }
 
 #[derive(Debug)]
@@ -1402,6 +1403,7 @@ impl CompiledKernel {
             module: Arc::new(module),
             callback_source,
             carriers: Some(Arc::from(carriers)),
+            shot_qudits: self.specialized_shot_qudits(carriers),
         })
     }
 
@@ -1442,6 +1444,7 @@ impl CompiledKernel {
             module: Arc::new(module),
             callback_source: None,
             carriers: None,
+            shot_qudits: concrete.shot_qudits.clone(),
         })
     }
 
@@ -1621,10 +1624,9 @@ impl CompiledKernel {
             && matches_call(&key.0, arguments, carriers)
         {
             let binding_arguments = carriers.is_empty().then(|| Arc::clone(key));
-            let concrete = concrete.clone();
+            let scheduled = self.finish_specialization(concrete, binding_arguments);
             cache.hits = cache.hits.saturating_add(1);
-            drop(cache);
-            return Ok(self.finish_specialization(concrete, binding_arguments, carriers));
+            return Ok(scheduled);
         }
         self.lower_older_or_new(arguments, carriers, cache)
     }
@@ -1647,11 +1649,10 @@ impl CompiledKernel {
             let position = cache.calls.len() - index - 2;
             let entry = cache.calls.remove(position);
             let binding_arguments = carriers.is_empty().then(|| Arc::clone(&entry.0));
-            let concrete = entry.1.clone();
+            let scheduled = self.finish_specialization(&entry.1, binding_arguments);
             cache.calls.push(entry);
             cache.hits = cache.hits.saturating_add(1);
-            drop(cache);
-            return Ok(self.finish_specialization(concrete, binding_arguments, carriers));
+            return Ok(scheduled);
         }
         if let Some(slots) = &self.state.runtime_qudits {
             for (slot, carrier) in carriers.iter().copied().enumerate() {
@@ -1727,6 +1728,7 @@ impl CompiledKernel {
                 module: Arc::new(module),
                 callback_source,
                 carriers: (!carriers.is_empty()).then(|| Arc::from(carriers)),
+                shot_qudits: self.specialized_shot_qudits(carriers),
             }
         };
         cache.misses = cache.misses.saturating_add(1);
@@ -1736,22 +1738,29 @@ impl CompiledKernel {
         }
         let key = Arc::new(BindingKey(key));
         let binding_arguments = carriers.is_empty().then(|| Arc::clone(&key));
-        cache.calls.push((key, specialized.clone()));
-        drop(cache);
-        Ok(self.finish_specialization(specialized, binding_arguments, carriers))
+        let scheduled = self.finish_specialization(&specialized, binding_arguments);
+        cache.calls.push((key, specialized));
+        Ok(scheduled)
     }
 
-    #[inline]
+    fn specialized_shot_qudits(&self, carriers: &[i64]) -> Option<Arc<[i64]>> {
+        if carriers.is_empty() || !self.state.has_shot_relaxation {
+            return self.state.shot_qudits.clone();
+        }
+        let fixed = self.state.shot_qudits.as_deref().unwrap_or_default();
+        Some([fixed, carriers].concat().into())
+    }
+
+    #[inline(always)]
     fn finish_specialization(
         &self,
-        concrete: ConcreteSchedule,
+        concrete: &ConcreteSchedule,
         binding_arguments: Option<Arc<BindingKey>>,
-        carriers: &[i64],
     ) -> Scheduled {
         Scheduled {
-            module: concrete.module,
-            callback_source: concrete.callback_source,
-            carriers: concrete.carriers,
+            module: Arc::clone(&concrete.module),
+            callback_source: concrete.callback_source.clone(),
+            carriers: concrete.carriers.clone(),
             metrics: self.metrics,
             schedule: self.state.schedule,
             clock_ghz: self.state.clock_ghz,
@@ -1759,12 +1768,7 @@ impl CompiledKernel {
             target: Arc::clone(&self.call_target),
             cpu_only_model: self.state.cpu_only_model,
             system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
-            shot_qudits: if carriers.is_empty() || !self.state.has_shot_relaxation {
-                self.state.shot_qudits.clone()
-            } else {
-                let fixed = self.state.shot_qudits.as_deref().unwrap_or_default();
-                Some([fixed, carriers].concat().into())
-            },
+            shot_qudits: concrete.shot_qudits.clone(),
             loaded: None,
             binding_arguments,
         }
