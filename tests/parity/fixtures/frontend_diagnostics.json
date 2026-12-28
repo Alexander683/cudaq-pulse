@@ -116,6 +116,18 @@
       {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 100000, "value": 16, "bound": 64, "unit": "cycles", "cycle": 0}
     ]
   },
+  "pulse_length_bounds": {
+    "explicit": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 108 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
+      "line 1 (readout of qudit 0): the readout at 8 lasts 100 cycles; the controller plays none longer than 16 (Controller.max_pulse_cycles)"
+    ],
+    "configured": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 54 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
+      "line 1 (readout of qudit 0): the readout at 4 lasts 50 cycles; the controller plays none longer than 8 (Controller.max_pulse_cycles)"
+    ]
+  },
   "compile_duration_budget": {
     "kind": "TimingError",
     "code": "timing",

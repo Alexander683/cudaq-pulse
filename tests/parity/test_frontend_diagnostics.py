@@ -97,6 +97,37 @@ def test_explicit_minimum_pulse_check_matches_rolled_oracle():
     assert not pulse.controller.check(placed, limits=Controller(min_pulse_cycles=16))
 
 
+def bounded_pulse_kernel(system):
+    qudit = system.qudits[0]
+
+    @pulse.kernel
+    def bounded():
+        drive_line = get_drive_line(qudit)
+        readout_line = get_readout_line(qudit)
+        drive(drive_line, square(8, 0.1))
+        pulse.ops.sync(drive_line, readout_line)
+        readout(readout_line, square(100, 0.05))
+        pulse.ops.sync(drive_line, readout_line)
+        drive(drive_line, square(8, 0.1))
+
+    return bounded
+
+
+def test_pulse_length_bounds_oracle():
+    expected = EXPECTED["pulse_length_bounds"]
+    system = pulse.quantum_system("transmon_surface17")
+    bounded = bounded_pulse_kernel(system)
+    options = {"schedule": "asap", "passes": ()}
+    placed = pulse.compile(bounded, **options).lower()
+    limits = Controller(min_pulse_cycles=16, max_pulse_cycles=16)
+    assert list(pulse.controller.check(placed, limits=limits)) == expected["explicit"]
+    assert not pulse.controller.check(placed, limits=Controller(max_pulse_cycles=100))
+    own = Controller(clock_ghz=1.0, min_pulse_cycles=8, max_pulse_cycles=8)
+    with pytest.raises(pulse.controller.ControllerLimitError) as raised:
+        pulse.compile(bounded, control_system=ControlSystem(controllers=[own]), **options).lower()
+    assert list(raised.value.violations) == expected["configured"]
+
+
 def compile_duration_budget(system):
     @pulse.kernel(max_duration_cycles=100)
     def run(qudit: pulse.Qudit):

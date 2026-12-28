@@ -48,8 +48,11 @@ pub use usage::{
 };
 mod pulse_length;
 mod shot_display;
-pub(crate) use pulse_length::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events};
-pub use pulse_length::{MinimumPulseReport, MinimumPulseViolation, minimum_pulse_report};
+pub use pulse_length::{
+    MinimumPulseReport, MinimumPulseViolation, PulseLengthBound, PulseLengthReport,
+    PulseLengthViolation, minimum_pulse_report,
+};
+pub(crate) use pulse_length::{PulseLengthLimits, check_pulse_lengths, pulse_length_events};
 
 pub(crate) fn write_limit_error<'a>(
     f: &mut fmt::Formatter<'_>,

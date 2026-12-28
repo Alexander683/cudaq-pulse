@@ -496,6 +496,13 @@ pub enum Error {
         /// Counts and bounded diagnostics for minimum-pulse violations.
         minimum_pulses: controller::MinimumPulseReport,
     },
+    /// Controller violations and a bounded report for a pulse-length failure.
+    SummarizedPulseLengthLimits {
+        /// Controller violations outside the pulse-length report.
+        violations: Vec<String>,
+        /// The exact counts and sampled pulse-length diagnostics.
+        pulses: controller::PulseLengthReport,
+    },
     /// The backend supplied invalid native instruction counts.
     InvalidBackendInstructionCounts(String),
     /// The backend supplied invalid readout result timing.
@@ -674,6 +681,14 @@ impl fmt::Display for Error {
                 violations.iter().chain(&minimum_pulses.diagnostics),
                 (violations.len() as u64).saturating_add(minimum_pulses.violation_count),
             ),
+            Self::SummarizedPulseLengthLimits { violations, pulses } => {
+                controller::write_limit_error(
+                    f,
+                    pulses.exceeded.iter().any(|row| row.controller.is_some()),
+                    violations.iter().chain(&pulses.diagnostics),
+                    (violations.len() as u64).saturating_add(pulses.violation_count),
+                )
+            }
             Self::InvalidBackendInstructionCounts(reason)
             | Self::InvalidBackendResultTiming(reason) => f.write_str(reason),
             Self::BackendResultTiming { message, .. } => f.write_str(message),
@@ -825,9 +840,9 @@ impl Error {
                 ..
             } => ErrorKind::Timing,
             Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
-            Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
-                ErrorKind::ControllerLimit
-            }
+            Self::ControllerLimit { .. }
+            | Self::SummarizedControllerLimit { .. }
+            | Self::SummarizedPulseLengthLimits { .. } => ErrorKind::ControllerLimit,
             Self::ClassicalExecution(_)
             | Self::ClassicalHostFailure { .. }
             | Self::ClassicalResponseMismatch { .. }
@@ -865,9 +880,9 @@ impl Error {
                 error.error_code()
             }
             Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
-            Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
-                Some(ErrorCode::ControllerLimit)
-            }
+            Self::ControllerLimit { .. }
+            | Self::SummarizedControllerLimit { .. }
+            | Self::SummarizedPulseLengthLimits { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,
         }
         .filter(|code| *code != ErrorCode::None)

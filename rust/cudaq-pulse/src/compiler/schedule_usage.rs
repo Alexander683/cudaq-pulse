@@ -8,7 +8,9 @@ use serde_json::Value;
 use super::{Scheduled, check_schedule};
 use crate::{
     Detail, Error, ErrorKind, LineRole, Pulse, PulseKind, SiteKind, SiteLineRole,
-    controller::MinimumPulseViolation, export::shape_key, module::TargetControllerLimits,
+    controller::{PulseLengthReport, PulseLengthViolation},
+    export::shape_key,
+    module::TargetControllerLimits,
 };
 
 /// Diagnostics from checking an already placed schedule against controller limits.
@@ -19,13 +21,13 @@ pub struct ConfiguredControllerLimitReport {
     pub violations: Vec<String>,
     /// Total including violations omitted from a bounded sample.
     pub violation_count: u64,
-    pub(super) sampled_minimum_pulses: Vec<SampledMinimumPulses>,
+    pub(super) sampled_pulse_lengths: Vec<SampledPulseLengths>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SampledMinimumPulses {
+pub(super) struct SampledPulseLengths {
     pub(super) samples: Range<usize>,
-    pub(super) exceeded: Vec<MinimumPulseViolation>,
+    pub(super) exceeded: Vec<PulseLengthViolation>,
 }
 
 impl ConfiguredControllerLimitReport {
@@ -50,18 +52,11 @@ impl ConfiguredControllerLimitReport {
                 (violations, count)
             }
             Err(Error::SummarizedControllerLimit {
-                mut violations,
+                violations,
                 minimum_pulses,
-            }) => {
-                let count =
-                    (violations.len() as u64).saturating_add(minimum_pulses.violation_count);
-                let first = self.violations.len() + violations.len();
-                self.sampled_minimum_pulses.push(SampledMinimumPulses {
-                    samples: first..first + minimum_pulses.diagnostics.len(),
-                    exceeded: minimum_pulses.exceeded,
-                });
-                violations.extend(minimum_pulses.diagnostics);
-                (violations, count)
+            }) => self.record_sampled_pulse_lengths(violations, minimum_pulses.into()),
+            Err(Error::SummarizedPulseLengthLimits { violations, pulses }) => {
+                self.record_sampled_pulse_lengths(violations, pulses)
             }
             Err(error) if error.kind() == ErrorKind::ControllerLimit => {
                 (vec![error.to_string()], 1)
@@ -70,6 +65,21 @@ impl ConfiguredControllerLimitReport {
         };
         self.add(violations, count, program);
         Ok(())
+    }
+
+    fn record_sampled_pulse_lengths(
+        &mut self,
+        mut violations: Vec<String>,
+        pulses: PulseLengthReport,
+    ) -> (Vec<String>, u64) {
+        let count = (violations.len() as u64).saturating_add(pulses.violation_count);
+        let first = self.violations.len() + violations.len();
+        self.sampled_pulse_lengths.push(SampledPulseLengths {
+            samples: first..first + pulses.diagnostics.len(),
+            exceeded: pulses.exceeded,
+        });
+        violations.extend(pulses.diagnostics);
+        (violations, count)
     }
 }
 

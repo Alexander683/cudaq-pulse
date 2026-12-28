@@ -118,7 +118,7 @@ pub(super) fn exceeded(
 ) -> Vec<ScheduleLimitViolation> {
     let mut groups = Vec::new();
     let mut index = 0;
-    let mut samples = report.sampled_minimum_pulses.iter().peekable();
+    let mut samples = report.sampled_pulse_lengths.iter().peekable();
     while let Some(message) = report.violations.get(index) {
         if let Some(batch) = samples.peek()
             && batch.samples.start == index
@@ -127,10 +127,10 @@ pub(super) fn exceeded(
                 use ScheduleLimitValue::Count;
                 let mut entry = ScheduleLimitViolation::numeric(
                     row.controller.as_deref().unwrap_or(CONTROLLER),
-                    "min_pulse_cycles",
+                    row.bound.limit_name(),
                     "cycles",
-                    Count(row.shortest_cycles),
-                    Count(row.minimum_cycles),
+                    Count(row.duration_cycles),
+                    Count(row.bound.cycles()),
                 );
                 entry.line = Some(row.line);
                 entry.cycle = Some(row.first_cycle);
@@ -275,9 +275,18 @@ fn numeric_entry(
         return count("waveform_memory_samples", "samples", value, bound);
     }
     if let Some((pulse, value)) = measured.split_once(" lasts ") {
-        let bound = configured.strip_prefix("the controller plays none shorter than ")?;
+        let (limit, bound) = if let Some(bound) =
+            configured.strip_prefix("the controller plays none shorter than ")
+        {
+            ("min_pulse_cycles", bound)
+        } else {
+            (
+                "max_pulse_cycles",
+                configured.strip_prefix("the controller plays none longer than ")?,
+            )
+        };
         let cycle = pulse.rsplit_once(" at ")?.1.parse().ok()?;
-        let mut row = count("min_pulse_cycles", "cycles", value, bound)?;
+        let mut row = count(limit, "cycles", value, bound)?;
         row.cycle = Some(cycle);
         return Some(row);
     }

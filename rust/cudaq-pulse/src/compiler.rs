@@ -792,8 +792,8 @@ impl Scheduled {
         self.module.events(inline_limit)
     }
 
-    pub(crate) fn minimum_pulse_events(&self) -> Result<EventTable, Error> {
-        crate::controller::minimum_pulse_events(&self.module)
+    pub(crate) fn pulse_length_events(&self) -> Result<EventTable, Error> {
+        crate::controller::pulse_length_events(&self.module)
     }
 
     /// Read scheduled sites with the concrete phase and frequency updates.
