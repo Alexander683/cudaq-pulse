@@ -14,6 +14,7 @@ use cudaq_pulse_sys::packed_schema as packed;
 
 use crate::builder::ProgramQudits;
 use crate::controller::{ControllerUsage, FunctionCost, acquisition::AcquisitionTiming};
+use crate::formatting::PythonString;
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
@@ -464,7 +465,30 @@ struct CompiledBinding {
     arguments: Option<Arc<[ArgumentKey]>>,
 }
 
+impl fmt::Display for Scheduled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_display(f, &[])
+    }
+}
+
 impl Scheduled {
+    fn write_display(&self, f: &mut fmt::Formatter<'_>, parameters: &[&str]) -> fmt::Result {
+        write!(
+            f,
+            "<ScheduledKernel {} ops on {}",
+            self.metrics.op_count,
+            self.quantum_system_name()
+        )?;
+        if let Some((first, rest)) = parameters.split_first() {
+            write!(f, ", parameters=[{}", PythonString(first))?;
+            for name in rest {
+                write!(f, ", {}", PythonString(name))?;
+            }
+            f.write_str("]")?;
+        }
+        f.write_str(">")
+    }
+
     /// Physical carrier IDs in runtime qudit slot order.
     ///
     /// A program without runtime kernel qudits has an empty slice.

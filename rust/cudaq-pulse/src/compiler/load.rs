@@ -532,6 +532,12 @@ pub struct GenericSchedule<'a> {
     program: &'a Scheduled,
 }
 
+impl std::fmt::Display for GenericSchedule<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.program.write_display(f, &self.parameters())
+    }
+}
+
 impl GenericSchedule<'_> {
     /// Names of the values accepted by [`Self::bind`], in argument order.
     /// Values folded by the assembly loader are available through
