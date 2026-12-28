@@ -78,7 +78,8 @@ pub(crate) fn write_limit_error<'a>(
 /// Check an already placed schedule against the target or explicit controller limits.
 ///
 /// `None` uses the schedule's target configuration. Passing [`ControllerLimits`]
-/// instead checks its explicit native limits. For a split shot, each piece is
+/// instead checks its supplied limits across the placed schedule, including
+/// the total instruction count when limited. For a split shot, each piece is
 /// checked at its existing placement and its diagnostics are prefixed with its
 /// program index. Only violations known for the given placement are reported.
 pub fn check(

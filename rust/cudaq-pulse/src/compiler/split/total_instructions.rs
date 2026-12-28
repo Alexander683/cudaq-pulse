@@ -10,13 +10,27 @@ use num_bigint::BigUint;
 use serde_json::Value;
 
 use crate::{
-    Error, Scheduled,
+    Error, Module, Scheduled,
     export::LineRole,
     module::{InstructionEvent, InstructionKind},
 };
 
 pub(super) fn configured(limits: &Value) -> bool {
     !limits["max_instructions"].is_null()
+}
+
+pub(crate) fn check_total_instructions(
+    module: &Module,
+    most: u64,
+    runs_loops: bool,
+) -> Result<Option<String>, Error> {
+    if most == 0 {
+        return Err(Error::UnsupportedControllerReport(
+            "Controller.max_instructions must be a positive integer",
+        ));
+    }
+    let events = module.instruction_events()?;
+    Ok(violation(&events, |_| true, false, runs_loops, most.into()))
 }
 
 pub(super) fn violations(scheduled: &Scheduled) -> Result<Vec<String>, Error> {

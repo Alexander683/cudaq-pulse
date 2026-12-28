@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod total_instructions;
+pub(crate) use total_instructions::check_total_instructions;
 
 const END: i64 = 1 << 62;
 const MAX_BACKTRACK_WINDOWS: usize = 64;

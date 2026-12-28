@@ -316,6 +316,26 @@ fn controller_wide_instruction_limits_match_python() {
         assert_eq!(report.violation_count, 1, "{case}");
         let overridden = check(&placed, Some(&ControllerLimits::default())).unwrap();
         assert_eq!(overridden.violation_count, 0, "{case}");
+
+        let explicit = ControllerLimits {
+            max_instructions: Some(count - 1),
+            supports_loops: supports.is_empty(),
+            ..ControllerLimits::default()
+        };
+        let native = placed.check_limits(&explicit).unwrap();
+        assert_eq!(native.violations, violations, "{case}");
+        let report = check(&placed, Some(&explicit)).unwrap();
+        assert_eq!(report.violations, violations, "{case}");
+        assert_eq!(report.violation_count, 1, "{case}");
+        let fits = ControllerLimits {
+            max_instructions: Some(count),
+            ..explicit
+        };
+        assert_eq!(
+            check(&placed, Some(&fits)).unwrap().violation_count,
+            0,
+            "{case}"
+        );
     }
 }
 
@@ -354,6 +374,14 @@ fn controller_wide_instruction_limits_check_existing_pieces_in_shot_order() {
     .unwrap();
     let split = program.with_program_cuts(&[32, 64], &shot).unwrap();
     let report = check(&split, None).unwrap();
+    assert_eq!(report.violation_count, expected.len() as u64);
+    assert_eq!(report.violations, expected);
+    let explicit = ControllerLimits {
+        max_instructions: Some(3),
+        supports_loops: false,
+        ..ControllerLimits::default()
+    };
+    let report = check(&split, Some(&explicit)).unwrap();
     assert_eq!(report.violation_count, expected.len() as u64);
     assert_eq!(report.violations, expected);
 }
