@@ -27,6 +27,11 @@ mod reader;
 #[path = "system_target.rs"]
 mod target;
 
+pub(crate) use dressing::{
+    dressed_second_level, noise_coordinates, project_layout_anharmonicities,
+    project_layout_frequencies,
+};
+pub(crate) use reader::pair_text;
 pub(crate) use target::controller_ratio;
 
 pub use cat::{CatBuffer, CatModel};
@@ -1038,6 +1043,33 @@ impl QuantumSystem {
     #[doc = include_str!("python_links/system/QuantumSystem/residual_zz.md")]
     pub fn residual_zz(&self) -> &[ResidualZZ] {
         &self.residual_zz
+    }
+
+    pub(crate) fn simulation_interactions(&self) -> crate::target::SimulationInteractions {
+        use crate::target::SimulationFrequencyFrame;
+
+        let exchange = match self.model.kind {
+            Some(ModelKind::Oscillator | ModelKind::Transmon) => self
+                .couplings
+                .iter()
+                .map(|coupling| Coupling {
+                    qudits: coupling.qudits,
+                    strength_hz: coupling.strength_hz,
+                    calibrations: Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        crate::target::SimulationInteractions {
+            exchange,
+            residual_zz: self.residual_zz.clone(),
+            dressed_frames: self.dress,
+            reference: match self.qudits.values().next().map(|qudit| qudit.frequency) {
+                Some(Frequency::Offset(_)) => SimulationFrequencyFrame::SharedReference,
+                Some(Frequency::OwnCarrier) => SimulationFrequencyFrame::OwnCarrier,
+                _ => SimulationFrequencyFrame::Absolute,
+            },
+        }
     }
 
     /// Directed resonator shifts in system-file order.

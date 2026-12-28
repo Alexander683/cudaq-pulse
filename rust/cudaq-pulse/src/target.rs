@@ -219,6 +219,39 @@ struct WireTarget {
     derived_numeric: DerivedNumeric,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SimulationCarrierDefaults {
+    pub(crate) levels: usize,
+    pub(crate) thermal_population: f64,
+    pub(crate) t1_ns: Option<f64>,
+    pub(crate) t2_ns: Option<f64>,
+    pub(crate) t2_echo_ns: Option<f64>,
+    pub(crate) bare_frequency_hz: f64,
+    pub(crate) anharmonicity_hz: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationTransitionDecay {
+    pub(crate) t1: Value,
+    pub(crate) ramsey: Value,
+    pub(crate) echo: Value,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationInteractions {
+    pub(crate) exchange: Vec<crate::system::Coupling>,
+    pub(crate) residual_zz: Vec<crate::system::ResidualZZ>,
+    pub(crate) dressed_frames: bool,
+    pub(crate) reference: SimulationFrequencyFrame,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SimulationFrequencyFrame {
+    Absolute,
+    SharedReference,
+    OwnCarrier,
+}
+
 /// Compilation data exported by a quantum system.
 ///
 /// A target retains its versioned data and resolves derived frequencies for
@@ -979,14 +1012,54 @@ impl Target {
         self.system_readout_crosstalk = data;
     }
 
-    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<(usize, f64)> {
+    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<SimulationCarrierDefaults> {
         self.carrier_ids().binary_search(&carrier).ok()?;
         Some(
             self.shot_hardware
                 .as_ref()
                 .and_then(|hardware| hardware.simulation_defaults(carrier))
-                .unwrap_or((crate::system::ModelKind::Generic.default_levels(), 0.0)),
+                .unwrap_or(SimulationCarrierDefaults {
+                    levels: crate::system::ModelKind::Generic.default_levels(),
+                    thermal_population: 0.0,
+                    t1_ns: Some(0.0),
+                    t2_ns: Some(0.0),
+                    t2_echo_ns: None,
+                    bare_frequency_hz: self.qudit_frequencies_hz()[carrier as usize],
+                    anharmonicity_hz: 0.0,
+                }),
         )
+    }
+
+    pub(crate) fn simulation_transition_decay(
+        &self,
+        carrier: i64,
+    ) -> Option<&SimulationTransitionDecay> {
+        self.shot_hardware
+            .as_ref()?
+            .simulation_transition_decay(carrier)
+    }
+
+    pub(crate) fn simulation_interactions(&self) -> Option<&SimulationInteractions> {
+        self.shot_hardware
+            .as_ref()?
+            .simulation_interactions
+            .as_ref()
+    }
+
+    pub(crate) fn simulation_frequency_frame(&self) -> Option<SimulationFrequencyFrame> {
+        self.simulation_interactions()
+            .map(|model| model.reference)
+            .or_else(|| {
+                self.has_own_carrier()
+                    .then_some(SimulationFrequencyFrame::OwnCarrier)
+            })
+    }
+
+    pub(crate) fn simulation_readout(
+        &self,
+        carrier: i64,
+    ) -> Option<&crate::simulation::SystemReadout> {
+        self.shot_hardware.as_ref()?.simulation_readout(carrier)
     }
 
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {

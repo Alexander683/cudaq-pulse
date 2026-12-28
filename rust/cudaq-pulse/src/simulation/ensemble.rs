@@ -13,11 +13,13 @@ use super::{
     CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
     MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
+    coarse_step::{coarsest_timestep, default_timestep},
+    defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
 use crate::{
     Argument, ClassicalCallTiming, ClassicalIqCall, CompileError, CompiledKernel, Detail, Error,
-    Module, Scheduled, gpu::GpuRuntime, wire::Value,
+    Module, Scheduled, gpu::GpuRuntime, system::QuantumSystem, wire::Value,
 };
 
 mod display;
@@ -35,6 +37,16 @@ pub enum BranchCoverage {
     Sampled,
 }
 
+/// Calibration used to infer dephasing times from the target's quantum system.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Dephasing {
+    /// Use each qudit's Ramsey T2*.
+    #[default]
+    Ramsey,
+    /// Use each qudit's Hahn-echo T2.
+    HahnEcho,
+}
+
 /// The engine used to evolve between measurement or expectation stops.
 #[derive(Clone, Copy, Default)]
 pub enum SimulationBackend<'a> {
@@ -43,6 +55,45 @@ pub enum SimulationBackend<'a> {
     Cpu,
     /// Evolve through the CUDA-Q Pulse GPU runtime.
     Gpu(&'a GpuRuntime),
+}
+
+/// Assignment and in-window IQ relaxation used for simulated readouts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReadoutMode {
+    /// Report the measured level.
+    #[default]
+    Ideal,
+    /// Apply the target's assignment errors.
+    Model,
+    /// Apply assignment errors and include level changes during IQ integration.
+    ModelWithDecay,
+}
+
+/// Integration method used by the selected simulation backend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimulationIntegrator {
+    /// First-order Runge–Kutta on GPU.
+    Rk1,
+    /// Second-order Runge–Kutta on GPU.
+    Rk2,
+    /// Fourth-order Runge–Kutta on CPU or GPU.
+    Rk4,
+    /// Magnus integration on GPU.
+    Magnus,
+    /// Crank–Nicolson integration on GPU.
+    CrankNicolson,
+}
+
+impl SimulationIntegrator {
+    fn native_name(self) -> &'static str {
+        match self {
+            Self::Rk1 => "rk1",
+            Self::Rk2 => "rk2",
+            Self::Rk4 => "rk4",
+            Self::Magnus => "magnus",
+            Self::CrankNicolson => "crank_nicolson",
+        }
+    }
 }
 
 /// A carrier's probability of reporting each outcome for a given true level.
@@ -68,15 +119,26 @@ pub struct SimOptions<'a> {
     pub shots_count: Option<usize>,
     /// Optional maximum integration step in nanoseconds.
     pub dt_ns: Option<f64>,
+    /// Optional error budget for adaptive fixed-grid steps on small CPU registers.
+    pub accuracy: Option<f64>,
+    /// Select the target's Ramsey or Hahn-echo coherence calibration.
+    /// Explicit transverse coherence times take precedence.
+    pub dephasing: Dephasing,
+    /// Simulate with this system's physical parameters while retaining the compiled pulses.
+    pub quantum_system: Option<&'a QuantumSystem>,
     /// Seed for the Rust shot sampler.
     pub seed: Option<u64>,
     /// Select the exact ensemble or the paths drawn by the sampler.
     pub branches: BranchCoverage,
     /// Propagator to use for each interval.
     pub backend: SimulationBackend<'a>,
+    /// Integration method. Omit for the backend default of RK4.
+    pub integrator: Option<SimulationIntegrator>,
     /// Row-major operator matrices by the expectation number recorded by the builder.
     pub expectations: &'a [(i64, &'a [Complex64])],
-    /// Assignment errors applied after projection, by physical carrier.
+    /// Assignment and IQ relaxation model for readout.
+    pub readout: ReadoutMode,
+    /// Explicit assignment errors by physical carrier, applied after projection.
     pub readout_assignments: &'a [ReadoutAssignment<'a>],
     /// Callbacks for bounded classical calls at distinct submit sites on CPU.
     /// A bounded reply-driven wait can move pulses that have yet to start.
@@ -663,12 +725,17 @@ pub fn simulate_sweep<A: AsRef<[Argument]>>(
     arguments: impl IntoIterator<Item = A>,
     options: &SimOptions<'_>,
 ) -> Result<SweepResult, CompileError> {
+    validate_accuracy(options)?;
+    let options = SimOptions {
+        accuracy: None,
+        ..*options
+    };
     let rows = sweep_rows(shape, arguments)?;
     let members = rows
         .into_iter()
         .map(|args| {
             let scheduled = program.lower(args.as_ref())?;
-            Ok(simulate(&scheduled, options)?)
+            Ok(simulate(&scheduled, &options)?)
         })
         .collect::<Result<_, CompileError>>()?;
     Ok(SweepResult {
@@ -706,7 +773,7 @@ struct Operator<'a> {
     matrix: &'a [Complex64],
 }
 
-fn invalid(reason: impl Into<String>) -> Error {
+pub(super) fn invalid(reason: impl Into<String>) -> Error {
     Error::InvalidSimulationInput(reason.into())
 }
 
@@ -1441,63 +1508,6 @@ impl Sampler {
     }
 }
 
-pub(super) fn with_simulation_options<T>(
-    program: &Scheduled,
-    options: &SimOptions<'_>,
-    run: impl FnOnce(&SimOptions<'_>) -> Result<T, Error>,
-) -> Result<T, Error> {
-    let infer_modes = options.program.modes.is_empty();
-    if !infer_modes && !options.program.level_counts.is_empty() {
-        return run(options);
-    }
-    let scheduled_carriers;
-    let modes = if infer_modes {
-        scheduled_carriers = program.simulation_carriers()?;
-        scheduled_carriers.as_slice()
-    } else {
-        options.program.modes
-    };
-    let target = program.target();
-    let carrier_slots = target.qudit_frequencies_hz().len();
-    let infer_thermal = infer_modes && options.program.thermal_populations.is_empty();
-    let mut levels = vec![0; carrier_slots];
-    let mut thermal = if infer_thermal {
-        vec![0.0; carrier_slots]
-    } else {
-        Vec::new()
-    };
-    for &carrier in modes {
-        let (default_levels, default_thermal) =
-            target.simulation_defaults(carrier).ok_or_else(|| {
-                invalid(format!(
-                    "physical carrier {carrier} has no simulation model"
-                ))
-            })?;
-        let slot = carrier as usize;
-        levels[slot] = match options.program.level_counts.get(slot) {
-            Some(&count) if count != 0 => count,
-            _ => i64::try_from(default_levels)
-                .map_err(|_| invalid("the simulation level count exceeds the supported range"))?,
-        };
-        if infer_thermal {
-            thermal[slot] = default_thermal;
-        }
-    }
-    run(&SimOptions {
-        program: CpuProgramOptions {
-            modes,
-            level_counts: &levels,
-            thermal_populations: if infer_thermal {
-                &thermal
-            } else {
-                options.program.thermal_populations
-            },
-            ..options.program
-        },
-        ..*options
-    })
-}
-
 /// Evolve a scheduled program, following measurements and evaluating its expectations.
 ///
 /// Rust-recorded loops with host callbacks use a separate schedule with a
@@ -1507,21 +1517,64 @@ pub(super) fn with_simulation_options<T>(
 /// Leave the modes empty to use the program's physical carriers in increasing
 /// order. With inferred modes, missing or zero level counts use the target's
 /// model, and an unspecified initial state uses its thermal populations.
+/// Typed targets also supply scalar T1 and Ramsey T2*, measured exchange
+/// couplings and static ZZ terms when the corresponding options are empty.
+/// Transition-resolved decay and dephasing use local collapse operators.
 /// Targets loaded from compiler-only JSON supply two levels and zero thermal
 /// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
+    simulate_with_grid(program, options, true)
+}
+
+pub(super) fn simulate_with_grid(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+    adapt_large: bool,
+) -> Result<SimulationResult, Error> {
+    validate_accuracy(options)?;
+    if matches!(options.backend, SimulationBackend::Cpu)
+        && let Some(integrator) = options.integrator
+        && integrator != SimulationIntegrator::Rk4
+    {
+        return Err(invalid(format!(
+            "integrator='{}' is for backend='gpu': the CPU backend integrates with RK4; \
+             leave integrator out, or pass backend='gpu'",
+            integrator.native_name()
+        )));
+    }
     if options.shots_count == Some(0) {
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
-    with_simulation_options(program, options, |options| {
-        simulate_resolved(program, options)
+    let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
+    with_simulation_options(program, options, |program, options| {
+        simulate_resolved(program, options, infer_timestep, adapt_large)
     })
+}
+
+pub(super) fn validate_accuracy(options: &SimOptions<'_>) -> Result<(), Error> {
+    if let Some(accuracy) = options.accuracy {
+        if !accuracy.is_finite() || accuracy <= 0.0 {
+            return Err(invalid("accuracy must be a positive finite number"));
+        }
+        if options.dt_ns.is_some() {
+            return Err(invalid(
+                "simulate() got both dt_ns and accuracy: a step passed as dt_ns is the step; \
+                 pass one of them",
+            ));
+        }
+        if options.program.steps != 0 {
+            return Err(invalid("choose accuracy or a fixed step count"));
+        }
+    }
+    Ok(())
 }
 
 fn simulate_resolved(
     program: &Scheduled,
     options: &SimOptions<'_>,
+    infer_timestep: bool,
+    adapt_large: bool,
 ) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
@@ -1568,6 +1621,15 @@ fn simulate_resolved(
             return Err(invalid("classical host callbacks require CPU simulation"));
         }
     }
+    let integrated = if matches!(options.backend, SimulationBackend::Gpu(_)) {
+        options
+            .integrator
+            .map(|integrator| program.with_gpu_integrator(integrator.native_name()))
+            .transpose()?
+    } else {
+        None
+    };
+    let program = integrated.as_ref().unwrap_or(program);
     let assignments = assignment_tables(options.readout_assignments)?;
     let thermal = options.program.thermal_populations;
     if thermal
@@ -1666,6 +1728,31 @@ fn simulate_resolved(
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
+    let explicit_timestep = options.dt_ns;
+    // Explicit accuracy also uses a schedule grid on small CPU registers.
+    // Callers with explicit modes or coupling drives can let the native
+    // interval choose its own grid.
+    let cpu_accuracy = dimension <= 4
+        && options.accuracy.is_some()
+        && matches!(options.backend, SimulationBackend::Cpu);
+    let automatic_timestep = ((infer_timestep || cpu_accuracy)
+        && explicit_timestep.is_none()
+        && options.program.steps == 0
+        && options.program.flux_tunings.is_empty()
+        && options.program.two_photon_couplings.is_empty())
+    .then(|| {
+        default_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            program.is_neutral_atom_model(),
+        )
+    });
+    let options_with_timestep = SimOptions {
+        dt_ns: explicit_timestep.or(automatic_timestep),
+        ..*options
+    };
+    let options = &options_with_timestep;
     let adaptive_waits = has_classical
         && program
             .simulation_module()
@@ -1680,6 +1767,34 @@ fn simulate_resolved(
     if times.iter().any(|time| !time.is_finite()) || times[1] < times[0] {
         return Err(invalid("the simulation window must be finite and ordered"));
     }
+    let proportional_accuracy = options
+        .accuracy
+        .filter(|_| times[1] > times[0])
+        .map(|accuracy| accuracy / (times[1] - times[0]))
+        .filter(|accuracy| *accuracy > 0.0 && accuracy.is_finite());
+    let adapted = if !matches!(options.backend, SimulationBackend::Cpu) {
+        None
+    } else if dimension > 4 {
+        if adapt_large && automatic_timestep.is_some() {
+            Some(program.with_cpu_adaptive_grid(clock.recip())?)
+        } else {
+            None
+        }
+    } else if cpu_accuracy
+        && let Some(schedule_step) = automatic_timestep
+        && let Some(tolerance_per_ns) = proportional_accuracy
+    {
+        let maximum_step = coarsest_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            schedule_step,
+        );
+        Some(program.with_cpu_accuracy(tolerance_per_ns, maximum_step, clock.recip())?)
+    } else {
+        None
+    };
+    let program = adapted.as_ref().unwrap_or(program);
     let mut operators = stops
         .into_iter()
         .map(|stop| operator(stop, clock, &dims, options))
@@ -2124,17 +2239,23 @@ fn simulate_resolved(
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
-        coarse_step_warning: options
-            .dt_ns
-            .filter(|_| program.is_neutral_atom_model())
-            .and_then(|step| {
+        coarse_step_warning: explicit_timestep.and_then(|step| {
+            if program.is_neutral_atom_model() {
                 CoarseStepWarning::neutral_atom(
                     step,
                     clock,
                     options.program.modes,
                     options.program.residual_zz,
                 )
-            }),
+            } else {
+                CoarseStepWarning::oscillator(
+                    step,
+                    clock,
+                    &options.program,
+                    program.target().qudit_frequencies_hz(),
+                )
+            }
+        }),
     })
 }
 

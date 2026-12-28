@@ -13,16 +13,20 @@ use crate::{
     system::{Coupling, ResidualZZ},
 };
 
+mod alternate_system;
 mod cat;
 mod classical;
 mod coarse_step;
 mod code_state;
 mod crosstalk;
+mod defaults;
 mod ensemble;
 mod gate_frames;
 mod gate_result;
 mod iq;
 mod qubit_gate;
+mod readout_model;
+mod transition_decay;
 mod two_qubit_gate;
 
 pub use cat::{TwoPhotonCoupling, eliminated_cat_jump};
@@ -38,20 +42,23 @@ pub(crate) use crosstalk::readout_crosstalk_attributes;
 pub(crate) use ensemble::Sampler;
 
 pub use ensemble::{
-    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, ExpectationStatistics,
-    ExpectationWeight, Measurement, ReadoutAssignment, SimOptions, SimulationBackend,
-    SimulationResult, SweepResult, simulate, simulate_sweep,
+    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Dephasing,
+    ExpectationStatistics, ExpectationWeight, Measurement, ReadoutAssignment, ReadoutMode,
+    SimOptions, SimulationBackend, SimulationIntegrator, SimulationResult, SweepResult, simulate,
+    simulate_sweep,
 };
 pub use gate_frames::gate_reference_turns;
 pub use gate_result::{
     GateMetricsResult, GateMetricsSweep, GateUnitary, simulate_for_gate_metrics,
     simulate_sweep_for_gate_metrics,
 };
+pub(crate) use iq::SystemReceiver;
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,
 };
 pub use qubit_gate::{QubitGateMetrics, qubit_gate_metrics};
+pub(crate) use readout_model::SystemReadout;
 pub use two_qubit_gate::{TwoQubitGateMetrics, two_qubit_gate_metrics};
 
 /// A complex-valued element of a density matrix or operator.
@@ -201,8 +208,10 @@ pub struct CpuProgramOptions<'a> {
     /// Optional per-carrier anharmonicities indexed by physical ID.
     pub anharmonicity_hz: &'a [f64],
     /// Optional energy relaxation times in nanoseconds, indexed by physical ID.
+    /// Specify zero to disable a carrier's target relaxation.
     pub t1_ns: &'a [f64],
     /// Optional transverse coherence times in nanoseconds, indexed by physical ID.
+    /// Specify zero to disable a carrier's target pure dephasing.
     pub t2_ns: &'a [f64],
     /// Optional equilibrium excited-state probabilities indexed by physical ID.
     pub thermal_populations: &'a [f64],

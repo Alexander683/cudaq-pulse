@@ -540,6 +540,19 @@ impl Scheduled {
         self.target.uses_float_duration
     }
 
+    pub(crate) fn with_simulation_target(&self, target: &Target) -> Result<Self, Error> {
+        let mut program = self.with_simulation_attributes(
+            "{pulse.quantum_system = #pulse.quantum_system<>, \
+              pulse.thermal_populations = array<f64>, pulse.collapse_operators = array<f64>, \
+              pulse.operator_terms = array<f64>, pulse.coupling_pairs = array<i64>, \
+              pulse.coupling_strength_hz = array<f64>, pulse.crosstalk_pairs = array<i64>, \
+              pulse.crosstalk_chi_hz = array<f64>, pulse.readout_resonators = array<f64>}",
+        )?;
+        program.cpu_only_model = target.cpu_only_model();
+        program.system_readout_crosstalk = target.system_readout_crosstalk();
+        Ok(program)
+    }
+
     /// The output fine delay in nanoseconds by line role and physical carrier.
     ///
     /// A declared delay that resolves to whole cycles has a zero entry. Returns
@@ -753,6 +766,32 @@ impl Scheduled {
         self.cpu_only_model == Some("NeutralAtomModel")
     }
 
+    pub(crate) fn with_gpu_integrator(&self, integrator: &str) -> Result<Self, Error> {
+        let attributes = format!("{{qop.integrator = \"{integrator}\"}}");
+        let mut copy = self.with_simulation_attributes(&attributes)?;
+        copy.system_readout_crosstalk = self.system_readout_crosstalk.clone();
+        Ok(copy)
+    }
+
+    pub(crate) fn with_cpu_accuracy(
+        &self,
+        tolerance_per_ns: f64,
+        maximum_step_ns: f64,
+        cycle_ns: f64,
+    ) -> Result<Self, Error> {
+        self.with_simulation_attributes(&format!(
+            "{{qop.cpu_tolerance_per_ns = {tolerance_per_ns:.17e} : f64, \
+              qop.cpu_maximum_step_ns = {maximum_step_ns:.17e} : f64, \
+              qop.cpu_cycle_ns = {cycle_ns:.17e} : f64}}"
+        ))
+    }
+
+    pub(crate) fn with_cpu_adaptive_grid(&self, cycle_ns: f64) -> Result<Self, Error> {
+        self.with_simulation_attributes(&format!(
+            "{{qop.cpu_adaptive_cycle_ns = {cycle_ns:.17e} : f64}}"
+        ))
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,
@@ -866,7 +905,7 @@ impl Scheduled {
         shifts: &[crate::simulation::ReadoutCrosstalk<'_>],
     ) -> Result<Self, Error> {
         let attributes = crate::simulation::readout_crosstalk_attributes(shifts)?;
-        let mut copy = self.with_crosstalk_attributes(&attributes)?;
+        let mut copy = self.with_simulation_attributes(&attributes)?;
         copy.loaded = None;
         Ok(copy)
     }
@@ -880,11 +919,11 @@ impl Scheduled {
         };
         model
             .simulation_attributes(&self.module, modes)?
-            .map(|attributes| self.with_crosstalk_attributes(&attributes))
+            .map(|attributes| self.with_simulation_attributes(&attributes))
             .transpose()
     }
 
-    fn with_crosstalk_attributes(&self, attributes: &str) -> Result<Self, Error> {
+    fn with_simulation_attributes(&self, attributes: &str) -> Result<Self, Error> {
         let module = Module::read(&self.serialize()?, &crate::ReadOptions::default())?;
         module.set_attributes(attributes)?;
         let mut copy = self.clone();
