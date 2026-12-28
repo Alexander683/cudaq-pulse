@@ -9,6 +9,12 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 
+from . import (
+    make_amplified_iq_golden,
+    make_relaxing_iq_golden,
+    make_square_iq_golden,
+    make_weighted_iq_golden,
+)
 from .make_simulation_display_golden import GOLDEN as DISPLAY_GOLDEN
 from .make_simulation_display_golden import display_fixture
 from .make_simulation_ensemble_goldens import (
@@ -30,6 +36,41 @@ from .make_simulation_ensemble_goldens import (
 )
 
 CASES = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
+IQ_CASES = (
+    (make_square_iq_golden.GOLDEN, make_square_iq_golden.fixture),
+    (make_weighted_iq_golden.GOLDEN, make_weighted_iq_golden.fixture),
+    (make_amplified_iq_golden.GOLDEN, make_amplified_iq_golden.fixture),
+    (make_relaxing_iq_golden.GOLDEN, make_relaxing_iq_golden.fixture),
+    (make_relaxing_iq_golden.QUTRIT_GOLDEN, make_relaxing_iq_golden.qutrit_fixture),
+    (make_relaxing_iq_golden.TRANSITION_GOLDEN, make_relaxing_iq_golden.transition_fixture),
+)
+
+
+def _assert_iq_reference(actual, expected, path=()):
+    assert type(actual) is type(expected), path
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys(), path
+        for key, value in expected.items():
+            _assert_iq_reference(actual[key], value, (*path, key))
+    elif isinstance(expected, list):
+        assert len(actual) == len(expected), path
+        for index, (value, reference) in enumerate(zip(actual, expected, strict=True)):
+            _assert_iq_reference(value, reference, (*path, index))
+    elif isinstance(expected, float) and any(
+        key in path for key in ("mean", "variance", "fourth", "probability_by_level")
+    ):
+        # Only computed statistics permit platform-level floating-point drift.
+        assert actual == pytest.approx(expected, rel=1e-10, abs=1e-12), path
+    else:
+        assert actual == expected, path
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize(("path", "regenerate"), IQ_CASES, ids=[path.stem for path, _ in IQ_CASES])
+def test_simulation_iq_matches_python(path, regenerate):
+    expected = json.loads(path.read_bytes())
+    actual = json.loads(json.dumps(regenerate(), allow_nan=False))
+    _assert_iq_reference(actual, expected)
 
 
 @pytest.mark.level0
