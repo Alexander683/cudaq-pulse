@@ -837,6 +837,7 @@ pub(super) fn sweep_rows<A>(
 }
 
 /// Specialize and simulate each argument row using one compiled kernel.
+#[doc = include_str!("../python_links/simulation/simulate_sweep.md")]
 pub fn simulate_sweep<A: AsRef<[Argument]>>(
     program: &CompiledKernel,
     shape: &[usize],

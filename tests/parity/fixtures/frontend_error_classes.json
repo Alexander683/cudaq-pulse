@@ -448,6 +448,12 @@
     ]
   },
   "cudaq_pulse.runtime.simulate._UnbatchedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::simulate_sweep",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::expectation_stops_and_readout_match_the_python_ensemble"
+      }
+    ]
   }
 }
