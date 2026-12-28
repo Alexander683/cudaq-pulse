@@ -49,7 +49,7 @@ pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
 pub(crate) use split::has_limits as has_instruction_limits;
 pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
-pub use timings::CompileTimings;
+pub use timings::{CompileReport, CompileTimings};
 
 /// The native scheduling policy used to place the program's operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -138,6 +138,7 @@ impl Pass {
 }
 
 /// Optimization passes selected by the default [`CompileOptions`].
+#[doc = include_str!("python_links/compiler/DEFAULT_PASSES.md")]
 pub const DEFAULT_PASSES: &[Pass] = &[
     Pass::Verify,
     Pass::FoldConstants,

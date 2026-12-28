@@ -429,6 +429,8 @@ fn compile_timings_capture_each_concrete_stage_and_survive_lowering() {
         assert_eq!(call.compile_timings(), timings);
         assert_eq!(program.quantum_system_name(), system.name());
         assert_eq!(call.quantum_system_name(), system.name());
+        assert_eq!(call.compile_report(), program.compile_report());
+        assert_eq!(call.compile_report().counts.op_count, 3);
     }
 }
 

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
-use crate::{CompiledKernel, Scheduled};
+use crate::{CompileMetrics, CompiledKernel, Scheduled};
 
 /// Elapsed time of the stages executed during Rust kernel compilation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -43,6 +43,40 @@ impl CompileTimings {
     }
 }
 
+/// Size, target, and stage timings for one Rust compilation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompileReport<'a> {
+    /// Operation and parameter counts.
+    pub counts: CompileMetrics,
+    /// Elapsed time of the compilation stages.
+    pub timings: &'a CompileTimings,
+    /// Quantum system name, or an empty string for an unnamed target document.
+    pub quantum_system: &'a str,
+}
+
+impl fmt::Display for CompileReport<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let plural = if self.counts.op_count == 1 {
+            "op"
+        } else {
+            "ops"
+        };
+        write!(f, "<CompileMetrics {} {plural}", self.counts.op_count)?;
+        if !self.quantum_system.is_empty() {
+            write!(f, " on {}", self.quantum_system)?;
+        }
+        write!(
+            f,
+            ", {:.2} ms: trace {:.2}, ffi {:.2}, passes {:.2}, schedule {:.2}>",
+            self.timings.total_ms(),
+            self.timings.trace_ms(),
+            self.timings.ffi_ms(),
+            self.timings.passes_ms(),
+            self.timings.schedule_ms()
+        )
+    }
+}
+
 impl CompiledKernel {
     /// Read the timing recorded during compilation. Lowering a call preserves
     /// these measurements.
@@ -54,6 +88,15 @@ impl CompiledKernel {
     /// document without a system object has an empty name.
     pub fn quantum_system_name(&self) -> &str {
         self.state.target.target.system_name()
+    }
+
+    /// The compile counts, target name and timing measurements together.
+    pub fn compile_report(&self) -> CompileReport<'_> {
+        CompileReport {
+            counts: self.metrics(),
+            timings: self.compile_timings(),
+            quantum_system: self.quantum_system_name(),
+        }
     }
 }
 
@@ -67,5 +110,14 @@ impl Scheduled {
     /// Name of the quantum system used to compile or load this program.
     pub fn quantum_system_name(&self) -> &str {
         self.target().system_name()
+    }
+
+    /// The original compilation report of this call.
+    pub fn compile_report(&self) -> CompileReport<'_> {
+        CompileReport {
+            counts: self.metrics(),
+            timings: self.compile_timings(),
+            quantum_system: self.quantum_system_name(),
+        }
     }
 }
