@@ -6,7 +6,7 @@ use std::{
     fmt::Write,
     fs,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use blake2::{Blake2b, Digest, digest::consts::U16};
@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Calibration, Coupling, PhysicalQudit, Problem, ProblemKind, SystemError, dressing,
-    tuning::{ChargeCoupledPair, TransmonCircuit},
+    tuning::{ChargeCoupledPair, FluxTuning, TransmonCircuit},
 };
 
 /// A run selected from a calibration document and its published values.
@@ -217,11 +217,41 @@ impl MeasurementCalibration {
         self.document["qudits"][qudit]["flux_quanta_capable"].as_bool() == Some(true)
     }
 
-    pub(super) fn replaces_tuning(&self, qudit: &str) -> bool {
+    fn replaces_tuning(&self, qudit: &str) -> bool {
         let gates = &self.document["single_qubit_gates"];
         self.has_flux_qudit(qudit)
-            || gates["x"].get(qudit).is_some()
-            || gates["x12"].get(qudit).is_some()
+            || (!self.document["qudits"][qudit].is_null()
+                && (gates["x"].get(qudit).is_some() || gates["x12"].get(qudit).is_some()))
+    }
+
+    pub(super) fn is_shipped(&self) -> bool {
+        self.shipped
+    }
+
+    fn flux_tuning(&self, label: &str) -> Result<FluxTuning, SystemError> {
+        let circuit = self.circuit_parameters(label)?;
+        let name = if self.shipped {
+            format!("{} calibration", self.name)
+        } else {
+            "calibration".into()
+        };
+        FluxTuning::new(
+            circuit.ec_hz,
+            circuit.ej_max_hz,
+            circuit.asymmetry,
+            self.idle_flux(label)?,
+            format!("{name}, qudits.{label}: ec, ej_max, asymmetry_d, sweet_spot_idle"),
+        )
+        .map_err(|error| invalid("calibration", error.to_string()))
+    }
+
+    pub(super) fn fitted_charge_coupling(&self, a: &str, b: &str) -> Option<f64> {
+        if !self.has_flux_qudit(a) || !self.has_flux_qudit(b) {
+            return None;
+        }
+        self.charge_coupling(a, b)
+            .or_else(|_| self.charge_coupling(b, a))
+            .ok()
     }
 
     fn circuit_parameters(&self, qudit: &str) -> Result<Circuit, SystemError> {
@@ -668,6 +698,8 @@ pub(super) struct SourceCalibration {
     pub calibration: MeasurementCalibration,
     pub qudits: BTreeMap<i64, PhysicalQudit>,
     pub couplings: Vec<Coupling>,
+    // Pulse-only calibration drops an inherited circuit for the same qudit.
+    pub tunings: BTreeMap<i64, Option<FluxTuning>>,
 }
 
 impl SourceCalibration {
@@ -676,19 +708,51 @@ impl SourceCalibration {
         qudits: &mut BTreeMap<i64, PhysicalQudit>,
         couplings: &mut [Coupling],
     ) -> Result<Self, SystemError> {
-        let source = Self {
+        let mut source = Self {
             calibration,
             qudits: qudits.clone(),
             couplings: couplings.to_vec(),
+            tunings: BTreeMap::new(),
         };
-        for qudit in qudits.values_mut() {
-            source.calibration.apply_qudit(qudit)?;
+        for (&carrier, qudit) in &mut *qudits {
+            let calibration = &source.calibration;
+            calibration.apply_qudit(qudit)?;
+            if calibration.replaces_tuning(&qudit.label) {
+                let tuning = calibration
+                    .has_flux_qudit(&qudit.label)
+                    .then(|| calibration.flux_tuning(&qudit.label))
+                    .transpose()?;
+                source.tunings.insert(carrier, tuning);
+            }
         }
         for coupling in couplings {
             source.calibration.apply_coupling(qudits, coupling)?;
         }
         Ok(source)
     }
+}
+
+pub(super) fn surface17_measurement() -> &'static MeasurementCalibration {
+    static CALIBRATION: LazyLock<MeasurementCalibration> = LazyLock::new(|| {
+        MeasurementCalibration::load(None, None).expect("shipped Surface17 calibration is valid")
+    });
+    &CALIBRATION
+}
+
+pub(super) fn surface17_flux_tuning(label: &str) -> Option<&'static FluxTuning> {
+    static TUNINGS: LazyLock<BTreeMap<&'static str, FluxTuning>> = LazyLock::new(|| {
+        let calibration = surface17_measurement();
+        calibration
+            .flux_qudits()
+            .map(|label| {
+                let tuning = calibration
+                    .flux_tuning(label)
+                    .expect("shipped Surface17 tuning is valid");
+                (label, tuning)
+            })
+            .collect()
+    });
+    TUNINGS.get(label)
 }
 
 fn pair_names(pair: &str) -> Result<(&str, &str), SystemError> {

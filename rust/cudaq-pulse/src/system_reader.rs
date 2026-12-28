@@ -2231,12 +2231,20 @@ pub(super) fn read_with_backends(
     input: &Value,
     backend_given: &dyn Fn(&str, &str) -> bool,
 ) -> Result<QuantumSystem, SystemError> {
-    read_definition(input, None, backend_given)
+    read_definition(input, None, None, backend_given)
+}
+
+pub(super) fn read_with_measurement(
+    input: &Value,
+    measurement: &MeasurementCalibration,
+) -> Result<QuantumSystem, SystemError> {
+    read_definition(input, None, Some(measurement), &|_, _| false)
 }
 
 fn read_definition(
     input: &Value,
     preset: Option<CompileData>,
+    measurement: Option<&MeasurementCalibration>,
     backend_given: &dyn Fn(&str, &str) -> bool,
 ) -> Result<QuantumSystem, SystemError> {
     let mut reader = Reader::default();
@@ -2307,7 +2315,9 @@ fn read_definition(
                     system.written_by = Some(writer.to_owned());
                 }
                 for key in ["calibration", "measurement_run"] {
-                    if fields.get(key).is_some_and(|value| !value.is_null()) {
+                    if fields.get(key).is_some_and(|value| !value.is_null())
+                        || (key == "calibration" && measurement.is_some())
+                    {
                         reader.invalid(key, "set calibration overrides in the registered factory");
                     }
                 }
@@ -2358,6 +2368,7 @@ fn read_definition(
                         layout_explicit: layout.is_some(),
                         calibration,
                     }),
+                    measurement,
                     backend_given,
                 );
             }
@@ -2530,7 +2541,11 @@ fn read_definition(
         return Err(SystemError::Definition(reader.problems));
     }
     check_definitions(&definitions, clock_ghz)?;
-    let source_calibration = MeasurementCalibration::for_system(fields)?
+    let measurement = match measurement {
+        Some(calibration) => Some(calibration.clone()),
+        None => MeasurementCalibration::for_system(fields)?,
+    };
+    let source_calibration = measurement
         .map(|calibration| SourceCalibration::apply(calibration, &mut qudits, &mut couplings))
         .transpose()?
         .map(Arc::new);

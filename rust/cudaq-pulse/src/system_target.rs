@@ -1021,8 +1021,7 @@ pub(super) fn registered_measurements(
             };
             qudit
                 .as_i64()
-                .and_then(|id| system.qudit(id))
-                .is_none_or(|physical| !source.calibration.replaces_tuning(&physical.label))
+                .is_none_or(|id| !source.tunings.contains_key(&id))
         });
         for line in measured_couplings(system) {
             if !lines
@@ -1057,12 +1056,9 @@ pub(super) fn registered_measurements(
 }
 
 fn measured_couplings(system: &QuantumSystem) -> Vec<Value> {
-    let calibration = system.measurement_calibration();
     let mut reached = BTreeSet::new();
-    for (&qudit, physical) in system.qudits() {
-        if system.tuning_curves.qudits.contains_key(&qudit)
-            || calibration.is_some_and(|calibration| calibration.has_flux_qudit(&physical.label))
-        {
+    for &qudit in system.qudits().keys() {
+        if system.has_qudit_tuning(qudit) {
             reached.insert(vec![qudit]);
         }
     }
@@ -1105,15 +1101,7 @@ fn coupling_lines(system: &QuantumSystem, controls: &Value) -> Result<Vec<Value>
             let line = line.map_err(|error| fail(&path, &error.to_string()))?;
             let options = line.options();
             let reached = match line.qudits() {
-                [qudit] => {
-                    system.tuning_curves.qudits.contains_key(qudit)
-                        || system
-                            .measurement_calibration()
-                            .zip(system.qudit(*qudit))
-                            .is_some_and(|(calibration, physical)| {
-                                calibration.has_flux_qudit(&physical.label)
-                            })
-                }
+                [qudit] => system.has_qudit_tuning(*qudit),
                 [a, b] => system.coupling_control(*a, *b).is_some(),
                 _ => false,
             };

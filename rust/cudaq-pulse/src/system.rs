@@ -58,6 +58,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
+pub use transmon::{Surface17Calibration, transmon_surface17};
 
 use crate::{
     Error,
@@ -1186,10 +1187,33 @@ impl QuantumSystem {
 
     /// Circuit model for a flux-tunable physical qudit.
     pub fn qudit_flux_tuning(&self, carrier: i64) -> Option<&tuning::FluxTuning> {
-        match self.tuning_curves.qudits.get(&carrier)? {
-            tuning::QuditTuning::Flux(flux) => Some(flux),
-            tuning::QuditTuning::Table(_) => None,
+        if let Some(tuning) = self.tuning_curves.qudits.get(&carrier) {
+            return match tuning {
+                tuning::QuditTuning::Flux(flux) => Some(flux),
+                tuning::QuditTuning::Table(_) => None,
+            };
         }
+        if let Some(tuning) = self
+            .source_calibration
+            .as_ref()
+            .and_then(|source| source.tunings.get(&carrier))
+        {
+            return tuning.as_ref();
+        }
+        if self.is_registered_surface17() {
+            return measurement::surface17_flux_tuning(&self.qudit(carrier)?.label);
+        }
+        None
+    }
+
+    fn is_registered_surface17(&self) -> bool {
+        self.name == "transmon_surface17"
+            && matches!(self.compile_data, CompileData::Registered { .. })
+    }
+
+    fn has_qudit_tuning(&self, carrier: i64) -> bool {
+        self.tuning_curves.qudits.contains_key(&carrier)
+            || self.qudit_flux_tuning(carrier).is_some()
     }
 
     /// Measured exchange control for a pair, in either order.
@@ -1413,17 +1437,19 @@ impl QuantumSystem {
     /// Carrier order is independent of the auxiliary-first labels in the calibration.
     #[doc = include_str!("python_links/system/QuantumSystem/measured_charge_coupling_hz.md")]
     pub fn measured_charge_coupling_hz(&self, a: i64, b: i64) -> Option<f64> {
-        self.coupling(a, b)?;
-        let calibration = self.measurement_calibration()?;
+        let coupling = self.coupling(a, b)?;
         let a = &self.qudit(a)?.label;
         let b = &self.qudit(b)?.label;
-        if !calibration.has_flux_qudit(a) || !calibration.has_flux_qudit(b) {
-            return None;
-        }
-        calibration
-            .charge_coupling(a, b)
-            .or_else(|_| calibration.charge_coupling(b, a))
-            .ok()
+        self.measurement_calibration()?
+            .fitted_charge_coupling(a, b)
+            .or_else(|| {
+                let source = self.source_calibration.as_ref()?;
+                if self.is_registered_surface17() && source.couplings.contains(coupling) {
+                    measurement::surface17_measurement().fitted_charge_coupling(a, b)
+                } else {
+                    None
+                }
+            })
     }
 
     /// Named calibration definitions published with the system.
@@ -1508,7 +1534,7 @@ impl QuantumSystem {
     pub fn target(&self) -> Result<crate::Target, SystemError> {
         use crate::compiler::ScheduledLineComponent;
 
-        let line_components = self
+        let mut line_components: BTreeMap<_, _> = self
             .tuning_curves
             .qudits
             .iter()
@@ -1530,6 +1556,20 @@ impl QuantumSystem {
                 )
             }))
             .collect();
+        if self.source_calibration.is_some() || self.is_registered_surface17() {
+            line_components.extend(
+                self.qudits
+                    .keys()
+                    .filter(|&carrier| !self.tuning_curves.qudits.contains_key(carrier))
+                    .filter_map(|&carrier| {
+                        let flux = self.qudit_flux_tuning(carrier)?;
+                        Some((
+                            vec![carrier],
+                            ScheduledLineComponent::FluxTuning(flux.clone()),
+                        ))
+                    }),
+            );
+        }
         let linear_drives = self
             .qudits
             .values()

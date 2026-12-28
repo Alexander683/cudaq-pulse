@@ -9,8 +9,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
-from cudaq_pulse._target import canonical_bytes
+from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError, systems
+from cudaq_pulse._target import canonical_bytes, export
+from cudaq_pulse.gates import X
+from cudaq_pulse.quantum_systems.calibration import Calibration
 
 from tests.parity.make_parameterized_system_factories_golden import factory_fixture
 from tests.parity.make_system_component_replacements_golden import replacement_fixture
@@ -30,6 +32,59 @@ def reference(name):
 
 def test_surface17_calibration_selectors_match_python():
     assert SURFACE17_REFERENCE.read_text(encoding="utf-8") == reference_source()
+    path = Path(__file__).with_name("systems") / "surface17-inline.json"
+    published = json.loads(path.read_bytes())
+    current = systems.transmon_surface17(calibration=None).as_dict()
+    del published["written_by"], current["written_by"]
+    assert canonical_bytes(current) == canonical_bytes(published)
+
+
+def test_surface17_factory_applies_a_selected_measurement():
+    fixture = Path(__file__).with_name("targets") / "registered_measurement.json"
+    item = next(
+        item
+        for item in json.loads(fixture.read_bytes())
+        if item["source"]["name"] == "transmon_surface17"
+    )
+    data = item["source"]["calibration"]
+    selected = Calibration(data, name="surface17-lab", measurement_run="run-b")
+    system = systems.transmon_surface17(calibration=selected)
+    assert system.calibration is selected
+    saved = system.as_dict()
+    saved.pop("written_by", None)
+    assert canonical_bytes(saved) == canonical_bytes(item["system"])
+    assert canonical_bytes(export(system)) == canonical_bytes(item["target"])
+
+    shipped = systems.transmon_surface17()
+    calibrated_pair = next(c for c in system.couplings if c.qudits == (10, 3))
+    shipped_pair = next(c for c in shipped.couplings if c.qudits == (10, 3))
+    assert calibrated_pair.strength_hz == shipped_pair.strength_hz
+    assert calibrated_pair.charge_coupling_hz == shipped_pair.charge_coupling_hz
+    d1 = system.physical_qudits[0]
+    assert d1.get_calibration(X).beta_ns == pytest.approx(0.65)
+    assert d1.readout.confusion == ((0.98, 0.02), (0.03, 0.97))
+    assert d1.tuning is None
+    assert system.physical_qudits[3].tuning == shipped.physical_qudits[3].tuning
+
+    data["qudits"]["D1"] = {
+        "flux_quanta_capable": True,
+        "ec": {"value": 250e6},
+        "ej_max": {"value": 16e9},
+        "asymmetry_d": {"value": 0.5},
+        "sweet_spot_idle": "upper",
+    }
+    selected = Calibration(data, name="surface17-lab", measurement_run="run-b")
+    system = systems.transmon_surface17(calibration=selected)
+    tuning = system.physical_qudits[0].tuning
+    assert (tuning.ec_hz, tuning.ej_max_hz, tuning.asymmetry, tuning.idle_flux) == (
+        250e6,
+        16e9,
+        0.5,
+        0,
+    )
+    assert tuning.source == "calibration, qudits.D1: ec, ej_max, asymmetry_d, sweet_spot_idle"
+    assert system.physical_qudits[3].tuning == shipped.physical_qudits[3].tuning
+    assert any(line["qudits"] == [0] for line in export(system)["coupling_lines"])
 
 
 def test_parameterized_system_factory_fixture_matches_python():
