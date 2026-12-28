@@ -653,9 +653,9 @@ impl Scheduled {
             return Ok(self.clone());
         }
         if let Some(binding) = &self.compiled_binding
-            && let Some(arguments) = binding.arguments.as_deref()
+            && self.carriers().is_empty()
         {
-            return self.rebind_compiled(binding, arguments, values);
+            return self.rebind_compiled(binding, &binding.arguments, values);
         }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
             "rebind requires a loaded program or a compiled scalar call",

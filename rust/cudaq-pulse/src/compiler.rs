@@ -449,7 +449,7 @@ pub struct Scheduled {
 #[derive(Clone, Debug)]
 struct CompiledBinding {
     kernel: Arc<CompiledState>,
-    arguments: Option<Arc<[ArgumentKey]>>,
+    arguments: Arc<[ArgumentKey]>,
 }
 
 impl Scheduled {
@@ -1559,8 +1559,8 @@ impl CompiledKernel {
                 cache.calls.push(entry);
             }
             let (key, concrete) = &cache.calls[last];
-            let arguments = carriers.is_empty().then(|| Arc::clone(key));
-            (arguments, concrete.clone())
+            let binding = (carriers.is_empty() || !arguments.is_empty()).then(|| Arc::clone(key));
+            (binding, concrete.clone())
         } else {
             if let Some(slots) = &self.state.runtime_qudits {
                 for (slot, carrier) in carriers.iter().copied().enumerate() {
@@ -1644,9 +1644,9 @@ impl CompiledKernel {
                 cache.evictions = cache.evictions.saturating_add(1);
             }
             let key: Arc<[ArgumentKey]> = key.into();
-            let arguments = carriers.is_empty().then(|| Arc::clone(&key));
+            let binding = (carriers.is_empty() || !arguments.is_empty()).then(|| Arc::clone(&key));
             cache.calls.push((key, specialized.clone()));
-            (arguments, specialized)
+            (binding, specialized)
         };
         Ok(Scheduled {
             module: concrete.module,
@@ -1674,9 +1674,9 @@ impl CompiledKernel {
                 Some([fixed, carriers].concat().into())
             },
             loaded: None,
-            compiled_binding: (!arguments.is_empty()).then(|| CompiledBinding {
+            compiled_binding: binding_arguments.map(|arguments| CompiledBinding {
                 kernel: Arc::clone(&self.state),
-                arguments: binding_arguments,
+                arguments,
             }),
         })
     }
