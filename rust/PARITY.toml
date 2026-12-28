@@ -104,7 +104,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.us" = { status = "done", rust = "cudaq_pulse::units::US", test = "rust/cudaq-pulse/tests/units.rs::time_arithmetic_preserves_exact_nanoseconds", milestone = "M3" }
 
 # M4
-"cudaq_pulse.Bits" = { status = "pending", milestone = "M4" }
+"cudaq_pulse.Bits" = { status = "done", rust = "cudaq_pulse::ClassicalType::Bits", test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots", rust_kind = "value", milestone = "M4" }
 "cudaq_pulse.Capability" = { status = "done", rust = "cudaq_pulse::controller::Capability", test = "rust/cudaq-pulse/tests/control_configuration.rs::typed_control_configuration_matches_python", milestone = "M4" }
 "cudaq_pulse.CompiledKernel" = { status = "done", rust = "cudaq_pulse::compiler::CompiledKernel", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule", milestone = "M4", display = "pending", options = { "kernel" = { status = "done", rust = "cudaq_pulse::Kernel", test = "rust/cudaq-pulse/tests/compiler.rs::compile_and_lower_reuses_a_concrete_schedule" }, "opts" = { status = "done", rust = "cudaq_pulse::CompileOptions", test = "rust/cudaq-pulse/tests/compiler.rs::explicit_compiler_passes_control_pulse_fusion_like_python" }, "qs" = { status = "done", rust = "cudaq_pulse::Target", test = "rust/cudaq-pulse/tests/compiler.rs::compile_timings_capture_each_concrete_stage_and_survive_lowering" } } }
 "cudaq_pulse.CompiledKernel.cache_info" = { status = "done", rust = "cudaq_pulse::compiler::CompiledKernel::cache_info", test = "rust/cudaq-pulse/tests/compiler.rs::specialization_cache_tracks_numeric_values_placements_and_evictions", rust_kind = "value", milestone = "M4" }
