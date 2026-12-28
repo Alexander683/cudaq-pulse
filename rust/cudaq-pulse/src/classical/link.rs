@@ -6,7 +6,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::formatting::PythonFloat;
+use crate::formatting::{PythonArguments, PythonFloat, PythonTuple};
 
 /// Configuration for a link to a classical service.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -55,11 +55,57 @@ impl fmt::Display for LinkError {
 impl std::error::Error for LinkError {}
 
 /// The validated timing, capacity, and reach of a classical service link.
+///
+/// The standalone display names reached controllers by index. A
+/// [`ControlSystem`](crate::system::ControlSystem) can display their configurations.
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/classical/Link.md")]
 pub struct Link(LinkOptions);
 
+impl fmt::Display for Link {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_controllers(f, self.controllers().map(PythonTuple), None)
+    }
+}
+
 impl Link {
+    pub(crate) fn fmt_with_controllers(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        controllers: Option<impl fmt::Display>,
+        record: Option<&Value>,
+    ) -> fmt::Result {
+        f.write_str("Link(")?;
+        let mut args = PythonArguments::default();
+        for (name, value) in [
+            ("fixed_ns", self.0.fixed_ns),
+            ("bytes_per_ns", self.0.bytes_per_ns),
+            ("feedback_ns", self.0.feedback_ns),
+        ] {
+            if value != 0.0 {
+                // The source record distinguishes an integer spelling from a float.
+                match record.and_then(|record| record[name].as_number()) {
+                    Some(number) if !number.is_f64() => args.write(f, name, number)?,
+                    _ => args.write(f, name, PythonFloat(value))?,
+                }
+            }
+        }
+        let defaults = LinkOptions::default();
+        if self.slots() != defaults.slots {
+            args.write(f, "slots", self.slots())?;
+        }
+        if self.slot_bytes() != defaults.slot_bytes {
+            args.write(f, "slot_bytes", self.slot_bytes())?;
+        }
+        if let Some(controllers) = controllers {
+            args.write(f, "controllers", controllers)?;
+        }
+        if self.per_controller() {
+            args.write(f, "per_controller", "True")?;
+        }
+        f.write_str(")")
+    }
+
     /// Validate timing, bandwidth, and request storage bounds.
     pub fn new(options: LinkOptions) -> Result<Self, LinkError> {
         for (name, value) in [
