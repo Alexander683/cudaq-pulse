@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use cudaq_pulse::export::{
     ControllerProgram, ExportOptions, Expression, Scalar, evaluate_expression, sample_waveform,
-    shape_key, shape_known,
+    sample_waveform_at, shape_key, shape_known,
 };
 use cudaq_pulse::{
     BuildResult, CompileOptions, LoopMode, Module, ReadOptions, Target, compile, kernel,
@@ -156,6 +156,58 @@ fn native_sampling_matches_python_quadratures() {
         let actual = sample_waveform(waveform, (expected.re.len() / 2) as i64, 2, 1).unwrap();
         assert_eq!(actual, expected, "{} quadratures", waveform.shape);
     }
+}
+
+#[test]
+fn waveform_sample_offsets_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{
+        ErrorKind,
+        export::{Waveform, WaveformError, WaveformSamples},
+    };
+
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        node: Waveform,
+        duration: i64,
+        rate: [i64; 2],
+        at: f64,
+        samples: WaveformSamples,
+    }
+
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../tests/parity/waveform_sample_offsets.json"
+    ))?;
+    for case in cases {
+        let [num, den] = case.rate;
+        let sample = |at| sample_waveform_at(&case.node, case.duration, num, den, at);
+        let result = sample(case.at)?;
+        let leading = sample_waveform(&case.node, case.duration, num, den)?;
+        assert_eq!(sample(0.0)?, leading, "{}", case.name);
+        assert_ne!(result, leading, "{}", case.name);
+        for (actual, expected) in [
+            (&result.re, &case.samples.re),
+            (&result.im, &case.samples.im),
+        ] {
+            assert_eq!(actual.len(), expected.len(), "{}", case.name);
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() <= 1e-15,
+                    "{}: {actual} versus {expected}",
+                    case.name
+                );
+            }
+        }
+        for invalid in [-0.1, 1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                sample(invalid),
+                Err(WaveformError::Native(error))
+                    if error.kind() == ErrorKind::InvalidValue
+                        && error.to_string().contains("at must be at least 0 and less than 1")
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]

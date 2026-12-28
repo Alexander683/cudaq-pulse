@@ -837,6 +837,27 @@ static void check_wire(void) {
   cqp_buffer_free(payload);
 }
 
+static void check_waveform_sample_offset(void) {
+  const cqp_waveform_parameter parameters[] = {
+      {"duration", 4}, {"amplitude", 0.5}, {"sigma", 1}};
+  const cqp_waveform_input_node node = {
+      .shape = "gaussian", .parameters = parameters, .parameter_count = 3};
+  cqp_buffer legacy = {0}, leading = {0}, midpoint = {0}, rejected = {0};
+  assert(cqp_sample_waveform(&node, 1, 4, 3, 2, &legacy) == CQP_OK);
+  assert(cqp_sample_waveform_at(&node, 1, 4, 3, 2, 0.0, &leading) == CQP_OK);
+  assert(cqp_sample_waveform_at(&node, 1, 4, 3, 2, 0.5, &midpoint) == CQP_OK);
+  assert(legacy.size == 12 * sizeof(double));
+  assert(leading.size == legacy.size && midpoint.size == legacy.size);
+  assert(memcmp(legacy.data, leading.data, legacy.size) == 0);
+  assert(memcmp(legacy.data, midpoint.data, legacy.size) != 0);
+  assert(cqp_sample_waveform_at(&node, 1, 4, 3, 2, 1.0, &rejected) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(rejected.data == NULL && rejected.size == 0);
+  cqp_buffer_free(legacy);
+  cqp_buffer_free(leading);
+  cqp_buffer_free(midpoint);
+}
+
 int main(void) {
   check_modules();
   check_concurrent_builds();
@@ -845,6 +866,7 @@ int main(void) {
   check_outcome_forwarding();
   check_loaded_arguments();
   check_classical_declarations();
+  check_waveform_sample_offset();
   check_wire();
   puts("Module and classical wire checks passed");
   // CHECK: Module and classical wire checks passed

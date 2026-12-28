@@ -86,6 +86,7 @@ _cqp_module_window_tones
 _cqp_module_with_result_waits
 _cqp_module_without_coupling_lines
 _cqp_sample_waveform
+_cqp_sample_waveform_at
 _cqp_simulate_cpu
 _cqp_wire_decode_request
 _cqp_wire_decode_response

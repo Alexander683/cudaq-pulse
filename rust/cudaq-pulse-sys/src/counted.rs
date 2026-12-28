@@ -101,6 +101,15 @@ counted_functions! {
         rate_den: i64,
         out: *mut cqp_buffer,
     ) -> cqp_status;
+    pub fn cqp_sample_waveform_at(
+        nodes: *const cqp_waveform_input_node,
+        node_count: usize,
+        duration: i64,
+        rate_num: i64,
+        rate_den: i64,
+        at: f64,
+        out: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_simulate_cpu(
         inputs: *const cqp_cpu_simulation,
         result: *mut cqp_complex_f64,

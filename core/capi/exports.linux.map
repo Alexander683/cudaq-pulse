@@ -90,6 +90,7 @@
     cqp_module_with_result_waits;
     cqp_module_without_coupling_lines;
     cqp_sample_waveform;
+    cqp_sample_waveform_at;
     cqp_simulate_cpu;
     cqp_wire_decode_request;
     cqp_wire_decode_response;

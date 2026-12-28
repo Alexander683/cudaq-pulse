@@ -21,7 +21,8 @@ pub use expression::{
 };
 pub use unroll::{UnrollError, unroll};
 pub use waveform::{
-    ShapeKey, Waveform, WaveformError, WaveformSamples, sample_waveform, shape_key, shape_known,
+    ShapeKey, Waveform, WaveformError, WaveformSamples, sample_waveform, sample_waveform_at,
+    shape_key, shape_known,
 };
 
 /// Target facts and sample settings for writing a controller program.

@@ -2023,6 +2023,14 @@ cqp_status cqp_sample_waveform(const cqp_waveform_input_node *nodes,
                                size_t node_count, int64_t duration,
                                int64_t rate_num, int64_t rate_den,
                                cqp_buffer *out) {
+  return cqp_sample_waveform_at(nodes, node_count, duration, rate_num, rate_den,
+                                0.0, out);
+}
+
+cqp_status cqp_sample_waveform_at(const cqp_waveform_input_node *nodes,
+                                  size_t node_count, int64_t duration,
+                                  int64_t rate_num, int64_t rate_den, double at,
+                                  cqp_buffer *out) {
   using namespace controller_export;
   return capi::protect([&] {
     auto &result = require(out, "out");
@@ -2073,7 +2081,7 @@ cqp_status cqp_sample_waveform(const cqp_waveform_input_node *nodes,
       if (!std::holds_alternative<std::monostate>(unused.data))
         throw InvalidValue("waveform tree has an unreferenced node");
     Value sampled =
-        sampleWaveform(trees.back(), duration, {rate_num, rate_den});
+        sampleWaveform(trees.back(), duration, {rate_num, rate_den}, at);
     const auto &re = std::get<Value::Array>(sampled.find("re")->data);
     const auto &im = std::get<Value::Array>(sampled.find("im")->data);
     const auto bytes = checkedMul(re.size(), 2 * sizeof(double));

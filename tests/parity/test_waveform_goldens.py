@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 
 import pytest
+from cudaq_pulse import InvalidValueError
+from cudaq_pulse.controller import sample_waveform
 
 from tests.parity import (
     make_named_broadcast_calibration_golden,
@@ -84,3 +86,18 @@ def test_waveform_fixture_matches_python(name, regenerate, tolerances):
         assert actual == json.dumps(expected, sort_keys=True, allow_nan=False)
     else:
         _assert_reference(json.loads(actual), expected, tolerances)
+
+
+@pytest.mark.level0
+def test_waveform_sample_offsets_match_python():
+    fixture = Path(__file__).with_name("waveform_sample_offsets.json")
+    for case in json.loads(fixture.read_bytes()):
+        num, den = case["rate"]
+        node, duration, rate = case["node"], case["duration"], num / den
+        sampled = sample_waveform(node, duration, rate, at=case["at"])
+        assert sampled.real.tolist() == pytest.approx(case["samples"]["re"], abs=1e-15, rel=0)
+        assert sampled.imag.tolist() == pytest.approx(case["samples"]["im"], abs=1e-15, rel=0)
+        assert (sampled != sample_waveform(node, duration, rate)).any(), case["name"]
+        for invalid in (-0.1, 1.0, float("nan"), float("inf")):
+            with pytest.raises(InvalidValueError, match="at must be at least 0 and less than 1"):
+                sample_waveform(node, duration, rate, at=invalid)
