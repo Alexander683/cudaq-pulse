@@ -57,7 +57,11 @@ def test_kernel_signature(name, recorded):
 
 def test_declared_arguments_lower_with_carriers_and_numeric_values():
     program = declared.lower(0.125, Q[0], 40, Q[1:3], 0.25)
-    assert program.mlir().count("pulse.drive %") == 3
+    assert program.carriers == (0, 1, 2)
+    assert program.generic.parameters == ("amplitude", "offset")
+    assert program.arguments == (0.125, 0.25)
+    drive_durations = [event.duration_cycles for event in program.schedule if event.kind == "drive"]
+    assert drive_durations == [40, 40, 40]
 
 
 def test_declared_float_array_lowers_with_flat_numeric_slots():
