@@ -498,7 +498,7 @@ def _materialized(
     not the other, or one the walk knows with no exact turns of it.
 
     ``False`` too where two drives of one line at one frequency that touch
-    a drive (``_touching``) turn by different amounts each round, in a loop
+    a drive in this or the preceding copy turn by different amounts each round, in a loop
     of more rounds than ``_READ_ROUNDS`` (*steps*: by loop, line and
     frequency, the turn of each round): the turn between them then differs
     from round to round, and so may the step where they touch, which the
@@ -519,16 +519,21 @@ def _materialized(
             now = exact.get(node)
             turns = None if now is None else [now[0], now[1]]
             for level, (size, j) in enumerate(loops):
-                before = events[node - size]
+                before_index = node - size
+                before = events[before_index]
                 if before["frequency_hz"] != event["frequency_hz"]:
                     return False
                 if (before["phase_rad"] is None) != (event["phase_rad"] is None):
                     return False
-                was = exact.get(node - size)
+                was = exact.get(before_index)
                 if now is None or was is None:
                     if not math.isnan(phases.starts[node]):
                         return False
-                elif node in touching and ctx[level][3] > _READ_ROUNDS:
+                elif ctx[level][3] > _READ_ROUNDS and (
+                    node in touching or before_index in touching
+                ):
+                    # The first expanded copy can touch the stored copy's last
+                    # drive. In the compact walk this join is visible one copy earlier.
                     # Only the start's turns (now[0]) are compared: a drive
                     # ends at its start's turn plus its own, the same in
                     # every round, so the end's step follows the start's.
