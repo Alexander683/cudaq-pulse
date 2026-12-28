@@ -70,10 +70,11 @@ fn missing_explicit_gpu_runtime_is_a_load_error() {
 }
 
 #[test]
-fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
+fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     use cudaq_pulse::{
-        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, Target, compile, kernel,
-        simulation::CpuProgramOptions,
+        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, SimOptions, Target,
+        compile, kernel, simulate,
+        simulation::{CpuProgramOptions, SimulationBackend},
     };
 
     let mut document: serde_json::Value = serde_json::from_str(include_str!(
@@ -100,14 +101,33 @@ fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
     let error = program.check_gpu_support().unwrap_err();
     assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
     assert_eq!(error.kind(), ErrorKind::Unsupported);
-    let cpu = program
-        .propagate_cpu(&CpuProgramOptions {
+    let options = SimOptions {
+        program: CpuProgramOptions {
             modes: &[0],
             level_counts: &[2],
             ..CpuProgramOptions::default()
-        })
-        .unwrap();
-    assert_eq!(cpu.probability(0), Some(1.0));
+        },
+        backend: SimulationBackend::Cpu,
+        ..SimOptions::default()
+    };
+    let cpu = simulate(&program, &options).unwrap();
+    assert_eq!(cpu.density.probability(0), Some(1.0));
+    let runtime_directory = FixtureDirectory::new();
+    let library = runtime_directory.build_runtime(1);
+    let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
+        library: Some(&library),
+        ..GpuRuntimeOptions::default()
+    })
+    .unwrap();
+    let error = simulate(
+        &program,
+        &SimOptions {
+            backend: SimulationBackend::Gpu(&runtime),
+            ..options
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
 
     document.as_object_mut().unwrap().remove("simulation_model");
     let generic = Target::from_json(document.to_string()).unwrap();

@@ -124,7 +124,7 @@
     "rust": [
       {
         "path": "cudaq_pulse::ErrorKind::Unsupported",
-        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime"
+        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_uses_cpu_and_refuses_gpu"
       }
     ]
   },
