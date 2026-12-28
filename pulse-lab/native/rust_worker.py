@@ -3,8 +3,6 @@
 
 """Build a registered Rust kernel in its selected Cargo environment."""
 
-from contextlib import nullcontext
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
 from capi import PulseABI
 from worker import capabilities, locate_library, resolve_source
@@ -110,11 +109,13 @@ def execute(request):
     environment = build_environment(profile, library, cargo)
     with tempfile.TemporaryDirectory(prefix="pulselab-rust-") as directory:
         package = Path(directory)
+        # Distinct harnesses need distinct Cargo identities even when they share a dependency cache.
+        name = f"pulse-lab-rust-kernel-{uuid4().hex}"
         result_file = package / "response.json"
         environment["PULSE_LAB_RUST_RESULT"] = str(result_file)
         (package / "src").mkdir()
         manifest = (
-            '[package]\nname = "pulse-lab-rust-kernel"\nversion = "0.0.0"\nedition = "2024"\n'
+            f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n'
             '[features]\nreadout-iq = []\n'
             '[dependencies]\nserde = "1"\nserde_json = "1"\n'
             f'cudaq-pulse = {{ path = {json.dumps(str(crate), ensure_ascii=False)} }}\n'
@@ -125,26 +126,25 @@ def execute(request):
             json.dumps(str(source), ensure_ascii=False) if match.group() == "__SOURCE_PATH__" else entry
         ), template)
         (package / "src" / "main.rs").write_text(harness, encoding="utf-8")
-        command = [cargo, "run", "--manifest-path", str(package / "Cargo.toml"), "--quiet"]
+        manifest_arguments = ["--manifest-path", str(package / "Cargo.toml"), "--quiet"]
+        command = [cargo, "run", *manifest_arguments, "--bin", name]
         if request["action"] == "run" and iq:
             command.extend(("--features", "readout-iq"))
         if profile.get("offline", True):
             command.append("--offline")
-        target_directory = environment.get("CARGO_TARGET_DIR")
-        if target_directory:
-            target = Path(target_directory)
-            target.mkdir(parents=True, exist_ok=True)
-            cache_lock = (target / ".pulse-lab-run.lock").open("a+b")
-        else:
-            cache_lock = nullcontext()
-        with cache_lock as lock:
-            # Cargo's build lock does not cover running the completed binary.
-            # Stock harnesses have the same binary name, so keep the cache lock until execution ends.
-            if lock is not None:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            completed = subprocess.run(
-                command, cwd=root, env=environment, text=True, input=json.dumps(request), capture_output=True, check=False,
+        completed = subprocess.run(
+            command, cwd=root, env=environment, text=True, input=json.dumps(request), capture_output=True, check=False,
+        )
+        # Cargo removes only this invocation's runner and retains compiled SDK dependencies.
+        try:
+            cleaned = subprocess.run(
+                [cargo, "clean", *manifest_arguments, "--package", name, "--offline"], cwd=root, env=environment,
+                text=True, errors="replace", capture_output=True, check=False,
             )
+            if cleaned.returncode:
+                print(f"Could not clean the Rust worker package: {cleaned.stderr.strip()}", file=sys.stderr)
+        except OSError as error:
+            print(f"Could not clean the Rust worker package: {error}", file=sys.stderr)
         for log in (completed.stdout, completed.stderr):
             if log:
                 print(log, end="", file=sys.stderr)
