@@ -575,6 +575,7 @@ impl GenericSchedule<'_> {
 
     /// Bind one value per parameter. Runtime qudit placements and loaded
     /// fixed values are retained from the original call.
+    #[doc = include_str!("../python_links/GenericSchedule/bind.md")]
     pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Scheduled, Error> {
         let names = self.parameters();
         if names.len() != values.len() {
@@ -626,6 +627,7 @@ fn bind_count_error(names: &[&str], found: usize) -> Error {
 
 impl Scheduled {
     /// Return the program that shares this call's schedule and parameter names.
+    #[doc = include_str!("../python_links/Scheduled/generic.md")]
     pub fn generic(&self) -> GenericSchedule<'_> {
         GenericSchedule { program: self }
     }
