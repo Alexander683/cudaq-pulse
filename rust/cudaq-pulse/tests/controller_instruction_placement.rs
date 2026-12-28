@@ -454,3 +454,45 @@ fn explicit_feedline_checks_active_tones_like_python() {
         );
     }
 }
+
+#[test]
+fn configured_feedline_checks_active_tones_when_lowering_like_python() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let group = &fixtures["shared_output_active_tones"];
+    for (name, case) in group["cases"].as_object().unwrap() {
+        let mut source = group["system"].clone();
+        source["control_system"]["controllers"][0] = case["controller"].clone();
+        let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+        let kernel = feedline_tones(&target, case["sequential"].as_bool().unwrap()).unwrap();
+        let lower = |check_program_limits| {
+            compile(
+                &kernel,
+                &CompileOptions {
+                    schedule: Schedule::Asap,
+                    passes: &[],
+                    check_program_limits,
+                    ..CompileOptions::default()
+                },
+            )?
+            .lower(&[])
+        };
+        let configured = &case["configured"];
+        let expected: Vec<String> =
+            serde_json::from_value(configured["violations"].clone()).unwrap();
+        if let Some(display) = configured["display"].as_str() {
+            let error = lower(true).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{name}");
+            assert_eq!(error.to_string(), display, "{name}");
+        } else {
+            lower(true).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+
+        let placed = lower(false).unwrap();
+        let report = check(&placed, None).unwrap();
+        assert_eq!(report.violations, expected, "{name}");
+        assert_eq!(report.violation_count, expected.len() as u64, "{name}");
+    }
+}

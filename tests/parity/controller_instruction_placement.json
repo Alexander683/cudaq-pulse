@@ -1213,7 +1213,13 @@
         "sequential": false,
         "violations": [
           "the readout line of qudits 0..3 (controllers[0].readout_lines[0]) plays 3 tones at once from cycle 0 (the probes and readouts of qudits 0, 1, 2), and does so 1 more time; it plays at most 2 (max_concurrent_tones): play some after the others end (a sync of their lines between them), or raise its max_concurrent_tones"
-        ]
+        ],
+        "configured": {
+          "display": "the program does not fit the control system:\n  the readout line of qudits 0..3 (controllers[0].readout_lines[0]) plays 3 tones at once from cycle 0 (the probes and readouts of qudits 0, 1, 2), and does so 1 more time; it plays at most 2 (max_concurrent_tones): play some after the others end (a sync of their lines between them), or raise its max_concurrent_tones",
+          "violations": [
+            "the readout line of qudits 0..3 (controllers[0].readout_lines[0]) plays 3 tones at once from cycle 0 (the probes and readouts of qudits 0, 1, 2), and does so 1 more time; it plays at most 2 (max_concurrent_tones): play some after the others end (a sync of their lines between them), or raise its max_concurrent_tones"
+          ]
+        }
       },
       "enough_tones": {
         "controller": {
@@ -1250,7 +1256,11 @@
           "version": null
         },
         "sequential": false,
-        "violations": []
+        "violations": [],
+        "configured": {
+          "display": null,
+          "violations": []
+        }
       },
       "touching_intervals": {
         "controller": {
@@ -1286,7 +1296,11 @@
           "version": null
         },
         "sequential": true,
-        "violations": []
+        "violations": [],
+        "configured": {
+          "display": null,
+          "violations": []
+        }
       }
     }
   }

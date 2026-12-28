@@ -298,11 +298,23 @@ def shared_output_active_tones():
             model="feedline",
             readout_lines=[ReadoutLine(qudits, max_concurrent_tones=tones)],
         )
-        control = pulse.ControlSystem(controllers=[limit])
+        configured = system(pulse.ControlSystem(controllers=[limit]), count=4)
+        try:
+            checked = pulse.compile(
+                feedline_tones, quantum_system=configured, schedule="asap", passes=()
+            ).lower(*configured.qudits, sequential)
+        except ControllerLimitError as error:
+            configured_check = {"display": str(error), "violations": list(error.violations)}
+        else:
+            configured_check = {
+                "display": None,
+                "violations": list(pulse.controller.check(checked)),
+            }
         cases[name] = {
-            "controller": system(control, count=4).as_dict()["control_system"]["controllers"][0],
+            "controller": configured.as_dict()["control_system"]["controllers"][0],
             "sequential": sequential,
             "violations": list(pulse.controller.check(placed, limits=limit)),
+            "configured": configured_check,
         }
     return {"system": data, "cases": cases}
 

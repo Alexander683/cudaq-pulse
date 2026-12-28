@@ -20,6 +20,7 @@ mod drive;
 mod shared;
 use coupling::CouplingVoltage;
 use drive::{ControllerFrequencyOffset, ControllerSlew, diagnostic_line};
+use shared::SharedOutputs;
 
 /// Limits of a controller, in program cycles unless otherwise specified.
 #[derive(Clone, Copy, Debug)]
@@ -183,6 +184,7 @@ pub(crate) struct TargetControllerLimits {
     owners: BTreeMap<(bool, i64), usize>,
     drive_frequencies_hz: Vec<f64>,
     coupling_voltage: Option<CouplingVoltage>,
+    shared_outputs: Option<SharedOutputs>,
     acquisition_timing: AcquisitionTiming,
     clock_ghz: f64,
 }
@@ -201,6 +203,7 @@ impl TargetControllerLimits {
         let mut frequency_line_places = BTreeMap::new();
         let controllers = control["controllers"].as_array()?;
         let coupling_voltage = CouplingVoltage::for_target(target, controllers);
+        let shared_outputs = SharedOutputs::for_target(controllers);
         let has_slew = controllers.iter().any(ControllerSlew::is_configured);
         let has_frequency_offset = controllers
             .iter()
@@ -301,6 +304,7 @@ impl TargetControllerLimits {
             })
             .collect::<Vec<_>>();
         if coupling_voltage.is_none()
+            && shared_outputs.is_none()
             && controllers.iter().all(|row| {
                 row.waveform_and_tones.is_none()
                     && row.pulse_memory.is_none()
@@ -333,6 +337,7 @@ impl TargetControllerLimits {
             controllers,
             owners,
             coupling_voltage,
+            shared_outputs,
             acquisition_timing: target.acquisition_timing.clone(),
             clock_ghz: target.clock_ghz(),
             drive_frequencies_hz: if has_frequency_offset {
@@ -353,7 +358,11 @@ impl TargetControllerLimits {
         diagnostic_limit: fn(u64) -> usize,
         mut index: Option<&mut Option<IndexedPulseLengths>>,
     ) -> Result<(), Error> {
-        let mut violations = Vec::new();
+        let mut violations = self.shared_outputs.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |outputs| outputs.configured_violations(module),
+        )?;
+        let shared_overflow = !violations.is_empty();
         let single = self.controllers.len() == 1;
         for (index, controller) in self.controllers.iter().enumerate() {
             if !controller.detectors.is_empty() {
@@ -476,7 +485,10 @@ impl TargetControllerLimits {
         if violations.is_empty() {
             Ok(())
         } else {
-            Err(crate::controller::limit_error(violations, !single))
+            Err(crate::controller::limit_error(
+                violations,
+                !single || shared_overflow,
+            ))
         }
     }
 }

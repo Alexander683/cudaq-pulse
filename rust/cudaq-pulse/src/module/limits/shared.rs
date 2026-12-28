@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::{ControllerLimitReport, Module, WaveformMemoryScope};
+use super::{ControllerLimitReport, Module, WaveformMemoryScope, ratio};
 use crate::{
     Detail, Error, Pulse, PulseKind,
     compiler::waveform_samples,
@@ -31,49 +31,17 @@ impl Module {
             == WaveformMemoryScope::PerLine)
             .then(|| limits["waveform_memory_samples"].as_u64())
             .flatten();
-        let mut report = ControllerLimitReport {
-            violation_count: 0,
-            violations: Vec::new(),
-            unresolved: Vec::new(),
-            needs_summary: false,
-        };
-        let outputs = SharedOutputs::new(&limits);
+        let mut report = empty_report();
+        let outputs = SharedOutputs::new([(&limits, None)]);
         if outputs.lines.is_empty() {
             return Ok(report);
         }
+        let groups = outputs.group_handles(self)?;
+        if groups.order.is_empty() {
+            return Ok(report);
+        }
         let detail = self.summary_detail(true, true)?;
-        let allocated = self.allocated_lines()?;
-        let groups = allocated
-            .iter()
-            .map(|line| {
-                if line.role == LineRole::Coupling {
-                    return None;
-                }
-                outputs
-                    .locations
-                    .get(&(line.role == LineRole::Readout, line.qudits[0], line.place))
-                    .copied()
-            })
-            .collect::<Vec<_>>();
-        let mut handles = vec![0; outputs.lines.len()];
-        let mut order = Vec::new();
-        for &group in groups.iter().flatten() {
-            if handles[group] == 0 {
-                order.push(group);
-            }
-            handles[group] += 1;
-        }
-        let mut pulses = vec![Vec::new(); outputs.lines.len()];
-        for pulse in &detail.pulses {
-            if let Some(group) = pulse
-                .line
-                .and_then(|line| groups.get(line).copied().flatten())
-                && pulse.start_cycles.is_some()
-                && pulse.duration_cycles.is_some()
-            {
-                pulses[group].push(pulse);
-            }
-        }
+        let pulses = groups.pulses(&detail, outputs.lines.len());
         let [num, den] = if memory.is_some() {
             let controller_ghz = limits["clock_ghz"].as_f64().unwrap_or(clock_ghz);
             let rate = limits["sample_rate_ghz"].as_f64().unwrap_or(controller_ghz);
@@ -83,18 +51,26 @@ impl Module {
         } else {
             [1, 1]
         };
-        for group in order {
+        for (group, handles) in groups.order {
             let output = &outputs.lines[group];
             let label = &output.label;
             let pulses = &pulses[group];
-            if handles[group] > 1 {
+            if handles > 1 {
                 check_active_tones(&mut report, &detail, output, pulses)?;
             }
+            if max_frequencies.is_none() && memory.is_none() {
+                continue;
+            }
+            let stored: Vec<_> = pulses
+                .iter()
+                .copied()
+                .filter(|pulse| pulse.start_cycles.is_some() && pulse.duration_cycles.is_some())
+                .collect();
             if let Some(most) = max_frequencies {
-                check_frequencies(&mut report, label, pulses, own_carriers, most);
+                check_frequencies(&mut report, label, &stored, own_carriers, most);
             }
             if let Some(most) = memory {
-                let used = waveform_samples(&detail, pulses, num, den)?;
+                let used = waveform_samples(&detail, &stored, num, den)?;
                 if used > most {
                     report.violations.push(format!(
                         "{label}: its waveforms take {used} samples; the controller's waveform memory holds {most} per line",
@@ -104,6 +80,15 @@ impl Module {
         }
         report.violation_count = report.violations.len() as u64;
         Ok(report)
+    }
+}
+
+fn empty_report() -> ControllerLimitReport {
+    ControllerLimitReport {
+        violation_count: 0,
+        violations: Vec::new(),
+        unresolved: Vec::new(),
+        needs_summary: false,
     }
 }
 
@@ -225,52 +210,153 @@ fn check_frequencies(
     }
 }
 
+#[derive(Debug)]
 struct SharedOutput {
     label: String,
     tones: usize,
 }
 
-struct SharedOutputs {
+#[derive(Debug)]
+pub(super) struct SharedOutputs {
     lines: Vec<SharedOutput>,
     locations: BTreeMap<(bool, i64, usize), usize>,
 }
 
+struct SharedGroups {
+    by_handle: Vec<Option<usize>>,
+    order: Vec<(usize, usize)>,
+}
+
+impl SharedGroups {
+    fn pulses<'a>(&self, detail: &'a Detail, group_count: usize) -> Vec<Vec<&'a Pulse>> {
+        let mut pulses = vec![Vec::new(); group_count];
+        for pulse in &detail.pulses {
+            if let Some(group) = pulse
+                .line
+                .and_then(|line| self.by_handle.get(line).copied().flatten())
+            {
+                pulses[group].push(pulse);
+            }
+        }
+        pulses
+    }
+}
+
+fn is_shared(line: &Value) -> bool {
+    line["qudits"]
+        .as_array()
+        .is_some_and(|qudits| qudits.len() > 1)
+        && line["broadcast"] != true
+}
+
 impl SharedOutputs {
-    fn new(limits: &Value) -> Self {
+    pub(super) fn for_target(controllers: &[Value]) -> Option<Self> {
+        // Python reports a lone controller's own cycles when its clock differs
+        // from the program clock. The native detail table uses program cycles.
+        if let [controller] = controllers
+            && ratio(&controller["clock_ratio"]) != Some([1, 1])
+        {
+            return None;
+        }
+        let several = controllers.len() > 1;
+        let limits = controllers.iter().map(|controller| {
+            let label = controller["name"].as_str().filter(|_| several);
+            (&controller["limits"], label)
+        });
+        let any_shared = limits.clone().any(|(limits, _)| {
+            ["drive_lines", "readout_lines"].into_iter().any(|field| {
+                limits[field]
+                    .as_array()
+                    .is_some_and(|lines| lines.iter().any(is_shared))
+            })
+        });
+        any_shared.then(|| Self::new(limits))
+    }
+
+    pub(super) fn configured_violations(&self, module: &Module) -> Result<Vec<String>, Error> {
+        let groups = self.group_handles(module)?;
+        if !groups.order.iter().any(|&(_, handles)| handles > 1) {
+            return Ok(Vec::new());
+        }
+        let detail = module.summary_detail(true, true)?;
+        let pulses = groups.pulses(&detail, self.lines.len());
+        let mut report = empty_report();
+        for (group, handles) in groups.order {
+            if handles > 1 {
+                check_active_tones(&mut report, &detail, &self.lines[group], &pulses[group])?;
+            }
+        }
+        Ok(report.violations)
+    }
+
+    fn group_handles(&self, module: &Module) -> Result<SharedGroups, Error> {
+        let by_handle = module
+            .allocated_lines()?
+            .iter()
+            .map(|line| {
+                if line.role == LineRole::Coupling {
+                    return None;
+                }
+                self.locations
+                    .get(&(line.role == LineRole::Readout, line.qudits[0], line.place))
+                    .copied()
+            })
+            .collect::<Vec<_>>();
+        let mut handles = vec![0; self.lines.len()];
+        let mut order = Vec::new();
+        for &group in by_handle.iter().flatten() {
+            if handles[group] == 0 {
+                order.push(group);
+            }
+            handles[group] += 1;
+        }
+        let order = order
+            .into_iter()
+            .map(|group| (group, handles[group]))
+            .collect();
+        Ok(SharedGroups { by_handle, order })
+    }
+
+    fn new<'a>(limits: impl IntoIterator<Item = (&'a Value, Option<&'a str>)>) -> Self {
         let mut lines = Vec::new();
         let mut locations = BTreeMap::new();
-        for (role, readout) in [("drive", false), ("readout", true)] {
-            let field = format!("{role}_lines");
-            let mut places = BTreeMap::new();
-            for (position, line) in limits[&field].as_array().into_iter().flatten().enumerate() {
-                let mut qudits = line_carriers(line).collect::<Vec<_>>();
-                let is_shared = qudits.len() > 1 && line["broadcast"] != true;
-                if is_shared {
-                    qudits.sort_unstable();
-                    let ranges = qudits
-                        .chunk_by(|&left, &right| left.checked_add(1) == Some(right))
-                        .map(|run| match run {
-                            [only] => only.to_string(),
-                            [first, .., last] => format!("{first}..{last}"),
-                            [] => unreachable!("carrier ranges are nonempty"),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let label = format!(
-                        "the {role} line of qudits {ranges} (controllers[0].{field}[{position}])"
-                    );
-                    let tones = line["max_concurrent_tones"]
-                        .as_u64()
-                        .and_then(|tones| usize::try_from(tones).ok())
-                        .unwrap_or(1);
-                    lines.push(SharedOutput { label, tones });
-                }
-                for qudit in qudits {
-                    let place = places.entry(qudit).or_insert(0usize);
-                    if is_shared {
-                        locations.insert((readout, qudit, *place), lines.len() - 1);
+        let mut places = BTreeMap::new();
+        for (owner, (limits, label)) in limits.into_iter().enumerate() {
+            let controller = label.map_or_else(|| format!("controllers[{owner}]"), str::to_owned);
+            for (role, field, readout) in [
+                ("drive", "drive_lines", false),
+                ("readout", "readout_lines", true),
+            ] {
+                for (position, line) in limits[field].as_array().into_iter().flatten().enumerate() {
+                    let mut qudits = line_carriers(line).collect::<Vec<_>>();
+                    let shared = is_shared(line);
+                    if shared {
+                        qudits.sort_unstable();
+                        let ranges = qudits
+                            .chunk_by(|&left, &right| left.checked_add(1) == Some(right))
+                            .map(|run| match run {
+                                [only] => only.to_string(),
+                                [first, .., last] => format!("{first}..{last}"),
+                                [] => unreachable!("carrier ranges are nonempty"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let label = format!(
+                            "the {role} line of qudits {ranges} ({controller}.{field}[{position}])"
+                        );
+                        let tones = line["max_concurrent_tones"]
+                            .as_u64()
+                            .and_then(|tones| usize::try_from(tones).ok())
+                            .unwrap_or(1);
+                        lines.push(SharedOutput { label, tones });
                     }
-                    *place += 1;
+                    for qudit in qudits {
+                        let place = places.entry((readout, qudit)).or_insert(0usize);
+                        if shared {
+                            locations.insert((readout, qudit, *place), lines.len() - 1);
+                        }
+                        *place += 1;
+                    }
                 }
             }
         }
