@@ -1715,6 +1715,86 @@ fn shaped_pulse_accuracy_matches_python() {
 }
 
 #[test]
+fn dense_cpu_divergence_matches_python() {
+    use std::error::Error as _;
+
+    use cudaq_pulse::NativeError;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        coarse_dt_ns: f64,
+        fine_dt_ns: f64,
+        message: String,
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/simulation_divergence.json"
+    ))
+    .unwrap();
+    let dynamics: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&dynamics.systems["accuracy"])
+        .unwrap()
+        .target()
+        .unwrap();
+    #[kernel]
+    fn weak_shaped_drive() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, gaussian(400, 1e-6, 80.0)?)
+    }
+    let program = compile(
+        &weak_shaped_drive(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let options = SimOptions {
+        dt_ns: Some(fixture.coarse_dt_ns),
+        program: CpuProgramOptions {
+            level_counts: &[5],
+            ..CpuProgramOptions::default()
+        },
+        ..SimOptions::default()
+    };
+    let error = simulate(&program, &options).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Execution);
+    assert_eq!(error.to_string(), fixture.message);
+    assert_eq!(error.error_code(), None);
+    assert_eq!(error.location(), None);
+    assert_eq!(error.problems().count(), 0);
+    let source = error
+        .source()
+        .unwrap()
+        .downcast_ref::<NativeError>()
+        .unwrap();
+    assert_eq!(source.kind(), ErrorKind::InvalidValue);
+    assert_eq!(
+        source.message.as_deref(),
+        Some("CPU simulation diverged; use smaller time steps")
+    );
+
+    let fine = simulate(
+        &program,
+        &SimOptions {
+            dt_ns: Some(fixture.fine_dt_ns),
+            ..options
+        },
+    )
+    .unwrap();
+    assert!(fine.coarse_step_warning().is_none());
+    assert!(
+        fine.density
+            .density()
+            .iter()
+            .all(|entry| { entry.real.is_finite() && entry.imaginary.is_finite() })
+    );
+}
+
+#[test]
 fn explicit_timestep_warnings_match_python() {
     use cudaq_pulse::system::QuantumSystem;
 

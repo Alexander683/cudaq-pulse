@@ -28,6 +28,7 @@ GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
 OPTIONS_GOLDEN = Path(__file__).with_name("simulation_options.json")
 DEFAULTS_GOLDEN = Path(__file__).with_name("simulation_defaults.json")
 DYNAMICS_GOLDEN = Path(__file__).with_name("simulation_target_dynamics.json")
+DIVERGENCE_GOLDEN = Path(__file__).with_name("fixtures") / "simulation_divergence.json"
 RECORDS_GOLDEN = Path(__file__).with_name("simulation_records.json")
 CODE_STATES_GOLDEN = Path(__file__).with_name("simulation_code_states.json")
 SYSTEM = pulse.quantum_system(
@@ -636,6 +637,34 @@ def target_dynamics_oracle():
     }
 
 
+def divergence_oracle():
+    """A shaped drive with five levels overflows both frontends' dense CPU stepper."""
+
+    @pulse.kernel
+    def weak_shaped_drive(q):
+        drive(get_drive_line(q), gaussian(400, 1e-6, 80.0))
+
+    program = weak_shaped_drive.lower(SYSTEM.qudits[0])
+    coarse_dt_ns = 1.0
+    fine_dt_ns = 0.025
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pulse.PulseWarning)
+        try:
+            pulse.simulate(program, levels=5, dt_ns=coarse_dt_ns)
+        except pulse.ExecutionError as error:
+            assert getattr(error, "code", None) is None
+            assert error.location is None
+            assert not error.problems
+            message = str(error)
+        else:
+            raise AssertionError("the coarse CPU simulation unexpectedly succeeded")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pulse.PulseWarning)
+        fine = pulse.simulate(program, levels=5, dt_ns=fine_dt_ns)
+    assert np.isfinite(fine.density_matrix).all()
+    return {"coarse_dt_ns": coarse_dt_ns, "fine_dt_ns": fine_dt_ns, "message": message}
+
+
 if __name__ == "__main__":
     fixture = {
         "target": _target.export(SYSTEM),
@@ -654,5 +683,6 @@ if __name__ == "__main__":
     DYNAMICS_GOLDEN.write_text(
         json.dumps(target_dynamics_oracle(), sort_keys=True, separators=(",", ":")) + "\n"
     )
+    DIVERGENCE_GOLDEN.write_text(json.dumps(divergence_oracle(), indent=2, sort_keys=True) + "\n")
     RECORDS_GOLDEN.write_text(json.dumps(record_oracle(), indent=2, sort_keys=True) + "\n")
     CODE_STATES_GOLDEN.write_text(json.dumps(code_state_oracle(), indent=2, sort_keys=True) + "\n")

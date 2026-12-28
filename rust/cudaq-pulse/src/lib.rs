@@ -610,6 +610,13 @@ pub enum Error {
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),
+    /// The CPU integrator produced a nonfinite density matrix.
+    SimulationDiverged {
+        /// Simulation diagnostic with guidance on a smaller timestep.
+        message: String,
+        /// Error from the native integrator.
+        error: NativeError,
+    },
     /// A gate analysis requires a single, known output tone for every drive line.
     UnsupportedGateMetrics(String),
     /// Postselection rejected all branches with positive probability.
@@ -790,6 +797,7 @@ impl fmt::Display for Error {
             ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
+            Self::SimulationDiverged { message, .. } => f.write_str(message),
             Self::UnsupportedGateMetrics(reason) => f.write_str(reason),
             Self::EmptyPostselection(branches) => write!(
                 f,
@@ -823,6 +831,7 @@ impl std::error::Error for Error {
         match self {
             Self::Native(error)
             | Self::Compilation { error, .. }
+            | Self::SimulationDiverged { error, .. }
             | Self::GpuRuntimeOverrideNotFile { error, .. } => Some(error),
             _ => None,
         }
@@ -894,6 +903,7 @@ impl Error {
             | Self::MissingReturnMeasurement(_)
             | Self::MissingReturnExpectation(_)
             | Self::ClassicalCallTimeout { .. }
+            | Self::SimulationDiverged { .. }
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
             Self::CpuOnlySimulationModel(_)

@@ -20,6 +20,7 @@ from .make_simulation_display_golden import display_fixture
 from .make_simulation_ensemble_goldens import (
     CODE_STATES_GOLDEN,
     DEFAULTS_GOLDEN,
+    DIVERGENCE_GOLDEN,
     DYNAMICS_GOLDEN,
     GOLDEN,
     OPTIONS_GOLDEN,
@@ -28,6 +29,7 @@ from .make_simulation_ensemble_goldens import (
     code_state_oracle,
     default_options_oracle,
     delayed_readout,
+    divergence_oracle,
     option_case,
     option_results,
     oracle,
@@ -174,6 +176,11 @@ def test_bare_simulation_target_dynamics_matches_python():
         np.testing.assert_allclose(
             actual_options["density"], expected_options["density"], atol=1e-9, rtol=0
         )
+
+
+def test_cpu_simulation_divergence_matches_python():
+    expected = json.loads(DIVERGENCE_GOLDEN.read_text(encoding="utf-8"))
+    assert divergence_oracle() == expected
 
 
 @pytest.mark.parametrize(

@@ -30,35 +30,10 @@ impl CoarseStepWarning {
     ) -> Option<Self> {
         let fastest = oscillator_frequency(options, compiled_frequencies, rotation);
         let (hz, source) = fastest.filter(|(hz, _)| hz * dt_ns > MAX_HZ_NS)?;
-        let frequency = if hz >= 1e9 {
-            format!("{:.4} GHz", PythonGeneral(hz / 1e9))
-        } else {
-            format!("{:.4} MHz", PythonGeneral(hz / 1e6))
-        };
-        let cause = match source {
-            Source::Ladder(carrier, count) => format!(
-                "qudit {carrier} has {count} levels, and in its frame the coherence of levels \
-                 0 and {} turns at {frequency}",
-                count - 1
-            ),
-            Source::Exchange(a, b) => format!(
-                "the exchange coupling of qudits {a} and {b} turns at their detuning, {frequency}"
-            ),
-            Source::Operator([a, b]) => {
-                format!("the operator of the coupling of qudits {a} and {b} turns at {frequency}")
-            }
-        };
+        let cause = source.description(hz);
         let step = PythonGeneral(dt_ns);
         let per_period = PythonGeneral(1e9 / (hz * dt_ns));
-        let cycle = clock_ghz.recip();
-        let bound = 1e9 / STEPS_PER_PERIOD as f64 / hz;
-        let suggestion = suggested_step(cycle, bound).map_or_else(
-            || "Leave dt_ns out.".to_owned(),
-            |(dt, steps)| format!(
-                "Pass dt_ns={dt} or less ({steps} steps per {} ns clock cycle keep pulse edges on the step grid).",
-                PythonGeneral(cycle)
-            ),
-        );
+        let suggestion = step_suggestion(clock_ghz, hz);
         Some(Self(format!(
             "simulate(dt_ns={step}): {cause}, so a step of {step} ns takes {per_period:.3} steps \
              per period of it. A fixed-step integrator damps and dephases what it resolves with \
@@ -111,6 +86,51 @@ impl CoarseStepWarning {
              so the result may be wrong. {suggestion}"
         )))
     }
+}
+
+pub(super) fn divergence_message(
+    requested_step: Option<f64>,
+    interval_step: Option<f64>,
+    clock_ghz: f64,
+    options: &CpuProgramOptions<'_>,
+    compiled_frequencies: &[f64],
+    rotation: Option<OperatorRotation>,
+) -> String {
+    let call = requested_step.map_or_else(
+        || "simulate()".to_owned(),
+        |step| format!("simulate(dt_ns={})", PythonGeneral(step)),
+    );
+    let Some(step) = interval_step else {
+        return format!(
+            "{call}: the integrator diverged: its state grew without bound, so there is no \
+             result. Pass a smaller dt_ns."
+        );
+    };
+    let step_text = PythonGeneral(step);
+    let reason = if let Some((hz, source)) =
+        oscillator_frequency(options, compiled_frequencies, rotation)
+            .filter(|(hz, _)| hz * step > MAX_HZ_NS)
+    {
+        let mut cause = source.description(hz);
+        cause[..1].make_ascii_uppercase();
+        let per_period = PythonGeneral(1e9 / (hz * step));
+        let suggestion = step_suggestion(clock_ghz, hz);
+        format!(
+            "{cause}, and a step of {step_text:.3} ns takes {per_period:.3} steps per period \
+             of it: a fixed-step integrator needs {STEPS_PER_PERIOD} to be accurate and diverges \
+             with fewer than about 2. {suggestion}"
+        )
+    } else {
+        format!(
+            "The step resolves every frequency of the qudits' levels and couplings, so a drive \
+             or decay rate is too fast for it: pass a smaller dt_ns, such as dt_ns={:.3}.",
+            PythonGeneral(step / 10.0)
+        )
+    };
+    format!(
+        "{call}: the integrator diverged: with a step of {step_text:.3} ns its state grew \
+         without bound, so there is no result. {reason}"
+    )
 }
 
 pub(super) fn default_timestep(
@@ -226,10 +246,45 @@ enum Source {
     Operator([i64; 2]),
 }
 
+impl Source {
+    fn description(self, hz: f64) -> String {
+        let frequency = if hz >= 1e9 {
+            format!("{:.4} GHz", PythonGeneral(hz / 1e9))
+        } else {
+            format!("{:.4} MHz", PythonGeneral(hz / 1e6))
+        };
+        match self {
+            Self::Ladder(carrier, count) => format!(
+                "qudit {carrier} has {count} levels, and in its frame the coherence of levels \
+                 0 and {} turns at {frequency}",
+                count - 1
+            ),
+            Self::Exchange(a, b) => format!(
+                "the exchange coupling of qudits {a} and {b} turns at their detuning, {frequency}"
+            ),
+            Self::Operator([a, b]) => {
+                format!("the operator of the coupling of qudits {a} and {b} turns at {frequency}")
+            }
+        }
+    }
+}
+
 fn keep_fastest(fastest: &mut Option<(f64, Source)>, hz: f64, source: Source) {
     if hz.is_finite() && fastest.as_ref().is_none_or(|(current, _)| hz > *current) {
         *fastest = Some((hz, source));
     }
+}
+
+fn step_suggestion(clock_ghz: f64, hz: f64) -> String {
+    let cycle = clock_ghz.recip();
+    let bound = 1e9 / STEPS_PER_PERIOD as f64 / hz;
+    suggested_step(cycle, bound).map_or_else(
+        || "Leave dt_ns out.".to_owned(),
+        |(dt, steps)| format!(
+            "Pass dt_ns={dt} or less ({steps} steps per {} ns clock cycle keep pulse edges on the step grid).",
+            PythonGeneral(cycle)
+        ),
+    )
 }
 
 fn suggested_step(cycle_ns: f64, bound: f64) -> Option<(String, u64)> {
