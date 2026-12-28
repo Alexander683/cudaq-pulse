@@ -81,7 +81,7 @@ impl WindowCutter<'_> {
         let mut piece = self.program.clone();
         piece.module = Arc::new(module);
         piece.loaded = None;
-        piece.compiled_binding = None;
+        piece.clear_compiled_binding();
         piece.callback_source = None;
         Ok(piece)
     }
@@ -212,7 +212,8 @@ impl Scheduled {
     }
 
     fn controller_shot(&self, controller: usize) -> Option<Shot> {
-        self.shot_hardware
+        self.target()
+            .shot_hardware
             .as_ref()
             .and_then(|hardware| hardware.controller_shot(controller))
             .cloned()

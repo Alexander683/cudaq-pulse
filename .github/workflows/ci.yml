@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: rust-wave-16-audit-followup-${{ github.ref }}-${{ github.sha }}
+  group: rust-wave-16-audit-combined-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 permissions:
@@ -15,9 +15,9 @@ permissions:
 
 jobs:
   schedule-calibration-controller-and-pulses:
-    name: Rust parity audit follow-up (Linux CPU)
+    name: Combined Rust parity and ABI audit (Linux CPU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -39,7 +39,7 @@ jobs:
           uv run --no-sync cmake --preset dev -DCUDAQ_PULSE_BUILD_CAPI=ON
           uv run --no-sync cmake --build build/dev --target pulse cqp-capi-test --parallel 4
           uv run --no-sync lit -v build/dev/test/CAPI
-          uv run --no-sync python tools/check-capi-abi.py build/dev/core/capi/libcudaq_pulse_c.so --base 74ee4834867f6c494626f0a8982a0c2ffe91cadb
+          uv run --no-sync python tools/check-capi-abi.py build/dev/core/capi/libcudaq_pulse_c.so --base e0d9d8a7a96986d470c60589e1e270ef9e444f45
       - uses: ./.github/actions/ccache
         with:
           step: save
@@ -63,7 +63,10 @@ jobs:
             tests/runtime/test_gpu_guard.py::test_runtime_device_count_without_cuda \
             tests/parity/test_waveform_goldens.py \
             tests/parity/test_timing_placement_goldens.py \
-            tests/parity/test_system_model_goldens.py
+            tests/parity/test_system_model_goldens.py \
+            tests/parity/test_runtime_fixtures.py \
+            tests/parity/test_simulation_ensemble_goldens.py
+          uv run --no-sync python -m tests.parity.make_idle_replacement_golden --check
       - name: Check Rust formatting
         if: ${{ !cancelled() }}
         working-directory: rust
@@ -74,7 +77,23 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast -p cudaq-pulse --features linked-backends \
             --test module --test exposure --test gpu_runtime --test calibration_loop \
-            --test emulation --test parity_symbols
+            --test emulation --test parity_symbols --test compiler --test loader \
+            --test controller_detail_parts --test scheduled_detail --test readout_paths \
+            --test timing_display --test timeline --test host_calibration \
+            --test system_data_diagnostics --test simulation_ensemble
+      - name: Verify native layouts and checked-in ABI bindings
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: |
+          uv run --no-sync python tools/gen-rust-bindings.py --check-layouts
+          sudo apt-get update
+          sudo apt-get install -y libclang-18-dev
+          cargo install bindgen-cli --version 0.72.1 --locked
+          uv run --no-sync python tools/gen-rust-bindings.py --check
+      - name: Run the linked toy controller and waveform examples
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        working-directory: rust
+        run: |
+          cargo test --locked -p cudaq-pulse-examples --examples
       - name: Check the strict parity inventory and documentation
         if: ${{ !cancelled() }}
         run: |

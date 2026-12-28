@@ -9,6 +9,8 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 
+from .make_simulation_display_golden import GOLDEN as DISPLAY_GOLDEN
+from .make_simulation_display_golden import display_fixture
 from .make_simulation_ensemble_goldens import (
     DEFAULTS_GOLDEN,
     DYNAMICS_GOLDEN,
@@ -24,6 +26,12 @@ from .make_simulation_ensemble_goldens import (
 )
 
 CASES = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.level0
+def test_simulation_display_matches_python():
+    actual = json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n"
+    assert actual == DISPLAY_GOLDEN.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("expected", CASES, ids=lambda case: str(case["angle"]))

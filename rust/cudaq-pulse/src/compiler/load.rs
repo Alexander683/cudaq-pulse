@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{
-    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledBinding, CompiledKernel,
-    ProgramQudits, Schedule, ScheduleTarget, Scheduled, matches_call,
+    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledKernel, ProgramQudits, Schedule,
+    ScheduleTarget, Scheduled, matches_call,
 };
 use crate::module::TargetControllerLimits;
 use crate::{
@@ -179,6 +179,7 @@ fn load_program(
         ProgramQudits::Allocated(Arc::from(carriers)),
         super::ScheduleProperties::default(),
         None,
+        None,
     );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
     let (mut program, bindings) = load_entry(
@@ -219,7 +220,7 @@ fn load_program(
             values: options
                 .values
                 .iter()
-                .map(|(name, value)| (name.to_string(), OwnedValue::from(*value)))
+                .map(|(name, value)| (Arc::from(*name), OwnedValue::from(*value)))
                 .collect(),
             definitions: BTreeMap::new(),
             bindings,
@@ -319,15 +320,13 @@ fn load_entry(
             detectors: target.single_controller_detectors().map(Arc::new),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
-            acquisition_timing: target.acquisition_timing.clone(),
-            shot_hardware: target.shot_hardware.clone(),
             shot_qudits: target
                 .shot_hardware
                 .as_ref()
                 .filter(|hardware| hardware.has_relaxation())
                 .map(|_| Arc::from(carriers)),
             loaded: None,
-            compiled_binding: None,
+            binding_arguments: None,
             target: schedule_target,
         },
         ArgumentBindings {
@@ -473,7 +472,7 @@ struct ArgumentBindings {
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
     parsed: Arc<Module>,
-    values: BTreeMap<String, OwnedValue>,
+    values: BTreeMap<Arc<str>, OwnedValue>,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
 }
@@ -485,7 +484,7 @@ impl LoadedRequest {
         let values = self
             .values
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_load_value()))
+            .map(|(name, value)| (name.as_ref(), value.as_load_value()))
             .collect::<Vec<_>>();
         let latencies = config
             .latencies
@@ -544,9 +543,8 @@ impl GenericSchedule<'_> {
     /// Values folded by the assembly loader are available through
     /// [`Scheduled::rebind`] instead.
     pub fn parameters(&self) -> Vec<&str> {
-        if let Some(binding) = &self.program.compiled_binding {
-            binding
-                .kernel
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel
                 .parameters
                 .iter()
                 .map(|parameter| parameter.name.as_ref())
@@ -565,8 +563,8 @@ impl GenericSchedule<'_> {
 
     /// Print the Pulse IR with the numeric arguments still symbolic.
     pub fn mlir(&self) -> Result<String, Error> {
-        if let Some(binding) = &self.program.compiled_binding {
-            binding.kernel.source.print(IrLevel::Pulse)
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel.source.print(IrLevel::Pulse)
         } else if let Some(loaded) = &self.program.loaded
             && !loaded.bindings.arguments.is_empty()
         {
@@ -589,15 +587,14 @@ impl GenericSchedule<'_> {
         if names.len() != values.len() {
             return Err(bind_count_error(&names, values.len()));
         }
-        if let Some(binding) = &self.program.compiled_binding {
-            let arguments = binding
-                .kernel
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            let arguments = kernel
                 .parameters
                 .iter()
                 .zip(values)
                 .map(|(parameter, &value)| numeric_argument(parameter, value))
                 .collect::<Result<Vec<_>, _>>()?;
-            self.program.bind_compiled(binding, &arguments)
+            self.program.bind_compiled(kernel, &arguments)
         } else {
             self.program.rebind(
                 &names
@@ -634,6 +631,10 @@ fn bind_count_error(names: &[&str], found: usize) -> Error {
 }
 
 impl Scheduled {
+    fn generic_compiled_state(&self) -> Option<&Arc<super::CompiledState>> {
+        self.target.compiled_source.as_ref()
+    }
+
     /// Return the program that shares this call's schedule and parameter names.
     #[doc = include_str!("../python_links/Scheduled/generic.md")]
     pub fn generic(&self) -> GenericSchedule<'_> {
@@ -662,10 +663,11 @@ impl Scheduled {
         if values.is_empty() {
             return Ok(self.clone());
         }
-        if let Some(binding) = &self.compiled_binding
-            && let Some(arguments) = binding.arguments.as_deref()
+        if let Some((kernel, arguments)) = self
+            .generic_compiled_state()
+            .zip(self.binding_arguments.as_ref())
         {
-            return self.rebind_compiled(binding, arguments, values);
+            return self.rebind_compiled(kernel, &arguments.0, values);
         }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
             "rebind requires a loaded program or a compiled scalar call",
@@ -729,7 +731,7 @@ impl Scheduled {
 
     fn rebind_compiled(
         &self,
-        binding: &CompiledBinding,
+        kernel: &Arc<super::CompiledState>,
         stored: &[ArgumentKey],
         values: &[(&str, LoadValue<'_>)],
     ) -> Result<Self, Error> {
@@ -748,8 +750,7 @@ impl Scheduled {
                     "a value for {name:?} was given twice"
                 )));
             }
-            let mut matches = binding
-                .kernel
+            let mut matches = kernel
                 .parameters
                 .iter()
                 .enumerate()
@@ -769,17 +770,18 @@ impl Scheduled {
         if matches_call(stored, &arguments, &[]) {
             return Ok(self.clone());
         }
-        self.bind_compiled(binding, &arguments)
+        self.bind_compiled(kernel, &arguments)
     }
 
     fn bind_compiled(
         &self,
-        binding: &CompiledBinding,
+        kernel: &Arc<super::CompiledState>,
         arguments: &[Argument],
     ) -> Result<Self, Error> {
         CompiledKernel {
-            state: Arc::clone(&binding.kernel),
+            state: Arc::clone(kernel),
             metrics: self.metrics,
+            call_target: Arc::clone(&self.target),
         }
         .lower_placed(arguments, self.carriers())
         .map_err(|error| match error {

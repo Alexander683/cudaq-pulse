@@ -204,6 +204,26 @@ static void check_modules(void) {
   assert(lines.line_count == 0 && lines.qudits.size == 0);
   cqp_buffer_free(lines.storage);
 
+  // An old library can fill the known prefix of a newer caller's result.
+  struct {
+    cqp_program_line_table view;
+    uint64_t extension;
+  } extended_lines = {{.size = sizeof(extended_lines)}, UINT64_MAX};
+  assert(cqp_module_lines(first, &extended_lines.view) == CQP_OK);
+  assert(extended_lines.view.size == sizeof(extended_lines));
+  assert(extended_lines.view.line_count == 0);
+  assert(extended_lines.extension == UINT64_MAX);
+  cqp_buffer_free(extended_lines.view.storage);
+
+  // The error path can only rely on the caller supplying the size field.
+  size_t small_result = sizeof(small_result);
+  assert(cqp_module_lines(first, (cqp_program_line_table *)&small_result) ==
+         CQP_ERR_ABI);
+  assert(small_result == sizeof(small_result));
+  assert(cqp_module_lines(first, NULL) == CQP_ERR_INVALID_VALUE);
+  assert(cqp_module_lines(NULL, &lines) == CQP_ERR_INVALID_VALUE);
+  assert(lines.size == sizeof(lines) && lines.storage.data == NULL);
+
   cqp_site_table sites = {.size = sizeof(sites) - 1};
   assert(cqp_module_site_tree(first, &sites) == CQP_ERR_ABI);
   sites.size = sizeof(sites);

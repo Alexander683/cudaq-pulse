@@ -20,7 +20,7 @@ from cudaq_pulse.ops import (
     square,
     wait,
 )
-from cudaq_pulse.quantum_systems import ReadoutPulse
+from cudaq_pulse.quantum_systems import ReadoutPulse, _registry
 
 from tests.parity.make_idle_active_reset_golden import fixture as idle_active_reset_fixture
 from tests.test_load import MODULE
@@ -264,6 +264,8 @@ def test_frontend_diagnostic_oracle(case):
     assert getattr(error, "code", None) == expected["code"]
     if "message" in expected:
         assert expected["message"] in str(error)
+    if "exact_message" in expected:
+        assert str(error) == expected["exact_message"]
     if "problems" in expected:
         assert [
             {"message": problem.message, "fix": problem.fix} for problem in error.problems
@@ -282,6 +284,7 @@ def test_frontend_diagnostic_oracle(case):
 
 def test_unconfigured_process_system_diagnostic(monkeypatch):
     monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
+    monkeypatch.setattr(_registry, "_factories", _registry._builtin_factories())
     with pytest.raises(pulse.NoProcessQuantumSystemError) as caught:
         pulse.quantum_system()
 
@@ -289,7 +292,7 @@ def test_unconfigured_process_system_diagnostic(monkeypatch):
     expected = EXPECTED["no_process_system"]
     assert type(error).__name__ == expected["kind"]
     assert getattr(error, "code", None) == expected["code"]
-    assert expected["message"] in str(error)
+    assert str(error) == expected["message"]
     assert error.location is expected["location"]
     assert list(error.problems) == expected["problems"]
 
