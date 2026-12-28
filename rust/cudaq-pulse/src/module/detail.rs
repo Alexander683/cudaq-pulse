@@ -87,6 +87,7 @@ pub struct DetailWait {
     #[doc = include_str!("../python_links/DetailWait/duration_cycles.md")]
     pub duration_cycles: Option<i64>,
     /// Iterations of enclosing loops, in outermost-first order.
+    #[doc = include_str!("../python_links/DetailWait/iteration.md")]
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
     #[doc = include_str!("../python_links/DetailWait/conditions.md")]
@@ -118,6 +119,7 @@ pub struct ToneChange {
     #[doc = include_str!("../python_links/ToneChange/phase_rad.md")]
     pub phase_rad: Option<f64>,
     /// Iterations of enclosing loops, in outermost-first order.
+    #[doc = include_str!("../python_links/ToneChange/iteration.md")]
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
     pub conditions: Vec<DetailCondition>,
@@ -209,8 +211,10 @@ pub struct Pulse {
     #[doc = include_str!("../python_links/Pulse/line.md")]
     pub line: Option<usize>,
     /// Physical carrier ID, if bound.
+    #[doc = include_str!("../python_links/Pulse/qudit.md")]
     pub qudit: Option<i64>,
     /// Iteration of each enclosing loop, in outermost-first order.
+    #[doc = include_str!("../python_links/Pulse/iteration.md")]
     pub iteration: Vec<i64>,
     /// Start of the pulse in program cycles, when known.
     #[doc = include_str!("../python_links/Pulse/start_cycles.md")]
@@ -219,14 +223,24 @@ pub struct Pulse {
     #[doc = include_str!("../python_links/Pulse/duration_cycles.md")]
     pub duration_cycles: Option<i64>,
     /// Tone frequency at the pulse start in hertz, when known.
+    #[doc = include_str!("../python_links/Pulse/frequency_hz.md")]
     pub frequency_hz: Option<f64>,
     /// Tone phase at the pulse start in radians, when known.
+    #[doc = include_str!("../python_links/Pulse/phase_rad.md")]
     pub phase_rad: Option<f64>,
     /// Envelope index accepted by [`Detail::waveform`], if one is present.
     pub waveform: Option<usize>,
     /// Branch arms enclosing this occurrence.
     #[doc = include_str!("../python_links/Pulse/conditions.md")]
     pub conditions: Vec<DetailCondition>,
+}
+
+impl Pulse {
+    /// Resolve the envelope using the detail snapshot that owns this pulse.
+    #[doc = include_str!("../python_links/Pulse/waveform.md")]
+    pub fn waveform<'a>(&self, detail: &'a Detail) -> Option<&'a Waveform> {
+        detail.waveform(self.waveform?)
+    }
 }
 
 /// An acquisition window anchored to a probe occurrence.

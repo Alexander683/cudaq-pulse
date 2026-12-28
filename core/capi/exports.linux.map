@@ -39,6 +39,7 @@
     cqp_module_check_pulse_memory;
     cqp_module_classical_declarations;
     cqp_module_classical_metadata;
+    cqp_module_classical_report;
     cqp_module_controller_check;
     cqp_module_detail;
     cqp_module_duration_cycles;
@@ -49,6 +50,7 @@
     cqp_module_held_calls;
     cqp_module_insert_idle_fills;
     cqp_module_line_places;
+    cqp_module_lines;
     cqp_module_link_names;
     cqp_module_load_function;
     cqp_module_loaded_arguments;
@@ -59,6 +61,7 @@
     cqp_module_next_measurement;
     cqp_module_place_qudits;
     cqp_module_print;
+    cqp_module_program_window;
     cqp_module_read;
     cqp_module_readout_signals;
     cqp_module_rebind_amplitude;
@@ -78,6 +81,7 @@
     cqp_module_swap_definitions;
     cqp_module_swap_placed;
     cqp_module_timing;
+    cqp_module_window_tones;
     cqp_module_with_result_waits;
     cqp_module_without_coupling_lines;
     cqp_sample_waveform;

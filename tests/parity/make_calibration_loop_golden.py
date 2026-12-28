@@ -40,6 +40,12 @@ def fixture():
     else:
         raise AssertionError("the store accepted a non-finite parameter")
 
+    reader_store = ParameterStore({"wait_ns": 20.0})
+    reader = reader_store.reader("wait_ns", link=1, max_latency_ns=40, bounds=(10, 50))
+    named = reader_store.reader("wait_ns", link="feedback", max_latency_ns=40, bounds=(10, 50))
+    initial = reader()
+    reader_store.set("wait_ns", 90.0)
+
     return {
         "log": {
             "recorded": recorded,
@@ -59,6 +65,13 @@ def fixture():
             "snapshot": store.snapshot(),
             "version": store.version,
             "failed_update": failed_update,
+        },
+        "reader": {
+            "name": reader.name,
+            "link": reader.link,
+            "named_link": named.link,
+            "max_latency_ns": reader.max_latency_ns,
+            "answers": [initial, reader(), named()],
         },
     }
 

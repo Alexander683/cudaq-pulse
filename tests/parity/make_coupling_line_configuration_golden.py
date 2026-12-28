@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Capture coupling-line records, target settings, and timing from Python."""
+
+import json
+from pathlib import Path
+
+import cudaq_pulse as pulse
+from cudaq_pulse._target import export
+from cudaq_pulse.controller import CouplingLine
+from cudaq_pulse.ops import drive, get_coupling_line, square
+from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+
+@pulse.kernel
+def baseband(first, second):
+    drive(get_coupling_line(first), square(40, 0.05))
+    drive(get_coupling_line(second, first), square(40, -0.025))
+
+
+def main():
+    tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+    exchange = ExchangeControl(
+        unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
+    )
+    lines = [
+        CouplingLine(
+            0,
+            amplitude_per_volt=-0.25,
+            max_volts=2.0,
+            max_volts_per_ns=1.0,
+            sample_rate_ghz=1.0,
+            cycles_per_timestep=4,
+            min_idle_cycles=0,
+            min_pulse_cycles=8,
+            max_pulse_cycles=80,
+            waveform_memory_samples=512,
+        ),
+        CouplingLine([1, 0]),
+    ]
+    control = pulse.ControlSystem(controllers=[pulse.Controller(coupling_lines=lines)])
+    cases = {}
+    for name, wiring in (("implicit", None), ("declared", control)):
+        system = pulse.quantum_system(
+            name="coupling_lines",
+            qudits={
+                index: PhysicalQudit(
+                    index, 5e9 + index * 1e8, 0.0, 0.0, anharmonicity_hz=-3e8, tuning=tuning
+                )
+                for index in range(2)
+            },
+            couplings=[Coupling([0, 1], 4e6, control=exchange)],
+            control_system=wiring,
+        )
+        program = pulse.compile(baseband, quantum_system=system, schedule="asap").lower(
+            *system.qudits
+        )
+        data = system.as_dict()
+        data.pop("written_by", None)
+        cases[name] = {
+            "system": data,
+            "lines": export(system)["coupling_lines"],
+            "schedule": [
+                [event.kind, event.line, event.qudit, event.start_cycles, event.duration_cycles]
+                for event in program.schedule
+            ],
+        }
+    fixture = {
+        "cases": cases,
+        "display": [str(line) for line in lines],
+        "delayed": CouplingLine(0, delay_ns=1.5)._data(),
+    }
+    Path(__file__).with_name("coupling_line_configuration.json").write_text(
+        json.dumps(fixture, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+if __name__ == "__main__":
+    main()

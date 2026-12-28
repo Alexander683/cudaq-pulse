@@ -10,14 +10,17 @@ use cudaq_pulse_sys as sys;
 
 use crate::{Error, ErrorKind, Target, TimingProblem, check_abi};
 
+mod classical_report;
 mod control;
 mod detail;
 mod limits;
+mod lines;
 mod load;
 mod readout;
 mod schedule;
 mod sites;
 mod timing;
+mod window;
 
 pub(crate) use control::ControlAttributes;
 pub use detail::{
@@ -26,6 +29,7 @@ pub use detail::{
 };
 pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
+pub(crate) use lines::AllocatedLine;
 pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadOptions};
 pub use readout::{ClassicalCallTiming, ClassicalIqCall, IqInputSource, ReadoutSignal};
 pub use schedule::{

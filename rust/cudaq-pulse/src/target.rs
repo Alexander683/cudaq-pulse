@@ -13,12 +13,14 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use crate::ErrorKind;
+use crate::compiler::ScheduledLineComponent;
 use crate::formatting::write_python_float;
 use crate::gates::{Gate, GateCalibration};
 use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
 
 mod drive_line_calibration;
+mod motion;
 
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
@@ -181,7 +183,7 @@ pub(crate) struct LineSpecification {
     pub(crate) transition: Option<[i64; 2]>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LinearDrive {
     pub(crate) scale: f64,
     pub(crate) anharmonicity_rad_per_ns: Option<f64>,
@@ -232,6 +234,7 @@ pub struct Target {
     // The physical drive model is supplied by the system, outside the target document.
     linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
     rabi_responses: crate::system::RabiResponses,
+    pub(crate) motion: Option<Arc<motion::MotionSettings>>,
 }
 
 #[derive(Clone, Debug)]
@@ -252,11 +255,39 @@ struct TargetData {
     native_control: ControlAttributes,
     has_readout_choices: bool,
     has_drive_line_calibrations: bool,
+    has_instruction_limits: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
+    line_components: Option<Arc<BTreeMap<Vec<i64>, ScheduledLineComponent>>>,
 }
 
 impl Target {
+    pub(crate) fn has_only_new_line_delays(&self, other: &Self) -> bool {
+        if self
+            .native_control()
+            .same_line_delays(other.native_control())
+            || self.calibration_definitions != other.calibration_definitions
+            || self.linear_drives != other.linear_drives
+            || !self.rabi_responses.same_as(&other.rabi_responses)
+        {
+            return false;
+        }
+        let same_motion = match (&self.motion, &other.motion) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        let relaxes = |target: &Self| {
+            target
+                .shot_hardware
+                .as_ref()
+                .is_some_and(|shot| shot.has_relaxation())
+        };
+        same_motion
+            && relaxes(self) == relaxes(other)
+            && without_line_delays(&self.data.document) == without_line_delays(&other.data.document)
+    }
+
     pub(crate) fn cpu_only_model(&self) -> Option<&'static str> {
         (self.data.document["simulation_model"].as_str() == Some("neutral_atom"))
             .then_some("NeutralAtomModel")
@@ -264,6 +295,10 @@ impl Target {
 
     pub(crate) fn export_control_system(&self) -> &Value {
         &self.data.document["control_system"]
+    }
+
+    pub(crate) fn has_instruction_limits(&self) -> bool {
+        self.data.has_instruction_limits
     }
 
     pub(crate) fn export_coupling_lines(&self) -> &[Value] {
@@ -311,6 +346,20 @@ impl Target {
 
     pub(crate) fn set_linear_drives(&mut self, drives: BTreeMap<i64, LinearDrive>) {
         self.linear_drives = (!drives.is_empty()).then(|| Arc::new(drives));
+    }
+
+    pub(crate) fn set_line_components(
+        &mut self,
+        components: BTreeMap<Vec<i64>, ScheduledLineComponent>,
+    ) {
+        if self.data.line_components.is_some() || !components.is_empty() {
+            Arc::make_mut(&mut self.data).line_components =
+                (!components.is_empty()).then(|| Arc::new(components));
+        }
+    }
+
+    pub(crate) fn line_component(&self, qudits: &[i64]) -> Option<&ScheduledLineComponent> {
+        self.data.line_components.as_ref()?.get(qudits)
     }
 
     pub(crate) fn linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
@@ -805,6 +854,8 @@ impl Target {
         let has_drive_line_calibrations =
             controller_lines(&document["control_system"], "drive_lines")
                 .any(|line| !line["calibrations"].is_null());
+        let has_instruction_limits =
+            crate::compiler::has_instruction_limits(&document["control_system"]);
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -817,6 +868,7 @@ impl Target {
             system_readout_crosstalk: None,
             linear_drives: None,
             rabi_responses: Default::default(),
+            motion: None,
             data: Arc::new(TargetData {
                 document,
                 carrier_count,
@@ -834,8 +886,10 @@ impl Target {
                 native_control: native,
                 has_readout_choices,
                 has_drive_line_calibrations,
+                has_instruction_limits,
                 first_transition_gates,
                 gate_calibrations,
+                line_components: None,
             }),
         })
     }
@@ -1063,6 +1117,48 @@ pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
                 .flatten()
                 .filter_map(Value::as_i64),
         )
+}
+
+fn without_line_delays(document: &Value) -> Value {
+    let mut result = document.clone();
+    let control = result["control_system"]
+        .as_object_mut()
+        .expect("validated control system");
+    if let Some(native) = control.get_mut("native").and_then(Value::as_object_mut) {
+        native.remove("lines");
+        if native
+            .values()
+            .all(|value| value.as_array().is_some_and(Vec::is_empty))
+        {
+            control.remove("native");
+        }
+    }
+    for controller in control
+        .get_mut("controllers")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for field in ["drive_lines", "readout_lines"] {
+            for line in controller
+                .get_mut("limits")
+                .and_then(|limits| limits.get_mut(field))
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(fields) = line.as_object_mut() {
+                    fields.remove("delay_ns");
+                    if fields.len() == 1
+                        && let Some(carrier) = fields.get("qudit")
+                    {
+                        *line = carrier.clone();
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 fn check_clock(clock: f64, ratio: &[Number; 2]) -> Result<(), TargetError> {

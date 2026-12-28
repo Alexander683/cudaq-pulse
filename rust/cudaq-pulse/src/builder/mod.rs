@@ -66,14 +66,16 @@ pub use classical::{
 use conditions::CompoundFact;
 pub use conditions::Cond;
 pub use definitions::{Definition, DefinitionLines};
+use motion::MotionState;
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
-pub use pulse::{AreaEnvelope, AreaLength, AreaShape};
+pub use pulse::{AreaEnvelope, AreaLength, AreaSelection, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{BranchEntry, Location, LoopState};
 pub use returns::{
-    KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
+    EnsembleReturn, Expectation, KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation,
+    ReturningKernel, ShotRecord,
 };
 pub use specialization_warnings::SpecializationWarning;
 use specialization_warnings::StaticParameterUse;
@@ -81,6 +83,7 @@ use unit_warnings::UnitDiagnostics;
 pub use unit_warnings::UnitWarning;
 
 const MAX_CYCLES: i64 = 1 << 53;
+const INITIAL_PACKED_WORD_CAPACITY: usize = 64;
 const BULK_QUDIT_BINDINGS: usize = 8;
 static NEXT_BUILDER: AtomicU64 = AtomicU64::new(1);
 
@@ -485,12 +488,14 @@ pub struct KernelBuilder<'a> {
     expectation_count: usize,
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
+    uses_float_duration: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
     compact_root_qudits: u64,
     lines: Vec<LineState>,
     highest_line_carrier: i64,
     broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
+    motion: MotionState,
     tones: Vec<ToneState>,
     carried_names: BTreeMap<Location, String>,
     classical_functions: Vec<ClassicalFunction>,
@@ -543,12 +548,14 @@ impl<'a> KernelBuilder<'a> {
             expectation_count: 0,
             has_definition_calls: false,
             has_rolled_classical_calls: false,
+            uses_float_duration: false,
             qudits: BTreeMap::new(),
             compact_root_qudits: 0,
             lines: Vec::new(),
             highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
             coupling_lines: BTreeMap::new(),
+            motion: MotionState::default(),
             tones: Vec::new(),
             carried_names: BTreeMap::new(),
             classical_functions: Vec::new(),
@@ -1192,6 +1199,9 @@ impl<'a> KernelBuilder<'a> {
     fn emit(&mut self, write: Writer, payload: &[i64], mask: u16) -> BuildResult<()> {
         self.ready()?;
         let start = self.words.len();
+        if start == 0 {
+            self.words.reserve(INITIAL_PACKED_WORD_CAPACITY);
+        }
         let result = write(&mut self.words, payload, mask).map_err(BuildError::Encoding);
         if result.is_err() {
             self.aborted = true;
@@ -1212,6 +1222,7 @@ impl<'a> KernelBuilder<'a> {
 
 /// A recorded Rust pulse program and its compilation target.
 #[doc = include_str!("../python_links/Kernel.md")]
+#[derive(Clone)]
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
@@ -1225,13 +1236,24 @@ pub struct Kernel<'a> {
     pub(crate) random_indices: BTreeMap<String, i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     pub(crate) shot_qudits: Vec<i64>,
+    pub(crate) program_qudits: ProgramQudits,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,
     pub(crate) op_count: usize,
     pub(crate) has_definition_calls: bool,
     pub(crate) has_rolled_classical_calls: bool,
+    pub(crate) uses_float_duration: bool,
+    pub(crate) reused_trace_for_line_delays: bool,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProgramQudits {
+    /// Physical or runtime qudits with an acquired drive or readout line.
+    Lines(Arc<[i64]>),
+    /// Physical allocations when no such lines were acquired.
+    Allocated(Arc<[i64]>),
 }
 
 impl<'a> Kernel<'a> {
@@ -1264,6 +1286,18 @@ impl<'a> Kernel<'a> {
             .filter(|hardware| hardware.has_relaxation())
             .map(|_| builder.physical_qudits().collect())
             .unwrap_or_default();
+        let line_qudits = builder.lines.iter().filter_map(|line| match line.kind {
+            LineKind::Qudit(qudit, _, _) => Some(qudit),
+            _ => None,
+        });
+        let count = line_qudits.clone().count();
+        let program_qudits = if count == 0 {
+            ProgramQudits::Allocated(builder.physical_qudits().collect())
+        } else {
+            let mut qudits = Vec::with_capacity(count);
+            qudits.extend(line_qudits);
+            ProgramQudits::Lines(qudits.into())
+        };
         let has_selects = builder
             .sources
             .iter()
@@ -1301,11 +1335,14 @@ impl<'a> Kernel<'a> {
                 .collect(),
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
+            program_qudits,
             qudit_count: builder.qudit_count,
             slot_count,
             op_count: builder.op_count,
             has_definition_calls: builder.has_definition_calls,
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
+            uses_float_duration: builder.uses_float_duration,
+            reused_trace_for_line_delays: false,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })
@@ -1385,6 +1422,26 @@ fn float_bits(number: f64) -> BuildResult<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_without_lines_keeps_compact_root_allocations() -> BuildResult<()> {
+        let target = Target::from_json(include_str!(
+            "../../../../tests/parity/targets/transmon_surface17.json"
+        ))
+        .unwrap();
+        let carriers = &target.carrier_ids()[..BULK_QUDIT_BINDINGS + 1];
+        let kernel = Kernel::new("allocated_only", &target, |builder| {
+            for &carrier in carriers {
+                builder.qudit(carrier)?;
+            }
+            Ok(())
+        })?;
+        match kernel.program_qudits {
+            ProgramQudits::Allocated(qudits) => assert_eq!(qudits.as_ref(), carriers),
+            ProgramQudits::Lines(_) => panic!("the kernel does not acquire lines"),
+        }
+        Ok(())
+    }
 
     #[test]
     fn compact_root_qudits_keep_identity_and_scoped_order() -> BuildResult<()> {

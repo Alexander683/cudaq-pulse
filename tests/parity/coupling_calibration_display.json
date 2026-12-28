@@ -3,15 +3,77 @@
     "FluxCZ(duration_ns=98.0)",
     "FluxCZ(duration_ns=112, buffer_ns=0.0, interaction_frequency_hz=1000000000.0)"
   ],
+  "coupling_pulses": [
+    {
+      "buffer_ns": null,
+      "duration_ns": 98.0,
+      "interaction_frequency_hz": null
+    },
+    {
+      "buffer_ns": 0.0,
+      "duration_ns": 112,
+      "interaction_frequency_hz": 1000000000.0
+    }
+  ],
   "couplings": [
     "Coupling(qudits=(0, 1), strength_hz=None, calibrations={})",
     "Coupling(qudits=(0, 2), strength_hz=5500000.0, calibrations={'cz': FluxCZ(duration_ns=98.0), ('cz', (1, 2)): FluxCZ(duration_ns=112, buffer_ns=0.0, interaction_frequency_hz=1000000000.0)})"
+  ],
+  "edited_pulses": [
+    {
+      "amplitude": null,
+      "area_rad": 3.25,
+      "beta_ns": 0.0,
+      "duration_ns": 32.0,
+      "phase_rad": 0.0,
+      "sigma_ns": 8.0
+    },
+    {
+      "phase_rad": 0.25
+    },
+    {
+      "amplitude": 0.1,
+      "duration_ns": 500,
+      "integration_ns": null,
+      "sigma_ns": 24
+    },
+    {
+      "buffer_ns": 1.0,
+      "duration_ns": 98.0,
+      "interaction_frequency_hz": null
+    }
   ],
   "qudit_calibrations": [
     "DragPulse(duration_ns=32.0, sigma_ns=8.0, area_rad=3.15)",
     "DragPulse(duration_ns=24, sigma_ns=6.0, amplitude=0.17, beta_ns=0.25, phase_rad=0.125)",
     "VirtualZ(phase_rad=0.0)",
     "ReadoutPulse(duration_ns=500, amplitude=0.1, sigma_ns=24, integration_ns=450)"
+  ],
+  "qudit_pulses": [
+    {
+      "amplitude": null,
+      "area_rad": 3.15,
+      "beta_ns": 0.0,
+      "duration_ns": 32.0,
+      "phase_rad": 0.0,
+      "sigma_ns": 8.0
+    },
+    {
+      "amplitude": 0.17,
+      "beta_ns": 0.25,
+      "duration_ns": 24,
+      "phase_rad": 0.125,
+      "sigma_ns": 6.0
+    },
+    {
+      "phase_rad": 0.0
+    },
+    {
+      "amplitude": 0.1,
+      "duration_ns": 500,
+      "integration_ns": 450,
+      "sigma_ns": 24
+    }
   ],
   "readout_crosstalk": [
     "ReadoutCrosstalk(resonator_of=0, qudit=1, chi_hz=-20000.0)",

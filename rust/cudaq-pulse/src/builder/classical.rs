@@ -139,6 +139,7 @@ pub struct ClassicalFunction {
     pub deadline_ns: Option<f64>,
     /// Maximum time in nanoseconds from the source measurement to the usable answer.
     /// A call carrying no measurements uses its submission time.
+    #[doc = include_str!("../python_links/ClassicalFunction/reaction_deadline_ns.md")]
     pub reaction_deadline_ns: Option<f64>,
     /// Dispatch key assigned explicitly by the service, when supplied.
     pub fixed_dispatch_key: Option<u32>,

@@ -7,7 +7,7 @@ use cudaq_pulse::{
     BuildResult, CompileOptions, Target, compile,
     export::ExportOptions,
     kernel,
-    system::{ProblemKind, QuantumSystem},
+    system::{MeasurementCalibration, ProblemKind, QuantumSystem},
 };
 use serde_json::{Value, json};
 
@@ -238,6 +238,124 @@ fn retuned_measurement_exchange_matches_python() {
 }
 
 #[test]
+fn measurement_configuration_matches_python() {
+    let path = Path::new(SYSTEMS);
+    let reference = read_json(&path.join("../targets/measurement_circuit.json"));
+    let expected = &reference["configuration"];
+    let calibration = MeasurementCalibration::load(None, None).unwrap();
+    assert_eq!(json!(calibration.name()), expected["name"]);
+    assert_eq!(
+        json!(calibration.measurement_run()),
+        expected["measurement_run"]
+    );
+    assert_eq!(
+        json!(calibration.quantum_system()),
+        expected["quantum_system"]
+    );
+    assert_eq!(
+        json!(calibration.flux_qudits().collect::<Vec<_>>()),
+        expected["flux_qudits"]
+    );
+    assert_eq!(
+        json!(calibration.pairs().collect::<Vec<_>>()),
+        expected["pairs"]
+    );
+
+    let circuit = calibration.circuit("D4").unwrap();
+    assert_eq!(
+        json!([
+            circuit.label(),
+            circuit.ec_hz(),
+            circuit.ej_max_hz(),
+            circuit.asymmetry()
+        ]),
+        expected["circuit"],
+    );
+    let pair = calibration.pair("X2-D4", Some(4)).unwrap();
+    assert_eq!(
+        json!([
+            pair.a().label(),
+            pair.b().label(),
+            pair.g_c_hz(),
+            pair.level_count()
+        ]),
+        expected["pair"],
+    );
+    assert_eq!(
+        calibration.charge_coupling_hz("X2-D4").unwrap(),
+        pair.g_c_hz()
+    );
+    assert_eq!(
+        json!([
+            calibration.idle_flux("D4").unwrap(),
+            calibration.idle_flux("X2").unwrap(),
+        ]),
+        expected["idle_flux"],
+    );
+    assert_eq!(
+        json!(calibration.pair("X2-D4", None).unwrap().level_count()),
+        expected["default_pair_level_count"],
+    );
+    assert!(calibration.circuit("missing").is_err());
+    assert!(calibration.charge_coupling_hz("D4-X2").is_err());
+    assert!(calibration.pair("X2-D4", Some(0)).is_err());
+
+    let shipped_file = path.join(
+        "../../../core/frontend/cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json",
+    );
+    let loaded =
+        MeasurementCalibration::load(Some(&shipped_file), Some(calibration.measurement_run()))
+            .unwrap();
+    assert_eq!(loaded.name(), calibration.name());
+    assert_eq!(loaded.measurement_run(), calibration.measurement_run());
+    assert_eq!(loaded.circuit("D4").unwrap(), circuit);
+
+    let mut document = read_json(&path.join("measurement-data.json"))["calibration"].clone();
+    let inline = MeasurementCalibration::from_dict(&document, "inline", Some("run-b")).unwrap();
+    document["measurement_runs"]["run-b"] = Value::Null;
+    assert_eq!(inline.name(), "inline");
+    assert_eq!(inline.measurement_run(), "run-b");
+    assert!(!inline.measurement_runs()["run-b"].is_null());
+    assert!(MeasurementCalibration::from_dict(&document, "inline", Some("unknown")).is_err());
+    assert!(MeasurementCalibration::load(None, Some("unknown")).is_err());
+}
+
+#[test]
+fn physical_drive_and_readout_responses_match_python() {
+    let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
+    for (name, case) in reference["physical_responses"].as_object().unwrap() {
+        let system = QuantumSystem::from_dict(&case["system"]).unwrap();
+        let qudit = system.qudit(0).unwrap();
+        let drive = qudit.drive.as_ref().unwrap();
+        let compare = |actual: f64, expected: &Value| {
+            let expected = expected.as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() <= expected.abs().max(1.0) * 1e-12,
+                "{name}: {actual} vs {expected}"
+            );
+        };
+        compare(
+            drive.rabi_rate_rad_per_ns(0.2, qudit, None).unwrap(),
+            &case["default"],
+        );
+        for (index, transition) in [[0, 1], [1, 2], [0, 2]].into_iter().enumerate() {
+            compare(
+                drive
+                    .rabi_rate_rad_per_ns(-0.2, qudit, Some(transition))
+                    .unwrap(),
+                &case["rates"][index],
+            );
+        }
+        compare(qudit.depletion_ns(), &case["depletion_ns"]);
+        assert!(
+            drive
+                .rabi_rate_rad_per_ns(0.2, qudit, Some([2, 1]))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn measurement_idle_observables_match_python() {
     let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
     let system = QuantumSystem::from_dict(&json!({
@@ -340,9 +458,29 @@ fn system_file_backend_binding_matches_python() {
     );
 
     let system = QuantumSystem::load_with_backends(&file, &[&wrong, &good]).unwrap();
+    let control = system.control_configuration().unwrap();
+    let configured_backend = control.controller(0).unwrap().backend().unwrap();
+    let expected_backend = &reference["system"]["control_system"]["controllers"][0]["backend"];
+    assert_eq!(
+        Some(configured_backend.name),
+        expected_backend["name"].as_str()
+    );
+    assert_eq!(configured_backend.id, expected_backend["id"].as_str());
     let chosen = system.controller_backend(0, &[&wrong, &good]).unwrap();
     assert!(std::ptr::eq(chosen, &good));
     assert!(system.controller_backend(0, &[&wrong]).is_none());
+
+    let mut named_source = source;
+    named_source["control_system"]["controllers"][0]["backend"] = json!("fixture");
+    let named = QuantumSystem::from_dict(&named_source).unwrap();
+    let named_control = named.control_configuration().unwrap();
+    let named_backend = named_control.controller(0).unwrap().backend().unwrap();
+    assert_eq!(named_backend.name, "fixture");
+    assert_eq!(named_backend.id, None);
+    assert!(std::ptr::eq(
+        named.controller_backend(0, &[&good]).unwrap(),
+        &good
+    ));
     assert_eq!(
         system.mlir_definitions().keys().collect::<Vec<_>>(),
         ["gate"]

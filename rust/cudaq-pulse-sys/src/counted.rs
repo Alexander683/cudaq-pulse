@@ -343,6 +343,15 @@ counted_functions! {
         expected_uses: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_program_window(
+        module: cqp_module,
+        start_cycles: i64,
+        end_cycles: i64,
+        gap_phases: *const cqp_window_phase,
+        gap_phase_count: usize,
+        restart_ns: f64,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_definition_from_kernel(
         module: cqp_module,
         options: *const cqp_kernel_definition_options,
@@ -360,9 +369,15 @@ counted_functions! {
         inline_limit: i64,
         out: *mut cqp_event_table,
     ) -> cqp_status;
+    pub fn cqp_module_lines(module: cqp_module, out: *mut cqp_program_line_table) -> cqp_status;
     pub fn cqp_module_acquisition_windows(
         module: cqp_module,
         out: *mut cqp_acquisition_window_table,
+    ) -> cqp_status;
+    pub fn cqp_module_window_tones(
+        module: cqp_module,
+        start_cycles: i64,
+        out: *mut cqp_window_tone_table,
     ) -> cqp_status;
     pub fn cqp_module_site_tree(module: cqp_module, out: *mut cqp_site_table) -> cqp_status;
     pub fn cqp_module_site_tree_with_tones(
@@ -375,6 +390,11 @@ counted_functions! {
         out: *mut cqp_detail_table,
     ) -> cqp_status;
     pub fn cqp_module_timing(module: cqp_module, out: *mut cqp_timing_table) -> cqp_status;
+    pub fn cqp_module_classical_report(
+        module: cqp_module,
+        depletion: cqp_span_f64,
+        out: *mut cqp_classical_report,
+    ) -> cqp_status;
     pub fn cqp_module_segments(module: cqp_module, out: *mut cqp_segment_table) -> cqp_status;
     pub fn cqp_module_line_places(module: cqp_module, out: *mut cqp_buffer) -> cqp_status;
     pub fn cqp_control_system_attributes_with_capabilities(

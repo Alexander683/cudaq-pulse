@@ -1,13 +1,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{cell::Cell, collections::BTreeMap, fmt, ops::Deref};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    fmt,
+    ops::Deref,
+};
 
 #[cfg(feature = "macros")]
 use super::KernelBuilder;
 use super::{BuildError, BuildResult, Kernel, Measurement};
 use crate::{
     Argument, CompileError, CompileOptions, Error, SimOptions, SimulationResult, compile, simulate,
+    simulation::{Complex64, ExpectationStatistics, ExpectationWeight},
 };
 #[cfg(feature = "macros")]
 use crate::{Target, packed_schema as packed};
@@ -28,6 +34,7 @@ pub trait KernelReturn {
 pub struct ReturnSources {
     owner: u64,
     readouts: BTreeMap<i64, i64>,
+    expectations: usize,
 }
 
 impl ReturnSources {
@@ -58,6 +65,7 @@ impl ReturnSources {
         Ok(Self {
             owner: builder.owner,
             readouts,
+            expectations: builder.expectation_count,
         })
     }
 
@@ -79,8 +87,17 @@ impl ReturnSources {
 pub struct ShotRecord<'a> {
     sources: &'a ReturnSources,
     columns: &'a BTreeMap<i64, usize>,
-    row: &'a [i64],
-    missing: Cell<Option<i64>>,
+    simulation: &'a SimulationResult,
+    expectations: &'a RefCell<BTreeMap<i64, Option<ExpectationStatistics>>>,
+    row: Option<&'a [i64]>,
+    missing: Cell<Option<MissingReturn>>,
+}
+
+#[derive(Clone, Copy)]
+enum MissingReturn {
+    Measurement(i64),
+    Expectation(i64),
+    Shots,
 }
 
 impl ShotRecord<'_> {
@@ -88,15 +105,83 @@ impl ShotRecord<'_> {
         let Some(&number) = self.sources.readouts.get(&measurement.0.id) else {
             return -1;
         };
-        let level = self
-            .columns
+        let Some(row) = self.row else {
+            self.record_missing(MissingReturn::Shots);
+            return -1;
+        };
+        self.columns
             .get(&number)
-            .and_then(|&column| self.row.get(column))
-            .copied();
-        if level.is_none() && self.missing.get().is_none() {
-            self.missing.set(Some(number));
+            .and_then(|&column| row.get(column))
+            .copied()
+            .unwrap_or_else(|| {
+                self.record_missing(MissingReturn::Measurement(number));
+                -1
+            })
+    }
+
+    fn record_missing(&self, missing: MissingReturn) {
+        if self.missing.get().is_none() {
+            self.missing.set(Some(missing));
         }
-        level.unwrap_or(-1)
+    }
+
+    fn checked<R: KernelReturn>(&self, result: &R) -> Result<R::Shot, KernelRunError> {
+        let value = result.resolve(self);
+        let error = match self.missing.get() {
+            Some(MissingReturn::Measurement(number)) => Error::MissingReturnMeasurement(number),
+            Some(MissingReturn::Expectation(number)) => Error::MissingReturnExpectation(number),
+            Some(MissingReturn::Shots) => Error::InvalidSimulationInput(
+                "the kernel returned a measurement alongside an expectation; simulate with shots_count"
+                    .into(),
+            ),
+            None => return Ok(value),
+        };
+        Err(KernelRunError::Simulation(error))
+    }
+}
+
+/// A recorded expectation that can be returned with its ensemble statistics.
+#[derive(Clone, Copy, Debug)]
+pub struct Expectation {
+    owner: u64,
+    number: i64,
+}
+
+impl Expectation {
+    pub(super) fn new(owner: u64, number: i64) -> Self {
+        Self { owner, number }
+    }
+}
+
+impl KernelReturn for Expectation {
+    type Shot = ExpectationStatistics;
+
+    fn validate(&self, sources: &ReturnSources) -> BuildResult<()> {
+        if sources.owner != self.owner {
+            return Err(BuildError::WrongBuilder);
+        }
+        if usize::try_from(self.number).is_ok_and(|number| number < sources.expectations) {
+            return Ok(());
+        }
+        Err(BuildError::InvalidInput(
+            "the kernel did not record this expectation",
+        ))
+    }
+
+    fn resolve(&self, shot: &ShotRecord<'_>) -> Self::Shot {
+        let statistics = *shot
+            .expectations
+            .borrow_mut()
+            .entry(self.number)
+            .or_insert_with(|| shot.simulation.expectation_statistics(self.number));
+        statistics.unwrap_or_else(|| {
+            shot.record_missing(MissingReturn::Expectation(self.number));
+            ExpectationStatistics {
+                value: Complex64::default(),
+                error: 0.0,
+                weight: ExpectationWeight::Probability(0.0),
+            }
+        })
     }
 }
 
@@ -235,11 +320,20 @@ impl<'a, R> Deref for ReturningKernel<'a, R> {
 }
 
 /// The saved simulation and one typed kernel return per sampled shot.
-pub struct ReturnedSimulation<R> {
+pub struct ReturnedSimulation<R = ()> {
     /// Density, branches, and measurement records from the simulator.
     pub simulation: SimulationResult,
     /// Kernel values in the same order as the sampled records.
+    #[doc = include_str!("../python_links/ReturnedSimulation/returned.md")]
     pub returned: Vec<R>,
+}
+
+/// The saved ensemble simulation and the kernel's decoded return value.
+pub struct EnsembleReturn<R> {
+    /// Density and exact branch probabilities from the simulator.
+    pub simulation: SimulationResult,
+    /// Returned constants and expectations in the kernel's Rust return type.
+    pub returned: R,
 }
 
 /// Failure while compiling or simulating a kernel with returned values.
@@ -337,6 +431,7 @@ impl<'a, R: KernelReturn> ReturningKernel<'a, R> {
             .filter(|(_, measurement)| measurement.iteration.is_empty())
             .map(|(column, measurement)| (measurement.readout, column))
             .collect();
+        let expectations = RefCell::new(BTreeMap::new());
         let returned = simulation
             .records
             .as_ref()
@@ -346,19 +441,51 @@ impl<'a, R: KernelReturn> ReturningKernel<'a, R> {
                 let shot = ShotRecord {
                     sources: &self.sources,
                     columns: &columns,
-                    row,
+                    simulation: &simulation,
+                    expectations: &expectations,
+                    row: Some(row),
                     missing: Cell::new(None),
                 };
-                let value = self.result.resolve(&shot);
-                match shot.missing.get() {
-                    Some(number) => Err(KernelRunError::Simulation(
-                        Error::MissingReturnMeasurement(number),
-                    )),
-                    None => Ok(value),
-                }
+                shot.checked(&self.result)
             })
             .collect::<Result<_, _>>()?;
         Ok(ReturnedSimulation {
+            simulation,
+            returned,
+        })
+    }
+
+    /// Compile and simulate without sampling, resolving expectations and constants.
+    ///
+    /// A return containing a measurement or a value selected by one needs
+    /// [`Self::simulate_returned`] with a positive shot count instead.
+    pub fn evaluate_returned(
+        &self,
+        options: &CompileOptions,
+        values: &[Argument],
+        carriers: &[i64],
+        simulation: &SimOptions<'_>,
+    ) -> Result<EnsembleReturn<R::Shot>, KernelRunError> {
+        let simulation = execute(
+            &self.kernel,
+            options,
+            values,
+            carriers,
+            &SimOptions {
+                shots_count: None,
+                ..*simulation
+            },
+        )?;
+        let shot = ShotRecord {
+            sources: &self.sources,
+            columns: &BTreeMap::new(),
+            simulation: &simulation,
+            expectations: &RefCell::new(BTreeMap::new()),
+            row: None,
+            missing: Cell::new(None),
+        };
+        let returned = shot.checked(&self.result)?;
+        Ok(EnsembleReturn {
             simulation,
             returned,
         })

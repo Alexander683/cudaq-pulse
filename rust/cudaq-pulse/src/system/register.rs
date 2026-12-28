@@ -116,6 +116,7 @@ impl QuantumSystem {
 #[non_exhaustive]
 pub enum RegisterCompileError {
     /// Target inference needs at least one qudit handle.
+    #[doc = include_str!("../python_links/system/RegisterCompileError/NoQudits.md")]
     NoQudits,
     /// A selected qudit comes from a different system.
     MixedSystems {

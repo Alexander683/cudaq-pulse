@@ -4,11 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CompileMetrics, Schedule, ScheduleTarget, Scheduled};
+use super::{
+    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledKernel, ProgramQudits, Schedule,
+    ScheduleTarget, Scheduled, matches_call,
+};
 use crate::module::TargetControllerLimits;
 use crate::{
-    ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, LatencyMode, LoadOptions,
-    LoadValue, LoadedArgument, LoadedArgumentKind, Module, ReadOptions, ScheduleOptions, Target,
+    ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, IrLevel, LatencyMode,
+    LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, Module, NumericType, ParameterInfo,
+    ReadOptions, ScheduleOptions, Target,
 };
 
 /// Load a Pulse MLIR entry on the target's physical carrier IDs, in qudit
@@ -168,7 +172,15 @@ fn load_program(
     if !classical.is_empty() {
         validate_classical_overrides(&parsed, classical)?;
     }
-    let schedule_target = ScheduleTarget::new(target, random_indices, Vec::new());
+    let schedule_target = ScheduleTarget::new(
+        target,
+        random_indices,
+        Vec::new(),
+        ProgramQudits::Allocated(Arc::from(carriers)),
+        false,
+        false,
+        None,
+    );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
     let (mut program, bindings) = load_entry(
         &parsed,
@@ -208,13 +220,13 @@ fn load_program(
             values: options
                 .values
                 .iter()
-                .map(|(name, value)| (name.to_string(), OwnedValue::from(*value)))
+                .map(|(name, value)| (Arc::from(*name), OwnedValue::from(*value)))
                 .collect(),
             definitions: BTreeMap::new(),
             bindings,
         }));
     }
-    Ok(program)
+    program.apply_instruction_limits()
 }
 
 fn load_entry(
@@ -308,14 +320,13 @@ fn load_entry(
             detectors: target.single_controller_detectors().map(Arc::new),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
-            acquisition_timing: target.acquisition_timing.clone(),
-            shot_hardware: target.shot_hardware.clone(),
             shot_qudits: target
                 .shot_hardware
                 .as_ref()
                 .filter(|hardware| hardware.has_relaxation())
                 .map(|_| Arc::from(carriers)),
             loaded: None,
+            binding_arguments: None,
             target: schedule_target,
         },
         ArgumentBindings {
@@ -461,7 +472,7 @@ struct ArgumentBindings {
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
     parsed: Arc<Module>,
-    values: BTreeMap<String, OwnedValue>,
+    values: BTreeMap<Arc<str>, OwnedValue>,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
 }
@@ -473,7 +484,7 @@ impl LoadedRequest {
         let values = self
             .values
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_load_value()))
+            .map(|(name, value)| (name.as_ref(), value.as_load_value()))
             .collect::<Vec<_>>();
         let latencies = config
             .latencies
@@ -511,20 +522,149 @@ impl LoadedRequest {
             placed.definitions.clone_from(&self.definitions);
         }
         program.loaded = Some(Arc::new(self));
-        Ok(program)
+        program.apply_instruction_limits()
     }
 }
 
+/// The reusable program from which a concrete scheduled call was made.
+#[derive(Clone, Copy, Debug)]
+pub struct GenericSchedule<'a> {
+    program: &'a Scheduled,
+}
+
+impl GenericSchedule<'_> {
+    /// Names of the values accepted by [`Self::bind`], in argument order.
+    /// Values folded by the assembly loader are available through
+    /// [`Scheduled::rebind`] instead.
+    pub fn parameters(&self) -> Vec<&str> {
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.as_ref())
+                .collect()
+        } else if let Some(loaded) = &self.program.loaded {
+            loaded
+                .bindings
+                .arguments
+                .iter()
+                .map(|argument| argument.name.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Print the Pulse IR with the numeric arguments still symbolic.
+    pub fn mlir(&self) -> Result<String, Error> {
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel.source.print(IrLevel::Pulse)
+        } else if let Some(loaded) = &self.program.loaded
+            && !loaded.bindings.arguments.is_empty()
+        {
+            loaded
+                .bindings
+                .symbolic
+                .as_ref()
+                .unwrap_or(&loaded.parsed)
+                .print(IrLevel::Pulse)
+        } else {
+            self.program.mlir(IrLevel::Pulse)
+        }
+    }
+
+    /// Bind one value per parameter. Runtime qudit placements and loaded
+    /// fixed values are retained from the original call.
+    #[doc = include_str!("../python_links/GenericSchedule/bind.md")]
+    pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Scheduled, Error> {
+        let names = self.parameters();
+        if names.len() != values.len() {
+            return Err(bind_count_error(&names, values.len()));
+        }
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            let arguments = kernel
+                .parameters
+                .iter()
+                .zip(values)
+                .map(|(parameter, &value)| numeric_argument(parameter, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.program.bind_compiled(kernel, &arguments)
+        } else {
+            self.program.rebind(
+                &names
+                    .into_iter()
+                    .zip(values.iter().copied())
+                    .collect::<Vec<_>>(),
+            )
+        }
+    }
+}
+
+fn numeric_argument(parameter: &ParameterInfo, value: LoadValue<'_>) -> Result<Argument, Error> {
+    match (parameter.dtype, value) {
+        (_, LoadValue::Float(value)) if !value.is_finite() => Err(Error::InvalidRebindInput(
+            format!("the value of {:?} must be finite", parameter.name,),
+        )),
+        (NumericType::F64, LoadValue::Float(value)) => Ok(Argument::Float(value)),
+        (NumericType::F64, LoadValue::Integer(value)) => Ok(Argument::Float(value as f64)),
+        (NumericType::I64, LoadValue::Integer(value)) => Ok(Argument::Integer(value)),
+        _ => Err(Error::InvalidRebindType(format!(
+            "the value of {:?} must have type {}",
+            parameter.name,
+            parameter.dtype.name(),
+        ))),
+    }
+}
+
+fn bind_count_error(names: &[&str], found: usize) -> Error {
+    Error::InvalidRebindType(format!(
+        "bind got {found} values for {} parameters ({})",
+        names.len(),
+        names.join(", "),
+    ))
+}
+
 impl Scheduled {
-    /// Return a loaded program with new values for its named arguments.
+    fn generic_compiled_state(&self) -> Option<&Arc<super::CompiledState>> {
+        self.target.compiled_source.as_ref()
+    }
+
+    /// Return the program that shares this call's schedule and parameter names.
+    #[doc = include_str!("../python_links/Scheduled/generic.md")]
+    pub fn generic(&self) -> GenericSchedule<'_> {
+        GenericSchedule { program: self }
+    }
+
+    /// This call already has concrete values. Binding an empty list keeps it.
+    /// Use [`Self::generic`] to supply new values in parameter order.
+    pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Self, Error> {
+        if !values.is_empty() {
+            return Err(bind_count_error(&[], values.len()));
+        }
+        Ok(self.clone())
+    }
+
+    /// Return a program with new values for its named arguments.
     ///
-    /// A change to a value folded into the schedule requires a scheduling policy.
+    /// A compiled call can rebind scalar parameters without recording its kernel
+    /// again. A compiled call bound to runtime qudits, checked with a specific
+    /// backend or controller cost summary, or modified by idle replacement must
+    /// be lowered again through its original entry point.
+    /// A loaded program needs a scheduling policy to change a value that sets
+    /// the schedule.
+    #[doc = include_str!("../python_links/Scheduled/rebind.md")]
     pub fn rebind(&self, values: &[(&str, LoadValue<'_>)]) -> Result<Self, Error> {
         if values.is_empty() {
             return Ok(self.clone());
         }
+        if let Some((kernel, arguments)) = self
+            .generic_compiled_state()
+            .zip(self.binding_arguments.as_ref())
+        {
+            return self.rebind_compiled(kernel, &arguments.0, values);
+        }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
-            "rebind requires a program loaded with named values",
+            "rebind requires a loaded program or a compiled scalar call",
         ))?;
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
@@ -577,10 +717,71 @@ impl Scheduled {
                 let mut rebound = self.clone();
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
-                return Ok(rebound);
+                return rebound.apply_instruction_limits();
             }
         }
         updated.reload(Arc::clone(&self.target))
+    }
+
+    fn rebind_compiled(
+        &self,
+        kernel: &Arc<super::CompiledState>,
+        stored: &[ArgumentKey],
+        values: &[(&str, LoadValue<'_>)],
+    ) -> Result<Self, Error> {
+        let mut arguments: Vec<_> = stored
+            .iter()
+            .map(|stored| match *stored {
+                ArgumentKey::Float(bits) => Argument::Float(f64::from_bits(bits)),
+                ArgumentKey::Integer(value) => Argument::Integer(value),
+                ArgumentKey::Carrier(_) => unreachable!("a scalar binding has no carriers"),
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        for &(name, value) in values {
+            if !seen.insert(name) {
+                return Err(Error::InvalidRebindInput(format!(
+                    "a value for {name:?} was given twice"
+                )));
+            }
+            let mut matches = kernel
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(_, parameter)| parameter.name.as_ref() == name);
+            let Some((index, parameter)) = matches.next() else {
+                return Err(Error::InvalidRebindInput(format!(
+                    "the program has no value named {name:?}"
+                )));
+            };
+            if matches.next().is_some() {
+                return Err(Error::InvalidRebindInput(format!(
+                    "the program has more than one value named {name:?}"
+                )));
+            }
+            arguments[index] = numeric_argument(parameter, value)?;
+        }
+        if matches_call(stored, &arguments, &[]) {
+            return Ok(self.clone());
+        }
+        self.bind_compiled(kernel, &arguments)
+    }
+
+    fn bind_compiled(
+        &self,
+        kernel: &Arc<super::CompiledState>,
+        arguments: &[Argument],
+    ) -> Result<Self, Error> {
+        CompiledKernel {
+            state: Arc::clone(kernel),
+            metrics: self.metrics,
+            call_target: Arc::clone(&self.target),
+        }
+        .lower_placed(arguments, self.carriers())
+        .map_err(|error| match error {
+            CompileError::Native { error, .. } => error,
+            _ => Error::InvalidRebindInput(error.to_string()),
+        })
     }
 
     /// Reload with replacements for definitions invoked by the loaded program.
@@ -676,7 +877,7 @@ impl Scheduled {
                 rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
-                return Ok(rebound);
+                return rebound.apply_instruction_limits();
             }
         }
         updated.reload(Arc::clone(&self.target))

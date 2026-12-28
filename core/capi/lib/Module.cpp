@@ -28,6 +28,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 #include "cudaq-pulse/Transforms/Passes.h"
+#include "cudaq-pulse/Transforms/ProgramWindow.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -1511,6 +1512,40 @@ cqp_status cqp_module_swap_placed(cqp_module placed, cqp_module replacement,
     if (limits)
       (*module)->setAttr("pulse.program_limits", limits);
     result = derivedModule(original, std::move(module));
+  });
+}
+
+cqp_status cqp_module_program_window(cqp_module module, int64_t start_cycles,
+                                     int64_t end_cycles,
+                                     const cqp_window_phase *gap_phases,
+                                     size_t gap_phase_count, double restart_ns,
+                                     cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &handle = require(module, "module");
+    if (start_cycles < 0 || end_cycles <= start_cycles)
+      throw InvalidValue(
+          "a program window needs increasing nonnegative cycles");
+    if (!std::isnan(restart_ns) &&
+        (!std::isfinite(restart_ns) || restart_ns < 0))
+      throw InvalidValue(
+          "a program window restart must be finite and nonnegative");
+    std::map<int64_t, double> phases;
+    for (const auto &phase :
+         inputSpan(gap_phases, gap_phase_count, "gap_phases"))
+      if (phase.tone < 0 || !std::isfinite(phase.phase_rad) ||
+          !phases.try_emplace(phase.tone, phase.phase_rad).second)
+        throw InvalidValue("program window gap phases need distinct tone "
+                           "indices and finite phases");
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    std::string error;
+    auto program = pulse::programWindow(ir, start_cycles, end_cycles, phases,
+                                        restart_ns, pulse::clockGHz(ir), error);
+    if (!program)
+      throw InvalidValue(std::move(error));
+    result = derivedModule(handle, std::move(program));
   });
 }
 

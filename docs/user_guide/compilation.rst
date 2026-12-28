@@ -19,7 +19,9 @@ Compile and Inspect a Program
 .. lang-only:: rust
 
    Define a ``#[kernel]`` function and call it with a ``Target``. Compile the
-   returned kernel, then call ``lower`` with concrete arguments to get a schedule. The
+   returned kernel, then call ``lower`` with concrete arguments to get a schedule.
+   Call ``schedule()`` to inspect the timed events and index into large loops
+   without expanding them into a list. The
    :download:`complete Rust example <../rust/user_guide/compilation.rs>` uses
    the :download:`transmon target <../rust/targets/transmon_surface17.json>`.
 
@@ -932,8 +934,9 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
 
 .. lang-only:: rust
 
-   Lower the same compiled kernel with the new amplitude. The two concrete
-   schedules have the same event windows.
+   Use ``rebind`` to update the named amplitude or ``generic().bind`` to
+   supply every value in parameter order. Both calls preserve the event
+   windows of the original program.
 
 ``.rescheduled``
    Whether a call's float values set a length (a wait's or a waveform's)

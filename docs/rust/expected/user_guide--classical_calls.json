@@ -66,6 +66,10 @@
     "variable_wait": {
       "gpu": false,
       "print_comments": []
+    },
+    "wire_request": {
+      "gpu": false,
+      "print_comments": []
     }
   },
   "source": "user_guide/classical_calls.rs"

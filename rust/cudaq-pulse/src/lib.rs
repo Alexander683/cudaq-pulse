@@ -329,21 +329,21 @@ pub mod viz;
 pub mod wire;
 
 pub use builder::{
-    AreaEnvelope, AreaLength, AreaShape, BlockPolicy, BuildError, BuildResult, Chosen,
-    ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
+    AreaEnvelope, AreaLength, AreaSelection, AreaShape, BlockPolicy, BuildError, BuildResult,
+    Chosen, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
     ClassicalReply, ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement,
-    CouplingPump, Definition, DefinitionLines, DriveLine, Duration, ExitWhen, Expr, Kernel,
-    KernelReturn, KernelRunError, LatencyMode, Line, LoopExit, Measurement, MoveLine, NumericType,
-    Param, ParameterInfo, Probe, Qudit, ReadoutLine, ReturnSources, ReturnedSimulation,
-    ReturningKernel, ShapeTime, ShotRecord, SiteMove, SpecializationWarning, StandInCondition,
-    Tone, UnitWarning, Waveform,
+    CouplingPump, Definition, DefinitionLines, DriveLine, Duration, EnsembleReturn, ExitWhen,
+    Expectation, Expr, Kernel, KernelReturn, KernelRunError, LatencyMode, Line, LoopExit,
+    Measurement, MoveLine, NumericType, Param, ParameterInfo, Probe, Qudit, ReadoutLine,
+    ReturnSources, ReturnedSimulation, ReturningKernel, ShapeTime, ShotRecord, SiteMove,
+    SpecializationWarning, StandInCondition, Tone, UnitWarning, Waveform,
 };
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
-    DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled, ShotReset,
-    ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
-    load_with_classical,
+    DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, ScheduleEvents, Scheduled,
+    ScheduledLine, ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions,
+    StaggeredIdleFill, StaggeredIdleReplacement, compile, load, load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};
@@ -509,10 +509,16 @@ pub enum Error {
     InvalidWireInput(&'static str),
     /// Invalid options for loading an MLIR entry.
     InvalidLoadInput(&'static str),
+    /// A named replacement is ambiguous, missing, or outside its valid range.
+    InvalidRebindInput(String),
+    /// A named replacement has the wrong type for the parameter.
+    InvalidRebindType(String),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
     /// The simulation window ended before a measurement the kernel returns.
     MissingReturnMeasurement(i64),
+    /// The simulation window ended before an expectation the kernel returns.
+    MissingReturnExpectation(i64),
     /// A classical UDP service did not answer before the channel timed out.
     #[doc = include_str!("python_links/Error/ClassicalCallTimeout.md")]
     ClassicalCallTimeout {
@@ -617,10 +623,17 @@ impl fmt::Display for Error {
             Self::InvalidNativeOutput { operation, reason } => write!(f, "{operation}: {reason}"),
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
+            Self::InvalidRebindInput(reason) | Self::InvalidRebindType(reason) => {
+                write!(f, "rebind: {reason}")
+            }
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
             Self::MissingReturnMeasurement(number) => write!(
                 f,
                 "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
+            ),
+            Self::MissingReturnExpectation(number) => write!(
+                f,
+                "result.returned reads expectation {number} of the kernel, which this simulation's window ends before; lengthen window_ns or omit it to simulate to the end of the program"
             ),
             Self::ClassicalCallTimeout {
                 function,
@@ -672,6 +685,7 @@ impl std::error::Error for Error {
 
 impl Error {
     /// Structured problems for declared kernel duration failures.
+    #[doc = include_str!("python_links/Error/timing_problems.md")]
     pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
         match self {
             Self::Compilation {
@@ -690,6 +704,7 @@ impl Error {
         match self {
             Self::Native(error) => error.kind(),
             Self::NotFound(_) => ErrorKind::NotFound,
+            Self::InvalidRebindType(_) => ErrorKind::InvalidType,
             Self::IndexOutOfRange(_) => ErrorKind::IndexOutOfRange,
             Self::Compilation {
                 code: ErrorCode::Timing,
@@ -701,6 +716,7 @@ impl Error {
             }
             Self::ClassicalExecution(_)
             | Self::MissingReturnMeasurement(_)
+            | Self::MissingReturnExpectation(_)
             | Self::ClassicalCallTimeout { .. }
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
@@ -713,6 +729,7 @@ impl Error {
             | Self::InvalidBackendResultTiming(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
+            | Self::InvalidRebindInput(_)
             | Self::InvalidSimulationInput(_)
             | Self::EmptyPostselection(_)
             | Self::InvalidExport(_) => ErrorKind::InvalidValue,

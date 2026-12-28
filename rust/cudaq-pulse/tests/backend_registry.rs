@@ -36,6 +36,7 @@ impl Backend for FixtureBackend {
     fn formats(&self) -> &[&str] {
         match self.0 {
             "unsupported" => &["cudaq-pulse.controller/3"],
+            "empty" => &[],
             "structured" => &[STRUCTURED_FORMAT],
             _ => &[FORMAT],
         }
@@ -48,6 +49,61 @@ impl Backend for FixtureBackend {
     fn run(&self, _: &(), _: usize) -> Result<(), BackendError> {
         Ok(())
     }
+}
+
+#[test]
+fn backend_registry_diagnostics_match_python() -> Result<(), BackendError> {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/backend_registry_diagnostics.json"
+    ))
+    .unwrap();
+    let failure = &oracle["execution"];
+    assert_eq!(
+        BackendError::Execution(failure["message"].as_str().unwrap().into()).to_string(),
+        failure["display"].as_str().unwrap()
+    );
+
+    let registry = BackendRegistry::default();
+    for case in oracle["invalid_names"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let error = registry
+            .register(name, || Ok(FixtureBackend("unused")))
+            .unwrap_err();
+        assert_eq!(error.to_string(), case["message"].as_str().unwrap());
+    }
+    assert!(registry.available().is_empty());
+    for case in oracle["formats"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let formats = if case["formats"].as_array().unwrap().is_empty() {
+            "empty"
+        } else {
+            "unsupported"
+        };
+        registry.register(name, move || Ok(FixtureBackend(formats)))?;
+        let error = registry
+            .get(name)
+            .err()
+            .expect("incompatible backend formats");
+        assert!(matches!(error, BackendError::Incompatible(_)));
+        assert_eq!(error.to_string(), case["message"].as_str().unwrap());
+    }
+    for case in oracle["missing"].as_array().unwrap() {
+        let wanted = case["name"].as_str().unwrap();
+        let registry = BackendRegistry::<FixtureBackend>::default();
+        for name in case["available"].as_array().unwrap() {
+            registry.register(name.as_str().unwrap(), || {
+                panic!("missing-name diagnosis must not load available factories")
+            })?;
+        }
+        let error = registry.get(wanted).err().expect("missing backend name");
+        let BackendError::NotFound(missing) = &error else {
+            panic!("expected a missing backend, got {error}");
+        };
+        assert_eq!(missing.name, wanted);
+        assert_eq!(missing.available, registry.available());
+        assert_eq!(error.to_string(), case["message"].as_str().unwrap());
+    }
+    Ok(())
 }
 
 #[test]
@@ -95,6 +151,15 @@ fn linked_factories_preserve_python_lazy_lookup_and_override_precedence() -> Res
     ];
     let registry = BackendRegistry::from_linked(&REGISTER);
     assert_eq!(registry.available(), ["fixture", "vendor.fixture"]);
+    let error = registry
+        .get("vendor.fixtur")
+        .err()
+        .expect("missing backend");
+    let BackendError::NotFound(missing) = &error else {
+        panic!("expected a missing backend, got {error}");
+    };
+    assert_eq!(missing.available, ["fixture", "vendor.fixture"]);
+    assert!(error.to_string().contains("did you mean 'vendor.fixture'?"));
     assert_eq!(INSTALLED_CALLS.load(Ordering::Relaxed), 0);
     registry.register("fixture", || Ok(FixtureBackend("runtime")))?;
     let dynamic = registry.get("fixture")?;

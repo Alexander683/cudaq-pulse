@@ -385,6 +385,139 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
     }
 }
 
+#[test]
+fn typed_returned_expectations_match_python() {
+    use cudaq_pulse::{
+        Error, Expectation, KernelRunError, Measurement,
+        simulation::{ExpectationStatistics, ExpectationWeight},
+    };
+    use serde_json::{Value, json};
+
+    #[kernel]
+    fn returned_expectations() -> BuildResult<(Expectation, [Expectation; 1], i64)> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        drive(&mut line, square(8, 0.0)?)?;
+        let first = expectation_value(&[q], "pauli_z")?;
+        wait(&mut line, 32)?;
+        let second = expectation_value(&[q], "pauli_z")?;
+        Ok((first, [second], 7))
+    }
+
+    #[kernel]
+    fn mixed_return() -> BuildResult<(Measurement, Expectation)> {
+        let q = qudit(0)?;
+        let mut line = readout_line(&q)?;
+        let measured = readout(&mut line, square(16, 0.05)?)?;
+        let mean = expectation_value(&[q], "pauli_z")?;
+        Ok((measured, mean))
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_ensemble.json"
+    ))
+    .unwrap();
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/returned_expectations.json"
+    ))
+    .unwrap();
+    let target = Target::from_json(fixture.target.to_string()).unwrap();
+    let z = [
+        Complex64::new(1.0, 0.0),
+        Complex64::default(),
+        Complex64::default(),
+        Complex64::new(-1.0, 0.0),
+    ];
+    let program = CpuProgramOptions {
+        modes: &[0],
+        level_counts: &[2],
+        ..CpuProgramOptions::default()
+    };
+    let options = CompileOptions::default();
+    let simulation = SimOptions {
+        program,
+        dt_ns: Some(0.05),
+        expectations: &[(0, &z), (1, &z)],
+        ..SimOptions::default()
+    };
+    let kernel = returned_expectations(&target).unwrap();
+    let result = kernel
+        .evaluate_returned(&options, &[], &[], &simulation)
+        .unwrap();
+    let (first, [second], constant) = result.returned;
+    let weight = |value: ExpectationStatistics| match value.weight {
+        ExpectationWeight::Probability(probability) => json!(probability),
+        ExpectationWeight::Shots(shots) => json!(shots),
+    };
+    assert_eq!(
+        json!([first.value.real, [second.value.real], constant]),
+        expected["returned"]
+    );
+    assert_eq!(
+        json!([first.error, [second.error], Value::Null]),
+        expected["errors"]
+    );
+    assert!(expected["counts"][2].is_null());
+    close(
+        weight(first).as_f64().unwrap(),
+        expected["counts"][0].as_f64().unwrap(),
+    );
+    close(
+        weight(second).as_f64().unwrap(),
+        expected["counts"][1][0].as_f64().unwrap(),
+    );
+
+    let kernel = mixed_return(&target).unwrap();
+    let sampled = SimOptions {
+        shots_count: Some(3),
+        seed: Some(7),
+        expectations: &[(0, &z)],
+        ..simulation
+    };
+    let shots = kernel
+        .simulate_returned(&options, &[], &[], &sampled)
+        .unwrap()
+        .returned;
+    let levels = shots.iter().map(|(level, _)| *level).collect::<Vec<_>>();
+    let stats = shots[0].1;
+    assert!(shots.iter().all(|(_, other)| *other == stats));
+    assert_eq!(json!([levels, stats.value.real]), expected["sampled"]);
+    assert_eq!(
+        json!([Value::Null, stats.error]),
+        expected["sampled_errors"]
+    );
+    assert_eq!(
+        json!([Value::Null, weight(stats)]),
+        expected["sampled_counts"]
+    );
+    assert!(matches!(
+        kernel.evaluate_returned(&options, &[], &[], &sampled),
+        Err(KernelRunError::Simulation(Error::InvalidSimulationInput(_)))
+    ));
+
+    let cutoff = SimOptions {
+        program: CpuProgramOptions {
+            window_ns: Some([0.0, 5.0]),
+            ..program
+        },
+        ..simulation
+    };
+    let error = returned_expectations(&target)
+        .unwrap()
+        .evaluate_returned(&options, &[], &[], &cutoff)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .starts_with(expected["cutoff"].as_str().unwrap())
+    );
+    assert!(matches!(
+        error,
+        KernelRunError::Simulation(Error::MissingReturnExpectation(1))
+    ));
+}
+
 #[derive(Deserialize)]
 struct OptionCase {
     dims: Vec<usize>,
