@@ -3,20 +3,18 @@
 
 """Validate a versioned visual pulse graph and lower it to Python or Rust."""
 
-import copy
 import math
 import re
 
 from .authoring import identifier
 from .observations import metric_name
 from .visual_blocks import qualified, rewrite_operations
-from .visual_catalog import OPERATIONS, SHAPES, TIMED
+from .visual_catalog import OPERATIONS, SHAPES, TIMED, migrate_kinds
 from .visual_catalog import GATES as GATES
 from .visual_catalog import catalog as catalog
 
 
 SPECS = {entry["kind"]: entry for entry in OPERATIONS}
-SPECS["play"] = SPECS["drive_waveform"]
 MAX_OPERATIONS = 1000
 MAX_DEPTH = 16
 MAX_CHANNELS = 128
@@ -871,8 +869,8 @@ class Source:
         kind = row["kind"]
         line = self.channels.get(row.get("channel"))
         channel = f"&mut {line}" if self.rust else line
-        if kind in SHAPES[:-1] or kind in ("drive_waveform", "play"):
-            if kind in ("drive_waveform", "play"):
+        if kind in SHAPES[:-1] or kind == "drive_waveform":
+            if kind == "drive_waveform":
                 value = context[row["waveform"]]
             else:
                 value = self.variable("envelope")
@@ -1465,7 +1463,7 @@ def generate_visual(language, program, *, target_options=None):
     """Return executable source, normalized visual data and block source spans."""
     if language not in ("python", "rust", "mlir"):
         raise ValueError("Choose Python, Rust, or Pulse MLIR for a visual program")
-    graph = Program(copy.deepcopy(program))
+    graph = Program(migrate_kinds(program))
     if language == "mlir":
         from .visual_mlir import MlirSource
 

@@ -3,6 +3,7 @@
 
 import { PulseRpcError } from "../rpc";
 import { browserVisualOperations, browserVisualShapes, generateBrowserVisual } from "./visualMlir";
+import { migrateKinds } from "./visualVocabulary";
 
 export const graphExtension = ".pulse.json";
 export const sourceLinkPath = (path: string) => path + ".pulsemap.json";
@@ -16,7 +17,7 @@ export interface VisualLink {
   source: string;
   source_revision: string;
   language: "mlir";
-  program: VisualEmission["program"];
+  program: Record<string, unknown>;
   source_map: VisualEmission["source_map"];
 }
 
@@ -40,8 +41,10 @@ export function encodeGraph(program: unknown): { program: VisualProgram; text: s
     }
   }
   let text: string;
+  let migrated: Record<string, unknown>;
   try {
-    text = JSON.stringify(program, (_key, value) => {
+    migrated = migrateKinds(program);
+    text = JSON.stringify(migrated, (_key, value) => {
       if (typeof value === "number" && !Number.isFinite(value)) throw new Error("Nonfinite number");
       return value;
     }, 2) + "\n";
@@ -51,7 +54,7 @@ export function encodeGraph(program: unknown): { program: VisualProgram; text: s
   if (new TextEncoder().encode(text).byteLength > 1024 * 1024) {
     graphError("The visual program exceeds the 1 MiB document limit.", "too_large");
   }
-  return { program: program as VisualProgram, text };
+  return { program: migrated as VisualProgram, text };
 }
 
 export function parseGraph(text: string) {
@@ -80,8 +83,7 @@ export function matchingVisualLink(text: string, source: { path: string; revisio
     if (link?.version === 1 && link.source === source.path && link.source_revision === source.revision && link.language === "mlir" &&
         typeof link.path === "string" && link.path.endsWith(graphExtension) && typeof link.revision === "string" &&
         object(link.source_map)) {
-      parseGraph(JSON.stringify(link.program));
-      return link as VisualLink;
+      return { ...link, program: parseGraph(JSON.stringify(link.program)) } as VisualLink;
     }
   } catch { /* An invalid or obsolete map does not describe the saved source. */ }
 }

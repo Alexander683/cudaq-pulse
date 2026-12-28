@@ -46,6 +46,38 @@ def op(kind, label, family, fields=(), **settings):
     return {"kind": kind, "label": label, "family": family, "fields": list(fields), **settings}
 
 
+def migrate_kinds(program):
+    """Copy a visual graph and normalize drive operations without changing channel kinds or metadata."""
+    migrated = copy.deepcopy(program)
+    visited_graphs = set()
+    visited_regions = set()
+
+    def region(rows):
+        if not isinstance(rows, list) or id(rows) in visited_regions:
+            return
+        visited_regions.add(id(rows))
+        for row in rows:
+            if isinstance(row, dict):
+                if row.get("kind") in ("play", "drive"):
+                    row["kind"] = "drive_waveform"
+                region(row.get("body"))
+                region(row.get("else_body"))
+
+    def graph(document):
+        if not isinstance(document, dict) or id(document) in visited_graphs:
+            return
+        visited_graphs.add(id(document))
+        region(document.get("operations"))
+        blocks = document.get("blocks")
+        if isinstance(blocks, dict):
+            for block in blocks.values():
+                if isinstance(block, dict):
+                    graph(block.get("program", block))
+
+    graph(migrated)
+    return migrated
+
+
 REGION = [{"name": "body", "label": "Operations"}]
 WAVEFORM_FIELDS = [time(), scalar("amplitude", "Amplitude", 0.16)]
 SIGMA = time("sigma_ns", "Sigma", 8)

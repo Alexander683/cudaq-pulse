@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 from pathlib import PurePosixPath
 
+from .visual_catalog import migrate_kinds
 from .workspace import WorkspaceError, content_revision, format_json, json_object, mapping
 
 
@@ -36,6 +37,7 @@ def validate_visual_document(program):
         if not isinstance(values, list) or any(not isinstance(value, dict) for value in values):
             raise WorkspaceError(f"Visual program {field} must be a list of objects.", "visual_shape")
     try:
+        program = migrate_kinds(program)
         encoded = format_json(program).encode("utf-8")
     except (ValueError, TypeError, RecursionError) as exc:
         raise WorkspaceError("The visual program must contain finite JSON values.", "visual_shape") from exc
@@ -175,4 +177,5 @@ class VisualWorkspace:
             raise WorkspaceError("This run has no captured visual program for its exact source revision.", "not_found")
         snapshot = self.runner.read_snapshot_file(id, pinned["link"])
         origin = json_object(snapshot["text"], "captured visual source link")
+        origin["program"] = migrate_kinds(origin["program"])
         return {key: origin[key] for key in ("path", "revision", "source", "source_revision", "program", "source_map", "language")}

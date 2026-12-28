@@ -27,7 +27,7 @@ PROBE = "!pulse.probe"
 QUDIT = "!pulse.qudit"
 DURATION = "!pulse.duration"
 DEFAULT_TRANSITION = (0, 1)
-EXPLICIT_TONE_OPERATIONS = {*SHAPES[:-1], *FRAME_METHODS, "drive_waveform", "play"}
+EXPLICIT_TONE_OPERATIONS = {*SHAPES[:-1], *FRAME_METHODS, "drive_waveform"}
 GAUSSIAN_AREA_FRACTION = math.sqrt(math.tau) * math.erf(math.sqrt(2.0)) / 4.0
 
 
@@ -692,7 +692,7 @@ class MlirSource:
             self.calibrated_drive(row, lanes)
         elif kind == "gaussian_area":
             self.gaussian_area(row, lanes)
-        elif kind in ("drive_waveform", "play"):
+        elif kind == "drive_waveform":
             self.drive_waveform(row, values[row["waveform"]], lanes)
         elif kind == "waveform":
             values[row["result"]] = self.waveform(row["shape"], row)

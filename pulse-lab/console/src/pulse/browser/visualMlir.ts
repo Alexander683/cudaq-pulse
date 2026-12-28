@@ -3,6 +3,7 @@
 
 /** Emits unscheduled Pulse MLIR. Resource placement and timing belong to the C ABI. */
 import { gaussianAreaPlan, maxSolvedCycles, solveMeasuredGaussianArea } from "./gaussianArea";
+import { migrateKinds } from "./visualVocabulary";
 
 type Fields = Record<string, unknown>;
 type Unit = "" | "ns" | "Hz" | "rad" | "cycles";
@@ -30,7 +31,7 @@ const lineTypes = { drive: "!pulse.drive_line", broadcast_drive: "!pulse.drive_l
 const toneChanges = { frequency: "shift_frequency", set_frequency: "set_frequency", phase: "shift_phase", set_phase: "set_phase" } as const;
 const arithmetic = { "+": "addf", "-": "subf", "*": "mulf", "/": "divf" } as const;
 const shapes = new Set(["square", "gaussian", "cosine", "tanh_ramp", "drag", "gaussian_square"]);
-const toneOperations = new Set([...shapes, ...Object.keys(toneChanges), "drive_waveform", "play"]);
+const toneOperations = new Set([...shapes, ...Object.keys(toneChanges), "drive_waveform"]);
 const calibratedGates = new Set(["X", "X90", "Y", "Y90", "Z", "S", "T"]);
 const wireTypes = { bit: "bits:1", float: "f64", integer: "i64" } as const;
 const replyTypes = { bit: "i1", float: "f64", integer: "i64" } as const;
@@ -1328,7 +1329,7 @@ class VisualMlir {
     if (typeof kind === "string" && shapes.has(kind)) this.driveWaveform(row, this.waveform(kind, row), lanes);
     else if (kind === "waveform") this.bind(row.result ?? "envelope", this.waveform(row.shape ?? "gaussian", row), "waveform", scope);
     else if (kind === "waveform_math") this.bind(row.result ?? "combined", this.combine(row, scope), "waveform", scope);
-    else if (kind === "drive_waveform" || kind === "play") this.driveWaveform(row, this.reference(row.waveform, scope, "waveform"), lanes);
+    else if (kind === "drive_waveform") this.driveWaveform(row, this.reference(row.waveform, scope, "waveform"), lanes);
     else if (kind === "calibrated_gate") this.calibratedDrive(row, lanes);
     else if (kind === "gaussian_area") this.driveGaussianArea(row, lanes);
     else if (kind === "sync") this.sync(row.channels, lanes);
@@ -1436,7 +1437,7 @@ class VisualMlir {
 }
 
 export function generateBrowserVisual(program: unknown, options: Fields = {}) {
-  const document = object(program, "Visual program");
+  const document = migrateKinds(object(program, "Visual program"));
   if (document.version !== 2) throw new Error("Choose visual program schema version 2.");
   const entry = identifier(document.name, "visual program name");
   const profile = document.profile ?? "stable";

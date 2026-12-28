@@ -5,9 +5,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from pulselab.visual_catalog import catalog
 from pulselab.visual_program import generate_visual
+from pulselab.visual_workspace import VisualWorkspace
 from pulselab.workspace import Workspace, WorkspaceError, content_revision, format_json
 
 
@@ -42,14 +44,57 @@ class VisualExecutionTests(unittest.TestCase):
                     "duration_ns": 16, "amplitude": 0.08}
         for language in ("python", "rust", "mlir"):
             generated = []
-            for kind in ("play", "drive_waveform"):
+            for kind in ("play", "drive", "drive_waveform"):
                 graph = {**self.graph, "parameters": [], "operations": [waveform, {
                     "id": "drive_1", "kind": kind, "waveform": "envelope", "channel": "drive",
                 }]}
                 lowered = generate_visual(language, graph)
-                self.assertEqual(lowered["program"]["operations"][1]["kind"], kind)
+                self.assertEqual(lowered["program"]["operations"][1]["kind"], "drive_waveform")
+                self.assertEqual(graph["operations"][1]["kind"], kind)
                 generated.append(lowered["text"])
-            self.assertEqual(*generated)
+            self.assertEqual(generated, [generated[0]] * 3)
+
+    def test_legacy_drive_migration_preserves_snapshots_and_normalizes_visual_saves(self):
+        envelope = {"id": "shape", "kind": "waveform", "shape": "square", "result": "envelope",
+                    "duration_ns": 16, "amplitude": 0.08}
+        old_drive = {"id": "old", "kind": "play", "waveform": "envelope", "channel": "drive"}
+        design_drive = {**old_drive, "id": "again", "kind": "drive"}
+        block = {**self.graph, "parameters": [], "operations": [envelope, old_drive]}
+        graph = {**self.graph, "parameters": [], "blocks": {"direct": block, "wrapped": {"program": block}},
+                 "operations": [envelope, old_drive, {"id": "loop", "kind": "repeat", "count": 2, "body": [design_drive]},
+                                {"id": "copy", "kind": "include", "block": "wrapped",
+                                 "bindings": {"channels": {"drive": "drive"}}}]}
+        original = format_json(graph)
+        revision = self.workspace.write_file(self.graph_path, original, self.saved["revision"])["revision"]
+        self.recipe["routine"]["options"]["language"] = "mlir"
+        recipe = self.workspace.write_recipe(self.recipe_path, self.recipe)
+        output = self.root / "legacy-snapshot"
+        plan = self.workspace.snapshot(self.recipe_path, output, recipe["revision"])
+        self.assertEqual(plan["visual_source"]["revision"], revision)
+        self.assertEqual((output / self.graph_path).read_text(), original)
+        metadata = json.loads((output / plan["visual_source"]["link"]).read_text())
+        self.assertIn("copy:old", metadata["source_map"])
+        self.assertEqual(metadata["program"]["operations"][1]["kind"], "drive_waveform")
+
+        visuals = VisualWorkspace(self.workspace, runner=None)
+        loaded = visuals.read(self.graph_path)
+        self.assertEqual(loaded["revision"], revision)
+        current = loaded["program"]
+        self.assertEqual(current["operations"][2]["body"][0]["kind"], "drive_waveform")
+        self.assertEqual(current["blocks"]["direct"]["operations"][1]["kind"], "drive_waveform")
+        self.assertEqual(current["blocks"]["wrapped"]["program"]["operations"][1]["kind"], "drive_waveform")
+        self.assertEqual(current["channels"][0]["kind"], "drive")
+        self.assertEqual(self.workspace.read_file(self.graph_path)["text"], original)
+        old_link = {"text": format_json({**metadata, "program": graph})}
+        visuals.runner = SimpleNamespace(get=lambda _id: plan, read_snapshot_file=lambda _id, _path: old_link)
+        captured = visuals.read_run("legacy-run")
+        self.assertEqual(captured["program"], current)
+        self.assertEqual(captured["source_map"], metadata["source_map"])
+        self.assertEqual(captured["revision"], revision)
+        self.assertEqual(json.loads(old_link["text"])["program"], graph)
+        saved = visuals.save(self.graph_path, graph, revision)
+        self.assertEqual(saved["program"], current)
+        self.assertEqual(self.workspace.read_file(self.graph_path)["text"], format_json(current))
 
     def test_snapshot_pins_graph_generated_source_and_map(self):
         recipe = self.workspace.write_recipe(self.recipe_path, self.recipe)
