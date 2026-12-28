@@ -1310,18 +1310,17 @@ impl CompiledKernel {
             cache.placed_source = Some((carriers.to_vec(), placed));
         }
         let (_, placed) = cache.placed_source.as_ref().expect("placed binding source");
-        let module = placed.bind_values(values)?;
-        let callback_source = optimize_and_schedule(
-            &module,
-            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
-            &self.schedule,
-            self.check_program_limits,
-            self.controller_limits.as_ref(),
-            self.has_rolled_classical_calls,
-        )?;
+        let module = placed.bind_and_schedule(values, &self.schedule)?;
+        if self.check_program_limits {
+            check_schedule(
+                &module,
+                self.schedule.readout_latency,
+                self.controller_limits.as_ref(),
+            )?;
+        }
         Ok(ConcreteSchedule {
             module: Arc::new(module),
-            callback_source,
+            callback_source: None,
             carriers: Some(Arc::from(carriers)),
         })
     }
@@ -1555,6 +1554,7 @@ impl CompiledKernel {
             let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
                 bound
             } else if self.bind_placed_values
+                && !self.has_rolled_classical_calls
                 && floats.iter().all(|value| value.is_finite())
                 && let Some(slots) = &self.runtime_qudits
                 && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)

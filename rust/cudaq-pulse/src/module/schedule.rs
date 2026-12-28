@@ -423,6 +423,26 @@ impl Module {
         Ok(Self { raw })
     }
 
+    pub(crate) fn bind_and_schedule(
+        &self,
+        values: &[f64],
+        options: &ScheduleOptions<'_>,
+    ) -> Result<Self, Error> {
+        options.with_native(|options| {
+            let values = sys::cqp_span_f64 {
+                data: values.as_ptr(),
+                size: values.len(),
+            };
+            let mut out = ptr::null_mut();
+            // SAFETY: The module and options borrow live inputs. On success
+            // the writable output slot receives an independently owned module.
+            check_schedule_status(unsafe {
+                sys::cqp_module_bind_and_schedule(self.raw.as_ptr(), values, options, &mut out)
+            })?;
+            Self::from_raw(out, "bind and schedule module")
+        })
+    }
+
     /// Bind numeric arguments and fold a copy before scheduling its durations.
     pub fn specialize(&self, floats: &[f64], integers: &[i64]) -> Result<Self, Error> {
         let real = sys::cqp_span_f64 {
