@@ -482,6 +482,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::t2_echo_times;
     let _ = cudaq_pulse::system::QuantumSystem::t2_times;
     let _ = cudaq_pulse::system::QuantumSystem::thermal_populations;
+    let _ = cudaq_pulse::system::QuantumSystem::transition_frequencies_hz;
     let _ = cudaq_pulse::system::QuantumSystem::zones;
     let _ = cudaq_pulse::system::QuditHandle::carrier;
     let _ = cudaq_pulse::system::QuditHandle::carrier_kind;
