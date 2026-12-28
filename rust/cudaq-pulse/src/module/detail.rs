@@ -13,6 +13,9 @@ use crate::{
 };
 
 mod display;
+mod instructions;
+
+pub(crate) use instructions::{InstructionEvent, InstructionKind};
 
 /// An owned snapshot of controller events and acquisitions in a scheduled program.
 #[derive(Clone, Debug, PartialEq)]

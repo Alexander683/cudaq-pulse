@@ -200,25 +200,81 @@ private:
 
 ControllerDetail readDetail(mlir::ModuleOp module,
                             const ControllerDetailOptions &options) {
-  const auto mode = options.rolledLoops   ? ControllerWalk::Walk::Rolled
+  const bool rolled = options.rolledLoops || options.instructions;
+  const auto mode = rolled                ? ControllerWalk::Walk::Rolled
                     : options.sampleLoops ? ControllerWalk::Walk::Sampled
                                           : ControllerWalk::Walk::Every;
-  ControllerWalk walk(module, mode);
-  walk.holdsProbe = holdsProbe(module);
-  walk.runTime = options.runtime;
-  walk.persistent = pulse::persistentFrames(module);
-  walk.splitLoops = options.rolledLoops;
-  walk.boundWrittenOut = options.rolledLoops;
-  if (options.segments ||
-      (options.rolledLoops && classical::declaresClassicalCalls(module))) {
-    walk.segments.emplace(module);
-    walk.followSegments();
-  }
+  const bool probes = holdsProbe(module);
+  const bool segments =
+      options.segments || (rolled && classical::declaresClassicalCalls(module));
+  auto setup = [&](ControllerWalk &walk) {
+    walk.holdsProbe = probes;
+    walk.runTime = options.runtime;
+    walk.persistent = pulse::persistentFrames(module);
+    walk.splitLoops = options.rolledLoops && !options.instructions;
+    walk.boundWrittenOut = options.rolledLoops && !options.instructions;
+    if (segments) {
+      walk.segments.emplace(module);
+      walk.followSegments();
+    }
+  };
 
   ControllerDetail out;
   out.clockGHz = classical::moduleClockGHz(module);
+  ControllerWalk initial(module, mode);
+  setup(initial);
   ControllerWaveforms waveforms;
-  walkControllerRecords(module, walk, out.lines, &waveforms, &out.slots);
+  walkControllerRecords(module, initial, out.lines,
+                        options.instructions ? nullptr : &waveforms,
+                        &out.slots);
+  std::unique_ptr<ControllerWalk> promoted;
+  if (options.instructions && !initial.readLoose.empty()) {
+    const auto unknown = [](const ControllerWalk &walk) {
+      llvm::SmallPtrSet<mlir::Operation *, 8> ops;
+      for (const auto &record : walk.result)
+        if ((isKind(record.kind, "drive") || isKind(record.kind, "readout")) &&
+            (std::isnan(record.frequency) || std::isnan(record.phase)))
+          ops.insert(record.op);
+      return ops;
+    };
+    const auto first = unknown(initial);
+    if (!first.empty()) {
+      auto second = std::make_unique<ControllerWalk>(module, mode);
+      setup(*second);
+      second->promoted.insert(initial.readLoose.begin(),
+                              initial.readLoose.end());
+      second->boundWrittenOut = true;
+      const size_t growth = ControllerEventWalk::kMaxEvents;
+      second->recordLimit = initial.result.size() > SIZE_MAX - growth
+                                ? SIZE_MAX
+                                : initial.result.size() + growth;
+      std::vector<ControllerLine> lines;
+      std::vector<int64_t> slots;
+      try {
+        walkControllerRecords(module, *second, lines, nullptr, &slots);
+        const auto updated = unknown(*second);
+        if (second->result.size() <= second->recordLimit &&
+            updated.size() < first.size() &&
+            llvm::all_of(updated,
+                         [&](auto *op) { return first.contains(op); })) {
+          promoted = std::move(second);
+          out.lines = std::move(lines);
+          out.slots = std::move(slots);
+        }
+      } catch (const ControllerWalk::TooLong &) {
+      } catch (const std::overflow_error &) {
+      } catch (const std::length_error &) {
+      }
+    }
+  }
+  auto &walk = promoted ? *promoted : initial;
+  if (options.instructions)
+    for (size_t index = 0; index < walk.result.size(); ++index) {
+      const auto &record = walk.result[index];
+      if (isKind(record.kind, "loop"))
+        out.loops.push_back({index, record.trips, record.first,
+                             static_cast<size_t>(record.size)});
+    }
   out.waveforms = std::move(waveforms.distinct);
   out.events.reserve(walk.result.size());
   ControllerAcquisitions acquisitions;
@@ -248,11 +304,13 @@ ControllerDetail readDetail(mlir::ModuleOp module,
         0,
         0,
         record.op ? classical::intAttr(record.op, "pulse.op_id", -1) : -1};
-    if (record.played())
-      event.waveform = static_cast<size_t>(waveforms.of.lookup(record.op));
-    if (isKind(record.kind, "probe"))
-      std::tie(event.acquisitionBegin, event.acquisitionCount) =
-          acquisitions.record(record.op, out);
+    if (!options.instructions) {
+      if (record.played())
+        event.waveform = static_cast<size_t>(waveforms.of.lookup(record.op));
+      if (isKind(record.kind, "probe"))
+        std::tie(event.acquisitionBegin, event.acquisitionCount) =
+            acquisitions.record(record.op, out);
+    }
     if (event.end)
       end = std::max(end, *event.end);
     out.events.push_back(std::move(event));

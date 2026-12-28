@@ -7,7 +7,7 @@
 #include "types.h"
 
 #define CQP_ABI_MAJOR 0
-#define CQP_ABI_MINOR 52
+#define CQP_ABI_MINOR 53
 
 #ifdef __cplusplus
 extern "C" {

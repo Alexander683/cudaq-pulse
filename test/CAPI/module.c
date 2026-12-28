@@ -570,6 +570,64 @@ static void check_readout_result_waits(cqp_module source) {
   cqp_module_free(numbered);
 }
 
+static void check_instruction_detail(void) {
+  const char ir[] =
+      "module attributes {pulse.qudit_count = 1 : i64} {"
+      "  func.func @main() {"
+      "    %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit"
+      "    %d, %t = pulse.get_drive_line %q {frequency_hz = 5.0e9 : f64} :"
+      "      (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)"
+      "    %zero = arith.constant 0 : index"
+      "    %one = arith.constant 1 : index"
+      "    %six = arith.constant 6 : index"
+      "    %duration = arith.constant 8 : i64"
+      "    %amp = arith.constant 1.0e-1 : f64"
+      "    %imag = arith.constant 0.0 : f64"
+      "    %wave = pulse.square %duration, %amp, %imag :"
+      "      i64, f64, f64 -> !pulse.waveform"
+      "    %final:2 = scf.for %i = %zero to %six step %one"
+      "      iter_args(%line = %d, %tone = %t) -> (!pulse.drive_line, "
+      "!pulse.tone) {"
+      "      %next, %tone2 = pulse.drive %line, %wave, %tone :"
+      "        !pulse.drive_line, !pulse.waveform, !pulse.tone ->"
+      "        !pulse.drive_line, !pulse.tone"
+      "      scf.yield %next, %tone2 : !pulse.drive_line, !pulse.tone"
+      "    }"
+      "    return"
+      "  }"
+      "}";
+  cqp_module module = NULL;
+  assert(cqp_module_read(ir, sizeof(ir) - 1, NULL, &module) == CQP_OK);
+  const cqp_schedule_options schedule = {.size = sizeof(schedule),
+                                         .policy = "alap",
+                                         .max_drives = 1,
+                                         .max_readouts = 1};
+  assert(cqp_module_schedule(module, &schedule) == CQP_OK);
+
+  cqp_detail_table detail = {.size = sizeof(detail)};
+  assert(cqp_module_detail(module, CQP_DETAIL_INSTRUCTIONS, &detail) == CQP_OK);
+  assert(detail.count == 2 && detail.loop_count == 1);
+  assert(detail.loops[0].event == 0 && detail.loops[0].trips == 6);
+  assert(detail.loops[0].first_iteration == 0 &&
+         detail.loops[0].body_count == 1);
+  assert(detail.waveform_count == 0 && detail.acquisition_count == 0);
+  cqp_buffer_free(detail.storage);
+
+  const cqp_detail_loop canary = {0};
+  detail.size = offsetof(cqp_detail_table, loops);
+  detail.loops = &canary;
+  detail.loop_count = SIZE_MAX;
+  assert(cqp_module_detail(module, CQP_DETAIL_ROLLED_LOOPS, &detail) == CQP_OK);
+  assert(detail.count == 2 && detail.waveform_count == 1);
+  assert(detail.loops == &canary && detail.loop_count == SIZE_MAX);
+  cqp_buffer_free(detail.storage);
+  assert(cqp_module_detail(module, CQP_DETAIL_INSTRUCTIONS, &detail) ==
+         CQP_ERR_ABI);
+  assert(detail.storage.data == NULL);
+  assert(detail.loops == &canary && detail.loop_count == SIZE_MAX);
+  cqp_module_free(module);
+}
+
 static void check_outcome_forwarding(void) {
   const char ir[] =
       "module attributes {pulse.qudit_count = 2 : i64} {"
@@ -957,6 +1015,7 @@ int main(void) {
   check_concurrent_builds();
   check_simulation_stops();
   check_unclocked_alignment();
+  check_instruction_detail();
   check_outcome_forwarding();
   check_loaded_arguments();
   check_classical_declarations();

@@ -11,6 +11,7 @@ import cudaq_pulse as pulse
 import pytest
 
 from tests.parity import (
+    make_controller_instruction_placement_golden,
     make_controller_usage_placement_golden,
     make_exposure_golden,
     make_program_split_golden,
@@ -28,6 +29,7 @@ FIXTURES = (
     ("timing_display.json", make_timing_display_golden.fixture),
     ("timing_fields.json", make_timing_fields_golden.fixture),
     ("program_split.json", make_program_split_golden.fixture),
+    ("controller_instruction_placement.json", make_controller_instruction_placement_golden.fixture),
     ("controller_usage_placement.json", make_controller_usage_placement_golden.fixture),
     ("exposure.json", make_exposure_golden.fixture),
 )

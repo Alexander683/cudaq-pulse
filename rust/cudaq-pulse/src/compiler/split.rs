@@ -183,25 +183,23 @@ impl Scheduled {
         if !self.target().has_instruction_limits() {
             return Ok(self);
         }
-        let controller = total_instructions::violation(&self)?;
+        let mut violations = total_instructions::violations(&self)?;
         let Some((program, limit)) = configured_line_budget(&self)? else {
-            return match controller {
-                Some(message) => Err(Error::ControllerLimit {
-                    violations: vec![message],
-                }),
-                None => Ok(self),
+            return if violations.is_empty() {
+                Ok(self)
+            } else {
+                Err(Error::ControllerLimit { violations })
             };
         };
-        if let Some(message) = controller {
-            return Err(Error::ControllerLimit {
-                violations: std::iter::once(message).chain(limit.violations).collect(),
-            });
+        if !violations.is_empty() {
+            violations.extend(limit.violations);
+            return Err(Error::ControllerLimit { violations });
         }
         if limit.violations.is_empty() {
             return Ok(self);
         }
         self.split_overrun(&program, limit, &|piece| {
-            Ok(total_instructions::violation(piece)?.is_none()
+            Ok(total_instructions::violations(piece)?.is_empty()
                 && instruction_budget(piece)?.1.violations.is_empty())
         })
     }
@@ -214,10 +212,10 @@ impl Scheduled {
         let Some(budget) = backend_budget(&self, controller, backend)? else {
             return self.apply_instruction_limits();
         };
-        if let Some(message) = total_instructions::violation(&self)? {
-            return Err(Error::ControllerLimit {
-                violations: std::iter::once(message).chain(budget.violations).collect(),
-            });
+        let mut violations = total_instructions::violations(&self)?;
+        if !violations.is_empty() {
+            violations.extend(budget.violations);
+            return Err(Error::ControllerLimit { violations });
         }
         if budget.violations.is_empty() {
             return Ok(self);
@@ -229,7 +227,7 @@ impl Scheduled {
         }
         let program = controller_program(&self)?;
         self.split_overrun(&program, budget, &|piece| {
-            if total_instructions::violation(piece)?.is_some() {
+            if !total_instructions::violations(piece)?.is_empty() {
                 return Ok(false);
             }
             let budget = match backend_budget(piece, controller, backend)? {
@@ -399,9 +397,7 @@ fn instruction_budget(
 }
 
 pub(super) fn instruction_violations(scheduled: &Scheduled) -> Result<Vec<String>, Error> {
-    let mut violations: Vec<_> = total_instructions::violation(scheduled)?
-        .into_iter()
-        .collect();
+    let mut violations = total_instructions::violations(scheduled)?;
     if let Some((_, budget)) = configured_line_budget(scheduled)? {
         violations.extend(budget.violations);
     }

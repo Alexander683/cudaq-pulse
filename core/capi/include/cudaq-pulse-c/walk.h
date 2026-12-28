@@ -363,6 +363,14 @@ typedef struct {
 } cqp_detail_tone;
 
 typedef struct {
+  /* Index in the event columns. Its body occupies the next body_count rows. */
+  size_t event;
+  int64_t trips;
+  int64_t first_iteration;
+  size_t body_count;
+} cqp_detail_loop;
+
+typedef struct {
   size_t size;
   cqp_buffer storage;
   cqp_walk_strings strings;
@@ -428,11 +436,16 @@ typedef struct {
   const int32_t *expression_indices;
   size_t expression_index_count;
   cqp_span_f64 numbers;
+  const cqp_detail_loop *loops;
+  size_t loop_count;
 } cqp_detail_table;
 
 #define CQP_DETAIL_SEGMENTS UINT32_C(1)
 /* Keep loops in the detail walk, matching format /2 iteration coordinates. */
 #define CQP_DETAIL_ROLLED_LOOPS 2U
+/* Keep loops as the controller's instruction check sees them. Populates
+ * the loop column and omits waveform and acquisition payloads. */
+#define CQP_DETAIL_INSTRUCTIONS 4U
 
 typedef struct {
   int64_t tone;

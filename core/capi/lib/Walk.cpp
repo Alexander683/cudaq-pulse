@@ -536,6 +536,8 @@ public:
     }
     for (const ControllerDetailEvent &event : source.events)
       addEvent(event);
+    for (const auto &[event, trips, first, body] : source.loops)
+      loops.push_back({event, trips, first, body});
     for (const auto &tree : source.waveforms) {
       size_t begin = waveformNodes.size();
       for (const auto &[name, values, children] : tree)
@@ -704,6 +706,8 @@ private:
     out.expression_index_count = expressionIndices.size();
     storage.add(out.numbers.data, numbers);
     out.numbers.size = numbers.size();
+    storage.add(out.loops, loops);
+    out.loop_count = loops.size();
     storage.finish(out.storage);
   }
 
@@ -726,6 +730,7 @@ private:
   std::vector<cqp_detail_tone_state_update> toneStateUpdates;
   std::vector<cqp_detail_waveform_operand> waveformOperands;
   std::vector<cqp_detail_tone> finalToneStates, runtimeTones;
+  std::vector<cqp_detail_loop> loops;
 };
 
 } // namespace
@@ -836,13 +841,20 @@ cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
         offsetof(cqp_detail_table, numbers) + sizeof(cqp_detail_table::numbers);
     cqp_detail_table view{};
     view.size = prepare<end>(module, out);
-    if (flags & ~(CQP_DETAIL_SEGMENTS | CQP_DETAIL_ROLLED_LOOPS))
+    constexpr uint32_t accepted =
+        CQP_DETAIL_SEGMENTS | CQP_DETAIL_ROLLED_LOOPS | CQP_DETAIL_INSTRUCTIONS;
+    if (flags & ~accepted)
       throw std::invalid_argument("unknown controller detail flags");
+    const bool instructions = (flags & CQP_DETAIL_INSTRUCTIONS) != 0;
+    if (instructions &&
+        view.size < CQP_ABI_SIZE_THROUGH(cqp_detail_table, loop_count))
+      throw capi::AbiError("controller detail result has no loop column");
     auto detail = readModule(module, [&](mlir::ModuleOp ir) {
       ControllerDetailOptions options;
       options.runtime = module->decoded.runTime;
       options.segments = (flags & CQP_DETAIL_SEGMENTS) != 0;
       options.rolledLoops = (flags & CQP_DETAIL_ROLLED_LOOPS) != 0;
+      options.instructions = instructions;
       return readControllerDetail(ir, options);
     });
     DetailColumns{}.collect(detail, view);
