@@ -984,6 +984,7 @@ impl Target {
                 &other.calibration_definitions,
             ) || self.calibration_definitions == other.calibration_definitions)
             && self.rabi_responses.same_as(&other.rabi_responses)
+            && self.same_move_rules(other)
     }
 
     /// The program clock in GHz.

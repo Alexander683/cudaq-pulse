@@ -2580,6 +2580,7 @@ fn read_definition(
             .and_then(Value::as_str)
             .map(str::to_owned),
         control_system,
+        controller_move_rules: Default::default(),
         link_order,
         definitions,
         source_calibration,

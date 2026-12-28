@@ -277,5 +277,66 @@
       "kind": "LineKeywordError",
       "code": "control_system"
     }
+  },
+  "authored_move_lines": {
+    "controllers": [
+      {
+        "clock_ghz": 1.0,
+        "drive_lines": [
+          0,
+          1
+        ],
+        "readout_lines": [
+          0,
+          1
+        ]
+      },
+      {
+        "clock_ghz": 1.0,
+        "drive_lines": [
+          2,
+          3
+        ],
+        "readout_lines": [
+          2,
+          3
+        ]
+      }
+    ],
+    "extra_site": [
+      20.0,
+      0.0
+    ],
+    "target_rows": [
+      {
+        "index": 0,
+        "name": "park",
+        "controller": 0,
+        "requires_python_rules": true
+      },
+      {
+        "index": 1,
+        "name": null,
+        "controller": 1,
+        "requires_python_rules": true
+      },
+      {
+        "index": 2,
+        "name": "tweezers",
+        "controller": 1,
+        "requires_python_rules": true
+      }
+    ],
+    "moves": [
+      [
+        0,
+        14
+      ],
+      [
+        14,
+        2
+      ]
+    ],
+    "file_rejection": "control_system.controllers[1].move_lines[0]"
   }
 }

@@ -93,6 +93,7 @@ impl Display for ControllerConfiguration<'_> {
             "processors",
             "max_slew_per_ns",
             "max_frequency_offset_hz",
+            "move_lines",
             "shot",
             "max_line_instructions",
             "max_condition_readouts",
@@ -102,6 +103,12 @@ impl Display for ControllerConfiguration<'_> {
         f.write_str("Controller(")?;
         let mut args = PythonArguments::default();
         for &name in FIELDS {
+            if name == "move_lines" {
+                if !self.move_lines().is_empty() {
+                    args.write(f, name, PythonTuple(self.move_lines()))?;
+                }
+                continue;
+            }
             let value = &self.record[name];
             if is_default(name, value) {
                 continue;

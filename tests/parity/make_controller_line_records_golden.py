@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cudaq_pulse import (
     CompilationError,
+    ControlSystem,
     Controller,
     InvalidValueError,
     QuantumSystem,
@@ -19,9 +20,18 @@ from cudaq_pulse import (
     ns,
 )
 from cudaq_pulse._named_lines import LineKeywordError
-from cudaq_pulse.controller import DriveLine, ReadoutLine
+from cudaq_pulse._target import export as export_target
+from cudaq_pulse.controller import DriveLine, MoveLine, ReadoutLine
 from cudaq_pulse.kernel._emitter import _bind_positional
-from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    get_move_line,
+    get_readout_line,
+    move,
+    readout,
+    square,
+)
 from cudaq_pulse.quantum_systems.base import DragPulse, VirtualZ
 
 
@@ -72,7 +82,57 @@ def configuration_fixture():
     records["readout_role"] = readout_role_cases()
     records["missing_names"] = missing_name_cases()
     records["unnamed_binding"] = unnamed_binding_cases()
+    records["authored_move_lines"] = authored_move_lines()
     return records
+
+
+def authored_move_lines():
+    class Tweezers(MoveLine):
+        def shortest_ns(self, positions, at, moving):
+            return 13.25 if at[0] == 0 else 1.5
+
+    source = json.loads(
+        (Path(__file__).with_name("systems") / "neutral-atom.json").read_text(encoding="utf-8")
+    )
+    extra_site = [20.0, 0.0]
+    source["sites"].append(extra_site)
+    controllers = [
+        {"clock_ghz": 1.0, "drive_lines": [0, 1], "readout_lines": [0, 1]},
+        {"clock_ghz": 1.0, "drive_lines": [2, 3], "readout_lines": [2, 3]},
+    ]
+    lines = [[Tweezers(name="park")], [Tweezers(), Tweezers(name="tweezers")]]
+    control = ControlSystem(
+        controllers=[
+            Controller(**settings, move_lines=moves)
+            for settings, moves in zip(controllers, lines, strict=True)
+        ]
+    )
+    system = QuantumSystem.from_dict(source).replace(control_system=control)
+
+    @kernel
+    def round_trip(atom):
+        line = get_move_line(line="tweezers")
+        move(line, atom, to=4)
+        move(line, atom, to=0)
+
+    program = compile(round_trip, quantum_system=system, schedule="asap").lower(system.qudits[0])
+    _, sites = program._module.site_tree()
+    source["control_system"] = {
+        "controllers": [controllers[0], {**controllers[1], "move_lines": [{"name": "tweezers"}]}]
+    }
+    try:
+        QuantumSystem.from_dict(source)
+    except QuantumSystemDefinitionError as error:
+        file_rejection = error.problems[0].path
+    else:
+        raise AssertionError("expected a file to reject executable move lines")
+    return {
+        "controllers": controllers,
+        "extra_site": extra_site,
+        "target_rows": export_target(system)["move_lines"],
+        "moves": [[site[4], site[5]] for site in sites if site[0] == "move"],
+        "file_rejection": file_rejection,
+    }
 
 
 def unnamed_binding_cases():

@@ -889,6 +889,7 @@ pub struct QuantumSystem {
     clock_ghz: f64,
     written_by: Option<String>,
     control_system: Option<Value>,
+    controller_move_rules: BTreeMap<usize, Vec<crate::controller::MoveLine>>,
     link_order: Vec<String>,
     definitions: BTreeMap<String, String>,
     source_calibration: Option<Arc<SourceCalibration>>,
@@ -1589,6 +1590,12 @@ impl QuantumSystem {
                 )
                 .map_err(SystemError::Target)?;
         }
+        for (index, (_, line)) in self.authored_move_lines().enumerate() {
+            let index = i64::try_from(index).expect("move lines fit the target index");
+            target
+                .attach_move_rule(index, line.clone())
+                .map_err(SystemError::Target)?;
+        }
         let mut stop_dead_cycles = 0;
         let mut round_trip_ns = BTreeMap::new();
         let controllers = self
@@ -1629,6 +1636,8 @@ impl QuantumSystem {
     }
 
     /// Return the inline definition or registered reference as system-file data.
+    ///
+    /// Rust callbacks registered in memory are outside the system-file format.
     #[doc = include_str!("python_links/system/QuantumSystem/as_dict.md")]
     pub fn as_dict(&self) -> Value {
         if self.factory_reference {

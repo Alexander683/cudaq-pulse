@@ -1261,6 +1261,19 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
         }
     }
     let coupling = coupling_lines(system, &control)?;
+    let move_lines: Vec<_> = system
+        .authored_move_lines()
+        .enumerate()
+        .map(|(index, (controller, line))| {
+            // The target/1 flag marks rules that must be attached after reading the file.
+            json!({
+                "index": index,
+                "name": line.name(),
+                "controller": controller,
+                "requires_python_rules": true,
+            })
+        })
+        .collect();
     let clock = BigRational::from_float(system.clock_ghz)
         .ok_or_else(|| fail("clock_ghz", "invalid program clock"))?;
     let mut target = json!({
@@ -1283,7 +1296,7 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
         "calibration_definitions": system.definitions,
         "gate_calibrations": gate_rows(system)?,
         "coupling_lines": coupling,
-        "move_lines": [],
+        "move_lines": move_lines,
         "derived_numeric": {
             "qudit_frequencies_hz": derived_frequencies,
             "readout_frequencies_hz": derived_readouts,
