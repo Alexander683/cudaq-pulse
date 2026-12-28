@@ -17401,9 +17401,10 @@ static mlir::Attribute propertiesBesideTiming(mlir::Operation *op) {
 
 /// Take the round written out just before `loop` into it, where that round
 /// is the loop's body with the loop's arguments, each op one period of the
-/// loop earlier (any period, for a loop of one round), and nothing else
-/// reads what it makes. Only a body of ops without regions or readouts,
-/// that does not read the loop's index, is looked at. Whether it was.
+/// loop earlier, and nothing else reads what it makes. A loop of one round
+/// can acquire a new period for each physical line. Only a body of ops
+/// without regions or readouts, that does not read the loop's index, is
+/// looked at. Whether it was.
 static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
   if (!loop->getDiscardableAttrDictionary().empty() ||
       !loop.getInductionVar().use_empty())
@@ -17501,7 +17502,10 @@ static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
     for (mlir::OpOperand &use : c->getUses())
       if (!inRound.contains(use.getOwner()) && use.getOwner() != loop)
         return false;
-  // Each op one period earlier: the loop's, or for one round any.
+  // For a loop of one round, infer the new period from each op's starts.
+  // All timed ops on a physical line must still share that period.
+  pulse::AllocationTracer trace;
+  llvm::SmallDenseMap<mlir::Operation *, int64_t, 4> periodOf;
   llvm::SmallVector<std::pair<int64_t, int64_t>, 8> moved(body.size());
   for (auto [k, pair] : llvm::enumerate(llvm::zip(body, round))) {
     auto [b, c] = pair;
@@ -17517,6 +17521,15 @@ static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
     int64_t apart = *sb - *sc;
     if (*trips > 1 ? apart != pb[level] : apart <= 0)
       return false;
+    if (*trips == 1 && isTimedOp(b)) {
+      mlir::Value input = b->getOperand(0);
+      mlir::Operation *line = trace(input);
+      if (!line)
+        line = pulse::moveLineOf(input);
+      auto [it, inserted] = periodOf.try_emplace(line, apart);
+      if (!inserted && it->second != apart)
+        return false;
+    }
     moved[k] = {*sc, apart};
   }
   for (auto [k, b] : llvm::enumerate(body)) {
