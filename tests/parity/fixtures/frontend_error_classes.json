@@ -30,7 +30,7 @@
     ]
   },
   "cudaq_pulse._editor_setup._NoTomlHeaderError": {
-    "status": "pending"
+    "status": "waived"
   },
   "cudaq_pulse._errors.CompilationError": {
     "status": "done",

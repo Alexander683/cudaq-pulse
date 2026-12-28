@@ -334,6 +334,7 @@ pub mod runtime {
     };
 }
 pub mod simulation;
+#[doc = include_str!("python_links/system.md")]
 pub mod system;
 mod target;
 pub mod units;
