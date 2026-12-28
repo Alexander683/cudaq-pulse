@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::export::{Expression, Waveform, WaveformSamples};
-use crate::formatting::PythonString;
+use crate::formatting::{PythonString, closest};
 use crate::system::QuantumSystem;
 
 #[cfg(feature = "macros")]
@@ -229,7 +229,8 @@ impl<B: Backend> BackendRegistry<B> {
             && characters.all(unicode_ident::is_xid_continue);
         if !identifier {
             return Err(BackendError::Incompatible(format!(
-                "a backend name is an identifier, got {name:?}"
+                "a backend name is an identifier, got {}",
+                PythonString(&name),
             )));
         }
         let old = self
@@ -245,15 +246,20 @@ impl<B: Backend> BackendRegistry<B> {
     /// the factory more than once and share the first successful instance.
     /// A factory can access the registry while it runs.
     pub fn get(&self, name: &str) -> Result<Arc<B>, BackendError> {
-        let entry = self
+        let entries = self
             .entries
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(name)
-            .cloned();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = entries.get(name).cloned();
         #[cfg(feature = "linked-backends")]
         let entry = entry.or_else(|| self.linked.get(name).cloned());
-        let entry = entry.ok_or_else(|| BackendError::NotFound(name.into()))?;
+        let entry = entry.ok_or_else(|| {
+            BackendError::NotFound(MissingBackend {
+                name: name.to_owned(),
+                available: self.names(&entries),
+            })
+        })?;
+        drop(entries);
         if let Some(cached) = entry.cached.get() {
             return Ok(Arc::clone(cached));
         }
@@ -313,6 +319,10 @@ impl<B: Backend> BackendRegistry<B> {
             .entries
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.names(&registered)
+    }
+
+    fn names(&self, registered: &BTreeMap<String, Arc<RegisteredBackend<B>>>) -> Vec<String> {
         #[cfg(feature = "linked-backends")]
         {
             let names = registered
@@ -352,6 +362,39 @@ impl<B: Backend> BackendRegistry<B> {
     }
 }
 
+/// The attempted name and the available alternatives at the time of lookup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MissingBackend {
+    /// Name requested by the application.
+    pub name: String,
+    /// Backend names available to this registry, in sorted order.
+    pub available: Vec<String>,
+}
+
+impl fmt::Display for MissingBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self.available.iter().map(String::as_str).collect();
+        let available = if names.is_empty() {
+            "none".into()
+        } else {
+            names.join(", ")
+        };
+        write!(
+            f,
+            "no controller backend {} is installed (installed: {available})",
+            PythonString(&self.name)
+        )?;
+        if let Some(candidate) = closest(&self.name, &names) {
+            write!(f, "; did you mean {}?", PythonString(candidate))?;
+        }
+        write!(
+            f,
+            "; install a backend that registers an entry point in the '{}' group, or call backends.register(name, factory) in this process",
+            GROUP
+        )
+    }
+}
+
 /// Why a backend could not read, emit, or run a program.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -359,7 +402,7 @@ impl<B: Backend> BackendRegistry<B> {
 pub enum BackendError {
     /// A requested name has no registered factory.
     #[doc = include_str!("python_links/backends/BackendError/NotFound.md")]
-    NotFound(String),
+    NotFound(MissingBackend),
     /// The backend cannot emit the program.
     #[doc = include_str!("python_links/backends/BackendError/Incompatible.md")]
     Incompatible(String),
@@ -372,7 +415,7 @@ pub enum BackendError {
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound(name) => write!(f, "no controller backend {name:?} is registered"),
+            Self::NotFound(missing) => missing.fmt(f),
             Self::Incompatible(message) | Self::Execution(message) => f.write_str(message),
             Self::InvalidProgram(error) => write!(f, "invalid flat controller program: {error}"),
         }

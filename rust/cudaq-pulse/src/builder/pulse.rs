@@ -4,9 +4,9 @@
 use num_traits::ToPrimitive;
 
 use super::{
-    BuildError, BuildResult, Condition, DriveLine, Duration, Expr, KernelBuilder, Line, LineKey,
-    LineKind, Measurement, NumericType, Probe, Qudit, ReadoutLine, ShapeTime, Tone, ToneOrigin,
-    Waveform, Writer, bits, float_bits, regions::text_words, word,
+    BuildError, BuildResult, Condition, DriveLine, Duration, Expectation, Expr, KernelBuilder,
+    Line, LineKey, LineKind, Measurement, NumericType, Probe, Qudit, ReadoutLine, ShapeTime, Tone,
+    ToneOrigin, Waveform, Writer, bits, float_bits, regions::text_words, word,
 };
 use crate::{
     LineRole, packed_schema as packed,
@@ -82,6 +82,16 @@ pub enum AreaLength {
     Automatic,
 }
 
+/// Select the carrier or transition used to calibrate a waveform's rotation.
+#[derive(Clone, Copy, Default)]
+pub struct AreaSelection<'a> {
+    /// One carrier reached by the line. Without a selection, broadcast
+    /// members must share a Rabi response.
+    pub qudit: Option<&'a Qudit>,
+    /// A calibrated drive tone. Without a tone, the line's default is used.
+    pub tone: Option<Tone>,
+}
+
 impl KernelBuilder<'_> {
     /// Construct a resonant area pulse for the line's default drive.
     /// `area` is a signed rotation in radians. The solver uses the line's
@@ -145,6 +155,33 @@ impl KernelBuilder<'_> {
             length,
             area.into(),
         )
+    }
+
+    fn selected_area_drive(
+        &self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+    ) -> BuildResult<(AreaCarriers, AreaCalibration)> {
+        if selection.qudit.is_none() && selection.tone.is_none() {
+            return self.default_area_drive(line);
+        }
+        if let Some(qudit) = selection.qudit {
+            self.check_scope(qudit.owner, qudit.scope)?;
+        }
+        let tone = selection.tone.unwrap_or_else(|| line.tone());
+        self.tone_id(tone)?;
+        if matches!(self.tones[tone.index].origin, ToneOrigin::Explicit) {
+            return Err(BuildError::InvalidInput(
+                "an area pulse needs a calibrated drive transition tone",
+            ));
+        }
+        let line = self.line_state(line.0)?;
+        if let Some(qudit) = selection.qudit {
+            let drive = self.area_drive_response(line, tone, qudit.index)?;
+            Ok((AreaCarriers::One(qudit.index), drive))
+        } else {
+            self.area_line_calibration(line, tone)
+        }
     }
 
     #[track_caller]
@@ -251,18 +288,31 @@ impl KernelBuilder<'_> {
         length: AreaLength,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        self.record_gaussian_square_area_with_length(line, length, None, area.into())
+        self.gaussian_square_area_on(line, AreaSelection::default(), length, area)
+    }
+
+    /// Solve a Gaussian-square rotation using a selected carrier or drive tone.
+    #[track_caller]
+    pub fn gaussian_square_area_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        length: AreaLength,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        self.record_gaussian_square_area_with_length(line, selection, length, None, area.into())
     }
 
     #[track_caller]
     fn record_gaussian_square_area_with_length(
         &mut self,
         line: &DriveLine,
+        selection: AreaSelection<'_>,
         length: AreaLength,
         sigma: Option<ShapeTime>,
         area: Expr,
     ) -> BuildResult<Waveform> {
-        let (carriers, drive) = self.default_area_drive(line)?;
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
         let sigma = sigma
             .map(|sigma| self.gaussian_square_area_sigma(sigma))
             .transpose()?;
@@ -353,7 +403,28 @@ impl KernelBuilder<'_> {
         width: impl Into<Duration>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carriers, drive) = self.default_area_drive(line)?;
+        self.gaussian_square_area_with_shape_on(
+            line,
+            AreaSelection::default(),
+            duration,
+            sigma,
+            width,
+            area,
+        )
+    }
+
+    /// Solve a fixed Gaussian square using a selected carrier or drive tone.
+    #[track_caller]
+    pub fn gaussian_square_area_with_shape_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        width: impl Into<Duration>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
         let duration = duration.into();
         let width = width.into();
         self.warn_duration("gaussian_square", "duration", &duration);
@@ -619,7 +690,20 @@ impl KernelBuilder<'_> {
         sigma: impl Into<ShapeTime>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carriers, drive) = self.default_area_drive(line)?;
+        self.tanh_ramp_area_with_sigma_on(line, AreaSelection::default(), duration, sigma, area)
+    }
+
+    /// Solve a fixed tanh ramp using a selected carrier or drive tone.
+    #[track_caller]
+    pub fn tanh_ramp_area_with_sigma_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
         let (cycles, sigma) = self.fixed_area_shape("tanh_ramp", duration.into(), sigma.into())?;
         let amplitude = self.fixed_response_amplitude(
             &drive.response,
@@ -652,8 +736,49 @@ impl KernelBuilder<'_> {
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
         let (carriers, drive) = self.drag_area_drive(line, transition)?;
-        let (cycles, sigma) = self.fixed_area_shape("drag", duration.into(), sigma.into())?;
-        let beta = beta.into();
+        self.record_drag_area_shape(
+            carriers,
+            drive,
+            duration.into(),
+            sigma.into(),
+            beta.into(),
+            area.into(),
+        )
+    }
+
+    /// Solve a fixed DRAG pulse using a selected carrier or drive tone.
+    #[track_caller]
+    pub fn drag_area_with_shape_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        duration: impl Into<Duration>,
+        sigma: impl Into<ShapeTime>,
+        beta: impl Into<ShapeTime>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
+        self.record_drag_area_shape(
+            carriers,
+            drive,
+            duration.into(),
+            sigma.into(),
+            beta.into(),
+            area.into(),
+        )
+    }
+
+    #[track_caller]
+    fn record_drag_area_shape(
+        &mut self,
+        carriers: AreaCarriers,
+        drive: AreaCalibration,
+        duration: Duration,
+        sigma: ShapeTime,
+        beta: ShapeTime,
+        area: Expr,
+    ) -> BuildResult<Waveform> {
+        let (cycles, sigma) = self.fixed_area_shape("drag", duration, sigma)?;
         self.warn_shape("drag", "beta", &beta);
         let beta = self
             .shape_time(beta)?
@@ -667,7 +792,7 @@ impl KernelBuilder<'_> {
             gaussian_area_ns(cycles as f64 / self.clock_ghz, sigma / self.clock_ghz),
             cycles,
             |time| gaussian_sample((time - cycles as f64 / 2.0) / sigma),
-            area.into(),
+            area,
         )?;
         let mut envelope = self.waveform(
             packed::write_wf_drag,
@@ -691,10 +816,32 @@ impl KernelBuilder<'_> {
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
         let (carriers, drive) = self.drag_area_drive(line, transition)?;
+        self.record_drag_area_auto(carriers, drive, area.into())
+    }
+
+    /// Solve a DRAG pulse's duration, amplitude, and beta using a selected drive calibration.
+    #[track_caller]
+    pub fn drag_area_auto_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
+        self.record_drag_area_auto(carriers, drive, area.into())
+    }
+
+    #[track_caller]
+    fn record_drag_area_auto(
+        &mut self,
+        carriers: AreaCarriers,
+        drive: AreaCalibration,
+        area: Expr,
+    ) -> BuildResult<Waveform> {
         let envelope = AreaEnvelope::Gaussian;
         let (duration, amplitude, sigma) = match &drive.response {
             AreaResponse::Linear(rate) => {
-                self.automatic_area(envelope, &carriers, &drive, *rate, area.into())?
+                self.automatic_area(envelope, &carriers, &drive, *rate, area)?
             }
             response => {
                 let (minimum, ceiling) = self.automatic_area_bounds(envelope, &carriers, &drive)?;
@@ -704,7 +851,7 @@ impl KernelBuilder<'_> {
                     ceiling,
                     |cycles, time| envelope.sample(cycles, time),
                     |_| true,
-                    area.into(),
+                    area,
                 )?;
                 (
                     cycles.into(),
@@ -1136,7 +1283,20 @@ impl KernelBuilder<'_> {
         envelope: impl FnMut(f64) -> f64,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carriers, drive) = self.default_area_drive(line)?;
+        self.custom_area_on(line, AreaSelection::default(), duration, envelope, area)
+    }
+
+    /// Sample and scale an envelope using a selected carrier or drive tone.
+    #[track_caller]
+    pub fn custom_area_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        duration: impl Into<Duration>,
+        envelope: impl FnMut(f64) -> f64,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
         let AreaResponse::Linear(rate) = drive.response else {
             return Err(BuildError::Calibration(
                 "a custom area pulse needs a linear drive response",
@@ -1231,7 +1391,20 @@ impl KernelBuilder<'_> {
         sample_rate: Option<[i64; 2]>,
         area: impl Into<Expr>,
     ) -> BuildResult<Waveform> {
-        let (carriers, drive) = self.default_area_drive(line)?;
+        self.custom_samples_area_on(line, AreaSelection::default(), samples, sample_rate, area)
+    }
+
+    /// Scale real samples using a selected carrier or drive tone.
+    #[track_caller]
+    pub fn custom_samples_area_on(
+        &mut self,
+        line: &DriveLine,
+        selection: AreaSelection<'_>,
+        samples: &[f64],
+        sample_rate: Option<[i64; 2]>,
+        area: impl Into<Expr>,
+    ) -> BuildResult<Waveform> {
+        let (carriers, drive) = self.selected_area_drive(line, selection)?;
         let AreaResponse::Linear(rate) = drive.response else {
             return Err(BuildError::Calibration(
                 "a custom area pulse needs a linear drive response",
@@ -1536,7 +1709,10 @@ impl KernelBuilder<'_> {
         let result = self.reserve(1)?;
         let (value, mask) = match duration {
             Duration::Cycles(cycles) => (cycles, 0),
-            Duration::Expression(expr) => (self.numeric(&expr, NumericType::I64)?, 1 << 2),
+            Duration::Expression(expr) => {
+                self.uses_float_duration |= expr.uses_float_parameter();
+                (self.numeric(&expr, NumericType::I64)?, 1 << 2)
+            }
             Duration::Time(_) => unreachable!("resolved duration"),
         };
         self.op(packed::write_wait, &[input, result, value], mask)?;
@@ -1560,6 +1736,7 @@ impl KernelBuilder<'_> {
         let input = self.line_state(key)?.id;
         let result = self.reserve(1)?;
         let runtime = duration.contains_runtime_choice();
+        self.uses_float_duration |= duration.uses_float_parameter();
         let rounded = (duration + 0.5).cast(NumericType::I64);
         let length = self.numeric(&rounded, NumericType::I64)?;
         let runtime_site = if runtime {
@@ -1752,6 +1929,17 @@ impl KernelBuilder<'_> {
         Ok(number)
     }
 
+    /// Record an expectation as a typed kernel return.
+    #[track_caller]
+    pub fn expectation_value(
+        &mut self,
+        qudits: &[Qudit],
+        operator: &str,
+    ) -> BuildResult<Expectation> {
+        let number = self.expectation(qudits, operator)?;
+        Ok(Expectation::new(self.owner, word(number)?))
+    }
+
     /// Add a phase offset in radians to the tone.
     #[track_caller]
     pub fn shift_phase(&mut self, tone: Tone, radians: impl Into<Expr>) -> BuildResult<()> {
@@ -1836,6 +2024,7 @@ impl KernelBuilder<'_> {
         let (duration_operand, known_duration, duration_mask) = match duration {
             Duration::Cycles(cycles) => (cycles, Some(cycles), 0),
             Duration::Expression(expression) => {
+                self.uses_float_duration |= expression.uses_float_parameter();
                 (self.numeric(&expression, NumericType::I64)?, None, 1 << 1)
             }
             Duration::Time(_) => unreachable!("resolved duration"),

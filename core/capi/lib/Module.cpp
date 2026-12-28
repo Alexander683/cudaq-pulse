@@ -5,6 +5,7 @@
 #include "cudaq-pulse-c/export.h"
 #include "cudaq-pulse-c/schema.h"
 #include "cudaq-pulse-c/simulate.h"
+#include "cudaq-pulse-c/walk.h"
 
 #include "CheckedArithmetic.h"
 #include "Contexts.h"
@@ -28,6 +29,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 #include "cudaq-pulse/Transforms/Passes.h"
+#include "cudaq-pulse/Transforms/ProgramWindow.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -1514,6 +1516,40 @@ cqp_status cqp_module_swap_placed(cqp_module placed, cqp_module replacement,
   });
 }
 
+cqp_status cqp_module_program_window(cqp_module module, int64_t start_cycles,
+                                     int64_t end_cycles,
+                                     const cqp_window_phase *gap_phases,
+                                     size_t gap_phase_count, double restart_ns,
+                                     cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &handle = require(module, "module");
+    if (start_cycles < 0 || end_cycles <= start_cycles)
+      throw InvalidValue(
+          "a program window needs increasing nonnegative cycles");
+    if (!std::isnan(restart_ns) &&
+        (!std::isfinite(restart_ns) || restart_ns < 0))
+      throw InvalidValue(
+          "a program window restart must be finite and nonnegative");
+    std::map<int64_t, double> phases;
+    for (const auto &phase :
+         inputSpan(gap_phases, gap_phase_count, "gap_phases"))
+      if (phase.tone < 0 || !std::isfinite(phase.phase_rad) ||
+          !phases.try_emplace(phase.tone, phase.phase_rad).second)
+        throw InvalidValue("program window gap phases need distinct tone "
+                           "indices and finite phases");
+    std::lock_guard guard(handle.mutex);
+    auto ir = *handle.decoded.module;
+    std::string error;
+    auto program = pulse::programWindow(ir, start_cycles, end_cycles, phases,
+                                        restart_ns, pulse::clockGHz(ir), error);
+    if (!program)
+      throw InvalidValue(std::move(error));
+    result = derivedModule(handle, std::move(program));
+  });
+}
+
 cqp_status cqp_module_check_program_limits(cqp_module module,
                                            int64_t readout_latency) {
   return capi::protect([&] {
@@ -1805,6 +1841,21 @@ cqp_status cqp_export_emulator(cqp_module module,
                        /*emulator=*/true);
     selectFlatController(ir, program, controller_index);
     giveBuffer(canonicalJson(emulatorArtifact(std::move(program))), result);
+  });
+}
+
+cqp_status cqp_module_controller_detail(cqp_module module,
+                                        int64_t controller_index,
+                                        cqp_buffer *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = {};
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    using namespace controller_export;
+    auto part = detailPartFromModule(*handle.decoded.module,
+                                     handle.decoded.runTime, controller_index);
+    giveBuffer(canonicalJson(part), result);
   });
 }
 

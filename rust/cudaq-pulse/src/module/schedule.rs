@@ -102,11 +102,74 @@ pub struct Event {
     /// The operation or structural node represented by this event.
     pub kind: EventKind,
     /// Start in program cycles, if supplied by the compiler.
+    #[doc = include_str!("../python_links/Event/start_cycles.md")]
     pub start_cycles: Option<i64>,
     /// One optional start shift per enclosing loop, outermost first.
     pub shifts: Vec<Option<i64>>,
     /// Index immediately after this node and its descendants.
     pub subtree_end: usize,
+}
+
+impl Event {
+    /// Native operation name for a timed event.
+    #[doc = include_str!("../python_links/Event/operation.md")]
+    pub fn operation(&self) -> Option<&str> {
+        match &self.kind {
+            EventKind::Timed { kind, .. } => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// Line index for a timed event, or link index for a classical event.
+    #[doc = include_str!("../python_links/Event/line.md")]
+    pub fn line(&self) -> Option<i64> {
+        match self.kind {
+            EventKind::Timed { line, .. } => Some(line),
+            _ => None,
+        }
+    }
+
+    /// Physical carrier of a timed event, when known.
+    #[doc = include_str!("../python_links/Event/qudit.md")]
+    pub fn qudit(&self) -> Option<i64> {
+        match self.kind {
+            EventKind::Timed { qudit, .. } => qudit,
+            _ => None,
+        }
+    }
+
+    /// Length of a timed event in program cycles, when known.
+    #[doc = include_str!("../python_links/Event/duration_cycles.md")]
+    pub fn duration_cycles(&self) -> Option<i64> {
+        match self.kind {
+            EventKind::Timed {
+                duration_cycles, ..
+            } => duration_cycles,
+            _ => None,
+        }
+    }
+
+    /// Classical link index for a submit or answer.
+    #[doc = include_str!("../python_links/Event/link.md")]
+    pub fn link(&self) -> Option<i64> {
+        match self.operation()? {
+            "submit" | "answer" => self.line(),
+            _ => None,
+        }
+    }
+
+    /// Start cycle of a timed event, when scheduled.
+    #[doc = include_str!("../python_links/Event/start.md")]
+    pub fn start(&self) -> Option<i64> {
+        self.operation()?;
+        self.start_cycles
+    }
+
+    /// End cycle of a timed event, when scheduled and representable.
+    #[doc = include_str!("../python_links/Event/end.md")]
+    pub fn end(&self) -> Option<i64> {
+        self.start()?.checked_add(self.duration_cycles()?)
+    }
 }
 
 impl std::fmt::Display for Event {

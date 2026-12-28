@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use super::motion::MotionSnapshot;
 use super::{
     BuildError, BuildResult, Condition, ConditionKind, Duration, KernelBuilder, Line, LineKind,
     LineState, Measurement, Tone, ToneState, word,
@@ -181,7 +182,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Record a counted loop whose body has a fixed packed shape.
-    /// Use a Rust `for` loop when each round should be emitted separately.
+    /// In `#[kernel]`, select `LoopMode::Expanded` to emit each round separately.
     #[track_caller]
     pub fn repeat(
         &mut self,
@@ -272,6 +273,14 @@ impl KernelBuilder<'_> {
             return Ok(entering);
         }
         let initial = self.snapshot();
+        let original_motion = self.motion.current.clone();
+        if let Some(before) = before {
+            self.motion.current.keep_outcomes(|id| id != before)?;
+        }
+        let initial_motion = self.motion.current.clone();
+        let initial_moves = self.motion.recorded;
+        let initial_checked_moves = self.motion.checked;
+        let first_in_round = self.next_id;
         self.op(packed::write_for_begin, &range, 0)?;
         self.loops.push(LoopState {
             scope: self.next_scope,
@@ -297,6 +306,35 @@ impl KernelBuilder<'_> {
         self.branch_facts.extend(fact);
         let frame = self.loops.pop().expect("recorded loop");
         let retained = outcome?;
+        if self.motion.recorded != initial_moves {
+            self.motion
+                .current
+                .keep_outcomes(|id| id < first_in_round)
+                .inspect_err(|_| self.aborted = true)?;
+            let initial_sites = &self
+                .target
+                .and_then(|target| target.motion.as_deref())
+                .expect("recorded motion has target sites")
+                .initial_sites;
+            let repeated = i128::from(upper) - i128::from(lower) > i128::from(step);
+            let uncertain = frame.leave.is_some()
+                || repeated
+                    && !self
+                        .motion
+                        .current
+                        .still_starts_at(&initial_motion, initial_sites);
+            if uncertain && self.motion.checked != initial_checked_moves {
+                self.aborted = true;
+                return Err(BuildError::InvalidInput(
+                    "a counted loop with checked moves must restore its starting sites and have no runtime exit",
+                ));
+            }
+            if uncertain {
+                self.motion.current.mark_unknown();
+            }
+        } else {
+            self.motion.current = original_motion;
+        }
         let leave_value = match frame.leave.as_ref().zip(retained) {
             Some(((next_id, _), (id, _))) if id < *next_id => Some(id),
             Some(_) if before.is_none() => {
@@ -475,7 +513,14 @@ impl KernelBuilder<'_> {
         condition: i64,
         mut arm: impl FnMut(&mut Self, bool) -> BuildResult<()>,
     ) -> BuildResult<Option<Snapshot>> {
+        let initial_motion = self.motion.current.clone();
+        let initial_moves = self.motion.recorded;
+        self.motion.current = initial_motion.in_arm(condition, true);
         self.in_branch_arm(condition, true, &mut arm)?;
+        let then_motion = std::mem::replace(
+            &mut self.motion.current,
+            initial_motion.in_arm(condition, false),
+        );
         let entry = self.branch_entries.last().expect("active branch entry");
         let then_values = entry.initial.as_ref().map(|initial| {
             let then_values = initial.capture_same_handles(&self.lines, &self.tones);
@@ -484,6 +529,19 @@ impl KernelBuilder<'_> {
         });
         self.op(packed::write_else, &[], 0)?;
         self.in_branch_arm(condition, false, &mut arm)?;
+        if self.motion.recorded != initial_moves {
+            let initial_sites = &self
+                .target
+                .and_then(|target| target.motion.as_deref())
+                .expect("recorded motion has target sites")
+                .initial_sites;
+            let else_motion = std::mem::take(&mut self.motion.current);
+            self.motion.current =
+                MotionSnapshot::after_branch(then_motion, else_motion, condition, initial_sites)
+                    .inspect_err(|_| self.aborted = true)?;
+        } else {
+            self.motion.current = initial_motion;
+        }
         Ok(then_values)
     }
 

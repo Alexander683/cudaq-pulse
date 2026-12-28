@@ -65,15 +65,17 @@ pub use classical::{
 };
 use conditions::CompoundFact;
 pub use conditions::Cond;
-pub use definitions::{Definition, DefinitionLines};
+pub use definitions::{Definition, DefinitionLines, StoredGate};
+use motion::MotionState;
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
-pub use pulse::{AreaEnvelope, AreaLength, AreaShape};
+pub use pulse::{AreaEnvelope, AreaLength, AreaSelection, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{BranchEntry, Location, LoopState};
 pub use returns::{
-    KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
+    EnsembleReturn, Expectation, KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation,
+    ReturningKernel, ShotRecord,
 };
 pub use specialization_warnings::SpecializationWarning;
 use specialization_warnings::StaticParameterUse;
@@ -485,12 +487,14 @@ pub struct KernelBuilder<'a> {
     expectation_count: usize,
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
+    uses_float_duration: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
     compact_root_qudits: u64,
     lines: Vec<LineState>,
     highest_line_carrier: i64,
     broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
+    motion: MotionState,
     tones: Vec<ToneState>,
     carried_names: BTreeMap<Location, String>,
     classical_functions: Vec<ClassicalFunction>,
@@ -543,12 +547,14 @@ impl<'a> KernelBuilder<'a> {
             expectation_count: 0,
             has_definition_calls: false,
             has_rolled_classical_calls: false,
+            uses_float_duration: false,
             qudits: BTreeMap::new(),
             compact_root_qudits: 0,
             lines: Vec::new(),
             highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
             coupling_lines: BTreeMap::new(),
+            motion: MotionState::default(),
             tones: Vec::new(),
             carried_names: BTreeMap::new(),
             classical_functions: Vec::new(),
@@ -1212,9 +1218,11 @@ impl<'a> KernelBuilder<'a> {
 
 /// A recorded Rust pulse program and its compilation target.
 #[doc = include_str!("../python_links/Kernel.md")]
+#[derive(Clone)]
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
+    pub(crate) source_name: &'static str,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
@@ -1225,25 +1233,39 @@ pub struct Kernel<'a> {
     pub(crate) random_indices: BTreeMap<String, i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     pub(crate) shot_qudits: Vec<i64>,
+    pub(crate) program_qudits: ProgramQudits,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,
     pub(crate) op_count: usize,
     pub(crate) has_definition_calls: bool,
     pub(crate) has_rolled_classical_calls: bool,
+    pub(crate) uses_float_duration: bool,
+    pub(crate) reused_trace_for_line_delays: bool,
+    pub(crate) trace_duration: std::time::Duration,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProgramQudits {
+    /// Physical or runtime qudits with an acquired drive or readout line.
+    Lines(Arc<[i64]>),
+    /// Physical allocations when no such lines were acquired.
+    Allocated(Arc<[i64]>),
 }
 
 impl<'a> Kernel<'a> {
     /// Record a closure once using the target's carriers, calibrations, and clock.
     pub(crate) fn new(
-        name: impl Into<String>,
+        name: &'static str,
         target: &'a Target,
         record: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,
     ) -> BuildResult<Self> {
+        let recorded_at = std::time::Instant::now();
         let mut builder = KernelBuilder::for_target(target);
         record(&mut builder)?;
         builder.words()?;
+        let trace_duration = recorded_at.elapsed();
         let used_links = builder
             .classical_functions
             .iter()
@@ -1264,6 +1286,25 @@ impl<'a> Kernel<'a> {
             .filter(|hardware| hardware.has_relaxation())
             .map(|_| builder.physical_qudits().collect())
             .unwrap_or_default();
+        let line_qudits: Vec<_> = builder
+            .lines
+            .iter()
+            .filter_map(|line| match line.kind {
+                LineKind::Qudit(qudit, _, _) => Some(qudit),
+                _ => None,
+            })
+            .collect();
+        let program_qudits = if line_qudits.is_empty() {
+            ProgramQudits::Allocated(
+                builder
+                    .qudits
+                    .keys()
+                    .filter_map(|&(_, qudit)| (qudit >= 0).then_some(qudit))
+                    .collect(),
+            )
+        } else {
+            ProgramQudits::Lines(line_qudits.into())
+        };
         let has_selects = builder
             .sources
             .iter()
@@ -1272,17 +1313,17 @@ impl<'a> Kernel<'a> {
         for (source, site) in builder.timing_break_sites {
             timing_break_sources[site] = source;
         }
-        let name = name.into();
         let (unit_warnings, warnings) =
             builder.diagnostics.map_or_else(Default::default, |state| {
                 (
                     state.unit.map_or_else(Vec::new, |unit| unit.warnings),
-                    specialization_warnings::warnings_for(&name, state.static_parameter_uses),
+                    specialization_warnings::warnings_for(name, state.static_parameter_uses),
                 )
             });
         Ok(Self {
             target,
             name: std::ffi::CString::new(name),
+            source_name: name,
             words: builder.words,
             parameters: builder
                 .parameters
@@ -1301,11 +1342,15 @@ impl<'a> Kernel<'a> {
                 .collect(),
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
+            program_qudits,
             qudit_count: builder.qudit_count,
             slot_count,
             op_count: builder.op_count,
             has_definition_calls: builder.has_definition_calls,
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
+            uses_float_duration: builder.uses_float_duration,
+            reused_trace_for_line_delays: false,
+            trace_duration,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })

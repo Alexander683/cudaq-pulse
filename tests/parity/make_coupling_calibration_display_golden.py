@@ -9,7 +9,14 @@ from pathlib import Path
 import cudaq_pulse as pulse
 
 
-def run():
+def pulse_fields(calibration):
+    fields = {field: getattr(calibration, field) for field in calibration._fields}
+    if fields.get("area_rad") is None:
+        fields.pop("area_rad", None)
+    return fields
+
+
+def display_fixture():
     data = {
         "format": "cudaq-pulse.system/1",
         "name": "display_couplings",
@@ -67,16 +74,29 @@ def run():
     )
     system = pulse.QuantumSystem.from_dict(data)
     qudit_calibrations = system.physical_qudits[0]._calibrations
+    coupling_calibrations = system.couplings[1]._calibrations
     values = {
         "system": data,
         "qudit_calibrations": [str(cal) for cal in qudit_calibrations.values()],
         "couplings": [str(coupling) for coupling in system.couplings],
-        "coupling_calibrations": [str(cal) for cal in system.couplings[1]._calibrations.values()],
+        "coupling_calibrations": [str(cal) for cal in coupling_calibrations.values()],
+        "qudit_pulses": [pulse_fields(cal) for cal in qudit_calibrations.values()],
+        "coupling_pulses": [pulse_fields(cal) for cal in coupling_calibrations.values()],
+        "edited_pulses": [
+            pulse_fields(qudit_calibrations["x"].replace(area_rad=3.25)),
+            pulse_fields(qudit_calibrations["z"].replace(phase_rad=0.25)),
+            pulse_fields(qudit_calibrations["readout"].replace(integration_ns=None)),
+            pulse_fields(coupling_calibrations["cz"].replace(buffer_ns=1.0)),
+        ],
         "residual_zz": [str(term) for term in system.residual_zz],
         "readout_crosstalk": [str(term) for term in system.readout_crosstalk],
     }
+    return values
+
+
+def run():
     Path(__file__).with_name("coupling_calibration_display.json").write_text(
-        json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 

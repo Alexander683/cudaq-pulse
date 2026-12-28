@@ -35,8 +35,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(some.carriers(), [4, 6]);
 
     let start = chip.qudit_freq()[0];
+    let (transitions, [_, levels, _]) = chip.transition_frequencies_hz()?;
+    let first_12_hz = transitions[levels + 2]; // qudit 0, levels 1 and 2
     let next = chip.line_tones(q.index)?[&[1, 2]];
     assert_eq!(start, 3.895e9);
+    assert_eq!(first_12_hz, 3.709e9);
     assert_eq!(next, 3.709e9);
     // [/docs:layout]
 

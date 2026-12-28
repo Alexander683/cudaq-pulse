@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     ffi::CStr,
     fmt,
     panic::Location,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use cudaq_pulse_sys::packed_schema as packed;
 
+use crate::builder::ProgramQudits;
 use crate::controller::{ControllerUsage, FunctionCost, acquisition::AcquisitionTiming};
+use crate::formatting::PythonString;
 use crate::module::TargetControllerLimits;
 use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
@@ -25,20 +28,30 @@ mod backend_readiness;
 mod clocks;
 mod idle;
 mod load;
+mod retime;
+mod schedule_events;
 mod schedule_usage;
+mod scheduled_lines;
 mod shot;
+mod split;
 mod static_cache;
+mod timings;
 
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
-    IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
-    IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
+    IdleAlign, IdleBoundary, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, IdleWindows, StaggeredIdleFill,
+    StaggeredIdleReplacement, compile_for_idle,
 };
-pub use load::{load, load_with_classical};
+pub use load::{GenericSchedule, load, load_with_classical};
+pub use schedule_events::ScheduleEvents;
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
+pub use scheduled_lines::{ScheduledLine, ScheduledLineComponent};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
+pub(crate) use split::has_limits as has_instruction_limits;
 pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
+pub use timings::{CompileReport, CompileTimings};
 
 /// The native scheduling policy used to place the program's operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -127,6 +140,7 @@ impl Pass {
 }
 
 /// Optimization passes selected by the default [`CompileOptions`].
+#[doc = include_str!("python_links/compiler/DEFAULT_PASSES.md")]
 pub const DEFAULT_PASSES: &[Pass] = &[
     Pass::Verify,
     Pass::FoldConstants,
@@ -359,6 +373,7 @@ impl From<Error> for CompileError {
 #[doc = include_str!("python_links/compiler/CompileMetrics.md")]
 pub struct CompileMetrics {
     /// Operation count from the recorded kernel or the loaded program.
+    #[doc = include_str!("python_links/compiler/CompileMetrics/op_count.md")]
     pub op_count: usize,
     /// Number of numeric parameters tracked for the program.
     pub parameter_count: usize,
@@ -394,7 +409,7 @@ struct ConcreteSchedule {
     carriers: Option<Arc<[i64]>>,
 }
 
-type CachedCall = (Vec<ArgumentKey>, ConcreteSchedule);
+type CachedCall = (Arc<[ArgumentKey]>, ConcreteSchedule);
 const CACHE_CAPACITY: usize = 8;
 
 /// Statistics for cached kernel specializations or concrete schedules.
@@ -414,38 +429,14 @@ pub struct CacheInfo {
 
 #[derive(Debug, Default)]
 struct SpecializationCache {
-    calls: VecDeque<CachedCall>,
+    // Least recently used first so a hit on the newest call reads the tail.
+    calls: Vec<CachedCall>,
     placed_source: Option<(Vec<i64>, Module)>,
     // None until the native source has been checked.
     amplitude_argument: Option<Option<(usize, usize)>>,
     hits: usize,
     misses: usize,
     evictions: usize,
-}
-
-impl SpecializationCache {
-    fn reuse(&mut self, arguments: &[Argument], carriers: &[i64]) -> Option<ConcreteSchedule> {
-        // Repeated calls usually match the most recent entry. Only build a
-        // deque iterator when looking for an older entry to promote.
-        let concrete = if let Some((key, concrete)) = self.calls.front()
-            && matches_call(key, arguments, carriers)
-        {
-            concrete.clone()
-        } else {
-            let index = self
-                .calls
-                .iter()
-                .skip(1)
-                .position(|(key, _)| matches_call(key, arguments, carriers))?
-                + 1;
-            let entry = self.calls.remove(index).expect("cached index in range");
-            let concrete = entry.1.clone();
-            self.calls.push_front(entry);
-            concrete
-        };
-        self.hits = self.hits.saturating_add(1);
-        Some(concrete)
-    }
 }
 
 /// An owned native module with concrete arguments and scheduling applied.
@@ -466,15 +457,70 @@ pub struct Scheduled {
     shot_hardware: Option<Arc<ShotHardware>>,
     shot_qudits: Option<Arc<[i64]>>,
     loaded: Option<Arc<load::LoadedRequest>>,
+    compiled_binding: Option<CompiledBinding>,
+}
+
+#[derive(Clone, Debug)]
+struct CompiledBinding {
+    kernel: Arc<CompiledState>,
+    arguments: Option<Arc<[ArgumentKey]>>,
+}
+
+impl fmt::Display for Scheduled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_display(f, &[])
+    }
 }
 
 impl Scheduled {
+    fn write_display(&self, f: &mut fmt::Formatter<'_>, parameters: &[&str]) -> fmt::Result {
+        write!(
+            f,
+            "<ScheduledKernel {} ops on {}",
+            self.metrics.op_count,
+            self.quantum_system_name()
+        )?;
+        if let Some((first, rest)) = parameters.split_first() {
+            write!(f, ", parameters=[{}", PythonString(first))?;
+            for name in rest {
+                write!(f, ", {}", PythonString(name))?;
+            }
+            f.write_str("]")?;
+        }
+        f.write_str(">")
+    }
+
     /// Physical carrier IDs in runtime qudit slot order.
     ///
     /// A program without runtime kernel qudits has an empty slice.
     #[doc = include_str!("python_links/Scheduled/carriers.md")]
     pub fn carriers(&self) -> &[i64] {
         self.carriers.as_deref().unwrap_or_default()
+    }
+
+    /// The physical qudits controlled by this program, in increasing order.
+    ///
+    /// Compiled kernels use the carriers they acquire a drive or readout line
+    /// on, or every allocation if they acquire no such lines. Loaded programs
+    /// report the carriers given to the loader.
+    pub fn qudits(&self) -> Vec<i64> {
+        let carriers = self.carriers();
+        let mut qudits = match &self.target.program_qudits {
+            ProgramQudits::Lines(lines) => lines
+                .iter()
+                .map(|&qudit| {
+                    if qudit < 0 {
+                        carriers[(-1 - qudit) as usize]
+                    } else {
+                        qudit
+                    }
+                })
+                .collect(),
+            ProgramQudits::Allocated(allocated) => [allocated.as_ref(), carriers].concat(),
+        };
+        qudits.sort_unstable();
+        qudits.dedup();
+        qudits
     }
 
     pub(crate) fn simulation_module(&self) -> &Module {
@@ -515,6 +561,26 @@ impl Scheduled {
 
     pub(crate) fn target(&self) -> &Target {
         &self.target.target
+    }
+
+    /// Whether float arguments supplied an operation's duration when lowering
+    /// this call. Cached calls retain the provenance of their schedule.
+    #[doc = include_str!("python_links/compiler/Scheduled/rescheduled.md")]
+    pub fn rescheduled(&self) -> bool {
+        self.target.properties.uses_float_duration
+    }
+
+    pub(crate) fn with_simulation_target(&self, target: &Target) -> Result<Self, Error> {
+        let mut program = self.with_simulation_attributes(
+            "{pulse.quantum_system = #pulse.quantum_system<>, \
+              pulse.thermal_populations = array<f64>, pulse.collapse_operators = array<f64>, \
+              pulse.operator_terms = array<f64>, pulse.coupling_pairs = array<i64>, \
+              pulse.coupling_strength_hz = array<f64>, pulse.crosstalk_pairs = array<i64>, \
+              pulse.crosstalk_chi_hz = array<f64>, pulse.readout_resonators = array<f64>}",
+        )?;
+        program.cpu_only_model = target.cpu_only_model();
+        program.system_readout_crosstalk = target.system_readout_crosstalk();
+        Ok(program)
     }
 
     /// The output fine delay in nanoseconds by line role and physical carrier.
@@ -585,6 +651,7 @@ impl Scheduled {
     /// Read the wire manifest of every classical function the program calls.
     ///
     /// The manifest contains dispatch keys, payload schemas, deadlines, and link capacity.
+    #[doc = include_str!("python_links/compiler/Scheduled/classical_manifest.md")]
     pub fn classical_manifest(&self) -> Result<serde_json::Value, Error> {
         let metadata = self.module.classical_metadata()?;
         crate::export::metadata::classical_manifest(
@@ -592,6 +659,22 @@ impl Scheduled {
             self.target(),
             &self.target.random_indices,
         )
+    }
+
+    /// Read the scheduled instances of classical calls in program order.
+    ///
+    /// Each occurrence includes its request dispatch key, iteration and timing.
+    #[doc = include_str!("python_links/Scheduled/classical_report.md")]
+    pub fn classical_report(&self) -> Result<Vec<crate::export::ClassicalReportEntry>, Error> {
+        let mut report = self
+            .module
+            .classical_report(self.target().readout_depletion_ns())?;
+        for row in &mut report {
+            if row.call.link_name.is_none() {
+                row.call.link_name = self.link_names().get(&row.call.link).cloned();
+            }
+        }
+        Ok(report)
     }
 
     /// Write /1 with the symbolic provenance of this specialization.
@@ -667,10 +750,35 @@ impl Scheduled {
     /// Read the scheduled pulses, waits, tone changes, and acquisition windows.
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
-        let mut detail = self.module.detail()?;
+        // The flat writer and the detailed walk use the same target tables.
+        // The typed walk also covers probe windows and multi-controller programs.
+        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
+        let detail = self.module.detail()?.with_native_frequencies(&options);
+        self.detail_with_acquisition_timing(detail, self.detectors.as_deref())
+    }
+
+    /// Read one controller's detail in its own clock cycles. Event and line
+    /// numbers still identify their positions in the whole program.
+    pub fn detail_for_controller(&self, controller: usize) -> Result<crate::Detail, Error> {
+        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
+        let projection = self.module.controller_detail_part(controller)?;
+        let detail = self
+            .module
+            .detail()?
+            .with_native_frequencies(&options)
+            .select_controller(projection.bytes()?)?;
+        let detectors = self.target().controller_detectors(controller);
+        self.detail_with_acquisition_timing(detail, detectors.as_ref())
+    }
+
+    fn detail_with_acquisition_timing(
+        &self,
+        mut detail: crate::Detail,
+        detectors: Option<&BTreeMap<i64, i64>>,
+    ) -> Result<crate::Detail, Error> {
         for acquisition in &mut detail.acquisitions {
             let probe = &detail.pulses[acquisition.probe];
-            if let Some(detectors) = &self.detectors {
+            if let Some(detectors) = detectors {
                 acquisition.detector = probe.qudit.and_then(|qudit| detectors.get(&qudit).copied());
             }
             if let Some(start) = acquisition.window_start_cycles {
@@ -678,7 +786,7 @@ impl Scheduled {
                     Some(self.acquisition_timing.shift_window_cycle(
                         start,
                         probe.qudit,
-                        self.clock_ghz,
+                        detail.clock_ghz,
                     )?);
             }
         }
@@ -711,6 +819,32 @@ impl Scheduled {
 
     pub(crate) fn is_neutral_atom_model(&self) -> bool {
         self.cpu_only_model == Some("NeutralAtomModel")
+    }
+
+    pub(crate) fn with_gpu_integrator(&self, integrator: &str) -> Result<Self, Error> {
+        let attributes = format!("{{qop.integrator = \"{integrator}\"}}");
+        let mut copy = self.with_simulation_attributes(&attributes)?;
+        copy.system_readout_crosstalk = self.system_readout_crosstalk.clone();
+        Ok(copy)
+    }
+
+    pub(crate) fn with_cpu_accuracy(
+        &self,
+        tolerance_per_ns: f64,
+        maximum_step_ns: f64,
+        cycle_ns: f64,
+    ) -> Result<Self, Error> {
+        self.with_simulation_attributes(&format!(
+            "{{qop.cpu_tolerance_per_ns = {tolerance_per_ns:.17e} : f64, \
+              qop.cpu_maximum_step_ns = {maximum_step_ns:.17e} : f64, \
+              qop.cpu_cycle_ns = {cycle_ns:.17e} : f64}}"
+        ))
+    }
+
+    pub(crate) fn with_cpu_adaptive_grid(&self, cycle_ns: f64) -> Result<Self, Error> {
+        self.with_simulation_attributes(&format!(
+            "{{qop.cpu_adaptive_cycle_ns = {cycle_ns:.17e} : f64}}"
+        ))
     }
 
     /// Evolve the density through one interval using the loaded GPU runtime.
@@ -766,6 +900,7 @@ impl Scheduled {
     /// Evaluate static cost summaries for scheduled functions assigned to processors.
     /// Names identify functions in the call manifest. Each summary states the costs
     /// for a function's body as supplied by the language implementing that function.
+    #[doc = include_str!("python_links/compiler/Scheduled/controller_usage_with_costs.md")]
     pub fn controller_usage_with_costs(
         &self,
         observations: &[crate::controller::OperationObservations<'_>],
@@ -825,7 +960,7 @@ impl Scheduled {
         shifts: &[crate::simulation::ReadoutCrosstalk<'_>],
     ) -> Result<Self, Error> {
         let attributes = crate::simulation::readout_crosstalk_attributes(shifts)?;
-        let mut copy = self.with_crosstalk_attributes(&attributes)?;
+        let mut copy = self.with_simulation_attributes(&attributes)?;
         copy.loaded = None;
         Ok(copy)
     }
@@ -839,15 +974,22 @@ impl Scheduled {
         };
         model
             .simulation_attributes(&self.module, modes)?
-            .map(|attributes| self.with_crosstalk_attributes(&attributes))
+            .map(|attributes| self.with_simulation_attributes(&attributes))
             .transpose()
     }
 
-    fn with_crosstalk_attributes(&self, attributes: &str) -> Result<Self, Error> {
+    pub(crate) fn with_simulation_physics(&self, attributes: &str) -> Result<Self, Error> {
+        let mut copy = self.with_simulation_attributes(attributes)?;
+        copy.system_readout_crosstalk = self.system_readout_crosstalk.clone();
+        Ok(copy)
+    }
+
+    fn with_simulation_attributes(&self, attributes: &str) -> Result<Self, Error> {
         let module = Module::read(&self.serialize()?, &crate::ReadOptions::default())?;
         module.set_attributes(attributes)?;
         let mut copy = self.clone();
         copy.module = Arc::new(module);
+        copy.compiled_binding = None;
         if let Some(source) = &self.callback_source {
             let source = source.bind_values(&[])?;
             source.set_attributes(attributes)?;
@@ -898,12 +1040,23 @@ impl Scheduled {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ScheduleTarget {
     target: Target,
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
+    idle_sites: Option<Arc<idle::IdleSources>>,
+    program_qudits: ProgramQudits,
+    properties: ScheduleProperties,
+    split_programs: Option<Arc<split::ProgramSplit>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ScheduleProperties {
+    timings: CompileTimings,
+    uses_float_duration: bool,
+    reused_trace_for_line_delays: bool,
 }
 
 impl ScheduleTarget {
@@ -911,6 +1064,9 @@ impl ScheduleTarget {
         target: &Target,
         random_indices: BTreeMap<String, i64>,
         timing_break_sources: Vec<(&'static str, u32)>,
+        program_qudits: ProgramQudits,
+        properties: ScheduleProperties,
+        idle_sites: Option<Arc<idle::IdleSources>>,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -923,6 +1079,10 @@ impl ScheduleTarget {
             link_names,
             random_indices,
             timing_break_sources,
+            idle_sites,
+            program_qudits,
+            properties,
+            split_programs: None,
         })
     }
 }
@@ -945,6 +1105,12 @@ enum BackendTimingSource {
 #[derive(Debug)]
 #[doc = include_str!("python_links/compiler/CompiledKernel.md")]
 pub struct CompiledKernel {
+    state: Arc<CompiledState>,
+    metrics: CompileMetrics,
+}
+
+#[derive(Debug)]
+struct CompiledState {
     source: Arc<Module>,
     callback_source: Option<Arc<Module>>,
     backend_timing_source: Option<BackendTimingSource>,
@@ -965,7 +1131,6 @@ pub struct CompiledKernel {
     unit_warnings: Vec<UnitWarning>,
     warnings: Option<Arc<[SpecializationWarning]>>,
     runtime_qudits: Option<RuntimeQudits>,
-    metrics: CompileMetrics,
     check_program_limits: bool,
     controller_limits: Option<TargetControllerLimits>,
     cache: Mutex<SpecializationCache>,
@@ -991,19 +1156,37 @@ fn optimize_and_schedule(
     controller_limits: Option<&TargetControllerLimits>,
     retain_callback_source: bool,
 ) -> Result<Option<Arc<Module>>, Error> {
+    let callback_source = prepare_for_schedule(module, passes, retain_callback_source)?;
+    place_and_check(module, schedule, checks, controller_limits)?;
+    Ok(callback_source)
+}
+
+fn prepare_for_schedule(
+    module: &Module,
+    passes: &[&CStr],
+    retain_callback_source: bool,
+) -> Result<Option<Arc<Module>>, Error> {
     if !passes.is_empty() {
         module.run_prepared_passes(passes)?;
     }
     // Scheduling may inline blocks and reshape loops. Keep a concrete copy
     // for the separate schedule in which each callback has its own submit.
-    let callback_source = retain_callback_source
+    retain_callback_source
         .then(|| module.bind_values(&[]).map(Arc::new))
-        .transpose()?;
+        .transpose()
+}
+
+fn place_and_check(
+    module: &Module,
+    schedule: &ScheduleOptions<'_>,
+    checks: bool,
+    controller_limits: Option<&TargetControllerLimits>,
+) -> Result<(), Error> {
     module.schedule(schedule)?;
     if checks {
         check_schedule(module, schedule.readout_latency, controller_limits)?;
     }
-    Ok(callback_source)
+    Ok(())
 }
 
 fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
@@ -1053,6 +1236,15 @@ pub fn compile(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledKernel, CompileError> {
+    compile_recorded(kernel, options, None)
+}
+
+fn compile_recorded(
+    kernel: &Kernel<'_>,
+    options: &CompileOptions<'_>,
+    idle: Option<idle::IdleRecording>,
+) -> Result<CompiledKernel, CompileError> {
+    let ffi_started = Instant::now();
     let parameters = kernel
         .parameters()
         .iter()
@@ -1067,15 +1259,21 @@ pub fn compile(
         allow_definition_calls: kernel.has_definition_calls,
         ..BuildInputs::for_target(kernel.target, kernel.qudit_count)
     };
-    let module = Module::from_recorded(kernel.packed_words(), &inputs, kernel.name.as_deref())
-        .map_err(|error| {
+    let words = idle
+        .as_ref()
+        .map_or(kernel.packed_words(), |recording| recording.words());
+    let module =
+        Module::from_recorded(words, &inputs, kernel.name.as_deref()).map_err(|error| {
             let Error::Native(native) = error else {
                 return CompileError::Native {
                     error,
                     location: None,
                 };
             };
-            let location = native.packed_word.and_then(|word| kernel.source_at(word));
+            let location = native.packed_word.and_then(|word| match &idle {
+                Some(recording) => recording.source_at(word),
+                None => kernel.source_at(word),
+            });
             // Python reports a rejected sigma literal as a wrong argument to
             // the kernel operation. Preserve the decoder's original code in
             // the native diagnostic for callers that inspect the error chain.
@@ -1102,6 +1300,8 @@ pub fn compile(
         kernel.max_duration_cycles,
         &kernel.used_links,
     )?;
+    let ffi = ffi_started.elapsed();
+    let passes_started = Instant::now();
     if !kernel.broadcast_drive_lines.is_empty() {
         let lines: Vec<_> = kernel
             .broadcast_drive_lines
@@ -1176,20 +1376,26 @@ pub fn compile(
         } else {
             passes.as_slice()
         };
-        optimize_and_schedule(
+        prepare_for_schedule(&module, passes, kernel.has_rolled_classical_calls)?
+    };
+    let passes_duration = passes_started.elapsed();
+    let scheduling = if specialize {
+        Duration::ZERO
+    } else {
+        let started = Instant::now();
+        place_and_check(
             &module,
-            passes,
             &schedule,
             options.check_program_limits,
             controller_limits.as_ref(),
-            kernel.has_rolled_classical_calls,
-        )?
+        )?;
+        started.elapsed()
     };
     let metrics = CompileMetrics {
         op_count: kernel.op_count,
         parameter_count: parameters.len(),
     };
-    Ok(CompiledKernel {
+    let state = Arc::new(CompiledState {
         source: Arc::new(module),
         callback_source,
         backend_timing_source,
@@ -1201,6 +1407,18 @@ pub fn compile(
             kernel.target,
             kernel.random_indices.clone(),
             kernel.timing_break_sources.clone(),
+            kernel.program_qudits.clone(),
+            ScheduleProperties {
+                timings: CompileTimings {
+                    trace: kernel.trace_duration,
+                    ffi,
+                    passes: passes_duration,
+                    schedule: scheduling,
+                },
+                uses_float_duration: kernel.uses_float_duration,
+                reused_trace_for_line_delays: kernel.reused_trace_for_line_delays,
+            },
+            idle.map(idle::IdleRecording::into_sites),
         ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
@@ -1221,27 +1439,27 @@ pub fn compile(
         unit_warnings: kernel.unit_warnings().to_vec(),
         warnings: kernel.warnings.clone(),
         runtime_qudits,
-        metrics,
         check_program_limits: options.check_program_limits,
         controller_limits,
         cache: Mutex::default(),
-    })
+    });
+    Ok(CompiledKernel { state, metrics })
 }
 
 impl CompiledKernel {
     /// Unit warnings captured during Rust kernel recording.
     pub fn unit_warnings(&self) -> &[UnitWarning] {
-        &self.unit_warnings
+        &self.state.unit_warnings
     }
 
     /// Explicit specialization warnings from the recorded Rust kernel.
     pub fn warnings(&self) -> &[SpecializationWarning] {
-        self.warnings.as_deref().unwrap_or_default()
+        self.state.warnings.as_deref().unwrap_or_default()
     }
 
     #[doc = include_str!("python_links/compiler/CompiledKernel/parameters.md")]
     pub fn parameters(&self) -> &[ParameterInfo] {
-        &self.parameters
+        &self.state.parameters
     }
 
     /// Return the operation and parameter counts captured during compilation.
@@ -1282,12 +1500,19 @@ impl CompiledKernel {
         returned_readouts: &[i64],
         length_defaults: &[(&str, i64)],
     ) -> Result<String, Error> {
-        self.source
-            .definition_from_kernel(name, returned_readouts, length_defaults, &self.schedule)
+        self.state.source.definition_from_kernel(
+            name,
+            returned_readouts,
+            length_defaults,
+            &self.state.schedule,
+        )
     }
 
     fn specialization_cache(&self) -> MutexGuard<'_, SpecializationCache> {
-        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lower_placed_values(
@@ -1302,7 +1527,7 @@ impl CompiledKernel {
             .as_ref()
             .is_none_or(|(previous, _)| previous.as_slice() != carriers)
         {
-            let placed = self.source.place_qudits(
+            let placed = self.state.source.place_qudits(
                 carriers,
                 &slots.drive_frequencies_hz,
                 &slots.readout_frequencies_hz,
@@ -1314,10 +1539,10 @@ impl CompiledKernel {
         let callback_source = optimize_and_schedule(
             &module,
             &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
-            &self.schedule,
-            self.check_program_limits,
-            self.controller_limits.as_ref(),
-            self.has_rolled_classical_calls,
+            &self.state.schedule,
+            self.state.check_program_limits,
+            self.state.controller_limits.as_ref(),
+            self.state.has_rolled_classical_calls,
         )?;
         Ok(ConcreteSchedule {
             module: Arc::new(module),
@@ -1331,16 +1556,16 @@ impl CompiledKernel {
         key: &[ArgumentKey],
         cache: &mut SpecializationCache,
     ) -> Option<ConcreteSchedule> {
-        if !self.reuse_amplitude || cache.calls.is_empty() {
+        if !self.state.reuse_amplitude || cache.calls.is_empty() {
             return None;
         }
         let (index, uses) = (*cache
             .amplitude_argument
-            .get_or_insert_with(|| self.source.amplitude_argument().ok().flatten()))?;
+            .get_or_insert_with(|| self.state.source.amplitude_argument().ok().flatten()))?;
         let ArgumentKey::Float(replacement) = *key.get(index)? else {
             return None;
         };
-        let (previous_key, concrete) = cache.calls.iter().find(|(previous, _)| {
+        let (previous_key, concrete) = cache.calls.iter().rev().find(|(previous, _)| {
             key[..index] == previous[..index] && key[index + 1..] == previous[index + 1..]
         })?;
         let ArgumentKey::Float(previous) = previous_key[index] else {
@@ -1351,11 +1576,11 @@ impl CompiledKernel {
             .rebind_amplitude(f64::from_bits(previous), f64::from_bits(replacement), uses)
             .ok()
             .flatten()?;
-        if self.check_program_limits {
+        if self.state.check_program_limits {
             check_schedule(
                 &module,
-                self.schedule.readout_latency,
-                self.controller_limits.as_ref(),
+                self.state.schedule.readout_latency,
+                self.state.controller_limits.as_ref(),
             )
             .ok()?;
         }
@@ -1369,7 +1594,13 @@ impl CompiledKernel {
     /// Print the generic Pulse IR before binding numeric arguments.
     #[doc = include_str!("python_links/compiler/CompiledKernel/mlir.md")]
     pub fn mlir(&self) -> Result<String, Error> {
-        self.source.print(IrLevel::Pulse)
+        self.mlir_at(IrLevel::Pulse)
+    }
+
+    /// Print the compiled module at the requested IR level. Lower a concrete
+    /// call before requesting a level that needs runtime values or carriers.
+    pub fn mlir_at(&self, level: IrLevel) -> Result<String, Error> {
+        self.state.source.print(level)
     }
 
     /// Bind and schedule a call without runtime qudits.
@@ -1389,23 +1620,26 @@ impl CompiledKernel {
         controller: usize,
         backend: &B,
     ) -> Result<Scheduled, CompileError> {
-        let mut scheduled = self.lower_placed(arguments, carriers)?;
-        if let Some(source) = &self.backend_timing_source {
+        let mut scheduled = self.lower_placed_unchecked(arguments, carriers)?;
+        if let Some(source) = &self.state.backend_timing_source {
             scheduled = backend_readiness::settle(scheduled, controller, backend, || {
                 self.prepare_backend_timing_source(source, arguments, carriers)
             })?;
-            if self.check_program_limits {
+            if self.state.check_program_limits {
                 check_schedule(
                     &scheduled.module,
-                    self.schedule.readout_latency,
-                    self.controller_limits.as_ref(),
+                    self.state.schedule.readout_latency,
+                    self.state.controller_limits.as_ref(),
                 )?;
             }
         }
-        if self.check_program_limits {
-            backend_limits::check(&scheduled, controller, backend)?;
+        // Rebinding without the backend would bypass its timing and limit checks.
+        scheduled.compiled_binding = None;
+        if self.state.check_program_limits {
+            Ok(scheduled.apply_backend_instruction_limits(controller, backend)?)
+        } else {
+            Ok(scheduled)
         }
-        Ok(scheduled)
     }
 
     fn prepare_backend_timing_source(
@@ -1425,18 +1659,18 @@ impl CompiledKernel {
                 Argument::Integer(value) => integers.push(value),
             }
         }
-        let module = match &self.runtime_qudits {
-            Some(slots) => self.source.specialize_placed(
+        let module = match &self.state.runtime_qudits {
+            Some(slots) => self.state.source.specialize_placed(
                 &floats,
                 &integers,
                 carriers,
                 &slots.drive_frequencies_hz,
                 &slots.readout_frequencies_hz,
             )?,
-            None => self.source.specialize(&floats, &integers)?,
+            None => self.state.source.specialize(&floats, &integers)?,
         };
-        if !self.passes.is_empty() {
-            module.run_prepared_passes(&self.passes)?;
+        if !self.state.passes.is_empty() {
+            module.run_prepared_passes(&self.state.passes)?;
         }
         Ok(Arc::new(module))
     }
@@ -1459,9 +1693,10 @@ impl CompiledKernel {
         carriers: &[i64],
         costs: &[FunctionCost],
     ) -> Result<Scheduled, CompileError> {
-        let scheduled = self.lower_placed(arguments, carriers)?;
-        if self.check_program_limits {
+        let mut scheduled = self.lower_placed(arguments, carriers)?;
+        if self.state.check_program_limits {
             scheduled.check_controller_costs(costs)?;
+            scheduled.compiled_binding = None;
         }
         Ok(scheduled)
     }
@@ -1474,13 +1709,30 @@ impl CompiledKernel {
         arguments: &[Argument],
         carriers: &[i64],
     ) -> Result<Scheduled, CompileError> {
-        if arguments.len() != self.parameters.len() {
+        if self.state.check_program_limits && self.state.target.target.has_instruction_limits() {
+            return Ok(self
+                .lower_placed_unchecked(arguments, carriers)?
+                .apply_instruction_limits()?);
+        }
+        self.lower_placed_unchecked(arguments, carriers)
+    }
+
+    fn lower_placed_unchecked(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+    ) -> Result<Scheduled, CompileError> {
+        if arguments.len() != self.state.parameters.len() {
             return Err(CompileError::ArgumentCount {
-                expected: self.parameters.len(),
+                expected: self.state.parameters.len(),
                 found: arguments.len(),
             });
         }
-        let expected = self.runtime_qudits.as_ref().map_or(0, |slots| slots.count);
+        let expected = self
+            .state
+            .runtime_qudits
+            .as_ref()
+            .map_or(0, |slots| slots.count);
         if carriers.len() != expected {
             return Err(CompileError::CarrierCount {
                 expected,
@@ -1489,29 +1741,47 @@ impl CompiledKernel {
         }
         if arguments.is_empty() && carriers.is_empty() {
             return Ok(Scheduled {
-                module: Arc::clone(&self.source),
-                callback_source: self.callback_source.clone(),
+                module: Arc::clone(&self.state.source),
+                callback_source: self.state.callback_source.clone(),
                 carriers: None,
                 metrics: self.metrics,
-                schedule: self.schedule,
-                clock_ghz: self.clock_ghz,
-                detectors: self.detectors.clone(),
-                target: Arc::clone(&self.target),
-                cpu_only_model: self.cpu_only_model,
-                system_readout_crosstalk: self.system_readout_crosstalk.clone(),
-                acquisition_timing: self.acquisition_timing.clone(),
-                shot_hardware: self.shot_hardware.clone(),
-                shot_qudits: self.shot_qudits.clone(),
+                schedule: self.state.schedule,
+                clock_ghz: self.state.clock_ghz,
+                detectors: self.state.detectors.clone(),
+                target: Arc::clone(&self.state.target),
+                cpu_only_model: self.state.cpu_only_model,
+                system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
+                acquisition_timing: self.state.acquisition_timing.clone(),
+                shot_hardware: self.state.shot_hardware.clone(),
+                shot_qudits: self.state.shot_qudits.clone(),
                 loaded: None,
+                compiled_binding: None,
             });
         }
 
         let mut cache = self.specialization_cache();
         // A cached call already validated these arguments and carriers.
-        let concrete = if let Some(concrete) = cache.reuse(arguments, carriers) {
-            concrete
+        let cached_index = cache.calls.split_last().and_then(|((key, _), older)| {
+            if matches_call(key, arguments, carriers) {
+                Some(older.len())
+            } else {
+                older
+                    .iter()
+                    .rposition(|(key, _)| matches_call(key, arguments, carriers))
+            }
+        });
+        let (binding_arguments, concrete) = if let Some(index) = cached_index {
+            cache.hits = cache.hits.saturating_add(1);
+            let last = cache.calls.len() - 1;
+            if index != last {
+                let entry = cache.calls.remove(index);
+                cache.calls.push(entry);
+            }
+            let (key, concrete) = &cache.calls[last];
+            let arguments = carriers.is_empty().then(|| Arc::clone(key));
+            (arguments, concrete.clone())
         } else {
-            if let Some(slots) = &self.runtime_qudits {
+            if let Some(slots) = &self.state.runtime_qudits {
                 for (slot, carrier) in carriers.iter().copied().enumerate() {
                     if slots.carrier_ids.binary_search(&carrier).is_err() {
                         return Err(CompileError::InvalidCarrier { slot, carrier });
@@ -1533,7 +1803,7 @@ impl CompiledKernel {
             let mut key = Vec::with_capacity(arguments.len() + carriers.len());
             let mut floats = Vec::new();
             let mut integers = Vec::new();
-            for (argument, param) in arguments.iter().zip(&self.parameters) {
+            for (argument, param) in arguments.iter().zip(&self.state.parameters) {
                 match (*argument, param.dtype) {
                     (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
                         floats.push(value);
@@ -1554,32 +1824,32 @@ impl CompiledKernel {
             key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
             let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
                 bound
-            } else if self.bind_placed_values
+            } else if self.state.bind_placed_values
                 && floats.iter().all(|value| value.is_finite())
-                && let Some(slots) = &self.runtime_qudits
+                && let Some(slots) = &self.state.runtime_qudits
                 && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
             {
                 bound
             } else {
                 // The generic specialization preserves diagnostics if folding or
                 // scheduling a bound copy fails.
-                let module = match &self.runtime_qudits {
-                    Some(slots) => self.source.specialize_placed(
+                let module = match &self.state.runtime_qudits {
+                    Some(slots) => self.state.source.specialize_placed(
                         &floats,
                         &integers,
                         carriers,
                         &slots.drive_frequencies_hz,
                         &slots.readout_frequencies_hz,
                     )?,
-                    None => self.source.specialize(&floats, &integers)?,
+                    None => self.state.source.specialize(&floats, &integers)?,
                 };
                 let callback_source = optimize_and_schedule(
                     &module,
-                    &self.passes,
-                    &self.schedule,
-                    self.check_program_limits,
-                    self.controller_limits.as_ref(),
-                    self.has_rolled_classical_calls,
+                    &self.state.passes,
+                    &self.state.schedule,
+                    self.state.check_program_limits,
+                    self.state.controller_limits.as_ref(),
+                    self.state.has_rolled_classical_calls,
                 )?;
                 ConcreteSchedule {
                     module: Arc::new(module),
@@ -1589,37 +1859,44 @@ impl CompiledKernel {
             };
             cache.misses = cache.misses.saturating_add(1);
             if cache.calls.len() == CACHE_CAPACITY {
-                cache.calls.pop_back();
+                cache.calls.remove(0);
                 cache.evictions = cache.evictions.saturating_add(1);
             }
-            cache.calls.push_front((key, specialized.clone()));
-            specialized
+            let key: Arc<[ArgumentKey]> = key.into();
+            let arguments = carriers.is_empty().then(|| Arc::clone(&key));
+            cache.calls.push((key, specialized.clone()));
+            (arguments, specialized)
         };
         Ok(Scheduled {
             module: concrete.module,
             callback_source: concrete.callback_source,
             carriers: concrete.carriers,
             metrics: self.metrics,
-            schedule: self.schedule,
-            clock_ghz: self.clock_ghz,
-            detectors: self.detectors.clone(),
-            target: Arc::clone(&self.target),
-            cpu_only_model: self.cpu_only_model,
-            system_readout_crosstalk: self.system_readout_crosstalk.clone(),
-            acquisition_timing: self.acquisition_timing.clone(),
-            shot_hardware: self.shot_hardware.clone(),
+            schedule: self.state.schedule,
+            clock_ghz: self.state.clock_ghz,
+            detectors: self.state.detectors.clone(),
+            target: Arc::clone(&self.state.target),
+            cpu_only_model: self.state.cpu_only_model,
+            system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
+            acquisition_timing: self.state.acquisition_timing.clone(),
+            shot_hardware: self.state.shot_hardware.clone(),
             shot_qudits: if carriers.is_empty()
                 || !self
+                    .state
                     .shot_hardware
                     .as_ref()
                     .is_some_and(|hardware| hardware.has_relaxation())
             {
-                self.shot_qudits.clone()
+                self.state.shot_qudits.clone()
             } else {
-                let fixed = self.shot_qudits.as_deref().unwrap_or_default();
+                let fixed = self.state.shot_qudits.as_deref().unwrap_or_default();
                 Some([fixed, carriers].concat().into())
             },
             loaded: None,
+            compiled_binding: (!arguments.is_empty()).then(|| CompiledBinding {
+                kernel: Arc::clone(&self.state),
+                arguments: binding_arguments,
+            }),
         })
     }
 }

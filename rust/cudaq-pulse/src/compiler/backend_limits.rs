@@ -10,17 +10,21 @@ use crate::export::ExportOptions;
 use crate::formatting::PythonString;
 use crate::{Error, Scheduled, target::line_carriers};
 
-const LINE_ROLES: [(&str, &str); 2] = [("drive", "drive_lines"), ("readout", "readout_lines")];
+const LINE_ROLES: [(&str, &str); 3] = [
+    ("drive", "drive_lines"),
+    ("readout", "readout_lines"),
+    ("coupling", "coupling_lines"),
+];
 
-struct PhysicalLine<'a> {
-    role: &'a str,
-    index: usize,
+pub(super) struct PhysicalLine<'a> {
+    pub(super) role: &'a str,
+    pub(super) index: usize,
     record: &'a Value,
-    limit: u64,
+    pub(super) limit: u64,
 }
 
 impl PhysicalLine<'_> {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         let role = self.role;
         if let Some(name) = self.record["name"].as_str() {
             return format!("{role} line {}", PythonString(name));
@@ -35,36 +39,62 @@ impl PhysicalLine<'_> {
     }
 }
 
-fn physical_limit<'a>(line: &'a FlatLine, limits: &'a Value) -> Option<PhysicalLine<'a>> {
-    let &(_, field) = LINE_ROLES.iter().find(|(role, _)| *role == line.role)?;
-    let carrier = line
-        .qudits
-        .as_deref()
-        .and_then(|qudits| qudits.first())
-        .copied()
-        .unwrap_or(line.qudit);
+pub(super) fn physical_limit<'a>(
+    role: &'a str,
+    carriers: &[i64],
+    limits: &'a Value,
+) -> Option<PhysicalLine<'a>> {
+    let &(_, field) = LINE_ROLES.iter().find(|(name, _)| *name == role)?;
     let (index, record) = limits[field]
         .as_array()?
         .iter()
         .enumerate()
-        .filter(|(_, item)| line_carriers(item).any(|qudit| qudit == carrier))
+        .filter(|(_, item)| {
+            if role == "coupling" {
+                let qudits = line_carriers(item).collect::<Vec<_>>();
+                qudits.len() == carriers.len()
+                    && qudits.iter().all(|qudit| carriers.contains(qudit))
+            } else {
+                carriers
+                    .first()
+                    .is_some_and(|carrier| line_carriers(item).any(|qudit| qudit == *carrier))
+            }
+        })
         .min_by_key(|(_, item)| item["name"].is_string())?;
     let limit = record["max_instructions"]
         .as_u64()
-        .or_else(|| limits["max_line_instructions"][line.role.as_str()].as_u64())?;
+        .or_else(|| limits["max_line_instructions"][role].as_u64())?;
+    if limit == 0 {
+        return None;
+    }
     Some(PhysicalLine {
-        role: &line.role,
+        role,
         index,
         record,
         limit,
     })
 }
 
-pub(super) fn check(
+pub(super) fn has_instruction_limits(limits: &Value) -> bool {
+    LINE_ROLES.into_iter().any(|(role, field)| {
+        limits["max_line_instructions"][role].is_u64()
+            || limits[field]
+                .as_array()
+                .is_some_and(|lines| lines.iter().any(|line| line["max_instructions"].is_u64()))
+    })
+}
+
+#[derive(Default)]
+pub(super) struct InstructionBudget {
+    pub(super) violations: Vec<String>,
+    pub(super) least: u64,
+}
+
+pub(super) fn backend_budget(
     scheduled: &Scheduled,
     controller: usize,
     backend: &impl Backend,
-) -> Result<(), Error> {
+) -> Result<Option<InstructionBudget>, Error> {
     let target = scheduled.target();
     let controllers = target.export_control_system()["controllers"]
         .as_array()
@@ -77,14 +107,8 @@ pub(super) fn check(
         )));
     };
     let limits = &row["limits"];
-    let stated = LINE_ROLES.into_iter().any(|(role, field)| {
-        limits["max_line_instructions"][role].is_u64()
-            || limits[field]
-                .as_array()
-                .is_some_and(|lines| lines.iter().any(|line| line["max_instructions"].is_u64()))
-    });
-    if !stated {
-        return Ok(());
+    if !has_instruction_limits(limits) {
+        return Ok(None);
     }
     let partition = (controllers.len() > 1).then_some(controller);
     let bytes = scheduled.export_v1(&ExportOptions::new("", target), partition)?;
@@ -98,16 +122,23 @@ pub(super) fn check(
     let limited = program
         .lines
         .iter()
-        .filter_map(|line| Some((line.line, physical_limit(line, limits)?)))
+        .filter_map(|line: &FlatLine| {
+            let carriers = line
+                .qudits
+                .as_deref()
+                .filter(|qudits| !qudits.is_empty())
+                .unwrap_or(std::slice::from_ref(&line.qudit));
+            Some((line.line, physical_limit(&line.role, carriers, limits)?))
+        })
         .collect::<Vec<_>>();
     if limited.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(reported) = backend
         .count_instructions(&program)
         .map_err(backend_failure)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     if let Some(line) = reported
         .keys()
@@ -133,21 +164,17 @@ pub(super) fn check(
             ))
         })?;
     }
-    let violations = physical
-        .into_values()
-        .filter(|(line, count)| *count > line.limit)
-        .map(|(line, count)| {
-            format!(
+    let mut budget = InstructionBudget::default();
+    for (line, count) in physical.into_values() {
+        budget.least = budget.least.max(count.div_ceil(line.limit));
+        if count > line.limit {
+            budget.violations.push(format!(
                 "{}: {count} instructions, as backend {} counts them; the line holds at most {}",
                 line.label(),
                 PythonString(backend.name()),
                 line.limit
-            )
-        })
-        .collect::<Vec<_>>();
-    if violations.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::ControllerLimit { violations })
+            ));
+        }
     }
+    Ok(Some(budget))
 }

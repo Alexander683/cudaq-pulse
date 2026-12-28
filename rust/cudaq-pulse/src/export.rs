@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, de};
 
+use crate::formatting::{PythonOption, PythonString, write_python_tuple};
 use crate::{Module, Schedule, Target};
 
 mod expression;
@@ -480,6 +481,56 @@ impl ControllerCall {
     }
 }
 
+/// A scheduled classical call and the dispatch key carried by its requests.
+#[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("python_links/export/ClassicalReportEntry.md")]
+pub struct ClassicalReportEntry {
+    /// Function, controller placement and timing of this execution.
+    pub call: ControllerCall,
+    /// Dispatch key stored in the classical declaration.
+    #[doc = include_str!("python_links/export/ClassicalReportEntry/dispatch_key.md")]
+    pub dispatch_key: u32,
+}
+
+impl fmt::Display for ClassicalReportEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let call = &self.call;
+        write!(
+            f,
+            "ClassicalCall(function={}, compiled_name={}, dispatch_key={}, link={}, iteration=",
+            PythonString(self.function()),
+            PythonString(&call.function),
+            self.dispatch_key,
+            call.link,
+        )?;
+        write_python_tuple(f, call.iteration.iter().copied().map(PythonOption))?;
+        write!(
+            f,
+            ", submit_cycles={}, submit_duration_cycles={}, due_cycles={}, taken_cycles={}, \
+             first_use_cycles={}, deadline_cycles={}, segment={}, link_name={}, exposed_cycles={}, \
+             controller={})",
+            PythonOption(call.submit_cycles),
+            PythonOption(call.submit_duration_cycles),
+            PythonOption(call.due_cycles),
+            PythonOption(call.taken_cycles),
+            PythonOption(call.first_use_cycles),
+            PythonOption(call.deadline_cycles),
+            call.segment,
+            PythonOption(call.link_name.as_deref().map(PythonString)),
+            PythonOption(call.exposed_cycles),
+            PythonOption(call.controller),
+        )
+    }
+}
+
+impl ClassicalReportEntry {
+    /// The function name shared by its wire-signature versions.
+    #[doc = include_str!("python_links/export/ClassicalReportEntry/function.md")]
+    pub fn function(&self) -> &str {
+        crate::classical::base_name(&self.call.function)
+    }
+}
+
 /// Wire manifest for classical functions referenced by the program.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CallManifest {
@@ -495,7 +546,7 @@ pub struct ManifestFunction {
     /// Name of the classical function.
     pub name: String,
     /// Numeric request opcode used to dispatch the function.
-    #[doc = include_str!("python_links/export/ManifestFunction/dispatch_key.md")]
+    /// Also available from [`ClassicalReportEntry::dispatch_key`] for each call.
     pub dispatch_key: u32,
     /// Number of equiprobable values for a controller random source.
     pub random: Option<i64>,

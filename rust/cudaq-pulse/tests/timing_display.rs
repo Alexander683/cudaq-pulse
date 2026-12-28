@@ -91,8 +91,19 @@ fn timing_records_display_matches_python() {
         ..fixed.clone()
     };
     let several_breaks = Timing {
-        breaks: vec![point.clone(), point],
+        breaks: vec![point.clone(), point.clone()],
         ..fixed.clone()
+    };
+    let answer = TimingBreak {
+        cause: "answer".into(),
+        line_or_link: Some(4),
+        function: "dec'ode".into(),
+        max_duration_cycles: None,
+        trips: 2,
+        first_start_cycles: None,
+        held_lines: vec![1, 2],
+        free_lines: vec![3],
+        ..point.clone()
     };
     let event = |kind: &str, line, qudit, start_cycles, duration_cycles| Event {
         kind: EventKind::Timed {
@@ -118,6 +129,8 @@ fn timing_records_display_matches_python() {
         ("bounded segment", bounded.to_string()),
         ("unbounded segment", unbounded.to_string()),
         ("fixed timing summary", fixed.to_string()),
+        ("bounded wait timing break", point.to_string()),
+        ("unbounded answer timing break", answer.to_string()),
         ("one elastic timing break", single_break.to_string()),
         ("multiple elastic timing breaks", several_breaks.to_string()),
         (

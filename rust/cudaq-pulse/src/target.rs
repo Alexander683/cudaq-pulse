@@ -13,12 +13,14 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use crate::ErrorKind;
+use crate::compiler::ScheduledLineComponent;
 use crate::formatting::write_python_float;
 use crate::gates::{Gate, GateCalibration};
 use crate::module::ControlAttributes;
 use crate::simulation::SystemReadoutCrosstalk;
 
 mod drive_line_calibration;
+mod motion;
 
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
@@ -181,7 +183,7 @@ pub(crate) struct LineSpecification {
     pub(crate) transition: Option<[i64; 2]>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LinearDrive {
     pub(crate) scale: f64,
     pub(crate) anharmonicity_rad_per_ns: Option<f64>,
@@ -217,6 +219,40 @@ struct WireTarget {
     derived_numeric: DerivedNumeric,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SimulationCarrierDefaults {
+    pub(crate) levels: usize,
+    pub(crate) thermal_population: f64,
+    pub(crate) t1_ns: Option<f64>,
+    pub(crate) t2_ns: Option<f64>,
+    pub(crate) t2_echo_ns: Option<f64>,
+    pub(crate) bare_frequency_hz: f64,
+    pub(crate) anharmonicity_hz: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationTransitionDecay {
+    pub(crate) t1: Value,
+    pub(crate) ramsey: Value,
+    pub(crate) echo: Value,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationInteractions {
+    pub(crate) exchange: Vec<crate::system::Coupling>,
+    pub(crate) residual_zz: Vec<crate::system::ResidualZZ>,
+    pub(crate) cat: Option<crate::system::CatSimulation>,
+    pub(crate) dressed_frames: bool,
+    pub(crate) reference: SimulationFrequencyFrame,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SimulationFrequencyFrame {
+    Absolute,
+    SharedReference,
+    OwnCarrier,
+}
+
 /// Compilation data exported by a quantum system.
 ///
 /// A target retains its versioned data and resolves derived frequencies for
@@ -232,11 +268,13 @@ pub struct Target {
     // The physical drive model is supplied by the system, outside the target document.
     linear_drives: Option<Arc<BTreeMap<i64, LinearDrive>>>,
     rabi_responses: crate::system::RabiResponses,
+    pub(crate) motion: Option<Arc<motion::MotionSettings>>,
 }
 
 #[derive(Clone, Debug)]
 struct TargetData {
     document: Value,
+    system_name: String,
     carrier_count: usize,
     carrier_ids: Vec<i64>,
     clock_ghz: f64,
@@ -252,11 +290,49 @@ struct TargetData {
     native_control: ControlAttributes,
     has_readout_choices: bool,
     has_drive_line_calibrations: bool,
+    has_instruction_limits: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
+    line_components: Option<Arc<BTreeMap<Vec<i64>, ScheduledLineComponent>>>,
 }
 
 impl Target {
+    pub(crate) fn set_system_name(&mut self, name: &str) {
+        if self.data.system_name != name {
+            Arc::make_mut(&mut self.data).system_name = name.to_owned();
+        }
+    }
+
+    pub(crate) fn system_name(&self) -> &str {
+        &self.data.system_name
+    }
+
+    pub(crate) fn has_only_new_line_delays(&self, other: &Self) -> bool {
+        if self
+            .native_control()
+            .same_line_delays(other.native_control())
+            || self.calibration_definitions != other.calibration_definitions
+            || self.linear_drives != other.linear_drives
+            || !self.rabi_responses.same_as(&other.rabi_responses)
+        {
+            return false;
+        }
+        let same_motion = match (&self.motion, &other.motion) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        let relaxes = |target: &Self| {
+            target
+                .shot_hardware
+                .as_ref()
+                .is_some_and(|shot| shot.has_relaxation())
+        };
+        same_motion
+            && relaxes(self) == relaxes(other)
+            && without_line_delays(&self.data.document) == without_line_delays(&other.data.document)
+    }
+
     pub(crate) fn cpu_only_model(&self) -> Option<&'static str> {
         (self.data.document["simulation_model"].as_str() == Some("neutral_atom"))
             .then_some("NeutralAtomModel")
@@ -264,6 +340,10 @@ impl Target {
 
     pub(crate) fn export_control_system(&self) -> &Value {
         &self.data.document["control_system"]
+    }
+
+    pub(crate) fn has_instruction_limits(&self) -> bool {
+        self.data.has_instruction_limits
     }
 
     pub(crate) fn export_coupling_lines(&self) -> &[Value] {
@@ -311,6 +391,20 @@ impl Target {
 
     pub(crate) fn set_linear_drives(&mut self, drives: BTreeMap<i64, LinearDrive>) {
         self.linear_drives = (!drives.is_empty()).then(|| Arc::new(drives));
+    }
+
+    pub(crate) fn set_line_components(
+        &mut self,
+        components: BTreeMap<Vec<i64>, ScheduledLineComponent>,
+    ) {
+        if self.data.line_components.is_some() || !components.is_empty() {
+            Arc::make_mut(&mut self.data).line_components =
+                (!components.is_empty()).then(|| Arc::new(components));
+        }
+    }
+
+    pub(crate) fn line_component(&self, qudits: &[i64]) -> Option<&ScheduledLineComponent> {
+        self.data.line_components.as_ref()?.get(qudits)
     }
 
     pub(crate) fn linear_drive(&self, carrier: i64) -> Option<LinearDrive> {
@@ -672,6 +766,17 @@ impl Target {
         else {
             return None;
         };
+        Self::detectors_of(controller)
+    }
+
+    pub(crate) fn controller_detectors(&self, index: usize) -> Option<BTreeMap<i64, i64>> {
+        let controller = self.export_control_system()["controllers"]
+            .as_array()?
+            .get(index)?;
+        Self::detectors_of(controller)
+    }
+
+    fn detectors_of(controller: &Value) -> Option<BTreeMap<i64, i64>> {
         let assignments = controller["limits"]["detectors"].as_object()?;
         let detectors: BTreeMap<_, _> = assignments
             .iter()
@@ -805,6 +910,8 @@ impl Target {
         let has_drive_line_calibrations =
             controller_lines(&document["control_system"], "drive_lines")
                 .any(|line| !line["calibrations"].is_null());
+        let has_instruction_limits =
+            crate::compiler::has_instruction_limits(&document["control_system"]);
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -817,8 +924,10 @@ impl Target {
             system_readout_crosstalk: None,
             linear_drives: None,
             rabi_responses: Default::default(),
+            motion: None,
             data: Arc::new(TargetData {
                 document,
+                system_name: String::new(),
                 carrier_count,
                 carrier_ids: wire.carrier_ids,
                 clock_ghz: wire.clock_ghz,
@@ -834,8 +943,10 @@ impl Target {
                 native_control: native,
                 has_readout_choices,
                 has_drive_line_calibrations,
+                has_instruction_limits,
                 first_transition_gates,
                 gate_calibrations,
+                line_components: None,
             }),
         })
     }
@@ -925,14 +1036,54 @@ impl Target {
         self.system_readout_crosstalk = data;
     }
 
-    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<(usize, f64)> {
+    pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<SimulationCarrierDefaults> {
         self.carrier_ids().binary_search(&carrier).ok()?;
         Some(
             self.shot_hardware
                 .as_ref()
                 .and_then(|hardware| hardware.simulation_defaults(carrier))
-                .unwrap_or((crate::system::ModelKind::Generic.default_levels(), 0.0)),
+                .unwrap_or(SimulationCarrierDefaults {
+                    levels: crate::system::ModelKind::Generic.default_levels(),
+                    thermal_population: 0.0,
+                    t1_ns: Some(0.0),
+                    t2_ns: Some(0.0),
+                    t2_echo_ns: None,
+                    bare_frequency_hz: self.qudit_frequencies_hz()[carrier as usize],
+                    anharmonicity_hz: 0.0,
+                }),
         )
+    }
+
+    pub(crate) fn simulation_transition_decay(
+        &self,
+        carrier: i64,
+    ) -> Option<&SimulationTransitionDecay> {
+        self.shot_hardware
+            .as_ref()?
+            .simulation_transition_decay(carrier)
+    }
+
+    pub(crate) fn simulation_interactions(&self) -> Option<&SimulationInteractions> {
+        self.shot_hardware
+            .as_ref()?
+            .simulation_interactions
+            .as_ref()
+    }
+
+    pub(crate) fn simulation_frequency_frame(&self) -> Option<SimulationFrequencyFrame> {
+        self.simulation_interactions()
+            .map(|model| model.reference)
+            .or_else(|| {
+                self.has_own_carrier()
+                    .then_some(SimulationFrequencyFrame::OwnCarrier)
+            })
+    }
+
+    pub(crate) fn simulation_readout(
+        &self,
+        carrier: i64,
+    ) -> Option<&crate::simulation::SystemReadout> {
+        self.shot_hardware.as_ref()?.simulation_readout(carrier)
     }
 
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
@@ -1063,6 +1214,48 @@ pub(crate) fn line_carriers(line: &Value) -> impl Iterator<Item = i64> {
                 .flatten()
                 .filter_map(Value::as_i64),
         )
+}
+
+fn without_line_delays(document: &Value) -> Value {
+    let mut result = document.clone();
+    let control = result["control_system"]
+        .as_object_mut()
+        .expect("validated control system");
+    if let Some(native) = control.get_mut("native").and_then(Value::as_object_mut) {
+        native.remove("lines");
+        if native
+            .values()
+            .all(|value| value.as_array().is_some_and(Vec::is_empty))
+        {
+            control.remove("native");
+        }
+    }
+    for controller in control
+        .get_mut("controllers")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for field in ["drive_lines", "readout_lines"] {
+            for line in controller
+                .get_mut("limits")
+                .and_then(|limits| limits.get_mut(field))
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(fields) = line.as_object_mut() {
+                    fields.remove("delay_ns");
+                    if fields.len() == 1
+                        && let Some(carrier) = fields.get("qudit")
+                    {
+                        *line = carrier.clone();
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 fn check_clock(clock: f64, ratio: &[Number; 2]) -> Result<(), TargetError> {
@@ -1244,17 +1437,63 @@ fn float_lexeme(number: &Number) -> bool {
 }
 
 fn validate_document(document: &Value) -> Result<(), TargetError> {
-    for key in ["coupling_lines", "move_lines", "sites"] {
+    for key in ["move_lines", "sites"] {
         if !document.get(key).is_some_and(Value::is_array) {
             return Err(invalid(format!("{key} must be an array")));
         }
     }
-    for key in ["controllers", "links", "line_owners"] {
-        if !document["control_system"]
-            .get(key)
-            .is_some_and(Value::is_array)
+    let coupling = document["coupling_lines"]
+        .as_array()
+        .ok_or_else(|| invalid("coupling_lines must be an array"))?;
+    for (index, line) in coupling.iter().enumerate() {
+        if !line.is_object() {
+            return Err(invalid(format!(
+                "coupling_lines[{index}] must be an object"
+            )));
+        }
+        // A missing grid or a zero grid inherits the controller grid.
+        let grid = &line["grid_cycles"];
+        if !grid.is_null() && grid.as_i64().is_none_or(|cycles| cycles < 0) {
+            return Err(invalid(format!(
+                "coupling_lines[{index}].grid_cycles must be a nonnegative integer"
+            )));
+        }
+        let rate = &line["sample_rate"];
+        if !rate.is_null()
+            && !rate.as_array().is_some_and(|parts| {
+                parts.len() == 2
+                    && parts
+                        .iter()
+                        .all(|part| part.as_i64().is_some_and(|n| n > 0))
+            })
         {
+            return Err(invalid(format!(
+                "coupling_lines[{index}].sample_rate must be a ratio of two positive integers"
+            )));
+        }
+    }
+    let control = &document["control_system"];
+    for key in ["controllers", "links", "line_owners"] {
+        if !control.get(key).is_some_and(Value::is_array) {
             return Err(invalid(format!("control_system.{key} must be an array")));
+        }
+    }
+    let reference = &control["reference_clock_ghz"];
+    if !reference.is_null()
+        && !reference
+            .as_f64()
+            .is_some_and(|clock| clock.is_finite() && clock > 0.0)
+    {
+        return Err(invalid(
+            "control_system.reference_clock_ghz must be finite and positive",
+        ));
+    }
+    for key in ["max_concurrent_drives", "max_concurrent_readouts"] {
+        let lanes = &control[key];
+        if !lanes.is_null() && lanes.as_i64().is_none_or(|lanes| lanes <= 0) {
+            return Err(invalid(format!(
+                "control_system.{key} must be a positive integer"
+            )));
         }
     }
     if !document.get("zones").is_some_and(Value::is_object) {
@@ -1350,6 +1589,35 @@ fn write_string(value: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn target_rejects_invalid_controller_limits_and_coupling_grids() {
+        let source = include_str!("../../../docs/rust/targets/coupling_lines_transmons_wired.json");
+        let original: Value = serde_json::from_str(source).unwrap();
+        Target::from_json(original.to_string()).unwrap();
+
+        for (path, value) in [
+            ("/control_system/reference_clock_ghz", json!(-1)),
+            ("/control_system/reference_clock_ghz", json!(0)),
+            ("/control_system/max_concurrent_drives", json!(-1)),
+            ("/control_system/max_concurrent_drives", json!(1.0)),
+            ("/control_system/max_concurrent_drives", json!(1e300)),
+            ("/control_system/max_concurrent_readouts", json!(0)),
+            ("/control_system/max_concurrent_readouts", json!(u64::MAX)),
+            ("/coupling_lines/0/grid_cycles", json!(-1)),
+            ("/coupling_lines/0/grid_cycles", json!(1e300)),
+            ("/coupling_lines/0/sample_rate", json!(1e300)),
+            ("/coupling_lines/0/sample_rate", json!([1, 0])),
+            ("/coupling_lines/0/sample_rate", json!([1, -1])),
+        ] {
+            let mut document = original.clone();
+            *document.pointer_mut(path).unwrap() = value;
+            let err = Target::from_json(document.to_string()).unwrap_err();
+            let field = path.rsplit('/').next().unwrap();
+            assert!(err.to_string().contains(field), "{path}: {err}");
+        }
+    }
 
     #[test]
     fn calibration_lookup_preserves_resolved_rows_and_rejects_duplicates() {

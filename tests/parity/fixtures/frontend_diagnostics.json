@@ -93,7 +93,16 @@
   "system_data_type": {
     "kind": "InvalidTypeError",
     "code": null,
-    "message": "quantum system data must be a mapping, got list"
+    "message": "quantum system data must be a mapping, got list",
+    "location": null,
+    "problems": []
+  },
+  "inferred_system_missing": {
+    "kind": "NoQuantumSystemError",
+    "code": null,
+    "message": "was called without qudit handles and reads none from its globals or closures",
+    "location": null,
+    "problems": []
   },
   "no_process_system": {
     "kind": "NoProcessQuantumSystemError",
@@ -126,5 +135,11 @@
     "kind": "CompilationError",
     "code": "calibration",
     "message": "has no duration_ns, so it does not play"
+  },
+  "simulate_cpu_only_model": {
+    "kind": "UnsupportedError",
+    "code": null,
+    "message": "NeutralAtomModel simulates on the CPU only; pass backend='cpu'",
+    "problems": []
   }
 }

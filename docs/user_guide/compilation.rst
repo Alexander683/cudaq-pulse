@@ -19,7 +19,9 @@ Compile and Inspect a Program
 .. lang-only:: rust
 
    Define a ``#[kernel]`` function and call it with a ``Target``. Compile the
-   returned kernel, then call ``lower`` with concrete arguments to get a schedule. The
+   returned kernel, then call ``lower`` with concrete arguments to get a schedule.
+   Call ``schedule()`` to inspect the timed events and index into large loops
+   without expanding them into a list. The
    :download:`complete Rust example <../rust/user_guide/compilation.rs>` uses
    the :download:`transmon target <../rust/targets/transmon_surface17.json>`.
 
@@ -886,6 +888,19 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    ``ffi_ms``, ``passes_ms``, ``schedule_ms``, ``total_ms``), ``op_count``
    and the quantum system name.
 
+.. lang-only:: rust
+
+   Use ``metrics()`` for operation and parameter counts and
+   ``compile_timings()`` for the stage timings in milliseconds. A lowered
+   call keeps the measurements from its compilation. Read the originating
+   system's name with ``quantum_system_name()`` or print ``compile_report()``
+   to read the counts, name, and timings together.
+
+   For a multi-controller schedule, use ``detail_for_controller(index)``
+   to inspect one controller's events in its own clock cycles.
+   ``controller_lines()`` lists the selected controller's lines by their
+   original schedule index.
+
 ``.arguments`` and ``.generic``
    The call's float values, and the module without them, in which the float
    parameters are function arguments: ``generic.bind(values)`` makes a call
@@ -932,8 +947,9 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
 
 .. lang-only:: rust
 
-   Lower the same compiled kernel with the new amplitude. The two concrete
-   schedules have the same event windows.
+   Use ``rebind`` to update the named amplitude or ``generic().bind`` to
+   supply every value in parameter order. Both calls preserve the event
+   windows of the original program.
 
 ``.rescheduled``
    Whether a call's float values set a length (a wait's or a waveform's)

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fmt::{self, Write};
+use std::{
+    collections::HashMap,
+    fmt::{self, Write},
+};
 
 use serde_json::Number;
 
@@ -200,4 +203,94 @@ fn printable(character: char) -> bool {
                 | '\u{20e2}'..='\u{20e4}'
                 | '\u{a670}'..='\u{a672}'
         )
+}
+
+/// Choose the highest-scoring spelling above Python's default cutoff.
+pub(crate) fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
+    let needle: Vec<_> = name.chars().collect();
+    let mut positions: HashMap<_, Vec<_>> = HashMap::new();
+    for (index, &ch) in needle.iter().enumerate() {
+        positions.entry(ch).or_default().push(index);
+    }
+    // For long names Python excludes popular characters from the index.
+    // They may still grow an adjacent matching block.
+    if needle.len() >= 200 {
+        positions.retain(|_, occurrences| occurrences.len() <= needle.len() / 100 + 1);
+    }
+    let mut best = None;
+    for &key in known {
+        let key_len = key.chars().count();
+        let total = needle.len() + key_len;
+        if 10 * needle.len().min(key_len) < 3 * total {
+            continue;
+        }
+        let candidate: Vec<_> = key.chars().collect();
+        let matched = matching_chars(&candidate, &needle, &positions);
+        let score = if total == 0 {
+            1.0
+        } else {
+            2.0 * matched as f64 / total as f64
+        };
+        if score >= 0.6 && best.is_none_or(|old| (score, key) > old) {
+            best = Some((score, key));
+        }
+    }
+    best.map(|(_, key)| key)
+}
+
+fn matching_chars(a: &[char], b: &[char], positions: &HashMap<char, Vec<usize>>) -> usize {
+    let mut pending = vec![(0..a.len(), 0..b.len())];
+    let mut count = 0;
+    let mut previous: HashMap<usize, usize> = HashMap::new();
+    let mut current = HashMap::new();
+    while let Some((a_range, b_range)) = pending.pop() {
+        let (mut first_a, mut first_b, mut length) = (a_range.start, b_range.start, 0);
+        previous.clear();
+        for i in a_range.clone() {
+            current.clear();
+            if let Some(occurrences) = positions.get(&a[i]) {
+                let lower = occurrences.partition_point(|&j| j < b_range.start);
+                for &j in occurrences[lower..]
+                    .iter()
+                    .take_while(|&&j| j < b_range.end)
+                {
+                    let size = j
+                        .checked_sub(1)
+                        .and_then(|j| previous.get(&j))
+                        .copied()
+                        .unwrap_or(0)
+                        + 1;
+                    current.insert(j, size);
+                    if size > length {
+                        (first_a, first_b, length) = (i + 1 - size, j + 1 - size, size);
+                    }
+                }
+            }
+            std::mem::swap(&mut previous, &mut current);
+        }
+        while first_a > a_range.start && first_b > b_range.start && a[first_a - 1] == b[first_b - 1]
+        {
+            first_a -= 1;
+            first_b -= 1;
+            length += 1;
+        }
+        while first_a + length < a_range.end
+            && first_b + length < b_range.end
+            && a[first_a + length] == b[first_b + length]
+        {
+            length += 1;
+        }
+        if length == 0 {
+            continue;
+        }
+        count += length;
+        if first_a > a_range.start && first_b > b_range.start {
+            pending.push((a_range.start..first_a, b_range.start..first_b));
+        }
+        let (end_a, end_b) = (first_a + length, first_b + length);
+        if end_a < a_range.end && end_b < b_range.end {
+            pending.push((end_a..a_range.end, end_b..b_range.end));
+        }
+    }
+    count
 }

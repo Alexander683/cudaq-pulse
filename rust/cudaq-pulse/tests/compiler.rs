@@ -13,6 +13,295 @@ use cudaq_pulse::{
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
 
 #[test]
+fn stored_calibration_gates_use_named_values_and_default_lengths()
+-> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{Expr, StoredGate, system::QuantumSystem};
+
+    #[kernel]
+    fn shot(gate: &StoredGate, values: &[(&str, Expr)]) -> BuildResult<()> {
+        let q = qudit(0)?;
+        call_gate(gate, &[q], values)?;
+        Ok(())
+    }
+
+    let mut system = QuantumSystem::from_spec("transmon_surface17")?;
+    let mut definitions = system.mlir_definitions().clone();
+    definitions.insert(
+        "x_wide".to_owned(),
+        include_str!("../../../docs/rust/targets/calibration_x_wide.mlir").to_owned(),
+    );
+    system.replace_mlir_definitions(definitions)?;
+    let target = system.target()?;
+    let gate = system.gate("x_wide")?;
+    assert_eq!(gate.to_string(), "StoredGate('x_wide')");
+    assert!(matches!(
+        system.gate("missing"),
+        Err(cudaq_pulse::Error::NotFound(_))
+    ));
+    assert!(shot(&target, &gate, &[("width", 24.into())]).is_err());
+
+    let options = CompileOptions::default();
+    for (values, expected_width) in [
+        (&[("amplitude", 0.2.into())][..], 40),
+        (&[("width", 24.into()), ("amplitude", 0.2.into())][..], 24),
+    ] {
+        let program = compile(&shot(&target, &gate, values)?, &options)?.lower(&[])?;
+        let drives = program
+            .schedule()?
+            .iter()
+            .filter(|event| event.operation() == Some("drive"))
+            .map(|event| event.duration_cycles())
+            .collect::<Vec<_>>();
+        assert_eq!(drives, [Some(expected_width)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_compiler_passes_control_pulse_fusion_like_python() {
+    use cudaq_pulse::{DEFAULT_PASSES, Pass};
+
+    #[kernel]
+    fn pulse_pair() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        drive(&mut line, square(50, 0.2)?)?;
+        drive(&mut line, square(50, 0.2)?)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = pulse_pair(&target).unwrap();
+    let without_fusion = [Pass::Verify, Pass::FoldConstants, Pass::FoldPhases];
+    for (passes, expected) in [
+        (DEFAULT_PASSES, &[(Some(0), Some(100))][..]),
+        (
+            &without_fusion,
+            &[(Some(0), Some(50)), (Some(50), Some(50))],
+        ),
+        (&[], &[(Some(0), Some(50)), (Some(50), Some(50))]),
+    ] {
+        let options = CompileOptions {
+            passes,
+            ..CompileOptions::default()
+        };
+        let program = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let operations = program
+            .schedule()
+            .unwrap()
+            .iter()
+            .map(|event| (event.start(), event.duration_cycles()))
+            .collect::<Vec<_>>();
+        assert_eq!(operations, expected, "{passes:?}");
+    }
+}
+
+#[test]
+fn named_moves_resolve_sites_and_check_duration_rules() {
+    use cudaq_pulse::{Duration, SiteKind};
+
+    #[kernel]
+    fn relocate(name: Option<&str>, destination: i64, cycles: Option<i64>) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut movers = get_move_line(name)?;
+        let duration = cycles.map(Duration::from);
+        move_to(&mut movers, &[atom], &[destination], duration)?;
+        move_to(&mut movers, &[atom], &[0], None)
+    }
+
+    let mut data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/neutral_atom_control_electronics.json"
+    ))
+    .unwrap();
+    data["move_lines"] = serde_json::json!([
+        {"controller": 0, "index": 0, "name": "park"},
+        {"controller": 0, "index": 1, "name": "tweezers"},
+    ]);
+    let mut target = Target::from_json(data.to_string()).unwrap();
+    target
+        .set_move_sites((0..4).map(|carrier| (carrier, carrier)))
+        .unwrap();
+    target
+        .set_move_rule(Some("tweezers"), |_, at, _| {
+            Ok(if at[&0] == 0 { 13.25 } else { 1.5 })
+        })
+        .unwrap();
+
+    assert!(relocate(&target, None, 4, None).is_err());
+    assert!(relocate(&target, Some("missing"), 4, None).is_err());
+    assert!(relocate(&target, Some("tweezers"), 1, None).is_err());
+    assert!(relocate(&target, Some("tweezers"), 10, None).is_err());
+    assert!(matches!(
+        relocate(&target, Some("tweezers"), 4, Some(13)),
+        Err(cudaq_pulse::BuildError::Native(
+            cudaq_pulse::Error::ControllerLimit { .. }
+        ))
+    ));
+    let kernel = relocate(&target, Some("tweezers"), 4, None).unwrap();
+    let program = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let tree = program.backend_tree().unwrap().sites;
+    let moves: Vec<_> = tree
+        .sites
+        .iter()
+        .filter_map(|site| match &site.kind {
+            SiteKind::Move {
+                from_sites,
+                to_sites,
+                ..
+            } => {
+                assert_eq!(tree.lines[site.line.unwrap()].carrier, Some(1));
+                Some((from_sites[0], to_sites[0], site.duration_cycles))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [(Some(0), Some(4), Some(14)), (Some(4), Some(0), Some(2))]
+    );
+
+    #[kernel]
+    fn repeated_moves(returns_to_start: bool) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut movers = get_move_line(Some("tweezers"))?;
+        repeat(0..1000, LoopMode::Recorded, {
+            move_to(&mut movers, &[atom], &[4], None)?;
+            if returns_to_start {
+                move_to(&mut movers, &[atom], &[0], None)?;
+            }
+        })?;
+        Ok(())
+    }
+    let repeated = repeated_moves(&target, true).unwrap();
+    let program = compile(&repeated, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    assert_eq!(program.duration_cycles().unwrap(), 16_000);
+    assert!(matches!(
+        repeated_moves(&target, false),
+        Err(cudaq_pulse::BuildError::InvalidInput(
+            "a counted loop with checked moves must restore its starting sites and have no runtime exit"
+        ))
+    ));
+}
+
+#[test]
+fn measured_moves_join_sites_and_check_each_reachable_path() {
+    use cudaq_pulse::{Duration, SiteKind};
+
+    #[kernel]
+    fn refill(split: bool, cycles: Option<i64>) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let readout_atom = qudit(2)?;
+        let mut mover = get_move_line(None)?;
+        let mut camera = readout_line(&readout_atom)?;
+        let exposure = square(400, 0.1)?;
+        let result = readout(&mut camera, exposure)?;
+        sync(&mut camera, &mut mover)?;
+        if result {
+            move_to(&mut mover, &[atom], &[16], None)?;
+        }
+        if split {
+            if result {
+                move_to(&mut mover, &[atom], &[20], cycles.map(Duration::from))?;
+            } else {
+                let refill_site = 20;
+                move_to(
+                    &mut mover,
+                    &[atom],
+                    &[refill_site],
+                    cycles.map(Duration::from),
+                )?;
+            }
+        } else {
+            move_to(&mut mover, &[atom], &[20], cycles.map(Duration::from))?;
+        }
+        move_to(&mut mover, &[atom], &[16], None)
+    }
+
+    // Matches the sites and timing rule in Python's tests/test_moves.py.
+    let mut data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/neutral_atom_control_electronics.json"
+    ))
+    .unwrap();
+    let sites: Vec<_> = [0.0, 40.0]
+        .into_iter()
+        .flat_map(|y| (0..16).map(move |i| [6.0 * f64::from(i), y]))
+        .collect();
+    data["sites"] = serde_json::json!(sites);
+    let mut target = Target::from_json(data.to_string()).unwrap();
+    target
+        .set_move_sites((0..4).map(|index| (index, index)))
+        .unwrap();
+    target
+        .set_move_rule(None, |positions, at, moving| {
+            let source = &positions[at[&0] as usize];
+            let end = &positions[moving[&0] as usize];
+            Ok(1_000.0 * (source[0] - end[0]).hypot(source[1] - end[1]))
+        })
+        .unwrap();
+
+    assert!(matches!(
+        refill(&target, false, Some(30_000)),
+        Err(cudaq_pulse::BuildError::Native(
+            cudaq_pulse::Error::ControllerLimit { .. }
+        ))
+    ));
+    for (split, expected) in [
+        (
+            false,
+            vec![
+                (Some(0), 16, 40_000),
+                (None, 20, 46_648),
+                (Some(20), 16, 24_000),
+            ],
+        ),
+        (
+            true,
+            vec![
+                (Some(0), 16, 40_000),
+                (Some(16), 20, 24_000),
+                (Some(0), 20, 46_648),
+                (Some(20), 16, 24_000),
+            ],
+        ),
+    ] {
+        let kernel = refill(&target, split, None).unwrap();
+        let program = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let moves: Vec<_> = program
+            .backend_tree()
+            .unwrap()
+            .sites
+            .sites
+            .into_iter()
+            .filter_map(|site| {
+                if let SiteKind::Move {
+                    from_sites,
+                    to_sites,
+                    ..
+                } = site.kind
+                {
+                    Some((
+                        from_sites[0],
+                        to_sites[0].unwrap(),
+                        site.duration_cycles.unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(moves, expected);
+    }
+}
+
+#[test]
 fn duplicate_runtime_qudits_match_python() {
     #[kernel]
     fn pair() -> BuildResult<()> {
@@ -65,6 +354,34 @@ fn duplicate_runtime_qudits_match_python() {
 }
 
 #[test]
+fn scheduled_qudits_follow_line_use_and_allocation_fallback() {
+    #[kernel]
+    fn membership(with_lines: bool) -> BuildResult<()> {
+        let _unused_slot = runtime_qudit(0)?;
+        let slot = runtime_qudit(1)?;
+        let _unused_qudit = qudit(8)?;
+        let fixed = qudit(2)?;
+        if with_lines {
+            let mut fixed_line = drive_line(&fixed)?;
+            let mut slot_line = drive_line(&slot)?;
+            let shape = square(40, 0.1)?;
+            drive(&mut fixed_line, shape)?;
+            drive(&mut slot_line, shape)?;
+        }
+        Ok(())
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    for (with_lines, expected) in [(true, &[0, 2][..]), (false, &[0, 2, 3, 8][..])] {
+        let kernel = membership(&target, with_lines).unwrap();
+        let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+        let scheduled = compiled.lower_placed(&[], &[3, 0]).unwrap();
+        assert_eq!(scheduled.carriers(), &[3, 0]);
+        assert_eq!(scheduled.qudits(), expected);
+    }
+}
+
+#[test]
 fn compile_and_lower_reuses_a_concrete_schedule() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]
@@ -78,8 +395,19 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     let kernel = rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     assert_eq!(compiled.metrics().parameter_count, 1);
+    assert_eq!(compiled.compile_timings().schedule_ms(), 0.0);
+    assert!(compiled.quantum_system_name().is_empty());
     assert_eq!(compiled.parameters()[0].name.as_ref(), "amplitude");
     assert!(!compiled.mlir().unwrap().is_empty());
+    assert_eq!(
+        compiled.mlir_at(IrLevel::Pulse).unwrap(),
+        compiled.mlir().unwrap()
+    );
+    for level in [IrLevel::Qop, IrLevel::Cudm, IrLevel::Llvm] {
+        let error = compiled.mlir_at(level).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert!(error.to_string().contains("float parameters"), "{error}");
+    }
     assert!(matches!(
         compiled.lower(&[]),
         Err(CompileError::ArgumentCount { .. })
@@ -91,6 +419,7 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
 
     let first = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     assert!(first.carriers().is_empty());
+    assert!(!first.rescheduled());
     let repeated = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     let other = compiled.lower(&[Argument::Float(0.25)]).unwrap();
     assert_eq!(
@@ -108,6 +437,84 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     assert!(matches!(&events.root_events()[0].kind, EventKind::Timed {
         kind, qudit: Some(0), duration_cycles: Some(80), ..
     } if kind == "drive"));
+}
+
+#[test]
+fn default_passes_and_compiled_ir_levels_match_the_lowered_program() {
+    use cudaq_pulse::DEFAULT_PASSES;
+
+    #[kernel]
+    fn one_drive() {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, square(32, 0.15)?)?;
+    }
+
+    let pass_names = DEFAULT_PASSES
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pass_names,
+        [
+            "verify",
+            "fold_constants",
+            "remove_unused",
+            "fold_phases",
+            "fuse_pulses"
+        ]
+    );
+    assert_eq!(CompileOptions::default().passes, DEFAULT_PASSES);
+
+    let target = Target::from_json(TARGET).unwrap();
+    let compiled = compile(&one_drive(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let call = compiled.lower(&[]).unwrap();
+    for level in [IrLevel::Pulse, IrLevel::Qop, IrLevel::Cudm, IrLevel::Llvm] {
+        assert_eq!(
+            compiled.mlir_at(level).unwrap(),
+            call.mlir(level).unwrap(),
+            "{level}"
+        );
+    }
+}
+
+#[test]
+fn compile_timings_capture_each_concrete_stage_and_survive_lowering() {
+    use cudaq_pulse::system::QuantumSystem;
+    #[kernel]
+    fn recorded() {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, square(32, 0.1)?)?;
+    }
+
+    let registered = QuantumSystem::from_spec("transmon_surface17").unwrap();
+    let inline = QuantumSystem::from_dict(&serde_json::json!({
+        "name": "timed-inline",
+        "model": {"kind": "transmon"},
+        "clock_ghz": 2.0,
+        "qudits": [{"index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2.5e8, "t1_us": 0.0, "t2_star_us": 0.0}],
+    })).unwrap();
+    for system in [registered, inline] {
+        let target = system.target().unwrap();
+        let program = compile(&recorded(&target).unwrap(), &CompileOptions::default()).unwrap();
+        let timings = program.compile_timings();
+        let stages = [
+            timings.trace_ms(),
+            timings.ffi_ms(),
+            timings.passes_ms(),
+            timings.schedule_ms(),
+        ];
+        assert!(stages.iter().all(|stage| stage.is_finite() && *stage > 0.0));
+        let sum = stages.into_iter().sum::<f64>();
+        assert!((timings.total_ms() - sum).abs() < 1e-9);
+        let call = program.lower(&[]).unwrap();
+        assert_eq!(call.compile_timings(), timings);
+        assert_eq!(program.quantum_system_name(), system.name());
+        assert_eq!(call.quantum_system_name(), system.name());
+        assert_eq!(call.compile_report(), program.compile_report());
+        assert_eq!(call.compile_report().counts.op_count, 3);
+    }
 }
 
 #[test]
@@ -131,6 +538,143 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
             kind, qudit: Some(0), duration_cycles: Some(duration), ..
         } if kind == "drive" && *duration == cycles));
     }
+}
+
+#[test]
+fn rebind_compiled_values_matches_fresh_lowering() {
+    use cudaq_pulse::LoadValue;
+
+    #[kernel]
+    fn echo() -> BuildResult<()> {
+        let delay = Param::<i64>::new(0, "delay");
+        let amplitude = Param::<f64>::new(1, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, amplitude.expr())?;
+        drive(&mut line, waveform)?;
+        wait(&mut line, delay.expr())?;
+        drive(&mut line, waveform)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = echo(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let original = compiled
+        .lower(&[Argument::Integer(20), Argument::Float(0.25)])
+        .unwrap();
+    let stronger = original
+        .rebind(&[("amplitude", LoadValue::Float(0.3))])
+        .unwrap();
+    let export = ExportOptions::new("transmon_surface17", &target);
+    assert_eq!(stronger.events(10).unwrap(), original.events(10).unwrap());
+    assert_ne!(
+        stronger.export_v2(&export).unwrap(),
+        original.export_v2(&export).unwrap()
+    );
+    let longer = compiled
+        .lower(&[Argument::Integer(30), Argument::Float(0.3)])
+        .unwrap();
+    let before = compiled.cache_info().hits;
+    let rebound = stronger
+        .rebind(&[("delay", LoadValue::Integer(30))])
+        .unwrap();
+    assert_eq!(compiled.cache_info().hits, before + 1);
+    assert_eq!(
+        rebound.export_v2(&export).unwrap(),
+        longer.export_v2(&export).unwrap()
+    );
+    assert_eq!(original.duration_cycles().unwrap(), 100);
+    assert_eq!(rebound.duration_cycles().unwrap(), 110);
+
+    drop(compiled);
+    assert_eq!(
+        rebound
+            .rebind(&[("delay", LoadValue::Integer(20))])
+            .unwrap()
+            .export_v2(&export)
+            .unwrap(),
+        stronger.export_v2(&export).unwrap()
+    );
+    for (values, kind) in [
+        (
+            vec![("missing", LoadValue::Float(1.0))],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec![("amplitude", LoadValue::Float(f64::INFINITY))],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec![("delay", LoadValue::Float(20.0))],
+            ErrorKind::InvalidType,
+        ),
+    ] {
+        assert_eq!(original.rebind(&values).unwrap_err().kind(), kind);
+    }
+}
+
+#[test]
+fn generic_bind_retains_runtime_carriers_and_argument_order() {
+    use cudaq_pulse::LoadValue;
+
+    #[kernel]
+    fn drive_with_duration() -> BuildResult<()> {
+        let length = Param::<i64>::new(0, "length");
+        let amplitude = Param::<f64>::new(1, "amplitude");
+        let qudit = runtime_qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let waveform = square(length.expr(), amplitude.expr())?;
+        drive(&mut line, waveform)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = drive_with_duration(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let original = compiled
+        .lower_placed(&[Argument::Integer(20), Argument::Float(0.125)], &[3])
+        .unwrap();
+    let fresh = compiled
+        .lower_placed(&[Argument::Integer(32), Argument::Float(0.25)], &[3])
+        .unwrap();
+    let generic = original.generic();
+    assert_eq!(generic.parameters(), ["length", "amplitude"]);
+    assert_eq!(generic.mlir().unwrap(), compiled.mlir().unwrap());
+    drop(compiled);
+    let rebound = generic
+        .bind(&[LoadValue::Integer(32), LoadValue::Float(0.25)])
+        .unwrap();
+    assert_eq!(rebound.carriers(), [3]);
+    assert_eq!(rebound.generic().parameters(), generic.parameters());
+    assert_eq!(
+        rebound.mlir(IrLevel::Pulse).unwrap(),
+        fresh.mlir(IrLevel::Pulse).unwrap()
+    );
+    assert_eq!(original.duration_cycles().unwrap(), 20);
+    assert_eq!(rebound.duration_cycles().unwrap(), 32);
+    assert_eq!(
+        original.bind(&[]).unwrap().mlir(IrLevel::Pulse).unwrap(),
+        original.mlir(IrLevel::Pulse).unwrap()
+    );
+    assert_eq!(
+        original.bind(&[LoadValue::Float(0.25)]).unwrap_err().kind(),
+        ErrorKind::InvalidType
+    );
+    assert_eq!(
+        generic.bind(&[]).unwrap_err().kind(),
+        ErrorKind::InvalidType
+    );
+    assert_eq!(
+        generic
+            .bind(&[LoadValue::Integer(32), LoadValue::Float(f64::NAN)])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidValue
+    );
+    assert!(
+        original
+            .rebind(&[("amplitude", LoadValue::Float(0.25))])
+            .is_err()
+    );
 }
 
 #[test]
@@ -636,6 +1180,12 @@ fn timing_breaks_report_authored_wait_locations() {
             point.source_line(&program),
             Some(u32::try_from(line + 1).unwrap())
         );
+        let display = point.display_in(&program).to_string();
+        assert!(display.contains(file!()), "{display}");
+        assert!(
+            display.contains(&format!("source_line={},", line + 1)),
+            "{display}"
+        );
     }
 
     let options = LoadOptions {
@@ -651,5 +1201,53 @@ fn timing_breaks_report_authored_wait_locations() {
     for point in &loaded_timing.breaks {
         assert_eq!(point.source_file(&loaded), None);
         assert_eq!(point.source_line(&loaded), None);
+        assert_eq!(point.display_in(&loaded).to_string(), point.to_string());
     }
+}
+
+#[test]
+fn classical_report_keeps_long_unrelated_loops_rolled() {
+    use cudaq_pulse::export::ControllerCall;
+
+    #[kernel]
+    fn feedback(decide: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut drive_line = drive_line(&qudit)?;
+        let mut readout_line = readout_line(&qudit)?;
+        let waveform = square(40, 0.1)?;
+        for _ in 0..20_000 {
+            drive(&mut drive_line, waveform)?;
+        }
+        sync(&mut drive_line, &mut readout_line)?;
+        let measurement = readout(&mut readout_line, waveform)?;
+        let mut pending = submit_classical(
+            decide,
+            &[cudaq_pulse::ClassicalArgument::Measurements(&[measurement])],
+        )?;
+        let reply = wait_classical(&mut pending, None)?;
+        let [ClassicalAnswer::Number(amplitude)] = reply.answers.as_slice() else {
+            unreachable!("decide returns one numeric answer");
+        };
+        drive(&mut drive_line, square(40, amplitude.clone())?)
+    }
+    let target = Target::from_json(TARGET).unwrap();
+    let mut decide = ClassicalFunction::new("decide", 10.0);
+    decide.args = vec![ClassicalType::Bits(1)];
+    decide.results = vec![ClassicalType::F64];
+    let kernel = feedback(&target, &decide).unwrap();
+    let schedule = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    assert!(schedule.events(-1).unwrap().root_events().len() < 20);
+    let report = schedule.classical_report().unwrap();
+    let [entry] = report.as_slice() else {
+        panic!("expected one call outside the loop");
+    };
+    let export = ExportOptions::new("transmon_surface17", &target);
+    let artifact: serde_json::Value =
+        serde_json::from_slice(&schedule.export_emulator(&export, None).unwrap()).unwrap();
+    let expected: ControllerCall = serde_json::from_value(artifact["calls"][0].clone()).unwrap();
+    assert_eq!(entry.call, expected);
+    assert_eq!(entry.dispatch_key, decide.dispatch_key().unwrap());
 }
