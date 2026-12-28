@@ -116,7 +116,10 @@ fn check_active_tones(
     let rolled = pulses.iter().any(|pulse| !pulse.iteration.is_empty());
     if rolled
         || pulses.iter().any(|pulse| {
-            !pulse.conditions.is_empty() || detail.event_segment(pulse.index) != Some(0)
+            !pulse.conditions.is_empty()
+                || detail.event_segment(pulse.index) != Some(0)
+                || pulse.start_cycles.is_none()
+                || pulse.duration_cycles.is_none()
         })
     {
         report
