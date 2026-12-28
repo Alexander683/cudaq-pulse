@@ -26,6 +26,8 @@ pub struct LocatedProblem<'a> {
     /// One-based Unicode character column of the value.
     #[doc = include_str!("../python_links/system/LocatedProblem/column.md")]
     pub column: usize,
+    /// The trimmed source text of the line as it was read.
+    pub source: &'a str,
 }
 
 impl fmt::Display for LocatedProblem<'_> {
@@ -47,6 +49,7 @@ pub struct FileDiagnostics {
     file: PathBuf,
     problems: Vec<Problem>,
     positions: Vec<(usize, usize)>,
+    source_lines: BTreeMap<usize, Box<str>>,
     pub(super) json: Option<serde_json::Error>,
 }
 
@@ -71,6 +74,7 @@ impl FileDiagnostics {
                 file: &self.file,
                 line,
                 column,
+                source: self.source_lines.get(&line).map_or("", Box::as_ref),
             })
     }
 }
@@ -124,10 +128,12 @@ pub(super) fn read(
         }
     };
     let positions = positions(&text, &problems);
+    let source_lines = source_lines(&text, &positions);
     Err(SystemError::FileDefinition(Box::new(FileDiagnostics {
         file: path.into(),
         problems,
         positions,
+        source_lines,
         json: None,
     })))
 }
@@ -204,8 +210,18 @@ fn syntax_error(path: &Path, text: &str, error: serde_json::Error) -> SystemErro
         file: path.into(),
         problems: vec![problem(message, None)],
         positions: vec![position],
+        source_lines: source_lines(text, &[position]),
         json: Some(error),
     }))
+}
+
+fn source_lines(text: &str, positions: &[(usize, usize)]) -> BTreeMap<usize, Box<str>> {
+    let wanted: BTreeSet<_> = positions.iter().map(|&(line, _)| line).collect();
+    text.split('\n')
+        .zip(1..)
+        .filter(|(_, line)| wanted.contains(line))
+        .map(|(source, line)| (line, source.trim().into()))
+        .collect()
 }
 
 const EXPECTING_PROPERTY_NAME: &str = "Expecting property name enclosed in double quotes";
