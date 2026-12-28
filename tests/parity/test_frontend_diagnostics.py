@@ -353,6 +353,26 @@ def test_emulation_host_failure_diagnostic(expected):
 
 
 @pytest.mark.level0
+def test_unsupported_emulation_interoperation_diagnostics():
+    from cudaq_pulse.classical import emulation
+
+    from tests.classical.test_emulation import feedback
+
+    system = pulse.quantum_system("transmon_surface17")
+    lowered = pulse.compile(feedback).lower(system.qudits[0])
+    for name, call in (
+        ("realtime_channel", lambda: emulation.RealtimeChannel("libcudaq-realtime.so")),
+        ("device_call_text", lambda: emulation.device_call_text(lowered)),
+    ):
+        expected = EXPECTED["emulation_interoperation"][name]
+        with pytest.raises(pulse.UnsupportedError) as raised:
+            call()
+        assert type(raised.value).__name__ == expected["kind"]
+        assert getattr(raised.value, "code", None) is None
+        assert str(raised.value) == expected["exact_message"]
+
+
+@pytest.mark.level0
 def test_idle_active_reset_diagnostics_match_python():
     fixture = Path(__file__).with_name("idle_active_reset.json")
     expected = json.loads(fixture.read_text(encoding="utf-8"))

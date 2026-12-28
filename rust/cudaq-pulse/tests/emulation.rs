@@ -13,8 +13,8 @@ use cudaq_pulse::{
     CompileOptions, Error, ErrorKind, IrLevel, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
         CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
-        InProcess, LinkSelector, NumpyEmulationRandom, ServiceTime, Transport, emulate,
-        emulate_with,
+        InProcess, LinkSelector, NumpyEmulationRandom, RealtimeChannel, ServiceTime, Transport,
+        device_call_text, emulate, emulate_with,
     },
     classical::qec::DecoderEndpoint,
     compile,
@@ -197,6 +197,31 @@ fn bounded_wait(reference: &Oracle) -> Scheduled {
         .unwrap()
         .lower(&[])
         .unwrap()
+}
+
+#[test]
+fn unsupported_realtime_and_device_call_interoperation_matches_python() {
+    let scheduled = decoded_feed_forward(&oracle().decoder);
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &expected["emulation_interoperation"];
+    for (name, error) in [
+        (
+            "realtime_channel",
+            RealtimeChannel::new("libcudaq-realtime.so").unwrap_err(),
+        ),
+        (
+            "device_call_text",
+            device_call_text(&scheduled).unwrap_err(),
+        ),
+    ] {
+        assert_eq!(expected[name]["kind"], "UnsupportedError");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.error_code(), None);
+        assert_eq!(error.to_string(), expected[name]["exact_message"]);
+    }
 }
 
 fn check(

@@ -512,6 +512,8 @@ pub enum Error {
     InvalidShotTiming(String),
     /// The schedule cannot be represented in a controller report.
     UnsupportedControllerReport(&'static str),
+    /// An optional capability is unavailable in this frontend.
+    UnsupportedFeature(&'static str),
     /// A string passed to the C API contains an interior NUL byte.
     InteriorNul {
         /// Name of the C API argument containing the NUL byte.
@@ -653,7 +655,9 @@ impl fmt::Display for Error {
             | Self::InvalidBackendResultTiming(reason) => f.write_str(reason),
             Self::BackendResultTiming { message, .. } => f.write_str(message),
             Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
-            Self::UnsupportedControllerReport(reason) => f.write_str(reason),
+            Self::UnsupportedControllerReport(reason) | Self::UnsupportedFeature(reason) => {
+                f.write_str(reason)
+            }
             Self::InteriorNul { argument, position } => {
                 write!(f, "{argument} contains a NUL byte at offset {position}")
             }
@@ -776,7 +780,8 @@ impl Error {
             Self::CpuOnlySimulationModel(_)
             | Self::UnsupportedGateMetrics(_)
             | Self::UnsupportedReadoutCrosstalk { .. }
-            | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
+            | Self::UnsupportedControllerReport(_)
+            | Self::UnsupportedFeature(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
             | Self::InvalidBackendInstructionCounts(_)
             | Self::InvalidBackendResultTiming(_)

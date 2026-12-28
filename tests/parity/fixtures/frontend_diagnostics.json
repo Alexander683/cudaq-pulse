@@ -44,6 +44,16 @@
       "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 5 (0 means success); see the handler's log"
     }
   ],
+  "emulation_interoperation": {
+    "realtime_channel": {
+      "kind": "UnsupportedError",
+      "exact_message": "a channel through the CUDA-Q Realtime host library is not available yet; emulate with InProcess (wire.native handlers run compiled code) or UdpChannel"
+    },
+    "device_call_text": {
+      "kind": "UnsupportedError",
+      "exact_message": "exporting calls as CUDA-Q cc.device_call operations is not available yet; use ScheduledKernel.export_to_emulator(), whose manifest lists every call"
+    }
+  },
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,
