@@ -6,6 +6,7 @@
 
 #include "ContextDialects.h"
 #include "InPlacePool.h"
+#include "Schedule.h"
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/ThreadPool.h"
@@ -127,10 +128,7 @@ private:
 /// texts set_attributes() parsed in it.
 class ContextStore {
 public:
-  /// (policy, rcp's four resource limits or zeros, whether the classical
-  /// calls are checked, whether the frame-changes pass runs).
-  using Options =
-      std::tuple<std::string, int64_t, int64_t, int64_t, int64_t, bool, bool>;
+  using Options = SchedulePipelineOptions;
 
   /// `pool` is the pool `context` runs its passes on (CompileThreads).
   explicit ContextStore(
