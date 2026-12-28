@@ -315,6 +315,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::DEFAULT_PASSES;
     let _ = cudaq_pulse::compiler::IdleWindow::cycles;
     let _ = cudaq_pulse::compiler::IdleWindow::rounds;
+    let _ = cudaq_pulse::compiler::IdleWindowStatus::EmptyFill;
     let _ = cudaq_pulse::compiler::Scheduled::classical_manifest;
     let _ = cudaq_pulse::compiler::Scheduled::clocks;
     let _ = cudaq_pulse::compiler::Scheduled::controller_usage_with_costs;

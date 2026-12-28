@@ -621,7 +621,9 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._errors._CoarseStepWarning" = { status = "done", rust = "cudaq_pulse::simulation::CoarseStepWarning", test = "rust/cudaq-pulse/tests/coarse_step_warnings.rs::explicit_neutral_atom_coarse_step_warning_matches_python", milestone = "M16" }
 "cudaq_pulse._errors._DressedLayoutWarning" = { status = "pending" }
 "cudaq_pulse._errors._SpecializationWarning" = { status = "done", rust = "cudaq_pulse::SpecializationWarning", test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::explicit_specialization_warning_matches_python_text_and_reports_its_rust_location", milestone = "M16" }
-"cudaq_pulse._idle._EmptyFillError" = { status = "pending" }
+# The wait-only fill takes Python's caught empty-fill path and retains the same window report.
+# Hosted comparison: https://github.com/NVIDIA/cudaq-pulse/actions/runs/52216387809/job/161471863524
+"cudaq_pulse._idle._EmptyFillError" = { status = "done", rust = "cudaq_pulse::compiler::IdleWindowStatus::EmptyFill", test = "rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python", rust_kind = "value" }
 "cudaq_pulse._idle._LaneGapError" = { status = "pending" }
 "cudaq_pulse._idle_fills.LeftAloneError" = { status = "pending" }
 "cudaq_pulse._idle_fills._LaneGapError" = { status = "pending" }

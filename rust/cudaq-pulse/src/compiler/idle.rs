@@ -203,6 +203,7 @@ pub enum IdleWindowStatus {
     /// The rule excludes idle time after the carrier's last operation.
     Trailing,
     /// The callback produced no drives or readouts.
+    #[doc = include_str!("../python_links/compiler/IdleWindowStatus/EmptyFill.md")]
     EmptyFill,
     /// The readout fill does not fit in the available window.
     ReadoutDoesNotFit,

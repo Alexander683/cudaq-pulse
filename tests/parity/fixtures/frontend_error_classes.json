@@ -162,7 +162,13 @@
     ]
   },
   "cudaq_pulse._idle._EmptyFillError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::compiler::IdleWindowStatus::EmptyFill",
+        "test": "rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python"
+      }
+    ]
   },
   "cudaq_pulse._idle._LaneGapError": {
     "status": "pending"
