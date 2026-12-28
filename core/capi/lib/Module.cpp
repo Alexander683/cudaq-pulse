@@ -9,6 +9,7 @@
 
 #include "AbiSize.h"
 #include "CheckedArithmetic.h"
+#include "ContextDialects.h"
 #include "Contexts.h"
 #include "ControlSystemAttributes.h"
 #include "ControllerExport.h"
@@ -190,14 +191,15 @@ exportMetadata(mlir::ModuleOp module, const char *systemName,
 }
 
 cqp_module derivedModule(cqp_module_s &source,
-                         mlir::OwningOpRef<mlir::ModuleOp> module) {
+                         mlir::OwningOpRef<mlir::ModuleOp> module,
+                         std::shared_ptr<mlir::MLIRContext> context = {}) {
   DecodedModule decoded;
   decoded.module = std::move(module);
   decoded.runTime = source.decoded.runTime;
   decoded.loops = source.decoded.loops;
   decoded.kernelCalls = source.decoded.kernelCalls;
-  auto result =
-      std::make_unique<cqp_module_s>(source.context, std::move(decoded));
+  auto result = std::make_unique<cqp_module_s>(
+      context ? std::move(context) : source.context, std::move(decoded));
   result->readBytes = source.readBytes;
   result->pendingDefinitions = source.pendingDefinitions;
   result->rewrites = source.rewrites;
@@ -384,10 +386,9 @@ void insertIdleWait(mlir::Block &block, pulse::GetDriveLineOp root,
     use->set(updated);
 }
 
-void insertIdleDrive(mlir::Block &block, pulse::GetDriveLineOp root,
+void insertIdleDrive(mlir::Block &block, mlir::Value line, mlir::Value tone,
                      pulse::DriveOp donor, int64_t start, int64_t end) {
   const IdleLineTimes times(block);
-  mlir::Value line = root.getLine();
   mlir::OpOperand *lineUse = nextIdleUse(line);
   pulse::WaitOp split;
   while (lineUse) {
@@ -407,8 +408,9 @@ void insertIdleDrive(mlir::Block &block, pulse::GetDriveLineOp root,
   }
 
   auto *anchor = lineUse ? lineUse->getOwner() : block.getTerminator();
-  mlir::Value tone = root.getTone();
-  auto *toneUse = nextIdleUse(tone);
+  if (tone && !tone.getDefiningOp()->isBeforeInBlock(anchor))
+    tone = {};
+  auto *toneUse = tone ? nextIdleUse(tone) : nullptr;
   while (toneUse && toneUse->getOwner()->isBeforeInBlock(anchor)) {
     if (times(toneUse->getOwner()).first > start)
       throw Unsupported(
@@ -423,6 +425,14 @@ void insertIdleDrive(mlir::Block &block, pulse::GetDriveLineOp root,
   if (split)
     line = idleWait(builder, split, line, times(anchor).first, start);
   mlir::IRMapping map;
+  if (!tone) {
+    auto source = donor.getTone().getDefiningOp<pulse::ToneOp>();
+    if (!source)
+      throw Unsupported("an idle pump needs a native coupling tone");
+    for (auto operand : source->getOperands())
+      cloneIdleWaveform(builder, map, operand);
+    tone = builder.clone(*source, map)->getResult(0);
+  }
   cloneIdleWaveform(builder, map, donor.getPulse());
   map.map(donor.getLine(), line);
   map.map(donor.getTone(), tone);
@@ -438,6 +448,211 @@ void insertIdleDrive(mlir::Block &block, pulse::GetDriveLineOp root,
     split.erase();
   } else if (lineUse) {
     lineUse->set(drive.getUpdatedLine());
+  }
+}
+
+using IdleCouplingPair = std::array<int64_t, 2>;
+
+int64_t idleCarrier(mlir::Value qudit) {
+  auto allocated = qudit.getDefiningOp<pulse::QuditAllocOp>();
+  return allocated ? allocated.getQuditAttr().getInt() : -1;
+}
+
+IdleCouplingPair idleCouplingPair(pulse::GetCouplingLineOp line) {
+  auto qudits = line.getQudits();
+  if (qudits.size() != 2)
+    throw Unsupported("an idle pump needs a two-qudit coupling line");
+  IdleCouplingPair pair{idleCarrier(qudits[0]), idleCarrier(qudits[1])};
+  if (pair[0] < 0 || pair[1] < 0)
+    throw Unsupported("an idle pump needs static coupling-line qudits");
+  if (pair[1] < pair[0])
+    std::swap(pair[0], pair[1]);
+  return pair;
+}
+
+mlir::Operation *idleResourceRoot(mlir::Value value) {
+  while (auto previous = pulse::linearPredecessor(value))
+    value = previous;
+  return value.getDefiningOp();
+}
+
+bool onIdlePumpCarrier(mlir::Operation *root, IdleCouplingPair pair) {
+  if (!root)
+    return false;
+  return llvm::any_of(root->getOperands(), [&](mlir::Value value) {
+    const auto carrier = idleCarrier(value);
+    return carrier == pair[0] || carrier == pair[1];
+  });
+}
+
+mlir::Value idlePumpRoot(mlir::Block &block, mlir::Operation *source) {
+  auto coupling = mlir::dyn_cast<pulse::GetCouplingLineOp>(source);
+  std::optional<IdleCouplingPair> pair;
+  if (coupling)
+    pair = idleCouplingPair(coupling);
+  mlir::Value found;
+  for (auto &op : block) {
+    bool matches = false;
+    if (pair) {
+      if (auto line = mlir::dyn_cast<pulse::GetCouplingLineOp>(op))
+        matches =
+            line.getQudits().size() == 2 && idleCouplingPair(line) == *pair;
+    } else if (auto line = mlir::dyn_cast<pulse::GetDriveLineOp>(op)) {
+      matches =
+          line.getOthers().empty() &&
+          idleCarrier(line.getQudit()) == idleCarrier(source->getOperand(0));
+    }
+    if (!matches)
+      continue;
+    if (found)
+      throw Unsupported("an idle pump needs one root for each line");
+    found = op.getResult(0);
+  }
+  if (found)
+    return found;
+
+  mlir::OpBuilder builder(block.getTerminator());
+  mlir::IRMapping map;
+  for (auto qudit : source->getOperands()) {
+    const auto carrier = idleCarrier(qudit);
+    pulse::QuditAllocOp found;
+    for (auto alloc : block.getOps<pulse::QuditAllocOp>())
+      if (alloc.getQuditAttr().getInt() == carrier) {
+        found = alloc;
+        break;
+      }
+    if (!found)
+      found = mlir::cast<pulse::QuditAllocOp>(
+          builder.clone(*qudit.getDefiningOp()));
+    map.map(qudit, found->getResult(0));
+  }
+  return builder.clone(*source, map)->getResult(0);
+}
+
+mlir::Value idlePumpTone(mlir::Block &block, pulse::ToneOp source) {
+  auto sameConstant = [](mlir::Value a, mlir::Value b) {
+    auto left = a.getDefiningOp<mlir::arith::ConstantOp>();
+    auto right = b.getDefiningOp<mlir::arith::ConstantOp>();
+    return left && right && left.getValue() == right.getValue();
+  };
+  for (auto tone : block.getOps<pulse::ToneOp>())
+    if (tone->getAttr(pulse::kCouplingToneAttr) ==
+            source->getAttr(pulse::kCouplingToneAttr) &&
+        sameConstant(tone.getFrequencyHz(), source.getFrequencyHz()) &&
+        sameConstant(tone.getPhaseRad(), source.getPhaseRad()))
+      return tone.getTone();
+  return {};
+}
+
+void extendIdlePumpFrequencies(mlir::ModuleOp base, mlir::ModuleOp donor,
+                               IdleCouplingPair pair) {
+  auto existing =
+      base->getAttrOfType<pulse::QuantumSystemAttr>(pulse::kQuantumSystemAttr);
+  auto supplied =
+      donor->getAttrOfType<pulse::QuantumSystemAttr>(pulse::kQuantumSystemAttr);
+  if (!existing || !existing.getQuditFrequencyHz() || !supplied ||
+      !supplied.getQuditFrequencyHz())
+    throw InvalidValue("an idle pump needs its two carrier frequencies");
+  auto before = existing.getQuditFrequencyHz().asArrayRef();
+  auto from = supplied.getQuditFrequencyHz().asArrayRef();
+  const auto count = static_cast<size_t>(pair[1]) + 1;
+  if (from.size() < count)
+    throw InvalidValue("an idle pump has no frequency for one of its carriers");
+  for (auto qudit : pair)
+    if (static_cast<size_t>(qudit) < before.size() &&
+        before[qudit] != from[qudit])
+      throw InvalidValue(
+          "an idle pump's carrier frequency differs from the program");
+  if (before.size() >= count)
+    return;
+  llvm::SmallVector<double> frequencies(before);
+  llvm::append_range(frequencies,
+                     from.slice(before.size(), count - before.size()));
+  auto *context = base.getContext();
+  base->setAttr(
+      "pulse.qudit_count",
+      mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), count));
+  base->setAttr(pulse::kQuantumSystemAttr,
+                pulse::QuantumSystemAttr::get(
+                    context, mlir::DenseF64ArrayAttr::get(context, frequencies),
+                    existing.getLevelCounts(), existing.getAnharmonicityHz(),
+                    existing.getT1Ns(), existing.getT2Ns(),
+                    existing.getDriveScaleRadPerNs(),
+                    existing.getStaticTerms()));
+}
+
+void placeIdlePump(mlir::ModuleOp base, mlir::Block &block, mlir::Block &donor,
+                   const cqp_idle_fill &fill) {
+  std::optional<IdleCouplingPair> pair;
+  llvm::SmallVector<pulse::DriveOp> drives;
+  for (auto &op : donor) {
+    if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op)) {
+      drives.push_back(drive);
+      auto *root = idleResourceRoot(drive.getLine());
+      if (auto coupling =
+              mlir::dyn_cast_or_null<pulse::GetCouplingLineOp>(root)) {
+        auto members = idleCouplingPair(coupling);
+        if ((pair && *pair != members) ||
+            (fill.qudit != members[0] && fill.qudit != members[1]))
+          throw Unsupported("an idle pump must reach its selected qudit on one "
+                            "coupling line");
+        pair = members;
+      }
+    } else if (!mlir::isPure(&op) &&
+               !mlir::isa<pulse::ToneOp, mlir::func::ReturnOp>(op)) {
+      throw Unsupported("an idle pump may contain only fixed drives");
+    }
+  }
+  if (!pair)
+    throw Unsupported("an idle pump has no coupling-line drive");
+
+  // Check both carriers before inserting any of this donor's simultaneous
+  // drives.
+  const IdleLineTimes times(block);
+  for (auto &op : block) {
+    if (!mlir::isa<pulse::DriveOp, pulse::DriveBasebandOp, pulse::ReadoutOp,
+                   pulse::ProbeOp>(op))
+      continue;
+    const auto [start, end] = times(&op);
+    if (start < fill.end_cycles && fill.start_cycles < end &&
+        onIdlePumpCarrier(idleResourceRoot(op.getOperand(0)), *pair))
+      throw InvalidValue(
+          "an idle pump carrier is busy during its available window");
+  }
+
+  base->setAttr(pulse::kCouplingLinesAttr,
+                mlir::UnitAttr::get(base.getContext()));
+  extendIdlePumpFrequencies(
+      base, donor.getParentOp()->getParentOfType<mlir::ModuleOp>(), *pair);
+  for (auto drive : drives) {
+    auto *root = idleResourceRoot(drive.getLine());
+    auto quditLine = mlir::dyn_cast_or_null<pulse::GetDriveLineOp>(root);
+    auto coupledLine = mlir::dyn_cast_or_null<pulse::GetCouplingLineOp>(root);
+    auto *toneRoot = idleResourceRoot(drive.getTone());
+    if (!onIdlePumpCarrier(root, *pair) ||
+        (quditLine && (!quditLine.getOthers().empty() || toneRoot != root)) ||
+        (!quditLine && !coupledLine))
+      throw Unsupported("an idle pump needs the native tones of its own lines");
+    const auto offset = pulse::startCycles(drive);
+    const auto duration = pulse::durationCycles(drive);
+    const auto start =
+        offset ? checkedAdd(fill.start_cycles, *offset) : std::nullopt;
+    const auto end =
+        start && duration ? checkedAdd(*start, *duration) : std::nullopt;
+    if (!offset || *offset < 0 || !start || !duration || *duration <= 0 ||
+        !end || *end > fill.end_cycles)
+      throw InvalidValue("an idle pump drive is outside its available window");
+    auto line = idlePumpRoot(block, root);
+    mlir::Value tone;
+    if (coupledLine) {
+      auto source = mlir::dyn_cast_or_null<pulse::ToneOp>(toneRoot);
+      if (!source || !source->hasAttr(pulse::kCouplingToneAttr))
+        throw Unsupported("an idle pump needs a native coupling tone");
+      tone = idlePumpTone(block, source);
+    } else {
+      tone = line.getDefiningOp<pulse::GetDriveLineOp>().getTone();
+    }
+    insertIdleDrive(block, line, tone, drive, *start, *end);
   }
 }
 
@@ -504,11 +719,6 @@ void resumeIdleLine(mlir::OpBuilder &builder, const IdleLineTimes &times,
   } else if (cut.next) {
     cut.next->set(result);
   }
-}
-
-int64_t idleCarrier(mlir::Value qudit) {
-  auto allocated = qudit.getDefiningOp<pulse::QuditAllocOp>();
-  return allocated ? allocated.getQuditAttr().getInt() : -1;
 }
 
 struct IdleResourceCut {
@@ -982,7 +1192,7 @@ void placeIdleReset(mlir::func::FuncOp main, mlir::func::FuncOp donor,
 
 bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
                    const cqp_idle_fill &fill, bool authoredBranches,
-                   bool &sends) {
+                   bool &sends, bool &pumps) {
   if (!fill.bytecode || !fill.bytecode_size || fill.start_cycles < 0 ||
       fill.end_cycles <= fill.start_cycles)
     throw InvalidValue(
@@ -1011,6 +1221,11 @@ bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
         "a drive-only idle fill needs a schedule without branches");
   flatIdleMain(*donor);
   auto &block = main.getBody().front();
+  if (pulse::saysCouplingLines(*donor)) {
+    placeIdlePump(base, block, source, fill);
+    pumps = true;
+    return false;
+  }
   auto carrier = [](pulse::GetDriveLineOp line) -> int64_t {
     auto allocated = line.getQudit().getDefiningOp<pulse::QuditAllocOp>();
     return allocated ? allocated.getQuditAttr().getInt() : -1;
@@ -1072,7 +1287,8 @@ bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
         insertIdleWait(block, root, wait, *start, *end);
       lines[wait.getUpdatedLine()] = fetch;
     } else {
-      insertIdleDrive(block, root, drive, *start, *end);
+      insertIdleDrive(block, root.getLine(), root.getTone(), drive, *start,
+                      *end);
       lines[drive.getUpdatedLine()] = fetch;
       tones[drive.getUpdatedTone()] = fetch;
     }
@@ -2116,8 +2332,23 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
       ordered.push_back(&fill);
     }
     std::lock_guard guard(handle.mutex);
+    auto context = handle.context;
+    if (!pulse::holdsCouplingLines(*context) &&
+        llvm::any_of(ordered, [](const cqp_idle_fill *fill) {
+          return fill->bytecode && writtenWithCouplingLines(
+                                       {fill->bytecode, fill->bytecode_size});
+        })) {
+      context = context->getLoadedDialect<simulation::SimulationDialect>()
+                    ? SimulationContextPool::acquire(0)
+                    : SharedContextPool::acquireCoupled();
+    }
     auto candidate =
-        mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
+        context == handle.context
+            ? mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone())
+            : loader::read(context.get(),
+                           writeModuleBytecode(*handle.decoded.module,
+                                               kBytecodeProducer),
+                           false);
     auto main = idleMain(*candidate);
     bool authoredBranches = false;
     main.walk([&](mlir::Operation *op) {
@@ -2134,12 +2365,15 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
                      [](const auto *a, const auto *b) {
                        return a->start_cycles > b->start_cycles;
                      });
-    bool reads = false, sends = false;
+    bool reads = false, sends = false, pumps = false;
     for (const auto *fill : ordered)
-      reads |= placeIdleFill(*candidate, main, *fill, authoredBranches, sends);
+      reads |= placeIdleFill(*candidate, main, *fill, authoredBranches, sends,
+                             pumps);
+    if (pumps)
+      followCouplingTones(*candidate);
     if (reads)
       numberIdleReadouts(main);
-    mlir::PassManager verify(handle.context.get());
+    mlir::PassManager verify(context.get());
     verify.addPass(pulse::createPulseVerifyPass());
     if (sends)
       verify.addPass(
@@ -2156,7 +2390,7 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
         throw InvalidValue(
             "an idle fill changed an authored classical request");
     }
-    result = derivedModule(handle, std::move(candidate));
+    result = derivedModule(handle, std::move(candidate), std::move(context));
     result->decoded.runTime |= sends;
   });
 }

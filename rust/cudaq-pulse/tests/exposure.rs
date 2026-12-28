@@ -13,6 +13,161 @@ use cudaq_pulse::{
 };
 use serde::Deserialize;
 
+#[test]
+fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
+    use cudaq_pulse::{
+        CouplingPump,
+        system::{cat_chain, pump_fill},
+    };
+    use serde_json::Value;
+
+    #[kernel]
+    fn host(busy: bool, continuing: bool) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let other = qudit(2)?;
+        let mut storage_line = drive_line(&storage)?;
+        let mut other_line = drive_line(&other)?;
+        if continuing {
+            let mut coupling = coupling_line(&[storage, buffer])?;
+            let pump = CouplingPump {
+                frequency_hz: 1e9,
+                followers: [(0, 2), (1, -1)],
+            };
+            let tone = coupling_tone(&coupling, pump)?;
+            sync(&mut storage_line, &mut coupling)?;
+            drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
+            shift_phase(tone, 0.25)?;
+            sync(&mut storage_line, &mut coupling)?;
+        }
+        if busy {
+            let mut buffer_line = drive_line(&buffer)?;
+            sync(&mut storage_line, &mut other_line, &mut buffer_line)?;
+            drive(&mut buffer_line, square(32, 0.2)?)?;
+        } else {
+            sync(&mut storage_line, &mut other_line)?;
+        }
+        drive(&mut other_line, square(64, 0.1)?)?;
+        sync(&mut storage_line, &mut other_line)?;
+        if continuing {
+            let mut coupling = coupling_line(&[storage, buffer])?;
+            let pump = CouplingPump {
+                frequency_hz: 1e9,
+                followers: [(0, 2), (1, -1)],
+            };
+            let tone = coupling_tone(&coupling, pump)?;
+            sync(&mut storage_line, &mut coupling)?;
+            drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
+            sync(&mut storage_line, &mut coupling)?;
+        }
+        Ok(())
+    }
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/cat_pump_idle.json")).unwrap();
+    let system = cat_chain(2).unwrap();
+    let target = system.target().unwrap();
+    let fill = pump_fill(&system, 1.0).unwrap();
+    let rule = IdleReplacement {
+        threshold_cycles: 16,
+        qudits: Some(&[0]),
+        leading: true,
+        trailing: true,
+        fill: Some(fill.as_ref()),
+        ..IdleReplacement::default()
+    };
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+    for (name, busy, continuing) in [
+        ("new_resources", false, false),
+        ("busy_buffer", true, false),
+        ("continued_tone", false, true),
+    ] {
+        let kernel = host(&target, busy, continuing).unwrap();
+        let scheduled = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let result = scheduled.replace_idle(&target, &rule).unwrap();
+        let expected = &fixture[name];
+        let windows: Vec<_> = result
+            .windows
+            .iter()
+            .map(|window| {
+                (
+                    window.interval.start_cycles,
+                    window.interval.end_cycles,
+                    window.status == IdleWindowStatus::Filled,
+                )
+            })
+            .collect();
+        assert_eq!(serde_json::json!(windows), expected["windows"], "{name}");
+        if busy {
+            assert_eq!(
+                result.windows[0].status,
+                IdleWindowStatus::OtherCarrierBusy(1)
+            );
+        }
+        assert_eq!(
+            result.schedule.duration_cycles().unwrap(),
+            scheduled.duration_cycles().unwrap()
+        );
+        let detail = result.schedule.detail().unwrap();
+        let mut drives: Vec<Value> = detail
+            .pulses
+            .iter()
+            .filter(|pulse| pulse.kind == PulseKind::Drive)
+            .map(|pulse| {
+                let line = &detail.lines[pulse.line.unwrap()];
+                let waveform = pulse.waveform(&detail).unwrap();
+                let amplitude = waveform.params.as_ref().unwrap()["amplitude"]
+                    .as_ref()
+                    .unwrap();
+                let cudaq_pulse::export::Expression::Scalar(amplitude) = amplitude else {
+                    panic!("the fill retained a symbolic pump amplitude");
+                };
+                let amplitude = match amplitude {
+                    cudaq_pulse::export::Scalar::Float(value) => *value,
+                    cudaq_pulse::export::Scalar::Int(value) => *value as f64,
+                    cudaq_pulse::export::Scalar::Bool(_) => {
+                        panic!("a pump amplitude must be numeric")
+                    }
+                };
+                serde_json::json!([
+                    pulse.start_cycles,
+                    pulse.duration_cycles,
+                    line.role,
+                    pulse.phase_rad,
+                    amplitude,
+                ])
+            })
+            .collect();
+        drives.sort_by(|a, b| {
+            a[0].as_i64()
+                .cmp(&b[0].as_i64())
+                .then_with(|| a[1].as_i64().cmp(&b[1].as_i64()))
+                .then_with(|| a[2].as_str().cmp(&b[2].as_str()))
+                .then_with(|| a[4].as_f64().unwrap().total_cmp(&b[4].as_f64().unwrap()))
+        });
+        let reference = expected["drives"].as_array().unwrap();
+        assert_eq!(drives.len(), reference.len(), "{name}");
+        for (actual, expected) in drives.iter().zip(reference) {
+            assert_eq!(
+                &actual.as_array().unwrap()[..3],
+                &expected.as_array().unwrap()[..3],
+                "{name}"
+            );
+            for field in [3, 4] {
+                let difference =
+                    actual[field].as_f64().unwrap() - expected[field].as_f64().unwrap();
+                assert!(
+                    difference.abs() <= 1e-12,
+                    "{name}: {actual} versus {expected}"
+                );
+            }
+        }
+    }
+}
+
 #[kernel]
 fn reset_host(idle: i64, hold_readout: bool, sync_readout_inside: bool) -> BuildResult<()> {
     let q = qudit(0)?;

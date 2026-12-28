@@ -126,6 +126,33 @@ pub(crate) fn fixed_idle_intervals(
     qudits: Option<&[i64]>,
     for_replacement: bool,
 ) -> Result<Vec<IdleInterval>, Error> {
+    idle_intervals_in(tree, min_cycles, qudits, for_replacement, &[], None)
+}
+
+pub(crate) fn replacement_idle_intervals(
+    tree: &SiteTree,
+    min_cycles: i64,
+    carriers: &[i64],
+    coupling_members: &BTreeMap<usize, Vec<i64>>,
+) -> Result<Vec<IdleInterval>, Error> {
+    idle_intervals_in(
+        tree,
+        min_cycles,
+        None,
+        true,
+        carriers,
+        Some(coupling_members),
+    )
+}
+
+fn idle_intervals_in(
+    tree: &SiteTree,
+    min_cycles: i64,
+    qudits: Option<&[i64]>,
+    for_replacement: bool,
+    extra_carriers: &[i64],
+    coupling_members: Option<&BTreeMap<usize, Vec<i64>>>,
+) -> Result<Vec<IdleInterval>, Error> {
     if min_cycles < 0 {
         return Err(Error::InvalidSimulationInput(
             "an idle threshold cannot be negative".into(),
@@ -143,7 +170,20 @@ pub(crate) fn fixed_idle_intervals(
             "flat idle intervals need a fixed schedule without loops, branches, or moves".into(),
         ));
     }
-    let scan = Scan::read(tree, for_replacement)?;
+    let mut scan = Scan::read(tree, for_replacement)?;
+    for (&index, members) in coupling_members.into_iter().flatten() {
+        let site = &tree.sites[index];
+        let Some(span) = site
+            .start_cycles
+            .zip(site.duration_cycles)
+            .and_then(|(start, duration)| start.checked_add(duration).map(|end| (start, end)))
+        else {
+            continue;
+        };
+        for &qudit in members {
+            scan.add_busy(Some(qudit), SiteLineRole::Coupling, span, &[], &[]);
+        }
+    }
     let mut intervals = Vec::new();
     let selected = tree
         .lines
@@ -154,13 +194,17 @@ pub(crate) fn fixed_idle_intervals(
                     && qudits.is_none_or(|qudits| qudits.contains(&qudit))
             })
         })
+        .chain(extra_carriers.iter().copied())
         .collect::<BTreeSet<_>>();
 
     for qudit in selected {
         // Every arm can execute. A replacement in an authored conditional
         // schedule needs a window outside the union of all possible activity.
-        let mut spans = scan.busy[&qudit]
-            .iter()
+        let mut spans = scan
+            .busy
+            .get(&qudit)
+            .into_iter()
+            .flatten()
             .map(|busy| busy.span)
             .collect::<Vec<_>>();
         spans.sort_unstable();

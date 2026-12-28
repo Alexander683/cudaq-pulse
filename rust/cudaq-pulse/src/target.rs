@@ -353,6 +353,14 @@ impl Target {
             .expect("validated target coupling lines")
     }
 
+    pub(crate) fn export_coupling_pair(&self, pair: [i64; 2]) -> Option<&Value> {
+        self.export_coupling_lines().iter().find(|line| {
+            line["qudits"].as_array().is_some_and(|members| {
+                members.len() == 2 && members.iter().map(Value::as_i64).eq(pair.map(Some))
+            })
+        })
+    }
+
     pub(crate) fn processor_dispatch_key(&self, link: u32, function: &str) -> Option<u32> {
         let row = self.export_control_system()["links"]
             .as_array()?

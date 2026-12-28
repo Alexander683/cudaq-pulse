@@ -18,7 +18,7 @@ use super::{
 use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
     SiteLineRole, SiteTree, Target,
-    exposure::{IdleInterval, fixed_idle_intervals},
+    exposure::{IdleInterval, fixed_idle_intervals, replacement_idle_intervals},
     formatting::{PythonOption, PythonString},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
@@ -637,6 +637,7 @@ struct RecordedFill {
     sites: usize,
     pulses: usize,
     readout: bool,
+    coupling: bool,
     other_qudits: BTreeSet<i64>,
     readout_qudits: BTreeSet<i64>,
 }
@@ -728,7 +729,7 @@ impl Scheduled {
             ));
         }
         let duration = self.duration_cycles()?;
-        let authored = self.module.site_tree()?;
+        let (authored, coupling_members) = self.module.sites_with_coupling_members()?;
         if staggered.is_none()
             && rules.iter().all(|rule| rule.fill.is_none())
             && authored
@@ -746,7 +747,17 @@ impl Scheduled {
             .sites
             .iter()
             .any(|site| matches!(site.kind, SiteKind::Branch { .. }));
-        let intervals = fixed_idle_intervals(&authored, min_cycles, None, true)?;
+        let intervals = replacement_idle_intervals(
+            &authored,
+            min_cycles,
+            target.carrier_ids(),
+            &coupling_members,
+        )?;
+        let drive_carriers: BTreeSet<_> = authored
+            .lines
+            .iter()
+            .filter_map(|line| line.carrier.filter(|_| line.role == SiteLineRole::Drive))
+            .collect();
         let colours = staggered
             .map(|(system, staggered)| {
                 let allowed = authored
@@ -766,11 +777,10 @@ impl Scheduled {
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
         let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
-        for span in intervals
-            .iter()
-            .copied()
-            .filter(|span| qudits.is_none_or(|carriers| carriers.contains(&span.qudit)))
-        {
+        for span in intervals.iter().copied().filter(|span| {
+            drive_carriers.contains(&span.qudit)
+                && qudits.is_none_or(|carriers| carriers.contains(&span.qudit))
+        }) {
             let rule = by_qudit.get(&span.qudit).copied().unwrap_or(first);
             let colour = colours.as_ref().map(|colours| IdleColour {
                 index: colours.carriers[&span.qudit],
@@ -838,6 +848,7 @@ impl Scheduled {
                         fill,
                         &intervals,
                         &syncs,
+                        &drive_carriers,
                         &mut claims,
                     ) {
                         status = IdleWindowStatus::OtherCarrierBusy(busy);
@@ -985,9 +996,10 @@ impl Scheduled {
         let replaced = schedule.module.site_tree()?;
         let added_sites = fills.iter().map(|fill| fill.sites).sum();
         let added_pulses = fills.iter().map(|fill| fill.pulses).sum();
+        let coupling = fills.iter().any(|fill| fill.coupling);
         if schedule.duration_cycles()? != duration
-            || !authored_stays(authored, &replaced, added_sites)
-            || !pulses_stay(&self.detail()?, &schedule.detail()?, added_pulses)
+            || !authored_stays(authored, &replaced, added_sites, coupling)
+            || !pulses_stay(&self.detail()?, &schedule.detail()?, added_pulses, coupling)
         {
             return Err(IdleReplacementError::InvalidFill(
                 "an idle fill changed the authored schedule",
@@ -1016,10 +1028,14 @@ fn claim_fill_lines(
     fill: &RecordedFill,
     available: &[IdleInterval],
     syncs: &LineSyncs,
+    drive_carriers: &BTreeSet<i64>,
     claims: &mut BTreeMap<i64, Vec<(usize, IdleInterval)>>,
 ) -> Result<(), i64> {
     let mut companions = Vec::with_capacity(fill.other_qudits.len());
     for &qudit in &fill.other_qudits {
+        if !fill.coupling && !drive_carriers.contains(&qudit) {
+            return Err(qudit);
+        }
         let start = available
             .partition_point(|span| (span.qudit, span.end_cycles) <= (qudit, anchor.start_cycles));
         let Some(mut span) = available.get(start).copied().filter(|span| {
@@ -1223,11 +1239,13 @@ fn record(
         ..Default::default()
     };
     let donor = compile(&kernel, &options)?.lower(&[])?;
-    let tree = donor.module.site_tree()?;
-    let reads_out = tree
-        .sites
-        .iter()
-        .any(|site| matches!(site.operation.as_str(), "readout" | "pulse.readout"));
+    let (tree, coupling_members) = donor.module.sites_with_coupling_members()?;
+    let reads_out = tree.sites.iter().any(|site| {
+        matches!(site.operation.as_str(), "readout" | "pulse.readout")
+            && site
+                .line
+                .is_some_and(|line| tree.lines[line].role == SiteLineRole::Readout)
+    });
     if reads_out && let Some(fetches) = fetches {
         fetches.validate(&kernel)?;
     }
@@ -1260,6 +1278,7 @@ fn record(
     let mut readouts = 0;
     let mut carriers = BTreeSet::new();
     let mut readout_qudits = BTreeSet::new();
+    let mut coupling_pair = None;
     if reads_out {
         for line in &tree.lines {
             match (line.role, line.carrier) {
@@ -1277,7 +1296,7 @@ fn record(
             }
         }
     }
-    for site in &tree.sites {
+    for (index, site) in tree.sites.iter().enumerate() {
         let operation = site
             .operation
             .strip_prefix("pulse.")
@@ -1304,12 +1323,39 @@ fn record(
                 readouts += 1;
             }
             (SiteLineRole::Readout, Some(_), "wait") if reads_out => {}
+            (SiteLineRole::Coupling, _, "drive") if !reads_out => {
+                let Some([a, b]) = coupling_members.get(&index).map(Vec::as_slice) else {
+                    return Err(IdleReplacementError::InvalidFill(
+                        "an idle pump needs two static coupling-line qudits",
+                    ));
+                };
+                let pair = [(*a).min(*b), (*a).max(*b)];
+                if !pair.contains(&carrier) || coupling_pair.is_some_and(|other| other != pair) {
+                    return Err(IdleReplacementError::InvalidFill(
+                        "an idle pump must drive one coupling line that reaches its selected qudit",
+                    ));
+                }
+                coupling_pair = Some(pair);
+                carriers.extend(pair);
+                drives += 1;
+            }
             _ => {
                 return Err(IdleReplacementError::InvalidFill(
                     "idle fills support fixed drive-line pulses and waits",
                 ));
             }
         }
+    }
+    if let Some(pair) = coupling_pair
+        && (carriers.iter().any(|qudit| !pair.contains(qudit))
+            || tree
+                .sites
+                .iter()
+                .any(|site| matches!(site.operation.as_str(), "wait" | "pulse.wait")))
+    {
+        return Err(IdleReplacementError::InvalidFill(
+            "an idle pump needs fixed drives on its two carriers",
+        ));
     }
     if !carriers.remove(&carrier) && (reads_out || !carriers.is_empty()) {
         return Err(IdleReplacementError::InvalidFill(
@@ -1327,7 +1373,7 @@ fn record(
                 .iter()
                 .map(|&qudit| (qudit, LineRole::Readout)),
         );
-    let grid = common_fill_grid(target, lines)?;
+    let grid = common_fill_grid(target, lines, coupling_pair)?;
     let slack = length - fill_duration;
     let extra = match align {
         IdleAlign::Start => 0,
@@ -1349,6 +1395,7 @@ fn record(
             sites,
             pulses: drives + readouts,
             readout: reads_out,
+            coupling: coupling_pair.is_some(),
             other_qudits: carriers,
             readout_qudits,
         }),
@@ -1359,15 +1406,36 @@ fn record(
 fn common_fill_grid(
     target: &Target,
     lines: impl Iterator<Item = (i64, LineRole)>,
+    coupling: Option<[i64; 2]>,
 ) -> IdleResult<i64> {
     let invalid = || {
         IdleReplacementError::InvalidFill("the fill line grid is outside the program cycle range")
     };
     let mut grid = 1_u64;
-    for (carrier, role) in lines {
-        let stride = target
-            .line_grid(carrier, role)
-            .map_or(1, |line| line.grid_cycles.max(1));
+    let coupling_grid = coupling
+        .and_then(|pair| target.export_coupling_pair(pair))
+        .map(|line| {
+            line["grid_cycles"]
+                .as_u64()
+                .filter(|&grid| grid != 0)
+                .unwrap_or_else(|| {
+                    line["controller"]
+                        .as_u64()
+                        .and_then(|owner| {
+                            target.export_control_system()["controllers"].get(owner as usize)
+                        })
+                        .and_then(|controller| controller["grid_cycles"].as_u64())
+                        .unwrap_or(1)
+                })
+        });
+    let grids = lines
+        .map(|(carrier, role)| {
+            target
+                .line_grid(carrier, role)
+                .map_or(1, |line| line.grid_cycles.max(1))
+        })
+        .chain(coupling_grid);
+    for stride in grids {
         let (mut a, mut b) = (grid, stride);
         while b != 0 {
             (a, b) = (b, a % b);
@@ -1377,7 +1445,7 @@ fn common_fill_grid(
     i64::try_from(grid).map_err(|_| invalid())
 }
 
-fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize) -> bool {
+fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize, coupling: bool) -> bool {
     let authored = |operation: &str| !matches!(operation, "wait" | "pulse.wait");
     let original = before.sites.iter().filter(|site| authored(&site.operation));
     let updated: Vec<_> = after
@@ -1389,6 +1457,13 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize) -> bo
         return false;
     }
     let mut updated = updated.into_iter();
+    let same_line = |old: Option<usize>, new: Option<usize>| {
+        if coupling {
+            old.map(|index| &before.lines[index]) == new.map(|index| &after.lines[index])
+        } else {
+            old == new
+        }
+    };
     original.into_iter().all(|old| {
         updated.by_ref().any(|new| {
             let same_kind = match (&old.kind, &new.kind) {
@@ -1399,12 +1474,16 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize) -> bo
                     },
                     SiteKind::Branch { then_arm, else_arm },
                 ) => first.len() == then_arm.len() && second.len() == else_arm.len(),
+                (SiteKind::Sync(old), SiteKind::Sync(new)) if coupling => {
+                    old.len() == new.len()
+                        && old.iter().zip(new).all(|(&old, &new)| same_line(old, new))
+                }
                 _ => new.kind == old.kind,
             };
             same_kind
                 && new.operation == old.operation
-                && new.line == old.line
-                && new.tone == old.tone
+                && same_line(old.line, new.line)
+                && same_line(old.tone, new.tone)
                 && new.start_cycles == old.start_cycles
                 && new.duration_cycles == old.duration_cycles
                 && new.number == old.number
@@ -1412,11 +1491,13 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize) -> bo
     })
 }
 
-fn pulses_stay(before: &Detail, after: &Detail, added_pulses: usize) -> bool {
+fn pulses_stay(before: &Detail, after: &Detail, added_pulses: usize, coupling: bool) -> bool {
     fn shape<'a>(detail: &'a Detail, pulse: &Pulse) -> Option<&'a crate::export::Waveform> {
         pulse.waveform.and_then(|index| detail.waveform(index))
     }
-    if before.lines != after.lines || before.pulses.len() + added_pulses != after.pulses.len() {
+    if (!coupling && before.lines != after.lines)
+        || before.pulses.len() + added_pulses != after.pulses.len()
+    {
         return false;
     }
     let mut updated = after.pulses.iter();
@@ -1424,7 +1505,12 @@ fn pulses_stay(before: &Detail, after: &Detail, added_pulses: usize) -> bool {
         updated.by_ref().any(|new| {
             old.kind == new.kind
                 && old.qudit == new.qudit
-                && old.line == new.line
+                && if coupling {
+                    old.line.map(|index| &before.lines[index])
+                        == new.line.map(|index| &after.lines[index])
+                } else {
+                    old.line == new.line
+                }
                 && old.start_cycles == new.start_cycles
                 && old.duration_cycles == new.duration_cycles
                 && old.frequency_hz == new.frequency_hz
