@@ -1753,6 +1753,36 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
 #endif
     });
   };
+  auto checkOperation = [&](mlir::Operation &op) {
+    for (mlir::Value operand : op.getOperands())
+      if (isTimedType(operand.getType()) && !inside(operand)) {
+        if (!mlir::isa<pulse::MeasurementType>(operand.getType()))
+          return false;
+        outside = true;
+      }
+    return llvm::none_of(op.getResults(), [&](mlir::Value result) {
+      return isLineType(result.getType()) && !reachesYield(result);
+    });
+  };
+  // A nested loop may be visited several times while finding the fixed
+  // point of its roots. Its operand scopes and line uses are already fixed.
+  if (!directed) {
+    auto checked = loop.getBody()->walk<mlir::WalkOrder::PreOrder>(
+        [&](mlir::Operation *op) {
+          if (op->hasTrait<mlir::OpTrait::IsTerminator>())
+            return mlir::WalkResult::advance();
+          if (!checkOperation(*op))
+            return mlir::WalkResult::interrupt();
+          if (!op->getNumRegions() ||
+              mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp>(op))
+            return mlir::WalkResult::advance();
+          return op->hasAttr(pulse::kCallProxyAttr)
+                     ? mlir::WalkResult::skip()
+                     : mlir::WalkResult::interrupt();
+        });
+    if (checked.wasInterrupted())
+      return nullptr;
+  }
   // The wrappers of calls in the body: each is placed whole, so it relates
   // the lines and tones it takes as one timed op does.
   llvm::SmallVector<mlir::Operation *, 0> wrappers;
@@ -1808,18 +1838,10 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
   std::function<void(mlir::Block &, const llvm::SmallBitVector &)> visit =
       [&](mlir::Block &block, const llvm::SmallBitVector &ambient) {
         for (mlir::Operation &op : block.without_terminator()) {
-          for (mlir::Value operand : op.getOperands())
-            if (isTimedType(operand.getType()) && !inside(operand)) {
-              if (mlir::isa<pulse::MeasurementType>(operand.getType()))
-                outside = true;
-              else
-                ok = false;
-            }
-          for (mlir::Value result : op.getResults())
-            if (isLineType(result.getType()) && !reachesYield(result))
-              ok = false;
-          if (!ok)
+          if (directed && !checkOperation(op)) {
+            ok = false;
             return;
+          }
           if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
             llvm::SmallVector<llvm::SmallBitVector> state;
             for (mlir::Value init : inner.getInitArgs())
