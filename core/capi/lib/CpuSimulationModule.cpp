@@ -17,7 +17,9 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numbers>
+#include <numeric>
 #include <span>
 
 using namespace cudaq_pulse;
@@ -664,29 +666,45 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
   });
 }
 
+static std::shared_ptr<const cqp_cached_cpu_program>
+prepareTrajectoryProgram(cqp_module module,
+                         const cqp_cpu_program_options *options) {
+  if (!module || !options)
+    throw InvalidValue("CPU trajectory needs its module and options");
+  if (options->size < capi::simulationOptionsRequiredSize ||
+      options->version != CQP_CPU_SIMULATION_VERSION)
+    throw capi::AbiError("unsupported CPU program simulation input layout");
+  if (options->initial_density.size || options->path_count)
+    throw InvalidValue(
+        "CPU trajectory takes a ket and a measurement-free path");
+  const auto prepared = prepareCpuProgram(module, options);
+  if (prepared->attributes.get("qop.eliminated_cat_modes"))
+    throw Unsupported("CPU trajectories require modeled cat buffers");
+  return prepared;
+}
+
+static simulation::DenseMatrix
+trajectoryKet(const simulation::OperatorProgram &program,
+              cqp_span_complex_f64 state) {
+  if (state.size != simulation::cpuTrajectoryDimension(program))
+    throw InvalidValue("the trajectory state does not match the register");
+  simulation::DenseMatrix ket;
+  ket.reserve(state.size);
+  for (const auto &[real, imaginary] : input(state.data, state.size))
+    ket.emplace_back(real, imaginary);
+  return ket;
+}
+
 cqp_status
 cqp_module_evolve_cpu_trajectory(cqp_module module,
                                  const cqp_cpu_program_options *options,
                                  cqp_complex_f64 *state, size_t state_count,
                                  double *threshold, uint64_t *random_state) {
   return capi::protect([&] {
-    if (!module || !options || !state || !threshold || !random_state)
-      throw InvalidValue("CPU trajectory needs its module, options, and state");
-    if (options->size < capi::simulationOptionsRequiredSize ||
-        options->version != CQP_CPU_SIMULATION_VERSION)
-      throw capi::AbiError("unsupported CPU program simulation input layout");
-    if (options->initial_density.size || options->path_count)
-      throw InvalidValue(
-          "CPU trajectory takes a ket and a measurement-free path");
-    const auto prepared = prepareCpuProgram(module, options);
-    if (prepared->attributes.get("qop.eliminated_cat_modes"))
-      throw Unsupported("CPU trajectories require modeled cat buffers");
-    if (state_count != simulation::cpuTrajectoryDimension(prepared->program))
-      throw InvalidValue("the trajectory state does not match the register");
-    simulation::DenseMatrix initial;
-    initial.reserve(state_count);
-    for (const auto &[real, imaginary] : input(state, state_count))
-      initial.emplace_back(real, imaginary);
+    if (!state || !threshold || !random_state)
+      throw InvalidValue("CPU trajectory needs its state and random inputs");
+    const auto prepared = prepareTrajectoryProgram(module, options);
+    const auto initial = trajectoryKet(prepared->program, {state, state_count});
     double next = *threshold;
     auto random = *random_state;
     const auto result = simulation::evolveCpuTrajectory(prepared->program,
@@ -695,5 +713,65 @@ cqp_module_evolve_cpu_trajectory(cqp_module module,
       state[index] = {result[index].real(), result[index].imag()};
     *threshold = next;
     *random_state = random;
+  });
+}
+
+static cqp_cpu_jump_kind
+trajectoryJumpKind(const std::vector<simulation::Factor> &factors) {
+  if (factors.size() != 1)
+    return CQP_CPU_JUMP_OTHER;
+  const auto &[mode, levels, entries] = factors.front();
+  bool hasUpper = false, hasLower = false, hasDiagonal = false;
+  for (int64_t column = 0; column < levels; ++column)
+    for (int64_t row = 0; row < levels; ++row) {
+      const auto offset = 2 * (column * levels + row);
+      if (entries[offset] == 0.0 && entries[offset + 1] == 0.0)
+        continue;
+      hasUpper |= row < column;
+      hasLower |= row > column;
+      hasDiagonal |= row == column;
+    }
+  if (!hasLower && !hasDiagonal)
+    return CQP_CPU_JUMP_DECAY;
+  if (!hasUpper && !hasDiagonal)
+    return CQP_CPU_JUMP_EXCITATION;
+  if (!hasUpper && !hasLower)
+    return CQP_CPU_JUMP_DEPHASING;
+  return CQP_CPU_JUMP_OTHER;
+}
+
+cqp_status cqp_module_cpu_trajectory_first_jumps(
+    cqp_module module, const cqp_cpu_program_options *options,
+    cqp_span_complex_f64 state, cqp_cpu_first_jumps *result) {
+  return capi::protect([&] {
+    if (!result)
+      throw InvalidValue("CPU trajectory needs a first-jump output");
+    if (result->size < sizeof(*result))
+      throw capi::AbiError(
+          "unsupported CPU trajectory first-jump output layout");
+    const auto prepared = prepareTrajectoryProgram(module, options);
+    const auto initial = trajectoryKet(prepared->program, state);
+    const auto norm = std::accumulate(
+        initial.begin(), initial.end(), 0.0,
+        [](double total, auto value) { return total + std::norm(value); });
+    if (!(std::isfinite(norm) && std::abs(norm - 1.0) <= 2e-9))
+      throw InvalidValue("CPU first-jump probabilities need a unit ket");
+    const auto probabilities =
+        simulation::cpuTrajectoryFirstJumps(prepared->program, initial);
+    const size_t bytes = probabilities.size() * sizeof(cqp_cpu_first_jump);
+    auto owner = bytes ? std::make_unique<char[]>(bytes) : nullptr;
+    const auto channels = reinterpret_cast<cqp_cpu_first_jump *>(owner.get());
+    const auto &collapse = std::get<2>(prepared->program);
+    for (size_t index = 0; index < probabilities.size(); ++index) {
+      const auto &factors = std::get<4>(collapse[index]);
+      const int64_t mode =
+          factors.size() == 1 ? std::get<0>(factors.front()) : -1;
+      std::construct_at(channels + index,
+                        cqp_cpu_first_jump{probabilities[index], mode,
+                                           trajectoryJumpKind(factors)});
+    }
+    result->storage = {owner.release(), bytes};
+    result->channels = channels;
+    result->count = probabilities.size();
   });
 }

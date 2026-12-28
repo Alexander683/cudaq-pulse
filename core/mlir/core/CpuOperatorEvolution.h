@@ -39,6 +39,10 @@ DenseMatrix evolveCpuTrajectory(const OperatorProgram &program,
                                 std::span<const Complex> initial,
                                 double &threshold, uint64_t &random);
 
+/// Integrate each first-jump channel's probability from a pure state.
+std::vector<double> cpuTrajectoryFirstJumps(const OperatorProgram &program,
+                                            std::span<const Complex> initial);
+
 /// Logical mode indices of a storage and its eliminated buffer.
 using CatEliminationPair = std::pair<int64_t, int64_t>;
 

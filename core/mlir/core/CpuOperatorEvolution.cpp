@@ -943,21 +943,27 @@ struct TrajectoryCollapse {
   Complex amplitude;
 };
 
-} // namespace
+struct TrajectoryRandom {
+  double threshold;
+  uint64_t state;
+};
 
-DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
-    const OperatorProgram &program, std::span<const Complex> initial,
-    double &threshold, uint64_t &random) {
+DenseMatrix integrateCpuTrajectory(const OperatorProgram &program,
+                                   std::span<const Complex> initial,
+                                   TrajectoryRandom *random,
+                                   std::span<double> firstJumps) {
   const auto &[extents, hamiltonian, collapse, start, end, stepCount,
                integrator] = program;
   const Size dimension = cpuTrajectoryDimension(program);
-  if (initial.size() != dimension || !(threshold > 0.0 && threshold < 1.0))
-    throw InvalidValue(
-        "a trajectory needs a state vector and a threshold in (0, 1)");
+  if (initial.size() != dimension)
+    throw InvalidValue("the trajectory state does not match the register");
   const double norm = squaredNorm(initial);
-  if (!(norm > 0.0 && std::isfinite(norm)) || norm + 1e-12 < threshold)
+  if (!(norm > 0.0 && std::isfinite(norm)))
+    throw InvalidValue("the trajectory needs a finite, nonzero state");
+  if (random && (!(random->threshold > 0.0 && random->threshold < 1.0) ||
+                 norm + 1e-12 < random->threshold))
     throw InvalidValue(
-        "the trajectory state norm is below its next jump threshold");
+        "the trajectory needs a threshold below its state norm and in (0, 1)");
   if (integrator != "rk4")
     throw Unsupported("CPU trajectories require the RK4 integrator");
   if (!std::isfinite(start) || !std::isfinite(end) || end < start ||
@@ -992,28 +998,36 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
   for (auto &slope : slopes)
     slope.resize(dimension);
   auto derivative = [&](std::span<const Complex> input, double time,
-                        std::span<Complex> output) {
+                        double probabilityWeight, std::span<Complex> output) {
     std::ranges::fill(output, Complex{});
     for (const auto &drive : drives) {
       const auto applied = applyTrajectory(drive.op, input, scratch);
       const Complex weight{0.0, -coefficient(drive.term, time)};
       accumulateState(applied, weight * drive.amplitude, output);
     }
-    for (const auto &action : jumps) {
+    for (Size index = 0; index < jumps.size(); ++index) {
+      const auto &action = jumps[index];
       const auto applied = applyTrajectory(action.op, input, scratch);
+      const double strength = std::norm(action.amplitude);
+      if (!firstJumps.empty())
+        firstJumps[index] +=
+            probabilityWeight * strength * squaredNorm(applied);
       const auto normal = applyTrajectory(action.op, applied, scratch, true);
-      accumulateState(normal, -0.5 * std::norm(action.amplitude), output);
+      accumulateState(normal, -0.5 * strength, output);
     }
   };
   auto advance = [&](double time, double length) {
     const auto points = stepTimes(time, length, 0);
-    derivative(state, points[0], slopes[0]);
+    const double weight = length / 6.0;
+    derivative(state, points[0], weight, slopes[0]);
     for (Size stage = 1; stage < slopes.size(); ++stage) {
-      const double distance = stage < 3 ? length * 0.5 : length;
+      const bool midpoint = stage < 3;
+      const double distance = midpoint ? length * 0.5 : length;
       for (Size index = 0; index < dimension; ++index)
         intermediate[index] =
             state[index] + distance * slopes[stage - 1][index];
-      derivative(intermediate, points[stage < 3 ? 1 : 2], slopes[stage]);
+      derivative(intermediate, points[midpoint ? 1 : 2],
+                 midpoint ? 2.0 * weight : weight, slopes[stage]);
     }
     for (Size index = 0; index < dimension; ++index)
       trial[index] =
@@ -1034,7 +1048,7 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
     if (!(total > 0.0 && std::isfinite(total)))
       throw InvalidValue(
           "the trajectory crossed its threshold without a jump channel");
-    double draw = trajectoryUnit(random) * total;
+    double draw = trajectoryUnit(random->state) * total;
     Size chosen = 0;
     for (Size index = 0; index < jumps.size(); ++index)
       if (weights[index] > 0.0) {
@@ -1047,7 +1061,7 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
     const auto scale = action.amplitude / std::sqrt(weights[chosen]);
     for (Size index = 0; index < dimension; ++index)
       state[index] = scale * applied[index];
-    threshold = trajectoryUnit(random);
+    random->threshold = trajectoryUnit(random->state);
   };
 
   for (Size index = 0; index < steps; ++index) {
@@ -1059,9 +1073,11 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
       const double length = limit - time;
       advance(time, length);
       const double trialNorm = squaredNorm(trial);
-      if (!(trialNorm > 0.0 && std::isfinite(trialNorm)))
+      if (!std::isfinite(trialNorm) || (random && trialNorm <= 0.0))
         throw InvalidValue("CPU trajectory integration diverged");
-      if (jumps.empty() || trialNorm > threshold) {
+      if (!random && trialNorm == 0.0)
+        return trial;
+      if (!random || jumps.empty() || trialNorm > random->threshold) {
         state.swap(trial);
         break;
       }
@@ -1069,7 +1085,7 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
       for (int halve = 0; halve < 52; ++halve) {
         const double middle = std::midpoint(low, high);
         advance(time, middle);
-        if (squaredNorm(trial) > threshold)
+        if (squaredNorm(trial) > random->threshold)
           low = middle;
         else
           high = middle;
@@ -1080,6 +1096,26 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
     }
   }
   return state;
+}
+
+} // namespace
+
+DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
+    const OperatorProgram &program, std::span<const Complex> initial,
+    double &threshold, uint64_t &random) {
+  TrajectoryRandom draws{threshold, random};
+  auto result = integrateCpuTrajectory(program, initial, &draws, {});
+  threshold = draws.threshold;
+  random = draws.state;
+  return result;
+}
+
+std::vector<double> cudaq_pulse::simulation::cpuTrajectoryFirstJumps(
+    const OperatorProgram &program, std::span<const Complex> initial) {
+  std::vector<double> probabilities(std::get<2>(program).size());
+  if (!probabilities.empty())
+    integrateCpuTrajectory(program, initial, nullptr, probabilities);
+  return probabilities;
 }
 
 DenseMatrix cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,

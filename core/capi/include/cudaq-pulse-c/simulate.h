@@ -193,6 +193,35 @@ CQP_API cqp_status cqp_module_evolve_cpu_trajectory(
     cqp_complex_f64 *state, size_t state_count, double *threshold,
     uint64_t *random_state);
 
+typedef enum {
+  CQP_CPU_JUMP_OTHER = 0,
+  CQP_CPU_JUMP_DECAY,
+  CQP_CPU_JUMP_EXCITATION,
+  CQP_CPU_JUMP_DEPHASING
+} cqp_cpu_jump_kind;
+
+typedef struct {
+  double probability;
+  /* Index in the simulation's mode order, or -1 for a multi-mode jump. */
+  int64_t mode;
+  cqp_cpu_jump_kind kind;
+} cqp_cpu_first_jump;
+
+typedef struct {
+  size_t size;
+  /* The channel records borrow storage. Free it with cqp_buffer_free. */
+  cqp_buffer storage;
+  const cqp_cpu_first_jump *channels;
+  size_t count;
+} cqp_cpu_first_jumps;
+
+/* Integrate the probability of the first jump by each channel from the
+ * supplied initial ket. Use the same schedule interval and options as
+ * cqp_module_evolve_cpu_trajectory. Initialize result->size before calling. */
+CQP_API cqp_status cqp_module_cpu_trajectory_first_jumps(
+    cqp_module module, const cqp_cpu_program_options *options,
+    cqp_span_complex_f64 state, cqp_cpu_first_jumps *result);
+
 typedef struct {
   size_t size;
   /* Both iteration spans point into storage. Free it with cqp_buffer_free. */

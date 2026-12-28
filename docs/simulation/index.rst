@@ -535,7 +535,11 @@ ensemble's value.
    initial density and real diagonal expectation operators. Read the
    total with ``trajectory_count()``. The result of
    ``expectation_statistics(number)`` gives the estimate, its error, and
-   the number of trajectories that reached the expectation.
+   the number of trajectories that reached the expectation. The error
+   includes the probability of negligible first-jump channels scaled
+   by the operator's range. If a first-jump channel contributes appreciably
+   but the requested count cannot resolve it, simulation reports the channel
+   and the minimum count.
 
 ``result.code_state(qudit)`` is the qubit a qudit encodes, in levels 0 and 1:
 its density matrix normalised to those two levels, and the probability
