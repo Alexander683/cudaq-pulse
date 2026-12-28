@@ -9,10 +9,11 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse._build_config import PACKAGE_VERSION
 from cudaq_pulse._target import export as export_target
-from cudaq_pulse.classical import emulation
+from cudaq_pulse.classical import ClassicalFunction, emulation, wire
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 GOLDEN = Path(__file__).with_name("classical_list_versions.json")
+FIXED_PAIR_KEY = 0x423C_00F1
 
 
 @pulse.classical.external(max_latency_ns=20, link="controller")
@@ -20,11 +21,19 @@ def decode_slice(syndrome: pulse.Bits) -> tuple[float, pulse.Bits]:
     return float(), syndrome[1:]
 
 
-@pulse.classical.external(max_latency_ns=20, link="controller")
-def fixed_pair(
+def fixed_pair_signature(
     outcomes: pulse.Length[pulse.Bits, 2], counts: pulse.Length[list[int], 2]
 ) -> pulse.Length[pulse.Bits, 2]:
     return pulse.Bits()
+
+
+fixed_pair = ClassicalFunction(
+    None,
+    name="fixed_pair",
+    max_latency_ns=20,
+    link="controller",
+    _signature=fixed_pair_signature,
+)
 
 
 @pulse.kernel
@@ -69,6 +78,15 @@ def fixture():
         {field: entry[field] for field in descriptors}
         for entry in exported["manifest"]["functions"]
     ]
+    explicit_service = ClassicalFunction(
+        None,
+        name="fixed_pair",
+        max_latency_ns=20,
+        _signature=fixed_pair_signature,
+        _dispatch_key=FIXED_PAIR_KEY,
+    )
+    request = wire.encode_request(explicit_service, [[0, 1], [7, 11]], request_id=17)
+    assert wire.decode_request(explicit_service, request) == (17, 0, [[0, 1], [7, 11]])
     handlers = {
         "decode_slice__2": lambda _: (0.25, [1]),
         "decode_slice": lambda _: (0.5, [0, 1]),
@@ -138,6 +156,7 @@ def fixture():
         "answer_errors": answer_errors,
         "missing_service": missing_service,
         "internal_error": internal_error,
+        "fixed_wire_request": list(request),
     }
 
 

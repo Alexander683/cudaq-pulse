@@ -12,7 +12,7 @@ use cudaq_pulse::{
     kernel,
     simulation::{ClassicalHandler, CpuProgramOptions, SimOptions, simulate},
     system::{Problem, ProblemKind},
-    wire::Value,
+    wire::{Field, FunctionCodec, Value},
 };
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -26,6 +26,7 @@ struct Fixture {
     answer_errors: AnswerErrors,
     missing_service: String,
     internal_error: InternalDiagnostic,
+    fixed_wire_request: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +147,12 @@ fn external_list_versions_and_length_diagnostics_match_python()
     fixed.args = vec![ClassicalType::Bits(2), ClassicalType::I32Array(2)];
     fixed.results = vec![ClassicalType::Bits(2)];
     let fixed = fixed.specialize(&[], None)?;
+    let mut explicit_service = fixed.clone();
+    explicit_service.fixed_dispatch_key = Some(0x423c_00f1);
+    assert_eq!(explicit_service.dispatch_key()?, 0x423c_00f1);
+    let codec = FunctionCodec::new(&explicit_service)?;
+    let request = codec.encode_request(&[Field::U8(&[0, 1]), Field::I32(&[7, 11])], 17, 0, None)?;
+    assert_eq!(request, fixture.fixed_wire_request);
     let error = list_calls(&target, &two, &three, &fixed, true)
         .err()
         .expect("a short argument must be refused");
