@@ -27,7 +27,11 @@ impl fmt::Display for ProcessorUsage {
         let totals = self.static_cost().ok().flatten();
         write!(
             f,
-            "ProcessorUsage(controller={}, index={}, processor={}, clock_ghz={}, +             functions={}, op_count={}, state_bytes={}, calls_per_shot={}, +             bytes_per_shot={}, peak_concurrent_calls={})",
+            concat!(
+                "ProcessorUsage(controller={}, index={}, processor={}, clock_ghz={}, ",
+                "functions={}, op_count={}, state_bytes={}, calls_per_shot={}, ",
+                "bytes_per_shot={}, peak_concurrent_calls={})",
+            ),
             self.controller,
             self.processor,
             PythonOption(configuration),
