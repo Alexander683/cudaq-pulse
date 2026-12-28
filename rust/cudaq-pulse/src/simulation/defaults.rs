@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{CpuProgramOptions, SimOptions, ensemble::invalid, transition_decay};
+use super::{CpuProgramOptions, Dephasing, SimOptions, ensemble::invalid, transition_decay};
 use crate::{
     Error, LineRole, Scheduled, Target,
     system::{
@@ -61,24 +61,35 @@ pub(super) fn with_simulation_options<T>(
         if infer_thermal {
             thermal[slot] = defaults.thermal_population;
         }
+        let has_collapse_override = explicit
+            .collapse_operators
+            .iter()
+            .any(|operator| operator.carrier == carrier);
         if (infer_t1 || infer_t2)
             && let Some(fields) = target.simulation_transition_decay(carrier)
-            && !explicit
-                .collapse_operators
-                .iter()
-                .any(|operator| operator.carrier == carrier)
+            && !has_collapse_override
         {
             if defaults.thermal_population != 0.0 {
                 return Err(invalid(format!(
                     "physical carrier {carrier} must state upward transitions instead of a thermal population with transition-resolved decay"
                 )));
             }
+            let pairs = if infer_t2 {
+                Some(match options.dephasing {
+                    Dephasing::Ramsey => &fields.ramsey,
+                    Dephasing::HahnEcho if fields.echo.is_null() => {
+                        return Err(missing_echo(carrier));
+                    }
+                    Dephasing::HahnEcho => &fields.echo,
+                })
+            } else {
+                None
+            };
             transition_operators.extend(transition_decay::operators(
                 carrier,
                 levels[slot],
-                fields,
-                infer_t1,
-                infer_t2,
+                infer_t1.then_some(&fields.t1),
+                pairs,
                 explicit.t1_ns.get(slot).copied().unwrap_or(0.0),
                 explicit
                     .thermal_populations
@@ -89,10 +100,18 @@ pub(super) fn with_simulation_options<T>(
             continue;
         }
         if let Some(t1) = &mut t1 {
-            t1[slot] = scalar_decay(defaults.t1_ns, "T1", carrier, explicit)?;
+            t1[slot] = scalar_decay(defaults.t1_ns, "T1", carrier, has_collapse_override)?;
         }
         if let Some(t2) = &mut t2 {
-            t2[slot] = scalar_decay(defaults.t2_ns, "Ramsey T2*", carrier, explicit)?;
+            t2[slot] = match options.dephasing {
+                Dephasing::Ramsey => {
+                    scalar_decay(defaults.t2_ns, "Ramsey T2*", carrier, has_collapse_override)?
+                }
+                Dephasing::HahnEcho => defaults
+                    .t2_echo_ns
+                    .or(has_collapse_override.then_some(0.0))
+                    .ok_or_else(|| missing_echo(carrier))?,
+            };
         }
     }
     let interactions = if let Some(model) = model {
@@ -150,21 +169,21 @@ fn scalar_decay(
     time: Option<f64>,
     name: &str,
     carrier: i64,
-    explicit: &CpuProgramOptions<'_>,
+    has_collapse_override: bool,
 ) -> Result<f64, Error> {
     if let Some(time) = time {
         return Ok(time);
     }
-    if explicit
-        .collapse_operators
-        .iter()
-        .any(|operator| operator.carrier == carrier)
-    {
+    if has_collapse_override {
         return Ok(0.0);
     }
     Err(invalid(format!(
         "physical carrier {carrier} has transition-resolved {name}; provide explicit decay times or collapse operators"
     )))
+}
+
+fn missing_echo(carrier: i64) -> Error {
+    invalid(format!("qudit {carrier} has no Hahn-echo T2 to dephase at"))
 }
 
 #[derive(Default)]

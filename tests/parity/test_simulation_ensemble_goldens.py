@@ -79,10 +79,14 @@ def test_simulation_defaults_match_python():
 
 
 def test_bare_simulation_target_dynamics_matches_python():
-    expected = json.loads(DYNAMICS_GOLDEN.read_text(encoding="utf-8"))["cases"]
-    actual = target_dynamics_oracle()["cases"]
+    fixture = json.loads(DYNAMICS_GOLDEN.read_text(encoding="utf-8"))
+    observed = target_dynamics_oracle()
+    assert observed["missing_echo"] == fixture["missing_echo"]
+    assert len(observed["missing_echo"]) == 2
+    expected = fixture["cases"]
+    actual = observed["cases"]
     assert actual.keys() == expected.keys()
-    assert len(actual) == 12
+    assert len(actual) == 14
     for name, case in expected.items():
         assert actual[name]["qudits"] == case["qudits"]
         actual_options = actual[name]["options"]

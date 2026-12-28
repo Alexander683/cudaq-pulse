@@ -186,6 +186,9 @@ def transition_dynamics_oracle():
                     4.0e9,
                     decay,
                     pairs,
+                    t2_echo_us=(
+                        {(0, 1): 0.08, (1, 2): 0.046, (2, 3): 0.033} if name == "chain" else None
+                    ),
                     anharmonicity_hz=-1.2e8,
                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
                 )
@@ -204,6 +207,9 @@ def transition_dynamics_oracle():
     results["truncated_chain"] = pulse.simulate(
         schedules["chain"], levels=3, initial_state=truncated_state, dt_ns=0.005
     )
+    results["echo_transition"] = pulse.simulate(
+        schedules["chain"], initial_state=state, dt_ns=0.005, dephasing="t2_echo"
+    )
     return systems, results
 
 
@@ -221,6 +227,7 @@ def target_dynamics_oracle():
                     frequency,
                     t1[carrier],
                     t2[carrier],
+                    t2_echo_us=([0.098, 0.08, 0.14][carrier] if frames == "bare" else None),
                     anharmonicity_hz=-2.0e8,
                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
                     thermal_population=population,
@@ -280,6 +287,9 @@ def target_dynamics_oracle():
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
     results = {
         "decay": pulse.simulate(single, initial_state=qubit_state, dt_ns=0.02),
+        "echo_scalar": pulse.simulate(
+            single, initial_state=qubit_state, dt_ns=0.02, dephasing="t2_echo"
+        ),
         "coupled": pulse.simulate(pair, initial_state=pair_state, dt_ns=0.02),
         "overrides": pulse.simulate(
             pair,
@@ -305,6 +315,17 @@ def target_dynamics_oracle():
         dt_ns=0.005,
     )
     results.update(transition_results)
+    missing_echo = {}
+    for name, system in (
+        ("dressed", dressed),
+        ("disconnected", transition_systems["disconnected"]),
+    ):
+        try:
+            pulse.simulate(wait_one.lower(system.qudits[0]), dephasing="t2_echo")
+        except pulse.InvalidValueError as error:
+            missing_echo[name] = str(error)
+        else:
+            raise AssertionError(f"{name} without Hahn-echo T2 unexpectedly simulated")
     return {
         "systems": {
             "bare": bare.as_dict(),
@@ -317,6 +338,7 @@ def target_dynamics_oracle():
             name: {"qudits": list(result.qudits), "options": option_case(result)}
             for name, result in results.items()
         },
+        "missing_echo": missing_echo,
     }
 
 

@@ -223,8 +223,16 @@ pub(crate) struct SimulationCarrierDefaults {
     pub(crate) thermal_population: f64,
     pub(crate) t1_ns: Option<f64>,
     pub(crate) t2_ns: Option<f64>,
+    pub(crate) t2_echo_ns: Option<f64>,
     pub(crate) bare_frequency_hz: f64,
     pub(crate) anharmonicity_hz: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationTransitionDecay {
+    pub(crate) t1: Value,
+    pub(crate) ramsey: Value,
+    pub(crate) echo: Value,
 }
 
 #[derive(Clone, Debug)]
@@ -953,13 +961,17 @@ impl Target {
                     thermal_population: 0.0,
                     t1_ns: Some(0.0),
                     t2_ns: Some(0.0),
+                    t2_echo_ns: None,
                     bare_frequency_hz: self.qudit_frequencies_hz()[carrier as usize],
                     anharmonicity_hz: 0.0,
                 }),
         )
     }
 
-    pub(crate) fn simulation_transition_decay(&self, carrier: i64) -> Option<&[Value; 2]> {
+    pub(crate) fn simulation_transition_decay(
+        &self,
+        carrier: i64,
+    ) -> Option<&SimulationTransitionDecay> {
         self.shot_hardware
             .as_ref()?
             .simulation_transition_decay(carrier)

@@ -17,7 +17,7 @@ use crate::{
     Error, EventKind, EventTable, Time, TimingBreak,
     controller::Shot,
     system::QuantumSystem,
-    target::{SimulationCarrierDefaults, SimulationInteractions},
+    target::{SimulationCarrierDefaults, SimulationInteractions, SimulationTransitionDecay},
     units::limit_denominator,
 };
 
@@ -77,7 +77,7 @@ struct RelaxationQudit {
     label: String,
     t1_us: f64,
     simulation: SimulationCarrierDefaults,
-    transition_decay: Option<[Value; 2]>,
+    transition_decay: Option<SimulationTransitionDecay>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -142,11 +142,16 @@ impl ShotHardware {
                             thermal_population: qudit.thermal_population,
                             t1_ns: qudit.t1_us.as_f64().map(|time| time * 1.0e3),
                             t2_ns: qudit.t2_star_us.as_f64().map(|time| time * 1.0e3),
+                            t2_echo_ns: qudit.t2_echo_us.as_f64().map(|time| time * 1.0e3),
                             bare_frequency_hz: qudit.frequency.compiler_hz(),
                             anharmonicity_hz: qudit.anharmonicity_hz.unwrap_or_default(),
                         },
                         transition_decay: (qudit.t1_us.is_object() || qudit.t2_star_us.is_object())
-                            .then(|| [qudit.t1_us.clone(), qudit.t2_star_us.clone()]),
+                            .then(|| SimulationTransitionDecay {
+                                t1: qudit.t1_us.clone(),
+                                ramsey: qudit.t2_star_us.clone(),
+                                echo: qudit.t2_echo_us.clone(),
+                            }),
                     },
                 )
             })
@@ -157,7 +162,10 @@ impl ShotHardware {
         Some(self.relaxation.get(&carrier)?.simulation)
     }
 
-    pub(crate) fn simulation_transition_decay(&self, carrier: i64) -> Option<&[Value; 2]> {
+    pub(crate) fn simulation_transition_decay(
+        &self,
+        carrier: i64,
+    ) -> Option<&SimulationTransitionDecay> {
         self.relaxation.get(&carrier)?.transition_decay.as_ref()
     }
 

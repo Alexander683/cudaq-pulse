@@ -36,6 +36,16 @@ pub enum BranchCoverage {
     Sampled,
 }
 
+/// Calibration used to infer dephasing times from the target's quantum system.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Dephasing {
+    /// Use each qudit's Ramsey T2*.
+    #[default]
+    Ramsey,
+    /// Use each qudit's Hahn-echo T2.
+    HahnEcho,
+}
+
 /// The engine used to evolve between measurement or expectation stops.
 #[derive(Clone, Copy, Default)]
 pub enum SimulationBackend<'a> {
@@ -69,6 +79,9 @@ pub struct SimOptions<'a> {
     pub shots_count: Option<usize>,
     /// Optional maximum integration step in nanoseconds.
     pub dt_ns: Option<f64>,
+    /// Select the target's Ramsey or Hahn-echo coherence calibration.
+    /// Explicit transverse coherence times take precedence.
+    pub dephasing: Dephasing,
     /// Seed for the Rust shot sampler.
     pub seed: Option<u64>,
     /// Select the exact ensemble or the paths drawn by the sampler.

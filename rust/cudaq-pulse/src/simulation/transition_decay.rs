@@ -32,18 +32,15 @@ impl TransitionOperator {
 pub(super) fn operators(
     carrier: i64,
     levels: i64,
-    fields: &[Value; 2],
-    infer_t1: bool,
-    infer_t2: bool,
+    decay: Option<&Value>,
+    coherence: Option<&Value>,
     explicit_t1_ns: f64,
     thermal: f64,
 ) -> Result<Vec<TransitionOperator>, Error> {
-    let decay = parse_rates(&fields[0], carrier, false)?;
-    let coherence = parse_rates(&fields[1], carrier, true)?;
     let mut operators = Vec::new();
     let mut out_rates = BTreeMap::new();
-    if infer_t1 {
-        for (&[from, to], &rate) in &decay {
+    if let Some(decay) = decay {
+        for ([from, to], rate) in parse_rates(decay, carrier, false)? {
             *out_rates.entry(from).or_insert(0.0) += rate;
             if from >= levels {
                 continue;
@@ -62,7 +59,7 @@ pub(super) fn operators(
                 }],
             });
         }
-    } else if infer_t2 && explicit_t1_ns > 0.0 {
+    } else if coherence.is_some() && explicit_t1_ns > 0.0 {
         // A scalar override uses the native ladder's downward and thermal
         // upward rates when removing relaxation from the stated coherences.
         for level in 0..levels {
@@ -75,14 +72,14 @@ pub(super) fn operators(
             out_rates.insert(level, (down + up) / explicit_t1_ns);
         }
     }
-    if infer_t2 {
+    if let Some(coherence) = coherence {
         let mut pure = BTreeMap::new();
-        for (pair @ [a, b], rate) in coherence {
+        for (pair @ [a, b], rate) in parse_rates(coherence, carrier, true)? {
             let relaxation =
                 0.5 * (out_rates.get(&a).unwrap_or(&0.0) + out_rates.get(&b).unwrap_or(&0.0));
             if rate < relaxation * (1.0 - 1e-12) {
                 return Err(invalid(format!(
-                    "physical carrier {carrier} states a T2* for levels {pair:?} longer than their decay rates allow"
+                    "physical carrier {carrier} states a T2 for levels {pair:?} longer than their decay rates allow"
                 )));
             }
             pure.insert(pair, (rate - relaxation).max(0.0));
@@ -93,10 +90,10 @@ pub(super) fn operators(
 }
 
 fn parse_rates(value: &Value, carrier: i64, coherence: bool) -> Result<Rates, Error> {
-    let name = if coherence { "T2*" } else { "T1" };
+    let name = if coherence { "T2" } else { "T1" };
     let fields = value.as_object().ok_or_else(|| {
         invalid(format!(
-            "physical carrier {carrier} must state both T1 and T2* per transition"
+            "physical carrier {carrier} must state {name} per transition"
         ))
     })?;
     let mut rates = Rates::new();
@@ -197,7 +194,7 @@ fn block_points(carrier: i64, group: &[i64], pure: &Rates) -> Result<Vec<Vec<f64
     for (i, &a) in group.iter().enumerate() {
         for (j, &b) in group.iter().enumerate().skip(i + 1) {
             let rate = pure.get(&[a, b]).ok_or_else(|| invalid(format!(
-                "physical carrier {carrier} must state every pair in the correlated T2* group {group:?}"
+                "physical carrier {carrier} must state every pair in the correlated T2 group {group:?}"
             )))?;
             distances[i][j] = 2.0 * rate;
             distances[j][i] = distances[i][j];
@@ -207,7 +204,7 @@ fn block_points(carrier: i64, group: &[i64], pure: &Rates) -> Result<Vec<Vec<f64
         .map_err(|error| invalid(error.to_string()))?
         .ok_or_else(|| {
             invalid(format!(
-                "physical carrier {carrier} has incompatible T2* rates in the group {group:?}"
+                "physical carrier {carrier} has incompatible T2 rates in the group {group:?}"
             ))
         })
 }

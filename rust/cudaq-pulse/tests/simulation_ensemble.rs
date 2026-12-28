@@ -720,6 +720,7 @@ fn simulation_infers_carriers_levels_and_thermal_state_like_python() {
 struct TargetDynamicsFixture {
     systems: std::collections::BTreeMap<String, serde_json::Value>,
     cases: std::collections::BTreeMap<String, DefaultsCase>,
+    missing_echo: std::collections::BTreeMap<String, String>,
 }
 
 #[test]
@@ -923,6 +924,85 @@ fn transition_resolved_decay_matches_python() {
         let case = &fixture.cases[name];
         assert_eq!(result.qudits, case.qudits, "{name}");
         check_simulation_options(&result, &case.options);
+    }
+}
+
+#[test]
+fn dephasing_calibration_matches_python() {
+    use cudaq_pulse::{Dephasing, Error, system::QuantumSystem};
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    #[kernel]
+    fn wait_for_echo() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        wait(&mut line, 32)
+    }
+    let schedule = |system: &str| {
+        let target = QuantumSystem::from_dict(&fixture.systems[system])
+            .unwrap()
+            .target()
+            .unwrap();
+        compile(&wait_for_echo(&target).unwrap(), &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap()
+    };
+    let scalar = [
+        Complex64::new(0.4_f64.sqrt(), 0.0),
+        Complex64::new(0.0, 0.6_f64.sqrt()),
+    ];
+    let transition = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, -0.5),
+    ];
+    for (case, system, state, dt_ns, t2_ns) in [
+        ("echo_scalar", "bare", scalar.as_slice(), 0.02, &[][..]),
+        (
+            "echo_transition",
+            "chain",
+            transition.as_slice(),
+            0.005,
+            &[][..],
+        ),
+        ("decay", "bare", scalar.as_slice(), 0.02, &[43.0][..]),
+    ] {
+        let result = simulate(
+            &schedule(system),
+            &SimOptions {
+                program: CpuProgramOptions {
+                    t2_ns,
+                    ..CpuProgramOptions::default()
+                },
+                initial_state_vector: Some(state),
+                dt_ns: Some(dt_ns),
+                dephasing: Dephasing::HahnEcho,
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let expected = &fixture.cases[case];
+        assert_eq!(result.qudits, expected.qudits, "{case}");
+        check_simulation_options(&result, &expected.options);
+    }
+    for (system, expected) in &fixture.missing_echo {
+        let error = simulate(
+            &schedule(system),
+            &SimOptions {
+                dephasing: Dephasing::HahnEcho,
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_err();
+        let Error::InvalidSimulationInput(message) = error else {
+            panic!("{system}: {error}");
+        };
+        assert_eq!(&message, expected, "{system}");
     }
 }
 
