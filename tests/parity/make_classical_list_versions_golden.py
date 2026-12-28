@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
+from cudaq_pulse._build_config import PACKAGE_VERSION
 from cudaq_pulse._target import export as export_target
 from cudaq_pulse.classical import emulation
 from cudaq_pulse.quantum_systems import PhysicalQudit
@@ -110,6 +111,25 @@ def fixture():
     else:
         raise AssertionError("emulation accepted a request without a service")
 
+    def failed_cache(_):
+        raise pulse.InternalError(
+            "callback cache is inconsistent",
+            problems=[pulse.Problem("expected a cached reply", path="cache[0]", fix="reset cache")],
+        )
+
+    try:
+        pulse.simulate(program, levels=2, handlers={**handlers, "decode_slice__2": failed_cache})
+    except pulse.InternalError as error:
+        assert error.location is None
+        internal_error = {
+            "message": str(error).replace(
+                f"cudaq-pulse {PACKAGE_VERSION};", "cudaq-pulse {version};"
+            ),
+            "problems": [str(problem) for problem in error.problems],
+        }
+    else:
+        raise AssertionError("simulation ignored a broken callback")
+
     return {
         "target": export_target(system, controls),
         "versions": versions,
@@ -117,6 +137,7 @@ def fixture():
         "argument_error": argument_error,
         "answer_errors": answer_errors,
         "missing_service": missing_service,
+        "internal_error": internal_error,
     }
 
 

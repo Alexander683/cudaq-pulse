@@ -284,5 +284,11 @@
     "simulation": "decode_slice__3 returned 1 bit as result 1; its result is pulse.Length[pulse.Bits, 2]",
     "emulation": "decode_slice__3 returned 1 bit as result 1; its result is pulse.Length[pulse.Bits, 2]"
   },
-  "missing_service": "no service for 'fixed_pair'"
+  "missing_service": "no service for 'fixed_pair'",
+  "internal_error": {
+    "message": "callback cache is inconsistent; this is a bug in cudaq-pulse {version}; please report it at https://github.com/NVIDIA/cudaq-pulse/issues with the kernel that raised it:\n  cache[0]: expected a cached reply; reset cache",
+    "problems": [
+      "cache[0]: expected a cached reply; reset cache"
+    ]
+  }
 }

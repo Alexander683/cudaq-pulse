@@ -11,6 +11,7 @@ use cudaq_pulse::{
     export::ExportOptions,
     kernel,
     simulation::{ClassicalHandler, CpuProgramOptions, SimOptions, simulate},
+    system::{Problem, ProblemKind},
     wire::Value,
 };
 use serde::Deserialize;
@@ -24,6 +25,7 @@ struct Fixture {
     argument_error: ArgumentError,
     answer_errors: AnswerErrors,
     missing_service: String,
+    internal_error: InternalDiagnostic,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +45,12 @@ struct ArgumentError {
 struct AnswerErrors {
     simulation: String,
     emulation: String,
+}
+
+#[derive(Deserialize)]
+struct InternalDiagnostic {
+    message: String,
+    problems: Vec<String>,
 }
 
 #[kernel]
@@ -266,6 +274,52 @@ fn external_list_versions_and_length_diagnostics_match_python()
     assert_eq!(missing.to_string(), fixture.missing_service);
     assert!(missing.location().is_none());
     assert_eq!(missing.problems().count(), 0);
+
+    let failed_cache = |_: &[Value]| {
+        Err(Error::Internal {
+            message: "callback cache is inconsistent".into(),
+            problems: vec![Problem {
+                path: "cache[0]".into(),
+                kind: ProblemKind::Invalid,
+                message: "expected a cached reply".into(),
+                value: None,
+                fix: Some("reset cache".into()),
+            }],
+            location: None,
+        })
+    };
+    let failed_handlers = [
+        ClassicalHandler {
+            function: &two.name,
+            handle: &failed_cache,
+        },
+        handlers[1],
+        handlers[2],
+    ];
+    let failure = simulate(
+        &program,
+        &SimOptions {
+            handlers: &failed_handlers,
+            ..options
+        },
+    )
+    .expect_err("simulation must propagate a callback invariant failure");
+    assert_eq!(failure.kind(), ErrorKind::Internal);
+    assert_eq!(
+        failure.to_string(),
+        fixture
+            .internal_error
+            .message
+            .replace("{version}", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(failure.location().is_none());
+    assert_eq!(
+        failure
+            .problems()
+            .map(|problem| problem.to_string())
+            .collect::<Vec<_>>(),
+        fixture.internal_error.problems,
+    );
     Ok(())
 }
 

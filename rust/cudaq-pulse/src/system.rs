@@ -218,9 +218,17 @@ fn write_problems(
     count: usize,
     problems: impl Iterator<Item = impl fmt::Display>,
 ) -> fmt::Result {
-    const SHOWN: usize = 10;
     let noun = if count == 1 { "problem" } else { "problems" };
     write!(f, "{count} {noun} in {context}")?;
+    write_problem_lines(f, count, problems)
+}
+
+pub(crate) fn write_problem_lines(
+    f: &mut fmt::Formatter<'_>,
+    count: usize,
+    problems: impl Iterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    const SHOWN: usize = 10;
     if count == 0 {
         return Ok(());
     }
