@@ -18,8 +18,6 @@ pub mod qec {
     };
 }
 
-const DEFAULT_UNROLL_THRESHOLD: usize = 8;
-
 /// Record the body produced by the kernel attribute.
 #[inline]
 pub fn record<'a>(
@@ -51,7 +49,21 @@ pub fn static_value(
     value
 }
 
-/// Use the default tracing threshold to record or unroll a fixed-shape range.
+/// Apply the recording controls shared with inline kernel helpers.
+pub fn set_recording_options(
+    recorder: &mut Recorder<'_>,
+    unroll_threshold: Option<usize>,
+    max_traced_operations: Option<usize>,
+) {
+    if let Some(threshold) = unroll_threshold {
+        recorder.unroll_threshold = threshold;
+    }
+    if let Some(budget) = max_traced_operations {
+        recorder.max_traced_operations = budget;
+    }
+}
+
+/// Use the kernel's tracing threshold to record or unroll a fixed-shape range.
 #[track_caller]
 pub fn repeat<'a>(
     builder: &mut Recorder<'a>,
@@ -68,7 +80,7 @@ pub fn repeat<'a>(
     let trips = end.checked_sub(start).ok_or(BuildError::LimitExceeded(
         "a pulse loop may have at most i64::MAX trips",
     ))?;
-    if trips > (DEFAULT_UNROLL_THRESHOLD / calls.max(1)) as i64 {
+    if trips as u64 > (builder.unroll_threshold / calls.max(1)) as u64 {
         return builder.repeat(start, end, 1, body);
     }
     for _ in start..end {

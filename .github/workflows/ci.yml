@@ -17,7 +17,7 @@ jobs:
   schedule-calibration-controller-and-pulses:
     name: Combined Rust parity and ABI audit (Linux CPU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -67,6 +67,7 @@ jobs:
             tests/parity/test_runtime_fixtures.py \
             tests/parity/test_simulation_ensemble_goldens.py \
             tests/parity/test_simulation_chevron.py \
+            tests/kernel/test_iteration.py \
             tests/classical/test_bringup_patterns.py::test_random_index_options_match_the_shared_manifest \
             tests/classical/test_emulation.py::test_serve_udp_matches_the_shared_loopback_packets_and_stops
           uv run --no-sync python -m tests.parity.make_idle_replacement_golden --check
@@ -78,7 +79,7 @@ jobs:
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         working-directory: rust
         run: |
-          cargo test --locked --no-fail-fast -p cudaq-pulse --features linked-backends \
+          cargo test --locked --no-fail-fast -p cudaq-pulse --features linked-backends --lib \
             --test module --test exposure --test gpu_runtime --test calibration_loop \
             --test emulation --test parity_symbols --test compiler --test loader \
             --test controller_detail_parts --test scheduled_detail --test readout_paths \
@@ -86,7 +87,8 @@ jobs:
             --test system_data_diagnostics --test simulation_ensemble --test simulation_chevron \
             --test control_configuration --test controller_line_records --test system_corpus \
             --test emulation_udp --test random_index --test static_cache \
-            --test controller_pulse_length --test controller_function_cost
+            --test controller_pulse_length --test controller_function_cost \
+            --test classical_callbacks --test doctor --test drift
       - name: Verify native layouts and checked-in ABI bindings
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: |

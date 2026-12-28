@@ -808,8 +808,8 @@ def test_the_summary_runs_the_tool_with_the_whole_context():
 @pytest.mark.parametrize(
     ("workflow", "job", "wanted"),
     [
-        ("docs.yml", "build", "docs"),
-        ("sanitizers.yml", "sanitizers", "python"),
+        ("docs.yml", "build", ("docs",)),
+        ("sanitizers.yml", "sanitizers", ("python", "native", "rust")),
     ],
 )
 def test_the_other_workflows_skip_their_job_only_on_the_classifiers_word(workflow, job, wanted):
@@ -819,9 +819,9 @@ def test_the_other_workflows_skip_their_job_only_on_the_classifiers_word(workflo
     the first stopped) failing unless the classifier succeeded and answered."""
     needs, condition = _jobs(workflow)[job]
     assert "changes" in needs
+    class_checks = " || ".join(f"needs.changes.outputs.{name} != 'false'" for name in wanted)
     assert condition == (
-        "${{ !cancelled() && (needs.changes.result != 'success' || "
-        f"needs.changes.outputs.{wanted} != 'false') }}}}"
+        "${{ !cancelled() && (needs.changes.result != 'success' || " + class_checks + ") }}"
     )
     text = (_WORKFLOWS / workflow).read_text(encoding="utf-8")
     steps = text[text.index(f"\n  {job}:\n") :]
@@ -830,7 +830,7 @@ def test_the_other_workflows_skip_their_job_only_on_the_classifiers_word(workflo
     )
     assert steps[:2] == ["checkout", "steps.checkout.outcome != 'success'"]
     assert steps[2] == "The classifier succeeded and answered"
-    assert f"run: python3 tools/ci-ok.py classifier {wanted}\n" in text
+    assert f"run: python3 tools/ci-ok.py classifier {' '.join(wanted)}\n" in text
 
 
 @pytest.mark.parametrize(

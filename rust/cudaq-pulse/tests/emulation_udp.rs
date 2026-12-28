@@ -8,7 +8,9 @@ use std::{
 
 use cudaq_pulse::{
     Error,
-    classical::emulation::{Channel, InProcess, UdpChannel, UdpHandler, serve_udp},
+    classical::emulation::{
+        CallTrace, Channel, EmulationResult, InProcess, UdpChannel, UdpHandler, serve_udp,
+    },
     export::ManifestFunction,
     simulation::ClassicalHandler,
     wire::{Field, Part, Request, Response, Schema, Value, dispatch_key},
@@ -22,6 +24,7 @@ const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCA
 struct Reference {
     functions: Vec<ManifestFunction>,
     exchanges: Vec<Exchange>,
+    wall_times: Vec<WallTime>,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +33,13 @@ struct Exchange {
     request: String,
     response: Option<String>,
     timed: bool,
+}
+
+#[derive(Deserialize)]
+struct WallTime {
+    call_counts: Vec<usize>,
+    wall_s: f64,
+    calls_per_second: Option<f64>,
 }
 
 fn reference() -> Reference {
@@ -116,11 +126,60 @@ fn server_matches_python_packets_and_releases_the_socket() {
         assert_eq!(reply.bytes, answer);
         assert!(reply.service_ns >= 0.0);
     }
+    in_process.close();
+    in_process.close();
+    assert_eq!(
+        in_process
+            .call(function, &schema, &request, &[])
+            .unwrap()
+            .bytes,
+        answer
+    );
+    udp.close();
+    udp.close();
+    assert!(matches!(
+        udp.call(function, &schema, &request, &[]),
+        Err(Error::ClassicalExecution(reason)) if reason.ends_with("is closed")
+    ));
+    client.send(&request).unwrap();
+    let len = client.recv(&mut packet).unwrap();
+    assert_eq!(len, answer.len() + 12);
+    assert_eq!(&packet[..answer.len()], answer);
 
     server.stop().unwrap();
     assert!(!server.is_running());
     server.stop().unwrap();
     assert!(UdpSocket::bind(address).is_ok());
+}
+
+#[test]
+fn emulation_result_uses_the_shared_explicit_wall_times() {
+    let call = CallTrace {
+        function: "next_wait__1".into(),
+        submit_ns: 0.0,
+        latency_ns: 10.0,
+        budget_ns: 20.0,
+        in_time: true,
+        inputs: vec![Value::U8(vec![1])],
+        answer: vec![Value::F64(vec![400.0])],
+        waited: true,
+    };
+    for case in reference().wall_times {
+        let result = EmulationResult {
+            calls: case
+                .call_counts
+                .into_iter()
+                .map(|count| vec![call.clone(); count])
+                .collect(),
+            wall_s: case.wall_s,
+            ..Default::default()
+        };
+        assert_eq!(result.wall_s, case.wall_s);
+        assert_eq!(
+            result.calls_per_second(),
+            case.calls_per_second.unwrap_or(f64::INFINITY)
+        );
+    }
 }
 
 #[test]

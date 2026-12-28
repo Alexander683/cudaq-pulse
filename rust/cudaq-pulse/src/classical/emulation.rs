@@ -299,6 +299,10 @@ impl<'a> InProcess<'a> {
         }
         Ok(Self { handlers: by_name })
     }
+
+    /// Close the channel. Local handlers remain callable because they run in this process.
+    #[doc = include_str!("../python_links/classical/emulation/InProcess/close.md")]
+    pub fn close(&mut self) {}
 }
 
 impl Channel for InProcess<'_> {

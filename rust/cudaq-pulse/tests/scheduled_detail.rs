@@ -17,6 +17,56 @@ fn target() -> Target {
 }
 
 #[test]
+fn scheduled_detail_display_matches_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    #[kernel]
+    fn snapshot() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        drive(&mut d, gaussian(32, 0.1, 8.0)?)?;
+        shift_phase(d.tone(), 0.5)?;
+        wait(&mut d, 12)?;
+        sync(&mut d, &mut r)?;
+        let signal = probe(&mut r, square(40, 0.05)?)?;
+        let weights = square_complex(8, 1.0, 0.0)?;
+        acquire(signal, weights, 4, &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]])?;
+    }
+
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/detail_display.json")).unwrap();
+    let target = QuantumSystem::from_dict(&expected["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let detail = compile(
+        &snapshot(&target).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap()
+    .detail()
+    .unwrap();
+    let events: Vec<_> = detail
+        .events()
+        .map(|event| detail.display_event(event).to_string())
+        .collect();
+    let acquisitions: Vec<_> = detail
+        .acquisitions
+        .iter()
+        .map(|window| detail.display_acquisition(window).to_string())
+        .collect();
+    assert_eq!(json!(events), expected["events"]);
+    assert_eq!(json!(acquisitions), expected["acquisitions"]);
+    assert_eq!(detail.to_string(), expected["detail"]);
+}
+
+#[test]
 fn a_quadrillion_rolled_waits_are_indexed_without_expansion() {
     #[kernel]
     fn waits() {

@@ -19,6 +19,7 @@ FIXTURES = (
     "classical_list_versions",
     "classical_static_cost",
     "classical_timeout",
+    "detail_display",
     "drift_following",
     "emulation",
     "emulator_artifacts",
@@ -39,6 +40,15 @@ def compare_calculated_values(actual, expected, *fields):
             assert value is None, field
         else:
             assert value == pytest.approx(reference, abs=1e-12, rel=1e-12), field
+
+
+@pytest.mark.level0
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
+def test_drift_display_fixture_matches_python():
+    from tests.parity.make_drift_golden import GOLDEN, drift_display
+
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert drift_display() == expected["drift_display"]
 
 
 @pytest.mark.level0

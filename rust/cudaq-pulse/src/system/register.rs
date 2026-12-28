@@ -8,8 +8,8 @@ use std::{
 
 use super::{Frequency, QuantumSystem, Register, SystemError};
 use crate::{
-    Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Kernel,
-    Scheduled, Target, compile,
+    Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Gate,
+    GateCalibration, Kernel, Scheduled, Target, compile,
 };
 
 /// A fixed physical carrier together with the quantum system that defines it.
@@ -62,6 +62,23 @@ impl<'a> QuditHandle<'a> {
             Frequency::Offset(_) => Frequency::Offset(hz),
             Frequency::OwnCarrier => Frequency::OwnCarrier,
         }
+    }
+
+    /// Look up the resolved pulse of a gate on this carrier.
+    /// The transition defaults to levels zero and one. An unavailable pulse
+    /// returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates an error if the system cannot produce a compile target.
+    #[doc = include_str!("../python_links/system/QuditHandle/get_calibration.md")]
+    pub fn get_calibration(
+        self,
+        gate: Gate,
+        transition: Option<[i64; 2]>,
+    ) -> Result<Option<GateCalibration>, SystemError> {
+        let target = self.system.target()?;
+        Ok(target.gate_calibration(self.carrier, gate, transition.unwrap_or([0, 1])))
     }
 
     fn same_system(self, other: Self) -> bool {

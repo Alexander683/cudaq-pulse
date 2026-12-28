@@ -148,6 +148,46 @@ fn system_constructor_options_match_python() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn qudit_handle_calibrations_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_constructor_options.json"
+    ))?;
+    let custom = &reference["custom"];
+    let system = QuantumSystem::from_dict(&custom["source"])?;
+    for case in custom["handle_calibrations"].as_array().unwrap() {
+        let logical = isize::try_from(case["logical"].as_i64().unwrap())?;
+        let carrier = system.qudit_handle(logical)?;
+        let gate = serde_json::from_value(case["gate"].clone())?;
+        let transition = serde_json::from_value(case["transition"].clone())?;
+        let pulse = match carrier.get_calibration(gate, transition)? {
+            Some(GateCalibration::Drag(drive)) => json!({
+                "kind": "drag",
+                "duration_ns": drive.duration_ns,
+                "sigma_ns": drive.sigma_ns,
+                "amplitude": drive.amplitude,
+                "area_rad": null,
+                "beta_ns": drive.beta_ns,
+                "phase_rad": drive.phase_rad,
+            }),
+            Some(GateCalibration::VirtualZ { phase_rad }) => {
+                json!({"kind": "virtual_z", "phase_rad": phase_rad})
+            }
+            Some(GateCalibration::Readout(readout)) => json!({
+                "kind": "readout",
+                "duration_ns": readout.duration_ns,
+                "amplitude": readout.amplitude,
+                "sigma_ns": readout.sigma_ns,
+                "integration_ns": readout.integration_ns,
+            }),
+            None => Value::Null,
+            Some(pulse) => panic!("unexpected gate calibration {pulse:?}"),
+        };
+        assert_eq!(pulse, case["pulse"], "{case}");
+    }
+    Ok(())
+}
+
+#[test]
 fn registered_calibration_references_match_python() {
     let calibrations: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/targets/registered_calibrations.json"

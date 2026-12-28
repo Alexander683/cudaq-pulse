@@ -169,6 +169,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol162;
 
 #[test]
 fn parity_value_symbols() {
+    let _: fn(String, f64) -> _ = cudaq_pulse::ClassicalFunction::new;
     let _ = cudaq_pulse::ClassicalType::Bits;
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::CompileError::location;
@@ -229,6 +230,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::backends::BackendError::NotFound;
     let _ = cudaq_pulse::backends::FORMAT;
     let _ = cudaq_pulse::backends::GROUP;
+    let _: fn(cudaq_pulse::ClassicalFunction, fn(f64) -> f64) -> _ =
+        cudaq_pulse::classical::HostFunction::new;
     let _ = cudaq_pulse::classical::Link::attribute;
     let _ = cudaq_pulse::classical::Link::bytes_per_ns;
     let _ = cudaq_pulse::classical::Link::controllers;
@@ -306,7 +309,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::version;
     let _ = cudaq_pulse::classical::emulation::EmulationResult::calls_per_second;
     let _ = cudaq_pulse::classical::emulation::EmulationResult::late_fraction;
+    let _ = cudaq_pulse::classical::emulation::InProcess::close;
     let _ = cudaq_pulse::classical::emulation::Transport::delay_ns;
+    let _ = cudaq_pulse::classical::emulation::UdpChannel::close;
     let _ = cudaq_pulse::classical::emulation::emulate;
     let _ = cudaq_pulse::classical::random_index;
     let _ = cudaq_pulse::compiler::CompileTimings::ffi_ms;
@@ -447,6 +452,7 @@ fn parity_value_symbols() {
     let _: fn(_, cudaq_pulse::simulation::GateUnitary) -> _ =
         cudaq_pulse::simulation::GateMetricsSweep::pauli_error;
     let _ = cudaq_pulse::simulation::SimulationResult::code_state;
+    let _ = cudaq_pulse::system::Amplifier::new;
     let _ = cudaq_pulse::system::Calibration::from_pulse;
     let _ = cudaq_pulse::system::CatModel::alpha;
     let _ = cudaq_pulse::system::CatModel::buffer;
@@ -485,6 +491,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::DispersiveReadout::photons_at_unit_amplitude;
     let _ = cudaq_pulse::system::DispersiveReadout::replace;
     let _ = cudaq_pulse::system::Drive::rabi_rate_rad_per_ns;
+    let _ = cudaq_pulse::system::FluorescenceReadout::new;
     let _ = cudaq_pulse::system::Frequency::Offset;
     let _ = cudaq_pulse::system::MeasurementCalibration::charge_coupling_hz;
     let _ = cudaq_pulse::system::MeasurementCalibration::circuit;
@@ -546,6 +553,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuditHandle::carrier;
     let _ = cudaq_pulse::system::QuditHandle::carrier_kind;
     let _ = cudaq_pulse::system::QuditHandle::dressed_frequency;
+    let _ = cudaq_pulse::system::QuditHandle::get_calibration;
     let _ = cudaq_pulse::system::QuditHandle::logical;
     let _ = cudaq_pulse::system::QuditHandle::system;
     let _ = cudaq_pulse::system::Readout::frequency;
@@ -596,6 +604,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::ExchangeControl::amplitudes;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::at;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::exchange_hz;
+    let _: fn(String, Vec<f64>, Vec<f64>, String) -> _ =
+        cudaq_pulse::system::tuning::ExchangeControl::new;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::source;
     let _ = cudaq_pulse::system::tuning::ExchangeControl::unit;
     let _ = cudaq_pulse::system::tuning::FluxTuning::amplitude_for;
@@ -605,8 +615,10 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::FluxTuning::ej_max_hz;
     let _ = cudaq_pulse::system::tuning::FluxTuning::frequency_at;
     let _ = cudaq_pulse::system::tuning::FluxTuning::idle_flux;
+    let _: fn(f64, f64, f64, f64, String) -> _ = cudaq_pulse::system::tuning::FluxTuning::new;
     let _ = cudaq_pulse::system::tuning::FluxTuning::source;
     let _ = cudaq_pulse::system::tuning::Table::amplitudes;
+    let _: fn(Vec<f64>, Vec<f64>, String) -> _ = cudaq_pulse::system::tuning::Table::new;
     let _ = cudaq_pulse::system::tuning::Table::source;
     let _ = cudaq_pulse::system::tuning::Table::values;
     let _ = cudaq_pulse::system::tuning::TransmonCircuit::anharmonicity_hz;

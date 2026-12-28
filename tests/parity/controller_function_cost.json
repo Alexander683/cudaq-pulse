@@ -647,6 +647,23 @@
       },
       "exceeded": [],
       "op_count": 3,
+      "processor_configuration": {
+        "clock_ghz": 0.25,
+        "cycles_per_op": {},
+        "dispatch_keys": {},
+        "fixed_cost_only": false,
+        "links": [
+          "controller"
+        ],
+        "max_bytes_per_shot": null,
+        "max_calls_per_shot": null,
+        "max_concurrent_calls": 2,
+        "max_ops_per_function": null,
+        "max_ops_total": null,
+        "max_state_bytes_per_function": null,
+        "max_state_bytes_total": null,
+        "unsupported": []
+      },
       "slack_ns": 60.0,
       "state_bytes": 24,
       "violations": []
@@ -851,6 +868,26 @@
         }
       ],
       "op_count": 3,
+      "processor_configuration": {
+        "clock_ghz": 0.25,
+        "cycles_per_op": {
+          "add": 2,
+          "loop": 9
+        },
+        "dispatch_keys": {},
+        "fixed_cost_only": false,
+        "links": [
+          "controller"
+        ],
+        "max_bytes_per_shot": 127,
+        "max_calls_per_shot": 1,
+        "max_concurrent_calls": 1,
+        "max_ops_per_function": null,
+        "max_ops_total": null,
+        "max_state_bytes_per_function": null,
+        "max_state_bytes_total": null,
+        "unsupported": []
+      },
       "slack_ns": -120.0,
       "state_bytes": 24,
       "violations": [
@@ -1484,6 +1521,40 @@
     ],
     "slot_bytes": 31,
     "slots": 1,
+    "usage_records": [
+      {
+        "display": "ControllerUsage(controller=0, model='MixedBoard', processors=(ProcessorUsage(controller=0, index=0, processor=Processor(links=('controller',), clock_ghz=0.05, cycles_per_op=OpCycles(add=2, branch=4), unsupported=(<OpClass.LOOP: 'loop'>, <OpClass.MUL: 'mul'>, <OpClass.COMPARE: 'compare'>), max_ops_per_function=7, max_ops_total=9, max_state_bytes_per_function=35, max_state_bytes_total=39, max_calls_per_shot=1, max_bytes_per_shot=127, fixed_cost_only=True), clock_ghz=0.05, functions=(FunctionUsage(function='accumulate', link='controller', op_count=10, unrolled=True, state_bytes=40, request_bytes=32, answer_bytes=32, compute_cycles=20, compute_ns=400.0, max_latency_ns=240.0, calls_per_shot=1, cost=FunctionCost(name='accumulate', ops=OpCounts(add=10, mul=1, compare=1, branch=7), size=8, local_count=3, loop_count=1, helpers=('__main__.double',), violations=(), iteration_count=5, unrolled_size=10, _used={'add': 'accumulate line 26', 'mul': 'double line 19', 'compare': 'accumulate line 27', 'branch': 'accumulate line 27', 'loop': 'accumulate line 25'})), FunctionUsage(function='dynamic', link='controller', op_count=0, unrolled=False, state_bytes=16, request_bytes=32, answer_bytes=32, compute_cycles=0, compute_ns=0.0, max_latency_ns=240.0, calls_per_shot=1, cost=FunctionCost(name='dynamic', ops=OpCounts(), size=0, local_count=0, loop_count=0, helpers=(), violations=('dynamic line 36: a while loop (its trip count is not fixed)', 'dynamic line 38: a while loop (its trip count is not fixed)', 'dynamic line 40: a while loop (its trip count is not fixed)', 'dynamic line 42: a while loop (its trip count is not fixed)', 'dynamic line 44: a while loop (its trip count is not fixed)', 'dynamic line 46: a while loop (its trip count is not fixed)'), iteration_count=0, unrolled_size=0, _used={}))), op_count=10, state_bytes=56, calls_per_shot=2, bytes_per_shot=128, peak_concurrent_calls=2),))",
+        "processors": [
+          {
+            "configuration": {
+              "clock_ghz": 0.05,
+              "cycles_per_op": {
+                "add": 2,
+                "branch": 4
+              },
+              "dispatch_keys": {},
+              "fixed_cost_only": true,
+              "links": [
+                "controller"
+              ],
+              "max_bytes_per_shot": 127,
+              "max_calls_per_shot": 1,
+              "max_concurrent_calls": 1,
+              "max_ops_per_function": 7,
+              "max_ops_total": 9,
+              "max_state_bytes_per_function": 35,
+              "max_state_bytes_total": 39,
+              "unsupported": [
+                "loop",
+                "mul",
+                "compare"
+              ]
+            },
+            "display": "ProcessorUsage(controller=0, index=0, processor=Processor(links=('controller',), clock_ghz=0.05, cycles_per_op=OpCycles(add=2, branch=4), unsupported=(<OpClass.LOOP: 'loop'>, <OpClass.MUL: 'mul'>, <OpClass.COMPARE: 'compare'>), max_ops_per_function=7, max_ops_total=9, max_state_bytes_per_function=35, max_state_bytes_total=39, max_calls_per_shot=1, max_bytes_per_shot=127, fixed_cost_only=True), clock_ghz=0.05, functions=(FunctionUsage(function='accumulate', link='controller', op_count=10, unrolled=True, state_bytes=40, request_bytes=32, answer_bytes=32, compute_cycles=20, compute_ns=400.0, max_latency_ns=240.0, calls_per_shot=1, cost=FunctionCost(name='accumulate', ops=OpCounts(add=10, mul=1, compare=1, branch=7), size=8, local_count=3, loop_count=1, helpers=('__main__.double',), violations=(), iteration_count=5, unrolled_size=10, _used={'add': 'accumulate line 26', 'mul': 'double line 19', 'compare': 'accumulate line 27', 'branch': 'accumulate line 27', 'loop': 'accumulate line 25'})), FunctionUsage(function='dynamic', link='controller', op_count=0, unrolled=False, state_bytes=16, request_bytes=32, answer_bytes=32, compute_cycles=0, compute_ns=0.0, max_latency_ns=240.0, calls_per_shot=1, cost=FunctionCost(name='dynamic', ops=OpCounts(), size=0, local_count=0, loop_count=0, helpers=(), violations=('dynamic line 36: a while loop (its trip count is not fixed)', 'dynamic line 38: a while loop (its trip count is not fixed)', 'dynamic line 40: a while loop (its trip count is not fixed)', 'dynamic line 42: a while loop (its trip count is not fixed)', 'dynamic line 44: a while loop (its trip count is not fixed)', 'dynamic line 46: a while loop (its trip count is not fixed)'), iteration_count=0, unrolled_size=0, _used={}))), op_count=10, state_bytes=56, calls_per_shot=2, bytes_per_shot=128, peak_concurrent_calls=2)"
+          }
+        ]
+      }
+    ],
     "violations": [
       "link 'controller' holds 2 requests at once; it has 1 slots: 1 requests over",
       "link 'controller' carries a 32-byte message; its slots hold 31: 1 bytes over",
