@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import difflib
 import json
 import math
 import struct
@@ -713,6 +715,10 @@ def tutorial_oracles(target, one_clock_target):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare without rewriting the oracle")
+    args = parser.parse_args()
+
     rabi = from_tutorial("first_pulse_program-transmons.py", "rabi")
     hold = from_tutorial("coupling_lines-cat-qubits.py", "hold")
     decode = from_tutorial("classical_calls.py", "decode")
@@ -839,7 +845,21 @@ def timed_period(q0, q1):
         **tutorial_oracles(target, move_target),
     }
     path = REPO / "rust/cudaq-pulse/tests/builder_oracle.json"
-    path.write_text(json.dumps(cases, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    generated = json.dumps(cases, indent=2, sort_keys=True) + "\n"
+    if not args.check:
+        path.write_text(generated, encoding="utf-8")
+        return
+    expected = path.read_text(encoding="utf-8")
+    if expected != generated:
+        sys.stderr.writelines(
+            difflib.unified_diff(
+                expected.splitlines(keepends=True),
+                generated.splitlines(keepends=True),
+                fromfile=str(path.relative_to(REPO)),
+                tofile="current Python frontend",
+            )
+        )
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
