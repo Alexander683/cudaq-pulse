@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{
-    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledBinding, CompiledKernel,
-    ProgramQudits, Schedule, ScheduleTarget, Scheduled, matches_call,
+    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledKernel, ProgramQudits, Schedule,
+    ScheduleTarget, Scheduled, matches_call,
 };
 use crate::module::TargetControllerLimits;
 use crate::{
@@ -328,7 +328,7 @@ fn load_entry(
                 .filter(|hardware| hardware.has_relaxation())
                 .map(|_| Arc::from(carriers)),
             loaded: None,
-            compiled_binding: None,
+            binding_arguments: None,
             target: schedule_target,
         },
         ArgumentBindings {
@@ -628,10 +628,7 @@ fn bind_count_error(names: &[&str], found: usize) -> Error {
 
 impl Scheduled {
     fn generic_compiled_state(&self) -> Option<&Arc<super::CompiledState>> {
-        self.compiled_binding
-            .as_ref()
-            .map(|binding| &binding.kernel)
-            .or(self.target.placed_binding.as_ref())
+        self.target.compiled_source.as_ref()
     }
 
     /// Return the program that shares this call's schedule and parameter names.
@@ -662,8 +659,11 @@ impl Scheduled {
         if values.is_empty() {
             return Ok(self.clone());
         }
-        if let Some(binding) = &self.compiled_binding {
-            return self.rebind_compiled(binding, &binding.arguments, values);
+        if let Some((kernel, arguments)) = self
+            .generic_compiled_state()
+            .zip(self.binding_arguments.as_ref())
+        {
+            return self.rebind_compiled(kernel, &arguments.0, values);
         }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
             "rebind requires a loaded program or a compiled scalar call",
@@ -727,7 +727,7 @@ impl Scheduled {
 
     fn rebind_compiled(
         &self,
-        binding: &CompiledBinding,
+        kernel: &Arc<super::CompiledState>,
         stored: &[ArgumentKey],
         values: &[(&str, LoadValue<'_>)],
     ) -> Result<Self, Error> {
@@ -746,8 +746,7 @@ impl Scheduled {
                     "a value for {name:?} was given twice"
                 )));
             }
-            let mut matches = binding
-                .kernel
+            let mut matches = kernel
                 .parameters
                 .iter()
                 .enumerate()
@@ -767,7 +766,7 @@ impl Scheduled {
         if matches_call(stored, &arguments, &[]) {
             return Ok(self.clone());
         }
-        self.bind_compiled(&binding.kernel, &arguments)
+        self.bind_compiled(kernel, &arguments)
     }
 
     fn bind_compiled(

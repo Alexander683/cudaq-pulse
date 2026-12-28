@@ -402,7 +402,10 @@ struct ConcreteSchedule {
     carriers: Option<Arc<[i64]>>,
 }
 
-type CachedCall = (Arc<[ArgumentKey]>, ConcreteSchedule);
+#[derive(Debug)]
+struct BindingKey(Vec<ArgumentKey>);
+
+type CachedCall = (Arc<BindingKey>, ConcreteSchedule);
 const CACHE_CAPACITY: usize = 8;
 
 /// Statistics for cached kernel specializations or concrete schedules.
@@ -450,13 +453,7 @@ pub struct Scheduled {
     shot_hardware: Option<Arc<ShotHardware>>,
     shot_qudits: Option<Arc<[i64]>>,
     loaded: Option<Arc<load::LoadedRequest>>,
-    compiled_binding: Option<CompiledBinding>,
-}
-
-#[derive(Clone, Debug)]
-struct CompiledBinding {
-    kernel: Arc<CompiledState>,
-    arguments: Arc<[ArgumentKey]>,
+    binding_arguments: Option<Arc<BindingKey>>,
 }
 
 impl Scheduled {
@@ -940,9 +937,9 @@ impl Scheduled {
     }
 
     fn clear_compiled_binding(&mut self) {
-        self.compiled_binding = None;
-        if self.target.placed_binding.is_some() {
-            Arc::make_mut(&mut self.target).placed_binding = None;
+        self.binding_arguments = None;
+        if self.target.compiled_source.is_some() {
+            Arc::make_mut(&mut self.target).compiled_source = None;
         }
     }
 }
@@ -957,7 +954,7 @@ struct ScheduleTarget {
     uses_float_duration: bool,
     reused_trace_for_line_delays: bool,
     split_programs: Option<Arc<split::ProgramSplit>>,
-    placed_binding: Option<Arc<CompiledState>>,
+    compiled_source: Option<Arc<CompiledState>>,
 }
 
 impl ScheduleTarget {
@@ -968,7 +965,7 @@ impl ScheduleTarget {
         program_qudits: ProgramQudits,
         uses_float_duration: bool,
         reused_trace_for_line_delays: bool,
-        placed_binding: Option<Arc<CompiledState>>,
+        compiled_source: Option<Arc<CompiledState>>,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -985,7 +982,7 @@ impl ScheduleTarget {
             uses_float_duration,
             reused_trace_for_line_delays,
             split_programs: None,
-            placed_binding,
+            compiled_source,
         })
     }
 }
@@ -1291,10 +1288,9 @@ pub fn compile(
         controller_limits,
         cache: Mutex::default(),
     });
-    // A placed call already keeps its target alive. Share its binding source
-    // with that target, outside the compiled state's own cache.
-    let placed_binding = (state.runtime_qudits.is_some() && !state.parameters.is_empty())
-        .then(|| Arc::clone(&state));
+    // Every bound call already keeps its target alive. Share the compilation
+    // state there, outside its own cache.
+    let compiled_source = (!state.parameters.is_empty()).then(|| Arc::clone(&state));
     let call_target = ScheduleTarget::new(
         kernel.target,
         kernel.random_indices.clone(),
@@ -1302,7 +1298,7 @@ pub fn compile(
         kernel.program_qudits.clone(),
         kernel.uses_float_duration,
         kernel.reused_trace_for_line_delays,
-        placed_binding,
+        compiled_source,
     );
     Ok(CompiledKernel {
         state,
@@ -1431,9 +1427,9 @@ impl CompiledKernel {
             return None;
         };
         let (previous_key, concrete) = cache.calls.iter().rev().find(|(previous, _)| {
-            key[..index] == previous[..index] && key[index + 1..] == previous[index + 1..]
+            key[..index] == previous.0[..index] && key[index + 1..] == previous.0[index + 1..]
         })?;
-        let ArgumentKey::Float(previous) = previous_key[index] else {
+        let ArgumentKey::Float(previous) = previous_key.0[index] else {
             return None;
         };
         let module = concrete
@@ -1624,14 +1620,14 @@ impl CompiledKernel {
                 shot_hardware: self.state.shot_hardware.clone(),
                 shot_qudits: self.state.shot_qudits.clone(),
                 loaded: None,
-                compiled_binding: None,
+                binding_arguments: None,
             });
         }
 
         let mut cache = self.specialization_cache();
         // The newest entry has already validated these arguments and carriers.
         if let Some((key, concrete)) = cache.calls.last()
-            && matches_call(key, arguments, carriers)
+            && matches_call(&key.0, arguments, carriers)
         {
             let binding_arguments = carriers.is_empty().then(|| Arc::clone(key));
             let concrete = concrete.clone();
@@ -1655,7 +1651,7 @@ impl CompiledKernel {
             .iter()
             .rev()
             .skip(1)
-            .position(|(key, _)| matches_call(key, arguments, carriers))
+            .position(|(key, _)| matches_call(&key.0, arguments, carriers))
         {
             let position = cache.calls.len() - index - 2;
             let entry = cache.calls.remove(position);
@@ -1747,7 +1743,7 @@ impl CompiledKernel {
             cache.calls.remove(0);
             cache.evictions = cache.evictions.saturating_add(1);
         }
-        let key: Arc<[ArgumentKey]> = key.into();
+        let key = Arc::new(BindingKey(key));
         let binding_arguments = carriers.is_empty().then(|| Arc::clone(&key));
         cache.calls.push((key, specialized.clone()));
         drop(cache);
@@ -1758,7 +1754,7 @@ impl CompiledKernel {
     fn finish_specialization(
         &self,
         concrete: ConcreteSchedule,
-        binding_arguments: Option<Arc<[ArgumentKey]>>,
+        binding_arguments: Option<Arc<BindingKey>>,
         carriers: &[i64],
     ) -> Scheduled {
         Scheduled {
@@ -1787,10 +1783,7 @@ impl CompiledKernel {
                 Some([fixed, carriers].concat().into())
             },
             loaded: None,
-            compiled_binding: binding_arguments.map(|arguments| CompiledBinding {
-                kernel: Arc::clone(&self.state),
-                arguments,
-            }),
+            binding_arguments,
         }
     }
 }
