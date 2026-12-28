@@ -661,6 +661,23 @@ pub struct Coupling {
 }
 
 impl Coupling {
+    /// Read the published controlled-Z pulse for the selected transition.
+    #[doc = include_str!("python_links/system/Coupling/get_calibration.md")]
+    pub fn get_calibration(&self, gate: crate::Gate, transition: [usize; 2]) -> Option<FluxCZ> {
+        if gate != crate::Gate::Cz {
+            return None;
+        }
+        let calibration = self
+            .calibrations
+            .iter()
+            .rev()
+            .find(|row| row.gate == "cz" && row.transition.unwrap_or([0, 1]) == transition)?;
+        match calibration.pulse()? {
+            CalibrationPulse::FluxCZ(pulse) => Some(pulse),
+            _ => None,
+        }
+    }
+
     fn as_value(&self) -> Value {
         let mut value = json!({"qudits": self.qudits, "strength_hz": self.strength_hz});
         if !self.calibrations.is_empty() {
@@ -1070,6 +1087,7 @@ impl QuantumSystem {
     }
 
     /// Measured frequency curve for a physical qudit.
+    #[doc = include_str!("python_links/system/QuantumSystem/qudit_tuning.md")]
     pub fn qudit_tuning(&self, carrier: i64) -> Option<&tuning::Table> {
         match self.tuning_curves.qudits.get(&carrier)? {
             tuning::QuditTuning::Table(table) => Some(table),
@@ -1086,6 +1104,7 @@ impl QuantumSystem {
     }
 
     /// Measured exchange control for a pair, in either order.
+    #[doc = include_str!("python_links/system/QuantumSystem/coupling_control.md")]
     pub fn coupling_control(&self, a: i64, b: i64) -> Option<&tuning::CouplingControl> {
         self.tuning_curves.controls.get(&[a.min(b), a.max(b)])
     }
@@ -1720,7 +1739,7 @@ mod tests {
             assert_eq!(target.carrier_count(), count);
             let preset = super::target::registered(name).unwrap();
             assert_eq!(target.canonical_json(), preset.target);
-            assert_eq!(system.qudit_freq(), preset.frame_frequencies);
+            assert_eq!(system.qudit_freq(), preset.carrier_frequencies);
             assert_eq!(system.as_dict(), reference);
             for &id in target.carrier_ids() {
                 assert_eq!(

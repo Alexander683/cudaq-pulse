@@ -65,7 +65,10 @@ jobs:
             tests/parity/test_timing_placement_goldens.py \
             tests/parity/test_system_model_goldens.py \
             tests/parity/test_runtime_fixtures.py \
-            tests/parity/test_simulation_ensemble_goldens.py
+            tests/parity/test_simulation_ensemble_goldens.py \
+            tests/parity/test_simulation_chevron.py \
+            tests/classical/test_bringup_patterns.py::test_random_index_options_match_the_shared_manifest \
+            tests/classical/test_emulation.py::test_serve_udp_matches_the_shared_loopback_packets_and_stops
           uv run --no-sync python -m tests.parity.make_idle_replacement_golden --check
       - name: Check Rust formatting
         if: ${{ !cancelled() }}
@@ -80,7 +83,9 @@ jobs:
             --test emulation --test parity_symbols --test compiler --test loader \
             --test controller_detail_parts --test scheduled_detail --test readout_paths \
             --test timing_display --test timeline --test host_calibration \
-            --test system_data_diagnostics --test simulation_ensemble
+            --test system_data_diagnostics --test simulation_ensemble --test simulation_chevron \
+            --test control_configuration --test controller_line_records --test system_corpus \
+            --test emulation_udp --test random_index --test static_cache
       - name: Verify native layouts and checked-in ABI bindings
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: |
@@ -94,6 +99,7 @@ jobs:
         working-directory: rust
         run: |
           cargo test --locked -p cudaq-pulse-examples --examples
+          cargo run --locked -p cudaq-pulse-docs-snippets --example tutorials--controller_headroom
       - name: Check the strict parity inventory and documentation
         if: ${{ !cancelled() }}
         run: |

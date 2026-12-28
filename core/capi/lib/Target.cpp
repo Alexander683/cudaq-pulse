@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/capabilities.h"
 
+#include "AbiSize.h"
 #include "ControlSystemAttributes.h"
 #include "Handle.h"
 #include "Status.h"
@@ -127,7 +128,9 @@ cqp_status cqp_control_system_attributes_with_capabilities(
     if (!module || !control || !capabilities)
       throw std::invalid_argument(
           "module, control-system input and capabilities must be provided");
-    if (capabilities->size < sizeof(*capabilities))
+    if (capabilities->size <
+        CQP_ABI_SIZE_THROUGH(cqp_control_capabilities_input,
+                             outcome_forwarding_refusal_count))
       throw capi::AbiError("unsupported control capability input size");
     auto facts = options(*control);
     auto &refusals = facts.outcomeForwardingRefusals.emplace();

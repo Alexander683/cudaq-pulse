@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/load.h"
 
+#include "AbiSize.h"
 #include "CalibrationDefinitionsCore.h"
 #include "Contexts.h"
 #include "Handle.h"
@@ -57,8 +58,8 @@ std::string text(cqp_load_text value, const char *name) {
 }
 
 template <typename T>
-void validateOptions(const T &options, const char *name) {
-  if (options.size < sizeof(T))
+void validateOptions(const T &options, size_t minimum, const char *name) {
+  if (options.size < minimum)
     throw capi::AbiError(std::string(name) + " is too small");
   if (options.version != CQP_LOAD_OPTIONS_VERSION)
     throw capi::AbiError(std::string(name) + " has an unsupported version");
@@ -74,7 +75,8 @@ Reading readingOptions(const cqp_read_options *options) {
   Reading result;
   if (!options)
     return result;
-  validateOptions(*options, "cqp_read_options");
+  validateOptions(*options, CQP_ABI_SIZE_THROUGH(cqp_read_options, line_count),
+                  "cqp_read_options");
   result.entry = text(options->entry, "entry");
   for (const auto &definition :
        input(options->definitions, options->definition_count, "definitions"))
@@ -164,7 +166,9 @@ loader::GivenValue argument(const cqp_load_value &value) {
 }
 
 loader::LoadFunctionInputs functionOptions(const cqp_load_options &options) {
-  validateOptions(options, "cqp_load_options");
+  validateOptions(options,
+                  CQP_ABI_SIZE_THROUGH(cqp_load_options, link_id_count),
+                  "cqp_load_options");
   if (options.flags & ~CQP_LOAD_COPY_CALLED_FUNCTIONS)
     throw std::invalid_argument("load: unknown load flags");
   loader::LoadFunctionInputs result;
@@ -226,15 +230,16 @@ std::unique_ptr<char[]> ownedBytes(const std::string &bytes) {
   return owner;
 }
 
-template <typename Table>
+template <size_t Minimum, typename Table>
 void prepareNames(Table *out) {
   if (!out)
     throw std::invalid_argument("load: out must be provided");
   const size_t size = out->size;
-  if (size < sizeof(*out))
+  if (size < Minimum)
     throw capi::AbiError("load: name result table is too small");
-  *out = {};
-  out->size = size;
+  Table empty{};
+  empty.size = size;
+  capi::storeSizedOutput<Minimum>(out, empty, size);
 }
 
 template <typename Table, typename Source, typename Name, typename Entry>
@@ -482,7 +487,7 @@ cqp_status cqp_module_load_function(cqp_module source,
 cqp_status cqp_module_loaded_arguments(cqp_module loaded,
                                        cqp_loaded_argument_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_loaded_argument_table, storage)>(out);
     auto &handle = getSource(loaded);
     auto arguments = [&] {
       std::lock_guard guard(handle.mutex);
@@ -573,7 +578,7 @@ cqp_calibration_definition_signature(const cqp_load_definition *definition,
 
 cqp_status cqp_module_held_calls(cqp_module source, cqp_held_call_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_held_call_table, storage)>(out);
     auto &handle = getSource(source);
     auto names = [&] {
       std::lock_guard guard(handle.mutex);
@@ -590,7 +595,8 @@ cqp_status
 cqp_module_classical_declarations(cqp_module source,
                                   cqp_classical_declaration_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_classical_declaration_table,
+                                      storage)>(out);
     auto &handle = getSource(source);
     auto declarations = [&] {
       std::lock_guard guard(handle.mutex);
@@ -602,7 +608,7 @@ cqp_module_classical_declarations(cqp_module source,
 
 cqp_status cqp_module_link_names(cqp_module source, cqp_link_name_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_link_name_table, storage)>(out);
     auto &handle = getSource(source);
     auto names = [&] {
       std::lock_guard guard(handle.mutex);

@@ -4,6 +4,7 @@
 #include "cudaq-pulse-c/walk.h"
 #include "cudaq-pulse-c/simulate.h"
 
+#include "AbiSize.h"
 #include "ControllerDetail.h"
 #include "ControllerExportClassical.h"
 #include "EventTiming.h"
@@ -113,22 +114,15 @@ cqp_walk_range append(std::vector<T> &column, const std::vector<T> &values) {
 // trailing field cannot change the minimum accepted from an older caller.
 template <size_t PrefixEnd, typename T>
 void writeResult(T *out, const T &value) {
-  static_assert(std::is_trivially_copyable_v<T>);
-  constexpr size_t minimum =
-      (PrefixEnd + alignof(T) - 1) / alignof(T) * alignof(T);
-  static_assert(minimum <= sizeof(T));
-  if constexpr (minimum == sizeof(T))
-    *out = value;
-  else
-    std::memcpy(out, &value, std::min(value.size, sizeof(T)));
+  constexpr size_t minimum = capi::prefixSize<T>(PrefixEnd);
+  capi::storeSizedOutput<minimum>(out, value, value.size);
 }
 
 template <size_t PrefixEnd, typename T>
 size_t prepare(cqp_module module, T *out) {
   if (!out)
     throw std::invalid_argument("out must be provided");
-  constexpr size_t minimum =
-      (PrefixEnd + alignof(T) - 1) / alignof(T) * alignof(T);
+  constexpr size_t minimum = capi::prefixSize<T>(PrefixEnd);
   const size_t size = out->size;
   if (size < minimum)
     throw capi::AbiError("schedule result struct is too small");

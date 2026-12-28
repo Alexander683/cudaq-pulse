@@ -21,6 +21,7 @@ use crate::simulation::SystemReadoutCrosstalk;
 
 mod drive_line_calibration;
 mod motion;
+mod named_line_diagnostics;
 
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
@@ -1167,6 +1168,7 @@ impl Target {
     }
 
     /// Get the resolved gate pulse for a physical carrier and transition.
+    #[doc = include_str!("python_links/Target/gate_calibration.md")]
     #[inline]
     pub fn gate_calibration(
         &self,

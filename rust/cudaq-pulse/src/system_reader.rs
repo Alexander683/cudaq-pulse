@@ -2189,7 +2189,7 @@ fn read_definition(
             if let Some(preset) = embedded {
                 let mut target =
                     crate::Target::from_json(preset.target).map_err(SystemError::Target)?;
-                target.set_unit_warning_carriers(preset.frame_frequencies.iter().copied());
+                target.set_unit_warning_carriers(preset.carrier_frequencies.iter().copied());
                 let mut description = preset.description.clone();
                 let layout = fields.get("layout").filter(|layout| !layout.is_null());
                 if let Some(layout) = layout {

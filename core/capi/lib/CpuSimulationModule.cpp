@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/simulate.h"
 
+#include "AbiSize.h"
 #include "CpuOperatorEvolution.h"
 #include "Handle.h"
 #include "SimulationOptions.h"
@@ -746,7 +747,7 @@ cqp_status cqp_module_cpu_trajectory_first_jumps(
   return capi::protect([&] {
     if (!result)
       throw InvalidValue("CPU trajectory needs a first-jump output");
-    if (result->size < sizeof(*result))
+    if (result->size < CQP_ABI_SIZE_THROUGH(cqp_cpu_first_jumps, count))
       throw capi::AbiError(
           "unsupported CPU trajectory first-jump output layout");
     const auto prepared = prepareTrajectoryProgram(module, options);

@@ -36,6 +36,7 @@ pub use classical::{
 };
 pub use coarse_step::CoarseStepWarning;
 pub use code_state::CodeState;
+pub(crate) use code_state::{coherent_code_vectors, fock_code_vectors};
 pub use crosstalk::ReadoutCrosstalk;
 pub(crate) use crosstalk::SystemReadoutCrosstalk;
 pub(crate) use crosstalk::readout_crosstalk_attributes;

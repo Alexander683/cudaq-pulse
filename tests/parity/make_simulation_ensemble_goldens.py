@@ -6,6 +6,7 @@
 import json
 import math
 import warnings
+from dataclasses import asdict
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -27,6 +28,8 @@ GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
 OPTIONS_GOLDEN = Path(__file__).with_name("simulation_options.json")
 DEFAULTS_GOLDEN = Path(__file__).with_name("simulation_defaults.json")
 DYNAMICS_GOLDEN = Path(__file__).with_name("simulation_target_dynamics.json")
+RECORDS_GOLDEN = Path(__file__).with_name("simulation_records.json")
+CODE_STATES_GOLDEN = Path(__file__).with_name("simulation_code_states.json")
 SYSTEM = pulse.quantum_system(
     name="simulation-ensemble",
     clock_ghz=2.0,
@@ -117,10 +120,109 @@ def option_case(result):
     }
 
 
+def record_oracle():
+    """Record two widths of a classical function with deterministic readout assignment."""
+
+    @pulse.classical(max_latency_ns=20)
+    def inspect_bits(bits: pulse.Bits) -> int:
+        return sum(bits)
+
+    @pulse.kernel
+    def read_and_call(q):
+        r = get_readout_line(q)
+        first = readout(r, square(32, 0.05))
+        inspect_bits.submit([first]).result()
+        second = readout(r, square(32, 0.05))
+        inspect_bits.submit([first, second]).result()
+
+    qudit = SYSTEM.qudits[0]
+    program = pulse.compile(read_and_call, quantum_system=SYSTEM, schedule="asap").lower(qudit)
+    result = pulse.simulate(
+        program,
+        backend="cpu",
+        levels=2,
+        initial_state=[1, 0],
+        readout={qudit: [[0, 1], [1, 0]]},
+        shots_count=2,
+        seed=7,
+    )
+    (branch,) = result.branches
+    try:
+        branch.answers("missing")
+    except pulse.NotFoundError as error:
+        missing = str(error)
+    else:
+        raise AssertionError("the branch accepted an unknown classical function")
+    return {
+        **option_case(result),
+        "qudits": list(result.qudits),
+        "acceptance": result.acceptance,
+        "records": result.records.tolist(),
+        "true_records": result.true_records.tolist(),
+        "calls": [asdict(call) for call in branch.calls],
+        "answers": branch.answers("inspect_bits"),
+        "missing": missing,
+    }
+
+
 @pulse.kernel
 def wait_on_two_carriers(high, low):
     wait(get_drive_line(high), 32)
     wait(get_drive_line(low), 32)
+
+
+def code_state_oracle():
+    """Project two different carriers and sample truncated cat code vectors."""
+    source = {
+        "name": "code-state-selection",
+        "clock_ghz": 2.0,
+        "qudits": [
+            {
+                "index": index,
+                "frequency_hz": 4e9 + index * 1e8,
+                "anharmonicity_hz": -2e8,
+                "t1_us": 0.0,
+                "t2_star_us": 0.0,
+            }
+            for index in (0, 2)
+        ],
+        "model": {"kind": "transmon", "levels": {"0": 3, "2": 2}},
+    }
+    system = pulse.QuantumSystem.from_dict(source)
+    state = [0.5, 0.5j, math.sqrt(0.125), 0, 0, math.sqrt(0.375)]
+    qudits = [system.qudits[i] for i in (0, 1)]
+    result = pulse.simulate(wait_on_two_carriers, *qudits, initial_state=state, backend="cpu")
+    projections = []
+    for qudit in qudits:
+        code = result.code_state(qudit=qudit)
+        projections.append(
+            {
+                "qudit": qudit.index,
+                "density": [[float(z.real), float(z.imag)] for z in code.density_matrix.flat],
+                "leakage": code.leakage,
+            }
+        )
+
+    cat_path = Path(__file__).with_name("systems") / "cat-model.json"
+    cat = pulse.QuantumSystem.from_dict(json.loads(cat_path.read_bytes())).model
+    vectors = []
+    for index, levels in ((0, 4), (2, 7), (4, 1), (4, 3)):
+        code = cat.code_states(qudit=index, levels=levels)
+        vectors.append({"qudit": index, "levels": levels, "vectors": code.real.tolist()})
+        assert not code.imag.any()
+    try:
+        cat.code_states(qudit=3, levels=4)
+    except pulse.InvalidValueError as error:
+        buffer_error = str(error)
+    else:
+        raise AssertionError("the buffer has no independent cat code")
+    return {
+        "system": source,
+        "initial_state": [[complex(z).real, complex(z).imag] for z in state],
+        "projections": projections,
+        "cat_vectors": vectors,
+        "cat_buffer_error": buffer_error,
+    }
 
 
 def default_options_oracle():
@@ -552,3 +654,5 @@ if __name__ == "__main__":
     DYNAMICS_GOLDEN.write_text(
         json.dumps(target_dynamics_oracle(), sort_keys=True, separators=(",", ":")) + "\n"
     )
+    RECORDS_GOLDEN.write_text(json.dumps(record_oracle(), indent=2, sort_keys=True) + "\n")
+    CODE_STATES_GOLDEN.write_text(json.dumps(code_state_oracle(), indent=2, sort_keys=True) + "\n")

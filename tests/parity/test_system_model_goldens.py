@@ -12,8 +12,10 @@ import pytest
 from cudaq_pulse._target import canonical_bytes
 
 from tests.parity.make_parameterized_system_factories_golden import factory_fixture
+from tests.parity.make_system_constructor_golden import constructor_fixture
 from tests.parity.make_system_description_metadata_golden import metadata_fixture
 from tests.parity.make_system_model_spectra_golden import spectra_fixture
+from tests.parity.make_tuning_curves_golden import system_case as tuning_system_case
 
 pytestmark = pytest.mark.level0
 
@@ -25,6 +27,19 @@ def reference(name):
 def test_parameterized_system_factory_fixture_matches_python():
     expected = reference("parameterized_system_factories.json")
     assert canonical_bytes(factory_fixture()) == canonical_bytes(expected)
+
+
+def test_system_constructor_options_match_python():
+    expected = reference("system_constructor_options.json")
+    assert canonical_bytes(constructor_fixture()) == canonical_bytes(expected)
+
+
+def test_system_record_tuning_and_control_match_python():
+    expected = reference("tuning_curves.json")["system"]
+    actual = tuning_system_case()
+    for field in ("tuning_hz", "flux_hz", "control_hz"):
+        assert actual.pop(field) == pytest.approx(expected.pop(field), rel=1e-12, abs=0.0)
+    assert canonical_bytes(actual) == canonical_bytes(expected)
 
 
 def test_system_description_metadata_fixture_matches_python():

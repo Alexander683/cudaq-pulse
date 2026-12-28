@@ -7,6 +7,7 @@
 #include "cudaq-pulse-c/simulate.h"
 #include "cudaq-pulse-c/walk.h"
 
+#include "AbiSize.h"
 #include "CheckedArithmetic.h"
 #include "Contexts.h"
 #include "ControlSystemAttributes.h"
@@ -1217,7 +1218,7 @@ cqp_status cqp_module_build_packed(cqp_context context, const int64_t *words,
     result = nullptr;
     auto &lease = require(context, "context");
     auto &input = require(inputs, "inputs");
-    if (input.size < sizeof(input))
+    if (input.size < CQP_ABI_SIZE_THROUGH(cqp_build_inputs, lost_line_count))
       throw capi::AbiError(
           "cqp_build_inputs is smaller than this ABI requires");
     if (input.schema_major != CQP_PACKED_SCHEMA_MAJOR ||
@@ -1421,7 +1422,7 @@ static cqp_status scheduleModule(cqp_module module,
       require(placed, "placed") = nullptr;
     auto &handle = require(module, "module");
     auto &opts = require(options, "options");
-    if (opts.size < sizeof(opts))
+    if (opts.size < CQP_ABI_SIZE_THROUGH(cqp_schedule_options, switch_penalty))
       throw capi::AbiError(
           "cqp_schedule_options is smaller than this ABI requires");
     require(opts.policy, "policy");
@@ -1584,7 +1585,7 @@ public:
       concreteGuard.lock();
       return;
     }
-    if (role->size < sizeof(*role))
+    if (role->size < CQP_ABI_SIZE_THROUGH(cqp_export_role, symbol_count))
       throw capi::AbiError("cqp_export_role is too small");
     auto &symbolic = require(role->symbolic_module, "symbolic module");
     if (&handle == &symbolic)
@@ -1661,7 +1662,8 @@ static cqp_status exportControllerV1(cqp_module module,
     result = {};
     auto &handle = require(module, "module");
     const auto &input = require(options, "options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_export_options, refused_tone_capabilities))
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     const auto *systemName = &require(input.quantum_system, "quantum_system");
@@ -1809,7 +1811,8 @@ cqp_status cqp_export_emulator(cqp_module module,
     result = {};
     auto &handle = require(module, "module");
     const auto &input = require(options, "options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_export_options, refused_tone_capabilities))
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     auto depletion =
@@ -1895,7 +1898,8 @@ static cqp_status exportControllerV2(cqp_module module,
       *line_places = {};
     auto &handle = require(module, "module");
     const auto &input = require(options, "options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_export_options, refused_tone_capabilities))
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     const auto *systemName = &require(input.quantum_system, "quantum_system");
@@ -2245,7 +2249,8 @@ cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
 static RuntimeQuditPlacement
 quditPlacement(const cqp_qudit_placement *placement) {
   const auto &input = require(placement, "placement");
-  if (input.size < sizeof(input))
+  if (input.size <
+      CQP_ABI_SIZE_THROUGH(cqp_qudit_placement, readout_frequencies_hz))
     throw capi::AbiError(
         "cqp_qudit_placement is smaller than the ABI requires");
   const auto carriers =
@@ -2429,10 +2434,12 @@ cqp_definition_from_kernel(cqp_module module,
     result = {};
     auto &source = require(module, "module");
     const auto &input = require(options, "definition options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_kernel_definition_options, schedule))
       throw capi::AbiError("cqp_kernel_definition_options is too small");
     const auto &schedule = require(input.schedule, "schedule");
-    if (schedule.size < sizeof(schedule))
+    if (schedule.size <
+        CQP_ABI_SIZE_THROUGH(cqp_schedule_options, switch_penalty))
       throw capi::AbiError("cqp_schedule_options is too small");
     const auto *name = &require(input.name, "definition name");
     require(schedule.policy, "schedule policy");
