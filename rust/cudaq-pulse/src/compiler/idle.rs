@@ -974,13 +974,12 @@ impl Scheduled {
         let duration = self.duration_cycles()?;
         let (authored, coupling_members) = self.module.sites_with_coupling_members()?;
         if staggered.is_none()
-            && rules.iter().all(|rule| rule.fill.is_none())
             && authored
                 .sites
                 .iter()
                 .any(|site| matches!(site.kind, SiteKind::Loop { .. }))
         {
-            return rolled::report(self, &authored, duration, min_cycles, |qudit| {
+            return rolled::replace(self, target, &authored, duration, min_cycles, |qudit| {
                 qudits
                     .is_none_or(|selected| selected.contains(&qudit))
                     .then(|| by_qudit.get(&qudit).copied().unwrap_or(first))
@@ -1168,7 +1167,7 @@ impl Scheduled {
                 .iter()
                 .any(|line| line.role == SiteLineRole::Coupling);
         let place = |fills: &[&RecordedFill]| {
-            self.place_idle_fills(target, &authored, duration, fills, check_drive_lanes)
+            self.place_idle_fills(target, &authored, duration, fills, check_drive_lanes, false)
         };
         let schedule = match place(&fills) {
             Err(IdleReplacementError::DriveLaneConflict) => {
@@ -1284,6 +1283,7 @@ impl Scheduled {
         duration: i64,
         fills: &[&RecordedFill],
         check_drive_lanes: bool,
+        retained: bool,
     ) -> IdleResult<Self> {
         if fills.is_empty() {
             return Ok(self.clone());
@@ -1313,10 +1313,17 @@ impl Scheduled {
         let added_sites = fills.iter().map(|fill| fill.sites).sum();
         let added_pulses = fills.iter().map(|fill| fill.pulses).sum();
         let coupling = fills.iter().any(|fill| fill.coupling_pair.is_some());
-        let detail = schedule.detail()?;
+        let (original_detail, detail) = if retained {
+            (
+                self.module.summary_detail(true, false)?,
+                schedule.module.summary_detail(true, false)?,
+            )
+        } else {
+            (self.detail()?, schedule.detail()?)
+        };
         if schedule.duration_cycles()? != duration
             || !authored_stays(authored, &replaced, added_sites, coupling)
-            || !pulses_stay(&self.detail()?, &detail, added_pulses, coupling)
+            || !pulses_stay(&original_detail, &detail, added_pulses, coupling)
         {
             return Err(IdleReplacementError::InvalidFill(
                 "an idle fill changed the authored schedule",
@@ -1850,6 +1857,9 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize, coupl
                     old.len() == new.len()
                         && old.iter().zip(new).all(|(&old, &new)| same_line(old, new))
                 }
+                (SiteKind::Loop { trips: old, .. }, SiteKind::Loop { trips: new, .. }) => {
+                    old == new
+                }
                 _ => new.kind == old.kind,
             };
             same_kind
@@ -1858,6 +1868,7 @@ fn authored_stays(before: &SiteTree, after: &SiteTree, added_sites: usize, coupl
                 && same_line(old.tone, new.tone)
                 && new.start_cycles == old.start_cycles
                 && new.duration_cycles == old.duration_cycles
+                && new.shifts == old.shifts
                 && new.number == old.number
         })
     })

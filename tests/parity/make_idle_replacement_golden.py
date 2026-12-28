@@ -36,6 +36,17 @@ def early(qudit, window):
     drive(get_drive_line(qudit), square(40, 0.2))
 
 
+@pulse.kernel(unroll_threshold=0)
+def retained_plain_drives(first, second, trips: int):
+    line, other = get_drive_line(first), get_drive_line(second)
+    for _ in range(trips):
+        drive(line, square(40, 0.1))
+        sync(line, other)
+        drive(other, square(80, 0.2))
+        sync(line, other)
+    drive(line, square(40, 0.2))
+
+
 @pulse.kernel
 def late(qudit, window):
     drive(get_drive_line(qudit), square(80, 0.3))
@@ -131,6 +142,48 @@ def drive_times(program):
         for event in program.schedule
         if event.kind == "drive"
     )
+
+
+def retained_idle_fill_cases():
+    from cudaq_pulse.controller import _rolled_walk
+
+    system = pulse.quantum_system("transmon_surface17", layout=[0, 1])
+    first, second = system.qudits
+    compiled = pulse.compile(retained_plain_drives, schedule="asap", quantum_system=system)
+    rule = pulse.IdleReplacement(early, threshold=80, qudits=[first], align="center")
+    filled = compiled.replace_idle(rule)
+
+    def loop_and_drives(schedule):
+        lines, events, _ = _rolled_walk(schedule)
+        (loop,) = [event for event in events if event["kind"] == "loop"]
+        drives = [
+            [lines[event["line"]]["qudit"], event["start_cycles"], event["duration_cycles"]]
+            for event in loop["body"]
+            if event["kind"] == "play"
+        ]
+        return loop["trips"], loop["period_cycles"], drives
+
+    results = []
+    for trips in (3, 1_000, 1_000_000_000):
+        plain = compiled.lower(first, second, trips)
+        program = filled.lower(first, second, trips)
+        (window,) = program.idle_windows
+        plain_trips, period, plain_drives = loop_and_drives(plain)
+        filled_trips, filled_period, filled_drives = loop_and_drives(program)
+        assert plain_trips == filled_trips == trips
+        assert period == filled_period
+        assert plain.duration == program.duration
+        results.append(
+            {
+                "trips": trips,
+                "period": period,
+                "window": [window.qudit, window.start, window.end, window.rounds, window.result],
+                "plain_drives": plain_drives,
+                "filled_drives": filled_drives,
+                "duration_cycles": round(float(program.duration) * system.clock_ghz),
+            }
+        )
+    return results
 
 
 def rule_batches(system):
@@ -310,6 +363,7 @@ def fixture():
         "shared_gap_cases": shared_gap_cases(system),
         "sync_cases": sync_cases(system),
         "drive_lane_cases": drive_lane_cases(),
+        "retained_idle_fill_cases": retained_idle_fill_cases(),
     }
 
 
