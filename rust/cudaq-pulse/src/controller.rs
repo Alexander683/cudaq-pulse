@@ -57,25 +57,11 @@ pub use pulse_length::{MinimumPulseReport, MinimumPulseViolation, minimum_pulse_
 /// instead checks its explicit native limits. For a split shot, each piece is
 /// checked at its existing placement and its diagnostics are prefixed with its
 /// program index. Only violations known for the given placement are reported.
-///
-/// A configured controller-wide `max_instructions` limit requires an aggregate
-/// instruction count and returns an unsupported controller report error.
 pub fn check(
     lowered: &Scheduled,
     limits: Option<&ControllerLimits<'_>>,
 ) -> Result<ConfiguredControllerLimitReport, Error> {
     let Some(limits) = limits else {
-        let control = lowered.target().export_control_system();
-        if control["controllers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|controller| controller["limits"]["max_instructions"].is_number())
-        {
-            return Err(Error::UnsupportedControllerReport(
-                "checking a controller-wide max_instructions limit is not supported",
-            ));
-        }
         return lowered.check_configured_limits();
     };
 

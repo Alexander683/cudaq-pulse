@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, ControllerLimits, Error, LoadOptions, LoopMode, Param,
-    Target,
+    Argument, BuildResult, CompileOptions, ControllerLimits, ErrorKind, LoadOptions, LoopMode,
+    Param, Target,
     backends::{Backend, BackendError, FlatProgram},
     compile,
     compiler::ShotTimingOptions,
@@ -87,6 +87,18 @@ fn rounds() -> BuildResult<()> {
         drive(&mut line, wave)?;
         wait(&mut line, 8)?;
     })
+}
+
+#[kernel]
+fn flat_instructions() -> BuildResult<()> {
+    let q = qudit(0)?;
+    let mut line = drive_line(&q)?;
+    let mut receiver = readout_line(&q)?;
+    wait(&mut line, 4)?;
+    drive(&mut line, square(8, 0.1)?)?;
+    sync(&mut line, &mut receiver)?;
+    readout(&mut receiver, square(12, 0.2)?)?;
+    Ok(())
 }
 
 fn plays(program: &cudaq_pulse::Scheduled, target: &Target, shift: i64) -> Vec<(i64, i64)> {
@@ -240,29 +252,110 @@ fn undersized_line_splits_on_legal_round_boundaries() {
     assert_eq!(stitched, plays(&result, &target, 0));
 }
 
-#[test]
-fn configured_check_refuses_unsupported_controller_wide_instruction_budget() {
-    let target = target_with_budget(4, 3, &["play", "wait", "sync"]);
+fn target_with_total_budget(instructions: u64, supports: &[&str]) -> Target {
+    let target = target_with_budget(4, 3, supports);
     let mut source: Value = serde_json::from_str(&target.canonical_json()).unwrap();
-    source["control_system"]["controllers"][0]["limits"]["max_instructions"] = json!(1);
-    let target = Target::from_json(source.to_string()).unwrap();
+    let limits = source["control_system"]["controllers"][0]["limits"]
+        .as_object_mut()
+        .unwrap();
+    limits.remove("max_line_instructions");
+    limits.insert("readout_lines".into(), json!([0]));
+    limits.insert("max_instructions".into(), json!(instructions));
+    Target::from_json(source.to_string()).unwrap()
+}
+
+#[test]
+fn controller_wide_instruction_limits_match_python() {
+    let reference: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/program_split.json")).unwrap();
+    let expected = &reference["controller_instruction_limits"];
+    for (case, count, supports) in [
+        ("flat", 4, &[][..]),
+        ("rolled", 2, &[][..]),
+        ("unrolled", 12, &["play", "wait", "sync"][..]),
+    ] {
+        let record = |target| {
+            if case == "flat" {
+                flat_instructions(target)
+            } else {
+                rounds(target)
+            }
+        };
+        let options = CompileOptions {
+            passes: &[],
+            ..CompileOptions::default()
+        };
+        let fits = target_with_total_budget(count, supports);
+        compile(&record(&fits).unwrap(), &options)
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+
+        let limit = target_with_total_budget(count - 1, supports);
+        let kernel = record(&limit).unwrap();
+        let compiled = compile(&kernel, &options).unwrap();
+        let error = compiled.lower(&[]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{case}: {error}");
+        let violations: Vec<String> =
+            serde_json::from_value(expected[case]["violations"].clone()).unwrap();
+        assert_eq!(error.to_string(), violations.join("\n"), "{case}");
+        let summary = compiled.summary(&[]).unwrap();
+        assert_eq!(
+            json!(summary.exceeded),
+            expected[case]["exceeded"],
+            "{case}"
+        );
+
+        let unchecked = CompileOptions {
+            check_program_limits: false,
+            ..options
+        };
+        let placed = compile(&kernel, &unchecked).unwrap().lower(&[]).unwrap();
+        let report = check(&placed, None).unwrap();
+        assert_eq!(report.violations, violations, "{case}");
+        assert_eq!(report.violation_count, 1, "{case}");
+        let overridden = check(&placed, Some(&ControllerLimits::default())).unwrap();
+        assert_eq!(overridden.violation_count, 0, "{case}");
+    }
+}
+
+#[test]
+fn controller_wide_instruction_limits_check_existing_pieces_in_shot_order() {
+    let source: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/program_split.json")).unwrap();
+    let pieces: Vec<Vec<String>> =
+        serde_json::from_value(source["controller_instruction_limits"]["pieces"].clone()).unwrap();
+    let expected = pieces
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, row)| {
+            row.into_iter()
+                .map(move |message| format!("program {index}: {message}"))
+        })
+        .collect::<Vec<_>>();
+    let target = target_with_total_budget(3, &["play", "wait", "sync"]);
     let program = compile(
         &rounds(&target).unwrap(),
         &CompileOptions {
             check_program_limits: false,
+            passes: &[],
             ..CompileOptions::default()
         },
     )
     .unwrap()
     .lower(&[])
     .unwrap();
-    let result = check(&program, None);
-    assert!(
-        matches!(result, Err(Error::UnsupportedControllerReport(message))
-        if message.contains("max_instructions"))
-    );
-    let overridden = check(&program, Some(&ControllerLimits::default())).unwrap();
-    assert_eq!(overridden.violation_count, 0);
+    let shot = Shot::new(ShotOptions {
+        program_gap: Some(2000.0),
+        programs_per_shot: Some(3),
+        tones_across_programs: Some(ShotTones::Continue),
+        ..ShotOptions::default()
+    })
+    .unwrap();
+    let split = program.with_program_cuts(&[32, 64], &shot).unwrap();
+    let report = check(&split, None).unwrap();
+    assert_eq!(report.violation_count, expected.len() as u64);
+    assert_eq!(report.violations, expected);
 }
 
 #[test]

@@ -144,7 +144,7 @@ const OVERFLOW: Error =
     Error::UnsupportedControllerReport("the flat schedule usage counts exceed the supported range");
 
 impl Scheduled {
-    /// Check a placed schedule against its configured hardware and per-line instruction limits.
+    /// Check a placed schedule against its configured hardware and instruction limits.
     /// This also works after lowering with `CompileOptions::check_program_limits` disabled.
     /// Existing splits are checked in shot order at their current placement.
     pub fn check_configured_limits(&self) -> Result<ConfiguredControllerLimitReport, Error> {

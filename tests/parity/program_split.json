@@ -1,4 +1,68 @@
 {
+  "controller_instruction_limits": {
+    "flat": {
+      "violations": [
+        "4 instructions, a rolled loop's body counted once; the controller holds at most 3"
+      ],
+      "exceeded": [
+        {
+          "where": "controllers[0]",
+          "limit": "max_instructions",
+          "line": null,
+          "count": 1,
+          "value": 4,
+          "bound": 3,
+          "unit": "instructions",
+          "cycle": null
+        }
+      ]
+    },
+    "rolled": {
+      "violations": [
+        "2 instructions, a rolled loop's body counted once; the controller holds at most 1"
+      ],
+      "exceeded": [
+        {
+          "where": "controllers[0]",
+          "limit": "max_instructions",
+          "line": null,
+          "count": 1,
+          "value": 2,
+          "bound": 1,
+          "unit": "instructions",
+          "cycle": null
+        }
+      ]
+    },
+    "unrolled": {
+      "violations": [
+        "12 instructions; the controller holds at most 11. It does not support 'loop', so rolled loops are unrolled for it: the loop of 6 iterations from cycle 0 holds 10 more"
+      ],
+      "exceeded": [
+        {
+          "where": "controllers[0]",
+          "limit": "max_instructions",
+          "line": null,
+          "count": 1,
+          "value": 12,
+          "bound": 11,
+          "unit": "instructions",
+          "cycle": null
+        }
+      ]
+    },
+    "pieces": [
+      [
+        "4 instructions; the controller holds at most 3. It does not support 'loop', so rolled loops are unrolled for it: the loop of 2 iterations from cycle 0 holds 2 more"
+      ],
+      [
+        "4 instructions; the controller holds at most 3. It does not support 'loop', so rolled loops are unrolled for it: the loop of 2 iterations from cycle 0 holds 2 more"
+      ],
+      [
+        "4 instructions; the controller holds at most 3. It does not support 'loop', so rolled loops are unrolled for it: the loop of 2 iterations from cycle 0 holds 2 more"
+      ]
+    ]
+  },
   "checks": {
     "split": [],
     "whole": [

@@ -238,6 +238,12 @@ fn numeric_entry(
             Count(first_integer(bound)?),
         ))
     };
+    if let Some((value, context)) = measured.split_once(" instructions")
+        && matches!(context, "" | ", a rolled loop's body counted once")
+        && let Some(bound) = configured.strip_prefix("the controller holds at most ")
+    {
+        return count("max_instructions", "instructions", value, bound);
+    }
     let timed = |limit, cycle, value, bound| {
         let mut row = ScheduleLimitViolation::numeric(
             location,
