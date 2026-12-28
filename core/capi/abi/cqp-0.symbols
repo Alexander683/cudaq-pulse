@@ -22,6 +22,7 @@ cqp_export_controller_v2_with_role
 cqp_export_emulator
 cqp_gpu_runtime_free
 cqp_gpu_runtime_load
+cqp_gpu_runtime_lookup_symbol
 cqp_last_error
 cqp_module_acquisition_windows
 cqp_module_amplitude_argument

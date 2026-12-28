@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    io::{self, ErrorKind},
+    io,
     panic::{UnwindSafe, catch_unwind},
 };
 
-use cudaq_pulse::gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions};
+use cudaq_pulse::{
+    Error, ErrorKind,
+    gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
+};
 
 #[path = "fixtures/gpu_runtime.rs"]
 mod mock;
@@ -33,7 +36,7 @@ fn run_child(check: impl FnOnce() + UnwindSafe) {
             break;
         }
         let error = io::Error::last_os_error();
-        assert_eq!(error.kind(), ErrorKind::Interrupted, "waitpid: {error}");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted, "waitpid: {error}");
     }
     assert!(
         libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
@@ -56,6 +59,8 @@ fn main() {
 
     run_child(|| assert_eq!(GpuRuntime::load_with(&options).unwrap().device_count(), 1));
     let runtime = GpuRuntime::load_with(&options).unwrap();
+    let library = runtime.library();
+    assert!(library.symbol(c"cudm_runtime_version").is_ok());
     run_child(|| {
         let error = GpuRuntime::load_with(&options).unwrap_err();
         assert!(matches!(error, GpuRuntimeError::DeviceUnavailable(_)));
@@ -70,6 +75,15 @@ fn main() {
             .and_then(|cause| cause.downcast_ref::<cudaq_pulse::Error>())
             .unwrap();
         assert!(cause.error_code().is_none() && expected["code"].is_null());
+
+        for name in [c"cudm_runtime_version", c"cqp_mock_gpu_missing"] {
+            let error = library.symbol(name).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Execution);
+            let Error::Native(error) = error else {
+                panic!("expected the native fork guard diagnostic");
+            };
+            assert_eq!(error.message.as_deref(), expected["exact_message"].as_str());
+        }
     });
     assert_eq!(runtime.device_count(), 1);
     assert_eq!(GpuRuntime::load_with(&options).unwrap().device_count(), 1);

@@ -846,6 +846,13 @@ unsafe extern "C" {
     pub fn cqp_gpu_runtime_free(runtime: cqp_gpu_runtime);
 }
 unsafe extern "C" {
+    pub fn cqp_gpu_runtime_lookup_symbol(
+        runtime: cqp_gpu_runtime,
+        name: *const ::std::os::raw::c_char,
+        out: *mut *mut ::std::os::raw::c_void,
+    ) -> cqp_status;
+}
+unsafe extern "C" {
     pub fn cqp_module_simulate_gpu(
         runtime: cqp_gpu_runtime,
         module: cqp_module,

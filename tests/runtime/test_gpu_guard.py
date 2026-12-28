@@ -131,6 +131,59 @@ def test_runtime_device_count_without_cuda(tmp_path, count, status, frontend_dia
         _assert_runtime_metadata(caught.value, expected)
 
 
+def test_runtime_library_resolves_symbols_in_its_own_scope(
+    monkeypatch, tmp_path, frontend_diagnostics
+):
+    root = Path(__file__).resolve().parents[2]
+    source = root / "rust/cudaq-pulse/tests/fixtures/gpu_runtime.cpp"
+    if not source.is_file():
+        pytest.skip("needs the shared mock runtime from the source tree")
+
+    shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
+    extension = "dylib" if sys.platform == "darwin" else "so"
+
+    def build(name, *flags):
+        library = tmp_path / f"{name}.{extension}"
+        subprocess.run(
+            [
+                os.environ.get("CXX", "c++"),
+                "-std=c++20",
+                shared,
+                "-fPIC",
+                "-I",
+                str(root / "core/runtime/cudm"),
+                *flags,
+                str(source),
+                "-o",
+                str(library),
+            ],
+            check=True,
+        )
+        return library
+
+    runtime_path = build("runtime", "-DMOCK_GPU_COUNT=1", "-DMOCK_GPU_STATUS=0")
+    dependency_path = build("dependency", "-DMOCK_GPU_DEPENDENCY")
+    dependency = ctypes.CDLL(str(dependency_path), mode=ctypes.RTLD_LOCAL)
+    monkeypatch.setenv("CUDM_RUNTIME_LIB", str(runtime_path))
+    monkeypatch.delenv("CUDAQ_PULSE_CUDA", raising=False)
+    monkeypatch.setattr(gpu, "_installed_cuda_majors", lambda: [])
+
+    def call(library, name):
+        function = getattr(library, name)
+        function.argtypes = []
+        function.restype = ctypes.c_int
+        return function()
+
+    expected = frontend_diagnostics["gpu_runtime_library"]
+    runtime = gpu.require_gpu_runtime()
+    assert call(runtime.library, expected["symbol"]) == expected["value"]
+    assert call(dependency, expected["symbol"]) == expected["dependency_value_for_same_symbol"]
+    assert call(dependency, expected["dependency_symbol"]) == expected["dependency_value"]
+    for name in (expected["dependency_symbol"], expected["missing"]):
+        with pytest.raises(AttributeError):
+            getattr(runtime.library, name)
+
+
 def _gpu_after_fork_probe(path):
     def get_count(output):
         ctypes.cast(output, ctypes.POINTER(ctypes.c_int)).contents.value = 1

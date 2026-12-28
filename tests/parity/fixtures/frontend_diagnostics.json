@@ -11,6 +11,14 @@
     "device_count": 1,
     "display": "GpuRuntime(path=PosixPath(\"{path}\"), device_count=1, cuda_major={cuda_major})"
   },
+  "gpu_runtime_library": {
+    "symbol": "cqp_mock_gpu_library_value",
+    "value": 73,
+    "dependency_value_for_same_symbol": -73,
+    "dependency_symbol": "cqp_mock_gpu_dependency_value",
+    "dependency_value": 19,
+    "missing": "cqp_mock_gpu_missing"
+  },
   "gpu_runtime_invalid_overrides": [
     {
       "path": "/cudaq-pulse/missing/test/runtime.so",

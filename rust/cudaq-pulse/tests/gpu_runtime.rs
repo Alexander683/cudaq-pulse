@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    env, fs,
+    env,
+    ffi::CString,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use cudaq_pulse::{
-    Error,
+    Error, ErrorKind,
     gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
 };
 
@@ -22,6 +24,42 @@ fn diagnostic_fixture() -> serde_json::Value {
         "../../../tests/parity/fixtures/frontend_diagnostics.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn gpu_runtime_library_looks_up_only_the_runtime_scope() {
+    let fixture = FixtureDirectory::new();
+    let runtime_path = fixture.build_runtime(1, 0);
+    let dependency = fixture.build_library("dependency", &["-DMOCK_GPU_DEPENDENCY"]);
+    let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
+        library: Some(&runtime_path),
+        dependencies: &[&dependency],
+        ..GpuRuntimeOptions::default()
+    })
+    .unwrap();
+    let oracle = diagnostic_fixture();
+    let expected = &oracle["gpu_runtime_library"];
+    let symbol = |key: &str| CString::new(expected[key].as_str().unwrap()).unwrap();
+    let library = runtime.library();
+    let value = library.symbol(&symbol("symbol")).unwrap();
+    // SAFETY: This address names the mock's C function returning int with no
+    // parameters. The borrowed symbol and its owning runtime remain alive.
+    let value_fn = unsafe {
+        std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn() -> std::ffi::c_int>(
+            value.as_ptr(),
+        )
+    };
+    // SAFETY: The mock function takes no arguments and has no preconditions.
+    let observed = unsafe { value_fn() };
+    assert_eq!(i64::from(observed), expected["value"].as_i64().unwrap());
+    for name in ["dependency_symbol", "missing"] {
+        let error = library.symbol(&symbol(name)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+    }
+    assert_eq!(
+        library.symbol(c"").unwrap_err().kind(),
+        ErrorKind::InvalidValue
+    );
 }
 
 fn assert_gpu_metadata(error: &GpuRuntimeError, expected: &serde_json::Value) {

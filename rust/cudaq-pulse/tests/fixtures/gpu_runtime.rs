@@ -23,11 +23,20 @@ impl FixtureDirectory {
     }
 
     pub(crate) fn build_runtime(&self, devices: i32, status: i32) -> PathBuf {
+        self.build_library(
+            &format!("runtime-{devices}-{status}"),
+            &[
+                &format!("-DMOCK_GPU_COUNT={devices}"),
+                &format!("-DMOCK_GPU_STATUS={status}"),
+            ],
+        )
+    }
+
+    pub(crate) fn build_library(&self, filename: &str, flags: &[&str]) -> PathBuf {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = self.0.join(format!(
-            "runtime-{devices}-{status}.{}",
-            env::consts::DLL_EXTENSION
-        ));
+        let path = self
+            .0
+            .join(format!("{filename}.{}", env::consts::DLL_EXTENSION));
         let shared = if cfg!(target_os = "macos") {
             "-dynamiclib"
         } else {
@@ -36,8 +45,7 @@ impl FixtureDirectory {
         let output = Command::new(env::var_os("CXX").unwrap_or_else(|| "c++".into()))
             .args(["-std=c++20", shared, "-fPIC", "-I"])
             .arg(manifest.join("../../core/runtime/cudm"))
-            .arg(format!("-DMOCK_GPU_COUNT={devices}"))
-            .arg(format!("-DMOCK_GPU_STATUS={status}"))
+            .args(flags)
             .arg(manifest.join("tests/fixtures/gpu_runtime.cpp"))
             .arg("-o")
             .arg(&path)

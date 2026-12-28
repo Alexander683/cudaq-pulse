@@ -110,8 +110,12 @@ cqp_gpu_runtime_s::cqp_gpu_runtime_s(std::vector<std::string> paths)
       lastError(requiredSymbol<decltype(lastError)>(
           libraries, "cudm_last_error_message")) {}
 
+bool cqp_gpu_runtime_s::inOwnerProcess() const noexcept {
+  return owner == getpid();
+}
+
 void cqp_gpu_runtime_s::checkProcess() const {
-  if (owner != getpid())
+  if (!inOwnerProcess())
     throw std::runtime_error(kForkedCudaMessage);
 }
 
@@ -228,6 +232,28 @@ void cqp_gpu_runtime_free(cqp_gpu_runtime runtime) {
   capi::resetError();
   // A child must avoid running a CUDA library destructor inherited from its
   // parent.
-  if (runtime && runtime->owner == getpid())
+  if (runtime && runtime->inOwnerProcess())
     delete runtime;
+}
+
+cqp_status cqp_gpu_runtime_lookup_symbol(cqp_gpu_runtime runtime,
+                                         const char *name, void **out) {
+  capi::resetError();
+  if (!out)
+    return capi::setError(CQP_ERR_INVALID_VALUE,
+                          "GPU runtime symbol lookup requires an output");
+  *out = nullptr;
+  if (!runtime || !name || !name[0])
+    return capi::setError(CQP_ERR_INVALID_VALUE,
+                          "GPU runtime symbol lookup requires a runtime and a "
+                          "non-empty symbol name");
+  if (!runtime->inOwnerProcess())
+    return capi::setError(CQP_ERR_EXECUTION, kForkedCudaMessage, CQP_CODE_NONE);
+  *out = runtime->libraries.lookupLast(name);
+  if (!*out)
+    return capi::setError(CQP_ERR_NOT_FOUND,
+                          "the GPU runtime library has no address for the "
+                          "requested symbol",
+                          CQP_CODE_NONE);
+  return CQP_OK;
 }

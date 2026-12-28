@@ -53,6 +53,14 @@ CQP_API cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
                                         cqp_gpu_runtime_info *info);
 CQP_API void cqp_gpu_runtime_free(cqp_gpu_runtime runtime);
 
+/* Resolve a symbol in the loaded runtime library's loader scope. The caller
+ * supplies a NUL-terminated name and a writable output slot. The returned
+ * address is borrowed until cqp_gpu_runtime_free. The caller must use the
+ * symbol's actual type and calling convention and use it only in the process
+ * that loaded the runtime. On failure, a supplied *out is set to NULL. */
+CQP_API cqp_status cqp_gpu_runtime_lookup_symbol(cqp_gpu_runtime runtime,
+                                                 const char *name, void **out);
+
 /* Evolve one concrete scheduled Pulse interval on the GPU, returning a
  * row-major density matrix of dimension squared cqp_complex_f64 elements.
  * The input mode and per-carrier options match the CPU path. Free the
