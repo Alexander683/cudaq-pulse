@@ -294,6 +294,7 @@ impl Module {
         }
         violations.sort_by_key(|(line, _)| *line);
         Ok(ControllerLimitReport {
+            violation_count: violations.len() as u64,
             violations: violations.into_iter().map(|(_, message)| message).collect(),
             unresolved,
             needs_summary,

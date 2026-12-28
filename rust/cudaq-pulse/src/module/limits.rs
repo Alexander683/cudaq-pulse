@@ -37,6 +37,8 @@ pub struct ControllerLimits<'a> {
     pub max_frequencies_per_line: Option<i64>,
     /// Maximum scheduled pulse occurrences, counting loop repetitions, if limited.
     pub max_events: Option<i64>,
+    /// Minimum drive or readout duration in program cycles. Zero leaves it unbounded.
+    pub min_pulse_cycles: u64,
     /// Maximum instructions held across all lines of the controller.
     /// A supplied limit must be positive.
     pub max_instructions: Option<u64>,
@@ -86,6 +88,7 @@ impl Default for ControllerLimits<'_> {
             waveform_samples: None,
             max_frequencies_per_line: None,
             max_events: None,
+            min_pulse_cycles: 0,
             max_instructions: None,
             supports_loops: true,
             max_condition_readouts: None,
@@ -127,8 +130,11 @@ impl ControllerLimits<'_> {
 /// Diagnostics from checking a scheduled program against a controller.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ControllerLimitReport {
-    /// Limits that the schedule is known to exceed.
+    /// Limits that the schedule is known to exceed, with bounded samples for
+    /// large numbers of minimum-pulse violations.
     pub violations: Vec<String>,
+    /// Total including minimum-pulse violations outside a bounded sample.
+    pub violation_count: u64,
     /// Limits whose outcome depends on unresolved schedule values.
     pub unresolved: Vec<String>,
     /// Whether a loop with different line periods requires a summarizing walk.
@@ -472,6 +478,21 @@ impl Module {
                 .violations
                 .extend(self.condition_readout_violations(most)?);
         }
+        report.violation_count = report.violations.len() as u64;
+        if limits.min_pulse_cycles != 0 {
+            let mut pulses = check_pulse_lengths(&minimum_pulse_events(self)?, 64, |_, _| {
+                Some(MinimumPulseLimit {
+                    cycles: limits.min_pulse_cycles,
+                    clock_ratio: [1, 1],
+                    controller: None,
+                })
+            })?;
+            report.violation_count = report
+                .violation_count
+                .saturating_add(pulses.violation_count);
+            pulses.diagnostics.append(&mut report.violations);
+            report.violations = pulses.diagnostics;
+        }
         Ok(report)
     }
 
@@ -599,6 +620,7 @@ fn read_limit_result(
     }
     let unresolved = messages.split_off(out.violation_count);
     Ok(ControllerLimitReport {
+        violation_count: out.violation_count as u64,
         violations: messages,
         unresolved,
         needs_summary: out.needs_summary != 0,

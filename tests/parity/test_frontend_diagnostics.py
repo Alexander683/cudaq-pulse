@@ -70,7 +70,7 @@ def compile_minimum_pulse(system):
     pulse.compile(short, control_system=machine).lower()
 
 
-def lower_minimum_pulse_rolled(system):
+def rolled_short_pulses(system):
     qudit = system.qudits[0]
 
     @pulse.kernel
@@ -79,8 +79,22 @@ def lower_minimum_pulse_rolled(system):
         for _ in range(100_000):
             drive(line, square(16, 0.1))
 
+    return short
+
+
+def lower_minimum_pulse_rolled(system):
     machine = ControlSystem(controllers=[Controller(clock_ghz=2.0, min_pulse_cycles=64)])
-    pulse.compile(short, control_system=machine).lower()
+    pulse.compile(rolled_short_pulses(system), control_system=machine).lower()
+
+
+def test_explicit_minimum_pulse_check_matches_rolled_oracle():
+    system = pulse.quantum_system("transmon_surface17")
+    placed = pulse.compile(rolled_short_pulses(system)).lower()
+    violations = pulse.controller.check(placed, limits=Controller(min_pulse_cycles=64))
+    expected = EXPECTED["lower_minimum_pulse_rolled"]
+    assert len(violations) == expected["violation_count"]
+    assert list(violations[: len(expected["violation_prefix"])]) == expected["violation_prefix"]
+    assert not pulse.controller.check(placed, limits=Controller(min_pulse_cycles=16))
 
 
 def compile_duration_budget(system):

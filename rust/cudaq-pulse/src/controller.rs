@@ -94,10 +94,9 @@ pub fn check(
     let mut report = ConfiguredControllerLimitReport::default();
     for (index, program) in programs.iter().enumerate() {
         let diagnosed = program.check_limits(limits)?;
-        let count = diagnosed.violations.len() as u64;
         report.add(
             diagnosed.violations,
-            count,
+            diagnosed.violation_count,
             (programs.len() > 1).then_some(index),
         );
     }

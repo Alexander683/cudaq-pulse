@@ -1124,6 +1124,9 @@ impl Scheduled {
                 self.clock_ghz,
                 target.qudit_frequencies_hz(),
             )?;
+            report.violation_count = report
+                .violation_count
+                .saturating_add(analog.violation_count);
             report.violations.extend(analog.violations);
             report.unresolved.extend(analog.unresolved);
             report.needs_summary |= analog.needs_summary;

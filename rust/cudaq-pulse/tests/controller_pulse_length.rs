@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileError, CompileOptions, Definition, DefinitionLines, Error, ErrorCode,
-    ErrorKind, LoopMode, Schedule, Target, compile,
-    controller::{MinimumPulseViolation, minimum_pulse_report},
+    BuildResult, CompileError, CompileOptions, ControllerLimits, Definition, DefinitionLines,
+    Error, ErrorCode, ErrorKind, LoopMode, Schedule, Target, compile,
+    controller::{MinimumPulseViolation, check, minimum_pulse_report},
     kernel,
     system::QuantumSystem,
 };
@@ -199,6 +199,21 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
     let report = placed.check_configured_limits().unwrap();
     assert_eq!(report.violation_count, minimum_pulses.violation_count);
     assert_eq!(report.violations, minimum_pulses.diagnostics);
+    let limits = ControllerLimits {
+        min_pulse_cycles: 64,
+        ..ControllerLimits::default()
+    };
+    let explicit = placed.check_limits(&limits).unwrap();
+    assert_eq!(explicit.violation_count, minimum_pulses.violation_count);
+    assert_eq!(explicit.violations, minimum_pulses.diagnostics);
+    let explicit = check(&placed, Some(&limits)).unwrap();
+    assert_eq!(explicit.violation_count, minimum_pulses.violation_count);
+    assert_eq!(explicit.violations, minimum_pulses.diagnostics);
+    let fits = ControllerLimits {
+        min_pulse_cycles: 16,
+        ..limits
+    };
+    assert_eq!(check(&placed, Some(&fits)).unwrap().violation_count, 0);
 }
 
 #[test]
