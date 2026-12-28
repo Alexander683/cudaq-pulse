@@ -32,3 +32,7 @@ def test_system_file_diagnostics_match_rust_oracle(tmp_path, case):
         assert problem.column == expected["column"]
         if "message" in expected:
             assert problem.message == expected["message"]
+        if "value" in expected:
+            assert problem.value == expected["value"]
+        if expected.get("value_is_unset"):
+            assert problem.value is pulse.Problem.UNSET

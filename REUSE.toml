@@ -30,10 +30,13 @@ SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
 path = [
+  "tests/parity/arbitrary_coupling_control.json",
   "tests/parity/calibration_loop_behavior.json",
   "tests/parity/calibration_record_display.json",
+  "tests/parity/charge_coupling.json",
   "tests/parity/classical_calls_example_*.json",
   "tests/parity/classical_static_cost.json",
+  "tests/parity/controlled_coupling_operator.json",
   "tests/parity/controller_display.json",
   "tests/parity/controller_function_cost.json",
   "tests/parity/controller_link_limits.json",
@@ -48,9 +51,11 @@ path = [
   "tests/parity/fixtures/controller_unroll*.json",
   "tests/parity/fixtures/frontend_error_classes.json",
   "tests/parity/fixtures/frontend_system_file_diagnostics.json",
+  "tests/parity/inferred_coupling_pump.json",
   "tests/parity/operation_cost.json",
   "tests/parity/simulation_display.json",
   "tests/parity/specialization_warning.json",
+  "tests/parity/static_coupling_operator.json",
   "tests/parity/system_model_display.json",
   "tests/parity/timing_display.json",
   "tests/parity/tuning_curves.json",

@@ -27,6 +27,7 @@ pub use detail::{
     Acquisition, Detail, DetailCondition, DetailEvent, DetailExpression, DetailLine, DetailWait,
     Pulse, PulseKind, ToneChange,
 };
+pub(crate) use detail::{InstructionEvent, InstructionKind};
 pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
 pub(crate) use lines::AllocatedLine;
@@ -96,6 +97,31 @@ impl NativeError {
 
     pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, TimingProblem<'_>)> {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
+    }
+
+    fn program_limit_error(self) -> Error {
+        const ALIGNMENT_ADVICE: &str =
+            "; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to ";
+        if self.status != sys::CQP_ERR_CONTROLLER_LIMIT || self.code != sys::CQP_CODE_LIMIT_EXCEEDED {
+            return Error::Native(self);
+        }
+        let Some(message) = self.message.as_deref() else {
+            return Error::Native(self);
+        };
+        if message.ends_with("or write it without 'forward_outcome'") {
+            return Error::Compilation {
+                error: self,
+                code: crate::ErrorCode::ControllerLimit,
+            };
+        }
+        if message.contains(ALIGNMENT_ADVICE) {
+            let violations = message.lines().map(str::to_owned).collect();
+            return Error::UnclockedAlignment {
+                error: self,
+                violations,
+            };
+        }
+        Error::Native(self)
     }
 
     fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
@@ -767,16 +793,24 @@ impl Module {
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
     ) -> Result<crate::simulation::CpuSimulationResult, Error> {
-        self.propagate_cpu_window(options, false)
+        self.propagate_cpu_window(options, false, None)
     }
 
     pub(crate) fn propagate_cpu_window(
         &self,
         options: &crate::simulation::CpuProgramOptions<'_>,
         bounded_classical: bool,
+        controls: Option<&crate::simulation::PreparedPairControls>,
     ) -> Result<crate::simulation::CpuSimulationResult, Error> {
         // SAFETY: Borrowing this module keeps its native handle live.
-        unsafe { crate::simulation::propagate_cpu(self.raw.as_ptr(), options, bounded_classical) }
+        unsafe {
+            crate::simulation::propagate_cpu(
+                self.raw.as_ptr(),
+                options,
+                bounded_classical,
+                controls,
+            )
+        }
     }
 
     /// Bind flattened reply values at a classical submit site on a new module.
@@ -827,6 +861,65 @@ impl Module {
     ) -> Result<(f64, Vec<crate::simulation::ExpectationStop>), Error> {
         // SAFETY: Borrowing the module keeps the native handle live.
         unsafe { crate::simulation::expectation_stops(self.raw.as_ptr()) }
+    }
+
+    pub(crate) fn evolve_cpu_trajectory(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &mut [crate::simulation::Complex64],
+        threshold: &mut f64,
+        random: &mut u64,
+        controls: Option<&crate::simulation::PreparedPairControls>,
+    ) -> Result<(), Error> {
+        // SAFETY: Borrowing the module keeps the native handle live.
+        unsafe {
+            crate::simulation::evolve_cpu_trajectory(
+                self.raw.as_ptr(),
+                options,
+                state,
+                threshold,
+                random,
+                controls,
+            )
+        }
+    }
+
+    pub(crate) fn cpu_trajectory_first_jumps(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &[crate::simulation::Complex64],
+        controls: Option<&crate::simulation::PreparedPairControls>,
+    ) -> Result<Vec<sys::cqp_cpu_first_jump>, Error> {
+        let values: Vec<_> = state.iter().copied().map(Into::into).collect();
+        let input = sys::cqp_span_complex_f64 {
+            data: values.as_ptr(),
+            size: values.len(),
+        };
+        let mut raw = sys::cqp_cpu_first_jumps {
+            size: mem::size_of::<sys::cqp_cpu_first_jumps>(),
+            storage: sys::cqp_buffer {
+                data: std::ptr::null(),
+                size: 0,
+            },
+            channels: std::ptr::null(),
+            count: 0,
+        };
+        crate::simulation::with_program_control_options(options, false, controls, |settings| {
+            // SAFETY: The module, settings, input and output live through the call.
+            unsafe {
+                sys::cqp_module_cpu_trajectory_first_jumps(
+                    self.raw.as_ptr(),
+                    settings,
+                    input,
+                    &mut raw,
+                )
+            }
+        })?;
+        let storage = Buffer(raw.storage);
+        // SAFETY: The checked native result contains initialized records in storage.
+        let channels =
+            unsafe { storage.column(raw.channels, raw.count, "read CPU trajectory first jumps") }?;
+        Ok(channels.to_vec())
     }
 
     /// Evolve the density through one interval using the loaded GPU runtime.
@@ -911,9 +1004,13 @@ impl Module {
     /// Check the scheduled program against its attached limits.
     pub fn check_program_limits(&self, readout_latency_cycles: i64) -> Result<(), Error> {
         // SAFETY: The borrowed module owns a live native handle.
-        check_status(unsafe {
+        let result = check_status(unsafe {
             sys::cqp_module_check_program_limits(self.raw.as_ptr(), readout_latency_cycles)
-        })
+        });
+        match result {
+            Err(Error::Native(error)) => Err(error.program_limit_error()),
+            result => result,
+        }
     }
 
     pub(crate) fn apply_loaded_line_delays(
