@@ -12,6 +12,8 @@ use crate::{
     module::{Buffer, check_status},
 };
 
+pub(crate) mod display;
+
 /// Size of either wire packet header, in bytes.
 #[doc = include_str!("python_links/wire/HEADER_BYTES.md")]
 pub const HEADER_BYTES: usize = 24;

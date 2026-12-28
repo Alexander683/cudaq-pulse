@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, LoadOptions, LoopMode, Param, Target,
+    Argument, BuildResult, CompileOptions, ControllerLimits, Error, LoadOptions, LoopMode, Param,
+    Target,
     backends::{Backend, BackendError, FlatProgram},
     compile,
     compiler::ShotTimingOptions,
-    controller::{Shot, ShotOptions, ShotTones},
+    controller::{Shot, ShotOptions, ShotTones, check},
     export::ExportOptions,
     kernel, load,
     system::QuantumSystem,
@@ -20,10 +21,26 @@ const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surfac
 
 #[derive(Deserialize)]
 struct PythonSplit {
+    checks: PythonChecks,
     starts: Vec<i64>,
     whole: Vec<(i64, i64)>,
     pieces: Vec<Vec<(i64, i64)>>,
+    summary_programs: Vec<PythonSummaryProgram>,
     gap_ns: f64,
+}
+
+#[derive(Deserialize)]
+struct PythonSummaryProgram {
+    start_cycles: i64,
+    duration_cycles: i64,
+}
+
+#[derive(Deserialize)]
+struct PythonChecks {
+    split: Vec<String>,
+    whole: Vec<String>,
+    split_with_stricter_memory: Vec<String>,
+    split_with_looser_memory: Vec<String>,
 }
 
 fn python_reference() -> PythonSplit {
@@ -131,6 +148,12 @@ fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
         .map(|piece| plays(piece, &target, 0))
         .collect();
     assert_eq!(local, expected.pieces);
+    let summary = split.summary().unwrap();
+    assert_eq!(summary.programs.len(), expected.summary_programs.len());
+    for (program, expected) in summary.programs.iter().zip(expected.summary_programs) {
+        assert_eq!(program.start_cycles, expected.start_cycles);
+        assert_eq!(program.duration_cycles, expected.duration_cycles);
+    }
     let options = ShotTimingOptions::default();
     let difference = split.shot_duration(&options).unwrap().as_nanoseconds()
         - full.shot_duration(&options).unwrap().as_nanoseconds();
@@ -167,13 +190,47 @@ fn a_float_wait_refuses_automatic_program_splitting() {
 
 #[test]
 fn undersized_line_splits_on_legal_round_boundaries() {
+    let expected = python_reference();
     let target = target_with_budget(4, 3, &["play", "wait", "sync"]);
     let kernel = rounds(&target).unwrap();
     let result = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
         .unwrap();
-    assert_eq!(result.program_starts(), python_reference().starts);
+    assert_eq!(result.program_starts(), expected.starts);
+    let checked = check(&result, None).unwrap();
+    assert_eq!(checked.violations, expected.checks.split);
+    assert_eq!(checked.violation_count, 0);
+    for (samples, expected) in [
+        (7, expected.checks.split_with_stricter_memory),
+        (8, expected.checks.split_with_looser_memory),
+    ] {
+        let checked = check(
+            &result,
+            Some(&ControllerLimits {
+                waveform_samples: Some(samples),
+                ..ControllerLimits::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(checked.violation_count, expected.len() as u64);
+        assert_eq!(checked.violations, expected);
+    }
+
+    let whole = compile(
+        &kernel,
+        &CompileOptions {
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let checked = check(&whole, None).unwrap();
+    assert_eq!(checked.violations, expected.checks.whole);
+    assert_eq!(checked.violation_count, 1);
+    assert_eq!(whole.program_starts(), [0]);
     let stitched = result
         .programs()
         .iter()
@@ -181,6 +238,31 @@ fn undersized_line_splits_on_legal_round_boundaries() {
         .flat_map(|(piece, &start)| plays(piece, &target, start))
         .collect::<Vec<_>>();
     assert_eq!(stitched, plays(&result, &target, 0));
+}
+
+#[test]
+fn configured_check_refuses_unsupported_controller_wide_instruction_budget() {
+    let target = target_with_budget(4, 3, &["play", "wait", "sync"]);
+    let mut source: Value = serde_json::from_str(&target.canonical_json()).unwrap();
+    source["control_system"]["controllers"][0]["limits"]["max_instructions"] = json!(1);
+    let target = Target::from_json(source.to_string()).unwrap();
+    let program = compile(
+        &rounds(&target).unwrap(),
+        &CompileOptions {
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let result = check(&program, None);
+    assert!(
+        matches!(result, Err(Error::UnsupportedControllerReport(message))
+        if message.contains("max_instructions"))
+    );
+    let overridden = check(&program, Some(&ControllerLimits::default())).unwrap();
+    assert_eq!(overridden.violation_count, 0);
 }
 
 #[test]

@@ -124,7 +124,7 @@
     "rust": [
       {
         "path": "cudaq_pulse::ErrorKind::Unsupported",
-        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_refuses_gpu_without_opening_a_runtime"
+        "test": "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_uses_cpu_and_refuses_gpu"
       }
     ]
   },
@@ -150,7 +150,13 @@
     ]
   },
   "cudaq_pulse._errors._DressedLayoutWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::DressedLayoutWarning",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::a_dressed_layout_warning_matches_python_when_neighbors_are_omitted"
+      }
+    ]
   },
   "cudaq_pulse._errors._SpecializationWarning": {
     "status": "done",
@@ -162,7 +168,13 @@
     ]
   },
   "cudaq_pulse._idle._EmptyFillError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::compiler::IdleWindowStatus::EmptyFill",
+        "test": "rust/cudaq-pulse/tests/exposure.rs::idle_sync_windows_and_statuses_match_python"
+      }
+    ]
   },
   "cudaq_pulse._idle._LaneGapError": {
     "status": "pending"
@@ -186,7 +198,13 @@
     "status": "pending"
   },
   "cudaq_pulse._named_lines.LineKeywordError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::BuildError::UnknownNamedLine",
+        "test": "rust/cudaq-pulse/tests/controller_line_records.rs::missing_named_line_diagnostics_match_python"
+      }
+    ]
   },
   "cudaq_pulse._shared_lines._TangledError": {
     "status": "pending"

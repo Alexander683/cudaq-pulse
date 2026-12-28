@@ -7,8 +7,12 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::{
-    Error, Expr, ExprForLoop, ExprIf, ExprMatch, Ident, ItemFn, ReturnType, Stmt,
+    Error, Expr, ExprForLoop, ExprIf, ExprMatch, Ident, ItemFn, MetaNameValue, ReturnType, Stmt,
+    Token,
+    ext::IdentExt,
+    parse::Parser,
     parse_macro_input, parse_quote_spanned,
+    punctuated::Punctuated,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -57,22 +61,77 @@ pub fn component(input: TokenStream) -> TokenStream {
 /// Record a Rust kernel written with bare pulse operations.
 /// A match statement on a chosen value accepts literals and `|` alternatives
 /// followed by a wildcard arm.
+/// `signature = NAME` also emits a constant slice of the named static arguments.
 #[proc_macro_attribute]
 pub fn kernel(attribute: TokenStream, input: TokenStream) -> TokenStream {
     let mut function = parse_macro_input!(input as ItemFn);
-    match expand(&mut function, &attribute.to_string()) {
-        Ok(()) => quote!(#function).into(),
+    match expand(&mut function, attribute) {
+        Ok(signature) => quote!(#function #signature).into(),
         Err(error) => error.into_compile_error().into(),
     }
 }
 
-fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
-    if !matches!(option, "" | "implicit" | "helper") {
-        return Err(Error::new_spanned(
-            &function.sig.ident,
-            "the kernel attribute takes no arguments, `helper`, or `implicit`",
-        ));
+#[derive(Default)]
+struct RecordingOptions {
+    unroll_threshold: Option<usize>,
+    max_traced_operations: Option<usize>,
+    signature: Option<Ident>,
+}
+
+fn recording_options(attribute: TokenStream) -> syn::Result<RecordingOptions> {
+    let mut options = RecordingOptions::default();
+    for option in Punctuated::<MetaNameValue, Token![,]>::parse_terminated.parse(attribute)? {
+        if option.path.is_ident("signature") {
+            let name = match &option.value {
+                Expr::Path(path) if path.qself.is_none() => path.path.get_ident(),
+                _ => None,
+            }
+            .ok_or_else(|| Error::new_spanned(&option.value, "expected a constant name"))?;
+            if options.signature.replace(name.clone()).is_some() {
+                return Err(Error::new_spanned(option.path, "duplicate kernel option"));
+            }
+            continue;
+        }
+        let (setting, minimum) = if option.path.is_ident("unroll_threshold") {
+            (&mut options.unroll_threshold, 0)
+        } else if option.path.is_ident("max_traced_operations") {
+            (&mut options.max_traced_operations, 1)
+        } else {
+            return Err(Error::new_spanned(option.path, "unknown kernel option"));
+        };
+        let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(value),
+            ..
+        }) = &option.value
+        else {
+            return Err(Error::new_spanned(
+                &option.value,
+                "expected an unsigned integer",
+            ));
+        };
+        let count = value.base10_parse::<usize>()?;
+        if count < minimum {
+            return Err(Error::new_spanned(
+                value,
+                "max_traced_operations must be positive",
+            ));
+        }
+        if setting.replace(count).is_some() {
+            return Err(Error::new_spanned(option.path, "duplicate kernel option"));
+        }
     }
+    Ok(options)
+}
+
+fn expand(
+    function: &mut ItemFn,
+    attribute: TokenStream,
+) -> syn::Result<Option<proc_macro2::TokenStream>> {
+    let option = attribute.to_string();
+    let options = match option.as_str() {
+        "" | "implicit" | "helper" => RecordingOptions::default(),
+        _ => recording_options(attribute)?,
+    };
     if let Some(token) = function.sig.asyncness {
         return Err(Error::new(token.span, "pulse kernels cannot be async"));
     }
@@ -82,16 +141,58 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
             "only a pulse kernel helper can take a self receiver",
         ));
     }
+    let signature = options
+        .signature
+        .as_ref()
+        .map(|name| static_signature(function, name));
     let builder = Ident::new("__pulse_builder", Span::mixed_site());
     implicit::lower_calls(&mut function.block, &builder);
     let unit_body = matches!(function.sig.output, ReturnType::Default);
     lower_body(&mut function.block, &builder, unit_body)?;
+    if options.unroll_threshold.is_some() || options.max_traced_operations.is_some() {
+        let threshold = options.unroll_threshold.map_or(
+            quote!(::core::option::Option::None),
+            |threshold| quote!(::core::option::Option::Some(#threshold)),
+        );
+        let budget = options.max_traced_operations.map_or(
+            quote!(::core::option::Option::None),
+            |budget| quote!(::core::option::Option::Some(#budget)),
+        );
+        function.block.stmts.insert(
+            0,
+            syn::parse_quote! {
+                ::cudaq_pulse::__rt::set_recording_options(#builder, #threshold, #budget);
+            },
+        );
+    }
     if option == "helper" {
         implicit::wrap_helper(function, &builder);
     } else {
         implicit::wrap(function, &builder);
     }
-    Ok(())
+    Ok(signature)
+}
+
+fn static_signature(function: &ItemFn, name: &Ident) -> proc_macro2::TokenStream {
+    let visibility = &function.vis;
+    let conditions = function
+        .attrs
+        .iter()
+        .filter(|attribute| attribute.path().is_ident("cfg"));
+    let arguments = function.sig.inputs.iter().filter_map(|argument| {
+        let syn::FnArg::Typed(argument) = argument else {
+            return None;
+        };
+        let syn::Pat::Ident(named) = argument.pat.as_ref() else {
+            return None;
+        };
+        Some(named.ident.unraw().to_string())
+    });
+    quote! {
+        #(#conditions)*
+        /// Static recording argument names in declaration order.
+        #visibility const #name: &[&str] = &[#(#arguments),*];
+    }
 }
 
 fn lower_body(body: &mut syn::Block, builder: &Ident, unit_body: bool) -> syn::Result<()> {

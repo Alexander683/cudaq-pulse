@@ -360,6 +360,10 @@ fn instruction_budget(
     Ok((program, budget))
 }
 
+pub(super) fn instruction_violations(scheduled: &Scheduled) -> Result<Vec<String>, Error> {
+    instruction_budget(scheduled).map(|(_, budget)| budget.violations)
+}
+
 #[derive(Default)]
 struct LineCount {
     total: u64,

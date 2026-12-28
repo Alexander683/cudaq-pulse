@@ -114,7 +114,74 @@ fn resource_constrained_schedule_block_code_matches_python() {
         let raw = error.source().unwrap().source().unwrap();
         assert!(raw.downcast_ref::<NativeError>().is_some());
         assert!(error.to_string().contains("flatten_schedules=True"));
+        assert_eq!(error.fix(), expected["fix"].as_str());
+
+        let flattened = compile(
+            &kernel,
+            &CompileOptions {
+                schedule,
+                flatten_schedules: true,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let detail = flattened.detail().unwrap();
+        let [event] = detail.pulses.as_slice() else {
+            panic!("expected a single drive after flattening");
+        };
+        assert_eq!(event.start_cycles, Some(0));
+        assert_eq!(event.duration_cycles, Some(80));
     }
+}
+
+#[cfg(feature = "macros")]
+#[test]
+fn flattening_refuses_a_nested_block_budget_like_python() {
+    use cudaq_pulse::{BlockPolicy, BuildResult, CompileOptions, Target, compile, kernel};
+
+    #[kernel]
+    fn run() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        block(BlockPolicy::Asap, "outer", None, {
+            block(BlockPolicy::Asap, "own_schedule", Some(100), {
+                drive(&mut line, square(80, 0.1)?)?;
+            })?;
+        })
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = run(&target).unwrap();
+    let Err(error) = compile(
+        &kernel,
+        &CompileOptions {
+            flatten_schedules: true,
+            ..CompileOptions::default()
+        },
+    ) else {
+        panic!("flattening must retain an error for the declared duration limit");
+    };
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["flatten_schedule_block_budget"];
+    assert_eq!(error.kind(), ErrorKind::Compilation);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.fix(), expected["fix"].as_str());
+    assert_eq!(error.to_string(), expected["exact_message"]);
+    assert!(
+        error
+            .location()
+            .unwrap()
+            .file()
+            .ends_with("timing_diagnostics.rs")
+    );
 }
 
 #[cfg(feature = "macros")]

@@ -9,7 +9,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{FunctionCost, OpClass, OpCounts, OpCycles};
+use super::{FunctionCost, OpClass, OpCounts, OpCycles, Processor, ProcessorError};
 use crate::{
     Error, Scheduled, Target,
     classical::emulation::LinkSelector,
@@ -425,6 +425,7 @@ pub struct ProcessorUsage {
     pub unsupported_operations: Vec<OpClass>,
     /// Require a static analysis without source feasibility violations.
     pub fixed_cost_only: bool,
+    configuration: Value,
 }
 
 impl ProcessorUsage {
@@ -473,7 +474,18 @@ impl ProcessorUsage {
                 .filter_map(|value| OpClass::from_name(value.as_str()?))
                 .collect(),
             fixed_cost_only: settings["fixed_cost_only"].as_bool().unwrap_or_default(),
+            configuration: settings.clone(),
         }
+    }
+
+    /// Read the processor configuration carried by this report.
+    ///
+    /// The configuration retains link selector types, clock overrides, operation
+    /// costs, and dispatch keys. It is validated when read so a report from a
+    /// manually supplied compile target can still describe its scheduled traffic.
+    #[doc = include_str!("../python_links/controller/ProcessorUsage/processor_configuration.md")]
+    pub fn processor_configuration(&self) -> Result<Processor, ProcessorError> {
+        Processor::from_dict(&self.configuration)
     }
 
     /// Total calls to functions assigned to this processor in one shot.
