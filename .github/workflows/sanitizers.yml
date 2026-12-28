@@ -17,6 +17,8 @@ jobs:
     env:
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
       RUST_TSAN_TOOLCHAIN: nightly-2026-12-27
+      RUST_TSAN_TARGET: x86_64-unknown-linux-gnu
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +90,23 @@ jobs:
           set -euo pipefail
           smoke_dir="$RUNNER_TEMP/tsan-smoke"
           mkdir -p "$smoke_dir"
+          cat > "$smoke_dir/Cargo.toml" <<'TOML'
+          [package]
+          name = "pulse-tsan-smoke"
+          version = "0.0.0"
+          edition = "2024"
+
+          [[test]]
+          name = "startup"
+          path = "startup.rs"
+          TOML
+          cat > "$smoke_dir/build.rs" <<'RS'
+          fn main() {
+              let object = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("counter.o");
+              println!("cargo::rerun-if-changed=counter.o");
+              println!("cargo::rustc-link-arg-tests={}", object.display());
+          }
+          RS
           cat > "$smoke_dir/counter.c" <<'C'
           static int counter;
           int pulse_tsan_counter(void) { return ++counter; }
@@ -106,11 +125,28 @@ jobs:
           }
           RS
           "$CC" -fsanitize=thread -fPIC -c "$smoke_dir/counter.c" -o "$smoke_dir/counter.o"
-          read -r -a rust_flags <<< "$RUSTFLAGS"
-          rustc +"$RUST_TSAN_TOOLCHAIN" --edition 2024 --test "${rust_flags[@]}" \
-            "-Clink-arg=$smoke_dir/counter.o" "$smoke_dir/startup.rs" -o "$smoke_dir/startup"
-          readelf -d "$smoke_dir/startup" | grep -F "Shared library: [$LLVM_TSAN_SONAME]"
-          "$smoke_dir/startup" --test-threads=1
+          # Rebuild std and libtest with the module tests' target and RUSTFLAGS.
+          cargo +"$RUST_TSAN_TOOLCHAIN" test -Zbuild-std --no-default-features \
+            --manifest-path "$smoke_dir/Cargo.toml" --target "$RUST_TSAN_TARGET" \
+            --jobs 2 --test startup --no-run --message-format=json > "$smoke_dir/artifacts.jsonl"
+          smoke_binary="$(python3 - "$smoke_dir/artifacts.jsonl" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          records = (json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines())
+          probes = [
+              row["executable"] for row in records
+              if row.get("executable") and row["target"]["name"] == "startup"
+              and row["target"]["kind"] == ["test"]
+          ]
+          if len(probes) != 1:
+              raise SystemExit(f"Expected one startup test executable, found {probes}")
+          print(probes[0])
+          PY
+          )"
+          readelf -d "$smoke_binary" | grep -F "Shared library: [$LLVM_TSAN_SONAME]"
+          "$smoke_binary" --test-threads=1
       # The prebuilt StorageUniquer publishes new shards with atomics that
       # TSan cannot see. The allocator and pthread intercepts otherwise report
       # a race when a second compiler first locks a published shard.
@@ -162,7 +198,7 @@ jobs:
           # Instrument the target standard library and leave host build tools
           # uninstrumented. The C API and Rust share Clang's dynamic runtime.
           cargo +"$RUST_TSAN_TOOLCHAIN" test -Zbuild-std --locked --no-default-features \
-            --target x86_64-unknown-linux-gnu --jobs 2 -p cudaq-pulse --test module \
+            --target "$RUST_TSAN_TARGET" --jobs 2 -p cudaq-pulse --test module \
             --no-run --message-format=json > "$artifacts"
           test_binary="$(python3 - "$artifacts" <<'PY'
           import json
