@@ -9,6 +9,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -162,6 +164,134 @@ Samples sampleStep(std::span<const DriveCallback> callbacks, Size drives,
 
 bool constant(const Samples &samples) {
   return samples[0] == samples[1] && samples[1] == samples[2];
+}
+
+// A detuned exchange between two qubits is static in a common rotating frame.
+// Recover that frame from the terms, using the RK4 path for other operators.
+bool evolveDetunedIdle(std::span<const int64_t> extents,
+                       const DenseMatrix &staticHamiltonian,
+                       const std::vector<DenseMatrix> &operators,
+                       const DenseMatrix &jumps,
+                       std::span<const DriveCallback> callbacks, double start,
+                       double end, DenseMatrix &state) {
+  constexpr Size dim = 4;
+  constexpr Size cells = dim * dim;
+  constexpr double zero = 1e-13;
+  constexpr double tolerance = 1e-8;
+  if (extents.size() != 2 || extents[0] != 2 || extents[1] != 2 ||
+      callbacks.empty())
+    return false;
+  std::map<double, DenseMatrix> harmonics;
+  for (const auto &callback : callbacks) {
+    const auto &p = *callback.parameters;
+    // Only the constant-envelope terms from static exchange play throughout.
+    if (callback.kind != 1 || p.size() != kWaveformHeader || p[1] < 1e300 ||
+        p[0] > start || end > p[0] + p[1])
+      return false;
+    const double phaseAtZero = p[7] - p[9] * p[0];
+    if (!std::isfinite(phaseAtZero))
+      return false;
+    const auto envelope = Complex(p[2], p[3]) * std::polar(1.0, phaseAtZero);
+    const auto positive =
+        envelope * (p[8] == 0.0 ? Complex(0.25, 0.0) : Complex(0.0, -0.25));
+    auto add = [&](double rate, Complex coefficient) {
+      auto &part = harmonics.try_emplace(rate, cells).first->second;
+      for (Size entry = 0; entry < cells; ++entry)
+        part[entry] += coefficient * operators[callback.drive][entry];
+    };
+    add(p[9], positive);
+    add(-p[9], std::conj(positive));
+  }
+
+  DenseMatrix coupled(cells);
+  double scale = 1e-300;
+  for (Size entry = 0; entry < cells; ++entry) {
+    for (const auto &[rate, part] : harmonics)
+      coupled[entry] += part[entry];
+    scale = std::max(
+        {scale, std::abs(coupled[entry]), std::abs(staticHamiltonian[entry])});
+  }
+  std::optional<double> detuning;
+  for (const auto &[rate, part] : harmonics) {
+    for (Size entry = 0; entry < cells; ++entry) {
+      if (std::abs(part[entry]) <= zero * scale)
+        continue;
+      const Size row = entry / dim, column = entry % dim;
+      if ((row == 1 && column == 2) || (row == 2 && column == 1)) {
+        const double found = row == 1 ? rate : -rate;
+        if (detuning && *detuning != found)
+          return false;
+        detuning = found;
+      } else if (rate != 0.0) {
+        return false;
+      }
+    }
+  }
+  if (!detuning || *detuning == 0.0 ||
+      !std::isfinite(*detuning * std::max(std::abs(start), std::abs(end))))
+    return false;
+
+  const std::array<double, dim> phase{0.0, 0.0, -*detuning, -*detuning};
+  const auto turn = [&](Size entry) {
+    return phase[entry / dim] - phase[entry % dim];
+  };
+  const double frequencyTolerance =
+      tolerance * std::max(1.0, std::abs(*detuning));
+  for (Size entry = 0; entry < cells; ++entry) {
+    if (std::abs(staticHamiltonian[entry]) > zero * scale &&
+        std::abs(turn(entry)) > frequencyTolerance)
+      return false;
+    if (std::abs(coupled[entry]) <= zero * scale)
+      coupled[entry] = 0.0;
+  }
+  for (Size jump = 0; jump < jumps.size(); jump += cells) {
+    const auto action = std::span(jumps).subspan(jump, cells);
+    double maximum = 0.0;
+    for (const auto entry : action)
+      maximum = std::max(maximum, std::abs(entry));
+    std::optional<double> rate;
+    for (Size entry = 0; entry < cells; ++entry) {
+      if (std::abs(action[entry]) <= zero * maximum)
+        continue;
+      if (rate && std::abs(turn(entry) - *rate) > frequencyTolerance)
+        return false;
+      rate = turn(entry);
+    }
+  }
+
+  // Verify the reconstruction against the native waveform callbacks.
+  const double speed = std::max(std::abs(*detuning), 1e-3);
+  for (const double time : {start + 1.3 / speed, start + 977.0 / speed}) {
+    std::array<Complex, cells> direct{};
+    for (const auto &callback : callbacks) {
+      const auto &p = *callback.parameters;
+      double coefficient = 0.0;
+      if (evaluateCallback(callback.kind, p.data(), p.size(), time,
+                           coefficient))
+        return false;
+      for (Size entry = 0; entry < cells; ++entry)
+        direct[entry] += coefficient * operators[callback.drive][entry];
+    }
+    for (Size entry = 0; entry < cells; ++entry) {
+      if (std::abs(direct[entry] -
+                   coupled[entry] * std::polar(1.0, turn(entry) * time)) >
+          tolerance * scale)
+        return false;
+    }
+  }
+
+  DenseMatrix hamiltonian = staticHamiltonian;
+  for (Size entry = 0; entry < cells; ++entry)
+    hamiltonian[entry] += coupled[entry];
+  for (Size level = 0; level < dim; ++level)
+    hamiltonian[level * (dim + 1)] += phase[level];
+  const CpuPropagator propagator(dim, hamiltonian, jumps, {});
+  for (Size entry = 0; entry < cells; ++entry)
+    state[entry] *= std::polar(1.0, -turn(entry) * start);
+  state = propagator.apply(propagator.constantMap(end - start), state);
+  for (Size entry = 0; entry < cells; ++entry)
+    state[entry] *= std::polar(1.0, turn(entry) * end);
+  return true;
 }
 
 struct MatrixEntry {
@@ -406,6 +536,9 @@ cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,
     scale(matrix, {real, imaginary});
     jumps.insert(jumps.end(), matrix.begin(), matrix.end());
   }
+  if (evolveDetunedIdle(extents, staticHamiltonian, operators, jumps, callbacks,
+                        start, end, state))
+    return state;
   if (dim > CpuPropagator::maxDimension) {
     evolveDensity(dim, staticHamiltonian, operators, jumps, callbacks, start,
                   step, steps, state);
