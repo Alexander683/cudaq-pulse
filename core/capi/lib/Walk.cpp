@@ -568,8 +568,8 @@ public:
                ? append(expressionIndices, *runtime.submitOperands)
                : cqp_walk_range{CQP_INDEX_NONE, 0}});
     }
-    for (const auto &frame : source.finalFrames)
-      finalFrames.push_back(asTone(frame));
+    for (const auto &tone : source.finalFrames)
+      finalToneStates.push_back(asTone(tone));
     for (const auto &tone : source.runtimeTones)
       runtimeTones.push_back(asTone(tone));
 
@@ -594,12 +594,12 @@ private:
   }
 
   cqp_walk_range addUpdates(const std::vector<ControllerFrameUpdate> &updates) {
-    size_t begin = frameUpdates.size();
+    size_t begin = toneStateUpdates.size();
     for (const auto &update : updates)
-      frameUpdates.push_back({update.sequence, strings.index(update.operation),
-                              update.expression, update.start.value_or(0),
-                              update.start.has_value(),
-                              addConditions(update.conditions)});
+      toneStateUpdates.push_back(
+          {update.sequence, strings.index(update.operation), update.expression,
+           update.start.value_or(0), update.start.has_value(),
+           addConditions(update.conditions)});
     return {begin, updates.size()};
   }
 
@@ -628,8 +628,8 @@ private:
     callees.push_back(strings.index(event.callee));
     waitModes.push_back(strings.index(event.waitMode));
     timeouts.push_back(event.timeout);
-    frameChanges.push_back(strings.index(event.frameChange));
-    frameValues.push_back(event.frameValue);
+    toneStateChanges.push_back(strings.index(event.frameChange));
+    toneStateValues.push_back(event.frameValue);
     segments.push_back(event.segment);
     runtimeIndices.push_back(event.runtimeValues);
     acquisitionsByEvent.push_back(
@@ -659,8 +659,8 @@ private:
     storage.add(out.callees, callees);
     storage.add(out.wait_modes, waitModes);
     storage.add(out.timeouts, timeouts);
-    storage.add(out.frame_changes, frameChanges);
-    storage.add(out.frame_values, frameValues);
+    storage.add(out.tone_state_changes, toneStateChanges);
+    storage.add(out.tone_state_values, toneStateValues);
     storage.add(out.segments, segments);
     storage.add(out.runtime_indices, runtimeIndices);
     storage.add(out.acquisitions_by_event, acquisitionsByEvent);
@@ -677,12 +677,12 @@ private:
     out.expression_count = expressions.size();
     storage.add(out.runtime_values, runtimeValues);
     out.runtime_value_count = runtimeValues.size();
-    storage.add(out.frame_updates, frameUpdates);
-    out.frame_update_count = frameUpdates.size();
+    storage.add(out.tone_state_updates, toneStateUpdates);
+    out.tone_state_update_count = toneStateUpdates.size();
     storage.add(out.waveform_operands, waveformOperands);
     out.waveform_operand_count = waveformOperands.size();
-    storage.add(out.final_frames, finalFrames);
-    out.final_frame_count = finalFrames.size();
+    storage.add(out.final_tone_states, finalToneStates);
+    out.final_tone_state_count = finalToneStates.size();
     storage.add(out.runtime_tones, runtimeTones);
     out.runtime_tone_count = runtimeTones.size();
     storage.add(out.integers.data, integers);
@@ -696,22 +696,23 @@ private:
 
   StringTable strings;
   std::vector<cqp_detail_line> lines;
-  std::vector<size_t> kinds, waveformIndices, callees, waitModes, frameChanges;
+  std::vector<size_t> kinds, waveformIndices, callees, waitModes,
+      toneStateChanges;
   std::vector<int64_t> eventLines, qudits, starts, durations, ends, segments,
       operationIds, integers;
   std::vector<uint8_t> present;
   std::vector<cqp_walk_range> iterations, conditions, joined, refs,
       acquisitionsByEvent, waveforms;
   std::vector<double> frequencies, phases, timeouts, numbers;
-  std::vector<int32_t> frameValues, runtimeIndices, expressionIndices;
+  std::vector<int32_t> toneStateValues, runtimeIndices, expressionIndices;
   std::vector<cqp_waveform_node> waveformNodes;
   std::vector<cqp_detail_acquisition> acquisitions;
   std::vector<cqp_detail_condition> conditionRows;
   std::vector<cqp_detail_expression> expressions;
   std::vector<cqp_detail_runtime_value> runtimeValues;
-  std::vector<cqp_detail_frame_update> frameUpdates;
+  std::vector<cqp_detail_tone_state_update> toneStateUpdates;
   std::vector<cqp_detail_waveform_operand> waveformOperands;
-  std::vector<cqp_detail_tone> finalFrames, runtimeTones;
+  std::vector<cqp_detail_tone> finalToneStates, runtimeTones;
 };
 
 } // namespace

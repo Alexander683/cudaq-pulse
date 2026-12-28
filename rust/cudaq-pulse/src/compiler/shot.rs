@@ -238,7 +238,7 @@ impl Scheduled {
     /// of a shot. Retained loops are counted without expanding their rounds.
     pub fn shot_timing(&self, options: &ShotTimingOptions<'_>) -> Result<ShotTiming, Error> {
         let fallback = ShotHardware::default();
-        let hardware = self.shot_hardware.as_deref().unwrap_or(&fallback);
+        let hardware = self.target().shot_hardware.as_deref().unwrap_or(&fallback);
         let shots = options.controller_shots.unwrap_or(&hardware.shots);
         if shots.len() != hardware.shots.len() {
             return Err(invalid(
@@ -277,6 +277,7 @@ impl Scheduled {
         if readouts.has_probe {
             for window in self.acquisition_windows()? {
                 let stop = self
+                    .target()
                     .acquisition_timing
                     .stop_after(window.latest_end_cycles()?)?;
                 end = end.max(stop);

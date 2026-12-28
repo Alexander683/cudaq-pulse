@@ -1893,7 +1893,7 @@ pub struct cqp_detail_expression {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct cqp_detail_frame_update {
+pub struct cqp_detail_tone_state_update {
     pub sequence: u64,
     pub operation: usize,
     pub expression: i32,
@@ -1957,8 +1957,8 @@ pub struct cqp_detail_table {
     pub callees: *const usize,
     pub wait_modes: *const usize,
     pub timeouts: *const f64,
-    pub frame_changes: *const usize,
-    pub frame_values: *const i32,
+    pub tone_state_changes: *const usize,
+    pub tone_state_values: *const i32,
     pub segments: *const i64,
     pub runtime_indices: *const i32,
     pub acquisitions_by_event: *const cqp_walk_range,
@@ -1975,12 +1975,12 @@ pub struct cqp_detail_table {
     pub expression_count: usize,
     pub runtime_values: *const cqp_detail_runtime_value,
     pub runtime_value_count: usize,
-    pub frame_updates: *const cqp_detail_frame_update,
-    pub frame_update_count: usize,
+    pub tone_state_updates: *const cqp_detail_tone_state_update,
+    pub tone_state_update_count: usize,
     pub waveform_operands: *const cqp_detail_waveform_operand,
     pub waveform_operand_count: usize,
-    pub final_frames: *const cqp_detail_tone,
-    pub final_frame_count: usize,
+    pub final_tone_states: *const cqp_detail_tone,
+    pub final_tone_state_count: usize,
     pub runtime_tones: *const cqp_detail_tone,
     pub runtime_tone_count: usize,
     pub integers: cqp_span_i64,

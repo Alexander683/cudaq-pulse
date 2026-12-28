@@ -750,7 +750,7 @@ impl Scheduled {
         schedule.module = Arc::new(module);
         schedule.callback_source = None;
         schedule.loaded = None;
-        schedule.compiled_binding = None;
+        schedule.clear_compiled_binding();
         check_schedule(
             &schedule.module,
             schedule.schedule.readout_latency,
