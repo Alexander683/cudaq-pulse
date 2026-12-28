@@ -39,10 +39,17 @@ pub enum GpuRuntimeError {
 impl fmt::Display for GpuRuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SupportNotBuilt(error)
-            | Self::Load(error)
-            | Self::DeviceUnavailable(error)
-            | Self::Native(error) => error.fmt(f),
+            Self::SupportNotBuilt(_) => f.write_str(concat!(
+                "This cudaq-pulse build does not include GPU support, so it cannot ",
+                "run GPU simulations; CPU simulation (backend=\"cpu\") works without ",
+                "it. For GPU simulation, install a Linux wheel ",
+                "with GPU support via `pip install \"cudaq-pulse[cu12]\"` or ",
+                "`pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with ",
+                "-DCUDAQ_PULSE_ENABLE_GPU=ON.",
+            )),
+            Self::Load(error) | Self::DeviceUnavailable(error) | Self::Native(error) => {
+                error.fmt(f)
+            }
         }
     }
 }

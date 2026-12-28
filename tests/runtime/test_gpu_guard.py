@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import ctypes
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import cudaq_pulse as pulse
@@ -34,8 +36,12 @@ def test_error_classes_are_distinct():
 
 @compiler_only
 def test_compiler_only_build_reports_missing_gpu_support():
-    with pytest.raises(gpu.GpuSupportNotBuiltError, match=r"cudaq-pulse\[cu12\].*\[cu13\]"):
+    fixture = Path(__file__).parents[1] / "parity/fixtures/frontend_diagnostics.json"
+    expected = json.loads(fixture.read_bytes())["gpu_support_not_built"]
+    with pytest.raises(gpu.GpuSupportNotBuiltError) as caught:
         gpu.require_gpu_runtime()
+    assert type(caught.value).__name__ == expected["kind"]
+    assert str(caught.value) == expected["exact_message"]
 
 
 @compiler_only
