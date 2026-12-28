@@ -4,8 +4,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{self, Command},
-    time::{SystemTime, UNIX_EPOCH},
+    process::Command,
 };
 
 use cudaq_pulse::{
@@ -13,55 +12,10 @@ use cudaq_pulse::{
     gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
 };
 
-struct FixtureDirectory(PathBuf);
+#[path = "fixtures/gpu_runtime.rs"]
+mod mock;
 
-impl FixtureDirectory {
-    fn new() -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let path = env::temp_dir().join(format!(
-            "cudaq-pulse-mock-gpu-{}-{}",
-            process::id(),
-            stamp.as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn build_runtime(&self, devices: i32, status: i32) -> PathBuf {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = self.0.join(format!(
-            "runtime-{devices}-{status}.{}",
-            env::consts::DLL_EXTENSION
-        ));
-        let shared = if cfg!(target_os = "macos") {
-            "-dynamiclib"
-        } else {
-            "-shared"
-        };
-        let output = Command::new(env::var_os("CXX").unwrap_or_else(|| "c++".into()))
-            .args(["-std=c++20", shared, "-fPIC", "-I"])
-            .arg(manifest.join("../../core/runtime/cudm"))
-            .arg(format!("-DMOCK_GPU_COUNT={devices}"))
-            .arg(format!("-DMOCK_GPU_STATUS={status}"))
-            .arg(manifest.join("tests/fixtures/gpu_runtime.cpp"))
-            .arg("-o")
-            .arg(&path)
-            .output()
-            .expect("run the C++ compiler for the mock runtime");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        path
-    }
-}
-
-impl Drop for FixtureDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use mock::FixtureDirectory;
 
 fn diagnostic_fixture() -> serde_json::Value {
     serde_json::from_str(include_str!(

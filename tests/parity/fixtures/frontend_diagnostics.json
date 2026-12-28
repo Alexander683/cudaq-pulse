@@ -55,6 +55,13 @@
       "problems": []
     }
   ],
+  "gpu_after_fork": {
+    "kind": "GpuDeviceUnavailableError",
+    "code": null,
+    "location": null,
+    "problems": [],
+    "exact_message": "This process was forked from one that had already initialized CUDA, and CUDA cannot be used in a forked child. Start GPU workers with multiprocessing's 'spawn' or 'forkserver' method (multiprocessing.get_context('spawn')), or fork before the first GPU simulation."
+  },
   "emulation_host_failures": [
     {
       "status": 4,

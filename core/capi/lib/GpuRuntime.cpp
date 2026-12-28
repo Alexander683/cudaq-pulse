@@ -22,6 +22,13 @@ namespace {
 
 std::atomic<pid_t> cudaProcess = 0;
 
+constexpr char kForkedCudaMessage[] =
+    "This process was forked from one that had already initialized CUDA, and "
+    "CUDA cannot be used in a forked child. Start GPU workers with "
+    "multiprocessing's 'spawn' or 'forkserver' method "
+    "(multiprocessing.get_context('spawn')), or fork before the first GPU "
+    "simulation.";
+
 template <typename F>
 F requiredSymbol(const RuntimeLibraries &libraries, const char *name) {
   auto *symbol = libraries.lookup(name);
@@ -105,8 +112,7 @@ cqp_gpu_runtime_s::cqp_gpu_runtime_s(std::vector<std::string> paths)
 
 void cqp_gpu_runtime_s::checkProcess() const {
   if (owner != getpid())
-    throw std::runtime_error("GPU execution is unavailable after a fork from "
-                             "an initialized CUDA process");
+    throw std::runtime_error(kForkedCudaMessage);
 }
 
 std::string cqp_gpu_runtime_s::errorMessage() const {
@@ -148,8 +154,7 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
 
     if (inheritedCuda()) {
       info->problem = CQP_GPU_DEVICE_UNAVAILABLE;
-      throw std::runtime_error("GPU execution is unavailable after a fork from "
-                               "an initialized CUDA process");
+      throw std::runtime_error(kForkedCudaMessage);
     }
     info->problem = CQP_GPU_RUNTIME_LOAD_FAILED;
     auto [path, cudaMajor] = selectRuntime(*options);
