@@ -255,7 +255,8 @@ impl Eigensystem {
 }
 
 /// Coordinates for the squared Euclidean distances between levels in one
-/// correlated noise block. The first level is the origin.
+/// correlated noise block. Each vector is one noise direction by level.
+/// The first level is the origin.
 pub(crate) fn noise_coordinates(
     squared_distance: &[Vec<f64>],
 ) -> Result<Option<Vec<Vec<f64>>>, SpectrumError> {
@@ -280,14 +281,15 @@ pub(crate) fn noise_coordinates(
     if eigen.values.iter().any(|&value| value < -1e-9 * scale) {
         return Ok(None);
     }
-    let mut coordinates = vec![Vec::new(); n];
+    let mut coordinates = Vec::new();
     for (column, &value) in eigen.values.iter().enumerate() {
         if value > 1e-12 * scale {
-            for (row, points) in coordinates.iter_mut().enumerate() {
-                points.push(
-                    (eigen.vectors[(row, column)] - eigen.vectors[(0, column)]) * value.sqrt(),
-                );
-            }
+            let length = value.sqrt();
+            coordinates.push(
+                (0..n)
+                    .map(|row| (eigen.vectors[(row, column)] - eigen.vectors[(0, column)]) * length)
+                    .collect(),
+            );
         }
     }
     Ok(Some(coordinates))

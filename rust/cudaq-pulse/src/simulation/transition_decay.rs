@@ -161,13 +161,9 @@ fn add_dephasing(
                 }
             }
         }
-        for column in 0..points[0].len() {
+        for points in points {
             let diagonal: Vec<_> = (0..levels)
-                .map(|level| {
-                    attachment
-                        .get(&level)
-                        .map_or(0.0, |&row| points[row][column])
-                })
+                .map(|level| attachment.get(&level).map_or(0.0, |&row| points[row]))
                 .collect();
             if diagonal.windows(2).all(|pair| pair[0] == pair[1]) {
                 continue;
