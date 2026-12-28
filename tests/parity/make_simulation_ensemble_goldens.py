@@ -272,12 +272,31 @@ def target_dynamics_oracle():
     bare = hardware("bare")
     dressed = hardware("dressed")
     dressed_complete = hardware("dressed", spectator=False)
+    moved = pulse.quantum_system(
+        name="simulation-alternate-system",
+        clock_ghz=1.8,
+        frames="bare",
+        qudits={
+            carrier: PhysicalQudit(
+                carrier,
+                hz,
+                0.083,
+                0.046,
+                anharmonicity_hz=-1.8e8,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=0.53),
+                thermal_population=0.12,
+            )
+            for carrier, hz in ((0, 4.002e9), (1, 4.017e9))
+        },
+        model=TransmonModel(levels={0: 2, 1: 3}),
+    )
     pair = wait_on_two_carriers.lower(bare.qudits[1], bare.qudits[0])
     single = wait_one.lower(bare.qudits[0])
     dressed_single = drive_one.lower(dressed.qudits[1])
     dressed_pair = wait_on_two_carriers.lower(
         dressed_complete.qudits[1], dressed_complete.qudits[0]
     )
+    moved_drive = drive_one.lower(bare.qudits[1])
     partial_pair = wait_on_two_carriers.lower(mixed_layout.qudits[1], mixed_layout.qudits[0])
     partial_triple = wait_on_three_carriers.lower(
         mixed_layout.qudits[2], mixed_layout.qudits[1], mixed_layout.qudits[0]
@@ -297,6 +316,10 @@ def target_dynamics_oracle():
             initial_state=pair_state,
             dt_ns=0.02,
         ),
+        "alternate_removed_interactions": pulse.simulate(
+            pair, quantum_system=moved, levels=2, initial_state=pair_state, dt_ns=0.005
+        ),
+        "alternate_detuned_drive": pulse.simulate(moved_drive, quantum_system=moved, dt_ns=0.005),
         "dressed_spectators": pulse.simulate(dressed_single, initial_state=qubit_state, dt_ns=0.02),
         "dressed_complete": pulse.simulate(dressed_pair, initial_state=pair_state, dt_ns=0.02),
     }
@@ -326,12 +349,19 @@ def target_dynamics_oracle():
             missing_echo[name] = str(error)
         else:
             raise AssertionError(f"{name} without Hahn-echo T2 unexpectedly simulated")
+    try:
+        pulse.simulate(pair, quantum_system=transition_systems["chain"])
+    except pulse.InvalidValueError as error:
+        missing_carrier = str(error)
+    else:
+        raise AssertionError("alternate system without a scheduled carrier unexpectedly simulated")
     return {
         "systems": {
             "bare": bare.as_dict(),
             "dressed": dressed.as_dict(),
             "dressed_complete": dressed_complete.as_dict(),
             "mixed_layout": mixed_layout.as_dict(),
+            "moved": moved.as_dict(),
             **{name: system.as_dict() for name, system in transition_systems.items()},
         },
         "cases": {
@@ -339,6 +369,7 @@ def target_dynamics_oracle():
             for name, result in results.items()
         },
         "missing_echo": missing_echo,
+        "missing_carrier": missing_carrier,
     }
 
 

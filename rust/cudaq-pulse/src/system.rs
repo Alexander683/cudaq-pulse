@@ -996,6 +996,8 @@ impl QuantumSystem {
     }
 
     pub(crate) fn simulation_interactions(&self) -> crate::target::SimulationInteractions {
+        use crate::target::SimulationFrequencyFrame;
+
         let exchange = match self.model.kind {
             Some(ModelKind::Oscillator | ModelKind::Transmon) => self
                 .couplings
@@ -1012,6 +1014,11 @@ impl QuantumSystem {
             exchange,
             residual_zz: self.residual_zz.clone(),
             dressed_frames: self.dress,
+            reference: match self.qudits.values().next().map(|qudit| qudit.frequency) {
+                Some(Frequency::Offset(_)) => SimulationFrequencyFrame::SharedReference,
+                Some(Frequency::OwnCarrier) => SimulationFrequencyFrame::OwnCarrier,
+                _ => SimulationFrequencyFrame::Absolute,
+            },
         }
     }
 

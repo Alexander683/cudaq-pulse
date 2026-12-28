@@ -6,9 +6,10 @@ use std::{f64::consts::TAU, ops::Range};
 use crate::{
     Detail, Error, Pulse, PulseKind, Scheduled,
     export::{Waveform, sample_waveform},
+    system::{DispersiveReadout, Frequency, PhysicalQudit},
 };
 
-use super::{Complex64, Measurement, SimulationResult, ensemble::Sampler};
+use super::{Complex64, CpuProgramOptions, Measurement, SimulationResult, ensemble::Sampler};
 
 mod callback;
 mod receiver;
@@ -22,6 +23,65 @@ use relaxation::{History, PreparedRelaxation};
 pub use relaxation::{IqRelaxation, IqTransition, IqTransitionRelaxation};
 pub use result::IqTrace;
 pub(super) use result::{IqResult, IqSources};
+
+pub(crate) struct SystemReceiver<'a> {
+    qudit: &'a PhysicalQudit,
+    readout: &'a DispersiveReadout,
+    amplifiers: Vec<IqAmplifier>,
+}
+
+impl<'a> SystemReceiver<'a> {
+    pub(crate) fn from_qudit(qudit: &'a PhysicalQudit) -> Option<Self> {
+        let readout = qudit.readout.as_ref()?;
+        let amplifiers = readout
+            .amplifiers()
+            .map(|stage| IqAmplifier {
+                gain_db: stage.gain_db,
+                noise_temperature_k: stage.noise_temperature_k,
+            })
+            .collect();
+        Some(Self {
+            qudit,
+            readout,
+            amplifiers,
+        })
+    }
+
+    pub(crate) fn iq_model(&self, options: &CpuProgramOptions<'_>) -> Option<IqCallbackModel<'_>> {
+        let readout = self.readout;
+        let index = self.qudit.index as usize;
+        let relaxation = options.t1_ns.get(index).copied().map(|t1_ns| IqRelaxation {
+            t1_ns,
+            thermal_population: options
+                .thermal_populations
+                .get(index)
+                .copied()
+                .unwrap_or_default(),
+            during_window: false,
+        });
+        Some(IqCallbackModel {
+            qudit: self.qudit.index,
+            resonator: IqResonator {
+                dispersive_shift_hz: readout.dispersive_shift_hz()?,
+                linewidth_hz: readout.linewidth_hz()?,
+                photons_at_unit_amplitude: self.qudit.readout_unit_photons()?,
+                efficiency: readout.efficiency().unwrap_or(0.5),
+            },
+            receiver: IqReceiver {
+                resonator_frequency_hz: match readout.frequency {
+                    Some(Frequency::Absolute(hz) | Frequency::Offset(hz)) => Some(hz),
+                    _ => None,
+                },
+                phase_rad: readout.phase_rad(),
+                delay_ns: readout.delay_ns(),
+                loss_db: readout.loss_db(),
+                amplifiers: &self.amplifiers,
+                relaxation,
+                ..Default::default()
+            },
+        })
+    }
+}
 
 /// Physical parameters of a dispersive resonator and receiver.
 #[derive(Clone, Copy, Debug)]

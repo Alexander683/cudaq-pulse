@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     Argument, ClassicalCallTiming, ClassicalIqCall, CompileError, CompiledKernel, Detail, Error,
-    Module, Scheduled, gpu::GpuRuntime, wire::Value,
+    Module, Scheduled, gpu::GpuRuntime, system::QuantumSystem, wire::Value,
 };
 
 mod display;
@@ -82,6 +82,8 @@ pub struct SimOptions<'a> {
     /// Select the target's Ramsey or Hahn-echo coherence calibration.
     /// Explicit transverse coherence times take precedence.
     pub dephasing: Dephasing,
+    /// Simulate with this system's physical parameters while retaining the compiled pulses.
+    pub quantum_system: Option<&'a QuantumSystem>,
     /// Seed for the Rust shot sampler.
     pub seed: Option<u64>,
     /// Select the exact ensemble or the paths drawn by the sampler.
@@ -1472,9 +1474,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     if options.shots_count == Some(0) {
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
-    with_simulation_options(program, options, |options| {
-        simulate_resolved(program, options)
-    })
+    with_simulation_options(program, options, simulate_resolved)
 }
 
 fn simulate_resolved(

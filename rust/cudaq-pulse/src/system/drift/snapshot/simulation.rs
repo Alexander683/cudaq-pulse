@@ -4,13 +4,8 @@
 use super::DriftedSystem;
 use crate::{
     Error, Scheduled,
-    simulation::{
-        CpuProgramOptions, IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator,
-        SimOptions, SimulationResult, simulate,
-    },
-    system::{
-        DispersiveReadout, Frequency, PhysicalQudit, derive_spectrum, target::linear_drive_scale,
-    },
+    simulation::{CpuProgramOptions, SimOptions, SimulationResult, SystemReceiver, simulate},
+    system::{PhysicalQudit, derive_spectrum, target::linear_drive_scale},
 };
 
 impl DriftedSystem<'_> {
@@ -99,11 +94,7 @@ impl DriftedSystem<'_> {
                 || !options.handlers.is_empty()
                 || !options.handlers_with_history.is_empty())
         {
-            receivers.extend(
-                self.qudits
-                    .values()
-                    .filter_map(SnapshotReceiver::from_qudit),
-            );
+            receivers.extend(self.qudits.values().filter_map(SystemReceiver::from_qudit));
         }
         let models: Vec<_> = receivers
             .iter()
@@ -160,65 +151,6 @@ impl DriftedSystem<'_> {
             values[id as usize] = read(qudit)?;
         }
         Ok(values)
-    }
-}
-
-struct SnapshotReceiver<'a> {
-    qudit: &'a PhysicalQudit,
-    readout: &'a DispersiveReadout,
-    amplifiers: Vec<IqAmplifier>,
-}
-
-impl<'a> SnapshotReceiver<'a> {
-    fn from_qudit(qudit: &'a PhysicalQudit) -> Option<Self> {
-        let readout = qudit.readout.as_ref()?;
-        let amplifiers = readout
-            .amplifiers()
-            .map(|stage| IqAmplifier {
-                gain_db: stage.gain_db,
-                noise_temperature_k: stage.noise_temperature_k,
-            })
-            .collect();
-        Some(Self {
-            qudit,
-            readout,
-            amplifiers,
-        })
-    }
-
-    fn iq_model(&self, options: &CpuProgramOptions<'_>) -> Option<IqCallbackModel<'_>> {
-        let readout = self.readout;
-        let index = self.qudit.index as usize;
-        let relaxation = options.t1_ns.get(index).copied().map(|t1_ns| IqRelaxation {
-            t1_ns,
-            thermal_population: options
-                .thermal_populations
-                .get(index)
-                .copied()
-                .unwrap_or_default(),
-            during_window: false,
-        });
-        Some(IqCallbackModel {
-            qudit: self.qudit.index,
-            resonator: IqResonator {
-                dispersive_shift_hz: readout.dispersive_shift_hz()?,
-                linewidth_hz: readout.linewidth_hz()?,
-                photons_at_unit_amplitude: self.qudit.readout_unit_photons()?,
-                efficiency: readout.efficiency().unwrap_or(0.5),
-            },
-            receiver: IqReceiver {
-                resonator_frequency_hz: match readout.frequency {
-                    Some(Frequency::Absolute(hz) | Frequency::Offset(hz)) => Some(hz),
-                    _ => None,
-                },
-                phase_rad: readout.phase_rad(),
-                delay_ns: readout.delay_ns(),
-                loss_db: readout.loss_db(),
-                amplifiers: &self.amplifiers,
-                relaxation,
-                ..Default::default()
-            },
-        })
     }
 }
 

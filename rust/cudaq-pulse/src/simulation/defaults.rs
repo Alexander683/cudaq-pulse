@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use super::{CpuProgramOptions, Dephasing, SimOptions, ensemble::invalid, transition_decay};
+use super::{
+    CpuProgramOptions, Dephasing, SimOptions, SystemReceiver, alternate_system, ensemble::invalid,
+    transition_decay,
+};
 use crate::{
     Error, LineRole, Scheduled, Target,
     system::{
@@ -16,25 +19,35 @@ use crate::{
 pub(super) fn with_simulation_options<T>(
     program: &Scheduled,
     options: &SimOptions<'_>,
-    run: impl FnOnce(&SimOptions<'_>) -> Result<T, Error>,
+    run: impl FnOnce(&Scheduled, &SimOptions<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let infer_modes = options.program.modes.is_empty();
-    if !infer_modes && !options.program.level_counts.is_empty() {
-        return run(options);
+    let system = options.quantum_system;
+    if system.is_none() && !infer_modes && !options.program.level_counts.is_empty() {
+        return run(program, options);
     }
-    let scheduled_carriers;
+    let scheduled_carriers = if infer_modes || system.is_some() {
+        program.simulation_carriers()?
+    } else {
+        Vec::new()
+    };
+    let alternate_target = system
+        .map(|system| alternate_system::target(system, program.target(), &scheduled_carriers))
+        .transpose()?;
     let modes = if infer_modes {
-        scheduled_carriers = program.simulation_carriers()?;
         scheduled_carriers.as_slice()
     } else {
         options.program.modes
     };
 
     let explicit = &options.program;
-    let target = program.target();
+    let target = alternate_target
+        .as_ref()
+        .unwrap_or_else(|| program.target());
     let carrier_slots = target.qudit_frequencies_hz().len();
-    let infer_thermal = infer_modes && explicit.thermal_populations.is_empty();
-    let model = target.simulation_interactions().filter(|_| infer_modes);
+    let infer_model = infer_modes || system.is_some();
+    let infer_thermal = infer_model && explicit.thermal_populations.is_empty();
+    let model = target.simulation_interactions().filter(|_| infer_model);
     let infer_t1 = model.is_some() && explicit.t1_ns.is_empty();
     let infer_t2 = model.is_some() && explicit.t2_ns.is_empty();
     let mut levels = vec![0; carrier_slots];
@@ -45,6 +58,9 @@ pub(super) fn with_simulation_options<T>(
     };
     let mut t1 = infer_t1.then(|| vec![0.0; carrier_slots]);
     let mut t2 = infer_t2.then(|| vec![0.0; carrier_slots]);
+    let mut drive_scale = system
+        .filter(|_| explicit.drive_scale_rad_per_ns.is_empty())
+        .map(|_| vec![1.0; carrier_slots]);
     let mut transition_operators = Vec::new();
     for &carrier in modes {
         let defaults = target.simulation_defaults(carrier).ok_or_else(|| {
@@ -60,6 +76,9 @@ pub(super) fn with_simulation_options<T>(
         };
         if infer_thermal {
             thermal[slot] = defaults.thermal_population;
+        }
+        if let (Some(system), Some(scales)) = (system, drive_scale.as_mut()) {
+            scales[slot] = system.drive_amplitude_scale(carrier)?;
         }
         let has_collapse_override = explicit
             .collapse_operators
@@ -114,11 +133,23 @@ pub(super) fn with_simulation_options<T>(
             };
         }
     }
-    let interactions = if let Some(model) = model {
-        InferredInteractions::new(target, model, modes, &levels, explicit)?
+    let mut interactions = if let Some(model) = model {
+        InferredInteractions::new(target, model, modes, &levels, explicit, system.is_some())?
     } else {
         InferredInteractions::default()
     };
+    let two_photon = system
+        .map(|system| {
+            alternate_system::model_terms(
+                system,
+                modes,
+                &levels,
+                explicit,
+                &mut interactions.residual_zz,
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
     let borrowed;
     let collapse_operators = if transition_operators.is_empty() {
         explicit.collapse_operators
@@ -135,26 +166,59 @@ pub(super) fn with_simulation_options<T>(
             .collect::<Vec<_>>();
         &borrowed
     };
-    run(&SimOptions {
-        program: CpuProgramOptions {
-            modes,
-            level_counts: &levels,
-            thermal_populations: if infer_thermal {
-                &thermal
-            } else {
-                explicit.thermal_populations
-            },
-            t1_ns: t1.as_deref().unwrap_or(explicit.t1_ns),
-            t2_ns: t2.as_deref().unwrap_or(explicit.t2_ns),
-            collapse_operators,
-            couplings: inferred_or(&interactions.exchange, explicit.couplings),
-            residual_zz: inferred_or(&interactions.residual_zz, explicit.residual_zz),
-            qudit_frequency_hz: inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz),
-            anharmonicity_hz: inferred_or(&interactions.anharmonicity, explicit.anharmonicity_hz),
-            ..*explicit
+    let alternate_program = alternate_target
+        .as_ref()
+        .map(|target| program.with_simulation_target(target))
+        .transpose()?;
+    let settings = CpuProgramOptions {
+        modes,
+        level_counts: &levels,
+        thermal_populations: if infer_thermal {
+            &thermal
+        } else {
+            explicit.thermal_populations
         },
-        ..*options
-    })
+        t1_ns: t1.as_deref().unwrap_or(explicit.t1_ns),
+        t2_ns: t2.as_deref().unwrap_or(explicit.t2_ns),
+        drive_scale_rad_per_ns: drive_scale
+            .as_deref()
+            .unwrap_or(explicit.drive_scale_rad_per_ns),
+        collapse_operators,
+        couplings: inferred_or(&interactions.exchange, explicit.couplings),
+        residual_zz: inferred_or(&interactions.residual_zz, explicit.residual_zz),
+        qudit_frequency_hz: inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz),
+        anharmonicity_hz: inferred_or(&interactions.anharmonicity, explicit.anharmonicity_hz),
+        two_photon_couplings: inferred_or(&two_photon, explicit.two_photon_couplings),
+        ..*explicit
+    };
+    let receivers: Vec<_> = system
+        .filter(|_| {
+            options.iq_callbacks.is_empty()
+                && (options.iq
+                    || !options.handlers.is_empty()
+                    || !options.handlers_with_history.is_empty())
+        })
+        .into_iter()
+        .flat_map(|system| {
+            modes
+                .iter()
+                .filter_map(move |&carrier| system.qudit(carrier))
+        })
+        .filter_map(SystemReceiver::from_qudit)
+        .collect();
+    let iq_callbacks: Vec<_> = receivers
+        .iter()
+        .filter_map(|receiver| receiver.iq_model(&settings))
+        .collect();
+    run(
+        alternate_program.as_ref().unwrap_or(program),
+        &SimOptions {
+            program: settings,
+            iq_callbacks: inferred_or(&iq_callbacks, options.iq_callbacks),
+            quantum_system: None,
+            ..*options
+        },
+    )
 }
 
 fn inferred_or<'a, T>(inferred: &'a [T], explicit: &'a [T]) -> &'a [T] {
@@ -201,8 +265,9 @@ impl InferredInteractions {
         modes: &[i64],
         levels: &[i64],
         explicit: &CpuProgramOptions<'_>,
+        replace_target: bool,
     ) -> Result<Self, Error> {
-        let active = |id| modes.binary_search(&id).is_ok();
+        let active = |id| modes.contains(&id);
         let ends_active = |pair: [i64; 2]| pair.iter().all(|&id| active(id));
         let mut inferred = Self::default();
         if explicit.residual_zz.is_empty() {
@@ -214,24 +279,25 @@ impl InferredInteractions {
                     .cloned(),
             );
         }
-        if !explicit.couplings.is_empty() {
+        if explicit.couplings.is_empty() {
+            for coupling in model
+                .exchange
+                .iter()
+                .filter(|pair| ends_active(pair.qudits))
+            {
+                if coupling.strength_hz.is_none() {
+                    return Err(invalid(format!(
+                        "simulating needs the measured exchange strength of carriers {:?}",
+                        coupling.qudits
+                    )));
+                }
+                inferred.exchange.push(coupling.clone());
+            }
+        } else if !replace_target {
             return Ok(inferred);
         }
-        for coupling in model
-            .exchange
-            .iter()
-            .filter(|pair| ends_active(pair.qudits))
-        {
-            if coupling.strength_hz.is_none() {
-                return Err(invalid(format!(
-                    "simulating needs the measured exchange strength of carriers {:?}",
-                    coupling.qudits
-                )));
-            }
-            inferred.exchange.push(coupling.clone());
-        }
-        let infer_frequencies =
-            explicit.qudit_frequency_hz.is_empty() && !model.exchange.is_empty();
+        let infer_frequencies = explicit.qudit_frequency_hz.is_empty()
+            && (replace_target || !model.exchange.is_empty());
         let infer_anharmonicity =
             explicit.anharmonicity_hz.is_empty() && modes.iter().any(|&id| levels[id as usize] > 2);
         if !infer_frequencies && !infer_anharmonicity {
@@ -273,7 +339,8 @@ impl InferredInteractions {
             .collect();
         let affected = affected_carriers(model, modes);
         if !affected.is_empty() {
-            let exchange = indexed_exchange(&inferred.exchange, modes);
+            let exchange =
+                indexed_exchange(inferred_or(&inferred.exchange, explicit.couplings), modes);
             if infer_frequencies {
                 let dressed: Vec<_> = modes
                     .iter()
@@ -327,8 +394,8 @@ fn indexed_exchange(exchange: &[Coupling], modes: &[i64]) -> Vec<(usize, usize, 
             let [a, b] = pair.qudits;
             let strength = pair.strength_hz.filter(|&strength| strength != 0.0)?;
             Some((
-                modes.binary_search(&a).ok()?,
-                modes.binary_search(&b).ok()?,
+                modes.iter().position(|&mode| mode == a)?,
+                modes.iter().position(|&mode| mode == b)?,
                 strength,
             ))
         })
@@ -340,7 +407,7 @@ fn affected_carriers(model: &SimulationInteractions, modes: &[i64]) -> BTreeSet<
     if !model.dressed_frames {
         return affected;
     }
-    let active = |id| modes.binary_search(&id).is_ok();
+    let active = |id| modes.contains(&id);
     for [a, b] in nonzero_pairs(model) {
         if active(a) != active(b) {
             affected.insert(if active(a) { a } else { b });

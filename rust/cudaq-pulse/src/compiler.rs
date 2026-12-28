@@ -518,6 +518,19 @@ impl Scheduled {
         &self.target.target
     }
 
+    pub(crate) fn with_simulation_target(&self, target: &Target) -> Result<Self, Error> {
+        let mut program = self.with_simulation_attributes(
+            "{pulse.quantum_system = #pulse.quantum_system<>, \
+              pulse.thermal_populations = array<f64>, pulse.collapse_operators = array<f64>, \
+              pulse.operator_terms = array<f64>, pulse.coupling_pairs = array<i64>, \
+              pulse.coupling_strength_hz = array<f64>, pulse.crosstalk_pairs = array<i64>, \
+              pulse.crosstalk_chi_hz = array<f64>, pulse.readout_resonators = array<f64>}",
+        )?;
+        program.cpu_only_model = target.cpu_only_model();
+        program.system_readout_crosstalk = target.system_readout_crosstalk();
+        Ok(program)
+    }
+
     /// The output fine delay in nanoseconds by line role and physical carrier.
     ///
     /// A declared delay that resolves to whole cycles has a zero entry. Returns
@@ -842,7 +855,7 @@ impl Scheduled {
         shifts: &[crate::simulation::ReadoutCrosstalk<'_>],
     ) -> Result<Self, Error> {
         let attributes = crate::simulation::readout_crosstalk_attributes(shifts)?;
-        let mut copy = self.with_crosstalk_attributes(&attributes)?;
+        let mut copy = self.with_simulation_attributes(&attributes)?;
         copy.loaded = None;
         Ok(copy)
     }
@@ -856,11 +869,11 @@ impl Scheduled {
         };
         model
             .simulation_attributes(&self.module, modes)?
-            .map(|attributes| self.with_crosstalk_attributes(&attributes))
+            .map(|attributes| self.with_simulation_attributes(&attributes))
             .transpose()
     }
 
-    fn with_crosstalk_attributes(&self, attributes: &str) -> Result<Self, Error> {
+    fn with_simulation_attributes(&self, attributes: &str) -> Result<Self, Error> {
         let module = Module::read(&self.serialize()?, &crate::ReadOptions::default())?;
         module.set_attributes(attributes)?;
         let mut copy = self.clone();

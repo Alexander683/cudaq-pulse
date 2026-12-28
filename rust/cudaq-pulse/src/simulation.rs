@@ -13,6 +13,7 @@ use crate::{
     system::{Coupling, ResidualZZ},
 };
 
+mod alternate_system;
 mod cat;
 mod classical;
 mod coarse_step;
@@ -49,6 +50,7 @@ pub use gate_result::{
     GateMetricsResult, GateMetricsSweep, GateUnitary, simulate_for_gate_metrics,
     simulate_sweep_for_gate_metrics,
 };
+pub(crate) use iq::SystemReceiver;
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,

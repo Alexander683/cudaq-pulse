@@ -721,6 +721,7 @@ struct TargetDynamicsFixture {
     systems: std::collections::BTreeMap<String, serde_json::Value>,
     cases: std::collections::BTreeMap<String, DefaultsCase>,
     missing_echo: std::collections::BTreeMap<String, String>,
+    missing_carrier: String,
 }
 
 #[test]
@@ -743,6 +744,7 @@ fn bare_simulation_target_dynamics_matches_python() {
         .unwrap()
         .target()
         .unwrap();
+    let moved = QuantumSystem::from_dict(&fixture.systems["moved"]).unwrap();
     #[kernel]
     fn wait_pair() -> BuildResult<()> {
         let high = qudit(1)?;
@@ -775,6 +777,10 @@ fn bare_simulation_target_dynamics_matches_python() {
         .lower(&[])
         .unwrap();
     let dressed_single = compile(&drive_single(&dressed).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let moved_drive = compile(&drive_single(&bare).unwrap(), &compile_options)
         .unwrap()
         .lower(&[])
         .unwrap();
@@ -849,6 +855,29 @@ fn bare_simulation_target_dynamics_matches_python() {
             },
         ),
         (
+            "alternate_removed_interactions",
+            &pair,
+            SimOptions {
+                program: CpuProgramOptions {
+                    level_counts: &[2, 2],
+                    ..CpuProgramOptions::default()
+                },
+                initial_state_vector: Some(&pair_state),
+                quantum_system: Some(&moved),
+                dt_ns: Some(0.005),
+                ..SimOptions::default()
+            },
+        ),
+        (
+            "alternate_detuned_drive",
+            &moved_drive,
+            SimOptions {
+                quantum_system: Some(&moved),
+                dt_ns: Some(0.005),
+                ..SimOptions::default()
+            },
+        ),
+        (
             "dressed_spectators",
             &dressed_single,
             SimOptions {
@@ -863,6 +892,19 @@ fn bare_simulation_target_dynamics_matches_python() {
         assert_eq!(result.qudits, case.qudits, "{name}");
         check_simulation_options(&result, &case.options);
     }
+    let incomplete = QuantumSystem::from_dict(&fixture.systems["chain"]).unwrap();
+    let error = simulate(
+        &pair,
+        &SimOptions {
+            quantum_system: Some(&incomplete),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap_err();
+    let cudaq_pulse::Error::InvalidSimulationInput(message) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(message, fixture.missing_carrier);
 }
 
 #[test]

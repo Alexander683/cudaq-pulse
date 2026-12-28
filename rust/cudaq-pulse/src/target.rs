@@ -240,6 +240,14 @@ pub(crate) struct SimulationInteractions {
     pub(crate) exchange: Vec<crate::system::Coupling>,
     pub(crate) residual_zz: Vec<crate::system::ResidualZZ>,
     pub(crate) dressed_frames: bool,
+    pub(crate) reference: SimulationFrequencyFrame,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SimulationFrequencyFrame {
+    Absolute,
+    SharedReference,
+    OwnCarrier,
 }
 
 /// Compilation data exported by a quantum system.
@@ -982,6 +990,15 @@ impl Target {
             .as_ref()?
             .simulation_interactions
             .as_ref()
+    }
+
+    pub(crate) fn simulation_frequency_frame(&self) -> Option<SimulationFrequencyFrame> {
+        self.simulation_interactions()
+            .map(|model| model.reference)
+            .or_else(|| {
+                self.has_own_carrier()
+                    .then_some(SimulationFrequencyFrame::OwnCarrier)
+            })
     }
 
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
