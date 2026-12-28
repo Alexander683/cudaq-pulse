@@ -795,15 +795,19 @@ static void check_wire(void) {
   request.payload_size = payload.size;
   cqp_buffer encoded = {0};
   assert(cqp_wire_encode_request(&request, &encoded) == CQP_OK);
-  cqp_wire_packet decoded = {0};
-  decoded.size = sizeof(decoded);
-  assert(cqp_wire_decode_request(encoded.data, encoded.size, &key, &decoded) ==
-         CQP_OK);
-  assert(decoded.request_id == 42 && decoded.dispatch_key == key);
+  struct {
+    cqp_wire_packet packet;
+    uint64_t extension;
+  } decoded = {{.size = sizeof(decoded)}, UINT64_MAX};
+  assert(cqp_wire_decode_request(encoded.data, encoded.size, &key,
+                                 &decoded.packet) == CQP_OK);
+  assert(decoded.packet.size == sizeof(decoded));
+  assert(decoded.packet.request_id == 42 && decoded.packet.dispatch_key == key);
+  assert(decoded.extension == UINT64_MAX);
   cqp_wire_output destination = {&unpacked, 1};
-  assert(cqp_wire_unpack_payload(&schema, CQP_WIRE_ARGUMENTS, decoded.payload,
-                                 decoded.payload_size, &destination,
-                                 1) == CQP_OK);
+  assert(cqp_wire_unpack_payload(
+             &schema, CQP_WIRE_ARGUMENTS, decoded.packet.payload,
+             decoded.packet.payload_size, &destination, 1) == CQP_OK);
   assert(unpacked == value);
   cqp_buffer_free(encoded);
   cqp_buffer_free(payload);

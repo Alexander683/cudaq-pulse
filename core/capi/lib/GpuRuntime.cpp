@@ -98,15 +98,21 @@ std::string cqp_gpu_runtime_s::errorMessage() const {
 cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
                                 cqp_gpu_runtime *out,
                                 cqp_gpu_runtime_info *info) {
+  constexpr size_t minimum =
+      CQP_ABI_SIZE_THROUGH(cqp_gpu_runtime_info, cudensitymat_version);
   const auto status = capi::protect([&] {
     if (!out || !info)
       throw InvalidValue(
           "GPU runtime load needs an output handle and runtime info");
     *out = nullptr;
-    if (info->size < sizeof(*info))
+    const size_t capacity = info->size;
+    if (capacity < minimum)
       throw capi::AbiError(
           "GPU runtime info is smaller than this ABI requires");
-    *info = {sizeof(*info), CQP_GPU_RUNTIME_OK, 0, 0};
+    const size_t written = std::min(capacity, sizeof(*info));
+    capi::storeSizedOutput<minimum>(
+        info, cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, 0, 0},
+        capacity);
     const cqp_gpu_runtime_options defaults{sizeof(cqp_gpu_runtime_options),
                                            CQP_GPU_RUNTIME_OPTIONS_VERSION,
                                            nullptr,
@@ -170,10 +176,13 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
           std::string("no usable NVIDIA device: ") +
           (reason ? reason : "CUDA reported zero devices"));
     }
-    *info = {sizeof(*info), CQP_GPU_RUNTIME_OK, devices, version};
+    capi::storeSizedOutput<minimum>(
+        info,
+        cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, devices, version},
+        capacity);
     *out = runtime.release();
   });
-  if (status == CQP_ERR_INTERNAL && info && info->size >= sizeof(*info) &&
+  if (status == CQP_ERR_INTERNAL && info && info->size >= minimum &&
       info->problem != CQP_GPU_RUNTIME_OK)
     return capi::setError(CQP_ERR_EXECUTION, capi::lastError()->message);
   return status;

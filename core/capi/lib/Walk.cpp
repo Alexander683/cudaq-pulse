@@ -114,13 +114,8 @@ cqp_walk_range append(std::vector<T> &column, const std::vector<T> &values) {
 // trailing field cannot change the minimum accepted from an older caller.
 template <size_t PrefixEnd, typename T>
 void writeResult(T *out, const T &value) {
-  static_assert(std::is_trivially_copyable_v<T>);
   constexpr size_t minimum = capi::prefixSize<T>(PrefixEnd);
-  static_assert(minimum <= sizeof(T));
-  if constexpr (minimum == sizeof(T))
-    *out = value;
-  else
-    std::memcpy(out, &value, std::min(value.size, sizeof(T)));
+  capi::storeSizedOutput<minimum>(out, value, value.size);
 }
 
 template <size_t PrefixEnd, typename T>

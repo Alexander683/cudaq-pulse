@@ -230,15 +230,16 @@ std::unique_ptr<char[]> ownedBytes(const std::string &bytes) {
   return owner;
 }
 
-template <typename Table>
+template <size_t Minimum, typename Table>
 void prepareNames(Table *out) {
   if (!out)
     throw std::invalid_argument("load: out must be provided");
   const size_t size = out->size;
-  if (size < sizeof(*out))
+  if (size < Minimum)
     throw capi::AbiError("load: name result table is too small");
-  *out = {};
-  out->size = size;
+  Table empty{};
+  empty.size = size;
+  capi::storeSizedOutput<Minimum>(out, empty, size);
 }
 
 template <typename Table, typename Source, typename Name, typename Entry>
@@ -486,7 +487,7 @@ cqp_status cqp_module_load_function(cqp_module source,
 cqp_status cqp_module_loaded_arguments(cqp_module loaded,
                                        cqp_loaded_argument_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_loaded_argument_table, storage)>(out);
     auto &handle = getSource(loaded);
     auto arguments = [&] {
       std::lock_guard guard(handle.mutex);
@@ -577,7 +578,7 @@ cqp_calibration_definition_signature(const cqp_load_definition *definition,
 
 cqp_status cqp_module_held_calls(cqp_module source, cqp_held_call_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_held_call_table, storage)>(out);
     auto &handle = getSource(source);
     auto names = [&] {
       std::lock_guard guard(handle.mutex);
@@ -594,7 +595,8 @@ cqp_status
 cqp_module_classical_declarations(cqp_module source,
                                   cqp_classical_declaration_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_classical_declaration_table,
+                                      storage)>(out);
     auto &handle = getSource(source);
     auto declarations = [&] {
       std::lock_guard guard(handle.mutex);
@@ -606,7 +608,7 @@ cqp_module_classical_declarations(cqp_module source,
 
 cqp_status cqp_module_link_names(cqp_module source, cqp_link_name_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_link_name_table, storage)>(out);
     auto &handle = getSource(source);
     auto names = [&] {
       std::lock_guard guard(handle.mutex);
