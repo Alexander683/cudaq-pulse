@@ -2155,6 +2155,52 @@ pub(super) fn read_drifted_qudit(
     }
 }
 
+pub(super) fn read_qudit_replacement(input: &Value) -> Result<PhysicalQudit, SystemError> {
+    let mut qudit = read_drifted_qudit(input, 0)?;
+    if let Some(site) = input.get("site").filter(|value| !value.is_null()) {
+        let Some(site) = site.as_i64().filter(|&id| id >= 0) else {
+            let mut reader = Reader::default();
+            reader.invalid("qudits[0].site", "site must be a nonnegative integer");
+            return Err(SystemError::Definition(reader.problems));
+        };
+        qudit.site = Some(site);
+    }
+    Ok(qudit)
+}
+
+pub(super) fn read_coupling_replacement(input: &Value) -> Result<Coupling, SystemError> {
+    let mut reader = Reader::default();
+    let Some(Connection {
+        path,
+        qudits,
+        strength: strength_hz,
+        fields,
+    }) = reader.connection(input, 0, false)
+    else {
+        return Err(SystemError::Definition(reader.problems));
+    };
+    if qudits[0] == qudits[1] || qudits.iter().any(|&id| id < 0) {
+        reader.invalid(
+            &format!("{path}.qudits"),
+            "connection requires distinct nonnegative qudits",
+        );
+    }
+    let calibrations = reader.calibrations(
+        fields.get("calibrations"),
+        &format!("{path}.calibrations"),
+        true,
+    );
+    if reader.problems.is_empty() {
+        Ok(Coupling {
+            qudits,
+            strength_hz,
+            calibrations,
+        })
+    } else {
+        Err(SystemError::Definition(reader.problems))
+    }
+}
+
 pub(super) fn read_dispersive(input: &Value) -> Result<DispersiveReadout, SystemError> {
     let mut reader = Reader::default();
     let readout = reader.readout(input, "readout");

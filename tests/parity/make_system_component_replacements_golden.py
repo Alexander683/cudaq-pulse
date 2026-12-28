@@ -6,11 +6,63 @@
 import json
 from pathlib import Path
 
-from cudaq_pulse.quantum_systems import Amplifier, Drive, MicrowaveDrive
+import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import Amplifier, DragPulse, Drive, FluxCZ, MicrowaveDrive
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
 
 GOLDEN = Path(__file__).with_name("system_component_replacements.json")
+
+
+def model_record_replacements():
+    source = {
+        "name": "editable_records",
+        "model": {"kind": "transmon"},
+        "clock_ghz": 2.0,
+        "qudits": [
+            {"index": 0, "frequency_hz": 5.0e9, "t1_us": 20.0, "t2_star_us": 30.0},
+            {"index": 1, "frequency_hz": 5.3e9, "t1_us": 21.0, "t2_star_us": 31.0},
+        ],
+        "couplings": [
+            {
+                "qudits": [0, 1],
+                "strength_hz": 5.5e6,
+                "calibrations": [
+                    {"gate": "cz", "duration_ns": 80.0},
+                    {"gate": "cz", "transition": [1, 2], "duration_ns": 90.0},
+                ],
+            }
+        ],
+    }
+    source["qudits"][0]["calibrations"] = [
+        {"gate": "x", "duration_ns": 32.0, "sigma_ns": 8.0, "amplitude": 0.2},
+        {"gate": "z", "phase_rad": 0.25},
+        {"gate": "z", "transition": [1, 2], "phase_rad": 0.5},
+    ]
+    system = pulse.QuantumSystem.from_dict(source)
+    original = system.as_dict()
+    qudit = system.physical_qudits[0].replace(
+        label="updated",
+        t1_us=28.0,
+        metadata={"run": "B"},
+        calibrations={
+            "x": DragPulse(duration_ns=32.0, sigma_ns=8.0, amplitude=0.25),
+            ("z", (1, 2)): None,
+            "y90": DragPulse(duration_ns=24.0, sigma_ns=6.0, amplitude=0.125),
+        },
+    )
+    coupling = system.couplings[0].replace(
+        strength_hz=4.0e6,
+        calibrations={"cz": FluxCZ(duration_ns=88.0), ("cz", (2, 3)): None},
+    )
+    updated = pulse.quantum_system(
+        name=system.name,
+        clock_ghz=system.clock_ghz,
+        qudits={0: qudit, 1: system.physical_qudits[1]},
+        couplings=[coupling],
+    ).as_dict()
+    assert system.as_dict() == original
+    return {"before": source, "qudit": updated["qudits"][0], "coupling": updated["couplings"][0]}
 
 
 def replacement_fixture():
@@ -60,7 +112,11 @@ def replacement_fixture():
             records[name]["at"] = after.at(amplitude).exchange_hz
         elif name == "flux":
             records[name]["at"] = after.frequency_at(amplitude)
-    return {"amplitude": amplitude, "components": records}
+    return {
+        "amplitude": amplitude,
+        "components": records,
+        "model_records": model_record_replacements(),
+    }
 
 
 if __name__ == "__main__":

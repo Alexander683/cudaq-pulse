@@ -1,17 +1,21 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::system::{
-    Amplifier, Drive, FluorescenceReadout,
-    tuning::{ExchangeControl, FluxTuning, Table},
+use cudaq_pulse::{
+    Gate,
+    system::{
+        Amplifier, CalibrationEdit, CalibrationPulse, DragPulse, Drive, FluorescenceReadout,
+        FluxCZ, QuantumSystem,
+        tuning::{ExchangeControl, FluxTuning, Table},
+    },
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+
+const FIXTURE: &str = include_str!("../../../tests/parity/system_component_replacements.json");
 
 #[test]
 fn system_component_replacements_match_python() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/parity/system_component_replacements.json"
-    ))?;
+    let fixture: Value = serde_json::from_str(FIXTURE)?;
     let components = &fixture["components"];
     let amplitude = fixture["amplitude"].as_f64().unwrap();
 
@@ -131,5 +135,82 @@ fn system_component_replacements_match_python() -> Result<(), Box<dyn std::error
         case["after"]
     );
     assert!((edited.frequency_at(amplitude)? - case["at"].as_f64().unwrap()).abs() < 0.01);
+    Ok(())
+}
+
+#[test]
+fn qudit_and_coupling_edits_preserve_unrelated_calibrations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Value = serde_json::from_str(FIXTURE)?;
+    let reference = &fixture["model_records"];
+    let original = QuantumSystem::from_dict(&reference["before"])?;
+    let before = original.as_dict();
+    let qudit = original.qudit(0).unwrap();
+    let coupling = original.coupling(0, 1).unwrap();
+    let drag = |duration_ns, sigma_ns, amplitude| {
+        CalibrationPulse::Drag(DragPulse {
+            duration_ns,
+            sigma_ns,
+            amplitude: Some(amplitude),
+            beta_ns: 0.0,
+            phase_rad: 0.0,
+            area_rad: None,
+        })
+    };
+    let qudit_edits = [
+        CalibrationEdit {
+            gate: Gate::X,
+            transition: [0, 1],
+            pulse: Some(drag(32.0, 8.0, 0.25)),
+        },
+        CalibrationEdit {
+            gate: Gate::Z,
+            transition: [1, 2],
+            pulse: None,
+        },
+        CalibrationEdit {
+            gate: Gate::Y90,
+            transition: [0, 1],
+            pulse: Some(drag(24.0, 6.0, 0.125)),
+        },
+    ];
+    let qudit_changes = json!({"label": "updated", "t1_us": 28.0, "metadata": {"run": "B"}});
+    let edited_qudit = qudit.replace(qudit_changes.as_object().unwrap(), &qudit_edits)?;
+    assert_eq!(edited_qudit.as_value(), reference["qudit"]);
+    let coupling_edits = [
+        CalibrationEdit {
+            gate: Gate::Cz,
+            transition: [0, 1],
+            pulse: Some(CalibrationPulse::FluxCZ(FluxCZ {
+                duration_ns: 88.0,
+                buffer_ns: None,
+                interaction_frequency_hz: None,
+            })),
+        },
+        CalibrationEdit {
+            gate: Gate::Cz,
+            transition: [2, 3],
+            pulse: None,
+        },
+    ];
+    let coupling_changes = json!({"strength_hz": 4.0e6});
+    let edited_coupling =
+        coupling.replace(coupling_changes.as_object().unwrap(), &coupling_edits)?;
+    assert_eq!(edited_coupling.as_value(), reference["coupling"]);
+    assert_eq!(original.as_dict(), before);
+
+    let mut updated = before;
+    updated["qudits"][0] = edited_qudit.as_value();
+    updated["couplings"][0] = edited_coupling.as_value();
+    let read_back = QuantumSystem::from_dict(&updated)?;
+    assert_eq!(read_back.qudit(0), Some(&edited_qudit));
+    assert_eq!(read_back.coupling(0, 1), Some(&edited_coupling));
+    assert!(qudit.replace(&Map::new(), &coupling_edits).is_err());
+    assert!(coupling.replace(&Map::new(), &qudit_edits).is_err());
+    assert!(
+        qudit
+            .replace(json!({"site": -1}).as_object().unwrap(), &[])
+            .is_err()
+    );
     Ok(())
 }

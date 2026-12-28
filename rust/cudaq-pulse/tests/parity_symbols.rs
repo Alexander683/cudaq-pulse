@@ -481,6 +481,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::ControllerConfiguration::supports_capability;
     let _ = cudaq_pulse::system::ControllerConfiguration::update_buses;
     let _ = cudaq_pulse::system::Coupling::get_calibration;
+    let _ = cudaq_pulse::system::Coupling::replace;
     let _ = cudaq_pulse::system::DispersiveReadout::amplifiers;
     let _ = cudaq_pulse::system::DispersiveReadout::confusion;
     let _ = cudaq_pulse::system::DispersiveReadout::delay_ns;
@@ -515,6 +516,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::NeutralAtomModel::interaction_hz;
     let _ = cudaq_pulse::system::PhysicalQudit::depletion_ns;
     let _ = cudaq_pulse::system::PhysicalQudit::readout;
+    let _ = cudaq_pulse::system::PhysicalQudit::replace;
     let _ = cudaq_pulse::system::QuantumSystem::anharmonicities;
     let _ = cudaq_pulse::system::QuantumSystem::as_dict;
     let _ = cudaq_pulse::system::QuantumSystem::attribution;

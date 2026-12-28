@@ -45,7 +45,7 @@ pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
-pub use pulses::{CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
+pub use pulses::{CalibrationEdit, CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
 use serde_json::{Map, Value, json};
@@ -558,6 +558,24 @@ pub struct PhysicalQudit {
 }
 
 impl PhysicalQudit {
+    /// Validate a copy with the given system-file fields and calibration edits.
+    /// Calibration edits address a single gate and transition, preserving the other entries.
+    #[doc = include_str!("python_links/system/PhysicalQudit/replace.md")]
+    pub fn replace(
+        &self,
+        fields: &Map<String, Value>,
+        edits: &[CalibrationEdit],
+    ) -> Result<Self, SystemError> {
+        let mut input = self.as_value();
+        if let Some(Readout::Dispersive(readout)) = self.readout() {
+            input["readout"] = Value::Object(readout.input_fields());
+        }
+        merge_record_fields(&mut input, fields);
+        let mut updated = reader::read_qudit_replacement(&input)?;
+        pulses::edit_calibrations(&mut updated.calibrations, edits, false)?;
+        Ok(updated)
+    }
+
     /// Borrow the configured readout component, regardless of its modality.
     #[doc = include_str!("python_links/system/PhysicalQudit/readout.md")]
     pub fn readout(&self) -> Option<Readout<'_>> {
@@ -607,7 +625,8 @@ impl PhysicalQudit {
         }))
     }
 
-    fn as_value(&self) -> Value {
+    /// Write this physical carrier in system-file form.
+    pub fn as_value(&self) -> Value {
         let drive = self.drive.as_ref().map(|drive| {
             json!({
                 "kind": if drive.microwave { "microwave" } else { "drive" },
@@ -662,6 +681,21 @@ pub struct Coupling {
 }
 
 impl Coupling {
+    /// Validate a copy with the given system-file fields and calibration edits.
+    /// Calibration edits address a single gate and transition, preserving the other entries.
+    #[doc = include_str!("python_links/system/Coupling/replace.md")]
+    pub fn replace(
+        &self,
+        fields: &Map<String, Value>,
+        edits: &[CalibrationEdit],
+    ) -> Result<Self, SystemError> {
+        let mut input = self.as_value();
+        merge_record_fields(&mut input, fields);
+        let mut updated = reader::read_coupling_replacement(&input)?;
+        pulses::edit_calibrations(&mut updated.calibrations, edits, true)?;
+        Ok(updated)
+    }
+
     /// Read the published controlled-Z pulse for the selected transition.
     #[doc = include_str!("python_links/system/Coupling/get_calibration.md")]
     pub fn get_calibration(&self, gate: crate::Gate, transition: [usize; 2]) -> Option<FluxCZ> {
@@ -679,7 +713,8 @@ impl Coupling {
         }
     }
 
-    fn as_value(&self) -> Value {
+    /// Write this coupling in system-file form.
+    pub fn as_value(&self) -> Value {
         let mut value = json!({"qudits": self.qudits, "strength_hz": self.strength_hz});
         if !self.calibrations.is_empty() {
             value["calibrations"] = Value::Array(
@@ -691,6 +726,17 @@ impl Coupling {
         }
         value
     }
+}
+
+fn merge_record_fields(input: &mut Value, fields: &Map<String, Value>) {
+    input
+        .as_object_mut()
+        .expect("system records are mappings")
+        .extend(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
 }
 
 #[derive(Clone, Debug, PartialEq)]

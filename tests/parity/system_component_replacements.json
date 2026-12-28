@@ -145,5 +145,133 @@
         ]
       }
     }
+  },
+  "model_records": {
+    "before": {
+      "clock_ghz": 2.0,
+      "couplings": [
+        {
+          "calibrations": [
+            {
+              "duration_ns": 80.0,
+              "gate": "cz"
+            },
+            {
+              "duration_ns": 90.0,
+              "gate": "cz",
+              "transition": [
+                1,
+                2
+              ]
+            }
+          ],
+          "qudits": [
+            0,
+            1
+          ],
+          "strength_hz": 5500000.0
+        }
+      ],
+      "model": {
+        "kind": "transmon"
+      },
+      "name": "editable_records",
+      "qudits": [
+        {
+          "calibrations": [
+            {
+              "amplitude": 0.2,
+              "duration_ns": 32.0,
+              "gate": "x",
+              "sigma_ns": 8.0
+            },
+            {
+              "gate": "z",
+              "phase_rad": 0.25
+            },
+            {
+              "gate": "z",
+              "phase_rad": 0.5,
+              "transition": [
+                1,
+                2
+              ]
+            }
+          ],
+          "frequency_hz": 5000000000.0,
+          "index": 0,
+          "t1_us": 20.0,
+          "t2_star_us": 30.0
+        },
+        {
+          "frequency_hz": 5300000000.0,
+          "index": 1,
+          "t1_us": 21.0,
+          "t2_star_us": 31.0
+        }
+      ]
+    },
+    "coupling": {
+      "calibrations": [
+        {
+          "buffer_ns": null,
+          "duration_ns": 88.0,
+          "gate": "cz",
+          "interaction_frequency_hz": null
+        },
+        {
+          "buffer_ns": null,
+          "duration_ns": 90.0,
+          "gate": "cz",
+          "interaction_frequency_hz": null,
+          "transition": [
+            1,
+            2
+          ]
+        }
+      ],
+      "qudits": [
+        0,
+        1
+      ],
+      "strength_hz": 4000000.0
+    },
+    "qudit": {
+      "anharmonicity_hz": null,
+      "calibrations": [
+        {
+          "amplitude": 0.25,
+          "beta_ns": 0.0,
+          "duration_ns": 32.0,
+          "gate": "x",
+          "phase_rad": 0.0,
+          "sigma_ns": 8.0
+        },
+        {
+          "amplitude": 0.125,
+          "beta_ns": 0.0,
+          "duration_ns": 24.0,
+          "gate": "y90",
+          "phase_rad": 0.0,
+          "sigma_ns": 6.0
+        },
+        {
+          "gate": "z",
+          "phase_rad": 0.25
+        }
+      ],
+      "drive": null,
+      "frequency_hz": 5000000000.0,
+      "index": 0,
+      "label": "updated",
+      "metadata": {
+        "run": "B"
+      },
+      "readout": null,
+      "t1_us": 28.0,
+      "t2_echo_us": null,
+      "t2_star_us": 30.0,
+      "thermal_population": 0.0
+    }
   }
 }
