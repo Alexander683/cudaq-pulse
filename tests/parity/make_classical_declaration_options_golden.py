@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Capture declaration metadata and the call manifest for classical timing modes."""
+"""Capture classical declaration metadata and call manifests."""
 
 import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.classical import ClassicalFunction, emulation
+from cudaq_pulse.classical import ClassicalFunction, emulation, random_index
 from cudaq_pulse.ops import drive, get_drive_line, square
 
 
@@ -24,6 +24,18 @@ def lowered_for(function, system):
     return pulse.compile(scheduled, quantum_system=system).lower(system.qudits[0])
 
 
+def random_index_manifest(system, options):
+    source = random_index(4, **options)
+
+    @pulse.kernel
+    def scheduled(q):
+        source.submit()
+        drive(get_drive_line(q), square(20, 0.25))
+
+    lowered = pulse.compile(scheduled, quantum_system=system).lower(system.qudits[0])
+    return emulation.manifest(lowered)
+
+
 def fixture():
     source = {
         "name": "classical declaration options",
@@ -38,7 +50,10 @@ def fixture():
         ],
         "control_system": {
             "controllers": [{"drive_lines": [0], "readout_lines": [0]}],
-            "links": {"control": {"fixed_ns": 5.0, "slot_bytes": 128, "slots": 3}},
+            "links": {
+                "control": {"fixed_ns": 5.0, "slot_bytes": 128, "slots": 3},
+                "random": {"slot_bytes": 64, "slots": 2},
+            },
         },
     }
     system = pulse.QuantumSystem.from_dict(source)
@@ -74,7 +89,12 @@ def fixture():
                 ),
             }
         )
-    return {"system": source, "cases": cases}
+    options = {"name": "gate_index", "max_latency_ns": 20.0, "link": "random"}
+    return {
+        "system": source,
+        "cases": cases,
+        "random_index": {"options": options, "manifest": random_index_manifest(system, options)},
+    }
 
 
 if __name__ == "__main__":

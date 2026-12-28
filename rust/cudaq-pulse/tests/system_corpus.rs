@@ -4,10 +4,10 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, Target, compile,
+    BuildResult, CompileOptions, Gate, GateCalibration, Target, compile,
     export::ExportOptions,
     kernel,
-    system::{MeasurementCalibration, ProblemKind, QuantumSystem},
+    system::{MeasurementCalibration, ProblemKind, QuantumSystem, Readout},
 };
 use serde_json::{Value, json};
 
@@ -88,6 +88,63 @@ fn inline_systems_match_python() {
         compare_system_fields(&system.as_dict(), &read_json(normalized), name);
     }
     assert!(count > 0, "no inline system fixtures found");
+}
+
+#[test]
+fn system_constructor_options_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_constructor_options.json"
+    ))?;
+    let custom = &reference["custom"];
+    let system = QuantumSystem::from_dict(&custom["source"])?;
+    compare_system_fields(&system.as_dict(), &custom["system"], "custom constructor");
+
+    let coupling = system.coupling(0, 2).unwrap();
+    assert_eq!(json!(coupling.qudits), custom["coupling"]);
+    assert_eq!(system.coupling(2, 0), Some(coupling));
+    let cz = coupling.get_calibration(Gate::Cz, [1, 2]).unwrap();
+    assert_eq!(
+        json!({
+            "duration_ns": cz.duration_ns,
+            "buffer_ns": cz.buffer_ns,
+            "interaction_frequency_hz": cz.interaction_frequency_hz,
+        }),
+        custom["cz"]
+    );
+    assert!(coupling.get_calibration(Gate::Cz, [0, 1]).is_none());
+
+    let target = system.target()?;
+    let Some(GateCalibration::Drag(drive)) = target.gate_calibration(0, Gate::X90, [1, 2]) else {
+        panic!("expected an X90 pulse from the published X calibration")
+    };
+    assert_eq!(
+        json!({
+            "duration_ns": drive.duration_ns,
+            "sigma_ns": drive.sigma_ns,
+            "amplitude": drive.amplitude,
+            "beta_ns": drive.beta_ns,
+            "phase_rad": drive.phase_rad,
+        }),
+        custom["drive"]
+    );
+
+    let registered = &reference["registered"];
+    let system = QuantumSystem::from_dict(&registered["source"])?;
+    compare_system_fields(
+        &system.as_dict(),
+        &registered["system"],
+        "registered constructor",
+    );
+    let calibration = system.measurement_calibration().unwrap();
+    assert_eq!(
+        calibration.name(),
+        registered["source"]["calibration"].as_str().unwrap()
+    );
+    assert_eq!(
+        calibration.measurement_run(),
+        registered["source"]["measurement_run"].as_str().unwrap()
+    );
+    Ok(())
 }
 
 #[test]
@@ -748,11 +805,22 @@ fn neutral_atom_model_and_imaging_match_python() {
     let atom = system.qudit(0).unwrap();
     let imaging = atom.fluorescence_readout.unwrap();
     assert_eq!((imaging.error_1to0, imaging.error_0to1), (0.02, 0.01));
+    let component = atom.readout().unwrap();
+    assert_eq!(
+        component,
+        Readout::Fluorescence(atom.fluorescence_readout.as_ref().unwrap())
+    );
+    assert_eq!(component.frequency(), None);
+    assert_eq!(component.to_string(), imaging.to_string());
 
     source["qudits"][0]["readout"] = serde_json::json!({"kind": "fluorescence"});
     let defaulted = QuantumSystem::from_dict(&source).unwrap();
     let imaging = defaulted.qudit(0).unwrap().fluorescence_readout.unwrap();
     assert_eq!((imaging.error_1to0, imaging.error_0to1), (0.0, 0.0));
+
+    source["qudits"][0]["readout"] = Value::Null;
+    let without_readout = QuantumSystem::from_dict(&source).unwrap();
+    assert!(without_readout.qudit(0).unwrap().readout().is_none());
 }
 
 #[test]

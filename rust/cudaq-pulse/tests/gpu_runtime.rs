@@ -8,7 +8,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cudaq_pulse::gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions};
+use cudaq_pulse::{
+    Error, NativeError,
+    gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
+};
 
 struct FixtureDirectory(PathBuf);
 
@@ -59,6 +62,32 @@ impl Drop for FixtureDirectory {
 }
 
 #[test]
+fn missing_gpu_support_displays_like_python() {
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let native = Error::Native(NativeError {
+        status: cudaq_pulse_sys::CQP_ERR_UNSUPPORTED,
+        code: 0,
+        packed_word: None,
+        message: Some("this build has no GPU runtime".into()),
+    });
+    let native_message = native.to_string();
+    let error = GpuRuntimeError::SupportNotBuilt(native);
+    assert_eq!(
+        error.to_string(),
+        oracle["gpu_support_not_built"]["exact_message"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        native_message
+    );
+}
+
+#[test]
 fn missing_explicit_gpu_runtime_is_a_load_error() {
     let path = Path::new("/cudaq-pulse/missing/test/runtime.so");
     let error = GpuRuntime::load_with(&GpuRuntimeOptions {
@@ -70,10 +99,11 @@ fn missing_explicit_gpu_runtime_is_a_load_error() {
 }
 
 #[test]
-fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
+fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     use cudaq_pulse::{
-        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, Target, compile, kernel,
-        simulation::CpuProgramOptions,
+        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, SimOptions, Target,
+        compile, kernel, simulate,
+        simulation::{CpuProgramOptions, SimulationBackend},
     };
 
     let mut document: serde_json::Value = serde_json::from_str(include_str!(
@@ -100,14 +130,40 @@ fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
     let error = program.check_gpu_support().unwrap_err();
     assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
     assert_eq!(error.kind(), ErrorKind::Unsupported);
-    let cpu = program
-        .propagate_cpu(&CpuProgramOptions {
+    let options = SimOptions {
+        program: CpuProgramOptions {
             modes: &[0],
             level_counts: &[2],
             ..CpuProgramOptions::default()
-        })
-        .unwrap();
-    assert_eq!(cpu.probability(0), Some(1.0));
+        },
+        backend: SimulationBackend::Cpu,
+        ..SimOptions::default()
+    };
+    let cpu = simulate(&program, &options).unwrap();
+    assert_eq!(cpu.density.probability(0), Some(1.0));
+    let runtime_directory = FixtureDirectory::new();
+    let library = runtime_directory.build_runtime(1);
+    let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
+        library: Some(&library),
+        ..GpuRuntimeOptions::default()
+    })
+    .unwrap();
+    let error = simulate(
+        &program,
+        &SimOptions {
+            backend: SimulationBackend::Gpu(&runtime),
+            ..options
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let diagnostic = &oracle["simulate_cpu_only_model"];
+    assert_eq!(error.to_string(), diagnostic["message"].as_str().unwrap());
+    assert_eq!(error.error_code(), None);
 
     document.as_object_mut().unwrap().remove("simulation_model");
     let generic = Target::from_json(document.to_string()).unwrap();

@@ -20,7 +20,7 @@ def baseband(first, second):
     drive(get_coupling_line(second, first), square(40, -0.025))
 
 
-def main():
+def configuration_fixture():
     tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
     exchange = ExchangeControl(
         unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
@@ -72,8 +72,12 @@ def main():
         "display": [str(line) for line in lines],
         "delayed": CouplingLine(0, delay_ns=1.5)._data(),
     }
+    return fixture
+
+
+def main():
     Path(__file__).with_name("coupling_line_configuration.json").write_text(
-        json.dumps(fixture, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(configuration_fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 

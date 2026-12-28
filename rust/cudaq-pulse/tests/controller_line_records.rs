@@ -14,6 +14,53 @@ use cudaq_pulse::{
 use serde_json::{Value, json};
 
 #[test]
+fn missing_named_line_diagnostics_match_python() {
+    use cudaq_pulse::{BuildError, BuildResult, kernel};
+
+    #[kernel]
+    fn missing_drive(carrier: i64, name: &str) -> BuildResult<()> {
+        let q = qudit(carrier)?;
+        let mut line = drive_line_named(&q, name)?;
+        drive(&mut line, square(40, 0.05)?)
+    }
+
+    #[kernel]
+    fn missing_readout(carrier: i64, name: &str) -> BuildResult<()> {
+        let q = qudit(carrier)?;
+        let mut line = readout_line_named(&q, name)?;
+        readout(&mut line, square(40, 0.05)?)?;
+        Ok(())
+    }
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))
+    .unwrap();
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))
+    .unwrap();
+    for case in fixture["missing_names"].as_array().unwrap() {
+        document["control_system"] = case["control"].clone();
+        let system = QuantumSystem::from_dict(&document).unwrap();
+        let target = system.target().unwrap();
+        let carrier = case["carrier"].as_i64().unwrap();
+        let name = case["name"].as_str().unwrap();
+        let error = match case["role"].as_str().unwrap() {
+            "drive" => missing_drive(&target, carrier, name),
+            "readout" => missing_readout(&target, carrier, name),
+            role => panic!("unknown line role {role}"),
+        }
+        .err()
+        .expect("the named line is absent");
+        assert_eq!(case["kind"], "CompilationError");
+        assert_eq!(case["code"], "control_system");
+        assert!(matches!(error, BuildError::UnknownNamedLine(_)));
+        assert_eq!(error.to_string(), case["message"]);
+    }
+}
+
+#[test]
 fn move_lines_expose_the_controller_rule_and_trajectory() {
     let rule = |positions: &[Vec<f64>], at: &BTreeMap<i64, i64>, moving: &BTreeMap<i64, i64>| {
         let source = &positions[at[&0] as usize];

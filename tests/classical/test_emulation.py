@@ -10,6 +10,7 @@ import math
 import re
 import struct
 import time
+from contextlib import closing
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -531,10 +532,23 @@ def test_serve_udp_matches_the_shared_loopback_packets_and_stops():
         return float(sum(bits))
 
     handlers = {one.name: exact, next_wait.name: by_base}
+    exchange = next(case for case in fixture["exchanges"] if case["case"] == "compiled_name")
+    request = bytes.fromhex(exchange["request"])
+    answer = bytes.fromhex(exchange["response"])
+    assert keys[one.name] != classical.dispatch_key(one.name)
+    in_process = emulation.InProcess([one, wide], handlers, dispatch_keys=keys)
+    reply, service_ns = in_process.call(function=one, request=request)
+    assert reply == answer
+    assert service_ns >= 0.0
+
     thread, address, stop = emulation.serve_udp(
         [one, wide], handlers, slot_bytes=128, dispatch_keys=keys
     )
     try:
+        with closing(emulation.UdpChannel(address, slot_bytes=128)) as channel:
+            reply, service_ns = channel.call(function=one, request=request)
+            assert reply == answer
+            assert service_ns >= 0.0
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
             client.settimeout(2.0)
             for case in fixture["exchanges"]:
