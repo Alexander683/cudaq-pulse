@@ -69,6 +69,17 @@ impl std::error::Error for GpuRuntimeError {
 }
 
 impl GpuRuntimeError {
+    /// Diagnostic code for an unexpected native failure.
+    ///
+    /// Availability and loader errors carry their category in the variant.
+    /// Their native cause is available through `std::error::Error::source`.
+    pub fn error_code(&self) -> Option<crate::ErrorCode> {
+        match self {
+            Self::Native(error) => error.error_code(),
+            Self::SupportNotBuilt(_) | Self::Load(_) | Self::DeviceUnavailable(_) => None,
+        }
+    }
+
     /// Source location attached to the underlying GPU diagnostic, when available.
     pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
         self.cause().location()

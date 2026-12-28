@@ -71,10 +71,8 @@ fn main() {
             error.problems().count(),
             expected["problems"].as_array().unwrap().len()
         );
-        let cause = std::error::Error::source(&error)
-            .and_then(|cause| cause.downcast_ref::<cudaq_pulse::Error>())
-            .unwrap();
-        assert!(cause.error_code().is_none() && expected["code"].is_null());
+        assert!(std::error::Error::source(&error).is_some_and(|cause| cause.is::<Error>()));
+        assert!(error.error_code().is_none() && expected["code"].is_null());
 
         for name in [c"cudm_runtime_version", c"cqp_mock_gpu_missing"] {
             let error = library.symbol(name).unwrap_err();

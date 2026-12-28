@@ -63,10 +63,8 @@ fn gpu_runtime_library_looks_up_only_the_runtime_scope() {
 }
 
 fn assert_gpu_metadata(error: &GpuRuntimeError, expected: &serde_json::Value) {
-    let cause = std::error::Error::source(error)
-        .and_then(|cause| cause.downcast_ref::<Error>())
-        .unwrap();
-    assert!(cause.error_code().is_none() && expected["code"].is_null());
+    assert!(std::error::Error::source(error).is_some_and(|cause| cause.is::<Error>()));
+    assert!(error.error_code().is_none() && expected["code"].is_null());
     assert!(error.location().is_none() && expected["location"].is_null());
     let problems: Vec<_> = error
         .problems()
