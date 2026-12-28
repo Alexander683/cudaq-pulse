@@ -195,8 +195,6 @@ pub(crate) struct LinearDrive {
 
 #[derive(Deserialize)]
 struct WireControlSystem {
-    #[serde(flatten)]
-    schedule: ScheduleSettings,
     #[serde(default)]
     native: ControlAttributes,
 }
@@ -894,7 +892,12 @@ impl Target {
                 )));
             }
         }
-        let WireControlSystem { schedule, native } = wire.control_system;
+        // A flattened Serde visitor buffers unknown fields and cannot retain
+        // a controller ratio wider than u64. Read the scheduling fields
+        // directly, leaving the arbitrary-precision metadata in the document.
+        let schedule = ScheduleSettings::deserialize(&document["control_system"])
+            .map_err(TargetError::Json)?;
+        let native = wire.control_system.native;
         if schedule.drive_lanes <= 0
             || schedule.readout_lanes <= 0
             || schedule.readout_latency_cycles < 0

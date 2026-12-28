@@ -209,9 +209,11 @@ fn controller_timing_fields_are_validated_at_target_load() {
     parse(&legacy).unwrap();
 
     let mut wide_ratio = original.clone();
-    wide_ratio.pointer_mut(path).unwrap()["clock_ratio"] =
-        serde_json::from_str("[1,18446744073709551616]").unwrap();
-    parse(&wide_ratio).unwrap();
+    let ratio: Value = serde_json::from_str("[1,18446744073709551616]").unwrap();
+    wide_ratio.pointer_mut(path).unwrap()["clock_ratio"] = ratio.clone();
+    let readback: Value =
+        serde_json::from_str(&parse(&wide_ratio).unwrap().canonical_json()).unwrap();
+    assert_eq!(readback.pointer(path).unwrap()["clock_ratio"], ratio);
 
     let rejected = |parts: &str, value: &Value| {
         let mut document = original.clone();
