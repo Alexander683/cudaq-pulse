@@ -70,7 +70,7 @@ def fixture(name, frequency, drive, readout):
     }
 
 
-def run():
+def display_fixture():
     system = pulse.QuantumSystem.load(Path(__file__).with_name("systems") / "neutral-atom.json")
     assert system.physical_qudits[0].readout.frequency_hz is None
     cases = [
@@ -114,8 +114,12 @@ def run():
             },
         ),
     ]
+    return cases
+
+
+def run():
     Path(__file__).with_name("drive_readout_display.json").write_text(
-        json.dumps(cases, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 
