@@ -6,6 +6,24 @@ use std::{path::Path, process::Command};
 use serde_json::Value;
 
 #[test]
+fn doctor_writes_the_selected_system_report_to_a_caller_stream() {
+    let mut out = Vec::new();
+    let code =
+        cudaq_pulse::doctor::run(["--json", "--system", "transmon_lattice:4"], &mut out).unwrap();
+    let report: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["name"], "transmon_lattice:4");
+    assert_eq!(report["layout"], serde_json::json!([0, 1, 2, 3]));
+
+    out.clear();
+    let error = cudaq_pulse::doctor::run(["--system"], &mut out).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("--system needs a name or file"));
+    assert!(out.is_empty());
+}
+
+#[test]
 fn doctor_editor_mode_prints_the_rust_setup() {
     let doctor = env!("CARGO_BIN_EXE_cudaq-pulse-doctor");
     let editor = Command::new(doctor).arg("--setup-editor").output().unwrap();
