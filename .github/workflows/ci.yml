@@ -60,7 +60,7 @@ jobs:
           uv run --no-sync python tests/parity/make_named_multicontroller_lines_golden.py
           uv run --no-sync python tests/parity/make_line_delay_golden.py
           uv run --no-sync python tests/parity/make_scheduled_fine_delays_golden.py
-          uv run --no-sync python tests/parity/make_unit_warning_golden.py --check
+          uv run --no-sync python -m tests.parity.make_unit_warning_golden --check
           uv run --no-sync python tests/parity/make_waveform_area_broadcast_golden.py
           uv run --no-sync python tests/parity/make_waveform_area_retargeting_golden.py
           uv run --no-sync python tests/parity/make_scheduled_event_views_golden.py
