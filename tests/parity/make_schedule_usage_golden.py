@@ -33,6 +33,15 @@ def short_rounds(a):
         wait(line, 4)
 
 
+@pulse.kernel(unroll_threshold=0)
+def long_rounds(a, b):
+    da, db = get_drive_line(a), get_drive_line(b)
+    for _ in range(10**12):
+        drive(da, square(4, 0.1))
+        drive(db, square(8, 0.1))
+        sync(da, db)
+
+
 def fixture():
     unlimited = pulse.ControlSystem()
     rows = {
@@ -45,6 +54,9 @@ def fixture():
     rows["refused"] = summary(compiled_lines(three_lines, "asap", SMALL), *Q)
     rows["nested"] = summary(
         pulse.compile(nested, quantum_system=QS, schedule="asap"), *Q[:2], 100, 10
+    )
+    rows["long_rounds"] = summary(
+        pulse.compile(long_rounds, quantum_system=QS, schedule="asap"), *Q[:2]
     )
     controller = pulse.Controller(detectors={Q[0].index: 4}, detector_recovery_cycles=7)
     rows["feedback_rounds"] = summary(

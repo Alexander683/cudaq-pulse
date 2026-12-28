@@ -60,6 +60,17 @@ fn feedback_rounds() -> BuildResult<()> {
     })
 }
 
+#[kernel]
+fn long_rounds() -> BuildResult<()> {
+    let mut a = drive_line(&qudit(0)?)?;
+    let mut b = drive_line(&qudit(1)?)?;
+    repeat(0..1_000_000_000_000_i64, LoopMode::Recorded, {
+        drive(&mut a, square(4, 0.1)?)?;
+        drive(&mut b, square(8, 0.1)?)?;
+        sync(&mut a, &mut b)?;
+    })
+}
+
 fn compare(report: &FlatScheduleUsage, expected: &Value) {
     assert_eq!(json!(report.duration_cycles), expected["duration_cycles"]);
     assert_eq!(json!(report.clock_ghz), expected["clock_ghz"]);
@@ -279,4 +290,17 @@ fn summary_matches_python_for_nested_rounds_and_feedback() {
         .lower(&[])
         .unwrap();
     compare_summary(&program.summary().unwrap(), &expected["feedback_rounds"]);
+}
+
+#[test]
+fn a_long_repeated_round_reports_exact_lane_peaks() {
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let target = Target::from_json(UNLIMITED).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let report = compile_summary(&long_rounds(&target).unwrap(), &options, &[], &[]).unwrap();
+    compare_summary(&report, &expected["long_rounds"]);
 }

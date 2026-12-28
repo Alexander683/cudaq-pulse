@@ -198,13 +198,19 @@ impl Scheduled {
         )?;
         let loops = placement.loop_rows(&lines)?;
         let detectors = summarize_detectors(self.target(), &lines)?;
-        let can_count_lanes =
-            timing.exact() && timing.reserved.is_empty() && placement.events <= MAX_DETAIL_EVENTS;
-        let expanded = (can_count_lanes && !placement.loops.is_empty())
+        let window = if !timing.exact() || !timing.reserved.is_empty() {
+            LaneWindow::Unknown
+        } else if placement.loops.is_empty() || placement.events <= MAX_DETAIL_EVENTS {
+            LaneWindow::Expanded
+        } else {
+            isolated_period(&tree, &detail, &loops)
+                .map_or(LaneWindow::Unknown, LaneWindow::FirstRound)
+        };
+        let expanded = (matches!(window, LaneWindow::Expanded) && !placement.loops.is_empty())
             .then(|| self.detail())
             .transpose()?;
         let timed = expanded.as_ref().unwrap_or(&detail);
-        let [drive, readout] = summarize_lanes(timed, self.target(), can_count_lanes)?;
+        let [drive, readout] = summarize_lanes(timed, self.target(), window)?;
         let mut programs = Vec::new();
         if self.programs().len() > 1 {
             for (program, &start_cycles) in self.programs().iter().zip(self.program_starts()) {
@@ -534,10 +540,40 @@ fn summarize_detectors(target: &Target, lines: &[LineUsage]) -> Result<Vec<Detec
     Ok(rows)
 }
 
+enum LaneWindow {
+    Unknown,
+    Expanded,
+    FirstRound(i64),
+}
+
+fn isolated_period(tree: &SiteTree, detail: &Detail, loops: &[ScheduleLoopUsage]) -> Option<i64> {
+    let [row] = loops else {
+        return None;
+    };
+    let period = row.period_cycles.filter(|&period| period > 0)?;
+    let root = tree.sites.first()?;
+    let SiteKind::Loop { body, .. } = &root.kind else {
+        return None;
+    };
+    if body.end != tree.sites.len() {
+        return None;
+    }
+    let sites = tree.sites[body.clone()]
+        .iter()
+        .filter(|site| matches!(site.operation.as_str(), "drive" | "readout"))
+        .count();
+    let initial = detail
+        .pulses
+        .iter()
+        .filter(|pulse| pulse.iteration == [0])
+        .count();
+    (initial == sites).then_some(period)
+}
+
 fn summarize_lanes(
     detail: &Detail,
     target: &Target,
-    can_count: bool,
+    window: LaneWindow,
 ) -> Result<[LaneSummary; 2], Error> {
     let control = target.export_control_system();
     let limits = [
@@ -556,8 +592,10 @@ fn summarize_lanes(
             PulseKind::Readout => 1,
             PulseKind::Probe => continue,
         };
-        if !can_count {
-            continue;
+        match window {
+            LaneWindow::Unknown => continue,
+            LaneWindow::FirstRound(_) if pulse.iteration != [0] => continue,
+            _ => {}
         }
         let start = pulse.start_cycles.ok_or(UNSUPPORTED)?;
         let duration = pulse.duration_cycles.ok_or(UNSUPPORTED)?;
@@ -575,10 +613,17 @@ fn summarize_lanes(
         let has_pulses = detail.pulses.iter().any(|pulse| pulse.kind == kind);
         if !has_pulses {
             lanes[index].peak = Some(0);
-        } else if can_count {
+        } else if !matches!(window, LaneWindow::Unknown) {
+            events.sort_unstable_by_key(|&(cycle, delta, _)| (cycle, delta));
+            if let LaneWindow::FirstRound(period) = window
+                && let Some((first, last)) = events.first().zip(events.last())
+                && last.0.checked_sub(first.0).ok_or(OVERFLOW)? > period
+            {
+                // Lane occupations from different rounds can overlap once line delays are removed.
+                continue;
+            }
             lanes[index].peak = Some(0);
             let mut active = LaneActivity::default();
-            events.sort_unstable_by_key(|&(cycle, delta, _)| (cycle, delta));
             for at_cycle in events.chunk_by(|a, b| a.0 == b.0) {
                 for &(_, delta, conditions) in at_cycle {
                     active.change(conditions, delta);
