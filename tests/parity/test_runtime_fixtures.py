@@ -12,14 +12,20 @@ import pytest
 from tests._sources import whole_tree
 
 FIXTURES = (
+    "adaptive_example",
+    "calibration_search",
     "capture_guards",
+    "classical_declaration_options",
     "classical_list_versions",
+    "classical_static_cost",
     "classical_timeout",
+    "drift_following",
     "emulation",
     "emulator_artifacts",
     "isa_limits",
     "operation_cost",
     "readout_paths",
+    "system_crosstalk",
     "timeline",
     "waveform_envelopes",
 )
