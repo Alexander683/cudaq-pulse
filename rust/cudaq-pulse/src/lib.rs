@@ -340,11 +340,11 @@ pub use builder::{
 };
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompileReport,
-    CompileTimings, CompiledKernel, DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleColour,
-    IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError, IdleWindow, IdleWindowStatus,
-    Pass, Schedule, ScheduleEvents, Scheduled, ScheduledLine, ScheduledLineComponent, ShotReset,
-    ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
-    load_with_classical,
+    CompileTimings, CompiledKernel, DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleBoundary,
+    IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError, IdleWindow,
+    IdleWindowStatus, Pass, Schedule, ScheduleEvents, Scheduled, ScheduledLine,
+    ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions, StaggeredIdleFill,
+    StaggeredIdleReplacement, compile, compile_for_idle, load, load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{

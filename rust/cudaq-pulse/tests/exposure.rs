@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 use cudaq_pulse::{
     BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
     IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target,
-    compile,
+    compile, compile_for_idle,
     exposure::{CoherenceTimes, Exposure},
     kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
@@ -529,6 +529,51 @@ fn idle_fill_on_a_second_drive_matches_python_and_preserves_busy_lines() {
             reference.duration_cycles
         );
     }
+}
+
+#[test]
+fn idle_windows_report_the_rust_site_that_ends_them() {
+    #[kernel]
+    fn idle_before_a_drive() {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        drive(&mut line, square(40, 0.1)?)?;
+        wait(&mut line, 80)?;
+        drive(&mut line, square(40, 0.2)?)?;
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = idle_before_a_drive(&target).unwrap();
+    let options = CompileOptions::default();
+    let authored = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+    let annotated = compile_for_idle(&kernel, &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let rule = IdleReplacement {
+        threshold_cycles: 80,
+        ..Default::default()
+    };
+    let original = authored.replace_idle(&target, &rule).unwrap();
+    let reported = annotated.replace_idle(&target, &rule).unwrap();
+    assert_eq!(original.windows.len(), 1);
+    assert_eq!(reported.windows.len(), 1);
+    let window = reported.windows[0];
+    assert_eq!(window.interval, original.windows[0].interval);
+    assert_eq!(window.cycles(), 80);
+    assert_eq!(window.status, original.windows[0].status);
+    let before = window.before.unwrap();
+    assert_eq!(before.operation, "drive");
+    let location = before.location.expect("source location for authored drive");
+    assert!(location.file().ends_with("exposure.rs"), "{location}");
+    assert!(original.windows[0].before.unwrap().location.is_none());
+    assert_eq!(
+        drive_times(&reported.schedule),
+        drive_times(&original.schedule)
+    );
 }
 
 #[test]

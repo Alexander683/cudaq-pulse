@@ -5,10 +5,16 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     ops::Bound::Excluded,
+    panic::Location,
     sync::Arc,
 };
 
-use super::{CompileError, CompileOptions, Schedule, Scheduled, check_schedule, compile};
+use cudaq_pulse_sys::packed_schema as packed;
+
+use super::{
+    CompileError, CompileOptions, CompiledKernel, Schedule, Scheduled, check_schedule, compile,
+    compile_recorded,
+};
 use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, SiteKind,
     SiteLineRole, SiteTree, Target,
@@ -16,6 +22,81 @@ use crate::{
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
+
+/// Compile a recorded kernel and retain source sites for its idle-window report.
+///
+/// Use the returned kernel just as with [`compile`]. The site records are
+/// added to a copy of the packed input used for this compilation.
+pub fn compile_for_idle(
+    kernel: &Kernel<'_>,
+    options: &CompileOptions<'_>,
+) -> Result<CompiledKernel, IdleReplacementError> {
+    let recorded = IdleRecording::new(kernel)?;
+    Ok(compile_recorded(kernel, options, Some(recorded))?)
+}
+
+pub(super) struct IdleRecording {
+    words: Vec<i64>,
+    sources: Vec<(usize, &'static Location<'static>)>,
+    sites: Vec<&'static Location<'static>>,
+}
+
+impl IdleRecording {
+    fn new(kernel: &Kernel<'_>) -> IdleResult<Self> {
+        let input = kernel.packed_words();
+        let mut result = Self {
+            words: Vec::with_capacity(input.len()),
+            sources: Vec::with_capacity(kernel.sources.len()),
+            sites: Vec::new(),
+        };
+        let mut copied = 0;
+        for &(offset, location) in &kernel.sources {
+            result.words.extend_from_slice(&input[copied..offset]);
+            result.sources.push((result.words.len(), location));
+            copied = offset;
+            let header = input[offset];
+            let kind = match header & packed::OPCODE_MASK {
+                packed::OP_DRIVE => packed::SITE_KIND_D,
+                packed::OP_READOUT => packed::SITE_KIND_R,
+                packed::OP_WAIT | packed::OP_VARIABLE_WAIT => packed::SITE_KIND_W,
+                packed::OP_SYNC => packed::SITE_KIND_S,
+                packed::OP_SHIFT_PHASE
+                | packed::OP_SET_PHASE
+                | packed::OP_SHIFT_FREQ
+                | packed::OP_SET_FREQ => packed::SITE_KIND_F,
+                _ => continue,
+            };
+            let length =
+                ((header >> packed::PAYLOAD_LEN_SHIFT) & packed::PAYLOAD_LEN_MASK) as usize;
+            copied += if length == packed::EXTENDED_PAYLOAD {
+                2 + input[offset + 1] as usize
+            } else {
+                1 + length
+            };
+            result.words.extend_from_slice(&input[offset..copied]);
+            let site = i32::try_from(result.sites.len()).map_err(|_| BuildError::ValueOverflow)?;
+            packed::write_site(&mut result.words, &[i64::from(site), kind], 0)
+                .map_err(BuildError::Encoding)?;
+            result.sites.push(location);
+        }
+        result.words.extend_from_slice(&input[copied..]);
+        Ok(result)
+    }
+
+    pub(super) fn words(&self) -> &[i64] {
+        &self.words
+    }
+
+    pub(super) fn source_at(&self, word: u64) -> Option<&'static Location<'static>> {
+        let word = usize::try_from(word).ok()?;
+        let index = self.sources.partition_point(|&(offset, _)| offset <= word);
+        Some(self.sources[index.checked_sub(1)?].1)
+    }
+
+    pub(super) fn into_sites(self) -> Arc<[&'static Location<'static>]> {
+        self.sites.into()
+    }
+}
 
 /// Record a fill using the supplied target, physical carrier, and window length in cycles.
 /// A bare `#[kernel]` function taking `(carrier: i64, window_cycles: i64)` fits this callback.
@@ -132,6 +213,16 @@ pub struct IdleColour {
     pub count: usize,
 }
 
+/// Authored operation that ends an idle interval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IdleBoundary {
+    /// The operation's name, such as `"sync"` or `"drive"`.
+    pub operation: &'static str,
+    /// Where the Rust kernel wrote the operation, when compiled with
+    /// [`compile_for_idle`].
+    pub location: Option<&'static Location<'static>>,
+}
+
 /// One idle interval reported by a replacement rule.
 #[doc = include_str!("../python_links/compiler/IdleWindow.md")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,6 +236,15 @@ pub struct IdleWindow {
     pub fill_start_cycles: Option<i64>,
     /// The colour of a placed staggered fill.
     pub colour: Option<IdleColour>,
+    /// Operation at the end of this window, when one was scheduled there.
+    pub before: Option<IdleBoundary>,
+}
+
+impl IdleWindow {
+    /// Length of the window in program cycles.
+    pub const fn cycles(&self) -> i64 {
+        self.interval.end_cycles - self.interval.start_cycles
+    }
 }
 
 /// The concrete schedule and the windows considered for that call.
@@ -333,6 +433,7 @@ impl Scheduled {
             .transpose()?;
         let syncs = line_syncs(&authored, SiteLineRole::Drive)?;
         let readout_syncs = line_syncs(&authored, SiteLineRole::Readout)?;
+        let play_starts = idle_play_starts(&authored);
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
         let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
@@ -356,7 +457,7 @@ impl Scheduled {
                 .flat_map(|cycles| {
                     cycles.range((Excluded(span.start_cycles), Excluded(span.end_cycles)))
                 })
-                .copied()
+                .map(|(&cycle, _)| cycle)
                 .chain(std::iter::once(span.end_cycles));
             let mut start = span.start_cycles;
             for end in split_points {
@@ -400,11 +501,34 @@ impl Scheduled {
                         placement = None;
                     }
                 }
+                let boundary = syncs
+                    .get(&span.qudit)
+                    .and_then(|timed| timed.get(&end))
+                    .or_else(|| play_starts.get(&(span.qudit, end)));
+                let before = boundary.map(|&index| {
+                    let site = &authored.sites[index];
+                    let operation = match site.operation.as_str() {
+                        "drive" => "drive",
+                        "readout" => "readout",
+                        "probe" => "probe",
+                        _ => "sync",
+                    };
+                    let location = site
+                        .number
+                        .and_then(|number| usize::try_from(number).ok())
+                        .and_then(|number| self.target.idle_sites.as_ref()?.get(number))
+                        .copied();
+                    IdleBoundary {
+                        operation,
+                        location,
+                    }
+                });
                 windows.push(IdleWindow {
                     interval,
                     status,
                     fill_start_cycles: placement.as_ref().map(|fill| fill.start_cycles),
                     colour: placement.as_ref().and(colour),
+                    before,
                 });
                 if let Some(fill) = placement {
                     recorded.push((windows.len() - 1, fill));
@@ -507,7 +631,7 @@ fn claim_fill_lines(
     anchor: IdleInterval,
     fill: &RecordedFill,
     available: &[IdleInterval],
-    syncs: &BTreeMap<i64, BTreeSet<i64>>,
+    syncs: &LineSyncs,
     claims: &mut BTreeMap<i64, Vec<(usize, IdleInterval)>>,
 ) -> Result<(), i64> {
     let mut companions = Vec::with_capacity(fill.other_qudits.len());
@@ -529,10 +653,10 @@ fn claim_fill_lines(
             {
                 return Err(qudit);
             }
-            if let Some(&start) = syncs.range(..=anchor.start_cycles).next_back() {
+            if let Some((&start, _)) = syncs.range(..=anchor.start_cycles).next_back() {
                 span.start_cycles = span.start_cycles.max(start);
             }
-            if let Some(&end) = syncs.range(anchor.end_cycles..).next() {
+            if let Some((&end, _)) = syncs.range(anchor.end_cycles..).next() {
                 span.end_cycles = span.end_cycles.min(end);
             }
         }
@@ -576,10 +700,12 @@ fn reject_shared_fills(
     }
 }
 
-fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<BTreeMap<i64, BTreeSet<i64>>> {
-    let mut by_carrier = BTreeMap::<_, BTreeSet<_>>::new();
+type LineSyncs = BTreeMap<i64, BTreeMap<i64, usize>>;
+
+fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<LineSyncs> {
+    let mut by_carrier = LineSyncs::new();
     let mut ends = vec![0; tree.lines.len()];
-    for site in &tree.sites {
+    for (index, site) in tree.sites.iter().enumerate() {
         if let SiteKind::Sync(lines) = &site.kind {
             let cycles = lines
                 .iter()
@@ -591,7 +717,11 @@ fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<BTreeMap<i64, B
                 ends[line] = cycles;
                 let spec = tree.lines[line];
                 if let Some(qudit) = spec.carrier.filter(|_| spec.role == role) {
-                    by_carrier.entry(qudit).or_default().insert(cycles);
+                    by_carrier
+                        .entry(qudit)
+                        .or_default()
+                        .entry(cycles)
+                        .or_insert(index);
                 }
             }
         } else if let (Some(line), Some(start)) = (site.line, site.start_cycles) {
@@ -606,11 +736,32 @@ fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<BTreeMap<i64, B
     Ok(by_carrier)
 }
 
-fn readout_available(
-    tree: &SiteTree,
-    interval: IdleInterval,
-    syncs: &BTreeMap<i64, BTreeSet<i64>>,
-) -> bool {
+fn idle_play_starts(tree: &SiteTree) -> BTreeMap<(i64, i64), usize> {
+    let mut result = BTreeMap::new();
+    for (index, site) in tree.sites.iter().enumerate() {
+        let Some(start) = site.start_cycles else {
+            continue;
+        };
+        if !matches!(site.operation.as_str(), "drive" | "readout" | "probe") {
+            continue;
+        }
+        let line = site.line.and_then(|index| tree.lines.get(index));
+        let tone = site
+            .tone
+            .and_then(|index| tree.lines.get(index))
+            .filter(|tone| tone.role == SiteLineRole::Drive);
+        for carrier in [line, tone]
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line.carrier)
+        {
+            result.entry((carrier, start)).or_insert(index);
+        }
+    }
+    result
+}
+
+fn readout_available(tree: &SiteTree, interval: IdleInterval, syncs: &LineSyncs) -> bool {
     if let Some(cycles) = syncs.get(&interval.qudit) {
         return cycles
             .range((
