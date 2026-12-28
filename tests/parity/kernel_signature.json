@@ -1,4 +1,13 @@
 {
+  "displayed": {
+    "static": [],
+    "runtime": [],
+    "runtime_numeric_slots": [],
+    "runtime_carriers": [],
+    "runtime_carrier_slots": 0,
+    "kernel_display": "<pulse kernel displayed()>",
+    "compiled_display": "<compiled pulse kernel displayed()>"
+  },
   "fixed": {
     "static": ["q", "duration"],
     "runtime": ["amplitude"],

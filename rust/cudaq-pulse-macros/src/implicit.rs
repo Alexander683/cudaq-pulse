@@ -15,6 +15,7 @@ use syn::{
 pub(super) fn wrap(
     function: &mut ItemFn,
     builder: &Ident,
+    arguments: proc_macro2::TokenStream,
     runtime: Option<&super::runtime_arguments::RuntimeArguments>,
 ) {
     let target = Ident::new("__pulse_target", Span::mixed_site());
@@ -52,7 +53,7 @@ pub(super) fn wrap(
         let (declarations, numeric, carrier_count) = runtime.recording(builder);
         let kernel = Ident::new("__pulse_recorded_kernel", Span::mixed_site());
         parse_quote_spanned! {span=> {
-            let #kernel = #record(::core::stringify!(#name), #target, move |#builder| -> #output {
+            let #kernel = #record(::core::stringify!(#name), #arguments, #target, move |#builder| -> #output {
                 #(#declarations)*
                 #recorded
             })?;
@@ -61,7 +62,7 @@ pub(super) fn wrap(
         }}
     } else {
         parse_quote_spanned! {span=> {
-            #record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
+            #record(::core::stringify!(#name), #arguments, #target, move |#builder| -> #output #recorded)
         }}
     };
     function

@@ -1290,7 +1290,7 @@ impl<'a> KernelBuilder<'a> {
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
-    pub(crate) source_name: &'static str,
+    pub(crate) signature: KernelSignature,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
@@ -1312,6 +1312,24 @@ pub struct Kernel<'a> {
     pub(crate) trace_duration: std::time::Duration,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KernelSignature {
+    pub(crate) name: &'static str,
+    pub(crate) arguments: &'static str,
+}
+
+impl fmt::Display for KernelSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}({})", self.name, self.arguments)
+    }
+}
+
+impl fmt::Display for Kernel<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<pulse kernel {}>", self.signature)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1384,7 +1402,10 @@ impl<'a> Kernel<'a> {
         Ok(Self {
             target,
             name: std::ffi::CString::new(name),
-            source_name: name,
+            signature: KernelSignature {
+                name,
+                arguments: "",
+            },
             words: builder.words,
             parameters: builder
                 .parameters

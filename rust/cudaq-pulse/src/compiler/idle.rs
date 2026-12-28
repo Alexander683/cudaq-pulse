@@ -129,7 +129,7 @@ impl IdleRecording {
             words: Vec::with_capacity(input.len()),
             sources: Vec::with_capacity(kernel.sources.len()),
             sites: IdleSources {
-                kernel: kernel.source_name,
+                kernel: kernel.signature.name,
                 sites: Vec::new(),
                 readout_fetches: Vec::new(),
                 scope_parents: vec![0],
@@ -285,7 +285,7 @@ impl ReadoutFetchCheck<'_> {
                         "idle replacement: fill {}() fetches a readout line the kernel does not hold \
                          (fetch the qudit's readout line in the kernel, before the window); in this version \
                          a fill plays on its own qudit's drive line and readout line and nothing else",
-                        donor.source_name,
+                        donor.signature.name,
                     ),
                     location,
                 }
@@ -1526,7 +1526,7 @@ fn record(
             "an idle fill must use its supplied target",
         ));
     }
-    window.fill_name = Some(kernel.source_name);
+    window.fill_name = Some(kernel.signature.name);
     // Keep the donor's internal symbol independent of the factory's function name.
     kernel.name = Ok(c"idle_fill".to_owned());
     let options = CompileOptions {

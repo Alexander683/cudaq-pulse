@@ -154,6 +154,8 @@ fn expand(
             "only a pulse kernel helper can take a self receiver",
         ));
     }
+    let declared_arguments = function.sig.inputs.iter();
+    let arguments = quote!(::core::stringify!(#(#declared_arguments),*));
     let runtime = runtime_arguments::RuntimeArguments::extract(function)?;
     if option == "helper" && !runtime.is_empty() {
         return Err(Error::new_spanned(
@@ -194,7 +196,7 @@ fn expand(
     } else {
         let recording =
             (!runtime.is_empty() || options.runtime_signature.is_some()).then_some(runtime);
-        implicit::wrap(function, &builder, recording.as_ref());
+        implicit::wrap(function, &builder, arguments, recording.as_ref());
     }
     Ok(Some(quote! { #signature #runtime_signature }))
 }

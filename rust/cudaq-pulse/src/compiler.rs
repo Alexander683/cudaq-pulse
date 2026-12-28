@@ -20,7 +20,7 @@ use crate::simulation::SystemReadoutCrosstalk;
 use crate::{
     BuildInputs, Error, ErrorCode, ErrorKind, EventTable, IrLevel, Kernel, Module, NumericType,
     PackedParameter, ParameterInfo, ScheduleOptions, SpecializationWarning, Target, Time,
-    TimingProblem, UnitWarning,
+    TimingProblem, UnitWarning, builder::KernelSignature,
 };
 
 mod backend_limits;
@@ -1235,8 +1235,15 @@ pub struct CompiledKernel {
     call_target: Arc<ScheduleTarget>,
 }
 
+impl fmt::Display for CompiledKernel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<compiled pulse kernel {}>", self.state.signature)
+    }
+}
+
 #[derive(Debug)]
 struct CompiledState {
+    signature: KernelSignature,
     source: Arc<Module>,
     callback_source: Option<Arc<Module>>,
     backend_timing_source: Option<BackendTimingSource>,
@@ -1593,6 +1600,7 @@ fn compile_recorded(
         parameter_count: parameters.len(),
     };
     let state = Arc::new(CompiledState {
+        signature: kernel.signature,
         source: Arc::new(module),
         callback_source,
         backend_timing_source,

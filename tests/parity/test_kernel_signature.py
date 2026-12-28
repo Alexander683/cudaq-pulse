@@ -14,6 +14,19 @@ from tests._handles import Q
 
 
 @pulse.kernel
+def displayed():
+    drive(get_drive_line(Q[0]), square(40, 0.25))
+
+
+def test_recorded_and_compiled_kernel_display():
+    expected = json.loads(Path(__file__).with_name("kernel_signature.json").read_bytes())[
+        "displayed"
+    ]
+    assert repr(displayed) == expected["kernel_display"]
+    assert repr(pulse.compile(displayed)) == expected["compiled_display"]
+
+
+@pulse.kernel
 def fixed(q, amplitude: float, duration: int):
     drive(get_drive_line(q), square(duration, amplitude))
 

@@ -7,6 +7,35 @@ use cudaq_pulse::{
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+#[kernel]
+fn displayed() -> BuildResult<()> {
+    let mut line = drive_line(&qudit(0)?)?;
+    drive(&mut line, square(40, 0.25)?)
+}
+
+#[test]
+fn recorded_and_compiled_kernel_display_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/parity/kernel_signature.json"))?;
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    let kernel = displayed(&target)?;
+    assert_eq!(kernel.to_string(), expected["displayed"]["kernel_display"]);
+    let compiled = compile(&kernel, &CompileOptions::default())?;
+    assert_eq!(
+        compiled.to_string(),
+        expected["displayed"]["compiled_display"]
+    );
+    let typed = declared(&target, 40)?;
+    let signature: String = typed.to_string().split_whitespace().collect();
+    assert_eq!(
+        signature,
+        "<pulsekerneldeclared(#[runtime]amplitude:f64,#[runtime]carrier:Qudit,duration:i64,#[runtime]register:[Qudit;2],#[runtime]offset:f64)>"
+    );
+    Ok(())
+}
+
 #[kernel(signature = FIXED_SIGNATURE)]
 fn fixed(q: i64, duration: i64) -> BuildResult<()> {
     let carrier = qudit(q)?;

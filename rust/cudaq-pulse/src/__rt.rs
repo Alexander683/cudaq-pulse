@@ -23,19 +23,23 @@ pub mod qec {
 #[inline]
 pub fn record<'a>(
     name: &'static str,
+    arguments: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
 ) -> BuildResult<Kernel<'a>> {
-    Kernel::new(name, target, body)
+    let mut kernel = Kernel::new(name, target, body)?;
+    kernel.signature.arguments = arguments;
+    Ok(kernel)
 }
 
 /// Record a kernel with a return value projected from later shots.
 pub fn record_returning<'a, R: KernelReturn>(
     name: &'static str,
+    arguments: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<R>,
 ) -> BuildResult<ReturningKernel<'a, R>> {
-    ReturningKernel::record(name, target, body)
+    ReturningKernel::record(name, arguments, target, body)
 }
 
 /// Declare a runtime numeric argument and return its symbolic expression.
