@@ -55,6 +55,10 @@ fn cross_controller_outcome_diagnostic_matches_python() {
         expected["code"].as_str()
     );
     assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().count(),
+        expected["problems"].as_array().unwrap().len()
+    );
     let message = expected["exact_message"].as_str().unwrap();
     assert_eq!(error.to_string(), message);
 
@@ -115,6 +119,10 @@ fn unclocked_alignment_reports_each_controller_like_python() {
         expected["code"].as_str()
     );
     assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().count(),
+        expected["problems"].as_array().unwrap().len()
+    );
     assert_eq!(error.to_string(), expected["exact_message"]);
 
     let CompileError::Native {
@@ -359,6 +367,7 @@ fn kernel_limit_cycles_reports_declared_duration_error() {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle["compile_duration_budget"];
     assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert_eq!(
         error.fix().unwrap_or_default(),
         expected["fix"].as_str().unwrap()
@@ -406,6 +415,7 @@ module @run {
         expected["code"].as_str()
     );
     assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert_timing_problems(error.timing_problems(), expected);
     let raw = error
         .source()

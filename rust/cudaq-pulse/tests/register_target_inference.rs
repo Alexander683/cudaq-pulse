@@ -123,8 +123,15 @@ fn register_target_problem_metadata_matches_python() {
     assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert!(error.problems().is_empty());
     assert_eq!(expected["problems"], json!([]));
+    let python = expected["exact_message"].as_str().unwrap();
+    let rust = error.to_string();
+    for message in [python, rust.as_str()] {
+        assert!(message.contains("pass handles of a quantum system"));
+    }
+    assert!(python.contains("called without qudit handles"));
+    assert!(python.contains("compile it for one with cudaq_pulse.compile(k, quantum_system=qs)"));
     assert_eq!(
-        error.to_string(),
+        rust,
         "Register::from_qudits() needs at least one qudit handle to infer a quantum \
          system: pass handles of a quantum system, or compile the kernel with an explicit target"
     );
@@ -203,15 +210,18 @@ fn register_target_problem_metadata_matches_python() {
     let python = expected["exact_message"].as_str().unwrap();
     assert!(python.contains(&format!("qudit {carrier} of {name}")));
     assert!(python.contains(&format!("the kernel compiles for {}", system.name())));
+    assert!(python.contains(&format!("take the handle from {}", system.name())));
     assert!(build.error_code().is_none());
     assert!(expected["code"].is_null());
     assert!(error.problems().is_empty());
     assert_eq!(expected["problems"], json!([]));
     assert_eq!(
         build.to_string(),
-        "bound_qudit(): qudit 2 of transmon_surface17 differs from the kernel's compile target \
-         'transmon_surface17': \
-         take the handle from the quantum system the kernel was compiled for"
+        format!(
+            "bound_qudit(): qudit {carrier} of {name} differs from the kernel's compile target \
+             '{}': take the handle from the quantum system the kernel was compiled for",
+            system.name()
+        )
     );
     let location = error.location().unwrap();
     assert!(expected["location"].is_object());

@@ -208,6 +208,7 @@ fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     let diagnostic = &oracle["simulate_cpu_only_model"];
     assert_eq!(error.to_string(), diagnostic["message"].as_str().unwrap());
     assert_eq!(error.error_code(), None);
+    assert_eq!(error.location().is_none(), diagnostic["location"].is_null());
     assert_eq!(
         error.problems().count(),
         diagnostic["problems"].as_array().unwrap().len()

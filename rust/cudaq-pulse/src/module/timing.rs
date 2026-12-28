@@ -313,6 +313,7 @@ impl Module {
 
     /// Return the latest scheduled end, or `None` when an event or retained
     /// call has unknown timing. Other errors from the duration walk propagate.
+    #[doc = include_str!("../python_links/Module/scheduled_duration_cycles.md")]
     pub fn scheduled_duration_cycles(&self) -> Result<Option<i64>, Error> {
         match self.duration_cycles() {
             Ok(cycles) => Ok(Some(cycles)),

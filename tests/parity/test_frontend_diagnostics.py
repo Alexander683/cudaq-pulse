@@ -35,6 +35,21 @@ FIXTURES = Path(__file__).with_name("fixtures")
 EXPECTED = json.loads((FIXTURES / "frontend_diagnostics.json").read_bytes())
 
 
+def test_definition_error_uses_a_custom_summary():
+    problem = pulse.Problem(
+        "expected a positive gain", path="readout.gain", fix="use a gain above zero"
+    )
+    expected = EXPECTED["system_definition_message"]
+    for name, message, problems in (
+        ("custom", "invalid readout settings", (problem,)),
+        ("default", "", (problem,)),
+        ("summary_only", "invalid readout settings", ()),
+    ):
+        error = pulse.QuantumSystemDefinitionError(message, problems=problems)
+        assert str(error) == expected[name]
+        assert error.problems == problems
+
+
 @pytest.mark.parametrize(
     ("name", "options"),
     [("iq", {"iq": True}), ("sampled", {"branches": "sampled"})],

@@ -465,6 +465,7 @@ pub enum ErrorKind {
     #[doc = include_str!("python_links/ErrorKind/Execution.md")]
     Execution,
     /// An internal error or invalid native-library output.
+    #[doc = include_str!("python_links/ErrorKind/Internal.md")]
     Internal,
     /// The native library has an incompatible ABI version.
     AbiMismatch,

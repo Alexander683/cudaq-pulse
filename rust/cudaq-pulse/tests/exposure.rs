@@ -977,6 +977,17 @@ struct IdleFixture {
     rule_batches: Vec<IdleRuleBatch>,
     shared_gap_cases: Vec<SharedGapCase>,
     sync_cases: Vec<IdleSyncCase>,
+    drive_lane_cases: Vec<DriveLaneCase>,
+}
+
+#[derive(Deserialize)]
+struct DriveLaneCase {
+    lanes: i64,
+    target: serde_json::Value,
+    windows: Vec<(i64, i64, i64, bool, String)>,
+    plain_pulses: Vec<(i64, i64, i64)>,
+    pulses: Vec<(i64, i64, i64)>,
+    duration_cycles: i64,
 }
 
 #[derive(Deserialize)]
@@ -1023,6 +1034,71 @@ fn drive_times(schedule: &Scheduled) -> Vec<(i64, i64, i64)> {
         .collect();
     pulses.sort_unstable();
     pulses
+}
+
+#[test]
+fn plain_idle_fill_respects_resource_constrained_drive_lanes_like_python() {
+    #[kernel]
+    fn two_lines() -> BuildResult<()> {
+        let mut a = drive_line(&qudit(0)?)?;
+        let mut b = drive_line(&qudit(1)?)?;
+        drive(&mut a, square(40, 0.1)?)?;
+        drive(&mut b, square(400, 0.1)?)?;
+        sync(&mut a, &mut b)?;
+        drive(&mut a, square(40, 0.1)?)
+    }
+
+    #[kernel]
+    fn pi(carrier: i64, _window: i64) -> BuildResult<()> {
+        let mut line = drive_line(&qudit(carrier)?)?;
+        drive(&mut line, gaussian(40, 0.2, 10)?)
+    }
+
+    let fixture: IdleFixture =
+        serde_json::from_str(include_str!("../../../tests/parity/idle_replacement.json")).unwrap();
+    for case in fixture.drive_lane_cases {
+        let target = Target::from_json(case.target.to_string()).unwrap();
+        let options = CompileOptions {
+            schedule: Schedule::AlapRcp,
+            ..CompileOptions::default()
+        };
+        let base = compile_for_idle(&two_lines(&target).unwrap(), &options)
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        assert_eq!(drive_times(&base), case.plain_pulses);
+        let rule = IdleReplacement {
+            threshold_cycles: 100,
+            leading: true,
+            fill: Some(&pi),
+            ..IdleReplacement::default()
+        };
+        let outcome = base.replace_idle(&target, &rule).unwrap();
+        let [window] = outcome.windows.as_slice() else {
+            panic!("expected one window for {} drive lanes", case.lanes);
+        };
+        let expected_status = match case.lanes {
+            1 => IdleWindowStatus::DriveLaneConflict,
+            2 => IdleWindowStatus::Filled,
+            lanes => panic!("unexpected drive lane count {lanes}"),
+        };
+        assert_eq!(window.status, expected_status);
+        assert_eq!(
+            [(
+                window.interval.qudit,
+                window.interval.start_cycles,
+                window.interval.end_cycles,
+                window.status == IdleWindowStatus::Filled,
+                window.result(),
+            )],
+            case.windows.as_slice(),
+        );
+        assert_eq!(drive_times(&outcome.schedule), case.pulses);
+        assert_eq!(
+            outcome.schedule.duration_cycles().unwrap(),
+            case.duration_cycles
+        );
+    }
 }
 
 #[test]

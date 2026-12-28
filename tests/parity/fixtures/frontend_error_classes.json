@@ -1,15 +1,33 @@
 {
   "cudaq_pulse._call_schedule._NotScheduledError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::Module::scheduled_duration_cycles",
+        "test": "rust/cudaq-pulse/tests/compiler.rs::retained_call_duration_is_optional_until_placed"
+      }
+    ]
   },
   "cudaq_pulse._classical_report._UnshiftedError": {
     "status": "pending"
   },
   "cudaq_pulse._controller_cost._NotAnalyzableError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::controller::FunctionCost::runs_on_processor",
+        "test": "rust/cudaq-pulse/tests/controller_function_cost.rs::unanalyzable_classical_cost_supports_typed_processor_refusal"
+      }
+    ]
   },
   "cudaq_pulse._coupling_limits._NotSummarizedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::ControllerLimit",
+        "test": "rust/cudaq-pulse/tests/coupling_voltage.rs::coupling_voltage_walk_reports_each_overlapping_arm_execution"
+      }
+    ]
   },
   "cudaq_pulse._device.NoQuantumSystemError": {
     "status": "done",
@@ -60,7 +78,13 @@
     ]
   },
   "cudaq_pulse._errors.InternalError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Internal",
+        "test": "rust/cudaq-pulse/tests/classical_list_versions.rs::external_list_versions_and_length_diagnostics_match_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.InvalidTypeError": {
     "status": "done",
@@ -228,7 +252,13 @@
     "status": "pending"
   },
   "cudaq_pulse._units.UnitError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::units::Time",
+        "test": "rust/cudaq-pulse/src/units.rs::Time compile-fail doctests"
+      }
+    ]
   },
   "cudaq_pulse.backends.BackendError": {
     "status": "done",

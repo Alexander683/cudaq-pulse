@@ -13,7 +13,7 @@ use cudaq_pulse_sys::packed_schema as packed;
 
 use super::{
     CompileError, CompileOptions, CompiledKernel, Pass, Schedule, Scheduled, check_schedule,
-    compile, compile_recorded,
+    compile, compile_recorded, schedule_summary::drive_lanes_over_limit,
 };
 use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
@@ -25,6 +25,9 @@ use crate::{
 };
 
 mod rolled;
+
+const DRIVE_LANES: &str =
+    "left alone: its fill would move another operation under this schedule policy's drive lanes";
 
 /// Compile a recorded kernel and retain source sites for its idle-window report.
 ///
@@ -515,6 +518,8 @@ pub enum IdleWindowStatus {
     ReadoutUnavailable,
     /// A reading fill would change authored timing or violate a controller limit.
     ResetRefused,
+    /// A drive fill would exceed the available lanes under a resource-constrained policy.
+    DriveLaneConflict,
     /// Another carrier used by the fill is busy during part of the window.
     OtherCarrierBusy(i64),
     /// The window shares a drive line's idle interval with another fill.
@@ -663,6 +668,7 @@ impl IdleWindow {
                     "left alone: {fill}() would change authored timing or violate a controller limit"
                 ),
             },
+            IdleWindowStatus::DriveLaneConflict => DRIVE_LANES.into(),
             IdleWindowStatus::OtherCarrierBusy(carrier) => match self.refusal {
                 Some(WindowRefusal::BusyLine {
                     start,
@@ -820,6 +826,8 @@ pub enum IdleReplacementError {
     System(SystemError),
     /// The fill uses an unsupported operation, placement, or configuration.
     InvalidFill(&'static str),
+    /// The candidate fills would exceed the available drive lanes.
+    DriveLaneConflict,
 }
 
 impl fmt::Display for IdleReplacementError {
@@ -830,6 +838,7 @@ impl fmt::Display for IdleReplacementError {
             Self::Native(error) => error.fmt(f),
             Self::System(error) => error.fmt(f),
             Self::InvalidFill(reason) => f.write_str(reason),
+            Self::DriveLaneConflict => f.write_str(DRIVE_LANES),
         }
     }
 }
@@ -1149,13 +1158,43 @@ impl Scheduled {
             });
         }
         let fills: Vec<_> = recorded.iter().map(|(_, fill)| fill).collect();
-        let schedule = match self.place_idle_fills(target, &authored, duration, &fills) {
+        let check_drive_lanes = matches!(self.schedule.policy, "rcp" | "alap_rcp")
+            && self.schedule.max_drives > 0
+            && fills
+                .iter()
+                .all(|fill| !fill.readout && fill.coupling_pair.is_none())
+            && !authored
+                .lines
+                .iter()
+                .any(|line| line.role == SiteLineRole::Coupling);
+        let place = |fills: &[&RecordedFill]| {
+            self.place_idle_fills(target, &authored, duration, fills, check_drive_lanes)
+        };
+        let schedule = match place(&fills) {
+            Err(IdleReplacementError::DriveLaneConflict) => {
+                let mut accepted = Vec::new();
+                let mut schedule = self.clone();
+                for (index, fill) in &recorded {
+                    accepted.push(fill);
+                    match place(&accepted) {
+                        Ok(placed) => schedule = placed,
+                        Err(IdleReplacementError::DriveLaneConflict) => {
+                            accepted.pop();
+                            windows[*index].status = IdleWindowStatus::DriveLaneConflict;
+                            windows[*index].fill_start_cycles = None;
+                            windows[*index].colour = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                schedule
+            }
             Err(error) if fills.iter().any(|fill| fill.readout) && reading_fill_refused(&error) => {
                 let mut accepted: Vec<_> = fills.into_iter().filter(|fill| !fill.readout).collect();
-                let mut schedule = self.place_idle_fills(target, &authored, duration, &accepted)?;
+                let mut schedule = place(&accepted)?;
                 for (index, fill) in recorded.iter().filter(|(_, fill)| fill.readout) {
                     accepted.push(fill);
-                    match self.place_idle_fills(target, &authored, duration, &accepted) {
+                    match place(&accepted) {
                         Ok(placed) => schedule = placed,
                         Err(error) if reading_fill_refused(&error) => {
                             accepted.pop();
@@ -1244,6 +1283,7 @@ impl Scheduled {
         authored: &SiteTree,
         duration: i64,
         fills: &[&RecordedFill],
+        check_drive_lanes: bool,
     ) -> IdleResult<Self> {
         if fills.is_empty() {
             return Ok(self.clone());
@@ -1273,13 +1313,17 @@ impl Scheduled {
         let added_sites = fills.iter().map(|fill| fill.sites).sum();
         let added_pulses = fills.iter().map(|fill| fill.pulses).sum();
         let coupling = fills.iter().any(|fill| fill.coupling_pair.is_some());
+        let detail = schedule.detail()?;
         if schedule.duration_cycles()? != duration
             || !authored_stays(authored, &replaced, added_sites, coupling)
-            || !pulses_stay(&self.detail()?, &schedule.detail()?, added_pulses, coupling)
+            || !pulses_stay(&self.detail()?, &detail, added_pulses, coupling)
         {
             return Err(IdleReplacementError::InvalidFill(
                 "an idle fill changed the authored schedule",
             ));
+        }
+        if check_drive_lanes && drive_lanes_over_limit(&detail, &replaced, self.target())? {
+            return Err(IdleReplacementError::DriveLaneConflict);
         }
         Ok(schedule.apply_instruction_limits()?)
     }

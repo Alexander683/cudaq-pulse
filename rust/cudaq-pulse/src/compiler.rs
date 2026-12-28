@@ -1178,6 +1178,7 @@ impl Scheduled {
             shared.violations.append(&mut report.violations);
             report.violations = shared.violations;
             report.unresolved.extend(shared.unresolved);
+            report.needs_summary |= shared.needs_summary;
         }
         if let Some(configuration) = limits.analog_lines {
             let analog = self.module.check_drive_analog(

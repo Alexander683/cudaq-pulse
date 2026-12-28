@@ -83,6 +83,16 @@ impl<T> From<&Param<T>> for Expr {
 }
 
 /// Recorded numeric expression over constants, parameters, and runtime values.
+///
+/// An expression is evaluated by the program. Host code can compose it
+/// and supply it to a pulse operation.
+///
+/// ```compile_fail,E0277
+/// use cudaq_pulse::Param;
+///
+/// let theta = Param::<f64>::new(0, "theta").expr();
+/// let _concrete: f64 = theta.into();
+/// ```
 #[derive(Clone, Debug)]
 pub struct Expr(Arc<Node>);
 

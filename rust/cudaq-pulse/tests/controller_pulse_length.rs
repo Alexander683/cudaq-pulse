@@ -121,6 +121,10 @@ fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
         expected["code"].as_str()
     );
     assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().count(),
+        expected["problems"].as_array().unwrap().len()
+    );
     assert!(error.controller_usage().is_none());
     let CompileError::Native {
         error: Error::ControllerLimit { violations },
@@ -157,6 +161,10 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
         expected["code"].as_str()
     );
     assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().count(),
+        expected["problems"].as_array().unwrap().len()
+    );
     assert!(error.controller_usage().is_none());
     let CompileError::Native {
         error: Error::SummarizedControllerLimit { minimum_pulses, .. },

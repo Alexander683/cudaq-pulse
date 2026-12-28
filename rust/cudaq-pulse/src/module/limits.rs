@@ -59,7 +59,8 @@ pub struct ControllerLimits<'a> {
     /// Supply these through [`crate::Scheduled::check_limits`] so the program's
     /// clock and carrier reference frequencies are available.
     pub analog_lines: Option<crate::system::ControllerConfiguration<'a>>,
-    /// Alternate wiring and per-output waveform and frequency capacity for shared lines.
+    /// Alternate wiring, concurrent tones, and stored waveform and frequency capacity
+    /// for shared output lines.
     /// Supply through [`crate::Scheduled::check_limits`] to use the program's clock
     /// and carrier mode.
     pub shared_output_lines: Option<crate::system::ControllerConfiguration<'a>>,

@@ -262,6 +262,51 @@ def shared_output_capacity():
     return {"system": data, "cases": cases}
 
 
+@pulse.kernel
+def feedline_tones(a, b, c, d, sequential):
+    first, second = get_readout_line(a), get_readout_line(b)
+    third, fourth = get_readout_line(c), get_readout_line(d)
+    readout(first, square(40, 0.05))
+    if sequential:
+        sync(first, second, third, fourth)
+    signal = probe(second, square(40, 0.05))
+    acquire(signal, 8, square(16, 1.0), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+    if sequential:
+        sync(first, second, third, fourth)
+    readout(third, square(40, 0.05))
+    if sequential:
+        sync(first, second, third, fourth)
+    readout(fourth, square(40, 0.05))
+
+
+def shared_output_active_tones():
+    qudits = [0, 1, 2, 3]
+    target = system(
+        pulse.ControlSystem(controllers=[pulse.Controller(readout_lines=qudits)]), count=4
+    )
+    compiled = pulse.compile(feedline_tones, quantum_system=target, schedule="asap", passes=())
+    data = target.as_dict()
+    data.pop("written_by", None)
+    cases = {}
+    for name, sequential, tones in (
+        ("overlap", False, 2),
+        ("enough_tones", False, 4),
+        ("touching_intervals", True, 1),
+    ):
+        placed = compiled.lower(*target.qudits, sequential)
+        limit = pulse.Controller(
+            model="feedline",
+            readout_lines=[ReadoutLine(qudits, max_concurrent_tones=tones)],
+        )
+        control = pulse.ControlSystem(controllers=[limit])
+        cases[name] = {
+            "controller": system(control, count=4).as_dict()["control_system"]["controllers"][0],
+            "sequential": sequential,
+            "violations": list(pulse.controller.check(placed, limits=limit)),
+        }
+    return {"system": data, "cases": cases}
+
+
 def fixture():
     slow = [
         capability for capability in pulse.Capability if capability is not pulse.Capability.LOOP
@@ -288,6 +333,7 @@ def fixture():
         "line_instruction_overrides": line_instruction_overrides(),
         "drive_analog_overrides": drive_analog_overrides(),
         "shared_output_capacity": shared_output_capacity(),
+        "shared_output_active_tones": shared_output_active_tones(),
     }
 
 

@@ -190,6 +190,7 @@
     "kind": "TimingError",
     "code": "timing",
     "fix": "",
+    "location": null,
     "message": "kernel 'run' cannot meet a timing it declares:\n  kernel 'run' takes 160 cycles, more than max_duration_cycles=100; let its operations overlap, shorten them or raise max_duration_cycles",
     "problems": [
       {
@@ -275,6 +276,11 @@
     "problems": [],
     "location": null,
     "message": "qudit 'D1' is carrier 0 of transmon_surface17, which the layout of quantum system 'transmon_surface17' leaves out"
+  },
+  "system_definition_message": {
+    "custom": "invalid readout settings:\n  readout.gain: expected a positive gain; use a gain above zero",
+    "default": "1 problem in the quantum system definition:\n  readout.gain: expected a positive gain; use a gain above zero",
+    "summary_only": "invalid readout settings"
   },
   "system_data_type": {
     "kind": "InvalidTypeError",
@@ -370,6 +376,7 @@
     "kind": "UnsupportedError",
     "code": null,
     "message": "NeutralAtomModel simulates on the CPU only; pass backend='cpu'",
+    "location": null,
     "problems": []
   }
 }

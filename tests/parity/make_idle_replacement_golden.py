@@ -76,6 +76,55 @@ def wait_only(qudit, window):
     wait(get_drive_line(qudit), window)
 
 
+@pulse.kernel
+def two_lines(first, second):
+    a, b = get_drive_line(first), get_drive_line(second)
+    drive(a, square(40, 0.1))
+    drive(b, square(400, 0.1))
+    sync(a, b)
+    drive(a, square(40, 0.1))
+
+
+@pulse.kernel
+def pi(qudit, window):
+    drive(get_drive_line(qudit), gaussian(40, 0.2, 10))
+
+
+def drive_lane_cases():
+    from cudaq_pulse._target import export
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    from tests._handles import ladder_target
+
+    box = pulse.Controller(
+        drive_lines=[DriveLine(q) for q in range(2)],
+        readout_lines=[ReadoutLine(q) for q in range(2)],
+    )
+    cases = []
+    for lanes in (1, 2):
+        system = ladder_target(
+            2, control_system=pulse.ControlSystem(controllers=[box], max_concurrent_drives=lanes)
+        )
+        compiled = pulse.compile(two_lines, schedule="alap_rcp", quantum_system=system)
+        plain = compiled.lower(*system.qudits)
+        rule = pulse.IdleReplacement(pi, threshold=100, leading=True)
+        program = compiled.replace_idle(rule).lower(*system.qudits)
+        cases.append(
+            {
+                "lanes": lanes,
+                "target": export(system),
+                "windows": [
+                    [window.qudit, window.start, window.end, window.filled, window.result]
+                    for window in program.idle_windows
+                ],
+                "plain_pulses": drive_times(plain),
+                "pulses": drive_times(program),
+                "duration_cycles": round(float(program.duration) * system.clock_ghz),
+            }
+        )
+    return cases
+
+
 def drive_times(program):
     return sorted(
         (event.qudit, event.start_cycles, event.duration_cycles)
@@ -260,6 +309,7 @@ def fixture():
         "rule_batches": rule_batches(system),
         "shared_gap_cases": shared_gap_cases(system),
         "sync_cases": sync_cases(system),
+        "drive_lane_cases": drive_lane_cases(),
     }
 
 
