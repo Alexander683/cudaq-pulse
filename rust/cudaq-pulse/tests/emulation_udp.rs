@@ -8,9 +8,10 @@ use std::{
 
 use cudaq_pulse::{
     Error,
-    classical::emulation::{Channel, UdpChannel, UdpHandler, serve_udp},
+    classical::emulation::{Channel, InProcess, UdpChannel, UdpHandler, serve_udp},
     export::ManifestFunction,
-    wire::{Field, Part, Request, Response, Schema, Value},
+    simulation::ClassicalHandler,
+    wire::{Field, Part, Request, Response, Schema, Value, dispatch_key},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -45,16 +46,17 @@ fn bytes(hex: &str) -> Vec<u8> {
 #[test]
 fn server_matches_python_packets_and_releases_the_socket() {
     let reference = reference();
+    let one_bit_wait = |args: &[Value]| {
+        let [Value::U8(bits)] = args else {
+            panic!("expected syndrome bits")
+        };
+        if bits.as_slice() == [0] {
+            return Err(Error::ClassicalExecution("handler failed".into()));
+        }
+        Ok(vec![Value::F64(vec![400.0])])
+    };
     let handlers = [
-        UdpHandler::new("next_wait__1", |args| {
-            let [Value::U8(bits)] = args else {
-                panic!("expected syndrome bits")
-            };
-            if bits.as_slice() == [0] {
-                return Err(Error::ClassicalExecution("handler failed".into()));
-            }
-            Ok(vec![Value::F64(vec![400.0])])
-        }),
+        UdpHandler::new("next_wait__1", one_bit_wait),
         UdpHandler::new("next_wait", |args| {
             let [Value::U8(bits)] = args else {
                 panic!("expected syndrome bits")
@@ -93,19 +95,27 @@ fn server_matches_python_packets_and_releases_the_socket() {
         }
     }
 
-    let mut channel = UdpChannel::connect(address, 128, Duration::from_secs(2)).unwrap();
-    let exchange = &reference.exchanges[1];
-    let schema = Schema::new(&["bits:1"], &["f64"]).unwrap();
-    let reply = channel
-        .call(
-            &reference.functions[0],
-            &schema,
-            &bytes(&exchange.request),
-            &[],
-        )
+    let mut udp = UdpChannel::connect(address, 128, Duration::from_secs(2)).unwrap();
+    let function = &reference.functions[0];
+    let mut in_process = InProcess::new(&[ClassicalHandler {
+        function: &function.name,
+        handle: &one_bit_wait,
+    }])
+    .unwrap();
+    let exchange = reference
+        .exchanges
+        .iter()
+        .find(|exchange| exchange.case == "compiled_name")
         .unwrap();
-    assert_eq!(reply.bytes, bytes(exchange.response.as_deref().unwrap()));
-    assert!(reply.service_ns >= 0.0);
+    assert_ne!(function.dispatch_key, dispatch_key(&function.name).unwrap());
+    let request = bytes(&exchange.request);
+    let answer = bytes(exchange.response.as_deref().unwrap());
+    let schema = Schema::new(&["bits:1"], &["f64"]).unwrap();
+    for channel in [&mut in_process as &mut dyn Channel, &mut udp] {
+        let reply = channel.call(function, &schema, &request, &[]).unwrap();
+        assert_eq!(reply.bytes, answer);
+        assert!(reply.service_ns >= 0.0);
+    }
 
     server.stop().unwrap();
     assert!(!server.is_running());

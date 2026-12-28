@@ -30,9 +30,11 @@ pub(crate) fn base_name(name: &str) -> &str {
 /// Declare a controller source that returns a uniform index from `0..count`.
 ///
 /// The source takes no arguments and defaults to link zero and zero latency.
-/// Change its name or timing through the returned declaration before using it
+/// Change its name, link, or timing through the returned declaration before using it
 /// with the bare kernel operations `submit_classical` and `wait_classical`.
+/// To match Python's `max_latency_ns` keyword, set both `nominal_ns` and `maximum_ns`.
 /// The upper bound keeps every possible reply exact at the native call boundary.
+#[doc = include_str!("python_links/classical/random_index.md")]
 pub fn random_index(count: i64) -> BuildResult<ClassicalFunction> {
     if !(2..=(1_i64 << 53)).contains(&count) {
         return Err(BuildError::InvalidInput(

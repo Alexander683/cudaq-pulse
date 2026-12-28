@@ -252,6 +252,7 @@ pub struct ChannelReply {
 }
 
 /// Exchange wire requests and answers with a classical service.
+#[doc = include_str!("../python_links/classical/emulation/Channel.md")]
 pub trait Channel {
     /// Send the encoded request described by `function` and `schema` and return its response.
     ///
