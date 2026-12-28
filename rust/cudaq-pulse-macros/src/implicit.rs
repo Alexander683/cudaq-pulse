@@ -312,6 +312,7 @@ impl VisitMut for Operations<'_> {
             "get_drive_line" => Ident::new("drive_line", span),
             "get_readout_line" => Ident::new("readout_line", span),
             "get_coupling_line" => Ident::new("coupling_line", span),
+            "coupling_tone" if args.len() == 1 => Ident::new("inferred_coupling_tone", span),
             "drive_calibration" if args.len() == 2 => Ident::new("drive_calibration", span),
             "drive_calibration" | "readout_calibration" => {
                 let Some(receiver) = args.first() else { return };
@@ -354,6 +355,7 @@ impl VisitMut for Operations<'_> {
             | "broadcast_drive_line"
             | "broadcast_drive_line_named"
             | "call"
+            | "call_gate"
             | "compare_classical"
             | "cosine"
             | "coupling_line"
