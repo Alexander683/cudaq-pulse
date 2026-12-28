@@ -50,10 +50,11 @@ bool resolveDefinitionsIn(mlir::ModuleOp module,
 /// new callees are then verified. Each new text is checked as check_definitions
 /// checks a system file's, against the program clock `clockGHz`. Throws as
 /// resolveDefinitionsIn throws, and for a text that is not a definition.
+/// A load context can retain the parsed replacement across rebinds.
 bool swapDefinitionsIn(mlir::ModuleOp module, const DefinitionTexts &changed,
                        const std::string &entry,
                        const std::vector<std::pair<bool, bool>> &lines,
-                       double clockGHz);
+                       double clockGHz, bool keepParsed = false);
 
 /// Copy a placed call schedule and install replacement callees with matching
 /// timing. Return an empty result if a replacement could move an operation.
