@@ -89,6 +89,7 @@ impl WindowCutter<'_> {
 
 impl Scheduled {
     /// The programs the controller plays in order during one shot.
+    #[doc = include_str!("../python_links/compiler/Scheduled/programs.md")]
     pub fn programs(&self) -> &[Self] {
         self.target
             .split_programs
@@ -97,6 +98,7 @@ impl Scheduled {
     }
 
     /// The start cycle of each program on the original schedule.
+    #[doc = include_str!("../python_links/compiler/Scheduled/program_starts.md")]
     pub fn program_starts(&self) -> &[i64] {
         self.target
             .split_programs
