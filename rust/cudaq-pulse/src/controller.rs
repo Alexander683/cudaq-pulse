@@ -23,13 +23,14 @@ use serde_json::Value;
 
 pub use coupling::{CouplingLine, CouplingLineOptions};
 pub use function_cost::FunctionCost;
+pub(crate) use lines::readout_drive_field_default;
 pub use lines::{
     DriveLine, DriveLineOptions, LineError, LineOptions, ReadoutLine, ReadoutReturnDelay,
     ReadoutSource,
 };
 pub use motion::MoveLine;
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
-pub use processor::{Processor, ProcessorError, ProcessorLink};
+pub use processor::{Processor, ProcessorError, ProcessorLink, StandaloneFunctionUsage};
 pub use settings::{Capability, ControllerSettings, PeerLatency};
 pub use update_bus::{UpdateBus, UpdateBusError};
 pub(crate) use usage::report_usage;

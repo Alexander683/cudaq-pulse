@@ -43,7 +43,11 @@ def test_standalone_unroll_oracle():
     scheduled = pulse.compile(probe, quantum_system=system).lower(*system.qudits[:2])
     structured = scheduled.export_to_controller(version=2)
     assert structured == expected["structured"]
-    assert unroll(structured) == expected["flat"]
+    flat = unroll(structured)
+    assert flat == expected["flat"]
+    copied = unroll(flat)
+    assert copied == flat
+    assert copied is not flat
 
 
 @pytest.mark.parametrize(

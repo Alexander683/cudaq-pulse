@@ -437,6 +437,47 @@ def check_pending_entries(symbols: dict[str, Any]) -> list[str]:
     ]
 
 
+def completed_keyword_options(symbols: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    for name, entry in symbols.items():
+        for option, row in entry.get("options", {}).items():
+            if row.get("status") == "done":
+                yield f"{name}.{option}", row
+
+
+def check_keyword_evidence(
+    root: Path, symbols: dict[str, Any], *, require_complete: bool = False
+) -> list[str]:
+    errors = []
+    missing = 0
+    functions: dict[Path, set[str]] = {}
+    for name, row in completed_keyword_options(symbols):
+        evidence = row.get("test")
+        if evidence is None:
+            missing += 1
+            continue
+        if not isinstance(evidence, str) or not evidence.strip():
+            errors.append(f"{PARITY}: {name} needs a nonempty Rust test reference")
+            continue
+        for reference in evidence.split(";"):
+            source, _, function = reference.strip().rpartition("::")
+            path = Path(source)
+            if path.suffix != ".rs" or path.is_absolute() or ".." in path.parts:
+                errors.append(f"{PARITY}: {name} has an invalid Rust test reference: {reference}")
+                continue
+            if path not in functions:
+                file = root / path
+                functions[path] = (
+                    set(re.findall(r"\bfn\s+([a-zA-Z_]\w*)\b", file.read_text(encoding="utf-8")))
+                    if file.is_file()
+                    else set()
+                )
+            if function not in functions[path]:
+                errors.append(f"{PARITY}: {name} cites a missing Rust test: {reference}")
+    if require_complete and missing:
+        errors.append(f"{PARITY}: {missing} done keyword options lack a direct Rust test reference")
+    return errors
+
+
 def assignment(tree: ast.Module, name: str) -> ast.expr:
     values = assigned_values(tree, name)
     if len(values) != 1:
@@ -908,6 +949,9 @@ def print_summary(symbols: dict[str, Any], pending_opcodes: list[str]) -> None:
     print("| --- | ---: | ---: | ---: |")
     for name, counts in sorted(totals.items()):
         print(f"| {name} | {counts['done']} | {counts['pending']} | {counts['waived']} |")
+    done_options = [option for _, option in completed_keyword_options(symbols)]
+    direct_tests = sum(bool(option.get("test")) for option in done_options)
+    print(f"\n- {direct_tests}/{len(done_options)} done options cite a test directly.")
     if pending_opcodes:
         print(f"\n### Packed opcodes awaiting Rust writers ({len(pending_opcodes)})\n")
         print(", ".join(f"`{opcode}`" for opcode in pending_opcodes))
@@ -953,8 +997,12 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(approvals, dict):
                 raise ValueError(f"{WAIVERS}: [approved] must be a table")
             errors.extend(check_strict_inventory(inventory, symbols, approvals))
-        if args.require_complete and not errors:
-            errors.extend(check_pending_entries(symbols))
+            if not errors:
+                if args.require_complete:
+                    errors.extend(check_pending_entries(symbols))
+                errors.extend(
+                    check_keyword_evidence(root, symbols, require_complete=args.require_complete)
+                )
         if not errors:
             error_classes = error_class_table(inventory["errors"], definitions, aliases, symbols)
             generated = {
