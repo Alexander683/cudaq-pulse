@@ -300,6 +300,64 @@ fn coupling_line_configuration_matches_python_through_compilation() {
 }
 
 #[test]
+fn controller_coupling_line_replacement_matches_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/coupling_line_configuration.json"
+    ))
+    .unwrap();
+    let declared = &fixture["cases"]["declared"];
+    let system = QuantumSystem::from_dict(&declared["system"]).unwrap();
+    let controller = system
+        .control_configuration()
+        .unwrap()
+        .controller(0)
+        .unwrap();
+    let mut original = controller.as_dict();
+    let mut lines = controller
+        .coupling_lines()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    let cleared = system.with_controller_coupling_lines(0, []).unwrap();
+    let clearing = original
+        .as_object_mut()
+        .unwrap()
+        .remove("coupling_lines")
+        .unwrap();
+    assert_eq!(
+        cleared
+            .control_configuration()
+            .unwrap()
+            .controller(0)
+            .unwrap()
+            .as_dict(),
+        original
+    );
+    assert_eq!(controller.as_dict()["coupling_lines"], clearing);
+
+    lines.reverse();
+    let restored = cleared
+        .with_controller_coupling_lines(0, lines.clone())
+        .unwrap();
+    assert_eq!(restored.control_system(), system.control_system());
+    assert_eq!(
+        restored.target().unwrap().canonical_json(),
+        system.target().unwrap().canonical_json()
+    );
+
+    let Err(duplicate) =
+        system.with_controller_coupling_lines(0, [lines[0].clone(), lines[0].clone()])
+    else {
+        panic!("duplicate coupling outputs were accepted");
+    };
+    assert_eq!(
+        duplicate.problems()[0].path,
+        "control_system.controllers[0].coupling_lines[1]"
+    );
+    assert!(system.with_controller_coupling_lines(1, []).is_err());
+}
+
+#[test]
 fn multi_controller_clock_placement_and_feedback_match_python() {
     #[kernel]
     fn feedback() {

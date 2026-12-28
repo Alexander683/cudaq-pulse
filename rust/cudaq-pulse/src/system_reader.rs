@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     controller::{
-        Capability, ReadoutLine,
+        Capability, CouplingLine, ReadoutLine,
         acquisition::{return_delay_file_value, return_delays_ns},
         readout_drive_field_default,
     },
@@ -117,6 +117,53 @@ struct Reader {
     rejected_qudits: BTreeSet<i64>,
 }
 
+pub(super) fn replace_coupling_lines(
+    system: &mut QuantumSystem,
+    controller: usize,
+    lines: impl IntoIterator<Item = CouplingLine>,
+) -> Result<(), SystemError> {
+    let path = format!("control_system.controllers[{controller}]");
+    let mut reader = Reader::default();
+    if !matches!(&system.compile_data, CompileData::Inline(_)) {
+        reader.unsupported(&path, "coupling outputs can be replaced on inline systems");
+        return Err(SystemError::Definition(reader.problems));
+    }
+    let Some(controllers) = system
+        .control_system
+        .as_mut()
+        .and_then(|control| control.get_mut("controllers"))
+        .and_then(Value::as_array_mut)
+        .filter(|rows| controller < rows.len())
+    else {
+        reader.invalid(&path, "controller is outside the system");
+        return Err(SystemError::Definition(reader.problems));
+    };
+    let mut assigned = controllers
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != controller)
+        .flat_map(|(_, row)| row["coupling_lines"].as_array().into_iter().flatten())
+        .map(|line| line_carriers(line).collect::<Vec<_>>())
+        .collect();
+    let path = format!("{path}.coupling_lines");
+    let entries = Value::Array(lines.into_iter().map(|line| line.as_dict()).collect());
+    let mut lines = reader.coupling_lines(&entries, &path, &system.qudits);
+    reader.check_coupling_line_owners(&lines, &path, &mut assigned);
+    if !reader.problems.is_empty() {
+        return Err(SystemError::Definition(reader.problems));
+    }
+    let record = controllers[controller]
+        .as_object_mut()
+        .expect("system controllers are mappings");
+    if lines.is_empty() {
+        record.remove("coupling_lines");
+    } else {
+        lines.sort_by(|left, right| line_carriers(left).cmp(line_carriers(right)));
+        record.insert("coupling_lines".into(), Value::Array(lines));
+    }
+    Ok(())
+}
+
 pub(super) fn read_calibration(value: Value, coupling: bool) -> Result<Calibration, SystemError> {
     let mut reader = Reader::default();
     let rows = reader.calibrations(Some(&Value::Array(vec![value])), "calibrations", coupling);
@@ -199,12 +246,12 @@ impl Reader {
         input: &Value,
         path: &str,
         qudits: &BTreeMap<i64, PhysicalQudit>,
-    ) -> Value {
+    ) -> Vec<Value> {
         let mut normalized = Vec::new();
         let mut reached = BTreeSet::new();
         for (index, item) in self.list(input, path).iter().enumerate() {
             let path = format!("{path}[{index}]");
-            let line = match crate::controller::CouplingLine::from_dict(item) {
+            let line = match CouplingLine::from_dict(item) {
                 Ok(line) => line,
                 Err(error) => {
                     self.invalid(&path, &error.to_string());
@@ -229,7 +276,21 @@ impl Reader {
             }
             normalized.push(line.as_dict());
         }
-        Value::Array(normalized)
+        normalized
+    }
+
+    fn check_coupling_line_owners(
+        &mut self,
+        lines: &[Value],
+        path: &str,
+        assigned: &mut BTreeSet<Vec<i64>>,
+    ) {
+        for line in lines {
+            let carriers = line_carriers(line).collect::<Vec<_>>();
+            if !assigned.insert(carriers) {
+                self.invalid(path, "a coupling line is assigned to more than one output");
+            }
+        }
     }
 
     fn invalid(&mut self, path: &str, message: &str) {
@@ -1538,17 +1599,10 @@ impl Reader {
                     }
                 }
                 if let Some(lines) = controller.get("coupling_lines") {
-                    output["coupling_lines"] =
-                        self.coupling_lines(lines, &format!("{base}.coupling_lines"), qudits);
-                    for line in output["coupling_lines"].as_array().unwrap() {
-                        let carriers = crate::target::line_carriers(line).collect::<Vec<_>>();
-                        if !coupling_owners.insert(carriers) {
-                            self.invalid(
-                                &format!("{base}.coupling_lines"),
-                                "a coupling line is assigned to more than one output",
-                            );
-                        }
-                    }
+                    let path = format!("{base}.coupling_lines");
+                    let lines = self.coupling_lines(lines, &path, qudits);
+                    self.check_coupling_line_owners(&lines, &path, &mut coupling_owners);
+                    output["coupling_lines"] = Value::Array(lines);
                 }
                 if let Some(lines) = controller.get("move_lines") {
                     let path = format!("{base}.move_lines");

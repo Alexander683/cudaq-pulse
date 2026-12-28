@@ -46,6 +46,21 @@ impl QuantumSystem {
             link_order: &self.link_order,
         })
     }
+
+    /// Copy an inline system with one controller's coupling outputs replaced.
+    ///
+    /// The outputs are ordered by carrier set. Passing an empty collection
+    /// clears the controller's explicit coupling lines.
+    #[doc = include_str!("../python_links/system/QuantumSystem/with_controller_coupling_lines.md")]
+    pub fn with_controller_coupling_lines(
+        &self,
+        controller: usize,
+        lines: impl IntoIterator<Item = CouplingLine>,
+    ) -> Result<Self, SystemError> {
+        let mut updated = self.clone();
+        super::reader::replace_coupling_lines(&mut updated, controller, lines)?;
+        Ok(updated)
+    }
 }
 
 impl<'a> ControlSystem<'a> {

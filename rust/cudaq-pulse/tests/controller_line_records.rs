@@ -95,6 +95,17 @@ fn move_lines_expose_the_controller_rule_and_trajectory() {
         "../../../examples/rust/targets/neutral_atom_control_electronics.json"
     ))
     .unwrap();
+    let exported = Target::from_json(data.to_string()).unwrap();
+    let outputs = exported.controller_move_lines(0).collect::<Vec<_>>();
+    let [output] = outputs.as_slice() else {
+        panic!("expected the Python example's move output");
+    };
+    let published = &data["move_lines"][0];
+    assert_eq!(Some(output.index), published["index"].as_i64());
+    assert_eq!(output.name, published["name"].as_str());
+    assert!(output.rule.is_none());
+    assert!(exported.controller_move_lines(1).next().is_none());
+
     data["move_lines"][0]["name"] = json!("tweezers");
     let mut target = Target::from_json(data.to_string()).unwrap();
     assert!(target.move_line_rule(Some("tweezers")).unwrap().is_none());
@@ -114,6 +125,9 @@ fn move_lines_expose_the_controller_rule_and_trajectory() {
         [1.5, 2.0]
     );
     assert!(target.move_line_rule(None).unwrap().is_some());
+    let output = target.controller_move_lines(0).next().unwrap();
+    assert_eq!(output.name, Some("tweezers"));
+    assert!(std::ptr::eq(output.rule.unwrap(), attached));
 }
 
 #[test]

@@ -219,6 +219,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::SweepResult::qudits;
     let _ = cudaq_pulse::SweepResult::shape;
     let _ = cudaq_pulse::SweepResult::size;
+    let _ = cudaq_pulse::Target::controller_move_lines;
     let _ = cudaq_pulse::Target::gate_calibration;
     let _ = cudaq_pulse::Timing::exact;
     let _ = cudaq_pulse::TimingBreak::bounds_cycles;
@@ -549,6 +550,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::t2_times;
     let _ = cudaq_pulse::system::QuantumSystem::thermal_populations;
     let _ = cudaq_pulse::system::QuantumSystem::transition_frequencies_hz;
+    let _: fn(_, usize, Vec<cudaq_pulse::controller::CouplingLine>) -> _ =
+        cudaq_pulse::system::QuantumSystem::with_controller_coupling_lines;
     let _ = cudaq_pulse::system::QuantumSystem::zones;
     let _ = cudaq_pulse::system::QuditHandle::carrier;
     let _ = cudaq_pulse::system::QuditHandle::carrier_kind;
