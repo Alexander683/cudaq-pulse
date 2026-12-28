@@ -17,6 +17,7 @@
 #include "Handle.h"
 #include "Loader.h"
 #include "Lowering.h"
+#include "MainFunction.h"
 #include "Module.h"
 #include "Packed.h"
 #include "PassPipeline.h"
@@ -1427,9 +1428,11 @@ static cqp_status scheduleModule(cqp_module module,
     std::lock_guard guard(handle.mutex);
     handle.clearCachedModuleState();
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
-    if (handle.decoded.kernelCalls ||
-        (main && main->hasAttr("pulse.loaded_entry"))) {
+    auto hasLoadedEntry = [&] {
+      auto main = mainFunction(ir);
+      return main && main->hasAttr("pulse.loaded_entry");
+    };
+    if (handle.decoded.kernelCalls || hasLoadedEntry()) {
       scheduleDefinitions(handle, opts, placed);
       return;
     }
@@ -2344,7 +2347,7 @@ cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
     auto &handle = require(module, "module");
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(ir);
     if (!main || !main.getBody().hasOneBlock() ||
         !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
         pulse::saysCouplingLines(ir))
@@ -2382,7 +2385,7 @@ cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
       return;
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(ir);
     if (!handle.scheduledIrVerified || !main || !main.getBody().hasOneBlock() ||
         main.getNumArguments() ||
         !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
