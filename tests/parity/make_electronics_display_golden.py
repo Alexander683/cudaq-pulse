@@ -9,7 +9,7 @@ from pathlib import Path
 from cudaq_pulse import electronics as e
 
 
-def run():
+def display_fixture():
     reference = e.Reference(0.125)
     sequencer = e.Sequencer(1, reference, issue_cycles=4)
     freestanding = e.Sequencer(1e16)
@@ -48,6 +48,7 @@ def run():
         "Wire with alternative endpoints": e.Wire(discriminator, output),
         "Cable": cable,
         "Attenuator": attenuator,
+        "Attenuator with band": e.Attenuator(3, band_hz=(1e9, 6e9)),
         "Amplifier": amplifier,
         "Stage": stage,
         "Stage with band": bounded_stage,
@@ -64,8 +65,12 @@ def run():
         "Return line": e.Line(element.readout, amplifier, read),
     }
     lines = {name: str(value) for name, value in cases.items()}
+    return lines
+
+
+def run():
     Path(__file__).with_name("electronics_display.json").write_text(
-        json.dumps(lines, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 

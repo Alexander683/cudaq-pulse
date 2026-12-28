@@ -18,13 +18,13 @@ use std::{
 const PULSE_SHAPE_FIX: &str = "give finite pulse parameters or a published gate amplitude";
 
 #[derive(serde::Deserialize)]
-struct FrameFrequencies {
+struct CarrierFrequencies {
     registered: BTreeMap<String, Vec<f64>>,
 }
 
 pub(super) struct RegisteredTarget {
     pub target: &'static str,
-    pub frame_frequencies: &'static [f64],
+    pub carrier_frequencies: &'static [f64],
     pub description: &'static Value,
 }
 
@@ -65,16 +65,16 @@ pub(super) fn registered(name: &str) -> Option<RegisteredTarget> {
         )),
         _ => return None,
     };
-    static FRAMES: LazyLock<FrameFrequencies> = LazyLock::new(|| {
+    static FREQUENCIES: LazyLock<CarrierFrequencies> = LazyLock::new(|| {
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/parity/systems/frame_frequencies.json"
         )))
-        .expect("the published preset frame-frequency data is valid")
+        .expect("the published preset carrier-frequency data is valid")
     });
     Some(RegisteredTarget {
         target,
-        frame_frequencies: FRAMES.registered.get(name)?.as_slice(),
+        carrier_frequencies: FREQUENCIES.registered.get(name)?.as_slice(),
         description: REGISTERED_DESCRIPTIONS.get(name)?,
     })
 }
@@ -105,6 +105,7 @@ fn fail(path: &str, message: &str) -> SystemError {
         path: path.into(),
         kind: ProblemKind::Invalid,
         message: message.into(),
+        value: None,
         fix: None,
     }])
 }
@@ -904,7 +905,7 @@ fn drag(q: &PhysicalQudit, name: &str, at: [usize; 2]) -> Result<Option<Drag>, S
 
 fn gate_rows(system: &QuantumSystem) -> Result<Vec<Value>, SystemError> {
     let mut rows = Vec::new();
-    for (id, qudit) in &system.qudits {
+    for (id, qudit) in system.qudits() {
         let mut transitions = BTreeSet::from([[0, 1]]);
         transitions.extend(qudit.calibrations.iter().filter_map(|c| c.transition));
         for gate in ["readout", "s", "t", "x", "x90", "y", "y90", "z"] {
@@ -1021,8 +1022,7 @@ pub(super) fn registered_measurements(
             };
             qudit
                 .as_i64()
-                .and_then(|id| system.qudit(id))
-                .is_none_or(|physical| !source.calibration.replaces_tuning(&physical.label))
+                .is_none_or(|id| !source.tunings.contains_key(&id))
         });
         for line in measured_couplings(system) {
             if !lines
@@ -1057,12 +1057,9 @@ pub(super) fn registered_measurements(
 }
 
 fn measured_couplings(system: &QuantumSystem) -> Vec<Value> {
-    let calibration = system.measurement_calibration();
     let mut reached = BTreeSet::new();
-    for (&qudit, physical) in &system.qudits {
-        if system.tuning_curves.qudits.contains_key(&qudit)
-            || calibration.is_some_and(|calibration| calibration.has_flux_qudit(&physical.label))
-        {
+    for &qudit in system.qudits().keys() {
+        if system.has_qudit_tuning(qudit) {
             reached.insert(vec![qudit]);
         }
     }
@@ -1105,15 +1102,7 @@ fn coupling_lines(system: &QuantumSystem, controls: &Value) -> Result<Vec<Value>
             let line = line.map_err(|error| fail(&path, &error.to_string()))?;
             let options = line.options();
             let reached = match line.qudits() {
-                [qudit] => {
-                    system.tuning_curves.qudits.contains_key(qudit)
-                        || system
-                            .measurement_calibration()
-                            .zip(system.qudit(*qudit))
-                            .is_some_and(|(calibration, physical)| {
-                                calibration.has_flux_qudit(&physical.label)
-                            })
-                }
+                [qudit] => system.has_qudit_tuning(*qudit),
                 [a, b] => system.coupling_control(*a, *b).is_some(),
                 _ => false,
             };
@@ -1261,6 +1250,19 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
         }
     }
     let coupling = coupling_lines(system, &control)?;
+    let move_lines: Vec<_> = system
+        .authored_move_lines()
+        .enumerate()
+        .map(|(index, (controller, line))| {
+            // The target/1 flag marks rules that must be attached after reading the file.
+            json!({
+                "index": index,
+                "name": line.name(),
+                "controller": controller,
+                "requires_python_rules": true,
+            })
+        })
+        .collect();
     let clock = BigRational::from_float(system.clock_ghz)
         .ok_or_else(|| fail("clock_ghz", "invalid program clock"))?;
     let mut target = json!({
@@ -1283,7 +1285,7 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
         "calibration_definitions": system.definitions,
         "gate_calibrations": gate_rows(system)?,
         "coupling_lines": coupling,
-        "move_lines": [],
+        "move_lines": move_lines,
         "derived_numeric": {
             "qudit_frequencies_hz": derived_frequencies,
             "readout_frequencies_hz": derived_readouts,

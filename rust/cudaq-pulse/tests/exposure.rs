@@ -4,17 +4,172 @@
 use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
-    IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target,
-    compile,
+    BuildResult, CompileOptions, ErrorCode, ErrorKind, IdleAlign, IdleFill, IdleReplacement,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions,
+    Schedule, Scheduled, Target, compile, compile_for_idle,
     exposure::{CoherenceTimes, Exposure},
     kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
 };
 use serde::Deserialize;
 
+#[test]
+fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
+    use cudaq_pulse::{
+        CouplingPump,
+        system::{cat_chain, pump_fill},
+    };
+    use serde_json::Value;
+
+    #[kernel]
+    fn host(busy: bool, continuing: bool) -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let other = qudit(2)?;
+        let mut storage_line = drive_line(&storage)?;
+        let mut other_line = drive_line(&other)?;
+        if continuing {
+            let mut coupling = coupling_line(&[storage, buffer])?;
+            let pump = CouplingPump {
+                frequency_hz: 1e9,
+                followers: [(0, 2), (1, -1)],
+            };
+            let tone = coupling_tone(&coupling, pump)?;
+            sync(&mut storage_line, &mut coupling)?;
+            drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
+            shift_phase(tone, 0.25)?;
+            sync(&mut storage_line, &mut coupling)?;
+        }
+        if busy {
+            let mut buffer_line = drive_line(&buffer)?;
+            sync(&mut storage_line, &mut other_line, &mut buffer_line)?;
+            drive(&mut buffer_line, square(32, 0.2)?)?;
+        } else {
+            sync(&mut storage_line, &mut other_line)?;
+        }
+        drive(&mut other_line, square(64, 0.1)?)?;
+        sync(&mut storage_line, &mut other_line)?;
+        if continuing {
+            let mut coupling = coupling_line(&[storage, buffer])?;
+            let pump = CouplingPump {
+                frequency_hz: 1e9,
+                followers: [(0, 2), (1, -1)],
+            };
+            let tone = coupling_tone(&coupling, pump)?;
+            sync(&mut storage_line, &mut coupling)?;
+            drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
+            sync(&mut storage_line, &mut coupling)?;
+        }
+        Ok(())
+    }
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/cat_pump_idle.json")).unwrap();
+    let system = cat_chain(2).unwrap();
+    let target = system.target().unwrap();
+    let fill = pump_fill(&system, 1.0).unwrap();
+    let rule = IdleReplacement {
+        threshold_cycles: 16,
+        qudits: Some(&[0]),
+        leading: true,
+        trailing: true,
+        fill: Some(fill.as_ref()),
+        ..IdleReplacement::default()
+    };
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+    for (name, busy, continuing) in [
+        ("new_resources", false, false),
+        ("busy_buffer", true, false),
+        ("continued_tone", false, true),
+    ] {
+        let kernel = host(&target, busy, continuing).unwrap();
+        let scheduled = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let result = scheduled.replace_idle(&target, &rule).unwrap();
+        let expected = &fixture[name];
+        let windows: Vec<_> = result
+            .windows
+            .iter()
+            .map(|window| {
+                (
+                    window.interval.start_cycles,
+                    window.interval.end_cycles,
+                    window.status == IdleWindowStatus::Filled,
+                )
+            })
+            .collect();
+        assert_eq!(serde_json::json!(windows), expected["windows"], "{name}");
+        if busy {
+            assert_eq!(
+                result.windows[0].status,
+                IdleWindowStatus::OtherCarrierBusy(1)
+            );
+        }
+        assert_eq!(
+            result.schedule.duration_cycles().unwrap(),
+            scheduled.duration_cycles().unwrap()
+        );
+        let detail = result.schedule.detail().unwrap();
+        let mut drives: Vec<Value> = detail
+            .pulses
+            .iter()
+            .filter(|pulse| pulse.kind == PulseKind::Drive)
+            .map(|pulse| {
+                let line = &detail.lines[pulse.line.unwrap()];
+                let waveform = pulse.waveform(&detail).unwrap();
+                let amplitude = waveform.params.as_ref().unwrap()["amplitude"]
+                    .as_ref()
+                    .unwrap();
+                let cudaq_pulse::export::Expression::Scalar(amplitude) = amplitude else {
+                    panic!("the fill retained a symbolic pump amplitude");
+                };
+                let amplitude = match amplitude {
+                    cudaq_pulse::export::Scalar::Float(value) => *value,
+                    cudaq_pulse::export::Scalar::Int(value) => *value as f64,
+                    cudaq_pulse::export::Scalar::Bool(_) => {
+                        panic!("a pump amplitude must be numeric")
+                    }
+                };
+                serde_json::json!([
+                    pulse.start_cycles,
+                    pulse.duration_cycles,
+                    line.role,
+                    pulse.phase_rad,
+                    amplitude,
+                ])
+            })
+            .collect();
+        drives.sort_by(|a, b| {
+            a[0].as_i64()
+                .cmp(&b[0].as_i64())
+                .then_with(|| a[1].as_i64().cmp(&b[1].as_i64()))
+                .then_with(|| a[2].as_str().cmp(&b[2].as_str()))
+                .then_with(|| a[4].as_f64().unwrap().total_cmp(&b[4].as_f64().unwrap()))
+        });
+        let reference = expected["drives"].as_array().unwrap();
+        assert_eq!(drives.len(), reference.len(), "{name}");
+        for (actual, expected) in drives.iter().zip(reference) {
+            assert_eq!(
+                &actual.as_array().unwrap()[..3],
+                &expected.as_array().unwrap()[..3],
+                "{name}"
+            );
+            for field in [3, 4] {
+                let difference =
+                    actual[field].as_f64().unwrap() - expected[field].as_f64().unwrap();
+                assert!(
+                    difference.abs() <= 1e-12,
+                    "{name}: {actual} versus {expected}"
+                );
+            }
+        }
+    }
+}
+
 #[kernel]
-fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
+fn reset_host(idle: i64, hold_readout: bool, sync_readout_inside: bool) -> BuildResult<()> {
     let q = qudit(0)?;
     let mut d = drive_line(&q)?;
     let mut busy = drive_line(&qudit(1)?)?;
@@ -23,7 +178,14 @@ fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
     if hold_readout {
         let mut probe = readout_line(&q)?;
         sync(&mut d, &mut busy, &mut probe)?;
-        drive(&mut busy, square(idle, 0.01)?)?;
+        if sync_readout_inside {
+            let first = idle / 2;
+            drive(&mut busy, square(first, 0.01)?)?;
+            sync(&mut busy, &mut probe)?;
+            drive(&mut busy, square(idle - first, 0.01)?)?;
+        } else {
+            drive(&mut busy, square(idle, 0.01)?)?;
+        }
         sync(&mut d, &mut busy, &mut probe)?;
         drive(&mut d, square(40, 0.05)?)?;
         sync(&mut d, &mut probe)?;
@@ -51,16 +213,61 @@ fn active_reset(carrier: i64, _duration: i64) -> BuildResult<()> {
     Ok(())
 }
 
+#[kernel]
+fn reset_host_authored_fetch(early: bool, late: bool) -> BuildResult<()> {
+    let q = runtime_qudit(0)?;
+    let mut line = drive_line(&q)?;
+    let mut busy = drive_line(&runtime_qudit(1)?)?;
+    if early {
+        let _unused = readout_line(&q)?;
+    }
+    drive(&mut line, square(40, 0.1)?)?;
+    drive(&mut busy, square(40, 0.1)?)?;
+    sync(&mut line, &mut busy)?;
+    drive(&mut busy, square(2000, 0.01)?)?;
+    sync(&mut line, &mut busy)?;
+    drive(&mut line, square(40, 0.05)?)?;
+    if late {
+        let mut probe = readout_line(&q)?;
+        sync(&mut line, &mut probe)?;
+        readout(&mut probe, square(200, 0.05)?)?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct ActiveResetReference {
+    filled_window: ActiveResetWindow,
+    short_window: ActiveResetWindow,
+    busy_readout_window: ActiveResetWindow,
     pulses: Vec<(String, i64, i64, i64)>,
     branches: Vec<(Vec<i64>, f64)>,
 }
 
+#[derive(Deserialize)]
+struct ActiveResetWindow {
+    qudit: i64,
+    start_cycles: i64,
+    end_cycles: i64,
+    filled: bool,
+}
+
+impl ActiveResetWindow {
+    fn assert_matches(&self, window: &IdleWindow) {
+        assert_eq!(window.interval.qudit, self.qudit);
+        assert_eq!(window.interval.start_cycles, self.start_cycles);
+        assert_eq!(window.interval.end_cycles, self.end_cycles);
+        assert_eq!(window.status == IdleWindowStatus::Filled, self.filled);
+    }
+}
+
+fn active_reset_reference() -> ActiveResetReference {
+    serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap()
+}
+
 #[test]
 fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
-    let expected: ActiveResetReference =
-        serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap();
+    let expected = active_reset_reference();
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -69,7 +276,7 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    let kernel = reset_host(&target, 2000, true).unwrap();
+    let kernel = reset_host(&target, 2000, true, false).unwrap();
     let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
     let outcome = plain
         .replace_idle(
@@ -83,8 +290,15 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
             },
         )
         .unwrap();
-    assert_eq!(outcome.windows[0].status, IdleWindowStatus::Filled);
-    assert_eq!(outcome.windows[0].fill_start_cycles, Some(40));
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected one held-readout idle window");
+    };
+    expected.filled_window.assert_matches(window);
+    assert_eq!(window.status, IdleWindowStatus::Filled);
+    assert_eq!(
+        window.fill_start_cycles,
+        Some(expected.filled_window.start_cycles)
+    );
     let filled = outcome.schedule;
     assert_eq!(
         filled.duration_cycles().unwrap(),
@@ -152,6 +366,7 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
 
 #[test]
 fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
+    let expected = active_reset_reference();
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -160,12 +375,36 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    for (span, held, status) in [
-        (120, true, IdleWindowStatus::ReadoutDoesNotFit),
-        (2000, false, IdleWindowStatus::ReadoutUnavailable),
+    for (span, held, sync_inside, status, reference) in [
+        (
+            120,
+            true,
+            false,
+            IdleWindowStatus::ReadoutDoesNotFit,
+            Some(&expected.short_window),
+        ),
+        (
+            2000,
+            true,
+            true,
+            IdleWindowStatus::ReadoutUnavailable,
+            Some(&expected.busy_readout_window),
+        ),
+        (
+            2000,
+            false, // The host does not acquire the readout line.
+            false,
+            IdleWindowStatus::ReadoutUnavailable,
+            None,
+        ),
     ] {
-        let kernel = reset_host(&target, span, held).unwrap();
-        let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let kernel = reset_host(&target, span, held, sync_inside).unwrap();
+        let compiled = if held {
+            compile_for_idle(&kernel, &options).unwrap()
+        } else {
+            compile(&kernel, &options).unwrap()
+        };
+        let plain = compiled.lower(&[]).unwrap();
         let outcome = plain
             .replace_idle(
                 &target,
@@ -178,9 +417,65 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
                 },
             )
             .unwrap();
-        assert_eq!(outcome.windows[0].status, status);
+        let [window] = outcome.windows.as_slice() else {
+            panic!("expected one unfilled idle window");
+        };
+        if let Some(reference) = reference {
+            reference.assert_matches(window);
+        }
+        assert_eq!(window.status, status);
+        assert_eq!(window.fill_start_cycles, None);
         assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
     }
+}
+
+#[test]
+fn authored_idle_fetch_diagnostics_distinguish_absent_late_and_unused_lines() {
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let rule = IdleReplacement {
+        threshold_cycles: 100,
+        qudits: Some(&[0]),
+        align: IdleAlign::Start,
+        fill: Some(&active_reset),
+        ..Default::default()
+    };
+    for (early, late) in [(false, false), (false, true)] {
+        let kernel = reset_host_authored_fetch(&target, early, late).unwrap();
+        let plain = compile_for_idle(&kernel, &options)
+            .unwrap()
+            .lower_placed(&[], &[0, 1])
+            .unwrap();
+        let Err(IdleReplacementError::Compile(error)) = plain.replace_idle(&target, &rule) else {
+            panic!("expected an authored readout fetch error, late = {late}");
+        };
+        assert_eq!(error.kind(), ErrorKind::Compilation);
+        assert_eq!(error.error_code(), Some(ErrorCode::UnsupportedConstruct));
+        assert!(error.location().is_some());
+        assert!(error.to_string().starts_with(
+            "idle replacement: fill active_reset() fetches a readout line the kernel does not hold \
+             (fetch the qudit's readout line in the kernel, before the window)"
+        ));
+    }
+
+    let kernel = reset_host_authored_fetch(&target, true, false).unwrap();
+    let plain = compile_for_idle(&kernel, &options)
+        .unwrap()
+        .lower_placed(&[], &[0, 1])
+        .unwrap();
+    let outcome = plain.replace_idle(&target, &rule).unwrap();
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected one unfilled idle window");
+    };
+    assert_eq!(window.status, IdleWindowStatus::ReadoutUnavailable);
+    assert_eq!(window.fill_start_cycles, None);
+    assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
 }
 
 #[derive(Deserialize)]
@@ -193,21 +488,24 @@ struct Case {
 }
 
 #[test]
-fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
+fn a_centered_idle_fill_keeps_authored_drives_in_place() {
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
     #[kernel]
-    fn idle_wait() -> BuildResult<()> {
-        let q = qudit(0)?;
-        let mut line = drive_line(&q)?;
+    fn idle_between_syncs() -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut neighbour = drive_line(&qudit(1)?)?;
         let pulse = square(20, 0.25)?;
         drive(&mut line, pulse)?;
-        wait(&mut line, 40)?;
+        drive(&mut neighbour, pulse)?;
+        sync(&mut line, &mut neighbour)?;
+        drive(&mut neighbour, square(40, 0.25)?)?;
+        sync(&mut line, &mut neighbour)?;
         drive(&mut line, pulse)
     }
-    let kernel = idle_wait(&target).unwrap();
+    let kernel = idle_between_syncs(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -240,6 +538,7 @@ fn a_centered_idle_fill_splits_an_explicit_wait_without_moving_drives() {
             .unwrap()
             .pulses
             .iter()
+            .filter(|pulse| pulse.qudit == Some(0))
             .map(|pulse| pulse.start_cycles.unwrap())
             .collect::<Vec<_>>()
     };
@@ -318,6 +617,7 @@ struct IdleSyncCase {
     threshold: i64,
     enabled: bool,
     windows: Vec<(i64, i64, String)>,
+    display: Vec<String>,
     pulses: Vec<(i64, i64, i64)>,
 }
 
@@ -532,6 +832,109 @@ fn idle_fill_on_a_second_drive_matches_python_and_preserves_busy_lines() {
 }
 
 #[test]
+fn idle_windows_report_the_rust_site_that_ends_them() {
+    #[kernel]
+    fn idle_before_sync() {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut other = drive_line(&qudit(1)?)?;
+        drive(&mut line, square(40, 0.1)?)?;
+        drive(&mut other, square(40, 0.1)?)?;
+        sync(&mut line, &mut other)?;
+        drive(&mut other, square(80, 0.1)?)?;
+        sync(&mut line, &mut other)?;
+        drive(&mut line, square(40, 0.2)?)?;
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = idle_before_sync(&target).unwrap();
+    let options = CompileOptions::default();
+    let authored = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+    let annotated = compile_for_idle(&kernel, &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let rule = IdleReplacement {
+        threshold_cycles: 80,
+        qudits: Some(&[0]),
+        ..Default::default()
+    };
+    let original = authored.replace_idle(&target, &rule).unwrap();
+    let reported = annotated.replace_idle(&target, &rule).unwrap();
+    assert_eq!(original.windows.len(), 1);
+    assert_eq!(reported.windows.len(), 1);
+    let window = reported.windows[0];
+    assert_eq!(window.interval, original.windows[0].interval);
+    assert_eq!(window.cycles(), 80);
+    assert_eq!(window.status, original.windows[0].status);
+    let before = window.before.unwrap();
+    assert_eq!(before.operation, "sync");
+    let location = before.location.expect("source location for authored sync");
+    assert!(location.file().ends_with("exposure.rs"), "{location}");
+    let boundary = format!("sync() at line {} of idle_before_sync()", location.line());
+    assert_eq!(before.to_string(), boundary);
+    assert_eq!(window.rounds(), 1);
+    assert_eq!(window.result(), "not filled: the rule has no fill");
+    let width = boundary.len();
+    assert_eq!(
+        reported.window_report().to_string(),
+        format!(
+            "qudit  start  end  cycles  rounds  {:<width$}  result\n    0     40  120      80       1  {boundary}  not filled: the rule has no fill",
+            "before",
+        )
+    );
+    assert!(original.windows[0].before.unwrap().location.is_none());
+    assert_eq!(
+        drive_times(&reported.schedule),
+        drive_times(&original.schedule)
+    );
+}
+
+#[test]
+fn retained_idle_windows_report_every_round_without_expansion() {
+    #[kernel]
+    fn handed(trips: i64) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut other = drive_line(&qudit(1)?)?;
+        repeat(0..trips, LoopMode::Recorded, {
+            drive(&mut line, square(40, 0.1)?)?;
+            sync(&mut line, &mut other)?;
+            drive(&mut other, square(80, 0.2)?)?;
+            sync(&mut line, &mut other)?;
+        })?;
+        drive(&mut line, square(40, 0.2)?)?;
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let policy = CompileOptions::default();
+    let rule = IdleReplacement {
+        threshold_cycles: 80,
+        qudits: Some(&[0]),
+        ..Default::default()
+    };
+    for trips in [3, 1_000, 1_000_000_000] {
+        let compiled = compile_for_idle(&handed(&target, trips).unwrap(), &policy).unwrap();
+        let schedule = compiled.lower(&[]).unwrap();
+        let report = schedule.replace_idle(&target, &rule).unwrap();
+        let [window] = report.windows.as_slice() else {
+            panic!("expected one repeated window: {:?}", report.windows);
+        };
+        assert_eq!(window.interval.start_cycles, 40);
+        assert_eq!(window.interval.end_cycles, 120);
+        assert_eq!(window.rounds(), trips as usize);
+        assert_eq!(window.before.unwrap().operation, "sync");
+        assert!(window.before.unwrap().location.is_some());
+        assert_eq!(window.result(), "not filled: the rule has no fill");
+        assert_eq!(schedule.duration_cycles().unwrap(), 120 * trips + 40);
+    }
+}
+
+#[test]
 fn idle_sync_windows_and_statuses_match_python() {
     let fixture: IdleFixture =
         serde_json::from_str(include_str!("../../../tests/parity/idle_replacement.json")).unwrap();
@@ -540,14 +943,14 @@ fn idle_sync_windows_and_statuses_match_python() {
     ))
     .unwrap();
     #[kernel]
-    fn drive_fill(carrier: i64, _window: i64) -> BuildResult<()> {
+    fn early(carrier: i64, _window: i64) -> BuildResult<()> {
         let qudit = qudit(carrier)?;
         let mut line = drive_line(&qudit)?;
         let pulse = square(40, 0.2)?;
         drive(&mut line, pulse)
     }
     #[kernel]
-    fn wait_fill(carrier: i64, duration: i64) -> BuildResult<()> {
+    fn wait_only(carrier: i64, duration: i64) -> BuildResult<()> {
         let qudit = qudit(carrier)?;
         let mut line = drive_line(&qudit)?;
         wait(&mut line, duration)
@@ -591,8 +994,8 @@ fn idle_sync_windows_and_statuses_match_python() {
                     leading: leading && case.enabled,
                     trailing: trailing && case.enabled,
                     fill: match case.fill.as_str() {
-                        "drive" => Some(&drive_fill),
-                        "wait" => Some(&wait_fill),
+                        "drive" => Some(&early),
+                        "wait" => Some(&wait_only),
                         "none" => None,
                         fill => panic!("unexpected fill {fill}"),
                     },
@@ -601,6 +1004,14 @@ fn idle_sync_windows_and_statuses_match_python() {
             )
             .unwrap();
         assert_eq!(filled.windows.len(), case.windows.len());
+        assert_eq!(
+            filled
+                .windows
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            case.display
+        );
         for (window, (start, end, result)) in filled.windows.iter().zip(&case.windows) {
             let status = if result.starts_with("filled by") {
                 IdleWindowStatus::Filled
@@ -618,6 +1029,7 @@ fn idle_sync_windows_and_statuses_match_python() {
             assert_eq!(window.interval.start_cycles, *start);
             assert_eq!(window.interval.end_cycles, *end);
             assert_eq!(window.status, status);
+            assert_eq!(&window.result(), result);
         }
         assert_eq!(drive_times(&filled.schedule), case.pulses);
         assert_eq!(
@@ -741,4 +1153,13 @@ fn scheduled_exposure_reads_the_current_compiled_module() {
             .unwrap()
             .is_empty()
     );
+    let rule = IdleReplacement {
+        threshold_cycles: 40,
+        leading: true,
+        trailing: true,
+        ..Default::default()
+    };
+    let outcome = scheduled.replace_idle(&target, &rule).unwrap();
+    assert!(outcome.windows.is_empty(), "{:?}", outcome.windows);
+    assert_eq!(outcome.window_report().to_string(), "no idle windows");
 }
