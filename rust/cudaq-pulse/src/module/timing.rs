@@ -6,7 +6,7 @@ use std::mem;
 use cudaq_pulse_sys as sys;
 
 use super::{Buffer, Module, check_status};
-use crate::{Error, Scheduled};
+use crate::{Error, ErrorKind, Scheduled};
 
 mod display;
 
@@ -42,7 +42,17 @@ impl Timing {
             .unwrap_or(0)
     }
 
-    pub(crate) fn latest_end_cycles(&self, scheduled: i64) -> Result<Option<i64>, Error> {
+    /// The latest possible end in cycles, using the duration of the program
+    /// that produced this report as the minimum end. An unbounded break
+    /// yields `None`.
+    pub fn latest_end_cycles(&self, program: &Scheduled) -> Result<Option<i64>, Error> {
+        self.latest_end_from_scheduled_cycles(program.duration_cycles()?)
+    }
+
+    pub(crate) fn latest_end_from_scheduled_cycles(
+        &self,
+        scheduled: i64,
+    ) -> Result<Option<i64>, Error> {
         let mut ends: Vec<_> = self
             .lines
             .iter()
@@ -299,6 +309,22 @@ impl Module {
         // SAFETY: self owns the module and cycles is a writable output.
         check_status(unsafe { sys::cqp_module_duration_cycles(self.raw.as_ptr(), &mut cycles) })?;
         nonnegative(cycles).ok_or_else(|| invalid("read program duration", "negative cycle count"))
+    }
+
+    /// Return the latest scheduled end, or `None` when an event or retained
+    /// call has unknown timing. Other errors from the duration walk propagate.
+    pub fn scheduled_duration_cycles(&self) -> Result<Option<i64>, Error> {
+        match self.duration_cycles() {
+            Ok(cycles) => Ok(Some(cycles)),
+            Err(Error::Native(error))
+                if error.kind() == ErrorKind::InvalidValue
+                    && error.message.as_deref()
+                        == Some("program duration requires a concrete schedule") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Read each scheduled acquisition once, including its surrounding loops.

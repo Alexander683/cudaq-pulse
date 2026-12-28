@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Regenerate the checked-in Rust bindings to the CUDA-Q Pulse C ABI."""
+"""Regenerate the Rust C ABI bindings or check their native layouts."""
 
 from __future__ import annotations
 
 import argparse
+import difflib
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +23,8 @@ HEADER = ROOT / "core/capi/include/cudaq-pulse-c/cudaq_pulse.h"
 BINDINGS = RUST / "cudaq-pulse-sys/src/bindings.rs"
 COUNTED = BINDINGS.with_name("counted.rs")
 BINDGEN_VERSION = "0.72.1"
+# Bindgen appends an underscore when a C field is a Rust keyword.
+C_FIELD_NAMES = {("cqp_detail_expression", "type_"): "type"}
 LICENSE = """\
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
@@ -79,11 +85,123 @@ def counted_bindings(bindings: str) -> str:
     )
 
 
+def layout_fields(bindings: str) -> dict[str, list[str]]:
+    structs = re.findall(r"^pub struct (cqp_\w+) \{\n(.*?)^\}$", bindings, re.M | re.S)
+    layouts = {}
+    for name, body in structs:
+        # Bindgen emits zero-sized placeholders for incomplete C handle types.
+        if body.strip() == "_unused: [u8; 0],":
+            continue
+        fields = re.findall(r"^    pub (\w+):", body, re.M)
+        if not fields:
+            raise ValueError(f"no public fields found for {name} in {BINDINGS.name}")
+        layouts[name] = fields
+    if not layouts:
+        raise ValueError(f"no concrete C ABI records found in {BINDINGS.name}")
+    return layouts
+
+
+def layout_sources(layouts: dict[str, list[str]]) -> tuple[str, str]:
+    c = [
+        "#include <cudaq-pulse-c/cudaq_pulse.h>",
+        "#include <stddef.h>",
+        "#include <stdio.h>",
+        "int main(void) {",
+    ]
+    rust = [
+        "#[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]",
+        f"#[path = {json.dumps(str(BINDINGS), ensure_ascii=False)}]",
+        "mod bindings;",
+        "use std::mem::{align_of, offset_of, size_of};",
+        "fn field_size<S, T>(_: fn(&S) -> &T) -> usize { size_of::<T>() }",
+        "fn main() {",
+    ]
+    for name, fields in layouts.items():
+        c.append(f'  printf("{name} size=%zu align=%zu\\n", sizeof({name}), _Alignof({name}));')
+        rust.append(
+            f'    println!("{name} size={{}} align={{}}", '
+            f"size_of::<bindings::{name}>(), align_of::<bindings::{name}>());"
+        )
+        for field in fields:
+            c_field = C_FIELD_NAMES.get((name, field), field)
+            c.append(
+                f'  printf("{name}.{field} offset=%zu size=%zu\\n", '
+                f"offsetof({name}, {c_field}), sizeof((({name} *)0)->{c_field}));"
+            )
+            rust.append(
+                f'    println!("{name}.{field} offset={{}} size={{}}", '
+                f"offset_of!(bindings::{name}, {field}), "
+                f"field_size(|value: &bindings::{name}| &value.{field}));"
+            )
+    c.extend(("  return 0;", "}"))
+    rust.append("}")
+    return "\n".join(c) + "\n", "\n".join(rust) + "\n"
+
+
+def check_layouts() -> None:
+    layouts = layout_fields(BINDINGS.read_text(encoding="utf-8"))
+    c_source, rust_source = layout_sources(layouts)
+    with tempfile.TemporaryDirectory(prefix="cqp-abi-layout-") as work:
+        temp = Path(work)
+        c_file, rust_file = temp / "layout.c", temp / "layout.rs"
+        c_file.write_text(c_source, encoding="utf-8")
+        rust_file.write_text(rust_source, encoding="utf-8")
+        c_probe, rust_probe = temp / "layout-c", temp / "layout-rust"
+        subprocess.run(
+            [
+                *shlex.split(os.environ.get("CC") or "cc"),
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic",
+                "-I",
+                str(HEADER.parent.parent),
+                str(c_file),
+                "-o",
+                str(c_probe),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                os.environ.get("RUSTC") or "rustc",
+                "--edition=2024",
+                "-Dwarnings",
+                str(rust_file),
+                "-o",
+                str(rust_probe),
+            ],
+            cwd=RUST,
+            check=True,
+        )
+        c_layout = subprocess.check_output([str(c_probe)], text=True)
+        rust_layout = subprocess.check_output([str(rust_probe)], text=True)
+    if c_layout != rust_layout:
+        diff = difflib.unified_diff(
+            c_layout.splitlines(keepends=True),
+            rust_layout.splitlines(keepends=True),
+            fromfile="C compiler",
+            tofile="Rust bindings",
+        )
+        raise ValueError("ABI layouts differ\n" + "".join(diff))
+    print(f"Compared {len(layouts)} C ABI structs and {sum(map(len, layouts.values()))} fields")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="compare without rewriting the file")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="compare without rewriting the file")
+    mode.add_argument(
+        "--check-layouts",
+        action="store_true",
+        help="compare checked-in Rust layouts with native C compiler layouts",
+    )
     args = parser.parse_args()
     try:
+        if args.check_layouts:
+            check_layouts()
+            return 0
         bindings = generate()
         for path, expected in ((BINDINGS, bindings), (COUNTED, counted_bindings(bindings))):
             if not args.check:
