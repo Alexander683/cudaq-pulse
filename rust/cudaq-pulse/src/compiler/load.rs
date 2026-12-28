@@ -223,7 +223,7 @@ fn load_program(
             bindings,
         }));
     }
-    Ok(program)
+    program.apply_instruction_limits()
 }
 
 fn load_entry(
@@ -521,7 +521,7 @@ impl LoadedRequest {
             placed.definitions.clone_from(&self.definitions);
         }
         program.loaded = Some(Arc::new(self));
-        Ok(program)
+        program.apply_instruction_limits()
     }
 }
 
@@ -713,7 +713,7 @@ impl Scheduled {
                 let mut rebound = self.clone();
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
-                return Ok(rebound);
+                return rebound.apply_instruction_limits();
             }
         }
         updated.reload(Arc::clone(&self.target))
@@ -873,7 +873,7 @@ impl Scheduled {
                 rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
-                return Ok(rebound);
+                return rebound.apply_instruction_limits();
             }
         }
         updated.reload(Arc::clone(&self.target))

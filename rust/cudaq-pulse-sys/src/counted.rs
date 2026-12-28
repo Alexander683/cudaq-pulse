@@ -343,6 +343,15 @@ counted_functions! {
         expected_uses: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_program_window(
+        module: cqp_module,
+        start_cycles: i64,
+        end_cycles: i64,
+        gap_phases: *const cqp_window_phase,
+        gap_phase_count: usize,
+        restart_ns: f64,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_definition_from_kernel(
         module: cqp_module,
         options: *const cqp_kernel_definition_options,
@@ -363,6 +372,11 @@ counted_functions! {
     pub fn cqp_module_acquisition_windows(
         module: cqp_module,
         out: *mut cqp_acquisition_window_table,
+    ) -> cqp_status;
+    pub fn cqp_module_window_tones(
+        module: cqp_module,
+        start_cycles: i64,
+        out: *mut cqp_window_tone_table,
     ) -> cqp_status;
     pub fn cqp_module_site_tree(module: cqp_module, out: *mut cqp_site_table) -> cqp_status;
     pub fn cqp_module_site_tree_with_tones(

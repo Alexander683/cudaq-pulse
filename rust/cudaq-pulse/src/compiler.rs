@@ -28,6 +28,7 @@ mod idle;
 mod load;
 mod schedule_usage;
 mod shot;
+mod split;
 mod static_cache;
 
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
@@ -39,6 +40,7 @@ pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
+pub(crate) use split::has_limits as has_instruction_limits;
 pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
 
 /// The native scheduling policy used to place the program's operations.
@@ -925,13 +927,14 @@ impl Scheduled {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ScheduleTarget {
     target: Target,
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
     program_qudits: ProgramQudits,
+    split_programs: Option<Arc<split::ProgramSplit>>,
 }
 
 impl ScheduleTarget {
@@ -953,6 +956,7 @@ impl ScheduleTarget {
             random_indices,
             timing_break_sources,
             program_qudits,
+            split_programs: None,
         })
     }
 }
@@ -1432,7 +1436,7 @@ impl CompiledKernel {
         controller: usize,
         backend: &B,
     ) -> Result<Scheduled, CompileError> {
-        let mut scheduled = self.lower_placed(arguments, carriers)?;
+        let mut scheduled = self.lower_placed_unchecked(arguments, carriers)?;
         if let Some(source) = &self.state.backend_timing_source {
             scheduled = backend_readiness::settle(scheduled, controller, backend, || {
                 self.prepare_backend_timing_source(source, arguments, carriers)
@@ -1445,12 +1449,13 @@ impl CompiledKernel {
                 )?;
             }
         }
-        if self.state.check_program_limits {
-            backend_limits::check(&scheduled, controller, backend)?;
-        }
         // Rebinding without the backend would bypass its timing and limit checks.
         scheduled.compiled_binding = None;
-        Ok(scheduled)
+        if self.state.check_program_limits {
+            Ok(scheduled.apply_backend_instruction_limits(controller, backend)?)
+        } else {
+            Ok(scheduled)
+        }
     }
 
     fn prepare_backend_timing_source(
@@ -1516,6 +1521,19 @@ impl CompiledKernel {
     /// arguments and schedule the call. Each slot must use a distinct carrier.
     /// Repeated calls reuse the native module.
     pub fn lower_placed(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+    ) -> Result<Scheduled, CompileError> {
+        if self.state.check_program_limits && self.state.target.target.has_instruction_limits() {
+            return Ok(self
+                .lower_placed_unchecked(arguments, carriers)?
+                .apply_instruction_limits()?);
+        }
+        self.lower_placed_unchecked(arguments, carriers)
+    }
+
+    fn lower_placed_unchecked(
         &self,
         arguments: &[Argument],
         carriers: &[i64],

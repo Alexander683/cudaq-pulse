@@ -86,6 +86,10 @@ pub(crate) struct ShotHardware {
 }
 
 impl ShotHardware {
+    pub(super) fn controller_shot(&self, index: usize) -> Option<&Shot> {
+        self.shots.get(index)?.as_ref()
+    }
+
     pub(crate) fn from_target(control: &Value, depletion_ns: &[f64]) -> Option<Self> {
         let count = control["controllers"].as_array().map_or(0, Vec::len);
         if count == 0 && depletion_ns.is_empty() {
@@ -211,7 +215,13 @@ impl Scheduled {
         }
         let timing = self.timing()?;
         let scheduled_end = self.duration_cycles()?;
-        let gaps = program_gaps(options.program_starts, scheduled_end, shots)?;
+        let gaps = match (options.program_starts, self.split_gap_ns()) {
+            (None, Some(gap)) if options.controller_shots.is_none() => {
+                float_time(gap)? * BigInt::from(self.program_starts().len() - 1)
+            }
+            (None, Some(_)) => program_gaps(Some(self.program_starts()), scheduled_end, shots)?,
+            (starts, _) => program_gaps(starts, scheduled_end, shots)?,
+        };
         let Some(latest) = timing.latest_end_cycles(scheduled_end)? else {
             let point = timing
                 .breaks
