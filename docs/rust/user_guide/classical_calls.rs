@@ -26,6 +26,9 @@ use cudaq_pulse::{
 use serde::Deserialize;
 use serde_json::json;
 
+#[path = "../../../examples/rust/src/native_wire_handler.rs"]
+mod native_wire_handler;
+
 #[derive(Deserialize)]
 struct TimeoutReference {
     clock_ghz: f64,
@@ -208,6 +211,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!((request.request_id, request.timestamp), (7, 0));
     assert_eq!(arguments, [Value::F64(vec![0.5])]);
     // [/docs:wire_request]
+
+    docs_snippets::region("native_handler");
+    let _native_parity = native_wire_handler::native_parity;
 
     // [docs:links]
     docs_snippets::region("links"); // docs:hide

@@ -33,9 +33,18 @@ public:
           // An op numbered for idle replacement reads as one with no
           // location, as the same op compiled without the rule does.
           mlir::Location where = diagnostic.getLocation();
-          if (auto site = mlir::dyn_cast<mlir::FileLineColLoc>(where);
-              site && site.getFilename().getValue() == "pulse.site")
-            where = mlir::UnknownLoc::get(where.getContext());
+          if (auto site = mlir::dyn_cast<mlir::FileLineColLoc>(where)) {
+            const auto name = site.getFilename().getValue();
+            if (name == kPackedTimingOrigin) {
+              if (packedTimingWord_ < 0)
+                packedTimingWord_ = static_cast<int64_t>(
+                    (static_cast<uint64_t>(site.getLine()) << 32) |
+                    site.getColumn());
+              where = mlir::UnknownLoc::get(where.getContext());
+            } else if (name == "pulse.site") {
+              where = mlir::UnknownLoc::get(where.getContext());
+            }
+          }
           os << "\n  " << where << ": " << diagnostic;
           for (mlir::Diagnostic &note : diagnostic.getNotes())
             os << "\n    note: " << note;
@@ -53,11 +62,14 @@ public:
     case pulse::Refusal::NotSimulated:
       throw Unsupported(pulse::kNoOperatorProgram);
     }
+    if (packedTimingWord_ >= 0)
+      throw PackedTimingError(what + messages_, packedTimingWord_);
     throw std::runtime_error(what + messages_);
   }
 
 private:
   std::string messages_;
+  int64_t packedTimingWord_ = -1;
   std::thread::id owner_;
   mlir::ScopedDiagnosticHandler handler_;
 };
