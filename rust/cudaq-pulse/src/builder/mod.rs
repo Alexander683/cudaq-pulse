@@ -37,6 +37,7 @@ mod definitions;
 mod gates;
 mod motion;
 mod numeric;
+#[cfg(feature = "macros")]
 pub(crate) use numeric::float_array_element_name;
 mod pulse;
 mod regions;

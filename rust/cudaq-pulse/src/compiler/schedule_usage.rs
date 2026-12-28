@@ -54,10 +54,11 @@ impl ConfiguredControllerLimitReport {
                 (violations, count)
             }
             Err(Error::Compilation {
-                error: NativeError {
-                    message: Some(violation),
-                    ..
-                },
+                error:
+                    NativeError {
+                        message: Some(violation),
+                        ..
+                    },
                 code: ErrorCode::ControllerLimit,
             }) => (vec![violation], 1),
             Err(Error::SummarizedControllerLimit {
