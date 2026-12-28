@@ -428,7 +428,7 @@ pub struct CacheInfo {
 struct SpecializationCache {
     // Least recently used first so a hit on the newest call reads the tail.
     calls: Vec<CachedCall>,
-    placed_source: Option<(Vec<i64>, Module)>,
+    placed_source: Option<(Arc<[i64]>, Module)>,
     // None until the native source has been checked.
     amplitude_argument: Option<Option<(usize, usize)>>,
     hits: usize,
@@ -1380,16 +1380,17 @@ impl CompiledKernel {
         if cache
             .placed_source
             .as_ref()
-            .is_none_or(|(previous, _)| previous.as_slice() != carriers)
+            .is_none_or(|(previous, _)| previous.as_ref() != carriers)
         {
             let placed = self.state.source.place_qudits(
                 carriers,
                 &slots.drive_frequencies_hz,
                 &slots.readout_frequencies_hz,
             )?;
-            cache.placed_source = Some((carriers.to_vec(), placed));
+            cache.placed_source = Some((Arc::from(carriers), placed));
         }
-        let (_, placed) = cache.placed_source.as_ref().expect("placed binding source");
+        let (placed_carriers, placed) =
+            cache.placed_source.as_ref().expect("placed binding source");
         let module = placed.bind_values(values)?;
         let callback_source = optimize_and_schedule(
             &module,
@@ -1402,7 +1403,7 @@ impl CompiledKernel {
         Ok(ConcreteSchedule {
             module: Arc::new(module),
             callback_source,
-            carriers: Some(Arc::from(carriers)),
+            carriers: Some(Arc::clone(placed_carriers)),
             shot_qudits: self.specialized_shot_qudits(carriers),
         })
     }
