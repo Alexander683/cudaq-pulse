@@ -109,6 +109,44 @@ static void check_concurrent_builds(void) {
   assert(pthread_mutex_destroy(&gate.mutex) == 0);
 }
 
+static void check_gpu_runtime_bounds(void) {
+  cqp_gpu_runtime runtime = NULL;
+  const char marker[] = "caller data";
+  const size_t prefix = offsetof(cqp_gpu_runtime_info, path);
+  cqp_gpu_runtime_info info = {
+      .size = prefix, .path = marker, .cuda_major = INT32_MIN};
+  cqp_gpu_runtime_options options = {
+      .size = sizeof(options),
+      .version = CQP_GPU_RUNTIME_OPTIONS_VERSION,
+      .library = "not-opened",
+      .dependency_count = 1,
+  };
+
+  assert(cqp_gpu_runtime_load(&options, NULL, &info) == CQP_ERR_INVALID_VALUE);
+  assert(cqp_gpu_runtime_load(&options, &runtime, NULL) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(cqp_gpu_runtime_load(&options, &runtime, &info) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(runtime == NULL && info.problem == CQP_GPU_RUNTIME_LOAD_FAILED);
+  assert(info.size == prefix && info.device_count == 0);
+  assert(info.path == marker && info.cuda_major == INT32_MIN);
+
+  info.size = prefix - 1;
+  assert(cqp_gpu_runtime_load(&options, &runtime, &info) == CQP_ERR_ABI);
+  assert(info.size == prefix - 1 && info.path == marker);
+
+  info.size = sizeof(info);
+  options.size = offsetof(cqp_gpu_runtime_options, expected_cudensitymat_abi);
+  assert(cqp_gpu_runtime_load(&options, &runtime, &info) == CQP_ERR_ABI);
+  assert(runtime == NULL && info.problem == CQP_GPU_RUNTIME_OK);
+  assert(info.path == NULL && info.cuda_major == 0);
+
+  cqp_gpu_runtime_free(runtime);
+  cqp_module_free(NULL);
+  cqp_buffer_free((cqp_buffer){0});
+  assert(cqp_last_error()->status == CQP_OK);
+}
+
 static void check_modules(void) {
   cqp_context context = NULL;
   cqp_module first = NULL, second = NULL, loaded = NULL;
@@ -1013,6 +1051,7 @@ static void check_idle_pump_carrier_and_line_identity(void) {
 int main(void) {
   check_modules();
   check_concurrent_builds();
+  check_gpu_runtime_bounds();
   check_simulation_stops();
   check_unclocked_alignment();
   check_instruction_detail();
