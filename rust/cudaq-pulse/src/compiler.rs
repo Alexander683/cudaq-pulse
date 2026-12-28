@@ -197,6 +197,13 @@ pub enum CompileError {
         /// Recorded Rust source location associated with the diagnostic.
         location: Option<&'static Location<'static>>,
     },
+    /// An authored operation cannot be compiled in its current context.
+    UnsupportedConstruct {
+        /// Explanation of the unsupported operation.
+        message: String,
+        /// The operation's location in the recorded Rust kernel.
+        location: &'static Location<'static>,
+    },
     /// Classical traffic or supplied static costs exceed controller limits.
     ControllerUsageLimit {
         /// Usage assessed for the rejected schedule, including numeric limit records.
@@ -255,6 +262,7 @@ impl CompileError {
     pub const fn location(&self) -> Option<&'static Location<'static>> {
         match self {
             Self::Native { location, .. } => *location,
+            Self::UnsupportedConstruct { location, .. } => Some(*location),
             _ => None,
         }
     }
@@ -281,6 +289,7 @@ impl CompileError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native { error, .. } => error.kind(),
+            Self::UnsupportedConstruct { .. } => ErrorKind::Compilation,
             Self::ControllerUsageLimit { .. } => ErrorKind::ControllerLimit,
             Self::ArgumentCount { .. }
             | Self::ArgumentType { .. }
@@ -297,6 +306,7 @@ impl CompileError {
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native { error, .. } => error.error_code(),
+            Self::UnsupportedConstruct { .. } => Some(ErrorCode::UnsupportedConstruct),
             Self::ControllerUsageLimit { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,
         }
@@ -314,6 +324,7 @@ impl fmt::Display for CompileError {
                 error,
                 location: None,
             } => error.fmt(f),
+            Self::UnsupportedConstruct { message, .. } => f.write_str(message),
             Self::ControllerUsageLimit { violations, .. } => f.write_str(&violations.join("\n")),
             Self::MissingClassicalCosts { functions } => write!(
                 f,
