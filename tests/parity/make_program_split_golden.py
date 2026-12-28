@@ -10,6 +10,7 @@ from cudaq_pulse._program_pieces import programs_at
 from cudaq_pulse.controller import Shot
 from cudaq_pulse.ops import drive, get_drive_line, square, wait
 from cudaq_pulse.quantum_systems import PhysicalQudit
+from cudaq_pulse.summary import summary
 
 TARGET = pulse.quantum_system(
     name="split",
@@ -58,6 +59,7 @@ def fixture():
         "starts": split.program_starts,
         "whole": drives(whole),
         "pieces": [drives(program) for program in split.programs],
+        "summary_programs": summary(split)["programs"],
         "gap_ns": float(split.shot_duration()) - float(whole.shot_duration()),
     }
 

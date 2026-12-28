@@ -68,5 +68,19 @@
       ]
     ]
   ],
+  "summary_programs": [
+    {
+      "start_cycles": 0,
+      "duration_cycles": 32
+    },
+    {
+      "start_cycles": 32,
+      "duration_cycles": 32
+    },
+    {
+      "start_cycles": 64,
+      "duration_cycles": 32
+    }
+  ],
   "gap_ns": 4000.0
 }

@@ -186,14 +186,14 @@ impl Scheduled {
         let duration_cycles = self.duration_cycles()?;
         let target = self.target();
         let control = target.export_control_system();
-        let mut pulses_by_line = vec![Vec::new(); detail.lines.len()];
-        for pulse in &detail.pulses {
-            if pulse.kind == PulseKind::Probe {
-                return Err(UNSUPPORTED);
-            }
-            let line = pulse.line.ok_or(UNSUPPORTED)?;
-            pulses_by_line[line].push(pulse);
+        if detail
+            .pulses
+            .iter()
+            .any(|pulse| pulse.kind == PulseKind::Probe)
+        {
+            return Err(UNSUPPORTED);
         }
+        let pulses_by_line = pulses_by_line(&detail)?;
 
         let mut lines = Vec::with_capacity(detail.lines.len());
         let mut drive_edges = Vec::new();
@@ -207,10 +207,6 @@ impl Scheduled {
                 _ => return Err(UNSUPPORTED),
             };
             let controller = line_controller(control, &entry.role, qudit);
-            let [num, den] = controller.map_or([1, 1], |owner| {
-                let rate = &control["controllers"][owner]["samples_per_controller_cycle"];
-                [rate[0].as_u64().unwrap_or(1), rate[1].as_u64().unwrap_or(1)]
-            });
             let delay = target
                 .native_control()
                 .line_delay_cycles(role == LineRole::Readout, qudit);
@@ -225,11 +221,8 @@ impl Scheduled {
                     edges.extend([(start, 1), (end, -1)]);
                 }
             }
-            let tones: BTreeSet<_> = pulses
-                .iter()
-                .filter_map(|pulse| pulse.frequency_hz)
-                .map(|hz| if hz == 0.0 { 0 } else { hz.to_bits() })
-                .collect();
+            let (tones, waveform_samples) =
+                line_waveform_usage(&detail, pulses, control, controller)?;
             lines.push(LineUsage {
                 line,
                 role,
@@ -238,8 +231,8 @@ impl Scheduled {
                 pulses: pulses.len(),
                 busy_cycles,
                 idle_cycles: duration_cycles.checked_sub(busy_cycles).ok_or(OVERFLOW)?,
-                tones: tones.len(),
-                waveform_samples: waveform_samples(&detail, pulses, num, den)?,
+                tones,
+                waveform_samples,
             });
         }
         lines.sort_by_key(|row| (row.qudit, row.role));
@@ -262,7 +255,19 @@ impl Scheduled {
     }
 }
 
-fn line_controller(control: &Value, role: &str, qudit: i64) -> Option<usize> {
+pub(super) fn pulses_by_line(detail: &Detail) -> Result<Vec<Vec<&Pulse>>, Error> {
+    let mut lines = vec![Vec::new(); detail.lines.len()];
+    for pulse in &detail.pulses {
+        let line = pulse
+            .line
+            .and_then(|index| lines.get_mut(index))
+            .ok_or(UNSUPPORTED)?;
+        line.push(pulse);
+    }
+    Ok(lines)
+}
+
+pub(super) fn line_controller(control: &Value, role: &str, qudit: i64) -> Option<usize> {
     let controllers = control["controllers"].as_array()?;
     if controllers.len() == 1 {
         return Some(0);
@@ -294,6 +299,24 @@ fn lane_usage(mut edges: Vec<(i64, i64)>, most: Option<i64>) -> LaneUsage {
         }
     }
     lane
+}
+
+pub(super) fn line_waveform_usage(
+    detail: &Detail,
+    pulses: &[&Pulse],
+    control: &Value,
+    controller: Option<usize>,
+) -> Result<(usize, u64), Error> {
+    let [num, den] = controller.map_or([1, 1], |owner| {
+        let rate = &control["controllers"][owner]["samples_per_controller_cycle"];
+        [rate[0].as_u64().unwrap_or(1), rate[1].as_u64().unwrap_or(1)]
+    });
+    let tones: BTreeSet<_> = pulses
+        .iter()
+        .filter_map(|pulse| pulse.frequency_hz)
+        .map(|hz| if hz == 0.0 { 0 } else { hz.to_bits() })
+        .collect();
+    Ok((tones.len(), waveform_samples(detail, pulses, num, den)?))
 }
 
 fn waveform_samples(detail: &Detail, pulses: &[&Pulse], num: u64, den: u64) -> Result<u64, Error> {

@@ -659,11 +659,19 @@ fn acquisition(
 impl Module {
     /// Read pulse, wait, tone change and acquisition records in the controller walk.
     pub fn detail(&self) -> Result<Detail, Error> {
+        self.detail_with_flags(0)
+    }
+
+    pub(crate) fn rolled_detail(&self) -> Result<Detail, Error> {
+        self.detail_with_flags(sys::CQP_DETAIL_ROLLED_LOOPS)
+    }
+
+    fn detail_with_flags(&self, flags: u32) -> Result<Detail, Error> {
         // SAFETY: Every field has a valid zero value. The ABI receives the output size.
         let mut raw: sys::cqp_detail_table = unsafe { mem::zeroed() };
         raw.size = mem::size_of::<sys::cqp_detail_table>();
         // SAFETY: The module is live and raw is a writable, sized output record.
-        let status = unsafe { sys::cqp_module_detail(self.raw.as_ptr(), 0, &mut raw) };
+        let status = unsafe { sys::cqp_module_detail(self.raw.as_ptr(), flags, &mut raw) };
         let storage = Buffer(raw.storage);
         check_status(status)?;
         copy_detail(&raw, &storage)

@@ -30,6 +30,7 @@ mod idle;
 mod load;
 mod retime;
 mod schedule_events;
+mod schedule_summary;
 mod schedule_usage;
 mod scheduled_lines;
 mod shot;
@@ -45,6 +46,9 @@ pub use idle::{
 };
 pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_events::ScheduleEvents;
+pub use schedule_summary::{
+    DetectorUsage, LaneSummary, ScheduleLoopUsage, ScheduleProgramUsage, ScheduleSummary,
+};
 pub use schedule_usage::{
     ConfiguredControllerLimitReport, FlatScheduleUsage, LaneUsage, LineUsage,
 };

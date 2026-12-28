@@ -24,7 +24,14 @@ struct PythonSplit {
     starts: Vec<i64>,
     whole: Vec<(i64, i64)>,
     pieces: Vec<Vec<(i64, i64)>>,
+    summary_programs: Vec<PythonSummaryProgram>,
     gap_ns: f64,
+}
+
+#[derive(Deserialize)]
+struct PythonSummaryProgram {
+    start_cycles: i64,
+    duration_cycles: i64,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +145,12 @@ fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
         .map(|piece| plays(piece, &target, 0))
         .collect();
     assert_eq!(local, expected.pieces);
+    let summary = split.summary().unwrap();
+    assert_eq!(summary.programs.len(), expected.summary_programs.len());
+    for (program, expected) in summary.programs.iter().zip(expected.summary_programs) {
+        assert_eq!(program.start_cycles, expected.start_cycles);
+        assert_eq!(program.duration_cycles, expected.duration_cycles);
+    }
     let options = ShotTimingOptions::default();
     let difference = split.shot_duration(&options).unwrap().as_nanoseconds()
         - full.shot_duration(&options).unwrap().as_nanoseconds();

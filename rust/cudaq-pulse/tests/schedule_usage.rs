@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, ErrorKind, Gate, LineRole, Schedule, Target, compile,
-    compiler::FlatScheduleUsage, kernel,
+    BuildResult, CompileOptions, ErrorKind, Gate, LineRole, LoopMode, Schedule, Target, compile,
+    compiler::{FlatScheduleUsage, LineUsage, ScheduleSummary},
+    kernel,
 };
 use serde_json::{Value, json};
 
@@ -28,6 +29,36 @@ fn three() -> BuildResult<()> {
     sync(&mut a, &mut b, &mut c)
 }
 
+#[kernel]
+fn nested() -> BuildResult<()> {
+    let mut a = drive_line(&qudit(0)?)?;
+    let mut b = drive_line(&qudit(1)?)?;
+    repeat(0..100, LoopMode::Recorded, {
+        drive(&mut a, square(16, 0.1)?)?;
+        repeat(0..10, LoopMode::Recorded, {
+            drive(&mut b, square(8, 0.1)?)?;
+        })?;
+        sync(&mut a, &mut b)?;
+    })
+}
+
+#[kernel]
+fn feedback_rounds() -> BuildResult<()> {
+    let mut r = readout_line(&qudit(0)?)?;
+    let mut a = drive_line(&qudit(0)?)?;
+    let mut b = drive_line(&qudit(1)?)?;
+    repeat(0..5, LoopMode::Recorded, {
+        let measured = readout(&mut r, square(40, 0.05)?)?;
+        sync(&mut r, &mut a, &mut b)?;
+        if measured {
+            drive(&mut a, square(24, 0.1)?)?;
+        } else {
+            drive(&mut b, square(24, 0.1)?)?;
+        }
+        sync(&mut r, &mut a, &mut b)?;
+    })
+}
+
 fn compare(report: &FlatScheduleUsage, expected: &Value) {
     assert_eq!(json!(report.duration_cycles), expected["duration_cycles"]);
     assert_eq!(json!(report.clock_ghz), expected["clock_ghz"]);
@@ -38,7 +69,11 @@ fn compare(report: &FlatScheduleUsage, expected: &Value) {
         "readout": {"peak": report.readout.peak, "most": report.readout.most},
     });
     assert_eq!(lanes, expected["lanes"]);
-    let lines = report.lines.iter().map(|line| {
+    assert_eq!(line_rows(&report.lines), expected["lines"]);
+}
+
+fn line_rows(lines: &[LineUsage]) -> Value {
+    let lines = lines.iter().map(|line| {
         let role = match line.role {
             LineRole::Drive => "drive",
             LineRole::Readout => "readout",
@@ -49,7 +84,42 @@ fn compare(report: &FlatScheduleUsage, expected: &Value) {
             "tones": line.tones, "waveform_samples": line.waveform_samples,
         })
     }).collect::<Vec<_>>();
-    assert_eq!(json!(lines), expected["lines"]);
+    json!(lines)
+}
+
+fn compare_summary(report: &ScheduleSummary, expected: &Value) {
+    let loops = report.loops.iter().map(|row| json!({
+        "trips": row.trips, "parent": row.parent,
+        "start_cycles": row.start_cycles, "period_cycles": row.period_cycles,
+        "line_period_cycles": row.line_period_cycles, "line_busy_cycles": row.line_busy_cycles,
+        "line_ends_round": row.line_ends_round,
+    })).collect::<Vec<_>>();
+    let detectors = report
+        .detectors
+        .iter()
+        .map(|row| {
+            json!({
+                "detector": row.detector, "controller": row.controller, "readouts": row.readouts,
+                "busy_cycles": row.busy_cycles, "held_cycles": row.held_cycles,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!({
+            "duration_cycles": report.duration_cycles, "clock_ghz": report.clock_ghz,
+            "exact": report.exact, "pulses": report.pulses,
+            "min_feedback_cycles": report.min_feedback_cycles,
+            "lanes": {
+                "drive": {"peak": report.drive.peak, "most": report.drive.most},
+                "readout": {"peak": report.readout.peak, "most": report.readout.most},
+            },
+            "lines": line_rows(&report.lines), "loops": loops, "detectors": detectors,
+            "links": [], "exceeded": [], "violation_count": report.violation_count(),
+        }),
+        *expected
+    );
+    assert!(report.links.is_empty());
+    assert!(report.programs.is_empty());
 }
 
 #[test]
@@ -71,6 +141,7 @@ fn flat_schedule_uses_python_resource_counts_and_limit_values() {
         };
         let program = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
         compare(&program.flat_usage().unwrap(), &expected[schedule.as_str()]);
+        compare_summary(&program.summary().unwrap(), &expected[schedule.as_str()]);
     }
 
     let mut small: Value = serde_json::from_slice(CONTROLLER).unwrap();
@@ -111,4 +182,35 @@ fn flat_schedule_uses_python_resource_counts_and_limit_values() {
     assert_eq!(json!(report.drive.first_violation_cycle), lanes["cycle"]);
     assert_eq!(json!(report.drive.peak), lanes["value"]);
     assert_eq!(json!(report.drive.most), lanes["bound"]);
+}
+
+#[test]
+fn summary_matches_python_for_nested_rounds_and_feedback() {
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let target = Target::from_json(UNLIMITED).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let program = compile(&nested(&target).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    compare_summary(&program.summary().unwrap(), &expected["nested"]);
+
+    let mut feedback: Value = serde_json::from_slice(CONTROLLER).unwrap();
+    let control = &mut feedback["control_system"];
+    control["max_concurrent_drives"] = Value::Null;
+    control["readout_latency_cycles"] = 0.into();
+    let limits = &mut control["controllers"][0]["limits"];
+    limits["feedback_latency_cycles"] = 0.into();
+    limits["detectors"] = json!({"0": 4});
+    limits["detector_recovery_cycles"] = 7.into();
+    let feedback = Target::from_json(feedback.to_string()).unwrap();
+    let program = compile(&feedback_rounds(&feedback).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    compare_summary(&program.summary().unwrap(), &expected["feedback_rounds"]);
 }

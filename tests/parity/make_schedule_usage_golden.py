@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Record Python's schedule summary for the flat three-drive guide kernel."""
+"""Record Python's schedule summaries for flat, rolled, and conditional kernels."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,20 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse.summary import summary
 
-from tests.test_schedule_summary import LANES, POLICIES, SMALL, Q, compiled_lines, three_lines
+from tests.test_schedule_summary import LANES, POLICIES, Q, QS, SMALL, compiled_lines, nested, three_lines
+
+
+@pulse.kernel(unroll_threshold=0)
+def feedback_rounds(a, b):
+    ra, da, db = get_readout_line(a), get_drive_line(a), get_drive_line(b)
+    for _ in range(5):
+        measured = readout(ra, square(40, 0.05))
+        sync(ra, da, db)
+        if measured:
+            drive(da, square(24, 0.1))
+        else:
+            drive(db, square(24, 0.1))
+        sync(ra, da, db)
 
 
 def fixture():
@@ -22,6 +35,14 @@ def fixture():
         for policy in POLICIES
     }
     rows["refused"] = summary(compiled_lines(three_lines, "asap", SMALL), *Q)
+    rows["nested"] = summary(
+        pulse.compile(nested, quantum_system=QS, schedule="asap"), *Q[:2], 100, 10
+    )
+    controller = pulse.Controller(detectors={Q[0].index: 4}, detector_recovery_cycles=7)
+    rows["feedback_rounds"] = summary(
+        pulse.compile(feedback_rounds, quantum_system=QS, control_system=controller, schedule="asap"),
+        *Q[:2],
+    )
     return rows
 
 
