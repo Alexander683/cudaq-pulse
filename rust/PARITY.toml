@@ -600,7 +600,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.SweepResult.size" = { status = "done", rust = "cudaq_pulse::SweepResult::size", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "value", milestone = "M6" }
 "cudaq_pulse.Time.exact_ns" = { status = "done", rust = "cudaq_pulse::units::Time::exact_ns", rust_kind = "value", test = "rust/cudaq-pulse/tests/units.rs::exact_nanoseconds_match_python_oracle", milestone = "M3" }
 "cudaq_pulse.TimingError.code" = { status = "done", rust = "cudaq_pulse::Error::error_code", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python", rust_kind = "value", milestone = "M2" }
-"cudaq_pulse.TimingError.location" = { status = "pending" }
+"cudaq_pulse.TimingError.location" = { status = "done", rust = "cudaq_pulse::CompileError::location", rust_kind = "value", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::classical_deadline_reports_the_authored_submission_like_python; rust/cudaq-pulse/tests/timing_diagnostics.rs::kernel_limit_cycles_reports_declared_duration_error" }
 "cudaq_pulse.TimingError.problems" = { status = "done", rust = "cudaq_pulse::Error::timing_problems", rust_kind = "value", test = "rust/cudaq-pulse/tests/timing_diagnostics.rs::schedule_duration_budget_matches_python" }
 "cudaq_pulse.UnsupportedError.location" = { status = "pending" }
 "cudaq_pulse.UnsupportedError.problems" = { status = "done", rust = "cudaq_pulse::Error::problems", rust_kind = "value", test = "rust/cudaq-pulse/tests/gpu_runtime.rs::neutral_atom_model_uses_cpu_and_refuses_gpu" }
