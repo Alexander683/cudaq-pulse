@@ -1,13 +1,82 @@
 {
+  "gpu_support_not_built": {
+    "kind": "GpuSupportNotBuiltError",
+    "problems": [],
+    "exact_message": "This cudaq-pulse build does not include GPU support, so it cannot run GPU simulations; CPU simulation (backend=\"cpu\") works without it. For GPU simulation, install a Linux wheel with GPU support via `pip install \"cudaq-pulse[cu12]\"` or `pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with -DCUDAQ_PULSE_ENABLE_GPU=ON."
+  },
+  "gpu_runtime_metadata": {
+    "filename": "lab's écho",
+    "device_count": 1,
+    "display": "GpuRuntime(path=PosixPath(\"{path}\"), device_count=1, cuda_major={cuda_major})"
+  },
+  "gpu_runtime_invalid_overrides": [
+    {
+      "path": "/cudaq-pulse/missing/test/runtime.so",
+      "kind": "GpuRuntimeLoadError",
+      "exact_message": "CUDM_RUNTIME_LIB is set to '/cudaq-pulse/missing/test/runtime.so', which is not a file."
+    },
+    {
+      "path": "/cudaq-pulse/missing/test/lab's runtime.so",
+      "kind": "GpuRuntimeLoadError",
+      "exact_message": "CUDM_RUNTIME_LIB is set to \"/cudaq-pulse/missing/test/lab's runtime.so\", which is not a file."
+    },
+    {
+      "path": "/",
+      "kind": "GpuRuntimeLoadError",
+      "exact_message": "CUDM_RUNTIME_LIB is set to '/', which is not a file."
+    }
+  ],
+  "gpu_device_unavailable": [
+    {
+      "status": 0,
+      "kind": "GpuDeviceUnavailableError",
+      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports zero devices. Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
+    },
+    {
+      "status": 35,
+      "kind": "GpuDeviceUnavailableError",
+      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports no usable device: cudaGetDeviceCount returned error 35 (mock CUDA failure). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
+    }
+  ],
+  "emulation_host_failures": [
+    {
+      "status": 4,
+      "kind": "ExecutionError",
+      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 4 (0 means success); see the handler's log"
+    },
+    {
+      "status": 5,
+      "kind": "ExecutionError",
+      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 5 (0 means success); see the handler's log"
+    }
+  ],
+  "emulation_interoperation": {
+    "realtime_channel": {
+      "kind": "UnsupportedError",
+      "exact_message": "a channel through the CUDA-Q Realtime host library is not available yet; emulate with InProcess (wire.native handlers run compiled code) or UdpChannel"
+    },
+    "device_call_text": {
+      "kind": "UnsupportedError",
+      "exact_message": "exporting calls as CUDA-Q cc.device_call operations is not available yet; use ScheduledKernel.export_to_emulator(), whose manifest lists every call"
+    }
+  },
+  "emulation_response_mismatch": {
+    "kind": "ExecutionError",
+    "exact_message": "classical function 'decode__1' sent request 1 and got the answer to request 0: a late or repeated answer to an earlier request, or one meant for another client; a channel must return the answer to the request it was given"
+  },
+  "emulation_decoder_without_timeout": {
+    "kind": "ExecutionError",
+    "message_template": "decoder call 'get_corrections__0_1' was answered NOT_READY (status 4) to request {request_id}, and the call has no timeout to fall back on; take it with .result(timeout=...) and branch on the flag"
+  },
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,
-    "message": "alpha and beta must be positive, got -0.0, 10.0"
+    "exact_message": "alpha and beta must be positive, got -0.0, 10.0"
   },
   "calibration_gaussian_prior": {
     "kind": "InvalidValueError",
     "code": null,
-    "message": "sigma_hz must be positive, got -1e-05"
+    "exact_message": "sigma_hz must be positive, got -1e-05"
   },
   "compile_missing_value": {"kind": "TypeError", "code": null},
   "compile_duplicate_qudit": {
@@ -18,7 +87,34 @@
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",
-    "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16"
+    "exact_message": "the program exceeds the controller's limits:\n  line 0 (drive of qudit 0): the drive at 0 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 12 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
+    "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16",
+    "location": null,
+    "problems": [],
+    "violation_count": 2,
+    "violation_prefix": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 12 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)"
+    ],
+    "exceeded": [
+      {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 2, "value": 8, "bound": 16, "unit": "cycles", "cycle": 0}
+    ]
+  },
+  "lower_minimum_pulse_rolled": {
+    "kind": "ControllerLimitError",
+    "code": "controller_limit",
+    "exact_message": "the program exceeds the controller's limits:\n  line 0 (drive of qudit 0): the drive at 0 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 16 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 32 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 48 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 64 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 80 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 96 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 112 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 128 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 144 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  ... and 99990 more",
+    "location": null,
+    "problems": [],
+    "violation_count": 100000,
+    "violation_prefix": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 16 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 32 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)"
+    ],
+    "exceeded": [
+      {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 100000, "value": 16, "bound": 64, "unit": "cycles", "cycle": 0}
+    ]
   },
   "compile_duration_budget": {
     "kind": "TimingError",
@@ -34,7 +130,14 @@
   "resource_constrained_schedule_block": {
     "kind": "CompilationError",
     "code": "schedule_block",
+    "fix": "remove schedule= from the called kernels, or compile with flatten_schedules=True",
     "message": "does not support kernels called with their own schedule= yet; remove schedule= from the called kernels, or compile with flatten_schedules=True"
+  },
+  "flatten_schedule_block_budget": {
+    "kind": "CompilationError",
+    "code": "schedule_block",
+    "fix": "compile without flatten_schedules",
+    "exact_message": "flatten_schedules=True schedules own_schedule() with its caller, so its max_duration_cycles cannot hold; compile without flatten_schedules"
   },
   "classical_link_slot_overflow": {
     "kind": "CompilationError",
@@ -59,11 +162,16 @@
       "source": "drive(line, gaussian(40, 0.1, sigma))"
     }
   },
-  "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
+  "load_duplicate_carrier": {
+    "kind": "InvalidValueError",
+    "code": null,
+    "problems": [],
+    "exact_message": "load(qudits=) names a qudit twice"
+  },
   "load_missing_entry": {
     "kind": "CompilationError",
     "code": "wrong_argument",
-    "message": "load: the module has no function named missing"
+    "exact_message": "load: the module has no function named missing"
   },
   "load_overlapping_events": {
     "kind": "CompilationError",
@@ -73,21 +181,24 @@
   "load_unscheduled_entry": {
     "kind": "CompilationError",
     "code": "wrong_argument",
-    "message": "load: shot is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or \"alap_rcp\") to schedule it, or a function whose operations all have their start and duration"
+    "exact_message": "load: shot is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or \"alap_rcp\") to schedule it, or a function whose operations all have their start and duration"
   },
   "lookup_qudit_index": {
     "kind": "IndexOutOfRangeError",
     "code": null,
+    "problems": [],
     "message": "qudit index 2 is out of range: quantum system 'transmon_surface17' has 2 qudits, indexed 0 to 1 (or -2 to -1)"
   },
   "lookup_qudit_label": {
     "kind": "NotFoundError",
     "code": null,
+    "problems": [],
     "message": "quantum system 'transmon_surface17' has no qudit labelled 'd6'; did you mean 'D6'? its labels are D5, D6"
   },
   "lookup_omitted_qudit": {
     "kind": "NotFoundError",
     "code": null,
+    "problems": [],
     "message": "qudit 'D1' is carrier 0 of transmon_surface17, which the layout of quantum system 'transmon_surface17' leaves out"
   },
   "system_data_type": {
@@ -104,17 +215,25 @@
     "location": null,
     "problems": []
   },
+  "inferred_system_mismatch": {
+    "kind": "QuantumSystemMismatchError",
+    "code": null,
+    "location": null,
+    "problems": []
+  },
   "no_process_system": {
     "kind": "NoProcessQuantumSystemError",
     "code": null,
-    "message": "CUDAQ_PULSE_QUANTUM_SYSTEM",
+    "message": "quantum_system() with no argument returns the process quantum system, and none is configured: name one, as quantum_system(\"transmon_surface17\"), or set one of:\n    CUDAQ_PULSE_QUANTUM_SYSTEM=transmon_surface17 python script.py\n    python -m cudaq_pulse --quantum-system transmon_surface17 script.py\nAvailable quantum systems: atom_array, cat_chain, transmon_lattice, transmon_surface17",
     "location": null,
     "problems": []
   },
   "unknown_system_name": {
     "kind": "UnknownQuantumSystemError",
     "code": null,
-    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are "
+    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are ",
+    "location": null,
+    "problems": []
   },
   "record_negative_duration": {
     "kind": "CompilationError",
@@ -135,5 +254,32 @@
     "kind": "CompilationError",
     "code": "calibration",
     "message": "has no duration_ns, so it does not play"
+  },
+  "simulate_dressed_layout_warning": {
+    "kind": "_DressedLayoutWarning",
+    "exact_message": "simulate: qudits 0, 1 are so near resonance that, simulated without qudits 2, 3, no frequencies give them the dressed frequencies they have on the whole quantum system: they are simulated up to 419 kHz from them. Simulate qudits 2, 3 too to have them exactly.",
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "dressed_layout_warning",
+      "clock_ghz": 2.0,
+      "model": {"kind": "transmon"},
+      "qudits": [
+        {"index": 0, "frequency_hz": 5000000000.0, "anharmonicity_hz": -200000000.0, "t1_us": 0.0, "t2_star_us": 0.0},
+        {"index": 1, "frequency_hz": 5001000000.0, "anharmonicity_hz": -200000000.0, "t1_us": 0.0, "t2_star_us": 0.0},
+        {"index": 2, "frequency_hz": 5015000000.0, "anharmonicity_hz": -200000000.0, "t1_us": 0.0, "t2_star_us": 0.0},
+        {"index": 3, "frequency_hz": 5016000000.0, "anharmonicity_hz": -200000000.0, "t1_us": 0.0, "t2_star_us": 0.0}
+      ],
+      "couplings": [
+        {"qudits": [0, 1], "strength_hz": 5000000.0},
+        {"qudits": [0, 2], "strength_hz": 5000000.0},
+        {"qudits": [1, 3], "strength_hz": 5000000.0}
+      ]
+    }
+  },
+  "simulate_cpu_only_model": {
+    "kind": "UnsupportedError",
+    "code": null,
+    "message": "NeutralAtomModel simulates on the CPU only; pass backend='cpu'",
+    "problems": []
   }
 }

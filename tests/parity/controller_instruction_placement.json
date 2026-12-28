@@ -1,0 +1,492 @@
+{
+  "mixed": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "instruction_placement",
+      "model": {
+        "kind": "transmon"
+      },
+      "attribution": "",
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        },
+        {
+          "index": 1,
+          "frequency_hz": 5100000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        }
+      ],
+      "couplings": [],
+      "residual_zz": [],
+      "layout": [
+        0,
+        1
+      ],
+      "clock_ghz": 2.0,
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ghz": 2.0,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 20,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [],
+            "readout_lines": [
+              0
+            ],
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "backend": null,
+            "model": "reader",
+            "version": null
+          },
+          {
+            "clock_ghz": 1.0,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              1
+            ],
+            "readout_lines": [],
+            "clock_skew_cycles": 0,
+            "supports": [
+              "play",
+              "readout",
+              "wait",
+              "sync",
+              "call",
+              "answer",
+              "branch",
+              "runtime_frequency",
+              "runtime_phase",
+              "forward_outcome"
+            ],
+            "backend": null,
+            "model": "driver",
+            "version": null
+          }
+        ],
+        "links": {
+          "decoder": {
+            "fixed_ns": 0.0,
+            "bytes_per_ns": 0.0,
+            "feedback_ns": 10.0,
+            "slots": 64,
+            "slot_bytes": 1024
+          }
+        },
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "line_switch_penalty_cycles": 0,
+        "reference_clock_ghz": 1.0
+      }
+    },
+    "counts": [
+      3,
+      18
+    ],
+    "violations": [
+      "controllers[0] (reader): 3 instructions, a rolled loop's body counted once; the controller holds at most 2",
+      "controllers[1] (driver): 18 instructions; the controller holds at most 17. It does not support 'loop', so rolled loops are unrolled for it: the loop of 6 iterations from cycle 281 holds 15 more"
+    ],
+    "exceeded": [
+      {
+        "where": "controllers[0] (reader)",
+        "limit": "max_instructions",
+        "line": null,
+        "count": 1,
+        "value": 3,
+        "bound": 2,
+        "unit": "instructions",
+        "cycle": null
+      },
+      {
+        "where": "controllers[1] (driver)",
+        "limit": "max_instructions",
+        "line": null,
+        "count": 1,
+        "value": 18,
+        "bound": 17,
+        "unit": "instructions",
+        "cycle": null
+      }
+    ]
+  },
+  "probe": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "instruction_placement",
+      "model": {
+        "kind": "transmon"
+      },
+      "attribution": "",
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        }
+      ],
+      "couplings": [],
+      "residual_zz": [],
+      "layout": [
+        0
+      ],
+      "clock_ghz": 2.0,
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ghz": null,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [],
+            "readout_lines": [
+              0
+            ],
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "backend": null,
+            "model": null,
+            "version": null
+          }
+        ],
+        "links": {},
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "line_switch_penalty_cycles": 0
+      }
+    },
+    "counts": [
+      2
+    ],
+    "violations": [
+      "2 instructions, a rolled loop's body counted once; the controller holds at most 1"
+    ],
+    "exceeded": [
+      {
+        "where": "controllers[0]",
+        "limit": "max_instructions",
+        "line": null,
+        "count": 1,
+        "value": 2,
+        "bound": 1,
+        "unit": "instructions",
+        "cycle": null
+      }
+    ]
+  },
+  "coupling": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "coupling_lines",
+      "model": {
+        "kind": "transmon"
+      },
+      "attribution": "",
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        },
+        {
+          "index": 1,
+          "frequency_hz": 5100000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        }
+      ],
+      "couplings": [
+        {
+          "qudits": [
+            0,
+            1
+          ],
+          "strength_hz": 4000000.0
+        }
+      ],
+      "residual_zz": [],
+      "layout": [
+        0,
+        1
+      ],
+      "clock_ghz": 2.0,
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ghz": null,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [],
+            "readout_lines": [],
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "backend": null,
+            "model": null,
+            "version": null,
+            "coupling_lines": [
+              {
+                "qudits": [
+                  0
+                ],
+                "amplitude_per_volt": -0.25,
+                "max_volts": 2.0,
+                "max_volts_per_ns": 1.0,
+                "sample_rate_ghz": 1.0,
+                "cycles_per_timestep": 4,
+                "min_idle_cycles": 0,
+                "min_pulse_cycles": 8,
+                "max_pulse_cycles": 80,
+                "waveform_memory_samples": 512
+              },
+              {
+                "qudits": [
+                  0,
+                  1
+                ]
+              }
+            ]
+          }
+        ],
+        "links": {},
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "line_switch_penalty_cycles": 0
+      },
+      "tunings": [
+        {
+          "qudit": 0,
+          "kind": "flux",
+          "ec_hz": 165000000.0,
+          "ej_max_hz": 26000000000.0,
+          "asymmetry": 0.47,
+          "idle_flux": 0.0,
+          "source": ""
+        },
+        {
+          "qudit": 1,
+          "kind": "flux",
+          "ec_hz": 165000000.0,
+          "ej_max_hz": 26000000000.0,
+          "asymmetry": 0.47,
+          "idle_flux": 0.0,
+          "source": ""
+        }
+      ],
+      "controls": [
+        {
+          "qudits": [
+            0,
+            1
+          ],
+          "kind": "exchange",
+          "unit": "flux_quantum",
+          "amplitudes": [
+            -0.4,
+            0.0,
+            0.4
+          ],
+          "exchange_hz": [
+            9000000.0,
+            4000000.0,
+            9000000.0
+          ],
+          "source": ""
+        }
+      ]
+    },
+    "counts": [
+      2
+    ],
+    "violations": [
+      "2 instructions, a rolled loop's body counted once; the controller holds at most 1"
+    ],
+    "exceeded": [
+      {
+        "where": "controllers[0]",
+        "limit": "max_instructions",
+        "line": null,
+        "count": 1,
+        "value": 2,
+        "bound": 1,
+        "unit": "instructions",
+        "cycle": null
+      }
+    ]
+  },
+  "condition_readouts": {
+    "system": {
+      "format": "cudaq-pulse.system/1",
+      "name": "instruction_placement",
+      "model": {
+        "kind": "transmon"
+      },
+      "attribution": "",
+      "qudits": [
+        {
+          "index": 0,
+          "frequency_hz": 5000000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        },
+        {
+          "index": 1,
+          "frequency_hz": 5100000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        },
+        {
+          "index": 2,
+          "frequency_hz": 5200000000.0,
+          "anharmonicity_hz": -300000000.0,
+          "t1_us": 0.0,
+          "t2_star_us": 0.0,
+          "label": "",
+          "drive": null,
+          "readout": null,
+          "t2_echo_us": null,
+          "thermal_population": 0.0
+        }
+      ],
+      "couplings": [],
+      "residual_zz": [],
+      "layout": [
+        0,
+        1,
+        2
+      ],
+      "clock_ghz": 2.0,
+      "control_system": {
+        "controllers": [
+          {
+            "clock_ghz": null,
+            "cycles_per_timestep": 1,
+            "instruction_cycles": 1,
+            "min_idle_cycles": 0,
+            "sample_rate_ghz": null,
+            "waveform_memory_samples": null,
+            "max_frequencies_per_line": null,
+            "detectors": {},
+            "detector_recovery_cycles": 0,
+            "feedback_latency_cycles": 0,
+            "max_pulses": null,
+            "max_fine_delay_ns": 0.0,
+            "alignment_tolerance_cycles": 0,
+            "supports_timeouts": true,
+            "drive_lines": [
+              2
+            ],
+            "readout_lines": [
+              0,
+              1
+            ],
+            "clock_skew_cycles": 0,
+            "supports": null,
+            "backend": null,
+            "model": null,
+            "version": null
+          }
+        ],
+        "links": {},
+        "max_concurrent_drives": null,
+        "max_concurrent_readouts": null,
+        "line_switch_penalty_cycles": 0
+      }
+    },
+    "violations": [
+      "the drive on the drive line of qudit 2 at cycle 40 depends on 2 readouts (qudits 0, 1, in nested measured branches); the controller decides on at most 1 (max_condition_readouts)"
+    ]
+  }
+}
