@@ -13,6 +13,7 @@ from tests._sources import whole_tree
 
 FIXTURES = (
     "adaptive_example",
+    "backend_examples",
     "calibration_search",
     "capture_guards",
     "classical_declaration_options",
@@ -24,10 +25,12 @@ FIXTURES = (
     "emulation",
     "emulator_artifacts",
     "isa_limits",
+    "neutral_atom_guides",
     "operation_cost",
     "readout_paths",
     "system_crosstalk",
     "timeline",
+    "unit_warning",
     "waveform_envelopes",
 )
 
