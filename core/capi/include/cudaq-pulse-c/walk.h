@@ -415,6 +415,20 @@ typedef struct {
 /* Keep loops in the detail walk, matching format /2 iteration coordinates. */
 #define CQP_DETAIL_ROLLED_LOOPS 2U
 
+typedef struct {
+  int64_t tone;
+  double detuning_hz;
+  /* -1 if no absolute phase change precedes the cut. */
+  int64_t last_set_phase_cycles;
+} cqp_window_tone;
+
+typedef struct {
+  size_t size;
+  size_t count;
+  const cqp_window_tone *tones;
+  cqp_buffer storage;
+} cqp_window_tone_table;
+
 /* The latest end in a concrete schedule, measured in program cycles. */
 CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
 
@@ -427,6 +441,11 @@ CQP_API cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
  * surrounding loops. The rounds are ordered from the outermost loop in. */
 CQP_API cqp_status cqp_module_acquisition_windows(
     cqp_module module, cqp_acquisition_window_table *out);
+/* Read tone detunings and their last set_phase before start_cycles. Initialize
+ * out->size and release the returned storage with cqp_buffer_free. */
+CQP_API cqp_status cqp_module_window_tones(cqp_module module,
+                                           int64_t start_cycles,
+                                           cqp_window_tone_table *out);
 /* Read source sites with loops retained and both arms of branches distinct. */
 CQP_API cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out);
 /* Read scheduled sites and the known phase or frequency change of each tone. */

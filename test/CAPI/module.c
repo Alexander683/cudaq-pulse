@@ -6,6 +6,7 @@
 #include "cudaq-pulse-c/cudaq_pulse.h"
 
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -68,6 +69,25 @@ static void check_modules(void) {
   schedule.max_drives = 4;
   schedule.max_readouts = 2;
   assert(cqp_module_schedule(first, &schedule) == CQP_OK);
+
+  cqp_module window = NULL;
+  cqp_window_tone_table tones = {.size = sizeof(tones) - 1};
+  assert(cqp_module_window_tones(first, 0, &tones) == CQP_ERR_ABI);
+  tones.size = sizeof(tones);
+  assert(cqp_module_window_tones(first, -1, &tones) == CQP_ERR_INVALID_VALUE);
+  assert(cqp_module_window_tones(first, 0, &tones) == CQP_OK);
+  assert(tones.count == 0);
+  cqp_buffer_free(tones.storage);
+  assert(cqp_module_program_window(first, 4, 4, NULL, 0, NAN, &window) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(window == NULL);
+  assert(cqp_module_program_window(first, 0, 4, NULL, 0, NAN, &window) ==
+         CQP_OK);
+  int64_t duration = -1;
+  assert(cqp_module_duration_cycles(window, &duration) == CQP_OK);
+  assert(duration == 0);
+  cqp_module_free(window);
+
   cqp_export_options export = {0};
   export.size = sizeof(export);
   export.quantum_system = "empty";

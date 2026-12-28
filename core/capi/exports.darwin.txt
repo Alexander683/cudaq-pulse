@@ -56,6 +56,7 @@ _cqp_module_next_emulation_call
 _cqp_module_next_measurement
 _cqp_module_place_qudits
 _cqp_module_print
+_cqp_module_program_window
 _cqp_module_read
 _cqp_module_readout_signals
 _cqp_module_rebind_amplitude
@@ -75,6 +76,7 @@ _cqp_module_specialize_placed
 _cqp_module_swap_definitions
 _cqp_module_swap_placed
 _cqp_module_timing
+_cqp_module_window_tones
 _cqp_module_with_result_waits
 _cqp_module_without_coupling_lines
 _cqp_sample_waveform

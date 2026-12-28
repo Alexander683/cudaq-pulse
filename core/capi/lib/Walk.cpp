@@ -13,12 +13,15 @@
 #include "SiteTree.h"
 #include "Status.h"
 #include "TimingBreaks.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
+#include "cudaq-pulse/Transforms/ProgramWindow.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -801,6 +804,33 @@ cqp_status cqp_module_acquisition_windows(cqp_module module,
     storage.add(view.rounds, rounds);
     view.window_count = windows.size();
     view.round_count = rounds.size();
+    storage.finish(view.storage);
+    *out = view;
+  });
+}
+
+cqp_status cqp_module_window_tones(cqp_module module, int64_t start_cycles,
+                                   cqp_window_tone_table *out) {
+  return capi::protect([&] {
+    cqp_window_tone_table view{};
+    view.size = prepare(module, out);
+    if (start_cycles < 0)
+      throw InvalidValue("a program window start must be nonnegative");
+    const auto tones = readModule(module, [&](mlir::ModuleOp ir) {
+      std::map<int64_t, std::pair<double, int64_t>> states;
+      std::string error;
+      if (!pulse::toneStatesAt(ir, start_cycles, pulse::clockGHz(ir), states,
+                               error))
+        throw InvalidValue(std::move(error));
+      return states;
+    });
+    std::vector<cqp_window_tone> rows;
+    rows.reserve(tones.size());
+    for (const auto &[tone, state] : tones)
+      rows.push_back({tone, state.first, state.second});
+    TableStorage storage;
+    storage.add(view.tones, rows);
+    view.count = rows.size();
     storage.finish(view.storage);
     *out = view;
   });
