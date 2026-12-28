@@ -21,6 +21,7 @@ use crate::{
     wire::{Part, Request, Response, Schema, Value},
 };
 
+mod display;
 mod numpy;
 mod udp;
 
@@ -232,6 +233,7 @@ impl EmulationResult {
     }
 
     /// Calls made by all shots per second of wall-clock time.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/calls_per_second.md")]
     pub fn calls_per_second(&self) -> f64 {
         if self.wall_s > 0.0 {
             self.calls.iter().map(Vec::len).sum::<usize>() as f64 / self.wall_s
@@ -251,6 +253,7 @@ pub struct ChannelReply {
 }
 
 /// Exchange wire requests and answers with a classical service.
+#[doc = include_str!("../python_links/classical/emulation/Channel.md")]
 pub trait Channel {
     /// Send the encoded request described by `function` and `schema` and return its response.
     ///
@@ -297,6 +300,10 @@ impl<'a> InProcess<'a> {
         }
         Ok(Self { handlers: by_name })
     }
+
+    /// Close the channel. Local handlers remain callable because they run in this process.
+    #[doc = include_str!("../python_links/classical/emulation/InProcess/close.md")]
+    pub fn close(&mut self) {}
 }
 
 impl Channel for InProcess<'_> {
@@ -649,10 +656,11 @@ impl Run<'_, '_> {
             && (response.status != NOT_READY
                 || !super::qec::is_decoder_dispatch_key(function.dispatch_key))
         {
-            return Err(Error::ClassicalExecution(format!(
-                "{:?} answered request {} with status {}",
-                call.function, response.request_id, response.status
-            )));
+            return Err(Error::ClassicalHostFailure {
+                function: call.function,
+                request_id: response.request_id,
+                status: response.status,
+            });
         }
         self.request_id = self
             .request_id

@@ -9,6 +9,18 @@ use std::{
 use super::{Target, TargetError, invalid};
 use crate::{Error, controller::MoveLine};
 
+/// A move output published by a controller in a compile target.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct MoveLineConfiguration<'a> {
+    /// Target-wide line index.
+    pub index: i64,
+    /// Name used to select the move output, when one is declared.
+    pub name: Option<&'a str>,
+    /// Timing and trajectory rules registered by the Rust host.
+    pub rule: Option<&'a MoveLine>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MotionSettings {
     positions: Vec<Vec<f64>>,
@@ -34,6 +46,35 @@ impl MotionSettings {
 }
 
 impl Target {
+    /// Move outputs for a controller, in the order published by the target.
+    ///
+    /// Use [`Self::set_move_line`] to supply a published line's host rules.
+    #[doc = include_str!("../python_links/Target/controller_move_lines.md")]
+    pub fn controller_move_lines(
+        &self,
+        controller: usize,
+    ) -> impl Iterator<Item = MoveLineConfiguration<'_>> {
+        self.data.document["move_lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(move |line| {
+                let owner = usize::try_from(line["controller"].as_u64()?).ok()?;
+                if owner != controller {
+                    return None;
+                }
+                let index = line["index"].as_i64().filter(|&index| index >= 0)?;
+                Some(MoveLineConfiguration {
+                    index,
+                    name: line["name"].as_str(),
+                    rule: self
+                        .motion
+                        .as_ref()
+                        .and_then(|motion| motion.lines.get(&index)),
+                })
+            })
+    }
+
     /// Specify the starting site of each movable carrier in an exported target.
     ///
     /// Targets built directly from a quantum system already know these sites.

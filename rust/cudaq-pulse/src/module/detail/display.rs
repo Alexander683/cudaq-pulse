@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fmt::{self, Display};
+
+use super::{
+    Acquisition, Detail, DetailCondition, DetailEvent, DetailExpression, DetailLine, Pulse,
+    PulseKind, waveform_parameter_names,
+};
+use crate::{
+    export::{Expression, Scalar, Waveform},
+    formatting::{PythonFloat, PythonOption, PythonString, PythonTuple, write_python_tuple},
+};
+
+impl Detail {
+    /// Display an event of this snapshot with its waveform and predicate values resolved.
+    pub fn display_event<'a>(&'a self, event: DetailEvent<'a>) -> impl Display + 'a {
+        EventDisplay {
+            detail: self,
+            event,
+        }
+    }
+
+    /// Display an acquisition of this snapshot with its probe and integration weights resolved.
+    pub fn display_acquisition<'a>(&'a self, acquisition: &'a Acquisition) -> impl Display + 'a {
+        AcquisitionDisplay {
+            detail: self,
+            acquisition,
+        }
+    }
+}
+
+impl Display for Detail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Detail(clock_ghz={}, lines=",
+            PythonFloat(self.clock_ghz)
+        )?;
+        let lines: Vec<_> = self
+            .controller_lines()
+            .map(|(index, line, frequency)| LineDisplay {
+                index,
+                line,
+                frequency,
+            })
+            .collect();
+        PythonTuple(&lines).fmt(f)?;
+        f.write_str(", events=")?;
+        let events: Vec<_> = self
+            .events()
+            .map(|event| self.display_event(event))
+            .collect();
+        PythonTuple(&events).fmt(f)?;
+        f.write_str(", acquisitions=")?;
+        write_python_tuple(
+            f,
+            self.acquisitions
+                .iter()
+                .map(|row| self.display_acquisition(row)),
+        )?;
+        f.write_str(")")
+    }
+}
+
+struct LineDisplay<'a> {
+    index: usize,
+    line: &'a DetailLine,
+    frequency: Option<f64>,
+}
+
+impl Display for LineDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{{'line': {}, 'role': {}, 'qudit': {}",
+            self.index,
+            PythonString(&self.line.role),
+            PythonOption(self.line.qudit),
+        )?;
+        if let Some(slot) = self.line.slot {
+            write!(f, ", 'slot': {slot}")?;
+        }
+        if let Some(frequency) = self.frequency {
+            write!(f, ", 'native_frequency_hz': {}", PythonFloat(frequency))?;
+        }
+        f.write_str("}")
+    }
+}
+
+struct EventDisplay<'a> {
+    detail: &'a Detail,
+    event: DetailEvent<'a>,
+}
+
+impl Display for EventDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (iteration, conditions) = match self.event {
+            DetailEvent::Pulse(pulse) => {
+                write_pulse(f, self.detail, pulse)?;
+                (&pulse.iteration, &pulse.conditions)
+            }
+            DetailEvent::Wait(wait) => {
+                write!(
+                    f,
+                    "Wait(index={}, line={}, start_cycles={}, duration_cycles={}",
+                    wait.index,
+                    PythonOption(wait.line),
+                    PythonOption(wait.start_cycles),
+                    PythonOption(wait.duration_cycles),
+                )?;
+                (&wait.iteration, &wait.conditions)
+            }
+            DetailEvent::ToneChange(change) => {
+                write!(
+                    f,
+                    "ToneChange(index={}, line={}, start_cycles={}, change={}, value={}, frequency_hz={}, phase_rad={}",
+                    change.index,
+                    PythonOption(change.line),
+                    PythonOption(change.start_cycles),
+                    PythonString(&change.change),
+                    PythonOption(change.value.map(|index| DetailValue::new(
+                        self.detail,
+                        index,
+                        None
+                    ))),
+                    PythonOption(change.frequency_hz.map(PythonFloat)),
+                    PythonOption(change.phase_rad.map(PythonFloat)),
+                )?;
+                (&change.iteration, &change.conditions)
+            }
+        };
+        write!(f, ", iteration={}, conditions=", PythonTuple(iteration))?;
+        write_python_tuple(
+            f,
+            conditions
+                .iter()
+                .map(|condition| ConditionDisplay(self.detail, condition)),
+        )?;
+        f.write_str(")")
+    }
+}
+
+fn write_pulse(f: &mut fmt::Formatter<'_>, detail: &Detail, pulse: &Pulse) -> fmt::Result {
+    let kind = match pulse.kind {
+        PulseKind::Drive => "drive",
+        PulseKind::Readout => "readout",
+        PulseKind::Probe => "probe",
+    };
+    write!(
+        f,
+        "Pulse(index={}, kind={}, line={}, qudit={}, start_cycles={}, duration_cycles={}, waveform={}, frequency_hz={}, phase_rad={}",
+        pulse.index,
+        PythonString(kind),
+        PythonOption(pulse.line),
+        PythonOption(pulse.qudit),
+        PythonOption(pulse.start_cycles),
+        PythonOption(pulse.duration_cycles),
+        PythonOption(pulse.waveform(detail).map(WaveformDisplay)),
+        PythonOption(pulse.frequency_hz.map(PythonFloat)),
+        PythonOption(pulse.phase_rad.map(PythonFloat)),
+    )
+}
+
+struct AcquisitionDisplay<'a> {
+    detail: &'a Detail,
+    acquisition: &'a Acquisition,
+}
+
+impl Display for AcquisitionDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let row = self.acquisition;
+        let probe = self
+            .detail
+            .pulses
+            .get(row.probe)
+            .map(|pulse| self.detail.display_event(DetailEvent::Pulse(pulse)));
+        write!(
+            f,
+            "Acquisition(probe={}, index={}, offset_cycles={}, window_start_cycles={}, window_cycles={}, weights={}, levels=",
+            PythonOption(probe),
+            row.index,
+            PythonOption(row.offset_cycles),
+            PythonOption(row.window_start_cycles),
+            PythonOption(row.window_cycles),
+            PythonOption(self.detail.waveform(row.weights).map(WaveformDisplay)),
+        )?;
+        write_python_tuple(f, row.levels.iter().map(LevelDisplay))?;
+        write!(f, ", detector={})", PythonOption(row.detector))
+    }
+}
+
+struct LevelDisplay<'a>(&'a [f64; 3]);
+
+impl Display for LevelDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_python_tuple(f, self.0.iter().copied().map(PythonFloat))
+    }
+}
+
+struct ConditionDisplay<'a>(&'a Detail, &'a DetailCondition);
+
+impl Display for ConditionDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let condition = self.1;
+        let arm = if condition.arm { "True" } else { "False" };
+        write!(
+            f,
+            "{{'branch': {}, 'arm': {arm}, 'readouts': {:?}, 'answers': {:?}, 'test': {}",
+            condition.branch,
+            condition.readouts,
+            condition.answers,
+            PythonString(&condition.test),
+        )?;
+        if let Some(result) = condition.result {
+            write!(f, ", 'result': {result}")?;
+        }
+        if let Some(expression) = condition.expression {
+            write!(
+                f,
+                ", 'expression': {}",
+                DetailValue::new(self.0, expression, Some(condition))
+            )?;
+        }
+        if let Some(measurements) = &condition.measurements {
+            write!(f, ", 'measurements': {measurements:?}")?;
+        }
+        f.write_str("}")
+    }
+}
+
+struct DetailValue<'a> {
+    detail: &'a Detail,
+    index: usize,
+    condition: Option<&'a DetailCondition>,
+    inline: bool,
+}
+
+impl<'a> DetailValue<'a> {
+    fn new(detail: &'a Detail, index: usize, condition: Option<&'a DetailCondition>) -> Self {
+        Self {
+            detail,
+            index,
+            condition,
+            inline: true,
+        }
+    }
+}
+
+impl Display for DetailValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.detail.expression(self.index) {
+            Some(DetailExpression::Number(number))
+                if number.is_finite() && *number == number.trunc() && number.abs() < 1e17 =>
+            {
+                (*number as i64).fmt(f)
+            }
+            Some(DetailExpression::Number(number)) => PythonFloat(*number).fmt(f),
+            Some(DetailExpression::Constant(value)) => {
+                write!(f, "{{'const': {}}}", ScalarDisplay(*value))
+            }
+            Some(DetailExpression::Readout(index)) => {
+                let readouts = self
+                    .condition
+                    .map(|condition| condition.readouts.as_slice());
+                write!(f, "{{'readout': {}}}", event_index(*index, readouts))
+            }
+            Some(DetailExpression::Answer { event, result }) => {
+                let answers = self.condition.map(|condition| condition.answers.as_slice());
+                write!(
+                    f,
+                    "{{'answer': {}, 'result': {result}}}",
+                    event_index(*event, answers)
+                )
+            }
+            Some(DetailExpression::Unknown(name)) => {
+                write!(f, "{{'unknown': {}}}", PythonString(name))
+            }
+            Some(DetailExpression::Operation {
+                name,
+                scalar_type,
+                operands,
+            }) => {
+                // Nested operations stay indexed to avoid expanding a shared expression
+                // separately at every point that reads it.
+                if !self.inline {
+                    return write!(f, "{{'expression': {}}}", self.index);
+                }
+                write!(
+                    f,
+                    "{{'op': {}, 'type': {}, 'of': ",
+                    PythonString(name),
+                    PythonString(scalar_type),
+                )?;
+                write_list(
+                    f,
+                    operands.iter().map(|&index| DetailValue {
+                        detail: self.detail,
+                        index,
+                        condition: self.condition,
+                        inline: false,
+                    }),
+                )?;
+                f.write_str("}")
+            }
+            None => f.write_str("None"),
+        }
+    }
+}
+
+fn event_index(index: i64, condition_records: Option<&[i64]>) -> i64 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| condition_records?.get(index))
+        .copied()
+        .unwrap_or(index)
+}
+
+struct ScalarDisplay(Scalar);
+
+impl Display for ScalarDisplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Scalar::Bool(true) => f.write_str("True"),
+            Scalar::Bool(false) => f.write_str("False"),
+            Scalar::Int(value) => value.fmt(f),
+            Scalar::Float(value) => PythonFloat(value).fmt(f),
+        }
+    }
+}
+
+struct WaveformExpression<'a>(&'a Expression);
+
+impl Display for WaveformExpression<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self.0 {
+            Expression::Scalar(value) => ScalarDisplay(value).fmt(f),
+            Expression::Constant { value } => write!(f, "{{'const': {}}}", ScalarDisplay(value)),
+            Expression::Answer { answer, result } => {
+                write!(f, "{{'answer': {answer}, 'result': {result}}}")
+            }
+            Expression::Readout { readout } => write!(f, "{{'readout': {readout}}}"),
+            Expression::Shared { term } => write!(f, "{{'term': {term}}}"),
+            Expression::Operation(ref term) => write!(f, "{term:?}"),
+        }
+    }
+}
+
+struct WaveformDisplay<'a>(&'a Waveform);
+
+impl Display for WaveformDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let waveform = self.0;
+        write!(f, "{{'shape': {}", PythonString(&waveform.shape))?;
+        if let Some(name) = &waveform.name {
+            write!(f, ", 'name': {}", PythonString(name))?;
+        }
+        if let Some(params) = &waveform.params {
+            f.write_str(", 'params': {")?;
+            let names = waveform_parameter_names(&waveform.shape);
+            let ordered = names
+                .iter()
+                .filter_map(|&name| params.get(name).map(|value| (name, value)));
+            let extra = params
+                .iter()
+                .filter(|(name, _)| !names.contains(&name.as_str()))
+                .map(|(name, value)| (name.as_str(), value));
+            for (index, (name, value)) in ordered.chain(extra).enumerate() {
+                if index != 0 {
+                    f.write_str(", ")?;
+                }
+                write!(
+                    f,
+                    "{}: {}",
+                    PythonString(name),
+                    PythonOption(value.as_ref().map(WaveformExpression))
+                )?;
+            }
+            f.write_str("}")?;
+        }
+        if !waveform.samples.is_empty() {
+            f.write_str(", 'samples': ")?;
+            write_list(f, waveform.samples.iter().copied().map(PythonFloat))?;
+        }
+        if !waveform.values.is_empty() {
+            f.write_str(", 'values': ")?;
+            write_list(
+                f,
+                waveform
+                    .values
+                    .iter()
+                    .map(|value| PythonOption(value.as_ref().map(WaveformExpression))),
+            )?;
+        }
+        if !waveform.of.is_empty() {
+            f.write_str(", 'of': ")?;
+            write_list(f, waveform.of.iter().map(WaveformDisplay))?;
+        }
+        for (key, value) in [("id", &waveform.id), ("shape_id", &waveform.shape_id)] {
+            if let Some(value) = value {
+                write!(f, ", '{key}': {}", PythonString(value))?;
+            }
+        }
+        f.write_str("}")
+    }
+}
+
+fn write_list(
+    f: &mut fmt::Formatter<'_>,
+    values: impl Iterator<Item = impl Display>,
+) -> fmt::Result {
+    f.write_str("[")?;
+    for (index, value) in values.enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
+        }
+        value.fmt(f)?;
+    }
+    f.write_str("]")
+}

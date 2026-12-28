@@ -262,6 +262,52 @@ fn flat_parts_keep_global_indices_and_use_controller_clocks() {
 }
 
 #[test]
+fn scheduled_flat_exports_select_one_controller_at_its_clock() {
+    #[kernel]
+    fn two_drives() {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut first = drive_line(&a)?;
+        let mut second = drive_line(&b)?;
+        drive(&mut first, square(32, 0.1)?)?;
+        drive(&mut second, square(32, 0.1)?)?;
+    }
+
+    let index: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/parity/controller_v1_abi.json")).unwrap();
+    let source = &index["validation_programs"]["validation--mixed-clocks"];
+    let target = Target::from_json(source["target"].to_string()).unwrap();
+    let program = compile(&two_drives(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let options = ExportOptions::new("validation", &target);
+    assert!(
+        program
+            .export_v1(&options, None)
+            .unwrap_err()
+            .to_string()
+            .contains("pass controller=")
+    );
+    for (controller, clock, duration) in [(0, 1.0, 32), (1, 0.5, 16)] {
+        let part: serde_json::Value =
+            serde_json::from_slice(&program.export_v1(&options, Some(controller)).unwrap())
+                .unwrap();
+        assert_eq!(part["controller"], controller);
+        assert_eq!(part["clock_ghz"], clock);
+        let events = part["events"].as_array().unwrap();
+        let [event] = events.as_slice() else {
+            panic!("expected one drive in a controller part")
+        };
+        assert_eq!(event["kind"], "drive");
+        assert_eq!(event["index"], controller);
+        assert_eq!(event["line"], controller);
+        assert_eq!(event["qudit"], controller);
+        assert_eq!(event["duration_cycles"], duration);
+    }
+}
+
+#[test]
 fn flat_validation_exports_match_python_with_original_roles() {
     use cudaq_pulse::export::{ExportRole, ExportSymbol, ExportSymbolValue};
 

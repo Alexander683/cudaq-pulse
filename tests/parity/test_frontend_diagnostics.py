@@ -20,8 +20,9 @@ from cudaq_pulse.ops import (
     square,
     wait,
 )
-from cudaq_pulse.quantum_systems import ReadoutPulse
+from cudaq_pulse.quantum_systems import ReadoutPulse, _registry
 
+from tests.parity.make_idle_active_reset_golden import fixture as idle_active_reset_fixture
 from tests.test_load import MODULE
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -55,15 +56,30 @@ def compile_duplicate_qudit(system):
 
 
 def compile_minimum_pulse(system):
+    qudit = system.qudits[0]
+
     @pulse.kernel
-    def short(qudit: pulse.Qudit):
+    def short():
         line = get_drive_line(qudit)
         drive(line, square(16, 0.1))
         wait(line, 8)
         drive(line, square(16, 0.1))
 
     machine = ControlSystem(controllers=[Controller(clock_ghz=1.0, min_pulse_cycles=16)])
-    pulse.compile(short, control_system=machine).lower(system.qudits[0])
+    pulse.compile(short, control_system=machine).lower()
+
+
+def lower_minimum_pulse_rolled(system):
+    qudit = system.qudits[0]
+
+    @pulse.kernel
+    def short():
+        line = get_drive_line(qudit)
+        for _ in range(100_000):
+            drive(line, square(16, 0.1))
+
+    machine = ControlSystem(controllers=[Controller(clock_ghz=2.0, min_pulse_cycles=64)])
+    pulse.compile(short, control_system=machine).lower()
 
 
 def compile_duration_budget(system):
@@ -170,6 +186,16 @@ def inferred_system_missing(_system):
     with_no_handles.lower()
 
 
+def inferred_system_mismatch(system):
+    @pulse.kernel
+    def with_two_systems(first: pulse.Qudit, second: pulse.Qudit):
+        drive(get_drive_line(first), square(40, 0.2))
+        drive(get_drive_line(second), square(40, 0.2))
+
+    other = pulse.quantum_system(system.name, layout=[2, 0, 1])
+    with_two_systems.lower(system.qudits[0], other.qudits[0])
+
+
 def unknown_system_name(system):
     pulse.quantum_system("transmon_17")
 
@@ -212,6 +238,16 @@ def record_incomplete_calibration(system):
     run.lower(system.qudits[0])
 
 
+def simulate_cpu_only_model(_system):
+    system = pulse.quantum_system("atom_array:4:grid")
+
+    @pulse.kernel
+    def probe(q):
+        drive(get_drive_line(q), square(16, 0.1))
+
+    pulse.simulate(probe.lower(system.qudits[0]), backend="gpu")
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -220,6 +256,7 @@ def record_incomplete_calibration(system):
         compile_missing_value,
         compile_duplicate_qudit,
         compile_minimum_pulse,
+        lower_minimum_pulse_rolled,
         compile_duration_budget,
         resource_constrained_schedule_block,
         classical_link_slot_overflow,
@@ -234,11 +271,13 @@ def record_incomplete_calibration(system):
         lookup_omitted_qudit,
         system_data_type,
         inferred_system_missing,
+        inferred_system_mismatch,
         unknown_system_name,
         record_negative_duration,
         record_empty_envelope,
         record_oversized_envelope,
         record_incomplete_calibration,
+        simulate_cpu_only_model,
     ],
     ids=lambda case: case.__name__,
 )
@@ -252,6 +291,14 @@ def test_frontend_diagnostic_oracle(case):
     assert getattr(error, "code", None) == expected["code"]
     if "message" in expected:
         assert expected["message"] in str(error)
+    if "exact_message" in expected:
+        assert str(error) == expected["exact_message"]
+    if "violation_prefix" in expected:
+        prefix = expected["violation_prefix"]
+        assert list(error.violations[: len(prefix)]) == prefix
+        assert len(error.violations) == expected["violation_count"]
+        assert list(error.exceeded) == expected["exceeded"]
+        assert error.usage is None
     if "problems" in expected:
         assert [
             {"message": problem.message, "fix": problem.fix} for problem in error.problems
@@ -270,6 +317,7 @@ def test_frontend_diagnostic_oracle(case):
 
 def test_unconfigured_process_system_diagnostic(monkeypatch):
     monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
+    monkeypatch.setattr(_registry, "_factories", _registry._builtin_factories())
     with pytest.raises(pulse.NoProcessQuantumSystemError) as caught:
         pulse.quantum_system()
 
@@ -277,6 +325,41 @@ def test_unconfigured_process_system_diagnostic(monkeypatch):
     expected = EXPECTED["no_process_system"]
     assert type(error).__name__ == expected["kind"]
     assert getattr(error, "code", None) == expected["code"]
-    assert expected["message"] in str(error)
+    assert str(error) == expected["message"]
     assert error.location is expected["location"]
     assert list(error.problems) == expected["problems"]
+
+
+@pytest.mark.parametrize(
+    "expected", EXPECTED["emulation_host_failures"], ids=lambda case: str(case["status"])
+)
+def test_emulation_host_failure_diagnostic(expected):
+    from cudaq_pulse.classical import emulation
+
+    from tests.classical.test_emulation import _Status, decode, feedback
+
+    system = pulse.quantum_system("transmon_surface17")
+    lowered = pulse.compile(feedback).lower(system.qudits[0])
+    inner = emulation.InProcess(lowered.classical, {"decode": decode.implementation})
+    channel = _Status(inner, {"decode__1"}, expected["status"])
+
+    with pytest.raises(pulse.ExecutionError) as raised:
+        emulation.emulate(lowered, channel=channel, service_time="none", seed=1)
+
+    error = raised.value
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) is None
+    assert str(error) == expected["exact_message"]
+
+
+@pytest.mark.level0
+def test_idle_active_reset_diagnostics_match_python():
+    fixture = Path(__file__).with_name("idle_active_reset.json")
+    expected = json.loads(fixture.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(idle_active_reset_fixture(), allow_nan=False))
+    for (actual_levels, actual_prob), (expected_levels, expected_prob) in zip(
+        actual.pop("branches"), expected.pop("branches"), strict=True
+    ):
+        assert actual_levels == expected_levels
+        assert actual_prob == pytest.approx(expected_prob, abs=1e-6)
+    assert actual == expected
