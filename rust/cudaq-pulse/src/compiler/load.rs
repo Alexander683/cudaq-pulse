@@ -178,6 +178,7 @@ fn load_program(
         Vec::new(),
         ProgramQudits::Allocated(Arc::from(carriers)),
         super::ScheduleProperties::default(),
+        None,
     );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
     let (mut program, bindings) = load_entry(

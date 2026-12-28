@@ -1222,6 +1222,7 @@ impl<'a> KernelBuilder<'a> {
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
+    pub(crate) source_name: &'static str,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
@@ -1256,7 +1257,7 @@ pub(crate) enum ProgramQudits {
 impl<'a> Kernel<'a> {
     /// Record a closure once using the target's carriers, calibrations, and clock.
     pub(crate) fn new(
-        name: impl Into<String>,
+        name: &'static str,
         target: &'a Target,
         record: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,
     ) -> BuildResult<Self> {
@@ -1312,17 +1313,17 @@ impl<'a> Kernel<'a> {
         for (source, site) in builder.timing_break_sites {
             timing_break_sources[site] = source;
         }
-        let name = name.into();
         let (unit_warnings, warnings) =
             builder.diagnostics.map_or_else(Default::default, |state| {
                 (
                     state.unit.map_or_else(Vec::new, |unit| unit.warnings),
-                    specialization_warnings::warnings_for(&name, state.static_parameter_uses),
+                    specialization_warnings::warnings_for(name, state.static_parameter_uses),
                 )
             });
         Ok(Self {
             target,
             name: std::ffi::CString::new(name),
+            source_name: name,
             words: builder.words,
             parameters: builder
                 .parameters

@@ -39,8 +39,9 @@ mod timings;
 
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
-    IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError,
-    IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
+    IdleAlign, IdleBoundary, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
+    IdleReplacementError, IdleWindow, IdleWindowStatus, IdleWindows, StaggeredIdleFill,
+    StaggeredIdleReplacement, compile_for_idle,
 };
 pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_events::ScheduleEvents;
@@ -1045,6 +1046,7 @@ struct ScheduleTarget {
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
+    idle_sites: Option<Arc<idle::IdleSources>>,
     program_qudits: ProgramQudits,
     properties: ScheduleProperties,
     split_programs: Option<Arc<split::ProgramSplit>>,
@@ -1064,6 +1066,7 @@ impl ScheduleTarget {
         timing_break_sources: Vec<(&'static str, u32)>,
         program_qudits: ProgramQudits,
         properties: ScheduleProperties,
+        idle_sites: Option<Arc<idle::IdleSources>>,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -1076,6 +1079,7 @@ impl ScheduleTarget {
             link_names,
             random_indices,
             timing_break_sources,
+            idle_sites,
             program_qudits,
             properties,
             split_programs: None,
@@ -1232,6 +1236,14 @@ pub fn compile(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledKernel, CompileError> {
+    compile_recorded(kernel, options, None)
+}
+
+fn compile_recorded(
+    kernel: &Kernel<'_>,
+    options: &CompileOptions<'_>,
+    idle: Option<idle::IdleRecording>,
+) -> Result<CompiledKernel, CompileError> {
     let ffi_started = Instant::now();
     let parameters = kernel
         .parameters()
@@ -1247,15 +1259,21 @@ pub fn compile(
         allow_definition_calls: kernel.has_definition_calls,
         ..BuildInputs::for_target(kernel.target, kernel.qudit_count)
     };
-    let module = Module::from_recorded(kernel.packed_words(), &inputs, kernel.name.as_deref())
-        .map_err(|error| {
+    let words = idle
+        .as_ref()
+        .map_or(kernel.packed_words(), |recording| recording.words());
+    let module =
+        Module::from_recorded(words, &inputs, kernel.name.as_deref()).map_err(|error| {
             let Error::Native(native) = error else {
                 return CompileError::Native {
                     error,
                     location: None,
                 };
             };
-            let location = native.packed_word.and_then(|word| kernel.source_at(word));
+            let location = native.packed_word.and_then(|word| match &idle {
+                Some(recording) => recording.source_at(word),
+                None => kernel.source_at(word),
+            });
             // Python reports a rejected sigma literal as a wrong argument to
             // the kernel operation. Preserve the decoder's original code in
             // the native diagnostic for callers that inspect the error chain.
@@ -1400,6 +1418,7 @@ pub fn compile(
                 uses_float_duration: kernel.uses_float_duration,
                 reused_trace_for_line_delays: kernel.reused_trace_for_line_delays,
             },
+            idle.map(idle::IdleRecording::into_sites),
         ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
