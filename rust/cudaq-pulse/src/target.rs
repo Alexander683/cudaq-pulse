@@ -241,6 +241,7 @@ pub(crate) struct SimulationTransitionDecay {
 #[derive(Clone, Debug)]
 pub(crate) struct SimulationInteractions {
     pub(crate) exchange: Vec<crate::system::Coupling>,
+    pub(crate) operators: Vec<crate::system::CustomCouplingOperator>,
     pub(crate) residual_zz: Vec<crate::system::ResidualZZ>,
     pub(crate) cat: Option<crate::system::CatSimulation>,
     pub(crate) dressed_frames: bool,

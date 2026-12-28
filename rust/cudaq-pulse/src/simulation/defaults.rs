@@ -4,8 +4,12 @@
 use std::collections::BTreeSet;
 
 use super::{
-    CpuProgramOptions, Dephasing, DressedLayoutWarning, SimOptions, alternate_system, cat,
-    ensemble::invalid, readout_model::with_readouts, transition_decay,
+    CpuProgramOptions, Dephasing, DressedLayoutWarning, SimOptions, SimulationBackend,
+    alternate_system, cat,
+    coupling_operator::{self, OperatorRotation},
+    ensemble::invalid,
+    readout_model::with_readouts,
+    transition_decay,
 };
 use crate::{
     Error, LineRole, Scheduled, Target,
@@ -24,13 +28,22 @@ pub(super) fn with_simulation_options<T>(
         &SimOptions<'_>,
         Option<&CatModel>,
         Option<DressedLayoutWarning>,
+        Option<OperatorRotation>,
     ) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let infer_modes = options.program.modes.is_empty();
     let system = options.quantum_system;
-    if system.is_none() && !infer_modes && !options.program.level_counts.is_empty() {
+    let target_has_operators = program
+        .target()
+        .simulation_interactions()
+        .is_some_and(|model| !model.operators.is_empty());
+    if system.is_none()
+        && !infer_modes
+        && !options.program.level_counts.is_empty()
+        && !target_has_operators
+    {
         return with_readouts(program.target(), options, |options| {
-            run(program, options, None, None)
+            run(program, options, None, None, None)
         });
     }
     let scheduled_carriers = if infer_modes || system.is_some() {
@@ -52,7 +65,10 @@ pub(super) fn with_simulation_options<T>(
         .as_ref()
         .unwrap_or_else(|| program.target());
     let carrier_slots = target.qudit_frequencies_hz().len();
-    let infer_model = infer_modes || system.is_some();
+    let has_operators = target
+        .simulation_interactions()
+        .is_some_and(|model| !model.operators.is_empty());
+    let infer_model = infer_modes || system.is_some() || has_operators;
     let infer_thermal = infer_model && explicit.thermal_populations.is_empty();
     let model = target.simulation_interactions().filter(|_| infer_model);
     let cat = model.and_then(|model| model.cat.as_ref());
@@ -187,6 +203,41 @@ pub(super) fn with_simulation_options<T>(
         .transpose()?
         .unwrap_or_default();
     let program = cat_program.as_ref().unwrap_or(program);
+    let frequency = inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz);
+    let (operator_program, rotation) =
+        if let Some(model) = model.filter(|model| !model.operators.is_empty()) {
+            if !matches!(options.backend, SimulationBackend::Cpu) {
+                return Err(invalid(
+                    "custom coupling operators currently require the CPU backend",
+                ));
+            }
+            if !explicit.two_photon_couplings.is_empty() {
+                return Err(invalid(
+                    "custom coupling operators cannot be combined with native two-photon couplings",
+                ));
+            }
+            if explicit.couplings.iter().any(|coupling| {
+                model.operators.iter().any(|operator| {
+                    coupling.qudits == operator.qudits
+                        || coupling.qudits == [operator.qudits[1], operator.qudits[0]]
+                })
+            }) {
+                return Err(invalid(
+                    "a custom coupling operator already defines this pair's interaction",
+                ));
+            }
+            coupling_operator::prepare(
+                program,
+                &model.operators,
+                modes,
+                &levels,
+                inferred_or(frequency, target.qudit_frequencies_hz()),
+                model.reference,
+            )?
+        } else {
+            (None, None)
+        };
+    let program = operator_program.as_ref().unwrap_or(program);
     let settings = CpuProgramOptions {
         modes,
         level_counts: &levels,
@@ -203,7 +254,7 @@ pub(super) fn with_simulation_options<T>(
         collapse_operators,
         couplings: inferred_or(&interactions.exchange, explicit.couplings),
         residual_zz: inferred_or(&interactions.residual_zz, explicit.residual_zz),
-        qudit_frequency_hz: inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz),
+        qudit_frequency_hz: frequency,
         anharmonicity_hz: inferred_or(&interactions.anharmonicity, explicit.anharmonicity_hz),
         two_photon_couplings: inferred_or(&two_photon, explicit.two_photon_couplings),
         ..*explicit
@@ -221,6 +272,7 @@ pub(super) fn with_simulation_options<T>(
                 resolved,
                 cat.map(|cat| &cat.model),
                 interactions.dressed_layout_warning,
+                rotation,
             )
         },
     )

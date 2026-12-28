@@ -18,6 +18,7 @@ mod cat;
 mod classical;
 mod coarse_step;
 mod code_state;
+mod coupling_operator;
 mod crosstalk;
 mod defaults;
 mod dressed_layout;

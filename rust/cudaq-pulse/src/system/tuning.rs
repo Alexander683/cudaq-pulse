@@ -597,6 +597,13 @@ impl QuantumSystem {
                 None,
             )]);
         }
+        if self.has_coupling_operator(a, b) {
+            return Err(vec![invalid(
+                path,
+                "a coupling that states its own operator cannot give a charge coupling".into(),
+                None,
+            )]);
+        }
         let Some(charge) = charge.filter(|hz| hz.is_finite() && *hz > 0.0) else {
             return Err(vec![invalid(
                 path,

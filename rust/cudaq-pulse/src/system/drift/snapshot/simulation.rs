@@ -25,6 +25,22 @@ impl DriftedSystem<'_> {
     ) -> Result<SimulationResult, Error> {
         let base = &options.program;
         let couplings_changed = self.couplings != self.calibrated.couplings;
+        if couplings_changed
+            && self
+                .couplings
+                .iter()
+                .zip(&self.calibrated.couplings)
+                .any(|(truth, calibrated)| {
+                    truth != calibrated
+                        && self
+                            .calibrated
+                            .has_coupling_operator(calibrated.qudits[0], calibrated.qudits[1])
+                })
+        {
+            return Err(invalid(
+                "drift of a custom coupling operator's strength is unavailable",
+            ));
+        }
         let spectrum_changed = couplings_changed
             || self.changed(|left, right| {
                 left.frequency != right.frequency || left.anharmonicity_hz != right.anharmonicity_hz
@@ -33,7 +49,7 @@ impl DriftedSystem<'_> {
             let spectrum = derive_spectrum(
                 self.calibrated.model(),
                 &self.qudits,
-                &self.couplings,
+                self.calibrated.exchange_couplings(&self.couplings),
                 self.calibrated.dress,
             )
             .map_err(|error| invalid(error.to_string()))?;
@@ -108,8 +124,8 @@ impl DriftedSystem<'_> {
             },
         )?;
         let couplings = (base.couplings.is_empty() && couplings_changed).then(|| {
-            self.couplings
-                .iter()
+            self.calibrated
+                .exchange_couplings(&self.couplings)
                 .filter(|coupling| coupling.strength_hz.is_some())
                 .cloned()
                 .collect::<Vec<_>>()

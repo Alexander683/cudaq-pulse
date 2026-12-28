@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::CpuProgramOptions;
+use super::{CpuProgramOptions, coupling_operator::OperatorRotation};
 use crate::{formatting::PythonGeneral, system::ResidualZZ};
 
 const STEPS_PER_PERIOD: u32 = 20;
@@ -26,8 +26,9 @@ impl CoarseStepWarning {
         clock_ghz: f64,
         options: &CpuProgramOptions<'_>,
         compiled_frequencies: &[f64],
+        rotation: Option<OperatorRotation>,
     ) -> Option<Self> {
-        let fastest = oscillator_frequency(options, compiled_frequencies);
+        let fastest = oscillator_frequency(options, compiled_frequencies, rotation);
         let (hz, source) = fastest.filter(|(hz, _)| hz * dt_ns > MAX_HZ_NS)?;
         let frequency = if hz >= 1e9 {
             format!("{:.4} GHz", PythonGeneral(hz / 1e9))
@@ -43,6 +44,9 @@ impl CoarseStepWarning {
             Source::Exchange(a, b) => format!(
                 "the exchange coupling of qudits {a} and {b} turns at their detuning, {frequency}"
             ),
+            Source::Operator([a, b]) => {
+                format!("the operator of the coupling of qudits {a} and {b} turns at {frequency}")
+            }
         };
         let step = PythonGeneral(dt_ns);
         let per_period = PythonGeneral(1e9 / (hz * dt_ns));
@@ -114,9 +118,10 @@ pub(super) fn default_timestep(
     options: &CpuProgramOptions<'_>,
     compiled_frequencies: &[f64],
     neutral_atom: bool,
+    rotation: Option<OperatorRotation>,
 ) -> f64 {
     let cycle_ns = clock_ghz.recip();
-    let fastest = frequency_bound(options, compiled_frequencies, neutral_atom);
+    let fastest = frequency_bound(options, compiled_frequencies, neutral_atom, rotation);
     let timestep = 0.05_f64.min(1e9 / STEPS_PER_PERIOD as f64 / fastest);
     cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0)
 }
@@ -126,9 +131,11 @@ pub(super) fn coarsest_timestep(
     options: &CpuProgramOptions<'_>,
     compiled_frequencies: &[f64],
     schedule_step: f64,
+    rotation: Option<OperatorRotation>,
 ) -> f64 {
     let cycle_ns = clock_ghz.recip();
-    let oscillator = oscillator_frequency(options, compiled_frequencies).map_or(0.0, |(hz, _)| hz);
+    let oscillator =
+        oscillator_frequency(options, compiled_frequencies, rotation).map_or(0.0, |(hz, _)| hz);
     let static_zz = options
         .residual_zz
         .iter()
@@ -147,8 +154,10 @@ fn frequency_bound(
     options: &CpuProgramOptions<'_>,
     compiled_frequencies: &[f64],
     neutral_atom: bool,
+    rotation: Option<OperatorRotation>,
 ) -> f64 {
-    let mut fastest = oscillator_frequency(options, compiled_frequencies).map_or(0.0, |(hz, _)| hz);
+    let mut fastest =
+        oscillator_frequency(options, compiled_frequencies, rotation).map_or(0.0, |(hz, _)| hz);
     if neutral_atom {
         let sum = neutral_pairs(options.modes, options.residual_zz)
             .map(|term| term.rate_hz.abs())
@@ -170,6 +179,7 @@ fn neutral_pairs<'a>(
 fn oscillator_frequency(
     options: &CpuProgramOptions<'_>,
     compiled_frequencies: &[f64],
+    rotation: Option<OperatorRotation>,
 ) -> Option<(f64, Source)> {
     let mut fastest = None;
     for &carrier in options.modes {
@@ -200,12 +210,20 @@ fn oscillator_frequency(
             keep_fastest(&mut fastest, (a - b).abs(), Source::Exchange(left, right));
         }
     }
+    if let Some(rotation) = rotation {
+        keep_fastest(
+            &mut fastest,
+            rotation.hertz,
+            Source::Operator(rotation.qudits),
+        );
+    }
     fastest
 }
 
 enum Source {
     Ladder(i64, i64),
     Exchange(i64, i64),
+    Operator([i64; 2]),
 }
 
 fn keep_fastest(fastest: &mut Option<(f64, Source)>, hz: f64, source: Source) {

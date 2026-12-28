@@ -13,6 +13,7 @@ mod factories;
 mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
+mod operator;
 mod pulses;
 mod register;
 mod registry;
@@ -20,6 +21,9 @@ mod spectra;
 pub(crate) mod stagger;
 pub mod transmon;
 pub mod tuning;
+
+pub use operator::CouplingOperatorInput;
+pub(crate) use operator::CustomCouplingOperator;
 
 #[path = "dressing.rs"]
 mod dressing;
@@ -891,6 +895,7 @@ pub struct QuantumSystem {
     layout: Vec<i64>,
     geometry: SiteGeometry,
     couplings: Vec<Coupling>,
+    coupling_operators: BTreeMap<[i64; 2], CustomCouplingOperator>,
     tuning_curves: tuning::SystemCurves,
     residual_zz: Vec<ResidualZZ>,
     readout_crosstalk: Vec<ReadoutCrosstalk>,
@@ -1241,8 +1246,7 @@ impl QuantumSystem {
 
         let exchange = match self.model.kind {
             Some(ModelKind::Oscillator | ModelKind::Transmon) => self
-                .couplings
-                .iter()
+                .exchange_couplings(&self.couplings)
                 .map(|coupling| Coupling {
                     qudits: coupling.qudits,
                     strength_hz: coupling.strength_hz,
@@ -1253,6 +1257,7 @@ impl QuantumSystem {
         };
         crate::target::SimulationInteractions {
             exchange,
+            operators: self.coupling_operators.values().cloned().collect(),
             residual_zz: self.residual_zz.clone(),
             cat: self
                 .model
@@ -1687,6 +1692,7 @@ impl QuantumSystem {
     /// Return the inline definition or registered reference as system-file data.
     ///
     /// Rust callbacks registered in memory are outside the system-file format.
+    /// Use [Self::try_as_dict] to reject systems with custom coupling operators.
     #[doc = include_str!("python_links/system/QuantumSystem/as_dict.md")]
     pub fn as_dict(&self) -> Value {
         if self.factory_reference {
@@ -1834,10 +1840,10 @@ fn frequency_value(frequency: Frequency) -> Value {
     }
 }
 
-fn derive_spectrum(
+fn derive_spectrum<'a>(
     model: &SystemModel,
     qudits: &BTreeMap<i64, PhysicalQudit>,
-    couplings: &[Coupling],
+    couplings: impl IntoIterator<Item = &'a Coupling>,
     dress: bool,
 ) -> Result<Spectrum, SystemError> {
     let bare = qudits
@@ -1854,7 +1860,7 @@ fn derive_spectrum(
         })
         .collect();
     let exchanges = couplings
-        .iter()
+        .into_iter()
         .filter(|coupling| {
             model.cat().is_none_or(|cat| {
                 cat.cats().get(&coupling.qudits[0]).copied() != Some(coupling.qudits[1])

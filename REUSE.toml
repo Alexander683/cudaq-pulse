@@ -52,6 +52,7 @@ path = [
   "tests/parity/operation_cost.json",
   "tests/parity/simulation_display.json",
   "tests/parity/specialization_warning.json",
+  "tests/parity/static_coupling_operator.json",
   "tests/parity/system_model_display.json",
   "tests/parity/timing_display.json",
   "tests/parity/tuning_curves.json",

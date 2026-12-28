@@ -5,9 +5,10 @@ use std::{array, cell::OnceCell, collections::BTreeMap, ops::Deref};
 
 use super::{
     Complex64, SimOptions, SimulationResult, TwoQubitGateMetrics,
-    ensemble::{sweep_offset, sweep_rows},
+    coupling_operator::OperatorRotation,
+    ensemble::{simulate_resolved, sweep_offset, sweep_rows},
     gate_reference_turns,
-    qubit_gate::{inner, simulate_gate_state},
+    qubit_gate::inner,
     simulate,
     two_qubit_gate::{computational_map, conjugate, multiply, pauli_probability, pauli_transfer},
 };
@@ -163,13 +164,13 @@ impl<'a> GateMetricsResult<'a> {
         let prepared = super::defaults::with_simulation_options(
             program,
             options,
-            |program, options, cat, _| {
+            |program, options, cat, _, rotation| {
                 if cat.is_some_and(|cat| cat.buffer() == crate::system::CatBuffer::Eliminated) {
                     return Err(Error::UnsupportedGateMetrics(
                         "gate metrics are unavailable with eliminated cat buffers".into(),
                     ));
                 }
-                GateMap::read(program, options, &self.result.dims)
+                GateMap::read(program, options, &self.result.dims, rotation)
             },
         )?;
         let _ = self.map.set(prepared);
@@ -283,7 +284,12 @@ enum GateMap {
 }
 
 impl GateMap {
-    fn read(program: &Scheduled, options: &SimOptions<'_>, dims: &[usize]) -> Result<Self, Error> {
+    fn read(
+        program: &Scheduled,
+        options: &SimOptions<'_>,
+        dims: &[usize],
+        rotation: Option<OperatorRotation>,
+    ) -> Result<Self, Error> {
         let turns = gate_reference_turns(program, &options.program)?;
         let phase = |turn: f64| {
             let (sine, cosine) = turn.sin_cos();
@@ -297,6 +303,7 @@ impl GateMap {
                 *levels,
                 [0, 1],
                 [one, phase(*turn)],
+                rotation,
             )?))),
             ([first, second], [a, b]) if *first >= 2 && *second >= 2 => {
                 let (a, b) = (phase(*a), phase(*b));
@@ -306,6 +313,7 @@ impl GateMap {
                     first * second,
                     [0, 1, *first, first + 1],
                     [one, a, b, multiply(a, b)],
+                    rotation,
                 )?)))
             }
             _ => Err(Error::UnsupportedGateMetrics(
@@ -321,9 +329,17 @@ fn read_map<const D: usize, const E: usize>(
     dimension: usize,
     indices: [usize; D],
     frames: [Complex64; D],
+    rotation: Option<OperatorRotation>,
 ) -> Result<[[Complex64; E]; E], Error> {
     let mut initial = vec![Complex64::default(); dimension];
     let options = SimOptions {
+        program: super::CpuProgramOptions {
+            initial_density: &[],
+            ..options.program
+        },
+        branches: super::BranchCoverage::All,
+        shots_count: None,
+        accuracy: None,
         iq: false,
         retain_callback_iq: false,
         ..*options
@@ -332,11 +348,21 @@ fn read_map<const D: usize, const E: usize>(
         for (index, amplitude) in indices.into_iter().zip(input) {
             initial[index] = amplitude;
         }
-        let evolved = simulate_gate_state(program, &options, &initial)?;
+        let evolved = simulate_resolved(
+            program,
+            &SimOptions {
+                initial_state_vector: Some(&initial),
+                ..options
+            },
+            false,
+            false,
+            None,
+            rotation,
+        )?;
         Ok(array::from_fn(|cell| {
             let row = cell / D;
             let col = cell % D;
-            let value = evolved.density()[indices[row] * dimension + indices[col]];
+            let value = evolved.density.density()[indices[row] * dimension + indices[col]];
             multiply(multiply(frames[row], value), conjugate(frames[col]))
         }))
     })

@@ -1701,11 +1701,16 @@ pub(super) fn simulate_with_grid(
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
     let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
-    with_simulation_options(program, options, |program, options, cat, warning| {
-        let mut result = simulate_resolved(program, options, infer_timestep, adapt_large, cat)?;
-        result.dressed_layout_warning = warning;
-        Ok(result)
-    })
+    with_simulation_options(
+        program,
+        options,
+        |program, options, cat, warning, rotation| {
+            let mut result =
+                simulate_resolved(program, options, infer_timestep, adapt_large, cat, rotation)?;
+            result.dressed_layout_warning = warning;
+            Ok(result)
+        },
+    )
 }
 
 pub(super) fn validate_accuracy(options: &SimOptions<'_>) -> Result<(), Error> {
@@ -1726,12 +1731,13 @@ pub(super) fn validate_accuracy(options: &SimOptions<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn simulate_resolved(
+pub(super) fn simulate_resolved(
     program: &Scheduled,
     options: &SimOptions<'_>,
     infer_timestep: bool,
     adapt_large: bool,
     cat: Option<&CatModel>,
+    rotation: Option<super::coupling_operator::OperatorRotation>,
 ) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
@@ -1956,7 +1962,7 @@ fn simulate_resolved(
     let cpu_accuracy = dimension <= 4
         && options.accuracy.is_some()
         && matches!(options.backend, SimulationBackend::Cpu);
-    let automatic_timestep = ((infer_timestep || cpu_accuracy)
+    let automatic_timestep = ((infer_timestep || cpu_accuracy || rotation.is_some())
         && eliminated_cat.is_none()
         && explicit_timestep.is_none()
         && options.program.steps == 0
@@ -1968,6 +1974,7 @@ fn simulate_resolved(
             &options.program,
             program.target().qudit_frequencies_hz(),
             program.is_neutral_atom_model(),
+            rotation,
         )
     });
     let options_with_timestep = SimOptions {
@@ -2011,6 +2018,7 @@ fn simulate_resolved(
             &options.program,
             program.target().qudit_frequencies_hz(),
             schedule_step,
+            rotation,
         );
         Some(program.with_cpu_accuracy(tolerance_per_ns, maximum_step, clock.recip())?)
     } else {
@@ -2480,6 +2488,7 @@ fn simulate_resolved(
                     clock,
                     &options.program,
                     program.target().qudit_frequencies_hz(),
+                    rotation,
                 )
             }
         }),
