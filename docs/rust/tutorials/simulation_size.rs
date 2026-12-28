@@ -568,6 +568,36 @@ fn cats(reference: &Cats) -> Result {
     docs_snippets::region("cat_vector"); // docs:hide
     println!("{} bytes", 16 * d);
     // [/docs:cat_vector]
+
+    // [docs:cat_trajectories]
+    docs_snippets::region("cat_trajectories"); // docs:hide
+    let mut definition = pump.eliminated_system.clone();
+    definition["model"]["buffer"] = "modeled".into();
+    definition["model"]["dense_up_to"] = 1.into();
+    let trajectory_model = QuantumSystem::from_dict(&definition)?;
+    let trajectory_result = simulate(
+        &displaced,
+        &SimOptions {
+            quantum_system: Some(&trajectory_model),
+            program: CpuProgramOptions {
+                modes: &[0],
+                window_ns: Some([0.0, 40.0]),
+                ..Default::default()
+            },
+            dt_ns: Some(0.05),
+            shots_count: Some(16),
+            seed: Some(301),
+            ..Default::default()
+        },
+    )?;
+    println!(
+        "{} trajectories, {} levels",
+        trajectory_result
+            .trajectory_count()
+            .ok_or("the model did not select trajectories")?,
+        trajectory_result.density.dimension()
+    );
+    // [/docs:cat_trajectories]
     Ok(())
 }
 
@@ -707,8 +737,8 @@ fn atoms(reference: &Atoms) -> Result {
 
     // [docs:atom_gpu_refusal]
     docs_snippets::region("atom_gpu_refusal"); // docs:hide
-    let error = check.check_gpu_support().unwrap_err();
-    println!("{error}");
+    let error = check.check_gpu_support().unwrap_err().to_string();
+    println!("{}", error.split(';').next().unwrap_or(&error));
     // [/docs:atom_gpu_refusal]
 
     // [docs:atom_vector]

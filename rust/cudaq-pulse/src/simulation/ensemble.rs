@@ -565,6 +565,13 @@ impl SimulationResult {
     pub fn level_populations(&self, qudit: i64) -> Option<Vec<f64>> {
         let mode = self.qudits.iter().position(|&id| id == qudit)?;
         let levels = *self.dims.get(mode)?;
+        if let Some(populations) = self
+            .trajectory
+            .as_ref()
+            .and_then(|result| result.populations.as_ref())
+        {
+            return populations.get(mode).cloned();
+        }
         let stride = self.dims[..mode]
             .iter()
             .try_fold(1usize, |step, dim| step.checked_mul(*dim))?;
@@ -815,11 +822,7 @@ pub(super) fn invalid(reason: impl Into<String>) -> Error {
     Error::InvalidSimulationInput(reason.into())
 }
 
-fn initial_vector(
-    values: &[Complex64],
-    dimension: usize,
-    density: &mut Vec<Complex64>,
-) -> Result<(), Error> {
+fn check_initial_vector(values: &[Complex64], dimension: usize) -> Result<(), Error> {
     if values.len() != dimension
         || values
             .iter()
@@ -837,6 +840,15 @@ fn initial_vector(
     if (norm - 1.0).abs() > 1e-9 {
         return Err(invalid("initial state vector must have norm 1"));
     }
+    Ok(())
+}
+
+fn initial_vector(
+    values: &[Complex64],
+    dimension: usize,
+    density: &mut Vec<Complex64>,
+) -> Result<(), Error> {
+    check_initial_vector(values, dimension)?;
     for row in values {
         density.extend(values.iter().map(|column| {
             Complex64::new(
@@ -848,6 +860,41 @@ fn initial_vector(
     Ok(())
 }
 
+fn check_initial_density(initial: &[Complex64], dimension: usize) -> Result<(), Error> {
+    if dimension.checked_mul(dimension) != Some(initial.len())
+        || initial
+            .iter()
+            .any(|x| !x.real.is_finite() || !x.imaginary.is_finite())
+    {
+        return Err(invalid(
+            "initial density must be finite and match the register",
+        ));
+    }
+    let trace = initial
+        .iter()
+        .step_by(dimension + 1)
+        .fold(Complex64::default(), |trace, entry| {
+            Complex64::new(trace.real + entry.real, trace.imaginary + entry.imaginary)
+        });
+    if (trace.real - 1.0).hypot(trace.imaginary) > 1e-9 {
+        return Err(invalid("initial density must have unit trace"));
+    }
+    for (row, entries) in initial.chunks_exact(dimension).enumerate() {
+        for (column, value) in entries.iter().take(row).enumerate() {
+            let other = initial[column * dimension + row];
+            if (value.real - other.real).hypot(value.imaginary + other.imaginary) > 1e-9 {
+                return Err(invalid("initial density must be Hermitian"));
+            }
+        }
+        if entries[row].imaginary.abs() > 0.5e-9 {
+            return Err(invalid("initial density must be Hermitian"));
+        }
+    }
+    Ok(())
+}
+
+const DENSITY_EIGENVALUE_TOLERANCE: f64 = 1e-3;
+
 // Test whether the Hermitian density shifted by the allowed negative
 // eigenvalue tolerance admits a Cholesky factorization. The factor is needed
 // only for validation and can overwrite the density's reserved output storage.
@@ -856,7 +903,6 @@ fn check_density_eigenvalues(
     dimension: usize,
     workspace: &mut Vec<Complex64>,
 ) -> Result<(), Error> {
-    const EIGENVALUE_TOLERANCE: f64 = 1e-3;
     let negative_eigenvalue = || invalid("initial density must have no eigenvalue below -0.001");
 
     // The eigenvalues of a diagonal density are already available.
@@ -873,7 +919,7 @@ fn check_density_eigenvalues(
         if initial
             .iter()
             .step_by(dimension + 1)
-            .any(|entry| entry.real < -EIGENVALUE_TOLERANCE)
+            .any(|entry| entry.real < -DENSITY_EIGENVALUE_TOLERANCE)
         {
             return Err(negative_eigenvalue());
         }
@@ -883,7 +929,7 @@ fn check_density_eigenvalues(
     workspace.extend_from_slice(initial);
     // Include a roundoff allowance so that a matrix whose lowest eigenvalue
     // equals the bound can be factored with positive pivots.
-    let shift = EIGENVALUE_TOLERANCE + f64::EPSILON * dimension as f64;
+    let shift = DENSITY_EIGENVALUE_TOLERANCE + f64::EPSILON * dimension as f64;
     for column in 0..dimension {
         let pivot = workspace[column * dimension + column].real + shift;
         if pivot <= 0.0 || !pivot.is_finite() {
@@ -1772,76 +1818,53 @@ fn simulate_resolved(
             "the CPU propagator supports at most {MAX_PROGRAM_DIMENSION} register levels",
         )));
     }
-    let cells = dimension
-        .checked_mul(dimension)
-        .ok_or_else(|| invalid("density matrix size exceeds the supported range"))?;
-    let mut density = Vec::new();
-    density
-        .try_reserve_exact(cells)
-        .map_err(|_| invalid("density matrix exceeds the available storage"))?;
-    let initial = options.program.initial_density;
-    if let Some(vector) = options.initial_state_vector {
-        if !initial.is_empty() {
-            return Err(invalid(
-                "specify an initial state vector or a density matrix",
-            ));
-        }
-        initial_vector(vector, dimension, &mut density)?;
-    } else if initial.is_empty() {
-        density.resize(cells, Complex64::default());
-        if thermal.is_empty() {
-            density[0].real = 1.0;
-        } else {
-            let mode_weights: Vec<_> = dims
-                .iter()
-                .zip(output_modes)
-                .map(|(&levels, &qudit)| {
-                    thermal_weights(levels, thermal.get(qudit as usize).copied().unwrap_or(0.0))
-                })
-                .collect();
-            for (basis, entry) in density.iter_mut().step_by(dimension + 1).enumerate() {
-                let mut index = basis;
-                let mut weight = 1.0;
-                for weights in &mode_weights {
-                    weight *= weights[index % weights.len()];
-                    index /= weights.len();
-                }
-                entry.real = weight;
-            }
-        }
+    let cells = if takes_trajectories {
+        0
     } else {
-        if initial.len() != cells
-            || initial
-                .iter()
-                .any(|x| !x.real.is_finite() || !x.imaginary.is_finite())
-        {
-            return Err(invalid(
-                "initial density must be finite and match the register",
-            ));
-        }
-        let trace =
-            initial
-                .iter()
-                .step_by(dimension + 1)
-                .fold(Complex64::default(), |trace, entry| {
-                    Complex64::new(trace.real + entry.real, trace.imaginary + entry.imaginary)
-                });
-        if (trace.real - 1.0).hypot(trace.imaginary) > 1e-9 {
-            return Err(invalid("initial density must have unit trace"));
-        }
-        for (row, entries) in initial.chunks_exact(dimension).enumerate() {
-            for (column, value) in entries.iter().take(row).enumerate() {
-                let other = initial[column * dimension + row];
-                if (value.real - other.real).hypot(value.imaginary + other.imaginary) > 1e-9 {
-                    return Err(invalid("initial density must be Hermitian"));
+        dimension
+            .checked_mul(dimension)
+            .ok_or_else(|| invalid("density matrix size exceeds the supported range"))?
+    };
+    let mut density = Vec::new();
+    if !takes_trajectories {
+        density
+            .try_reserve_exact(cells)
+            .map_err(|_| invalid("density matrix exceeds the available storage"))?;
+        let initial = options.program.initial_density;
+        if let Some(vector) = options.initial_state_vector {
+            if !initial.is_empty() {
+                return Err(invalid(
+                    "specify an initial state vector or a density matrix",
+                ));
+            }
+            initial_vector(vector, dimension, &mut density)?;
+        } else if initial.is_empty() {
+            density.resize(cells, Complex64::default());
+            if thermal.is_empty() {
+                density[0].real = 1.0;
+            } else {
+                let mode_weights: Vec<_> = dims
+                    .iter()
+                    .zip(output_modes)
+                    .map(|(&levels, &qudit)| {
+                        thermal_weights(levels, thermal.get(qudit as usize).copied().unwrap_or(0.0))
+                    })
+                    .collect();
+                for (basis, entry) in density.iter_mut().step_by(dimension + 1).enumerate() {
+                    let mut index = basis;
+                    let mut weight = 1.0;
+                    for weights in &mode_weights {
+                        weight *= weights[index % weights.len()];
+                        index /= weights.len();
+                    }
+                    entry.real = weight;
                 }
             }
-            if entries[row].imaginary.abs() > 0.5e-9 {
-                return Err(invalid("initial density must be Hermitian"));
-            }
+        } else {
+            check_initial_density(initial, dimension)?;
+            check_density_eigenvalues(initial, dimension, &mut density)?;
+            density.extend_from_slice(initial);
         }
-        check_density_eigenvalues(initial, dimension, &mut density)?;
-        density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
     let reduced = if cat_modes.is_empty() {
@@ -1939,7 +1962,7 @@ fn simulate_resolved(
     }
     operators.retain(|op| op.time <= times[1]);
     if takes_trajectories {
-        return trajectory::simulate(program, options, dims, density, operators, times);
+        return trajectory::simulate(program, options, dims, operators, times);
     }
     let sampled = options.branches == BranchCoverage::Sampled;
     let shots = options.shots_count.unwrap_or_default();

@@ -14,6 +14,7 @@ from cudaq_pulse.systems import cat_chain
 GOLDEN = Path(__file__).with_name("cpu_trajectory.json")
 LARGE_GOLDEN = Path(__file__).with_name("cpu_trajectory_large.json")
 COHERENT_GOLDEN = Path(__file__).with_name("cpu_trajectory_coherent.json")
+DRIVEN_GOLDEN = Path(__file__).with_name("cpu_trajectory_driven.json")
 
 
 def centred_population(a):
@@ -103,22 +104,29 @@ def decay_pair(storage, buffer):
     wait(get_drive_line(buffer), 40 * pulse.ns)
 
 
-def large_trajectory_oracle():
+def large_trajectory_case(levels, *, t_end=None, dense_up_to=128, shots=64):
     system = cat_chain(1).as_dict()
-    system["name"] = "large-trajectory-reference"
-    system["model"]["dense_up_to"] = 128
-    system["model"]["levels"] = {"0": 12, "1": 12}
+    system["name"] = f"large-trajectory-{levels**2}"
+    system["model"]["dense_up_to"] = dense_up_to
+    system["model"]["levels"] = {"0": levels, "1": levels}
     system["qudits"][1].update(t1_us=0.001, t2_star_us=0.002)
     target = pulse.QuantumSystem.from_dict(system)
     program = decay_pair.lower(target.qudits[0], target.qudits[1])
-    initial = np.zeros(144)
-    initial[12] = 1
-    shots = 64
+    initial = np.zeros(levels * levels)
+    initial[levels] = 1
     seed = 301
     dt_ns = 0.1
     result = pulse.simulate(
-        program, shots_count=shots, seed=seed, dt_ns=dt_ns, initial_state=initial
+        program, shots_count=shots, seed=seed, dt_ns=dt_ns, initial_state=initial, t_end=t_end
     )
+    try:
+        matrix = result.density_matrix
+    except pulse.UnsupportedError as error:
+        assert "level_populations" in str(error)
+        has_density = False
+    else:
+        assert matrix.shape == (levels**2, levels**2)
+        has_density = True
     return {
         "system": system,
         "shots": shots,
@@ -127,18 +135,33 @@ def large_trajectory_oracle():
         "solver": type(result).__name__,
         "times_ns": list(result.times_ns),
         "dims": list(result.dims),
-        "initial_basis": 12,
+        "initial_basis": levels,
         "populations": [result.level_populations(qudit) for qudit in result.qudits],
+        "has_density": has_density,
+    }
+
+
+def large_trajectory_oracle():
+    return {
+        "with_density": large_trajectory_case(12),
+        "population_only": large_trajectory_case(48, t_end=1e-6),
+        "dense": large_trajectory_case(12, t_end=1.0, dense_up_to=512, shots=None),
     }
 
 
 def test_large_cpu_trajectory_reference_is_reproducible():
     expected = json.loads(LARGE_GOLDEN.read_text(encoding="utf-8"))
     actual = large_trajectory_oracle()
-    assert actual["solver"] == expected["solver"] == "_TrajectoryResult"
-    assert actual["dims"] == expected["dims"] == [12, 12]
-    np.testing.assert_allclose(actual["populations"], expected["populations"], rtol=0, atol=1e-10)
-    assert actual["times_ns"] == expected["times_ns"]
+    for key in ("with_density", "population_only", "dense"):
+        reference, observed = expected[key], actual[key]
+        solver = "SimulationResult" if key == "dense" else "_TrajectoryResult"
+        assert observed["solver"] == reference["solver"] == solver
+        assert observed["dims"] == reference["dims"]
+        np.testing.assert_allclose(
+            observed["populations"], reference["populations"], rtol=0, atol=1e-10
+        )
+        assert observed["times_ns"] == reference["times_ns"]
+        assert observed["has_density"] == reference["has_density"] == (key != "population_only")
 
 
 def coherence_operator(a):
@@ -195,6 +218,51 @@ def test_coherent_cpu_trajectory_reference_is_reproducible():
         np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
 
 
+def pauli_y(a):
+    return np.array([[0, -1j], [1j, 0]])
+
+
+@pulse.kernel
+def shaped_drive_expectations(storage):
+    line = get_drive_line(storage)
+    before = expectation(storage, pauli_y)
+    drive(line, gaussian(32 * pulse.ns, 0.25, 8 * pulse.ns))
+    return before, expectation(storage, pauli_y)
+
+
+def driven_trajectory_oracle():
+    system = cat_chain(1).as_dict()
+    system["name"] = "driven-trajectory-reference"
+    system["model"]["dense_up_to"] = 1
+    system["model"]["levels"] = {"0": 2, "1": 2}
+    system["qudits"][0].update(t1_us=0, t2_star_us=0)
+    target = pulse.QuantumSystem.from_dict(system)
+    program = shaped_drive_expectations.lower(target.qudits[0])
+    shots, seed, dt_ns = 16, 301, 0.05
+    result = pulse.simulate(program, shots_count=shots, seed=seed, dt_ns=dt_ns)
+    return {
+        "system": system,
+        "shots": shots,
+        "seed": seed,
+        "dt_ns": dt_ns,
+        "solver": type(result).__name__,
+        "times_ns": list(result.times_ns),
+        "density": [[float(value.real), float(value.imag)] for value in result.density_matrix.flat],
+        "values": list(result.returned),
+        "counts": list(result.counts),
+        "errors": list(result.errors),
+    }
+
+
+def test_driven_cpu_trajectory_reference_is_reproducible():
+    expected = json.loads(DRIVEN_GOLDEN.read_text(encoding="utf-8"))
+    actual = driven_trajectory_oracle()
+    assert actual["solver"] == expected["solver"] == "_TrajectoryResult"
+    assert abs(actual["values"][1]) > 0.1
+    for key in ("density", "values", "counts", "errors", "times_ns"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
+
+
 if __name__ == "__main__":
     GOLDEN.write_text(json.dumps(trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
     LARGE_GOLDEN.write_text(
@@ -202,4 +270,7 @@ if __name__ == "__main__":
     )
     COHERENT_GOLDEN.write_text(
         json.dumps(coherent_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
+    )
+    DRIVEN_GOLDEN.write_text(
+        json.dumps(driven_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
     )

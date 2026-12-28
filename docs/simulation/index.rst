@@ -531,8 +531,10 @@ ensemble's value.
 
    For a modeled Cat system above its ``dense_up_to`` threshold, set
    ``shots_count`` to the number of CPU trajectories and ``seed`` for replay.
-   This path supports up to 2,048 register levels with an initial ket or
-   density matrix. Read the total with ``trajectory_count()``. The result
+   Supply an initial ket or density matrix. Read the total with
+   ``trajectory_count()`` and the mode populations with
+   ``level_populations(qudit)``. The register density is available through
+   ``density.try_density()`` for up to 2,048 levels. The result
    of ``expectation_statistics(number)`` gives the estimate, the real
    part's error, and the number of trajectories that reached the
    expectation. For a non-Hermitian operator, use
