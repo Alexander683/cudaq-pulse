@@ -116,6 +116,13 @@ pub enum BuildError {
     InvalidWaveform(&'static str),
     /// The kernel exceeds a supported recording or target limit.
     LimitExceeded(&'static str),
+    /// Recording attempted to write another operation after reaching its budget.
+    TraceLimitExceeded {
+        /// Maximum number of operations in the recording.
+        limit: usize,
+        /// Source location of the operation that would exceed the budget.
+        location: &'static SourceLocation<'static>,
+    },
     /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
     /// A fixed qudit's system differs from the kernel's compile target.
@@ -159,6 +166,10 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::TraceLimitExceeded { limit, .. } => write!(
+                f,
+                "the kernel traces more than {limit} operations. Increase max_traced_operations on #[kernel]"
+            ),
             Self::UnknownNamedLine(diagnostic) => f.write_str(diagnostic),
             Self::ClassicalArgumentLength {
                 function,
@@ -199,10 +210,12 @@ impl fmt::Display for BuildError {
 impl std::error::Error for BuildError {}
 
 impl BuildError {
-    /// Location of the kernel assertion, when recording failed at one.
+    /// Source location of an assertion or exceeded trace budget.
     pub const fn location(&self) -> Option<&'static SourceLocation<'static>> {
         match self {
-            Self::AssertionFailed { location, .. } => Some(*location),
+            Self::AssertionFailed { location, .. } | Self::TraceLimitExceeded { location, .. } => {
+                Some(*location)
+            }
             _ => None,
         }
     }
@@ -212,7 +225,9 @@ impl BuildError {
         match self {
             Self::InvalidDuration(_) => Some(crate::ErrorCode::InvalidDuration),
             Self::InvalidWaveform(_) => Some(crate::ErrorCode::InvalidWaveform),
-            Self::LimitExceeded(_) => Some(crate::ErrorCode::LimitExceeded),
+            Self::LimitExceeded(_) | Self::TraceLimitExceeded { .. } => {
+                Some(crate::ErrorCode::LimitExceeded)
+            }
             Self::Calibration(_) => Some(crate::ErrorCode::Calibration),
             Self::AssertionFailed { .. } => Some(crate::ErrorCode::KernelRaised),
             Self::Native(error) => error.error_code(),
@@ -488,6 +503,7 @@ pub struct KernelBuilder<'a> {
     next_id: i64,
     qudit_count: i64,
     op_count: usize,
+    pub(crate) max_traced_operations: usize,
     #[cfg(feature = "macros")]
     pub(crate) unroll_threshold: usize,
     expectation_count: usize,
@@ -550,6 +566,7 @@ impl<'a> KernelBuilder<'a> {
             next_id: 0,
             qudit_count: 0,
             op_count: 0,
+            max_traced_operations: 100_000_000,
             #[cfg(feature = "macros")]
             unroll_threshold: 8,
             expectation_count: 0,
@@ -1235,6 +1252,14 @@ impl<'a> KernelBuilder<'a> {
 
     #[track_caller]
     fn op(&mut self, write: Writer, payload: &[i64], mask: u16) -> BuildResult<()> {
+        if self.op_count >= self.max_traced_operations {
+            self.ready()?;
+            self.aborted = true;
+            return Err(BuildError::TraceLimitExceeded {
+                limit: self.max_traced_operations,
+                location: SourceLocation::caller(),
+            });
+        }
         self.emit(write, payload, mask)?;
         self.op_count += 1;
         Ok(())

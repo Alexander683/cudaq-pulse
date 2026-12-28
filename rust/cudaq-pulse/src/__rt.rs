@@ -49,9 +49,18 @@ pub fn static_value(
     value
 }
 
-/// Set the operation threshold shared by this kernel and its inline helpers.
-pub fn set_unroll_threshold(recorder: &mut Recorder<'_>, threshold: usize) {
-    recorder.unroll_threshold = threshold;
+/// Apply the recording controls shared with inline kernel helpers.
+pub fn set_recording_options(
+    recorder: &mut Recorder<'_>,
+    unroll_threshold: Option<usize>,
+    max_traced_operations: Option<usize>,
+) {
+    if let Some(threshold) = unroll_threshold {
+        recorder.unroll_threshold = threshold;
+    }
+    if let Some(budget) = max_traced_operations {
+        recorder.max_traced_operations = budget;
+    }
 }
 
 /// Use the kernel's tracing threshold to record or unroll a fixed-shape range.

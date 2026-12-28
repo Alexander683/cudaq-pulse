@@ -1961,7 +1961,7 @@ fn refocus_rounds(line: &mut pulse::DriveLine, waveform: pulse::Waveform, rounds
 
 #[test]
 fn explicit_kernel_unroll_threshold_matches_python_and_applies_in_helpers() -> BuildResult<()> {
-    #[pulse::kernel(unroll_threshold = 0)]
+    #[pulse::kernel(unroll_threshold = 0, max_traced_operations = 12)]
     fn recorded(rounds: usize) {
         let mut line = drive_line(&qudit(0)?)?;
         let waveform = square(40, 0.047)?;
@@ -1987,6 +1987,37 @@ fn explicit_kernel_unroll_threshold_matches_python_and_applies_in_helpers() -> B
         python_words("threshold_refocus_expanded")
     );
     Ok(())
+}
+
+#[test]
+fn trace_budget_refuses_expansion_before_recording_an_extra_operation() {
+    #[pulse::kernel(unroll_threshold = 16, max_traced_operations = 11)]
+    fn limited(rounds: usize) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let waveform = square(40, 0.047)?;
+        wait(&mut line, 100)?;
+        inline(refocus_rounds(&mut line, waveform, rounds))?;
+    }
+
+    let target = surface_target();
+    let Err(error) = limited(&target, 8) else {
+        panic!("an expanded kernel exceeded its trace budget");
+    };
+    assert!(matches!(
+        error,
+        pulse::BuildError::TraceLimitExceeded { limit: 11, .. }
+    ));
+    assert_eq!(error.error_code(), Some(pulse::ErrorCode::LimitExceeded));
+    let location = error.location().unwrap();
+    assert!(location.file().ends_with("kernel_macro_corpus.rs"));
+    assert!(
+        include_str!("kernel_macro_corpus.rs")
+            .lines()
+            .nth(location.line() as usize - 1)
+            .unwrap()
+            .contains("drive(line, waveform)")
+    );
+    assert!(limited(&target, 4).is_ok());
 }
 
 #[pulse::kernel]

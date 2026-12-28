@@ -53,6 +53,9 @@ pub mod __rt;
 /// `#[kernel(unroll_threshold = 0)]` keeps automatically counted loops
 /// recorded. A positive threshold expands a loop when its trip count times
 /// its counted pulse calls fits the threshold. The default is eight.
+/// `#[kernel(max_traced_operations = 1000)]` sets a recording budget shared
+/// with inline helpers. Large expanded kernels reach the limit before an
+/// additional operation is recorded. The default is 100 million operations.
 ///
 /// Use `repeat_measurement(range, name, { ... })?` to retain the last
 /// measurement of a recorded loop. The block's final expression is a
