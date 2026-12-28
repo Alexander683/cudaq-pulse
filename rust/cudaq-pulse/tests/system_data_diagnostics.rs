@@ -164,11 +164,7 @@ fn unconfigured_process_system_diagnostic_matches_python() {
         .err()
         .expect("no environment setting");
     assert!(matches!(error, SystemError::NoProcessSystem));
-    assert!(
-        error
-            .to_string()
-            .contains(expected["message"].as_str().unwrap())
-    );
+    assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
     assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert_eq!(
         error.problems().len(),
