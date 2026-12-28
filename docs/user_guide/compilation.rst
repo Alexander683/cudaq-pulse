@@ -888,6 +888,12 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    ``ffi_ms``, ``passes_ms``, ``schedule_ms``, ``total_ms``), ``op_count``
    and the quantum system name.
 
+.. lang-only:: rust
+
+   Use ``metrics()`` for operation and parameter counts and
+   ``compile_timings()`` for the stage timings in milliseconds. A lowered
+   call keeps the measurements from its compilation.
+
 ``.arguments`` and ``.generic``
    The call's float values, and the module without them, in which the float
    parameters are function arguments: ``generic.bind(values)`` makes a call

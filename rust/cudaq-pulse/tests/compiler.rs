@@ -312,6 +312,7 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     let kernel = rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     assert_eq!(compiled.metrics().parameter_count, 1);
+    assert_eq!(compiled.compile_timings().schedule_ms(), 0.0);
     assert_eq!(compiled.parameters()[0].name.as_ref(), "amplitude");
     assert!(!compiled.mlir().unwrap().is_empty());
     assert_eq!(
@@ -391,6 +392,30 @@ fn default_passes_and_compiled_ir_levels_match_the_lowered_program() {
             "{level}"
         );
     }
+}
+
+#[test]
+fn compile_timings_capture_each_concrete_stage_and_survive_lowering() {
+    #[kernel]
+    fn recorded() {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, square(32, 0.1)?)?;
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let program = compile(&recorded(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let timings = program.compile_timings();
+    let stages = [
+        timings.trace_ms(),
+        timings.ffi_ms(),
+        timings.passes_ms(),
+        timings.schedule_ms(),
+    ];
+    assert!(stages.iter().all(|stage| stage.is_finite() && *stage > 0.0));
+    let sum = stages.into_iter().sum::<f64>();
+    assert!((timings.total_ms() - sum).abs() < 1e-9);
+    assert_eq!(program.lower(&[]).unwrap().compile_timings(), timings);
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::{
     fmt,
     panic::Location,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use cudaq_pulse_sys::packed_schema as packed;
@@ -33,6 +34,7 @@ mod scheduled_lines;
 mod shot;
 mod split;
 mod static_cache;
+mod timings;
 
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
@@ -47,6 +49,7 @@ pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
 pub(crate) use split::has_limits as has_instruction_limits;
 pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
+pub use timings::CompileTimings;
 
 /// The native scheduling policy used to place the program's operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -537,7 +540,7 @@ impl Scheduled {
     /// this call. Cached calls retain the provenance of their schedule.
     #[doc = include_str!("python_links/compiler/Scheduled/rescheduled.md")]
     pub fn rescheduled(&self) -> bool {
-        self.target.uses_float_duration
+        self.target.properties.uses_float_duration
     }
 
     /// The output fine delay in nanoseconds by line role and physical carrier.
@@ -947,9 +950,15 @@ struct ScheduleTarget {
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
     program_qudits: ProgramQudits,
+    properties: ScheduleProperties,
+    split_programs: Option<Arc<split::ProgramSplit>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ScheduleProperties {
+    timings: CompileTimings,
     uses_float_duration: bool,
     reused_trace_for_line_delays: bool,
-    split_programs: Option<Arc<split::ProgramSplit>>,
 }
 
 impl ScheduleTarget {
@@ -958,8 +967,7 @@ impl ScheduleTarget {
         random_indices: BTreeMap<String, i64>,
         timing_break_sources: Vec<(&'static str, u32)>,
         program_qudits: ProgramQudits,
-        uses_float_duration: bool,
-        reused_trace_for_line_delays: bool,
+        properties: ScheduleProperties,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -973,8 +981,7 @@ impl ScheduleTarget {
             random_indices,
             timing_break_sources,
             program_qudits,
-            uses_float_duration,
-            reused_trace_for_line_delays,
+            properties,
             split_programs: None,
         })
     }
@@ -1049,19 +1056,37 @@ fn optimize_and_schedule(
     controller_limits: Option<&TargetControllerLimits>,
     retain_callback_source: bool,
 ) -> Result<Option<Arc<Module>>, Error> {
+    let callback_source = prepare_for_schedule(module, passes, retain_callback_source)?;
+    place_and_check(module, schedule, checks, controller_limits)?;
+    Ok(callback_source)
+}
+
+fn prepare_for_schedule(
+    module: &Module,
+    passes: &[&CStr],
+    retain_callback_source: bool,
+) -> Result<Option<Arc<Module>>, Error> {
     if !passes.is_empty() {
         module.run_prepared_passes(passes)?;
     }
     // Scheduling may inline blocks and reshape loops. Keep a concrete copy
     // for the separate schedule in which each callback has its own submit.
-    let callback_source = retain_callback_source
+    retain_callback_source
         .then(|| module.bind_values(&[]).map(Arc::new))
-        .transpose()?;
+        .transpose()
+}
+
+fn place_and_check(
+    module: &Module,
+    schedule: &ScheduleOptions<'_>,
+    checks: bool,
+    controller_limits: Option<&TargetControllerLimits>,
+) -> Result<(), Error> {
     module.schedule(schedule)?;
     if checks {
         check_schedule(module, schedule.readout_latency, controller_limits)?;
     }
-    Ok(callback_source)
+    Ok(())
 }
 
 fn binding_needs_pulse_rewrites(kernel: &Kernel<'_>) -> bool {
@@ -1111,6 +1136,7 @@ pub fn compile(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledKernel, CompileError> {
+    let ffi_started = Instant::now();
     let parameters = kernel
         .parameters()
         .iter()
@@ -1160,6 +1186,8 @@ pub fn compile(
         kernel.max_duration_cycles,
         &kernel.used_links,
     )?;
+    let ffi = ffi_started.elapsed();
+    let passes_started = Instant::now();
     if !kernel.broadcast_drive_lines.is_empty() {
         let lines: Vec<_> = kernel
             .broadcast_drive_lines
@@ -1234,14 +1262,20 @@ pub fn compile(
         } else {
             passes.as_slice()
         };
-        optimize_and_schedule(
+        prepare_for_schedule(&module, passes, kernel.has_rolled_classical_calls)?
+    };
+    let passes_duration = passes_started.elapsed();
+    let scheduling = if specialize {
+        Duration::ZERO
+    } else {
+        let started = Instant::now();
+        place_and_check(
             &module,
-            passes,
             &schedule,
             options.check_program_limits,
             controller_limits.as_ref(),
-            kernel.has_rolled_classical_calls,
-        )?
+        )?;
+        started.elapsed()
     };
     let metrics = CompileMetrics {
         op_count: kernel.op_count,
@@ -1260,8 +1294,16 @@ pub fn compile(
             kernel.random_indices.clone(),
             kernel.timing_break_sources.clone(),
             kernel.program_qudits.clone(),
-            kernel.uses_float_duration,
-            kernel.reused_trace_for_line_delays,
+            ScheduleProperties {
+                timings: CompileTimings {
+                    trace: kernel.trace_duration,
+                    ffi,
+                    passes: passes_duration,
+                    schedule: scheduling,
+                },
+                uses_float_duration: kernel.uses_float_duration,
+                reused_trace_for_line_delays: kernel.reused_trace_for_line_delays,
+            },
         ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),
