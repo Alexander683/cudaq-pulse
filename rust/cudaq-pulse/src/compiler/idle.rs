@@ -17,9 +17,9 @@ use super::{
 };
 use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
-    SiteLineRole, SiteTree, Target,
+    SiteLineRole, SiteTree, Target, Time,
     exposure::{IdleInterval, fixed_idle_intervals, replacement_idle_intervals},
-    formatting::{PythonOption, PythonString},
+    formatting::{PythonOption, PythonString, PythonTuple},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
@@ -344,6 +344,34 @@ pub struct IdleReplacement<'a> {
     pub fill: Option<&'a IdleFill<'a>>,
 }
 
+impl IdleReplacement<'_> {
+    /// Display this rule with the supplied qualified name for its fill callback.
+    ///
+    /// A rule that lists windows has no fill name and displays `None`.
+    pub fn display_named<'a>(&'a self, fill_name: &'a str) -> IdleReplacementDisplay<'a> {
+        IdleReplacementDisplay {
+            fill_name: if self.fill.is_some() {
+                fill_name
+            } else {
+                "None"
+            },
+            threshold_cycles: self.threshold_cycles,
+            threshold_time: None,
+            qudits: self.qudits,
+            leading: self.leading,
+            trailing: self.trailing,
+            align: self.align,
+            stagger: None,
+        }
+    }
+}
+
+impl fmt::Display for IdleReplacement<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.display_named("<unnamed fill>").fmt(formatter)
+    }
+}
+
 /// A centred drive fill whose pattern can differ by carrier or carrier group.
 #[doc = include_str!("../python_links/compiler/StaggeredIdleReplacement.md")]
 #[derive(Clone, Copy)]
@@ -373,6 +401,96 @@ impl<'a> StaggeredIdleReplacement<'a> {
             trailing: false,
             fill,
         }
+    }
+}
+
+impl StaggeredIdleReplacement<'_> {
+    /// Display this rule with the supplied qualified name for its staggered fill.
+    pub fn display_named<'a>(&'a self, fill_name: &'a str) -> IdleReplacementDisplay<'a> {
+        IdleReplacementDisplay {
+            fill_name,
+            threshold_cycles: self.threshold_cycles,
+            threshold_time: None,
+            qudits: self.qudits,
+            leading: self.leading,
+            trailing: self.trailing,
+            align: IdleAlign::Center,
+            stagger: Some(self.groups),
+        }
+    }
+}
+
+impl fmt::Display for StaggeredIdleReplacement<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.display_named("<unnamed fill>").fmt(formatter)
+    }
+}
+
+/// Display view of an idle replacement rule and its callback name.
+#[derive(Clone, Copy, Debug)]
+pub struct IdleReplacementDisplay<'a> {
+    fill_name: &'a str,
+    threshold_cycles: i64,
+    threshold_time: Option<&'a Time>,
+    qudits: Option<&'a [i64]>,
+    leading: bool,
+    trailing: bool,
+    align: IdleAlign,
+    stagger: Option<&'a [&'a [i64]]>,
+}
+
+impl<'a> IdleReplacementDisplay<'a> {
+    /// Use the original time threshold in the display after converting it to cycles.
+    pub fn with_threshold_time(mut self, threshold: &'a Time) -> Self {
+        self.threshold_time = Some(threshold);
+        self
+    }
+}
+
+impl fmt::Display for IdleReplacementDisplay<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "IdleReplacement({}, threshold=", self.fill_name)?;
+        if let Some(time) = self.threshold_time {
+            write!(formatter, "{time}")?;
+        } else {
+            write!(formatter, "{}", self.threshold_cycles)?;
+        }
+        if let Some(qudits) = self.qudits {
+            formatter.write_str(", qudits=(")?;
+            for (index, qudit) in qudits.iter().enumerate() {
+                if index != 0 {
+                    formatter.write_str(", ")?;
+                }
+                write!(formatter, "{qudit}")?;
+            }
+            formatter.write_str(")")?;
+        }
+        if self.leading {
+            formatter.write_str(", leading=True")?;
+        }
+        if self.trailing {
+            formatter.write_str(", trailing=True")?;
+        }
+        match self.align {
+            IdleAlign::Start => formatter.write_str(", align='start'")?,
+            IdleAlign::Center => {}
+            IdleAlign::End => formatter.write_str(", align='end'")?,
+        }
+        if let Some(groups) = self.stagger {
+            if groups.is_empty() {
+                formatter.write_str(", stagger=True")?;
+            } else {
+                formatter.write_str(", stagger=[")?;
+                for (index, group) in groups.iter().enumerate() {
+                    if index != 0 {
+                        formatter.write_str(", ")?;
+                    }
+                    write!(formatter, "{}", PythonTuple(group))?;
+                }
+                formatter.write_str("]")?;
+            }
+        }
+        formatter.write_str(")")
     }
 }
 

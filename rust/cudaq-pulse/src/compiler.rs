@@ -41,8 +41,8 @@ mod timings;
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
 pub use idle::{
     IdleAlign, IdleBoundary, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, IdleWindows, StaggeredIdleFill,
-    StaggeredIdleReplacement, compile_for_idle,
+    IdleReplacementDisplay, IdleReplacementError, IdleWindow, IdleWindowStatus, IdleWindows,
+    StaggeredIdleFill, StaggeredIdleReplacement, compile_for_idle,
 };
 pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_events::ScheduleEvents;

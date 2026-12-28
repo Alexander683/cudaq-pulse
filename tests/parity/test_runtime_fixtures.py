@@ -31,6 +31,7 @@ FIXTURES = (
     "emulator_artifacts",
     "export_emulation_display",
     "idle_replacement",
+    "idle_replacement_display",
     "isa_limits",
     "neutral_atom_guides",
     "operation_cost",

@@ -13,6 +13,97 @@ use cudaq_pulse::{
 };
 use serde::Deserialize;
 
+#[test]
+fn idle_replacement_display_matches_python() {
+    use cudaq_pulse::{StaggeredIdleReplacement, Time};
+
+    #[kernel]
+    fn hold(carrier: i64, window: i64) -> BuildResult<()> {
+        let mut drive_line = drive_line(&qudit(carrier)?)?;
+        drive(&mut drive_line, square(window, 0.1)?)
+    }
+
+    #[kernel]
+    fn staggered_hold(carrier: i64, window: i64, colour: usize) -> BuildResult<()> {
+        let mut drive_line = drive_line(&qudit(carrier)?)?;
+        drive(&mut drive_line, square(window, 0.1 * (colour + 1) as f64)?)
+    }
+
+    let expected: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../../tests/parity/idle_replacement_display.json"
+    ))
+    .unwrap();
+    let named = "tests.parity.make_idle_replacement_display_golden.hold";
+    let staggered = "tests.parity.make_idle_replacement_display_golden.staggered_hold";
+    let ordinary = IdleReplacement {
+        threshold_cycles: 16,
+        qudits: Some(&[2]),
+        leading: true,
+        trailing: true,
+        align: IdleAlign::End,
+        fill: Some(&hold),
+    };
+    let grouped = StaggeredIdleReplacement {
+        threshold_cycles: 8,
+        qudits: Some(&[0, 1, 2]),
+        groups: &[&[0, 2], &[1]],
+        trailing: true,
+        ..StaggeredIdleReplacement::new(&staggered_hold)
+    };
+    let actual = [
+        (
+            "list",
+            IdleReplacement {
+                threshold_cycles: 64,
+                ..IdleReplacement::default()
+            }
+            .to_string(),
+        ),
+        (
+            "empty_leading",
+            IdleReplacement {
+                threshold_cycles: 8,
+                leading: true,
+                ..IdleReplacement::default()
+            }
+            .to_string(),
+        ),
+        ("named", ordinary.display_named(named).to_string()),
+        (
+            "time_threshold",
+            IdleReplacement {
+                threshold_cycles: 1250,
+                qudits: Some(&[2, 0]),
+                align: IdleAlign::Start,
+                fill: Some(&hold),
+                ..IdleReplacement::default()
+            }
+            .display_named(named)
+            .with_threshold_time(&Time::from(1250))
+            .to_string(),
+        ),
+        (
+            "staggered",
+            StaggeredIdleReplacement {
+                threshold_cycles: 6,
+                ..StaggeredIdleReplacement::new(&staggered_hold)
+            }
+            .display_named(staggered)
+            .to_string(),
+        ),
+        ("groups", grouped.display_named(staggered).to_string()),
+    ];
+    assert_eq!(actual.len(), expected.len());
+    for (case, observed) in actual {
+        assert_eq!(observed, expected[case], "{case}");
+    }
+    assert!(
+        ordinary
+            .to_string()
+            .starts_with("IdleReplacement(<unnamed fill>,")
+    );
+}
+
 #[kernel]
 fn cat_idle_host(busy: bool, continuing: bool) -> BuildResult<()> {
     let storage = qudit(0)?;
