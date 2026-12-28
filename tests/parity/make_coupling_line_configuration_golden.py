@@ -40,7 +40,17 @@ def configuration_fixture():
         ),
         CouplingLine([1, 0]),
     ]
-    control = pulse.ControlSystem(controllers=[pulse.Controller(coupling_lines=lines)])
+    base = pulse.Controller()
+    controller = base.with_coupling_lines(reversed(lines))
+    assert controller.as_dict() == pulse.Controller(coupling_lines=lines).as_dict()
+    assert controller.with_coupling_lines(()).as_dict() == base.as_dict()
+    try:
+        controller.with_coupling_lines([lines[0], lines[0]])
+    except pulse.InvalidValueError:
+        pass
+    else:
+        raise AssertionError("duplicate coupling outputs were accepted")
+    control = pulse.ControlSystem(controllers=[controller])
     cases = {}
     for name, wiring in (("implicit", None), ("declared", control)):
         system = pulse.quantum_system(

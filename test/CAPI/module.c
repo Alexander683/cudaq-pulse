@@ -175,6 +175,19 @@ static void check_modules(void) {
   assert(duration == 0);
   cqp_module_free(window);
 
+  // Validate every row's layout before reading its placement or bytecode.
+  // The later-starting fill has an invalid payload and would be placed first.
+  cqp_idle_fill fills[] = {
+      {.size = sizeof(cqp_idle_fill), .start_cycles = 2},
+      {.size = sizeof(cqp_idle_fill) - 1, .start_cycles = 1},
+  };
+  cqp_module filled = first;
+  assert(cqp_module_insert_idle_fills(first, fills, 2, &filled) == CQP_ERR_ABI);
+  assert(filled == NULL);
+  fills[1].size = sizeof(cqp_idle_fill) + 1;
+  assert(cqp_module_insert_idle_fills(first, fills, 2, &filled) == CQP_ERR_ABI);
+  assert(filled == NULL);
+
   cqp_export_options export = {0};
   export.size = sizeof(export);
   export.quantum_system = "empty";
@@ -208,6 +221,11 @@ static void check_modules(void) {
   assert(cqp_module_events(first, 100, &events) == CQP_OK);
   assert(events.root_end == 0);
   cqp_buffer_free(events.storage);
+  size_t op_count = 1;
+  uint8_t count_available = 0;
+  assert(cqp_module_root_event_count(first, &op_count, &count_available) ==
+         CQP_OK);
+  assert(count_available == 1 && op_count == 0);
 
   cqp_program_line_table lines = {.size = sizeof(lines) - 1};
   assert(cqp_module_lines(first, &lines) == CQP_ERR_ABI);
@@ -284,6 +302,12 @@ static void check_simulation_stops(void) {
       "}";
   cqp_module module = NULL;
   assert(cqp_module_read(ir, sizeof(ir) - 1, NULL, &module) == CQP_OK);
+
+  size_t op_count = 0;
+  uint8_t count_available = 0;
+  assert(cqp_module_root_event_count(module, &op_count, &count_available) ==
+         CQP_OK);
+  assert(count_available == 1 && op_count == 1);
 
   cqp_site_table sites = {.size = sizeof(sites)};
   assert(cqp_module_site_tree(module, &sites) == CQP_OK);

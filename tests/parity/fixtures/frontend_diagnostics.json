@@ -20,6 +20,18 @@
       "exact_message": "CUDM_RUNTIME_LIB is set to '/', which is not a file."
     }
   ],
+  "gpu_device_unavailable": [
+    {
+      "status": 0,
+      "kind": "GpuDeviceUnavailableError",
+      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports zero devices. Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
+    },
+    {
+      "status": 35,
+      "kind": "GpuDeviceUnavailableError",
+      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports no usable device: cudaGetDeviceCount returned error 35 (mock CUDA failure). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
+    }
+  ],
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,
@@ -105,7 +117,11 @@
       "source": "drive(line, gaussian(40, 0.1, sigma))"
     }
   },
-  "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
+  "load_duplicate_carrier": {
+    "kind": "InvalidValueError",
+    "code": null,
+    "exact_message": "load(qudits=) names a qudit twice"
+  },
   "load_missing_entry": {
     "kind": "CompilationError",
     "code": "wrong_argument",
@@ -160,7 +176,9 @@
   "unknown_system_name": {
     "kind": "UnknownQuantumSystemError",
     "code": null,
-    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are "
+    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are ",
+    "location": null,
+    "problems": []
   },
   "record_negative_duration": {
     "kind": "CompilationError",

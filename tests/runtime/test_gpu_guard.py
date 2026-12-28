@@ -93,19 +93,25 @@ def test_unloadable_library_is_a_load_error(monkeypatch, tmp_path):
     assert isinstance(info.value.__cause__, OSError)
 
 
-@pytest.mark.parametrize("count", [0, 1])
-def test_runtime_device_count_without_cuda(tmp_path, count):
+@pytest.mark.parametrize(("count", "status"), [(0, 0), (1, 0), (0, 35)])
+def test_runtime_device_count_without_cuda(tmp_path, count, status, frontend_diagnostics):
     def get_count(output):
         ctypes.cast(output, ctypes.POINTER(ctypes.c_int)).contents.value = count
-        return 0
+        return status
 
-    runtime = SimpleNamespace(cudaGetDeviceCount=get_count, cudaGetErrorString=lambda _code: b"")
+    runtime = SimpleNamespace(
+        cudaGetDeviceCount=get_count, cudaGetErrorString=lambda _code: b"mock CUDA failure"
+    )
     path = tmp_path / "libcudm-runtime.so"
     if count:
         assert gpu._device_count(runtime, path) == count
     else:
-        with pytest.raises(gpu.GpuDeviceUnavailableError, match="zero devices"):
+        cases = frontend_diagnostics["gpu_device_unavailable"]
+        expected = next(case for case in cases if case["status"] == status)
+        with pytest.raises(gpu.GpuDeviceUnavailableError) as caught:
             gpu._device_count(runtime, path)
+        assert type(caught.value).__name__ == expected["kind"]
+        assert str(caught.value) == expected["message_template"].format(path=path)
 
 
 def _fake_site(root, relatives):

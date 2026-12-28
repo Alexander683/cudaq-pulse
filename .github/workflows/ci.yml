@@ -60,7 +60,6 @@ jobs:
             tests/parity/test_frontend_diagnostics.py \
             tests/parity/test_control_display_goldens.py \
             tests/parity/test_control_configuration_goldens.py \
-            tests/runtime/test_gpu_guard.py::test_runtime_device_count_without_cuda \
             tests/parity/test_waveform_goldens.py \
             tests/parity/test_timing_placement_goldens.py \
             tests/parity/test_system_model_goldens.py \
@@ -68,6 +67,8 @@ jobs:
             tests/parity/test_simulation_ensemble_goldens.py \
             tests/parity/test_simulation_chevron.py \
             tests/kernel/test_iteration.py \
+            tests/parity/test_controller_v1_goldens.py \
+            tests/runtime/test_gpu_guard.py \
             tests/classical/test_bringup_patterns.py::test_random_index_options_match_the_shared_manifest \
             tests/classical/test_emulation.py::test_serve_udp_matches_the_shared_loopback_packets_and_stops
           uv run --no-sync python -m tests.parity.make_idle_replacement_golden --check
@@ -88,7 +89,9 @@ jobs:
             --test control_configuration --test controller_line_records --test system_corpus \
             --test emulation_udp --test random_index --test static_cache \
             --test controller_pulse_length --test controller_function_cost \
-            --test classical_callbacks --test doctor --test drift
+            --test classical_callbacks --test doctor --test drift --test error_kinds \
+            --test register_target_inference --test controller_memory --test controller_unroll \
+            --test export --test simulation_iq
       - name: Verify native layouts and checked-in ABI bindings
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: |
@@ -110,7 +113,7 @@ jobs:
           export CUDAQ_PULSE_SYS_RPATH=0
           export LD_LIBRARY_PATH="$CUDAQ_PULSE_C_DIR/lib"
           uv run --no-sync cmake --install build/dev --prefix "$CUDAQ_PULSE_C_DIR" --component CudaqPulseCAPI
-          readelf -d "$LD_LIBRARY_PATH/libcudaq_pulse_c.so" | grep -F 'libcudaq_pulse_c.so.0.49'
+          readelf -d "$LD_LIBRARY_PATH/libcudaq_pulse_c.so" | grep -F 'libcudaq_pulse_c.so.0.50'
           cd rust
           cargo run --locked -p cudaq-pulse-docs-snippets --example getting_started
       - name: Check the strict parity inventory and documentation
