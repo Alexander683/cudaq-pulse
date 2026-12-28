@@ -13,6 +13,9 @@ use crate::{
 };
 
 pub(crate) mod display;
+mod native;
+
+pub use native::{NativeHandler, native};
 
 /// Size of either wire packet header, in bytes.
 #[doc = include_str!("python_links/wire/HEADER_BYTES.md")]

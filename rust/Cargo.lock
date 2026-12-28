@@ -111,6 +111,7 @@ dependencies = [
  "blake2",
  "cudaq-pulse-macros",
  "cudaq-pulse-sys",
+ "libc",
  "num-bigint",
  "num-rational",
  "num-traits",
