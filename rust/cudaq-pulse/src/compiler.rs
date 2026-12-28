@@ -26,6 +26,7 @@ mod backend_readiness;
 mod clocks;
 mod idle;
 mod load;
+mod schedule_events;
 mod schedule_usage;
 mod shot;
 mod static_cache;
@@ -36,6 +37,7 @@ pub use idle::{
     IdleWindow, IdleWindowStatus, StaggeredIdleFill, StaggeredIdleReplacement,
 };
 pub use load::{GenericSchedule, load, load_with_classical};
+pub use schedule_events::ScheduleEvents;
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};

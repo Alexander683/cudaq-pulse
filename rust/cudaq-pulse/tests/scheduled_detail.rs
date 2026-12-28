@@ -16,6 +16,40 @@ fn target() -> Target {
 }
 
 #[test]
+fn a_quadrillion_rolled_waits_are_indexed_without_expansion() {
+    #[kernel]
+    fn waits() {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        repeat(0..1_000_000_000_000_000_i64, LoopMode::Recorded, {
+            wait(&mut line, 4)?;
+        })?;
+    }
+
+    let target = target();
+    let program = compile(&waits(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let schedule = program.schedule().unwrap();
+    assert_eq!(schedule.len(), 1_000_000_000_000_000);
+    assert!(!schedule.is_empty());
+    for (index, start) in [(0, 0), (7, 28), (schedule.len() - 1, 3_999_999_999_999_996)] {
+        let event = schedule.get(index).unwrap();
+        assert_eq!(event.operation(), Some("wait"));
+        assert_eq!(event.line(), Some(0));
+        assert_eq!(event.qudit(), Some(0));
+        assert_eq!(event.start(), Some(start));
+        assert_eq!(event.duration_cycles(), Some(4));
+    }
+    assert!(schedule.get(schedule.len()).is_none());
+    assert_eq!(
+        schedule.iter().next_back(),
+        schedule.get(schedule.len() - 1)
+    );
+}
+
+#[test]
 fn wait_and_tone_change_match_the_python_detail_example() {
     #[kernel]
     fn timeline() {
