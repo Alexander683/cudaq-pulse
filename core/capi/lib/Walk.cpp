@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -107,15 +108,33 @@ cqp_walk_range append(std::vector<T> &column, const std::vector<T> &values) {
   return {begin, values.size()};
 }
 
-template <typename T>
+// All of these records have a size prefix. Pin the minimum to the end of
+// the existing fields, including their alignment padding, so adding a new
+// trailing field cannot change the minimum accepted from an older caller.
+template <size_t PrefixEnd, typename T>
+void writeResult(T *out, const T &value) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  constexpr size_t minimum =
+      (PrefixEnd + alignof(T) - 1) / alignof(T) * alignof(T);
+  static_assert(minimum <= sizeof(T));
+  if constexpr (minimum == sizeof(T))
+    *out = value;
+  else
+    std::memcpy(out, &value, std::min(value.size, sizeof(T)));
+}
+
+template <size_t PrefixEnd, typename T>
 size_t prepare(cqp_module module, T *out) {
   if (!out)
     throw std::invalid_argument("out must be provided");
+  constexpr size_t minimum =
+      (PrefixEnd + alignof(T) - 1) / alignof(T) * alignof(T);
   const size_t size = out->size;
-  if (size < sizeof(T))
+  if (size < minimum)
     throw capi::AbiError("schedule result struct is too small");
-  *out = {};
-  out->size = size;
+  T empty{};
+  empty.size = size;
+  writeResult<PrefixEnd>(out, empty);
   if (!module)
     throw std::invalid_argument("module must be provided");
   return size;
@@ -731,22 +750,26 @@ cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out) {
 cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                              cqp_event_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_event_table, qudits_by_line) +
+                           sizeof(cqp_event_table::qudits_by_line);
     cqp_event_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     auto events = readModule(module, [&](mlir::ModuleOp ir) {
       EventWalkOptions options;
       options.limit = inline_limit;
       return readEventTable(ir, options);
     });
     collectEvents(events, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_lines(cqp_module module, cqp_program_line_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_program_line_table, qudits) +
+                           sizeof(cqp_program_line_table::qudits);
     cqp_program_line_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     const auto lines = readModule(module, readProgramLines);
     std::vector<cqp_program_line> records;
     records.reserve(lines.size());
@@ -767,36 +790,42 @@ cqp_status cqp_module_lines(cqp_module module, cqp_program_line_table *out) {
     storage.add(view.qudits.data, qudits);
     view.qudits.size = qudits.size();
     storage.finish(view.storage);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out) {
   return capi::protect([&] {
+    constexpr size_t end =
+        offsetof(cqp_site_table, operands) + sizeof(cqp_site_table::operands);
     cqp_site_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     SiteColumns{}.collect(readModule(module, readSiteTree), view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_site_tree_with_tones(cqp_module module,
                                            cqp_site_tone_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_site_tone_table, tone_amounts) +
+                           sizeof(cqp_site_tone_table::tone_amounts);
     cqp_site_tone_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     view.sites.size = sizeof(view.sites);
     SiteColumns{}.collect(readModule(module, readSiteTreeWithTones), view.sites,
                           &view.tone_amounts);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
                              cqp_detail_table *out) {
   return capi::protect([&] {
+    constexpr size_t end =
+        offsetof(cqp_detail_table, numbers) + sizeof(cqp_detail_table::numbers);
     cqp_detail_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     if (flags & ~(CQP_DETAIL_SEGMENTS | CQP_DETAIL_ROLLED_LOOPS))
       throw std::invalid_argument("unknown controller detail flags");
     auto detail = readModule(module, [&](mlir::ModuleOp ir) {
@@ -807,15 +836,17 @@ cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
       return readControllerDetail(ir, options);
     });
     DetailColumns{}.collect(detail, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_acquisition_windows(cqp_module module,
                                           cqp_acquisition_window_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_acquisition_window_table, round_count) +
+                           sizeof(cqp_acquisition_window_table::round_count);
     cqp_acquisition_window_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     auto source = readModule(
         module, [](mlir::ModuleOp ir) { return readAcquisitionWindows(ir); });
     std::vector<cqp_acquisition_window> windows;
@@ -834,15 +865,17 @@ cqp_status cqp_module_acquisition_windows(cqp_module module,
     view.window_count = windows.size();
     view.round_count = rounds.size();
     storage.finish(view.storage);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_window_tones(cqp_module module, int64_t start_cycles,
                                    cqp_window_tone_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_window_tone_table, storage) +
+                           sizeof(cqp_window_tone_table::storage);
     cqp_window_tone_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     if (start_cycles < 0)
       throw InvalidValue("a program window start must be nonnegative");
     const auto tones = readModule(module, [&](mlir::ModuleOp ir) {
@@ -861,19 +894,21 @@ cqp_status cqp_module_window_tones(cqp_module module, int64_t start_cycles,
     storage.add(view.tones, rows);
     view.count = rows.size();
     storage.finish(view.storage);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_timing(cqp_module module, cqp_timing_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_timing_table, line_lists) +
+                           sizeof(cqp_timing_table::line_lists);
     cqp_timing_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     auto [timing, loops] = readModule(module, [](mlir::ModuleOp ir) {
       return std::pair{timingBreaks(ir), readLoopTimings(ir)};
     });
     collectTiming(timing, loops, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
@@ -881,8 +916,10 @@ cqp_status cqp_module_classical_report(cqp_module module,
                                        cqp_span_f64 depletion,
                                        cqp_classical_report *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_classical_report, iterations) +
+                           sizeof(cqp_classical_report::iterations);
     cqp_classical_report view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     if (depletion.size && !depletion.data)
       throw std::invalid_argument("readout depletion values must be provided");
     const std::span<const double> times(depletion.data, depletion.size);
@@ -895,21 +932,23 @@ cqp_status cqp_module_classical_report(cqp_module module,
       return controller_export::readClassicalReport(ir, times);
     });
     collectClassicalReport(source, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_segments(cqp_module module, cqp_segment_table *out) {
   return capi::protect([&] {
+    constexpr size_t end =
+        offsetof(cqp_segment_table, count) + sizeof(cqp_segment_table::count);
     cqp_segment_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     auto segments = readModule(module, [](mlir::ModuleOp ir) {
       if (ir->hasAttr("pulse.coupling_lines"))
         throw Unsupported("segment export does not support coupling lines");
       return readSegments(ir);
     });
     collectSegments(segments, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
@@ -933,8 +972,10 @@ cqp_status cqp_module_next_measurement(cqp_module module,
                                        size_t path_count,
                                        cqp_measurement_stop *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_measurement_stop, end_ns) +
+                           sizeof(cqp_measurement_stop::end_ns);
     cqp_measurement_stop view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     const auto entries = simulationPathEntries(path, path_count);
     SimulationReadoutKey kernelKey;
     auto stop = readModule(module, [&](mlir::ModuleOp ir) {
@@ -955,7 +996,7 @@ cqp_status cqp_module_next_measurement(cqp_module module,
       storage.add(view.kernel_iteration.data, kernelKey.second);
       storage.finish(view.storage);
     }
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
@@ -964,15 +1005,17 @@ cqp_status cqp_module_next_classical_call(cqp_module module,
                                           size_t path_count,
                                           cqp_classical_call_stop *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_classical_call_stop, input_values) +
+                           sizeof(cqp_classical_call_stop::input_values);
     cqp_classical_call_stop view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     const auto entries = simulationPathEntries(path, path_count);
     auto stop = readModule(module, [&](mlir::ModuleOp ir) {
       return readClassicalCallStop(ir, entries);
     });
     if (stop)
       collectClassicalCall(*stop, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
@@ -1035,14 +1078,16 @@ cqp_status cqp_module_readout_signals(cqp_module module,
                                       size_t path_count,
                                       cqp_readout_signal_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_readout_signal_table, count) +
+                           sizeof(cqp_readout_signal_table::count);
     cqp_readout_signal_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     const auto entries = simulationPathEntries(path, path_count);
     auto signals = readModule(module, [&](mlir::ModuleOp ir) {
       return readSimulationReadoutSignals(ir, entries);
     });
     collectReadoutSignals(signals, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
@@ -1051,8 +1096,11 @@ cqp_status cqp_module_final_drive_tones(cqp_module module,
                                         size_t path_count,
                                         cqp_final_drive_tone_table *out) {
   return capi::protect([&] {
+    constexpr size_t end =
+        offsetof(cqp_final_drive_tone_table, tones_on_branches) +
+        sizeof(cqp_final_drive_tone_table::tones_on_branches);
     cqp_final_drive_tone_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     const auto entries = simulationPathEntries(path, path_count);
     auto frames = readModule(module, [&](mlir::ModuleOp ir) {
       view.tones_on_branches = entries.empty() && simulationTonesOnBranches(ir);
@@ -1067,20 +1115,22 @@ cqp_status cqp_module_final_drive_tones(cqp_module module,
     TableStorage storage;
     storage.add(view.tones, tones);
     storage.finish(view.storage);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
 
 cqp_status cqp_module_expectation_stops(cqp_module module,
                                         cqp_expectation_stop_table *out) {
   return capi::protect([&] {
+    constexpr size_t end = offsetof(cqp_expectation_stop_table, count) +
+                           sizeof(cqp_expectation_stop_table::count);
     cqp_expectation_stop_table view{};
-    view.size = prepare(module, out);
+    view.size = prepare<end>(module, out);
     auto stops = readModule(module, [&](mlir::ModuleOp ir) {
       view.clock_ghz = simulationClockGHz(ir);
       return readExpectationStops(ir);
     });
     collectExpectationStops(stops, view);
-    *out = view;
+    writeResult<end>(out, view);
   });
 }
