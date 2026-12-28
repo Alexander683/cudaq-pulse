@@ -60,6 +60,8 @@ impl std::error::Error for UnrollError {
 /// Measurement and classical answer references are renumbered for each
 /// iteration in branches, waveforms, and frame changes. Variable waits keep
 /// their segment placement and phase steps are applied in program order.
+/// Only the concrete event tree is expanded. Embedded definitions and bindings
+/// are omitted from the flat result, which retains symbolic provenance.
 ///
 /// `max_events` bounds expansion. A /1 input is returned as a copy.
 pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
@@ -78,11 +80,6 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
     let decoded: ControllerProgram =
         ControllerProgram::deserialize(program).map_err(UnrollError::Decode)?;
     let lines = FlatLines::new(&decoded, program)?;
-    if !decoded.programs.is_empty() || !decoded.bindings.is_empty() {
-        return Err(UnrollError::Unsupported(
-            "embedded program definitions or bindings",
-        ));
-    }
     let sample_rate = if program.get("samples").is_some() {
         if !matches!(
             crate::system::controller_ratio(decoded.sample_rate_ghz, decoded.clock_ghz),

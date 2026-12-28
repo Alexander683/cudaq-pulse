@@ -19,16 +19,23 @@ use crate::{
     export::{ControllerEvent, ControllerProgram, EventKind, ExportOptions, LineRole},
 };
 
+mod total_instructions;
+
 const END: i64 = 1 << 62;
 const MAX_BACKTRACK_WINDOWS: usize = 64;
 const TONE_FACT: &str = "whether a line's tone keeps its phase from one program to the next (Shot.tones_across_programs is not stated)";
 
 pub(crate) fn has_limits(control: &Value) -> bool {
+    controller_limits(control)
+        .any(|limits| total_instructions::configured(limits) || has_instruction_limits(limits))
+}
+
+fn controller_limits(control: &Value) -> impl Iterator<Item = &Value> {
     control["controllers"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|controller| has_instruction_limits(&controller["limits"]))
+        .map(|controller| &controller["limits"])
 }
 
 #[derive(Debug)]
@@ -176,12 +183,26 @@ impl Scheduled {
         if !self.target().has_instruction_limits() {
             return Ok(self);
         }
-        let (program, limit) = instruction_budget(&self)?;
+        let controller = total_instructions::violation(&self)?;
+        let Some((program, limit)) = configured_line_budget(&self)? else {
+            return match controller {
+                Some(message) => Err(Error::ControllerLimit {
+                    violations: vec![message],
+                }),
+                None => Ok(self),
+            };
+        };
+        if let Some(message) = controller {
+            return Err(Error::ControllerLimit {
+                violations: std::iter::once(message).chain(limit.violations).collect(),
+            });
+        }
         if limit.violations.is_empty() {
             return Ok(self);
         }
         self.split_overrun(&program, limit, &|piece| {
-            instruction_budget(piece).map(|(_, budget)| budget.violations.is_empty())
+            Ok(total_instructions::violation(piece)?.is_none()
+                && instruction_budget(piece)?.1.violations.is_empty())
         })
     }
 
@@ -193,6 +214,11 @@ impl Scheduled {
         let Some(budget) = backend_budget(&self, controller, backend)? else {
             return self.apply_instruction_limits();
         };
+        if let Some(message) = total_instructions::violation(&self)? {
+            return Err(Error::ControllerLimit {
+                violations: std::iter::once(message).chain(budget.violations).collect(),
+            });
+        }
         if budget.violations.is_empty() {
             return Ok(self);
         }
@@ -203,6 +229,9 @@ impl Scheduled {
         }
         let program = controller_program(&self)?;
         self.split_overrun(&program, budget, &|piece| {
+            if total_instructions::violation(piece)?.is_some() {
+                return Ok(false);
+            }
             let budget = match backend_budget(piece, controller, backend)? {
                 Some(budget) => budget,
                 None => instruction_budget(piece)?.1,
@@ -263,6 +292,15 @@ fn controller_program(scheduled: &Scheduled) -> Result<ControllerProgram, Error>
     let bytes = scheduled.export_v2(&ExportOptions::new("", scheduled.target()))?;
     ControllerProgram::from_bytes(&bytes)
         .map_err(|_| Error::InvalidExport("could not read the program's instruction counts"))
+}
+
+fn configured_line_budget(
+    scheduled: &Scheduled,
+) -> Result<Option<(ControllerProgram, InstructionBudget)>, Error> {
+    controller_limits(scheduled.target().export_control_system())
+        .any(has_instruction_limits)
+        .then(|| instruction_budget(scheduled))
+        .transpose()
 }
 
 fn instruction_budget(
@@ -358,6 +396,16 @@ fn instruction_budget(
         }
     }
     Ok((program, budget))
+}
+
+pub(super) fn instruction_violations(scheduled: &Scheduled) -> Result<Vec<String>, Error> {
+    let mut violations: Vec<_> = total_instructions::violation(scheduled)?
+        .into_iter()
+        .collect();
+    if let Some((_, budget)) = configured_line_budget(scheduled)? {
+        violations.extend(budget.violations);
+    }
+    Ok(violations)
 }
 
 #[derive(Default)]
