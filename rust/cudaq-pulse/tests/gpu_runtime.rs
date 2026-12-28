@@ -223,8 +223,133 @@ fn runtime_abi_and_device_checks_do_not_require_cuda() {
     assert!(matches!(missing, GpuRuntimeError::Load(_)), "{missing}");
 
     let runtime = GpuRuntime::load_with(&options).unwrap();
+    assert_eq!(runtime.path(), available);
     assert_eq!(runtime.device_count(), 1);
     assert_eq!(runtime.cudensitymat_version(), 307);
+    check_legacy_info_prefix(&available);
+}
+
+fn check_legacy_info_prefix(library: &Path) {
+    use cudaq_pulse_sys as sys;
+    use std::{ffi::CString, mem, os::unix::ffi::OsStrExt, ptr};
+
+    #[repr(C)]
+    struct LegacyInfo {
+        size: usize,
+        problem: sys::cqp_gpu_runtime_problem,
+        devices: i32,
+        cudensitymat_version: i64,
+    }
+
+    #[repr(C)]
+    struct LegacyAllocation {
+        info: LegacyInfo,
+        after_info: [u64; 2],
+    }
+
+    let native_path = CString::new(library.as_os_str().as_bytes()).unwrap();
+    let options = sys::cqp_gpu_runtime_options {
+        size: mem::size_of::<sys::cqp_gpu_runtime_options>(),
+        version: sys::CQP_GPU_RUNTIME_OPTIONS_VERSION,
+        library: native_path.as_ptr(),
+        dependencies: ptr::null(),
+        dependency_count: 0,
+        expected_cudensitymat_abi: 0,
+    };
+    let mut output = LegacyAllocation {
+        info: LegacyInfo {
+            size: mem::size_of::<LegacyInfo>(),
+            problem: sys::CQP_GPU_RUNTIME_OK,
+            devices: 0,
+            cudensitymat_version: 0,
+        },
+        after_info: [u64::MAX; 2],
+    };
+    let mut handle = ptr::null_mut();
+    // SAFETY: The explicit library path and output slots are live. The
+    // supplied size limits the write to the released prefix.
+    let status = unsafe {
+        sys::cqp_gpu_runtime_load(&options, &mut handle, ptr::addr_of_mut!(output.info).cast())
+    };
+    assert_eq!(status, sys::CQP_OK);
+    assert!(!handle.is_null());
+    // SAFETY: The successful load transferred ownership of the handle.
+    unsafe { sys::cqp_gpu_runtime_free(handle) };
+    assert_eq!(output.info.size, mem::size_of::<LegacyInfo>());
+    assert_eq!(output.info.problem, sys::CQP_GPU_RUNTIME_OK);
+    assert_eq!(output.info.devices, 1);
+    assert_eq!(output.info.cudensitymat_version, 307);
+    assert_eq!(output.after_info, [u64::MAX; 2]);
+}
+
+#[test]
+fn required_runtime_metadata_matches_python_without_cuda() {
+    use cudaq_pulse::{gpu, runtime};
+
+    const EXPLICIT_PATH: &str = "CUDAQ_PULSE_GPU_METADATA_TEST_EXPLICIT_PATH";
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let reference = &oracle["gpu_runtime_metadata"];
+    if let Some(explicit) = env::var_os(EXPLICIT_PATH) {
+        let explicit = PathBuf::from(explicit);
+        let path = PathBuf::from(env::var_os("CUDM_RUNTIME_LIB").unwrap());
+        let major = env::var("CUDAQ_PULSE_CUDA").ok();
+        let expected_major = major.as_ref().map(|major| major.parse().unwrap());
+        let expected_display = reference["display"]
+            .as_str()
+            .unwrap()
+            .replace("{path}", &path.to_string_lossy())
+            .replace("{cuda_major}", major.as_deref().unwrap_or("None"));
+        let devices = reference["device_count"].as_i64().unwrap();
+        for load in [gpu::require_gpu_runtime, runtime::require_gpu_runtime] {
+            let runtime = load().unwrap();
+            assert_eq!(runtime.path(), path);
+            assert_eq!(runtime.cuda_major(), expected_major);
+            assert_eq!(i64::from(runtime.device_count()), devices);
+            assert_eq!(runtime.to_string(), expected_display);
+            assert_eq!(format!("{runtime:?}"), expected_display);
+        }
+        let selected = runtime::gpu::GpuRuntime::load_with(&GpuRuntimeOptions {
+            library: Some(&explicit),
+            ..GpuRuntimeOptions::default()
+        })
+        .unwrap();
+        assert_eq!(selected.path(), explicit);
+        assert_eq!(selected.cuda_major(), None);
+        return;
+    }
+
+    let fixtures = FixtureDirectory::new();
+    let explicit = fixtures.build_runtime(1, 0);
+    let path = fixtures.0.join(format!(
+        "{}.{}",
+        reference["filename"].as_str().unwrap(),
+        env::consts::DLL_EXTENSION,
+    ));
+    fs::copy(&explicit, &path).unwrap();
+    for major in [None, Some("13")] {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "required_runtime_metadata_matches_python_without_cuda",
+            ])
+            .env(EXPLICIT_PATH, &explicit)
+            .env("CUDM_RUNTIME_LIB", &path)
+            .env_remove("CUDAQ_PULSE_CUDA");
+        if let Some(major) = major {
+            command.env("CUDAQ_PULSE_CUDA", major);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

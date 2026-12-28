@@ -5,10 +5,10 @@
 
 use std::{
     env,
-    ffi::CString,
+    ffi::{CStr, CString, OsStr},
     fmt, mem,
     os::unix::ffi::OsStrExt,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
 };
 
@@ -16,6 +16,7 @@ use cudaq_pulse_sys as sys;
 
 use crate::{
     Error, check_abi,
+    formatting::{PythonOption, PythonString},
     module::{Buffer, check_status},
     simulation::{Complex64, CpuProgramOptions, DensityResult, with_program_options},
 };
@@ -82,12 +83,40 @@ pub struct GpuRuntimeOptions<'a> {
 }
 
 /// An owned runtime that reported at least one usable device.
-#[derive(Debug)]
 #[doc = include_str!("python_links/gpu/GpuRuntime.md")]
 pub struct GpuRuntime {
-    raw: NonNull<sys::cqp_gpu_runtime_s>,
+    raw: RuntimeHandle,
+    path: PathBuf,
     device_count: i32,
     cudensitymat_version: i64,
+    cuda_major: Option<i32>,
+}
+
+struct RuntimeHandle(NonNull<sys::cqp_gpu_runtime_s>);
+
+impl Drop for RuntimeHandle {
+    fn drop(&mut self) {
+        // SAFETY: This object exclusively owns the handle.
+        unsafe { sys::cqp_gpu_runtime_free(self.0.as_ptr()) }
+    }
+}
+
+impl fmt::Display for GpuRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "GpuRuntime(path=PosixPath({}), device_count={}, cuda_major={})",
+            PythonString(&self.path.to_string_lossy()),
+            self.device_count,
+            PythonOption(self.cuda_major),
+        )
+    }
+}
+
+impl fmt::Debug for GpuRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 // SAFETY: The native runtime handle owns immutable library references. Each
@@ -103,6 +132,21 @@ fn path_string(path: &Path) -> Result<CString, GpuRuntimeError> {
             position: error.nul_position(),
         })
     })
+}
+
+/// Return an owned GPU runtime after checking that a usable device is available.
+///
+/// ```no_run
+/// use cudaq_pulse::runtime::require_gpu_runtime;
+///
+/// # fn main() -> Result<(), cudaq_pulse::gpu::GpuRuntimeError> {
+/// let runtime = require_gpu_runtime()?;
+/// println!("{runtime}");
+/// # Ok(())
+/// # }
+/// ```
+pub fn require_gpu_runtime() -> Result<GpuRuntime, GpuRuntimeError> {
+    GpuRuntime::load()
 }
 
 impl GpuRuntime {
@@ -143,6 +187,8 @@ impl GpuRuntime {
             problem: sys::CQP_GPU_RUNTIME_OK,
             device_count: 0,
             cudensitymat_version: 0,
+            path: ptr::null(),
+            cuda_major: 0,
         };
         let mut handle = ptr::null_mut();
         // SAFETY: The options, dependency list and strings remain live, and
@@ -168,24 +214,44 @@ impl GpuRuntime {
             sys::CQP_GPU_DEVICE_UNAVAILABLE => GpuRuntimeError::DeviceUnavailable(error),
             _ => GpuRuntimeError::Native(error),
         })?;
-        let raw = NonNull::new(handle).ok_or({
-            GpuRuntimeError::Native(Error::InvalidNativeOutput {
+        let raw = RuntimeHandle(NonNull::new(handle).ok_or(GpuRuntimeError::Native(
+            Error::InvalidNativeOutput {
                 operation: "load GPU runtime",
                 reason: "missing runtime handle",
-            })
-        })?;
-        let runtime = Self {
-            raw,
-            device_count: info.device_count,
-            cudensitymat_version: info.cudensitymat_version,
-        };
-        if runtime.device_count <= 0 || runtime.cudensitymat_version <= 0 {
+            },
+        ))?);
+        if info.device_count <= 0 || info.cudensitymat_version <= 0 {
             return Err(GpuRuntimeError::Native(Error::InvalidNativeOutput {
                 operation: "load GPU runtime",
                 reason: "invalid version or device count",
             }));
         }
-        Ok(runtime)
+        if info.path.is_null() || info.cuda_major < 0 {
+            return Err(GpuRuntimeError::Native(Error::InvalidNativeOutput {
+                operation: "load GPU runtime",
+                reason: "invalid runtime path or CUDA major",
+            }));
+        }
+        // SAFETY: The native runtime owns this NUL-terminated path until raw
+        // is dropped. Copy the bytes to an owned path before returning.
+        let path = unsafe { CStr::from_ptr(info.path) };
+        Ok(Self {
+            raw,
+            path: PathBuf::from(OsStr::from_bytes(path.to_bytes())),
+            device_count: info.device_count,
+            cudensitymat_version: info.cudensitymat_version,
+            cuda_major: (info.cuda_major != 0).then_some(info.cuda_major),
+        })
+    }
+
+    /// Path or library name selected by the native runtime loader.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Selected CUDA major, when the runtime configuration identifies it.
+    pub fn cuda_major(&self) -> Option<i32> {
+        self.cuda_major
     }
 
     /// Number of NVIDIA devices detected when the runtime was loaded.
@@ -215,7 +281,7 @@ impl GpuRuntime {
             // are borrowed, and the result slots are writable.
             unsafe {
                 sys::cqp_module_simulate_gpu(
-                    self.raw.as_ptr(),
+                    self.raw.0.as_ptr(),
                     module,
                     inputs,
                     &mut result.0,
@@ -246,12 +312,5 @@ impl GpuRuntime {
             })
             .collect();
         Ok(DensityResult { dimension, density })
-    }
-}
-
-impl Drop for GpuRuntime {
-    fn drop(&mut self) {
-        // SAFETY: This object exclusively owns the handle.
-        unsafe { sys::cqp_gpu_runtime_free(self.raw.as_ptr()) }
     }
 }

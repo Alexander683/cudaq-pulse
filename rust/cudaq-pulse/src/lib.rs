@@ -327,6 +327,12 @@ mod kernel_macro_corpus;
 #[path = "../tests/support/packed_opcodes.rs"]
 mod packed_opcodes;
 pub mod prelude;
+/// Availability checks and metadata for the GPU runtime.
+pub mod runtime {
+    pub use crate::gpu::{
+        self, GpuRuntime, GpuRuntimeError, GpuRuntimeOptions, require_gpu_runtime,
+    };
+}
 pub mod simulation;
 pub mod system;
 mod target;

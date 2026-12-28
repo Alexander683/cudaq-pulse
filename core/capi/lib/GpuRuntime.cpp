@@ -31,11 +31,28 @@ F requiredSymbol(const RuntimeLibraries &libraries, const char *name) {
   return reinterpret_cast<F>(symbol);
 }
 
-std::string runtimePath(const cqp_gpu_runtime_options &options) {
+struct SelectedRuntime {
+  std::string path;
+  int32_t cudaMajor = 0;
+};
+
+int32_t configuredCudaMajor(const char *value) {
+  if (value == nullptr)
+    return 0;
+  const std::string_view major(value);
+  if (major == "12")
+    return 12;
+  if (major == "13")
+    return 13;
+  return 0;
+}
+
+SelectedRuntime selectRuntime(const cqp_gpu_runtime_options &options) {
   if (options.library && options.library[0])
-    return options.library;
+    return {options.library};
+  const char *forced = std::getenv("CUDAQ_PULSE_CUDA");
   if (const char *path = std::getenv("CUDM_RUNTIME_LIB"); path && path[0])
-    return path;
+    return {path, configuredCudaMajor(forced)};
   constexpr bool cuda12 =
 #ifdef CQP_BUILT_CUDA12
       true;
@@ -50,18 +67,20 @@ std::string runtimePath(const cqp_gpu_runtime_options &options) {
 #endif
   if (!cuda12 && !cuda13)
     return {};
-  if (const char *major = std::getenv("CUDAQ_PULSE_CUDA"); major && major[0]) {
-    if (std::string_view(major) == "12" && cuda12)
-      return "libcudm-runtime-cu12.so";
-    if (std::string_view(major) == "13" && cuda13)
-      return "libcudm-runtime-cu13.so";
+  if (forced && forced[0]) {
+    const auto major = configuredCudaMajor(forced);
+    if (major == 12 && cuda12)
+      return {"libcudm-runtime-cu12.so", 12};
+    if (major == 13 && cuda13)
+      return {"libcudm-runtime-cu13.so", 13};
     throw std::runtime_error(
         "CUDAQ_PULSE_CUDA must select a CUDA major built into this package");
   }
   if (cuda12 == cuda13)
     throw std::runtime_error(
         "select one CUDA runtime with CUDAQ_PULSE_CUDA or CUDM_RUNTIME_LIB");
-  return cuda12 ? "libcudm-runtime-cu12.so" : "libcudm-runtime-cu13.so";
+  return cuda12 ? SelectedRuntime{"libcudm-runtime-cu12.so", 12}
+                : SelectedRuntime{"libcudm-runtime-cu13.so", 13};
 }
 
 bool inheritedCuda() {
@@ -111,7 +130,8 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
           "GPU runtime info is smaller than this ABI requires");
     const size_t written = std::min(capacity, sizeof(*info));
     capi::storeSizedOutput<minimum>(
-        info, cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, 0, 0},
+        info,
+        cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, 0, 0, nullptr, 0},
         capacity);
     const cqp_gpu_runtime_options defaults{sizeof(cqp_gpu_runtime_options),
                                            CQP_GPU_RUNTIME_OPTIONS_VERSION,
@@ -132,7 +152,7 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
                                "an initialized CUDA process");
     }
     info->problem = CQP_GPU_RUNTIME_LOAD_FAILED;
-    auto path = runtimePath(*options);
+    auto [path, cudaMajor] = selectRuntime(*options);
     if (path.empty()) {
       info->problem = CQP_GPU_SUPPORT_NOT_BUILT;
       throw Unsupported("this build has no GPU runtime; specify a CUDA runtime "
@@ -188,7 +208,8 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
     }
     capi::storeSizedOutput<minimum>(
         info,
-        cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, devices, version},
+        cqp_gpu_runtime_info{written, CQP_GPU_RUNTIME_OK, devices, version,
+                             runtime->paths.back().c_str(), cudaMajor},
         capacity);
     *out = runtime.release();
   });
