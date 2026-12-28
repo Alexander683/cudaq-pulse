@@ -593,6 +593,48 @@ fn idle_windows_report_the_rust_site_that_ends_them() {
 }
 
 #[test]
+fn retained_idle_windows_report_every_round_without_expansion() {
+    #[kernel]
+    fn handed(trips: i64) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut other = drive_line(&qudit(1)?)?;
+        repeat(0..trips, LoopMode::Recorded, {
+            drive(&mut line, square(40, 0.1)?)?;
+            sync(&mut line, &mut other)?;
+            drive(&mut other, square(80, 0.2)?)?;
+            sync(&mut line, &mut other)?;
+        })?;
+        drive(&mut line, square(40, 0.2)?)?;
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let policy = CompileOptions::default();
+    let rule = IdleReplacement {
+        threshold_cycles: 80,
+        qudits: Some(&[0]),
+        ..Default::default()
+    };
+    for trips in [3, 1_000, 1_000_000_000] {
+        let compiled = compile_for_idle(&handed(&target, trips).unwrap(), &policy).unwrap();
+        let schedule = compiled.lower(&[]).unwrap();
+        let report = schedule.replace_idle(&target, &rule).unwrap();
+        let [window] = report.windows.as_slice() else {
+            panic!("expected one repeated window: {:?}", report.windows);
+        };
+        assert_eq!(window.interval.start_cycles, 40);
+        assert_eq!(window.interval.end_cycles, 120);
+        assert_eq!(window.rounds(), trips as usize);
+        assert_eq!(window.before.unwrap().operation, "sync");
+        assert!(window.before.unwrap().location.is_some());
+        assert_eq!(window.result(), "not filled: the rule has no fill");
+        assert_eq!(schedule.duration_cycles().unwrap(), 120 * trips + 40);
+    }
+}
+
+#[test]
 fn idle_sync_windows_and_statuses_match_python() {
     let fixture: IdleFixture =
         serde_json::from_str(include_str!("../../../tests/parity/idle_replacement.json")).unwrap();

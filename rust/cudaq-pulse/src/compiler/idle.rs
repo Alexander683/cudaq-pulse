@@ -16,12 +16,14 @@ use super::{
     compile_recorded,
 };
 use crate::{
-    BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, SiteKind,
+    BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
     SiteLineRole, SiteTree, Target,
     exposure::{IdleInterval, fixed_idle_intervals},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
+
+mod rolled;
 
 /// Compile a recorded kernel and retain source sites for its idle-window report.
 ///
@@ -262,6 +264,7 @@ pub struct IdleWindow {
     pub before: Option<IdleBoundary>,
     /// Rust kernel selected to fill the interval, if it was recorded.
     pub fill_name: Option<&'static str>,
+    rounds: usize,
 }
 
 impl IdleWindow {
@@ -270,9 +273,9 @@ impl IdleWindow {
         self.interval.end_cycles - self.interval.start_cycles
     }
 
-    /// Number of occurrences of a window in the fixed placement report.
+    /// Number of occurrences represented by the window.
     pub const fn rounds(&self) -> usize {
-        1
+        self.rounds
     }
 
     /// Report the fill kernel or the reason the window was left alone.
@@ -544,6 +547,19 @@ impl Scheduled {
         }
         let duration = self.duration_cycles()?;
         let authored = self.module.site_tree()?;
+        if staggered.is_none()
+            && rules.iter().all(|rule| rule.fill.is_none())
+            && authored
+                .sites
+                .iter()
+                .any(|site| matches!(site.kind, SiteKind::Loop { .. }))
+        {
+            return rolled::report(self, &authored, duration, min_cycles, |qudit| {
+                qudits
+                    .is_none_or(|selected| selected.contains(&qudit))
+                    .then(|| by_qudit.get(&qudit).copied().unwrap_or(first))
+            });
+        }
         let authored_branches = authored
             .sites
             .iter()
@@ -636,27 +652,7 @@ impl Scheduled {
                     .get(&span.qudit)
                     .and_then(|timed| timed.get(&end))
                     .or_else(|| operation_starts.get(&(span.qudit, end)));
-                let before = boundary.map(|&index| {
-                    let site = &authored.sites[index];
-                    let operation = match site.operation.as_str() {
-                        "drive" => "drive",
-                        "readout" => "readout",
-                        "probe" => "probe",
-                        "wait" => "wait",
-                        _ => "sync",
-                    };
-                    let sources = self.target.idle_sites.as_deref();
-                    let location = site
-                        .number
-                        .and_then(|number| usize::try_from(number).ok())
-                        .and_then(|number| sources?.locations.get(number))
-                        .copied();
-                    IdleBoundary {
-                        operation,
-                        location,
-                        kernel: sources.map(|sources| sources.kernel),
-                    }
-                });
+                let before = boundary.map(|&index| self.idle_boundary(&authored.sites[index]));
                 windows.push(IdleWindow {
                     interval,
                     status,
@@ -664,6 +660,7 @@ impl Scheduled {
                     colour: placement.as_ref().and(colour),
                     before,
                     fill_name,
+                    rounds: 1,
                 });
                 if let Some(fill) = placement {
                     recorded.push((windows.len() - 1, fill));
@@ -701,6 +698,27 @@ impl Scheduled {
             result => result?,
         };
         Ok(IdleOutcome { schedule, windows })
+    }
+
+    fn idle_boundary(&self, site: &Site) -> IdleBoundary {
+        let operation = match site.operation.as_str() {
+            "drive" => "drive",
+            "readout" => "readout",
+            "probe" => "probe",
+            "wait" => "wait",
+            _ => "sync",
+        };
+        let sources = self.target.idle_sites.as_deref();
+        let location = site
+            .number
+            .and_then(|number| usize::try_from(number).ok())
+            .and_then(|number| sources?.locations.get(number))
+            .copied();
+        IdleBoundary {
+            operation,
+            location,
+            kernel: sources.map(|sources| sources.kernel),
+        }
     }
 
     fn place_idle_fills(
@@ -842,12 +860,14 @@ fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<LineSyncs> {
     let mut ends = vec![0; tree.lines.len()];
     for (index, site) in tree.sites.iter().enumerate() {
         if let SiteKind::Sync(lines) = &site.kind {
-            let cycles = lines
-                .iter()
-                .flatten()
-                .map(|&line| ends[line])
-                .max()
-                .unwrap_or(0);
+            let cycles = site.start_cycles.unwrap_or_else(|| {
+                lines
+                    .iter()
+                    .flatten()
+                    .map(|&line| ends[line])
+                    .max()
+                    .unwrap_or(0)
+            });
             for &line in lines.iter().flatten() {
                 ends[line] = cycles;
                 let spec = tree.lines[line];
