@@ -1274,6 +1274,15 @@ impl QuantumSystem {
                 let mut target = target.as_ref().clone();
                 target.set_shot_system(self);
                 target.set_linear_drives(linear_drives);
+                if !self.sites().is_empty() {
+                    target
+                        .set_move_sites(
+                            self.qudits
+                                .values()
+                                .filter_map(|qudit| qudit.site.map(|site| (qudit.index, site))),
+                        )
+                        .map_err(SystemError::Target)?;
+                }
                 return Ok(target);
             }
         };
@@ -1284,6 +1293,15 @@ impl QuantumSystem {
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
         target.set_linear_drives(linear_drives);
+        if !self.sites().is_empty() {
+            target
+                .set_move_sites(
+                    self.qudits
+                        .values()
+                        .filter_map(|qudit| qudit.site.map(|site| (qudit.index, site))),
+                )
+                .map_err(SystemError::Target)?;
+        }
         let mut stop_dead_cycles = 0;
         let mut round_trip_ns = BTreeMap::new();
         let controllers = self

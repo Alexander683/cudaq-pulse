@@ -272,6 +272,9 @@ impl KernelBuilder<'_> {
             return Ok(entering);
         }
         let initial = self.snapshot();
+        let initial_motion = self.motion_sites.clone();
+        let initial_moves = self.recorded_moves;
+        let initial_checked_moves = self.checked_moves;
         self.op(packed::write_for_begin, &range, 0)?;
         self.loops.push(LoopState {
             scope: self.next_scope,
@@ -297,6 +300,25 @@ impl KernelBuilder<'_> {
         self.branch_facts.extend(fact);
         let frame = self.loops.pop().expect("recorded loop");
         let retained = outcome?;
+        if self.recorded_moves != initial_moves {
+            let initial_sites = initial_motion.as_deref().or_else(|| {
+                self.target
+                    .and_then(|target| target.motion.as_deref())
+                    .map(|motion| &motion.initial_sites)
+            });
+            let repeated = i128::from(upper) - i128::from(lower) > i128::from(step);
+            let uncertain = frame.leave.is_some()
+                || repeated
+                    && (self.motion_depends_on_path
+                        || self.motion_sites.as_deref() != initial_sites);
+            if uncertain && self.checked_moves != initial_checked_moves {
+                self.aborted = true;
+                return Err(BuildError::InvalidInput(
+                    "a counted loop with checked moves must restore its starting sites and have no runtime exit",
+                ));
+            }
+            self.motion_depends_on_path |= uncertain;
+        }
         let leave_value = match frame.leave.as_ref().zip(retained) {
             Some(((next_id, _), (id, _))) if id < *next_id => Some(id),
             Some(_) if before.is_none() => {

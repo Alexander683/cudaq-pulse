@@ -13,6 +13,99 @@ use cudaq_pulse::{
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
 
 #[test]
+fn named_moves_resolve_sites_and_check_duration_rules() {
+    use cudaq_pulse::{Duration, SiteKind};
+
+    #[kernel]
+    fn relocate(name: Option<&str>, destination: i64, cycles: Option<i64>) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut movers = get_move_line(name)?;
+        let duration = cycles.map(Duration::from);
+        move_to(&mut movers, &[atom], &[destination], duration)?;
+        move_to(&mut movers, &[atom], &[0], None)
+    }
+
+    let mut data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/neutral_atom_control_electronics.json"
+    ))
+    .unwrap();
+    data["move_lines"] = serde_json::json!([
+        {"controller": 0, "index": 0, "name": "park"},
+        {"controller": 0, "index": 1, "name": "tweezers"},
+    ]);
+    let mut target = Target::from_json(data.to_string()).unwrap();
+    target
+        .set_move_sites((0..4).map(|carrier| (carrier, carrier)))
+        .unwrap();
+    target
+        .set_move_rule(Some("tweezers"), |_, at, _| {
+            Ok(if at[&0] == 0 { 13.25 } else { 1.5 })
+        })
+        .unwrap();
+
+    assert!(relocate(&target, None, 4, None).is_err());
+    assert!(relocate(&target, Some("missing"), 4, None).is_err());
+    assert!(relocate(&target, Some("tweezers"), 1, None).is_err());
+    assert!(relocate(&target, Some("tweezers"), 10, None).is_err());
+    assert!(matches!(
+        relocate(&target, Some("tweezers"), 4, Some(13)),
+        Err(cudaq_pulse::BuildError::Native(
+            cudaq_pulse::Error::ControllerLimit { .. }
+        ))
+    ));
+    let kernel = relocate(&target, Some("tweezers"), 4, None).unwrap();
+    let program = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let tree = program.backend_tree().unwrap().sites;
+    let moves: Vec<_> = tree
+        .sites
+        .iter()
+        .filter_map(|site| match &site.kind {
+            SiteKind::Move {
+                from_sites,
+                to_sites,
+                ..
+            } => {
+                assert_eq!(tree.lines[site.line.unwrap()].carrier, Some(1));
+                Some((from_sites[0], to_sites[0], site.duration_cycles))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [(Some(0), Some(4), Some(14)), (Some(4), Some(0), Some(2))]
+    );
+
+    #[kernel]
+    fn repeated_moves(returns_to_start: bool) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut movers = get_move_line(Some("tweezers"))?;
+        repeat(0..1000, LoopMode::Recorded, {
+            move_to(&mut movers, &[atom], &[4], None)?;
+            if returns_to_start {
+                move_to(&mut movers, &[atom], &[0], None)?;
+            }
+        })?;
+        Ok(())
+    }
+    let repeated = repeated_moves(&target, true).unwrap();
+    let program = compile(&repeated, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    assert_eq!(program.duration_cycles().unwrap(), 16_000);
+    assert!(matches!(
+        repeated_moves(&target, false),
+        Err(cudaq_pulse::BuildError::InvalidInput(
+            "a counted loop with checked moves must restore its starting sites and have no runtime exit"
+        ))
+    ));
+}
+
+#[test]
 fn duplicate_runtime_qudits_match_python() {
     #[kernel]
     fn pair() -> BuildResult<()> {
@@ -158,6 +251,79 @@ fn specializing_a_waveform_length_updates_the_drive_schedule() {
         assert!(matches!(&events.root_events()[0].kind, EventKind::Timed {
             kind, qudit: Some(0), duration_cycles: Some(duration), ..
         } if kind == "drive" && *duration == cycles));
+    }
+}
+
+#[test]
+fn rebind_compiled_values_matches_fresh_lowering() {
+    use cudaq_pulse::LoadValue;
+
+    #[kernel]
+    fn echo() -> BuildResult<()> {
+        let delay = Param::<i64>::new(0, "delay");
+        let amplitude = Param::<f64>::new(1, "amplitude");
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        let waveform = square(40, amplitude.expr())?;
+        drive(&mut line, waveform)?;
+        wait(&mut line, delay.expr())?;
+        drive(&mut line, waveform)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = echo(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let original = compiled
+        .lower(&[Argument::Integer(20), Argument::Float(0.25)])
+        .unwrap();
+    let stronger = original
+        .rebind(&[("amplitude", LoadValue::Float(0.3))])
+        .unwrap();
+    let export = ExportOptions::new("transmon_surface17", &target);
+    assert_eq!(stronger.events(10).unwrap(), original.events(10).unwrap());
+    assert_ne!(
+        stronger.export_v2(&export).unwrap(),
+        original.export_v2(&export).unwrap()
+    );
+    let longer = compiled
+        .lower(&[Argument::Integer(30), Argument::Float(0.3)])
+        .unwrap();
+    let before = compiled.cache_info().hits;
+    let rebound = stronger
+        .rebind(&[("delay", LoadValue::Integer(30))])
+        .unwrap();
+    assert_eq!(compiled.cache_info().hits, before + 1);
+    assert_eq!(
+        rebound.export_v2(&export).unwrap(),
+        longer.export_v2(&export).unwrap()
+    );
+    assert_eq!(original.duration_cycles().unwrap(), 100);
+    assert_eq!(rebound.duration_cycles().unwrap(), 110);
+
+    drop(compiled);
+    assert_eq!(
+        rebound
+            .rebind(&[("delay", LoadValue::Integer(20))])
+            .unwrap()
+            .export_v2(&export)
+            .unwrap(),
+        stronger.export_v2(&export).unwrap()
+    );
+    for (values, kind) in [
+        (
+            vec![("missing", LoadValue::Float(1.0))],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec![("amplitude", LoadValue::Float(f64::INFINITY))],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec![("delay", LoadValue::Float(20.0))],
+            ErrorKind::InvalidType,
+        ),
+    ] {
+        assert_eq!(original.rebind(&values).unwrap_err().kind(), kind);
     }
 }
 
