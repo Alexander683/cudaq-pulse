@@ -213,7 +213,13 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
             IdleWindowStatus::ReadoutUnavailable,
             Some(&expected.busy_readout_window),
         ),
-        (2000, false, false, IdleWindowStatus::ReadoutUnavailable, None),
+        (
+            2000,
+            false, // The host does not acquire the readout line.
+            false,
+            IdleWindowStatus::ReadoutUnavailable,
+            None,
+        ),
     ] {
         let kernel = reset_host(&target, span, held, sync_inside).unwrap();
         let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();

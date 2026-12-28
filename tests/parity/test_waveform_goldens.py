@@ -18,21 +18,29 @@ from tests.parity import (
     make_waveform_memory_scope_golden,
 )
 
-# Absolute tolerances for computed scalars and carrier frequencies, respectively.
-# The broadcast and retargeting checks use the existing hosted tolerances.
+# Absolute scalar tolerances and (absolute, relative) frequency tolerances.
+# The named drive frequencies use the target's tolerance for derived tones.
 FIXTURES = (
-    ("waveform_area.json", make_waveform_area_golden.fixture, (1e-13, 1e-5)),
-    ("waveform_area_broadcast.json", make_waveform_area_broadcast_golden.fixtures, (1e-12, 1e-5)),
+    ("waveform_area.json", make_waveform_area_golden.fixture, (1e-13, (1e-5, 0))),
+    (
+        "waveform_area_broadcast.json",
+        make_waveform_area_broadcast_golden.fixtures,
+        (1e-12, (1e-5, 0)),
+    ),
     (
         "waveform_area_retargeting.json",
         make_waveform_area_retargeting_golden.fixture,
-        (1e-12, 1e-5),
+        (1e-12, (1e-5, 0)),
     ),
-    ("named_drive_calibration.json", make_named_drive_calibration_golden.fixture, (1e-12, 1e-6)),
+    (
+        "named_drive_calibration.json",
+        make_named_drive_calibration_golden.fixture,
+        (1e-12, (0, 1e-12)),
+    ),
     (
         "named_broadcast_calibration.json",
         make_named_broadcast_calibration_golden.fixture,
-        (1e-12, 1e-5),
+        (1e-12, (1e-5, 0)),
     ),
     ("waveform_memory_scope.json", make_waveform_memory_scope_golden.fixture, None),
     ("schedule_usage.json", make_schedule_usage_golden.fixture, None),
@@ -52,9 +60,8 @@ def _assert_reference(actual, expected, tolerances, path=()):
     elif isinstance(expected, float):
         scalar, frequency = tolerances
         is_frequency = any(key in ("frequency_hz", "readout_tone_frequencies") for key in path)
-        assert actual == pytest.approx(
-            expected, abs=frequency if is_frequency else scalar, rel=0
-        ), path
+        absolute, relative = frequency if is_frequency else (scalar, 0)
+        assert actual == pytest.approx(expected, abs=absolute, rel=relative), path
     else:
         assert actual == expected, path
 
@@ -65,7 +72,14 @@ def _assert_reference(actual, expected, tolerances, path=()):
 )
 def test_waveform_fixture_matches_python(name, regenerate, tolerances):
     expected = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
-    actual = json.dumps(regenerate(), sort_keys=True, allow_nan=False)
+    generated = regenerate()
+    if name == "named_broadcast_calibration.json":
+        # The writer identifies the current package build in both descriptions.
+        # Compare their content independently of that build stamp.
+        for key in ("consistent_system", "inconsistent_system"):
+            assert generated[key].pop("written_by").startswith("cudaq-pulse ")
+            assert expected[key].pop("written_by").startswith("cudaq-pulse ")
+    actual = json.dumps(generated, sort_keys=True, allow_nan=False)
     if tolerances is None:
         assert actual == json.dumps(expected, sort_keys=True, allow_nan=False)
     else:
