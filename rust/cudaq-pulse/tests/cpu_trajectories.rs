@@ -204,3 +204,92 @@ fn cpu_trajectories_apply_cat_register_factors_above_128_levels() {
         }
     }
 }
+
+#[test]
+fn cpu_trajectories_use_coherent_density_and_non_hermitian_expectations() {
+    #[derive(Deserialize)]
+    struct CoherentFixture {
+        system: serde_json::Value,
+        shots: usize,
+        seed: u64,
+        initial: Vec<[f64; 2]>,
+        density: Vec<[f64; 2]>,
+        value: [f64; 2],
+        error: [f64; 2],
+        count: usize,
+        mixed_shots: usize,
+        mixed_initial: Vec<[f64; 2]>,
+        mixed_density: Vec<[f64; 2]>,
+    }
+
+    #[kernel]
+    fn coherent_expectation() -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let mut line = drive_line(&storage)?;
+        expectation(&[storage], "coherence_operator")?;
+        wait(&mut line, NS)
+    }
+
+    let fixture: CoherentFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/cpu_trajectory_coherent.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&fixture.system)
+        .unwrap()
+        .target()
+        .unwrap();
+    let program = compile(
+        &coherent_expectation(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+
+    let mut observable = [Complex64::default(); 9];
+    observable[1] = Complex64::new(2.0, 1.0);
+    observable[3] = Complex64::new(1.0, -0.5);
+    let operators = [(0, observable.as_slice())];
+    let run = |initial: &[[f64; 2]], shots| {
+        let initial: Vec<_> = initial
+            .iter()
+            .map(|&[real, imaginary]| Complex64::new(real, imaginary))
+            .collect();
+        simulate(
+            &program,
+            &SimOptions {
+                program: cudaq_pulse::simulation::CpuProgramOptions {
+                    window_ns: Some([0.0, 0.0]),
+                    initial_density: &initial,
+                    ..Default::default()
+                },
+                shots_count: Some(shots),
+                seed: Some(fixture.seed),
+                expectations: &operators,
+                ..SimOptions::default()
+            },
+        )
+        .unwrap()
+    };
+
+    let result = run(&fixture.initial, fixture.shots);
+    let statistics = result.expectation_statistics(0).unwrap();
+    assert_eq!(
+        statistics.weight,
+        ExpectationWeight::Trajectories(fixture.count)
+    );
+    assert!((statistics.value.real - fixture.value[0]).abs() < 1e-9);
+    assert!((statistics.value.imaginary - fixture.value[1]).abs() < 1e-9);
+    let error = result.expectation_error(0).unwrap();
+    assert!((error.real - fixture.error[0]).abs() < 2e-5);
+    assert!((error.imaginary - fixture.error[1]).abs() < 2e-5);
+    for (actual, [real, imaginary]) in result.density.density().iter().zip(fixture.density) {
+        assert!((actual.real - real).hypot(actual.imaginary - imaginary) < 1e-9);
+    }
+
+    let mixed = run(&fixture.mixed_initial, fixture.mixed_shots);
+    assert_eq!(mixed.trajectory_count(), Some(fixture.mixed_shots));
+    for (actual, [real, imaginary]) in mixed.density.density().iter().zip(fixture.mixed_density) {
+        assert!((actual.real - real).hypot(actual.imaginary - imaginary) < 0.08);
+    }
+}

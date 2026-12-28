@@ -13,6 +13,7 @@ from cudaq_pulse.systems import cat_chain
 
 GOLDEN = Path(__file__).with_name("cpu_trajectory.json")
 LARGE_GOLDEN = Path(__file__).with_name("cpu_trajectory_large.json")
+COHERENT_GOLDEN = Path(__file__).with_name("cpu_trajectory_coherent.json")
 
 
 def centred_population(a):
@@ -140,8 +141,65 @@ def test_large_cpu_trajectory_reference_is_reproducible():
     assert actual["times_ns"] == expected["times_ns"]
 
 
+def coherence_operator(a):
+    operator = np.zeros((len(a), len(a)), dtype=complex)
+    operator[0, 1] = 2 + 1j
+    operator[1, 0] = 1 - 0.5j
+    return operator
+
+
+@pulse.kernel
+def coherent_expectation(storage):
+    value = expectation(storage, coherence_operator)
+    wait(get_drive_line(storage), 1 * pulse.ns)
+    return value
+
+
+def coherent_trajectory_oracle():
+    system = cat_chain(1).as_dict()
+    system["name"] = "coherent-trajectory-reference"
+    system["model"]["dense_up_to"] = 1
+    system["model"]["levels"] = {"0": 3, "1": 2}
+    target = pulse.QuantumSystem.from_dict(system)
+    program = coherent_expectation.lower(target.qudits[0])
+    density = np.array([[0.5, -0.5j, 0], [0.5j, 0.5, 0], [0, 0, 0]])
+    shots = 128
+    result = pulse.simulate(program, shots_count=shots, seed=301, t_end=0, initial_state=density)
+
+    mixed_state = 0.75 * density
+    mixed_state[2, 2] = 0.25
+    mixed = pulse.simulate(program, shots_count=512, seed=301, t_end=0, initial_state=mixed_state)
+
+    def pair(value):
+        return [float(value.real), float(value.imag)]
+
+    return {
+        "system": system,
+        "shots": shots,
+        "seed": 301,
+        "mixed_shots": 512,
+        "mixed_density": [pair(value) for value in mixed.density_matrix.flat],
+        "mixed_initial": [pair(value) for value in mixed_state.flat],
+        "density": [pair(value) for value in result.density_matrix.flat],
+        "initial": [pair(value) for value in density.flat],
+        "value": pair(result.returned),
+        "error": pair(result.errors),
+        "count": result.counts,
+    }
+
+
+def test_coherent_cpu_trajectory_reference_is_reproducible():
+    expected = json.loads(COHERENT_GOLDEN.read_text(encoding="utf-8"))
+    actual = coherent_trajectory_oracle()
+    for key in ("density", "initial", "value", "error", "count", "mixed_density", "mixed_initial"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
+
+
 if __name__ == "__main__":
     GOLDEN.write_text(json.dumps(trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
     LARGE_GOLDEN.write_text(
         json.dumps(large_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
+    )
+    COHERENT_GOLDEN.write_text(
+        json.dumps(coherent_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8"
     )
