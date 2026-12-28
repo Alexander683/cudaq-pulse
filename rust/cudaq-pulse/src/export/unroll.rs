@@ -65,6 +65,7 @@ impl std::error::Error for UnrollError {
 /// are omitted from the flat result, which retains symbolic provenance.
 ///
 /// `max_events` bounds expansion. A /1 input is returned as a copy.
+#[doc = include_str!("../python_links/export/unroll.md")]
 pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
     match program["format"].as_str() {
         Some(FORMAT) => return Ok(program.clone()),
