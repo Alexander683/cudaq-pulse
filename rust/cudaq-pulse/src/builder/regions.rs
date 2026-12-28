@@ -182,7 +182,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Record a counted loop whose body has a fixed packed shape.
-    /// Use a Rust `for` loop when each round should be emitted separately.
+    /// In `#[kernel]`, select `LoopMode::Expanded` to emit each round separately.
     #[track_caller]
     pub fn repeat(
         &mut self,

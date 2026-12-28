@@ -26,6 +26,37 @@ fn retained_nested_loops_and_branch_references_match_python() {
 }
 
 #[test]
+fn fractional_loop_periods_match_python_cycle_coordinates() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_fractional.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let mut program = fixture()["structured"].clone();
+        let outer = case["outer_delta"].as_f64().unwrap();
+        let inner = case["inner_delta"].as_f64().unwrap();
+        let loop_ = &mut program["events"][0];
+        if outer != 0.0 {
+            let original = loop_["period_cycles"].as_f64().unwrap();
+            loop_["period_cycles"] = json!(original + outer);
+        }
+        if inner != 0.0 {
+            let period = &mut loop_["body"][0]["period_cycles"];
+            *period = json!(period.as_f64().unwrap() + inner);
+        }
+        let expected = case["times"].as_array().unwrap();
+        let unrolled = unroll(&program, expected.len()).unwrap();
+        let times: Vec<_> = unrolled["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| json!([event["start_cycles"], event["end_cycles"]]))
+            .collect();
+        assert_eq!(&times, expected, "{outer} and {inner} cycle offsets");
+    }
+}
+
+#[test]
 fn phases_preserve_signed_zero_and_negative_pi() {
     let mut structured = fixture()["structured"].clone();
     let tone = &mut structured["events"][0]["body"][0]["body"][2]["tones"][0];
@@ -223,6 +254,39 @@ fn bound_symbols_and_event_provenance_match_python() {
     assert!(matches!(
         unroll(&structured, 4),
         Err(UnrollError::Decode(_))
+    ));
+}
+
+#[test]
+fn concrete_unroll_omits_embedded_metadata_like_python() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_unroll_symbols.json"
+    ))
+    .unwrap();
+    let mut structured = fixture["structured"].clone();
+    structured["programs"] = json!({"embedded": fixture["structured"]});
+    structured["bindings"] = json!({"embedded": {"amplitude": 0.5}});
+    assert_eq!(unroll(&structured, 4).unwrap(), fixture["flat"]);
+    assert!(matches!(
+        unroll(&structured, 3),
+        Err(UnrollError::EventLimit(3))
+    ));
+
+    structured["events"][0]["body"][0]["kind"] = json!("invoke");
+    assert!(matches!(
+        unroll(&structured, 4),
+        Err(UnrollError::Decode(_))
+    ));
+}
+
+#[test]
+fn coupling_lines_keep_the_standalone_unroll_refusal() {
+    let mut structured = fixture()["structured"].clone();
+    structured["lines"][0]["role"] = json!("coupling");
+    structured["lines"][0]["qudits"] = json!([0, 1]);
+    assert!(matches!(
+        unroll(&structured, 36),
+        Err(UnrollError::Unsupported("broadcast or coupling lines"))
     ));
 }
 

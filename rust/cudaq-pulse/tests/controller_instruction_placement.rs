@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use cudaq_pulse::{
+    BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, ErrorKind, LoopMode, Schedule, compile, controller::check, kernel,
+    system::QuantumSystem,
+};
+use serde_json::{Value, json};
+
+#[kernel]
+fn mixed(instruction_reply: &ClassicalFunction) -> BuildResult<()> {
+    let mut receiver = readout_line(&qudit(0)?)?;
+    let mut output = drive_line(&qudit(1)?)?;
+    repeat(0..6, LoopMode::Recorded, {
+        let measured = readout(&mut receiver, square(40, 0.05)?)?;
+        let mut request = submit_classical(
+            instruction_reply,
+            &[ClassicalArgument::Measurements(&[measured])],
+        )?;
+        let reply = wait_classical(&mut request, None)?;
+        let [ClassicalAnswer::Bit(correction)] = reply.answers.as_slice() else {
+            return Err(BuildError::InvalidInput("expected a bit"));
+        };
+        if *correction {
+            drive(&mut output, square(24, 0.1)?)?;
+        }
+        sync(&mut receiver, &mut output)?;
+    })
+}
+
+#[kernel]
+fn probed() -> BuildResult<()> {
+    let mut receiver = readout_line(&qudit(0)?)?;
+    let signal = probe(&mut receiver, square(48, 0.05)?)?;
+    acquire(
+        signal,
+        square(16, 1.0)?,
+        8,
+        &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]],
+    )?;
+    readout(&mut receiver, square(32, 0.07)?)?;
+    Ok(())
+}
+
+#[kernel]
+fn coupled() -> BuildResult<()> {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut single = coupling_line(&[a])?;
+    let mut pair = coupling_line(&[b, a])?;
+    drive_coupling(&mut single, square(40, 0.05)?)?;
+    drive_coupling(&mut pair, square(40, -0.025)?)
+}
+
+#[test]
+fn configured_instruction_limits_match_python_beyond_controller_exports() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let mut reply = ClassicalFunction::new("instruction_reply__1", 100.0);
+    reply.args = vec![ClassicalType::Bits(1)];
+    reply.results = vec![ClassicalType::Bits(1)];
+    for (name, case) in fixtures.as_object().unwrap() {
+        let lower = |less, check_program_limits| {
+            let mut source = case["system"].clone();
+            for (controller, count) in source["control_system"]["controllers"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(case["counts"].as_array().unwrap())
+            {
+                controller["max_instructions"] = json!(count.as_u64().unwrap() - less);
+            }
+            let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+            let kernel = match name.as_str() {
+                "mixed" => mixed(&target, &reply),
+                "probe" => probed(&target),
+                "coupling" => coupled(&target),
+                _ => panic!("unknown instruction count case {name}"),
+            }
+            .unwrap();
+            compile(
+                &kernel,
+                &CompileOptions {
+                    schedule: Schedule::Asap,
+                    passes: &[],
+                    check_program_limits,
+                    ..CompileOptions::default()
+                },
+            )?
+            .lower(&[])
+        };
+        lower(0, true).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let error = lower(1, true).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{name}: {error}");
+        let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+        assert_eq!(error.to_string(), expected.join("\n"), "{name}");
+
+        let placed = lower(1, false).unwrap();
+        let report = check(&placed, None).unwrap();
+        assert_eq!(report.violations, expected, "{name}");
+        assert_eq!(report.violation_count, expected.len() as u64, "{name}");
+        if name == "mixed" {
+            assert_eq!(json!(placed.summary().unwrap().exceeded), case["exceeded"]);
+        }
+    }
+}

@@ -55,11 +55,14 @@ impl std::error::Error for UnrollError {
 }
 
 /// Expand a concrete /2 program with fixed-period loops on drive and readout lines.
+/// Loop periods can include fractional cycles.
 /// Shared lines expand into separate flat handles for the carriers used by the
 /// program. Sample tables use whole samples per program cycle.
 /// Measurement and classical answer references are renumbered for each
 /// iteration in branches, waveforms, and frame changes. Variable waits keep
 /// their segment placement and phase steps are applied in program order.
+/// Only the concrete event tree is expanded. Embedded definitions and bindings
+/// are omitted from the flat result, which retains symbolic provenance.
 ///
 /// `max_events` bounds expansion. A /1 input is returned as a copy.
 pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> {
@@ -78,11 +81,6 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
     let decoded: ControllerProgram =
         ControllerProgram::deserialize(program).map_err(UnrollError::Decode)?;
     let lines = FlatLines::new(&decoded, program)?;
-    if !decoded.programs.is_empty() || !decoded.bindings.is_empty() {
-        return Err(UnrollError::Unsupported(
-            "embedded program definitions or bindings",
-        ));
-    }
     let sample_rate = if program.get("samples").is_some() {
         if !matches!(
             crate::system::controller_ratio(decoded.sample_rate_ghz, decoded.clock_ghz),
@@ -139,7 +137,7 @@ pub fn unroll(program: &Value, max_events: usize) -> Result<Value, UnrollError> 
         .events
         .try_reserve_exact(count)
         .map_err(|_| UnrollError::EventLimit(max_events))?;
-    state.expand(&nodes, 0)?;
+    state.expand(&nodes, Shift::Whole(0))?;
 
     let mut flat: serde_json::Map<String, Value> = source
         .iter()
@@ -283,6 +281,80 @@ struct Round<'a> {
     conditions: &'a [Condition],
 }
 
+#[derive(Clone, Copy)]
+enum Cycle {
+    Whole(i64),
+    Fractional(f64),
+}
+
+impl Cycle {
+    fn add(self, cycles: i64) -> Result<Self, UnrollError> {
+        match self {
+            Self::Whole(start) => start
+                .checked_add(cycles)
+                .map(Self::Whole)
+                .ok_or_else(invalid_time),
+            Self::Fractional(start) => Ok(Self::Fractional(start + cycles as f64)),
+        }
+    }
+
+    fn json(self) -> Result<Value, UnrollError> {
+        let number = match self {
+            Self::Whole(cycles) => cycles.into(),
+            Self::Fractional(cycles) => {
+                serde_json::Number::from_f64(cycles).ok_or_else(invalid_time)?
+            }
+        };
+        Ok(Value::Number(number))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Shift {
+    Whole(i64),
+    Fractional { high: f64, low: f64 },
+}
+
+impl Shift {
+    fn advance(self, period: Cycle, offset: i64) -> Result<Self, UnrollError> {
+        let increment = match period {
+            Cycle::Whole(period) => {
+                let cycles = period.checked_mul(offset).ok_or_else(invalid_time)?;
+                if let Self::Whole(start) = self {
+                    return start
+                        .checked_add(cycles)
+                        .map(Self::Whole)
+                        .ok_or_else(invalid_time);
+                }
+                cycles as f64
+            }
+            Cycle::Fractional(period) => period * offset as f64,
+        };
+        let (high, low) = match self {
+            Self::Whole(start) => (start as f64, 0.0),
+            Self::Fractional { high, low } => (high, low),
+        };
+        let total = high + increment;
+        // Accumulate each loop's offset with the same compensation as Python's sum.
+        let residual = if high.abs() >= increment.abs() {
+            (high - total) + increment
+        } else {
+            (increment - total) + high
+        };
+        Ok(Self::Fractional {
+            high: total,
+            low: low + residual,
+        })
+    }
+
+    fn place(self, start: i64) -> Result<Cycle, UnrollError> {
+        match self {
+            Self::Whole(shift) => Cycle::Whole(start).add(shift),
+            Self::Fractional { high, low } => Cycle::Fractional(high + low).add(start),
+        }
+    }
+}
+
 struct Expansion<'a> {
     waveforms: Vec<FlatWaveform<'a>>,
     lines: FlatLines,
@@ -294,12 +366,15 @@ struct Expansion<'a> {
 }
 
 impl<'a> Expansion<'a> {
-    fn expand(&mut self, nodes: &[Node<'a>], shift: i64) -> Result<(), UnrollError> {
+    fn expand(&mut self, nodes: &[Node<'a>], shift: Shift) -> Result<(), UnrollError> {
         for node in nodes.iter().filter(|node| node.count != 0) {
             if node.event.kind == EventKind::Loop {
-                let period = node.event.period_cycles.ok_or(UnrollError::Unsupported(
-                    "loops without a fixed integer period",
-                ))?;
+                let period = node
+                    .event
+                    .period_cycles
+                    .map(Cycle::Whole)
+                    .or_else(|| node.wire["period_cycles"].as_f64().map(Cycle::Fractional))
+                    .ok_or(UnrollError::Unsupported("loops without a fixed period"))?;
                 let first = node
                     .wire
                     .get("first_iteration")
@@ -307,10 +382,7 @@ impl<'a> Expansion<'a> {
                     .ok_or(UnrollError::Invalid("invalid first loop iteration"))?;
                 for offset in 0..node.trips {
                     let count = i64::try_from(offset).map_err(|_| invalid_time())?;
-                    let at = period
-                        .checked_mul(count)
-                        .and_then(|by| shift.checked_add(by))
-                        .ok_or_else(invalid_time)?;
+                    let at = shift.advance(period, count)?;
                     let iteration = first.checked_add(count).ok_or_else(invalid_time)?;
                     self.stack.push(Round {
                         depth: node.event.iteration.len(),
@@ -378,7 +450,7 @@ impl<'a> Expansion<'a> {
             .collect()
     }
 
-    fn frame_updates(&mut self, wire: &Value, shift: i64) -> Result<Value, UnrollError> {
+    fn frame_updates(&mut self, wire: &Value, shift: Shift) -> Result<Value, UnrollError> {
         let updates = array(wire)?
             .iter()
             .map(|update| {
@@ -392,11 +464,9 @@ impl<'a> Expansion<'a> {
                 let start = if start.is_null() {
                     Value::Null
                 } else {
-                    let at = start
-                        .as_i64()
-                        .and_then(|start| start.checked_add(shift))
-                        .ok_or_else(invalid_time)?;
-                    json!(at)
+                    shift
+                        .place(start.as_i64().ok_or_else(invalid_time)?)?
+                        .json()?
                 };
                 let mut flat = json!({
                     "id": update["id"], "op": update["op"], "start_cycles": start,
@@ -418,7 +488,7 @@ impl<'a> Expansion<'a> {
             .map(|entry| {
                 let mut frame = entry.clone();
                 if let Some(updates) = entry.get("frame_updates") {
-                    frame["frame_updates"] = self.frame_updates(updates, 0)?;
+                    frame["frame_updates"] = self.frame_updates(updates, Shift::Whole(0))?;
                 }
                 Ok(frame)
             })
@@ -497,7 +567,7 @@ impl<'a> Expansion<'a> {
             ))
     }
 
-    fn event(&mut self, node: &Node<'_>, shift: i64) -> Result<(), UnrollError> {
+    fn event(&mut self, node: &Node<'_>, shift: Shift) -> Result<(), UnrollError> {
         let event = node.event;
         let wire = node.wire;
         let kind = match event.kind {
@@ -512,12 +582,14 @@ impl<'a> Expansion<'a> {
         };
         let start = event
             .start_cycles
-            .map(|start| start.checked_add(shift).ok_or_else(invalid_time))
+            .map(|start| shift.place(start))
             .transpose()?;
         let end = start
             .zip(event.duration_cycles)
-            .map(|(start, duration)| start.checked_add(duration).ok_or_else(invalid_time))
+            .map(|(start, duration)| start.add(duration))
             .transpose()?;
+        let start = start.map(Cycle::json).transpose()?;
+        let end = end.map(Cycle::json).transpose()?;
         let mut iteration = event.iteration.clone();
         for round in &self.stack {
             *iteration.get_mut(round.depth).ok_or(UnrollError::Invalid(

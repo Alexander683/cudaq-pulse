@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, de};
 
+use crate::formatting::{PythonOption, PythonString, write_python_tuple};
 use crate::{Module, Schedule, Target};
 
 mod expression;
@@ -20,7 +21,8 @@ pub use expression::{
 };
 pub use unroll::{UnrollError, unroll};
 pub use waveform::{
-    ShapeKey, Waveform, WaveformError, WaveformSamples, sample_waveform, shape_key, shape_known,
+    ShapeKey, Waveform, WaveformError, WaveformSamples, sample_waveform, sample_waveform_at,
+    shape_key, shape_known,
 };
 
 /// Target facts and sample settings for writing a controller program.
@@ -295,7 +297,8 @@ pub struct ControllerEvent {
     pub max_cycles: Option<i64>,
     /// Timing segment containing the event.
     pub segment: Option<usize>,
-    /// Retained loop period in program clock cycles.
+    /// Retained loop period when the document gives it in whole program cycles.
+    #[serde(default, deserialize_with = "whole_loop_period")]
     pub period_cycles: Option<i64>,
     /// Number of trips for a retained loop.
     pub trips: Option<i64>,
@@ -328,6 +331,18 @@ pub struct ControllerEvent {
     /// Branch conditions governing execution of the event.
     #[serde(default)]
     pub conditions: Vec<Condition>,
+}
+
+fn whole_loop_period<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let period = Option::<serde_json::Number>::deserialize(deserializer)?;
+    match period {
+        None => Ok(None),
+        Some(period) if period.is_f64() => Ok(None),
+        Some(period) => period
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| de::Error::custom("loop period is outside the supported cycle range")),
+    }
 }
 
 /// Predicate and selected arm of a controller branch.
@@ -489,6 +504,37 @@ pub struct ClassicalReportEntry {
     /// Dispatch key stored in the classical declaration.
     #[doc = include_str!("python_links/export/ClassicalReportEntry/dispatch_key.md")]
     pub dispatch_key: u32,
+}
+
+impl fmt::Display for ClassicalReportEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let call = &self.call;
+        write!(
+            f,
+            "ClassicalCall(function={}, compiled_name={}, dispatch_key={}, link={}, iteration=",
+            PythonString(self.function()),
+            PythonString(&call.function),
+            self.dispatch_key,
+            call.link,
+        )?;
+        write_python_tuple(f, call.iteration.iter().copied().map(PythonOption))?;
+        write!(
+            f,
+            ", submit_cycles={}, submit_duration_cycles={}, due_cycles={}, taken_cycles={}, \
+             first_use_cycles={}, deadline_cycles={}, segment={}, link_name={}, exposed_cycles={}, \
+             controller={})",
+            PythonOption(call.submit_cycles),
+            PythonOption(call.submit_duration_cycles),
+            PythonOption(call.due_cycles),
+            PythonOption(call.taken_cycles),
+            PythonOption(call.first_use_cycles),
+            PythonOption(call.deadline_cycles),
+            call.segment,
+            PythonOption(call.link_name.as_deref().map(PythonString)),
+            PythonOption(call.exposed_cycles),
+            PythonOption(call.controller),
+        )
+    }
 }
 
 impl ClassicalReportEntry {
