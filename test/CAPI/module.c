@@ -121,6 +121,13 @@ static void check_modules(void) {
   cqp_buffer_free(bytecode);
   read_ir(loaded);
   cqp_module_free(loaded);
+  cqp_module bound = NULL;
+  const cqp_span_f64 values = {0};
+  assert(cqp_module_bind_and_schedule(second, values, &schedule, &bound) ==
+         CQP_OK);
+  assert(bound != NULL && bound != second);
+  read_ir(bound);
+  cqp_module_free(bound);
   cqp_module original = second, placed = NULL;
   assert(cqp_module_schedule_owned(&second, &schedule, &placed) == CQP_OK);
   assert(second == original && placed == NULL);

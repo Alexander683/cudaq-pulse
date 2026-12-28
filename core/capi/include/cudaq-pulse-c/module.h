@@ -150,6 +150,12 @@ CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,
 CQP_API cqp_status cqp_module_serialize(cqp_module module, cqp_buffer *out);
 CQP_API cqp_status cqp_module_bind(cqp_module module, const double *values,
                                    size_t count, cqp_module *out);
+/* Bind floating-point arguments in a copy of an unscheduled packed module
+ * with its runtime qudits already placed. Fold and schedule the bound copy
+ * as a single pipeline. The caller owns the returned module. */
+CQP_API cqp_status cqp_module_bind_and_schedule(
+    cqp_module module, cqp_span_f64 values, const cqp_schedule_options *options,
+    cqp_module *out);
 /* Bind and fold a copy before scheduling its now-concrete durations. */
 CQP_API cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
                                          cqp_span_i64 integers,
