@@ -3,8 +3,9 @@
 
 use cudaq_pulse::{
     Argument, BuildResult, ClassicalAnswer, ClassicalFunction, ClassicalType, CompileOptions,
-    ErrorKind, Gate, LineRole, LoopMode, Param, Schedule, Target, compile,
+    ControllerLimits, ErrorKind, Gate, LineRole, LoopMode, Param, Schedule, Target, compile,
     compiler::{FlatScheduleUsage, LineUsage, ScheduleSummary, compile_summary},
+    controller::check,
     kernel,
 };
 use serde_json::{Value, json};
@@ -257,9 +258,9 @@ fn refused_bound_call_summary_cannot_enter_the_lowering_cache() {
 #[test]
 fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
     #[kernel]
-    fn short_rounds() -> BuildResult<()> {
+    fn short_rounds(trips: i64) -> BuildResult<()> {
         let mut line = drive_line(&qudit(0)?)?;
-        repeat(0..100, LoopMode::Recorded, {
+        repeat(0..trips, LoopMode::Recorded, {
             drive(&mut line, square(4, 0.1)?)?;
             wait(&mut line, 4)?;
         })
@@ -275,9 +276,109 @@ fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    let report = compile_summary(&short_rounds(&target).unwrap(), &options, &[], &[]).unwrap();
+    let report = compile_summary(&short_rounds(&target, 100).unwrap(), &options, &[], &[]).unwrap();
     compare_summary(&report, &expected["short_rounds"]);
     assert_eq!(report.controller_limits.violations.len(), 64);
+
+    let options = CompileOptions {
+        check_program_limits: false,
+        ..options
+    };
+    let limits = ControllerLimits {
+        min_pulse_cycles: 8,
+        ..ControllerLimits::default()
+    };
+    let placed = compile(&short_rounds(&target, 100).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let expected_checks = &expected["pulse_length_check"];
+    for limit in [None, Some(&limits)] {
+        let report = check(&placed, limit).unwrap();
+        assert_eq!(report.violation_count, 100);
+        assert_eq!(
+            json!(report.violations),
+            expected_checks["eager_violations"]
+        );
+    }
+
+    for trips in [10_000, 10_001] {
+        let placed = compile(&short_rounds(&target, trips).unwrap(), &options)
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let boundary = &expected_checks["boundary"][trips.to_string()];
+        for limit in [None, Some(&limits)] {
+            let report = check(&placed, limit).unwrap();
+            assert_eq!(json!(report.violation_count), boundary["count"]);
+            assert_eq!(json!(report.violations[0]), boundary["first"]);
+            assert_indexed_pulse_lengths(&report, boundary);
+            if boundary["eager"].as_bool().unwrap() {
+                assert_eq!(report.violations.len() as u64, report.violation_count);
+                assert_eq!(json!(report.violations.last()), boundary["last"]);
+            } else {
+                assert_eq!(report.violations.len(), 64);
+            }
+        }
+    }
+}
+
+fn assert_indexed_pulse_lengths(
+    report: &cudaq_pulse::compiler::ConfiguredControllerLimitReport,
+    expected: &Value,
+) {
+    let count = expected["count"].as_u64().unwrap();
+    assert_eq!(report.violation_count, count);
+    for (index, field) in [(0, "first"), (count / 2, "middle"), (count - 1, "last")] {
+        let message = report.violation(index).unwrap().unwrap();
+        assert_eq!(message.as_ref(), expected[field].as_str().unwrap());
+    }
+    assert_eq!(report.violation(count).unwrap(), None);
+}
+
+#[test]
+fn controller_pulse_length_violations_index_nested_rounds() {
+    #[kernel]
+    fn nested_pulse_lengths() -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        repeat(0..1_000_000_000_000, LoopMode::Recorded, {
+            drive(&mut line, square(4, 0.1)?)?;
+            repeat(0..3, LoopMode::Recorded, {
+                wait(&mut line, 4)?;
+                drive(&mut line, square(16, 0.1)?)
+            })?;
+            wait(&mut line, 4)
+        })
+    }
+
+    let mut document: Value = serde_json::from_slice(CONTROLLER).unwrap();
+    document["control_system"]["max_concurrent_drives"] = Value::Null;
+    let controller = &mut document["control_system"]["controllers"][0]["limits"];
+    controller["min_pulse_cycles"] = json!(8);
+    controller["max_pulse_cycles"] = json!(12);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        check_program_limits: false,
+        ..Default::default()
+    };
+    let placed = compile(&nested_pulse_lengths(&target).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let limits = ControllerLimits {
+        min_pulse_cycles: 8,
+        max_pulse_cycles: Some(12),
+        ..ControllerLimits::default()
+    };
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let expected = &expected["pulse_length_check"]["nested"];
+    for limit in [None, Some(&limits)] {
+        let report = check(&placed, limit).unwrap();
+        assert_eq!(report.violations.len(), 64);
+        assert_indexed_pulse_lengths(&report, expected);
+    }
 }
 
 #[test]

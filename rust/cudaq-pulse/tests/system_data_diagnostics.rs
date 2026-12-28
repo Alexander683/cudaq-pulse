@@ -85,6 +85,7 @@ fn file_problem_locations_and_json_diagnostics_match_python() {
         let text = case["text"].as_str().unwrap();
         fs::write(&path, text).unwrap();
         let error = QuantumSystem::load(&path).err().unwrap();
+        fs::write(&path, "").unwrap();
         let expected = case["problems"].as_array().unwrap();
         let located = error.located_problems().collect::<Vec<_>>();
         assert_eq!(error.problems().len(), expected.len(), "{name}: {error}");
@@ -96,6 +97,8 @@ fn file_problem_locations_and_json_diagnostics_match_python() {
         for (found, oracle) in located.iter().zip(expected) {
             assert_eq!(found.file, path.as_path(), "{name}");
             assert_eq!(found.problem.path, oracle["path"], "{name}");
+            let expected_source = text.lines().nth(found.line - 1).unwrap_or("").trim();
+            assert_eq!(found.source, expected_source, "{name}");
             assert_eq!(
                 found.line,
                 oracle["line"].as_u64().unwrap() as usize,

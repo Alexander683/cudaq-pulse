@@ -195,6 +195,19 @@ static void check_modules(void) {
   schedule.max_readouts = 2;
   assert(cqp_module_schedule(first, &schedule) == CQP_OK);
 
+  cqp_module bound = NULL;
+  const cqp_span_f64 values = {0};
+  cqp_schedule_options short_schedule = schedule;
+  short_schedule.size = offsetof(cqp_schedule_options, switch_penalty);
+  assert(cqp_module_bind_and_schedule(second, values, &short_schedule,
+                                      &bound) == CQP_ERR_ABI);
+  assert(bound == NULL);
+  assert(cqp_module_bind_and_schedule(second, values, &schedule, &bound) ==
+         CQP_OK);
+  assert(bound != NULL && bound != second);
+  read_ir(bound);
+  cqp_module_free(bound);
+
   cqp_module window = NULL;
   cqp_window_tone_table tones = {.size = sizeof(tones) - 1};
   assert(cqp_module_window_tones(first, 0, &tones) == CQP_ERR_ABI);
@@ -550,7 +563,10 @@ static void check_unclocked_alignment(void) {
   assert(cqp_module_check_program_limits(module, 0) ==
          CQP_ERR_CONTROLLER_LIMIT);
   assert(cqp_last_error()->code == CQP_CODE_LIMIT_EXCEEDED);
-  assert(strstr(cqp_last_error()->message, "the sync at 0") != NULL);
+  assert(strstr(cqp_last_error()->message, "controllers[0]: the sync at 0") !=
+         NULL);
+  assert(strstr(cqp_last_error()->message, "\ncontrollers[1]: the sync at 0") !=
+         NULL);
   assert(strstr(cqp_last_error()->message, "reference_clock_ghz") != NULL);
   assert(strstr(cqp_last_error()->message, "alignment_tolerance_cycles to 1") !=
          NULL);

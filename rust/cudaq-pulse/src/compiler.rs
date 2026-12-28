@@ -509,6 +509,15 @@ struct SpecializationCache {
     evictions: usize,
 }
 
+/// Durations and waveform widths checked when binding floating-point kernel arguments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WaitRequirements {
+    /// One or more waits or pulses use a float argument to compute their duration.
+    pub durations: bool,
+    /// One or more waveform sigmas depend on a float argument.
+    pub sigmas: bool,
+}
+
 /// An owned native module with concrete arguments and scheduling applied.
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
@@ -655,6 +664,23 @@ impl Scheduled {
     #[doc = include_str!("python_links/compiler/Scheduled/rescheduled.md")]
     pub fn rescheduled(&self) -> bool {
         self.target.properties.uses_float_duration
+    }
+
+    /// Whether the generic source can be scheduled before binding the call.
+    pub fn scheduled(&self) -> Result<bool, Error> {
+        self.generic().scheduled()
+    }
+
+    /// The timing checks that depend on float arguments in the recorded kernel.
+    /// A concrete call keeps the checks of its generic source.
+    pub fn waits(&self) -> Option<WaitRequirements> {
+        let properties = self.target.properties;
+        (properties.uses_float_duration || properties.uses_float_sigma).then_some(
+            WaitRequirements {
+                durations: properties.uses_float_duration,
+                sigmas: properties.uses_float_sigma,
+            },
+        )
     }
 
     pub(crate) fn with_simulation_target(&self, target: &Target) -> Result<Self, Error> {
@@ -1089,7 +1115,7 @@ impl Scheduled {
     /// Return the longest run time in cycles, or `None` for an unbounded wait.
     #[doc = include_str!("python_links/Scheduled/latest_end_cycles.md")]
     pub fn latest_end_cycles(&self) -> Result<Option<i64>, Error> {
-        self.timing()?.latest_end_cycles(self.duration_cycles()?)
+        self.timing()?.latest_end_cycles(self)
     }
 
     /// Read the schedule segments opened by variable and blocking waits.
@@ -1103,6 +1129,19 @@ impl Scheduled {
         &self,
         limits: &crate::ControllerLimits<'_>,
     ) -> Result<crate::ControllerLimitReport, Error> {
+        self.check_limits_with_pulse_diagnostics(
+            limits,
+            |_| crate::controller::PULSE_LENGTH_SAMPLE_LIMIT,
+            None,
+        )
+    }
+
+    pub(crate) fn check_limits_with_pulse_diagnostics(
+        &self,
+        limits: &crate::ControllerLimits<'_>,
+        diagnostic_limit: fn(u64) -> usize,
+        mut index: Option<&mut Option<crate::controller::IndexedPulseLengths>>,
+    ) -> Result<crate::ControllerLimitReport, Error> {
         let target = self.target();
         let timing = &target.acquisition_timing;
         let delays = limits
@@ -1113,18 +1152,25 @@ impl Scheduled {
                 timing.detector_delays(limits.detectors, limits.detector_delays, self.clock_ghz)
             })
             .transpose()?;
-        let mut report = self.module.check_controller(&crate::ControllerLimits {
-            detector_delays: delays.as_deref().unwrap_or(limits.detector_delays),
-            analog_lines: None,
-            shared_output_lines: None,
-            ..*limits
-        })?;
+        let mut report = self.module.check_controller_with_pulse_diagnostics(
+            &crate::ControllerLimits {
+                detector_delays: delays.as_deref().unwrap_or(limits.detector_delays),
+                analog_lines: None,
+                shared_output_lines: None,
+                ..*limits
+            },
+            diagnostic_limit,
+            index.as_deref_mut(),
+        )?;
         if let Some(configuration) = limits.shared_output_lines {
             let mut shared = self.module.check_shared_output_capacity(
                 configuration,
                 self.clock_ghz,
                 target.has_own_carrier(),
             )?;
+            if let Some(index) = index.and_then(Option::as_mut) {
+                index.prepend(shared.violations.len());
+            }
             report.violation_count = report
                 .violation_count
                 .saturating_add(shared.violation_count);
@@ -1179,6 +1225,7 @@ struct ScheduleTarget {
 struct ScheduleProperties {
     timings: CompileTimings,
     uses_float_duration: bool,
+    uses_float_sigma: bool,
     reused_trace_for_line_delays: bool,
 }
 
@@ -1272,9 +1319,10 @@ struct CompiledState {
 fn check_schedule(
     module: &Module,
     readout_latency: i64,
+    target: &Target,
     limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
-    module.check_program_limits(readout_latency)?;
+    module.check_target_program_limits(readout_latency, target)?;
     if let Some(limits) = limits {
         limits.check(module)?;
     }
@@ -1286,11 +1334,12 @@ fn optimize_and_schedule(
     passes: &[&CStr],
     schedule: &ScheduleOptions<'_>,
     checks: bool,
+    target: &Target,
     controller_limits: Option<&TargetControllerLimits>,
     retain_callback_source: bool,
 ) -> Result<Option<Arc<Module>>, Error> {
     let callback_source = prepare_for_schedule(module, passes, retain_callback_source)?;
-    place_and_check(module, schedule, checks, controller_limits)?;
+    place_and_check(module, schedule, checks, target, controller_limits)?;
     Ok(callback_source)
 }
 
@@ -1313,11 +1362,12 @@ fn place_and_check(
     module: &Module,
     schedule: &ScheduleOptions<'_>,
     checks: bool,
+    target: &Target,
     controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
     module.schedule(schedule)?;
     if checks {
-        check_schedule(module, schedule.readout_latency, controller_limits)?;
+        check_schedule(module, schedule.readout_latency, target, controller_limits)?;
     }
     Ok(())
 }
@@ -1592,6 +1642,7 @@ fn compile_recorded(
             &module,
             &schedule,
             options.check_program_limits,
+            kernel.target,
             controller_limits.as_ref(),
         )?;
         passes_finished.elapsed()
@@ -1653,6 +1704,7 @@ fn compile_recorded(
                 schedule: scheduling,
             },
             uses_float_duration: kernel.uses_float_duration,
+            uses_float_sigma: kernel.uses_float_sigma,
             reused_trace_for_line_delays: kernel.reused_trace_for_line_delays,
         },
         idle.map(idle::IdleRecording::into_sites),
@@ -1755,18 +1807,18 @@ impl CompiledKernel {
         }
         let (placed_carriers, placed) =
             cache.placed_source.as_ref().expect("placed binding source");
-        let module = placed.bind_values(values)?;
-        let callback_source = optimize_and_schedule(
-            &module,
-            &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
-            &self.state.schedule,
-            self.state.check_program_limits,
-            self.state.controller_limits.as_ref(),
-            self.state.has_rolled_classical_calls,
-        )?;
+        let module = placed.bind_and_schedule(values, &self.state.schedule)?;
+        if self.state.check_program_limits {
+            check_schedule(
+                &module,
+                self.state.schedule.readout_latency,
+                &self.call_target.target,
+                self.state.controller_limits.as_ref(),
+            )?;
+        }
         Ok(ConcreteSchedule {
             module: Arc::new(module),
-            callback_source,
+            callback_source: None,
             carriers: Some(Arc::clone(placed_carriers)),
             shot_qudits: self.specialized_shot_qudits(carriers),
         })
@@ -1801,6 +1853,7 @@ impl CompiledKernel {
             check_schedule(
                 &module,
                 self.state.schedule.readout_latency,
+                &self.call_target.target,
                 self.state.controller_limits.as_ref(),
             )
             .ok()?;
@@ -1851,6 +1904,7 @@ impl CompiledKernel {
                 check_schedule(
                     &scheduled.module,
                     self.state.schedule.readout_latency,
+                    scheduled.target(),
                     self.state.controller_limits.as_ref(),
                 )?;
             }
@@ -2086,6 +2140,7 @@ impl CompiledKernel {
             bound
         } else if !keep_refused
             && self.state.bind_placed_values
+            && !self.state.has_rolled_classical_calls
             && floats.iter().all(|value| value.is_finite())
             && let Some(slots) = &self.state.runtime_qudits
             && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
@@ -2109,6 +2164,7 @@ impl CompiledKernel {
                 &self.state.passes,
                 &self.state.schedule,
                 self.state.check_program_limits && !keep_refused,
+                &self.call_target.target,
                 self.state.controller_limits.as_ref(),
                 self.state.has_rolled_classical_calls,
             )?;

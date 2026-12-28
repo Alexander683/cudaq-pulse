@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeSet, ops::Range};
+use std::{borrow::Cow, collections::BTreeSet, ops::Range};
 
 use serde_json::Value;
 
@@ -9,7 +9,7 @@ use super::{Scheduled, check_schedule};
 use crate::{
     Detail, Error, ErrorCode, ErrorKind, LineRole, NativeError, Pulse, PulseKind, SiteKind,
     SiteLineRole,
-    controller::{PulseLengthReport, PulseLengthViolation},
+    controller::{IndexedPulseLengths, PulseLengthReport, PulseLengthViolation},
     export::shape_key,
     module::TargetControllerLimits,
 };
@@ -23,6 +23,7 @@ pub struct ConfiguredControllerLimitReport {
     /// Total including violations omitted from a bounded sample.
     pub violation_count: u64,
     pub(super) sampled_pulse_lengths: Vec<SampledPulseLengths>,
+    indexed_pulse_lengths: Vec<(IndexedPulseLengths, Option<usize>)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,6 +33,50 @@ pub(super) struct SampledPulseLengths {
 }
 
 impl ConfiguredControllerLimitReport {
+    /// Read a zero-based violation in the complete report, including pulse
+    /// lengths omitted from [`Self::violations`]. A retained loop is indexed
+    /// without visiting its other iterations.
+    pub fn violation(&self, mut index: u64) -> Result<Option<Cow<'_, str>>, Error> {
+        if index >= self.violation_count {
+            return Ok(None);
+        }
+        for (pulses, program) in &self.indexed_pulse_lengths {
+            let first = pulses.samples.start as u64;
+            if index < first {
+                break;
+            }
+            let offset = index - first;
+            let sample_count = pulses.samples.len() as u64;
+            if offset < sample_count {
+                break;
+            }
+            let count = pulses.count();
+            if offset < count {
+                let message = pulses.get(offset)?;
+                return Ok(Some(Cow::Owned(match program {
+                    Some(program) => format!("program {program}: {message}"),
+                    None => message,
+                })));
+            }
+            index -= count - sample_count;
+        }
+        Ok(usize::try_from(index)
+            .ok()
+            .and_then(|index| self.violations.get(index))
+            .map(|message| Cow::Borrowed(message.as_str())))
+    }
+
+    pub(crate) fn index_pulse_lengths(
+        &mut self,
+        index: Option<IndexedPulseLengths>,
+        program: Option<usize>,
+    ) {
+        if let Some(mut index) = index {
+            index.prepend(self.violations.len());
+            self.indexed_pulse_lengths.push((index, program));
+        }
+    }
+
     pub(crate) fn add(&mut self, violations: Vec<String>, count: u64, program: Option<usize>) {
         self.violation_count = self.violation_count.saturating_add(count);
         if let Some(index) = program {
@@ -49,7 +94,8 @@ impl ConfiguredControllerLimitReport {
         let (violations, count) = match result {
             Ok(()) => return Ok(()),
             Err(Error::ControllerLimit { violations })
-            | Err(Error::ControlSystemLimit { violations }) => {
+            | Err(Error::ControlSystemLimit { violations })
+            | Err(Error::UnclockedAlignment { violations, .. }) => {
                 let count = violations.len() as u64;
                 (violations, count)
             }
@@ -168,6 +214,15 @@ impl Scheduled {
     /// This also works after lowering with `CompileOptions::check_program_limits` disabled.
     /// Existing splits are checked in shot order at their current placement.
     pub fn check_configured_limits(&self) -> Result<ConfiguredControllerLimitReport, Error> {
+        self.check_configured_limits_with_pulse_diagnostics(|_| {
+            crate::controller::PULSE_LENGTH_SAMPLE_LIMIT
+        })
+    }
+
+    pub(crate) fn check_configured_limits_with_pulse_diagnostics(
+        &self,
+        diagnostic_limit: fn(u64) -> usize,
+    ) -> Result<ConfiguredControllerLimitReport, Error> {
         let target = self.target();
         let configured = TargetControllerLimits::for_target(target);
         let programs = self.programs();
@@ -177,11 +232,18 @@ impl Scheduled {
             report.record(
                 program
                     .module
-                    .check_program_limits(program.schedule.readout_latency),
+                    .check_target_program_limits(program.schedule.readout_latency, target),
                 part,
             )?;
             if let Some(limits) = &configured {
-                report.record(limits.check(&program.module), part)?;
+                let mut pulses = None;
+                let result = limits.check_with_pulse_diagnostics(
+                    &program.module,
+                    diagnostic_limit,
+                    Some(&mut pulses),
+                );
+                report.index_pulse_lengths(pulses, part);
+                report.record(result, part)?;
             }
             if target.has_instruction_limits() {
                 let violations = super::split::instruction_violations(program)?;
@@ -271,7 +333,12 @@ impl Scheduled {
         let limits = TargetControllerLimits::for_target(target);
         let mut report = ConfiguredControllerLimitReport::default();
         report.record(
-            check_schedule(&self.module, self.schedule.readout_latency, limits.as_ref()),
+            check_schedule(
+                &self.module,
+                self.schedule.readout_latency,
+                target,
+                limits.as_ref(),
+            ),
             None,
         )?;
         Ok(FlatScheduleUsage {

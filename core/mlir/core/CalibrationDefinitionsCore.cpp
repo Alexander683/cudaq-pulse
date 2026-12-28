@@ -654,20 +654,16 @@ linesOf(pulse::CallOp call, mlir::func::FuncOp definition,
   return found;
 }
 
-/// Refuses `call` of `callee`, made of `definition` with the lines `has`,
+/// Refuses `call` of a callee made of `definition` with the lines `has`,
 /// where it hands a coupling line of other qudits than those the callee's
 /// coupling line reaches (pulse.coupling_qudits): the qudits of the call
 /// are those whose drive and readout lines it passes, and a qudit the
 /// definition reaches only through coupling lines is the one its first
 /// such line is fetched for.
-void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
+void checkCoupledCall(pulse::CallOp call, mlir::ArrayAttr reached,
                       mlir::func::FuncOp definition,
                       llvm::ArrayRef<pulse::QuditLines> has,
                       QuditsOfLines &qudits, const std::string &caller) {
-  auto reached =
-      callee->getAttrOfType<mlir::ArrayAttr>(pulse::kCouplingQuditsAttr);
-  if (!reached)
-    return;
   mlir::OperandRange args = call.getArgs();
   size_t at = 0;
   for (mlir::Type type : definition.getArgumentTypes())
@@ -836,19 +832,16 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
 /// those calls running it; "" for a module that has no such call. `lines`
 /// gives, for each qudit argument of `entry` in order, whether its
 /// controller has a drive line and a readout line for it (empty: both).
-/// resolveDefinitionsIn, with the errors `scratch` collects in the
-/// module's context.
+/// `symbols` also records each callee added or declaration erased, and
+/// `scratch` collects errors in the module's context.
 template <typename Errors>
-bool resolveIn(mlir::ModuleOp module, const Definitions &given,
-               const std::string &entry,
+bool resolveIn(mlir::ModuleOp module, mlir::SymbolTable &symbols,
+               const Definitions &given, const std::string &entry,
                const std::vector<std::pair<bool, bool>> &lines, Errors &scratch,
                bool verifyAll = true,
                std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>>
                    *parsed = nullptr) {
   mlir::MLIRContext *context = module.getContext();
-  // One table for the module: each lookup, and each callee added, takes the
-  // time of its own name.
-  mlir::SymbolTable symbols(module);
   std::vector<pulse::CallOp> calls;
   module->walk([&](pulse::CallOp call) {
     auto held =
@@ -858,6 +851,7 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   });
   if (calls.empty())
     return false;
+  const bool hasCouplingLines = pulse::holdsCouplingLines(*context);
 
   auto callerOf = [](pulse::CallOp call) {
     return call->getParentOfType<mlir::func::FuncOp>().getSymName().str();
@@ -865,8 +859,6 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   // Each definition read once, and each callee made once for the lines of
   // its qudits.
   std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
-  // The definitions read that get coupling lines, by name.
-  std::set<std::string> coupledDefinitions;
   if (parsed)
     read = std::move(*parsed);
   std::map<std::pair<std::string, std::string>, mlir::func::FuncOp> made;
@@ -890,10 +882,8 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
     if (!source) {
       // A definition that gets coupling lines is called with them: a module
       // read into a context without their ops holds none to hand it.
-      bool coupled = llvm::StringRef(found->second).contains("coupling_line");
-      if (coupled) [[unlikely]]
-        coupledDefinitions.insert(name);
-      if (coupled && !pulse::holdsCouplingLines(*context)) [[unlikely]]
+      if (!hasCouplingLines &&
+          llvm::StringRef(found->second).contains("coupling_line")) [[unlikely]]
         throw std::invalid_argument(
             "load: " + callerOf(call) + " calls @" + name +
             ", whose definition gets coupling lines, and holds none to hand "
@@ -975,8 +965,12 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
           " from it; its definition runs as @" + callee.getSymName().str() +
           ", which takes " + printed(type.getInputs()) + " and returns " +
           printed(type.getResults()));
-    if (definition && coupledDefinitions.count(name)) [[unlikely]]
-      checkCoupledCall(call, callee, definition, has, qudits, callerOf(call));
+    if (hasCouplingLines && definition) [[unlikely]] {
+      if (auto reached = callee->getAttrOfType<mlir::ArrayAttr>(
+              pulse::kCouplingQuditsAttr))
+        checkCoupledCall(call, reached, definition, has, qudits,
+                         callerOf(call));
+    }
     call.setCalleeAttr(
         mlir::FlatSymbolRefAttr::get(context, callee.getSymName()));
     resolved = true;
@@ -1019,7 +1013,8 @@ static std::string resolveDefinitionsWith(
                                 scratch.taken());
   }
   pulse::eraseOneLineSyncs(module.get(), text);
-  if (!resolveIn(*module, given, entry, lines, scratch))
+  mlir::SymbolTable symbols(*module);
+  if (!resolveIn(*module, symbols, given, entry, lines, scratch))
     return {};
   // Printed with the locations of the module's text and of each
   // definition's, so that what is found wrong later says where.
@@ -1239,7 +1234,7 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
   });
   if (calls.empty())
     return false;
-  resolveIn(module, changed, entry, lines, errors, /*verifyAll=*/false,
+  resolveIn(module, symbols, changed, entry, lines, errors, /*verifyAll=*/false,
             &parsed);
   // Each new callee takes the place of the one it replaces, so that the
   // module holds its functions in the order a load with the new definitions
@@ -1272,7 +1267,8 @@ bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
                           const std::string &entry,
                           const std::vector<std::pair<bool, bool>> &lines) {
   ThreadErrors errors(module.getContext());
-  return resolveIn(module, given, entry, lines, errors);
+  mlir::SymbolTable symbols(module);
+  return resolveIn(module, symbols, given, entry, lines, errors);
 }
 
 /// What of `function` the schedule passes read to place a call of it:

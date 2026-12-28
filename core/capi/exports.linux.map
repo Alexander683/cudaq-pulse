@@ -31,6 +31,7 @@
     cqp_module_amplitude_argument;
     cqp_module_apply_loaded_line_delays;
     cqp_module_bind;
+    cqp_module_bind_and_schedule;
     cqp_module_bind_classical_call;
     cqp_module_bind_emulation_call;
     cqp_module_build_packed;

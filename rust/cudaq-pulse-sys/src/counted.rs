@@ -347,6 +347,12 @@ counted_functions! {
         count: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_bind_and_schedule(
+        module: cqp_module,
+        values: cqp_span_f64,
+        options: *const cqp_schedule_options,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_specialize(
         module: cqp_module,
         floats: cqp_span_f64,

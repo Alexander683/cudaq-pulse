@@ -20,6 +20,7 @@ use super::{
 use crate::{
     Argument, ClassicalCallTiming, ClassicalIqCall, CompileError, CompiledKernel, Detail, Error,
     Module, Scheduled,
+    classical::base_name,
     gpu::GpuRuntime,
     system::{CatBuffer, CatModel, QuantumSystem},
     wire::Value,
@@ -2205,12 +2206,11 @@ pub(super) fn simulate_resolved(
                 ));
                 continue;
             }
-            let handler = handlers.get(call.function.as_str()).ok_or_else(|| {
-                invalid(format!(
-                    "classical function {:?} has no handler",
-                    call.function
-                ))
-            })?;
+            let name = call.function.as_str();
+            let handler = handlers
+                .get(name)
+                .or_else(|| handlers.get(base_name(name)))
+                .ok_or_else(|| invalid(format!("classical function {name:?} has no handler")))?;
             if !call.iq_inputs.is_empty() && !sampled {
                 return Err(invalid(
                     "IQ callbacks require sampled branches and positive shots",

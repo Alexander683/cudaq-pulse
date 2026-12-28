@@ -259,13 +259,13 @@ fn main() -> ExampleResult {
     let error = lower(&joint(&unclocked)?).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
     let CompileError::Native {
-        error: Error::Native(native),
+        error: Error::UnclockedAlignment { violations, .. },
         ..
     } = error
     else {
         return Err(error.into());
     };
-    show(native.message.as_deref().unwrap());
+    show(&violations[0]);
     // [/docs:unclocked]
 
     // [docs:aligned]

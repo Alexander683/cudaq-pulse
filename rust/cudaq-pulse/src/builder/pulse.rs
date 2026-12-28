@@ -551,7 +551,7 @@ impl KernelBuilder<'_> {
         let sigma = sigma.into();
         self.warn_duration("gaussian", "duration", &duration);
         self.warn_shape("gaussian", "sigma", &sigma);
-        let sigma = self.shape_time(sigma)?;
+        let sigma = self.shape_sigma(sigma)?;
         self.waveform(
             packed::write_wf_gaussian,
             duration,
@@ -1165,7 +1165,7 @@ impl KernelBuilder<'_> {
         self.warn_duration("drag", "duration", &duration);
         self.warn_shape("drag", "sigma", &sigma);
         self.warn_shape("drag", "beta", &beta);
-        let sigma = self.shape_time(sigma)?;
+        let sigma = self.shape_sigma(sigma)?;
         let beta = self.shape_time(beta)?;
         let has_imaginary = beta.literal_float()?.is_some_and(|value| value != 0.0);
         let mut waveform = self.waveform(
@@ -1224,7 +1224,7 @@ impl KernelBuilder<'_> {
         let sigma = sigma.into();
         self.warn_duration("tanh_ramp", "duration", &duration);
         self.warn_shape("tanh_ramp", "sigma", &sigma);
-        let sigma = self.shape_time(sigma)?;
+        let sigma = self.shape_sigma(sigma)?;
         self.waveform(
             packed::write_wf_tanh_ramp,
             duration,
@@ -1255,7 +1255,7 @@ impl KernelBuilder<'_> {
                 "Gaussian square needs equal whole-cycle edges around its flat top",
             ));
         }
-        let sigma = self.shape_time(sigma)?;
+        let sigma = self.shape_sigma(sigma)?;
         self.waveform(
             packed::write_wf_gauss_square,
             duration.into(),
@@ -1979,6 +1979,12 @@ impl KernelBuilder<'_> {
                 "this waveform requires a known duration",
             )),
         }
+    }
+
+    fn shape_sigma(&mut self, sigma: ShapeTime) -> BuildResult<Expr> {
+        let sigma = self.shape_time(sigma)?;
+        self.uses_float_sigma |= sigma.uses_float_parameter();
+        Ok(sigma)
     }
 
     fn shape_time(&self, time: ShapeTime) -> BuildResult<Expr> {

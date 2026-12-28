@@ -1229,7 +1229,9 @@ bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
   auto readouts = source.getOps<pulse::ReadoutOp>();
   if (!readouts.empty()) {
     const bool submits = !source.getOps<classical::SubmitOp>().empty();
-    if (authoredBranches || submits || !llvm::hasSingleElement(readouts) ||
+    const bool conditional = !source.getOps<mlir::scf::IfOp>().empty();
+    if (authoredBranches || submits || !conditional ||
+        !llvm::hasSingleElement(readouts) ||
         !llvm::hasSingleElement(source.getOps<pulse::GetDriveLineOp>()) ||
         !llvm::hasSingleElement(source.getOps<pulse::GetReadoutLineOp>()))
       placeAnchoredReadingFill(base, main, from, fill);
@@ -1651,53 +1653,55 @@ cqp_status cqp_module_lower_selects(cqp_module module, const char *const *kinds,
   });
 }
 
-static cqp_status scheduleModule(cqp_module module,
-                                 const cqp_schedule_options *options,
-                                 cqp_module *placed, bool keepPlaced) {
-  return capi::protect([&] {
-    if (keepPlaced)
-      require(placed, "placed") = nullptr;
-    auto &handle = require(module, "module");
-    auto &opts = require(options, "options");
-    if (opts.size < CQP_ABI_SIZE_THROUGH(cqp_schedule_options, switch_penalty))
-      throw capi::AbiError(
-          "cqp_schedule_options is smaller than this ABI requires");
-    require(opts.policy, "policy");
-    std::lock_guard guard(handle.mutex);
-    handle.clearCachedModuleState();
-    auto ir = *handle.decoded.module;
-    auto hasLoadedEntry = [&] {
-      auto main = mainFunction(ir);
-      return main && main->hasAttr("pulse.loaded_entry");
-    };
-    if (handle.decoded.kernelCalls || hasLoadedEntry()) {
-      scheduleDefinitions(handle, opts, placed);
-      return;
-    }
-    auto settings = schedulePipelineOptions(
-        ir, opts.policy, opts.max_drives, opts.max_readouts,
-        opts.readout_latency, opts.switch_penalty, true);
-    auto passes = ContextStore::take(handle.context.get(), settings);
-    if (!passes) {
-      passes = std::make_unique<mlir::PassManager>(handle.context.get());
-      addSchedulePasses(*passes, settings);
-    }
-    runPipelineVerifyingOnce(*passes, ir, "pulse scheduling failed", true);
-    handle.scheduledIrVerified = true;
-    ContextStore::keep(handle.context.get(), std::move(settings),
-                       std::move(passes));
-  });
+static void scheduleModule(cqp_module module,
+                           const cqp_schedule_options *options,
+                           cqp_module *placed, bool keepPlaced,
+                           bool foldBoundValues = false) {
+  if (keepPlaced)
+    require(placed, "placed") = nullptr;
+  auto &handle = require(module, "module");
+  auto &opts = require(options, "options");
+  if (opts.size < CQP_ABI_SIZE_THROUGH(cqp_schedule_options, switch_penalty))
+    throw capi::AbiError(
+        "cqp_schedule_options is smaller than this ABI requires");
+  require(opts.policy, "policy");
+  std::lock_guard guard(handle.mutex);
+  handle.clearCachedModuleState();
+  auto ir = *handle.decoded.module;
+  auto hasLoadedEntry = [&] {
+    auto main = mainFunction(ir);
+    return main && main->hasAttr("pulse.loaded_entry");
+  };
+  if (handle.decoded.kernelCalls || hasLoadedEntry()) {
+    if (foldBoundValues)
+      throw InvalidValue("bind and schedule requires a packed entry");
+    scheduleDefinitions(handle, opts, placed);
+    return;
+  }
+  auto settings = schedulePipelineOptions(
+      ir, opts.policy, opts.max_drives, opts.max_readouts, opts.readout_latency,
+      opts.switch_penalty, true, std::nullopt, foldBoundValues);
+  auto passes = ContextStore::take(handle.context.get(), settings);
+  if (!passes) {
+    passes = std::make_unique<mlir::PassManager>(handle.context.get());
+    addSchedulePasses(*passes, settings);
+  }
+  runPipelineVerifyingOnce(*passes, ir, "pulse scheduling failed", true);
+  handle.scheduledIrVerified = true;
+  ContextStore::keep(handle.context.get(), std::move(settings),
+                     std::move(passes));
 }
 
 cqp_status cqp_module_schedule(cqp_module module,
                                const cqp_schedule_options *options) {
-  return scheduleModule(module, options, nullptr, false);
+  return capi::protect(
+      [&] { scheduleModule(module, options, nullptr, false); });
 }
 
 cqp_status cqp_module_schedule_with_placed(cqp_module module,
                                            const cqp_schedule_options *options,
                                            cqp_module *placed) {
-  return scheduleModule(module, options, placed, true);
+  return capi::protect([&] { scheduleModule(module, options, placed, true); });
 }
 
 cqp_status cqp_module_with_result_waits(cqp_module module,
@@ -2461,6 +2465,27 @@ cqp_status cqp_module_bind(cqp_module module, const double *values,
           handle.cache->amplitudeVerification;
       bound->amplitudeBinding = AmplitudeBinding::Bound;
     }
+    result = bound.release();
+  });
+}
+
+cqp_status cqp_module_bind_and_schedule(cqp_module module, cqp_span_f64 values,
+                                        const cqp_schedule_options *options,
+                                        cqp_module *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = nullptr;
+    auto &source = require(module, "module");
+    auto span = inputSpan(values.data, values.size, "values");
+    auto bound = [&] {
+      std::lock_guard guard(source.mutex);
+      if (source.readBytes || source.decoded.kernelCalls)
+        throw InvalidValue("bind and schedule requires a packed entry");
+      return std::unique_ptr<cqp_module_s>(
+          derivedModule(source, bindModuleValues(*source.decoded.module,
+                                                 {span.data(), span.size()})));
+    }();
+    scheduleModule(bound.get(), options, nullptr, false, true);
     result = bound.release();
   });
 }

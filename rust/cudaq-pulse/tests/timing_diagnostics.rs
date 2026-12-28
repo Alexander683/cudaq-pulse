@@ -81,6 +81,95 @@ fn cross_controller_outcome_diagnostic_matches_python() {
     assert_eq!(report.violation_count, 1);
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn unclocked_alignment_reports_each_controller_like_python() {
+    use cudaq_pulse::{BuildResult, CompileError, CompileOptions, Target, compile, kernel};
+
+    #[kernel]
+    fn joint() -> BuildResult<()> {
+        let mut first = drive_line(&qudit(0)?)?;
+        let mut second = drive_line(&qudit(2)?)?;
+        drive(&mut first, gaussian(40, 0.25, 10)?)?;
+        sync(&mut first, &mut second)?;
+        let flat = square(40, 0.1)?;
+        drive(&mut first, flat)?;
+        drive(&mut second, flat)
+    }
+
+    let targets: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/rust/targets/isa_limits.json")).unwrap();
+    let mut system = targets["unclocked"].clone();
+    let target = Target::from_json(system.to_string()).unwrap();
+    let lower = |target| {
+        let kernel = joint(target).unwrap();
+        compile(&kernel, &CompileOptions::default())?.lower(&[])
+    };
+    let error = lower(&target).unwrap_err();
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["compile_unclocked_alignment"];
+    assert_eq!(expected["kind"], "ControllerLimitError");
+    assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(error.to_string(), expected["exact_message"]);
+
+    let CompileError::Native {
+        error: Error::UnclockedAlignment { violations, .. },
+        ..
+    } = &error
+    else {
+        panic!("expected structured alignment violations");
+    };
+    assert_eq!(violations.len(), 2);
+    let raw = error.source().unwrap().source().unwrap();
+    let raw = raw.downcast_ref::<NativeError>().unwrap();
+    assert_eq!(raw.error_code(), Some(ErrorCode::LimitExceeded));
+    let raw: Vec<_> = raw.message.as_deref().unwrap().lines().collect();
+    assert_eq!(raw.len(), 2);
+    for (diagnostic, violation) in raw.into_iter().zip(violations) {
+        assert_eq!(diagnostic, violation.replace(" (toy.sequencer)", ""));
+    }
+
+    let placed = compile(
+        &joint(&target).unwrap(),
+        &CompileOptions {
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let report = placed.check_configured_limits().unwrap();
+    assert_eq!(&report.violations, violations);
+    assert_eq!(report.violation_count, 2);
+
+    let controllers = &mut system["control_system"]["controllers"];
+    controllers[0]["limits"]["alignment_tolerance_cycles"] = 0.5.into();
+    controllers[1]["limits"]["alignment_tolerance_cycles"] = 1.0.into();
+    let mixed = Target::from_json(system.to_string()).unwrap();
+    let Err(CompileError::Native {
+        error: Error::UnclockedAlignment {
+            violations: mixed, ..
+        },
+        ..
+    }) = lower(&mixed)
+    else {
+        panic!("only the controller with half a cycle of tolerance must refuse the sync");
+    };
+    assert_eq!(
+        mixed,
+        [violations[0].replace("tolerance_cycles of 0;", "tolerance_cycles of 0.5;")]
+    );
+
+    system["control_system"]["controllers"][0]["limits"]["alignment_tolerance_cycles"] = 1.0.into();
+    lower(&Target::from_json(system.to_string()).unwrap()).unwrap();
+}
+
 #[test]
 fn classical_link_slot_overflow_matches_python() {
     let program = r#"

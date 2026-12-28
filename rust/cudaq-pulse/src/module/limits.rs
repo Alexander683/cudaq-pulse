@@ -9,8 +9,9 @@ use super::{Buffer, Module, c_string, check_status, string_pointers};
 use crate::{
     Error, Target,
     controller::{
-        PulseLengthBound, PulseLengthLimits, WaveformMemoryScope, acquisition::AcquisitionTiming,
-        check_pulse_lengths, pulse_length_events,
+        IndexedPulseLengths, PULSE_LENGTH_SAMPLE_LIMIT, PulseLengthBound, PulseLengthLimits,
+        WaveformMemoryScope, acquisition::AcquisitionTiming, check_pulse_lengths,
+        pulse_length_events,
     },
 };
 
@@ -342,6 +343,15 @@ impl TargetControllerLimits {
     }
 
     pub(crate) fn check(&self, module: &Module) -> Result<(), Error> {
+        self.check_with_pulse_diagnostics(module, |_| PULSE_LENGTH_SAMPLE_LIMIT, None)
+    }
+
+    pub(crate) fn check_with_pulse_diagnostics(
+        &self,
+        module: &Module,
+        diagnostic_limit: fn(u64) -> usize,
+        mut index: Option<&mut Option<IndexedPulseLengths>>,
+    ) -> Result<(), Error> {
         let mut violations = Vec::new();
         let single = self.controllers.len() == 1;
         for (index, controller) in self.controllers.iter().enumerate() {
@@ -422,25 +432,32 @@ impl TargetControllerLimits {
         if self.controllers.iter().any(|controller| {
             controller.min_pulse_cycles.is_some() || controller.max_pulse_cycles.is_some()
         }) {
-            const DIAGNOSTIC_LIMIT: usize = 64;
             let events = pulse_length_events(module)?;
-            let pulses = check_pulse_lengths(&events, DIAGNOSTIC_LIMIT, |readout, qudit| {
-                let index = if single {
-                    0
-                } else {
-                    *self.owners.get(&(readout, qudit))?
-                };
-                let controller = self.controllers.get(index)?;
-                let minimum = controller.min_pulse_cycles.unwrap_or(0);
-                let maximum = controller.max_pulse_cycles;
-                (minimum != 0 || maximum.is_some()).then_some(PulseLengthLimits {
-                    minimum,
-                    maximum,
-                    clock_ratio: controller.clock_ratio,
-                    controller: (!single).then_some(controller.name.as_str()),
-                })
-            })?;
-            if pulses.violation_count > DIAGNOSTIC_LIMIT as u64 {
+            let pulses = check_pulse_lengths(
+                &events,
+                diagnostic_limit,
+                |readout, qudit| {
+                    let owner = if single {
+                        0
+                    } else {
+                        *self.owners.get(&(readout, qudit))?
+                    };
+                    let controller = self.controllers.get(owner)?;
+                    let minimum = controller.min_pulse_cycles.unwrap_or(0);
+                    let maximum = controller.max_pulse_cycles;
+                    (minimum != 0 || maximum.is_some()).then_some(PulseLengthLimits {
+                        minimum,
+                        maximum,
+                        clock_ratio: controller.clock_ratio,
+                        controller: (!single).then_some(controller.name.as_str()),
+                    })
+                },
+                index.as_deref_mut(),
+            )?;
+            if pulses.violation_count > pulses.diagnostics.len() as u64 {
+                if let Some(index) = index.and_then(Option::as_mut) {
+                    index.prepend(violations.len());
+                }
                 if pulses
                     .exceeded
                     .iter()
@@ -475,6 +492,15 @@ impl Module {
     pub fn check_controller(
         &self,
         limits: &ControllerLimits<'_>,
+    ) -> Result<ControllerLimitReport, Error> {
+        self.check_controller_with_pulse_diagnostics(limits, |_| PULSE_LENGTH_SAMPLE_LIMIT, None)
+    }
+
+    pub(crate) fn check_controller_with_pulse_diagnostics(
+        &self,
+        limits: &ControllerLimits<'_>,
+        diagnostic_limit: fn(u64) -> usize,
+        mut index: Option<&mut Option<IndexedPulseLengths>>,
     ) -> Result<ControllerLimitReport, Error> {
         if limits.analog_lines.is_some() {
             return Err(Error::UnsupportedControllerReport(
@@ -515,14 +541,19 @@ impl Module {
                     "Controller.max_pulse_cycles must be positive and at least min_pulse_cycles",
                 ));
             }
-            let mut pulses = check_pulse_lengths(&pulse_length_events(self)?, 64, |_, _| {
-                Some(PulseLengthLimits {
-                    minimum: limits.min_pulse_cycles,
-                    maximum: limits.max_pulse_cycles,
-                    clock_ratio: [1, 1],
-                    controller: None,
-                })
-            })?;
+            let mut pulses = check_pulse_lengths(
+                &pulse_length_events(self)?,
+                diagnostic_limit,
+                |_, _| {
+                    Some(PulseLengthLimits {
+                        minimum: limits.min_pulse_cycles,
+                        maximum: limits.max_pulse_cycles,
+                        clock_ratio: [1, 1],
+                        controller: None,
+                    })
+                },
+                index.as_deref_mut(),
+            )?;
             report.violation_count = report
                 .violation_count
                 .saturating_add(pulses.violation_count);
@@ -543,6 +574,9 @@ impl Module {
                 },
                 &[],
             )?;
+            if let Some(index) = index.and_then(Option::as_mut) {
+                index.prepend(memory.violations.len());
+            }
             report.violation_count = report
                 .violation_count
                 .saturating_add(memory.violation_count);

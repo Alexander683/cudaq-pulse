@@ -678,6 +678,112 @@ fn generic_bind_retains_runtime_carriers_and_argument_order() {
 }
 
 #[test]
+fn scheduled_state_and_wait_requirements_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{LoadValue, NumericType};
+    use serde_json::{Value, json};
+
+    #[kernel]
+    fn width() -> BuildResult<()> {
+        let length = Param::<f64>::new(0, "length");
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let cycles = (length.expr() * 2.0).cast(NumericType::I64);
+        drive(&mut line, square(cycles, 0.2)?)
+    }
+
+    #[kernel]
+    fn sigma() -> BuildResult<()> {
+        let shape = Param::<f64>::new(0, "shape");
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        drive(&mut line, gaussian(32, 0.2, shape.expr() * 2.0)?)
+    }
+
+    #[kernel]
+    fn bounded() -> BuildResult<()> {
+        let length = Param::<f64>::new(0, "length");
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        variable_wait(&mut line, length.expr() * 2.0, 4, Some(8))?;
+        drive(&mut line, square(32, 0.2)?)
+    }
+
+    #[kernel]
+    fn fixed() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        drive(&mut line, square(32, 0.2)?)
+    }
+
+    let target = Target::from_json(TARGET)?;
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/scheduled_metadata.json"
+    ))?;
+    for (name, kernel, arguments) in [
+        ("width", width(&target)?, &[Argument::Float(16.0)][..]),
+        ("sigma", sigma(&target)?, &[Argument::Float(4.0)][..]),
+        ("bounded", bounded(&target)?, &[Argument::Float(3.0)][..]),
+        ("fixed", fixed(&target)?, &[][..]),
+    ] {
+        let program = compile(&kernel, &CompileOptions::default())?.lower(arguments)?;
+        let generic = program.generic();
+        assert_eq!(program.waits(), generic.waits(), "{name}");
+        let waits = generic
+            .waits()
+            .map(|checks| json!({"durations": checks.durations, "sigmas": checks.sigmas}));
+        let rejects_negative_binding =
+            !arguments.is_empty() && generic.bind(&[LoadValue::Float(-1.0)]).is_err();
+        assert_eq!(
+            json!({
+                "call_scheduled": program.scheduled()?,
+                "generic_scheduled": generic.scheduled()?,
+                "waits": waits,
+                "rejects_negative_binding": rejects_negative_binding,
+            }),
+            expected["compiled"][name],
+            "{name}",
+        );
+        assert!(program.duration_cycles()? >= 32, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_call_duration_is_optional_until_placed() -> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{Error, ReadOptions};
+    use serde_json::{Value, json};
+
+    let module = Module::read(
+        include_bytes!("../../../tests/parity/fixtures/retained_call_timing.mlir"),
+        &ReadOptions::default(),
+    )?;
+    assert!(matches!(
+        module.events(-1)?.root_events()[0].kind,
+        EventKind::Call { .. }
+    ));
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/scheduled_metadata.json"
+    ))?;
+    let expected = &expected["retained_call"];
+    let before = module.scheduled_duration_cycles()?;
+    assert!(matches!(module.duration_cycles(), Err(Error::Native(_))));
+    assert_eq!(json!(before), expected["before"]);
+
+    let placed = Module::read(
+        expected["mlir"].as_str().unwrap().as_bytes(),
+        &ReadOptions::default(),
+    )?;
+    assert!(matches!(
+        placed.events(-1)?.root_events()[0].kind,
+        EventKind::Call { .. }
+    ));
+    let after = placed.scheduled_duration_cycles()?;
+    assert_eq!(json!(after), expected["after"]);
+    assert_eq!(after, Some(placed.duration_cycles()?));
+    Ok(())
+}
+
+#[test]
 fn specialization_fuses_two_drives_using_the_same_square() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]
