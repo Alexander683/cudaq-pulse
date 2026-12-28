@@ -11,6 +11,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/ThreadPool.h"
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/PassManager.h"
@@ -131,8 +132,48 @@ private:
 class ContextStore {
 public:
   using Options = SchedulePipelineOptions;
-  using ParsedDefinition =
-      std::shared_ptr<const mlir::OwningOpRef<mlir::ModuleOp>>;
+
+  /// The parsed definition and a few immutable callees in the same context.
+  /// A callee is determined by the drive and readout lines the caller passes.
+  class LoadedDefinition {
+  public:
+    explicit LoadedDefinition(mlir::OwningOpRef<mlir::ModuleOp> module)
+        : module(std::move(module)) {}
+
+    mlir::ModuleOp get() const { return module.get(); }
+
+    mlir::OwningOpRef<mlir::func::FuncOp>
+    cloneCallee(llvm::StringRef lines) const {
+      std::lock_guard<std::mutex> guard(mutex);
+      for (const auto &[key, callee] : callees)
+        if (lines == key)
+          return mlir::OwningOpRef<mlir::func::FuncOp>(callee.get().clone());
+      return {};
+    }
+
+    void keepCallee(llvm::StringRef lines, mlir::func::FuncOp callee) const {
+      mlir::OwningOpRef<mlir::func::FuncOp> evicted;
+      std::lock_guard<std::mutex> guard(mutex);
+      if (std::any_of(callees.begin(), callees.end(),
+                      [&](const auto &entry) { return lines == entry.first; }))
+        return;
+      if (callees.size() == kMaxCallees) {
+        evicted = std::move(callees.front().second);
+        callees.erase(callees.begin());
+      }
+      callees.emplace_back(
+          lines.str(), mlir::OwningOpRef<mlir::func::FuncOp>(callee.clone()));
+    }
+
+  private:
+    static constexpr size_t kMaxCallees = 4;
+    const mlir::OwningOpRef<mlir::ModuleOp> module;
+    mutable std::mutex mutex;
+    mutable std::vector<
+        std::pair<std::string, mlir::OwningOpRef<mlir::func::FuncOp>>>
+        callees;
+  };
+  using ParsedDefinition = std::shared_ptr<const LoadedDefinition>;
 
   /// `pool` is the pool `context` runs its passes on (CompileThreads).
   explicit ContextStore(
@@ -338,8 +379,7 @@ public:
     auto module = parse();
     if (!module)
       return {};
-    auto made = std::make_shared<const mlir::OwningOpRef<mlir::ModuleOp>>(
-        std::move(module));
+    auto made = std::make_shared<const LoadedDefinition>(std::move(module));
     if (text.size() > kMaxDefinitionBytes)
       return made;
     ParsedDefinition evicted;

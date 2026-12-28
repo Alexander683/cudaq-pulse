@@ -976,8 +976,20 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
     }
     if (!callee) {
       mlir::FailureOr<mlir::func::FuncOp> fresh = mlir::failure();
-      if (definition)
+      if (definitionSource.cached) {
+        auto saved = definitionSource.cached->cloneCallee(key);
+        // Use the regular resolver for collisions, which checks that a
+        // function already in this module has the same body or diagnoses it.
+        if (saved && !symbols.lookup(saved->getSymName())) {
+          fresh = saved.release();
+          symbols.insert(*fresh);
+        }
+      }
+      if (definition && mlir::failed(fresh)) {
         fresh = pulse::makeCallee(definition, name, has, symbols);
+        if (mlir::succeeded(fresh) && definitionSource.cached)
+          definitionSource.cached->keepCallee(key, *fresh);
+      }
       if (mlir::failed(fresh))
         throw std::invalid_argument("load: the definition " + name + " " +
                                     (why.empty() ? "is not one:" : why) +
