@@ -1035,6 +1035,7 @@ struct CompiledState {
     warnings: Option<Arc<[SpecializationWarning]>>,
     runtime_qudits: Option<RuntimeQudits>,
     check_program_limits: bool,
+    check_instruction_limits: bool,
     controller_limits: Option<TargetControllerLimits>,
     cache: Mutex<SpecializationCache>,
 }
@@ -1285,6 +1286,8 @@ pub fn compile(
         warnings: kernel.warnings.clone(),
         runtime_qudits,
         check_program_limits: options.check_program_limits,
+        check_instruction_limits: options.check_program_limits
+            && kernel.target.has_instruction_limits(),
         controller_limits,
         cache: Mutex::default(),
     });
@@ -1560,17 +1563,27 @@ impl CompiledKernel {
     /// Bind runtime qudits to physical carrier IDs in slot order, bind numeric
     /// arguments and schedule the call. Each slot must use a distinct carrier.
     /// Repeated calls reuse the native module.
+    #[inline]
     pub fn lower_placed(
         &self,
         arguments: &[Argument],
         carriers: &[i64],
     ) -> Result<Scheduled, CompileError> {
-        if self.state.check_program_limits && self.call_target.target.has_instruction_limits() {
-            return Ok(self
-                .lower_placed_unchecked(arguments, carriers)?
-                .apply_instruction_limits()?);
+        if self.state.check_instruction_limits {
+            return self.lower_placed_with_instruction_limits(arguments, carriers);
         }
         self.lower_placed_unchecked(arguments, carriers)
+    }
+
+    #[cold]
+    fn lower_placed_with_instruction_limits(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+    ) -> Result<Scheduled, CompileError> {
+        Ok(self
+            .lower_placed_unchecked(arguments, carriers)?
+            .apply_instruction_limits()?)
     }
 
     fn lower_placed_unchecked(
@@ -1616,114 +1629,139 @@ impl CompiledKernel {
         }
 
         let mut cache = self.specialization_cache();
-        // A cached call already validated these arguments and carriers.
-        let cached_index = cache.calls.split_last().and_then(|((key, _), older)| {
-            if matches_call(key, arguments, carriers) {
-                Some(older.len())
-            } else {
-                older
-                    .iter()
-                    .rposition(|(key, _)| matches_call(key, arguments, carriers))
-            }
-        });
-        let (binding_arguments, concrete) = if let Some(index) = cached_index {
+        // The newest entry has already validated these arguments and carriers.
+        if let Some((key, concrete)) = cache.calls.last()
+            && matches_call(key, arguments, carriers)
+        {
+            let binding_arguments = carriers.is_empty().then(|| Arc::clone(key));
+            let concrete = concrete.clone();
             cache.hits = cache.hits.saturating_add(1);
-            let last = cache.calls.len() - 1;
-            if index != last {
-                let entry = cache.calls.remove(index);
-                cache.calls.push(entry);
-            }
-            let (key, concrete) = &cache.calls[last];
-            let arguments = carriers.is_empty().then(|| Arc::clone(key));
-            (arguments, concrete.clone())
-        } else {
-            if let Some(slots) = &self.state.runtime_qudits {
-                for (slot, carrier) in carriers.iter().copied().enumerate() {
-                    if slots.carrier_ids.binary_search(&carrier).is_err() {
-                        return Err(CompileError::InvalidCarrier { slot, carrier });
-                    }
+            drop(cache);
+            return Ok(self.finish_specialization(concrete, binding_arguments, carriers));
+        }
+        self.lower_older_or_new(arguments, carriers, cache)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lower_older_or_new(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+        mut cache: MutexGuard<'_, SpecializationCache>,
+    ) -> Result<Scheduled, CompileError> {
+        if let Some(index) = cache
+            .calls
+            .iter()
+            .rev()
+            .skip(1)
+            .position(|(key, _)| matches_call(key, arguments, carriers))
+        {
+            let position = cache.calls.len() - index - 2;
+            let entry = cache.calls.remove(position);
+            let binding_arguments = carriers.is_empty().then(|| Arc::clone(&entry.0));
+            let concrete = entry.1.clone();
+            cache.calls.push(entry);
+            cache.hits = cache.hits.saturating_add(1);
+            drop(cache);
+            return Ok(self.finish_specialization(concrete, binding_arguments, carriers));
+        }
+        if let Some(slots) = &self.state.runtime_qudits {
+            for (slot, carrier) in carriers.iter().copied().enumerate() {
+                if slots.carrier_ids.binary_search(&carrier).is_err() {
+                    return Err(CompileError::InvalidCarrier { slot, carrier });
                 }
             }
-            for (second, &carrier) in carriers.iter().enumerate().skip(1) {
-                if let Some(first) = carriers[..second]
-                    .iter()
-                    .position(|&prior| prior == carrier)
-                {
-                    return Err(CompileError::DuplicateCarrier {
-                        first,
-                        second,
-                        carrier,
+        }
+        for (second, &carrier) in carriers.iter().enumerate().skip(1) {
+            if let Some(first) = carriers[..second]
+                .iter()
+                .position(|&prior| prior == carrier)
+            {
+                return Err(CompileError::DuplicateCarrier {
+                    first,
+                    second,
+                    carrier,
+                });
+            }
+        }
+        let mut key = Vec::with_capacity(arguments.len() + carriers.len());
+        let mut floats = Vec::new();
+        let mut integers = Vec::new();
+        for (argument, param) in arguments.iter().zip(&self.state.parameters) {
+            match (*argument, param.dtype) {
+                (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
+                    floats.push(value);
+                    key.push(ArgumentKey::Float(value.to_bits()));
+                }
+                (Argument::Integer(value), NumericType::I64) => {
+                    integers.push(value);
+                    key.push(ArgumentKey::Integer(value));
+                }
+                _ => {
+                    return Err(CompileError::ArgumentType {
+                        name: param.name.to_string(),
+                        expected: param.dtype,
                     });
                 }
             }
-            let mut key = Vec::with_capacity(arguments.len() + carriers.len());
-            let mut floats = Vec::new();
-            let mut integers = Vec::new();
-            for (argument, param) in arguments.iter().zip(&self.state.parameters) {
-                match (*argument, param.dtype) {
-                    (Argument::Float(value), NumericType::F64) if !value.is_nan() => {
-                        floats.push(value);
-                        key.push(ArgumentKey::Float(value.to_bits()));
-                    }
-                    (Argument::Integer(value), NumericType::I64) => {
-                        integers.push(value);
-                        key.push(ArgumentKey::Integer(value));
-                    }
-                    _ => {
-                        return Err(CompileError::ArgumentType {
-                            name: param.name.to_string(),
-                            expected: param.dtype,
-                        });
-                    }
-                }
-            }
-            key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
-            let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
-                bound
-            } else if self.state.bind_placed_values
-                && floats.iter().all(|value| value.is_finite())
-                && let Some(slots) = &self.state.runtime_qudits
-                && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
-            {
-                bound
-            } else {
-                // The generic specialization preserves diagnostics if folding or
-                // scheduling a bound copy fails.
-                let module = match &self.state.runtime_qudits {
-                    Some(slots) => self.state.source.specialize_placed(
-                        &floats,
-                        &integers,
-                        carriers,
-                        &slots.drive_frequencies_hz,
-                        &slots.readout_frequencies_hz,
-                    )?,
-                    None => self.state.source.specialize(&floats, &integers)?,
-                };
-                let callback_source = optimize_and_schedule(
-                    &module,
-                    &self.state.passes,
-                    &self.state.schedule,
-                    self.state.check_program_limits,
-                    self.state.controller_limits.as_ref(),
-                    self.state.has_rolled_classical_calls,
-                )?;
-                ConcreteSchedule {
-                    module: Arc::new(module),
-                    callback_source,
-                    carriers: (!carriers.is_empty()).then(|| Arc::from(carriers)),
-                }
+        }
+        key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
+        let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
+            bound
+        } else if self.state.bind_placed_values
+            && floats.iter().all(|value| value.is_finite())
+            && let Some(slots) = &self.state.runtime_qudits
+            && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
+        {
+            bound
+        } else {
+            // The generic specialization preserves diagnostics if folding or
+            // scheduling a bound copy fails.
+            let module = match &self.state.runtime_qudits {
+                Some(slots) => self.state.source.specialize_placed(
+                    &floats,
+                    &integers,
+                    carriers,
+                    &slots.drive_frequencies_hz,
+                    &slots.readout_frequencies_hz,
+                )?,
+                None => self.state.source.specialize(&floats, &integers)?,
             };
-            cache.misses = cache.misses.saturating_add(1);
-            if cache.calls.len() == CACHE_CAPACITY {
-                cache.calls.remove(0);
-                cache.evictions = cache.evictions.saturating_add(1);
+            let callback_source = optimize_and_schedule(
+                &module,
+                &self.state.passes,
+                &self.state.schedule,
+                self.state.check_program_limits,
+                self.state.controller_limits.as_ref(),
+                self.state.has_rolled_classical_calls,
+            )?;
+            ConcreteSchedule {
+                module: Arc::new(module),
+                callback_source,
+                carriers: (!carriers.is_empty()).then(|| Arc::from(carriers)),
             }
-            let key: Arc<[ArgumentKey]> = key.into();
-            let arguments = carriers.is_empty().then(|| Arc::clone(&key));
-            cache.calls.push((key, specialized.clone()));
-            (arguments, specialized)
         };
-        Ok(Scheduled {
+        cache.misses = cache.misses.saturating_add(1);
+        if cache.calls.len() == CACHE_CAPACITY {
+            cache.calls.remove(0);
+            cache.evictions = cache.evictions.saturating_add(1);
+        }
+        let key: Arc<[ArgumentKey]> = key.into();
+        let binding_arguments = carriers.is_empty().then(|| Arc::clone(&key));
+        cache.calls.push((key, specialized.clone()));
+        drop(cache);
+        Ok(self.finish_specialization(specialized, binding_arguments, carriers))
+    }
+
+    #[inline]
+    fn finish_specialization(
+        &self,
+        concrete: ConcreteSchedule,
+        binding_arguments: Option<Arc<[ArgumentKey]>>,
+        carriers: &[i64],
+    ) -> Scheduled {
+        Scheduled {
             module: concrete.module,
             callback_source: concrete.callback_source,
             carriers: concrete.carriers,
@@ -1753,6 +1791,6 @@ impl CompiledKernel {
                 kernel: Arc::clone(&self.state),
                 arguments,
             }),
-        })
+        }
     }
 }
