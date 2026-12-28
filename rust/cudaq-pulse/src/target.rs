@@ -1437,17 +1437,63 @@ fn float_lexeme(number: &Number) -> bool {
 }
 
 fn validate_document(document: &Value) -> Result<(), TargetError> {
-    for key in ["coupling_lines", "move_lines", "sites"] {
+    for key in ["move_lines", "sites"] {
         if !document.get(key).is_some_and(Value::is_array) {
             return Err(invalid(format!("{key} must be an array")));
         }
     }
-    for key in ["controllers", "links", "line_owners"] {
-        if !document["control_system"]
-            .get(key)
-            .is_some_and(Value::is_array)
+    let coupling = document["coupling_lines"]
+        .as_array()
+        .ok_or_else(|| invalid("coupling_lines must be an array"))?;
+    for (index, line) in coupling.iter().enumerate() {
+        if !line.is_object() {
+            return Err(invalid(format!(
+                "coupling_lines[{index}] must be an object"
+            )));
+        }
+        // A missing grid or a zero grid inherits the controller grid.
+        let grid = &line["grid_cycles"];
+        if !grid.is_null() && grid.as_i64().is_none_or(|cycles| cycles < 0) {
+            return Err(invalid(format!(
+                "coupling_lines[{index}].grid_cycles must be a nonnegative integer"
+            )));
+        }
+        let rate = &line["sample_rate"];
+        if !rate.is_null()
+            && !rate.as_array().is_some_and(|parts| {
+                parts.len() == 2
+                    && parts
+                        .iter()
+                        .all(|part| part.as_i64().is_some_and(|n| n > 0))
+            })
         {
+            return Err(invalid(format!(
+                "coupling_lines[{index}].sample_rate must be a ratio of two positive integers"
+            )));
+        }
+    }
+    let control = &document["control_system"];
+    for key in ["controllers", "links", "line_owners"] {
+        if !control.get(key).is_some_and(Value::is_array) {
             return Err(invalid(format!("control_system.{key} must be an array")));
+        }
+    }
+    let reference = &control["reference_clock_ghz"];
+    if !reference.is_null()
+        && !reference
+            .as_f64()
+            .is_some_and(|clock| clock.is_finite() && clock > 0.0)
+    {
+        return Err(invalid(
+            "control_system.reference_clock_ghz must be finite and positive",
+        ));
+    }
+    for key in ["max_concurrent_drives", "max_concurrent_readouts"] {
+        let lanes = &control[key];
+        if !lanes.is_null() && lanes.as_i64().is_none_or(|lanes| lanes <= 0) {
+            return Err(invalid(format!(
+                "control_system.{key} must be a positive integer"
+            )));
         }
     }
     if !document.get("zones").is_some_and(Value::is_object) {
@@ -1543,6 +1589,35 @@ fn write_string(value: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn target_rejects_invalid_controller_limits_and_coupling_grids() {
+        let source = include_str!("../../../docs/rust/targets/coupling_lines_transmons_wired.json");
+        let original: Value = serde_json::from_str(source).unwrap();
+        Target::from_json(original.to_string()).unwrap();
+
+        for (path, value) in [
+            ("/control_system/reference_clock_ghz", json!(-1)),
+            ("/control_system/reference_clock_ghz", json!(0)),
+            ("/control_system/max_concurrent_drives", json!(-1)),
+            ("/control_system/max_concurrent_drives", json!(1.0)),
+            ("/control_system/max_concurrent_drives", json!(1e300)),
+            ("/control_system/max_concurrent_readouts", json!(0)),
+            ("/control_system/max_concurrent_readouts", json!(u64::MAX)),
+            ("/coupling_lines/0/grid_cycles", json!(-1)),
+            ("/coupling_lines/0/grid_cycles", json!(1e300)),
+            ("/coupling_lines/0/sample_rate", json!(1e300)),
+            ("/coupling_lines/0/sample_rate", json!([1, 0])),
+            ("/coupling_lines/0/sample_rate", json!([1, -1])),
+        ] {
+            let mut document = original.clone();
+            *document.pointer_mut(path).unwrap() = value;
+            let err = Target::from_json(document.to_string()).unwrap_err();
+            let field = path.rsplit('/').next().unwrap();
+            assert!(err.to_string().contains(field), "{path}: {err}");
+        }
+    }
 
     #[test]
     fn calibration_lookup_preserves_resolved_rows_and_rejects_duplicates() {
