@@ -1483,7 +1483,7 @@ fn parity_operation_12() {
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
 fn parity_operation_13() {
-    move_line(0)?;
+    get_move_line(Some("tweezers"))?;
 }
 
 #[cfg(feature = "macros")]
@@ -1491,13 +1491,8 @@ fn parity_operation_13() {
 #[allow(dead_code)]
 fn parity_operation_14() {
     let qubit = qudit(0)?;
-    let mut line = move_line(0)?;
-    let motions = [cudaq_pulse::SiteMove {
-        qudit: qubit,
-        source: Some(0),
-        destination: 1,
-    }];
-    move_qudits(&mut line, &motions, 8)?;
+    let mut line = get_move_line(None)?;
+    move_to(&mut line, &[qubit], &[1], None)?;
 }
 
 #[cfg(feature = "macros")]
