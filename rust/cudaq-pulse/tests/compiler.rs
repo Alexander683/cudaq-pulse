@@ -49,8 +49,8 @@ fn stored_calibration_gates_use_named_values_and_default_lengths()
         let drives = program
             .schedule()?
             .iter()
-            .filter(|event| matches!(&event.kind, EventKind::Timed { kind, .. } if kind == "drive"))
-            .map(|event| event.duration_cycles)
+            .filter(|event| event.operation() == Some("drive"))
+            .map(|event| event.duration_cycles())
             .collect::<Vec<_>>();
         assert_eq!(drives, [Some(expected_width)]);
     }
@@ -89,7 +89,7 @@ fn explicit_compiler_passes_control_pulse_fusion_like_python() {
             .schedule()
             .unwrap()
             .iter()
-            .map(|event| (event.start_cycles, event.duration_cycles))
+            .map(|event| (event.start(), event.duration_cycles()))
             .collect::<Vec<_>>();
         assert_eq!(operations, expected, "{passes:?}");
     }
