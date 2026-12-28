@@ -745,7 +745,7 @@ impl fmt::Display for Error {
             ),
             Self::MissingReturnExpectation(number) => write!(
                 f,
-                "result.returned reads expectation {number} of the kernel, which this simulation's window ends before; lengthen window_ns or omit it to simulate to the end of the program"
+                "result.returned reads expectation {number} of the kernel, which this simulation's window ends before; lengthen window_ns, or leave it out to simulate to the end of the program"
             ),
             Self::ClassicalCallTimeout {
                 function,
@@ -800,6 +800,14 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// Source location attached to a runtime error, when available.
+    ///
+    /// Authored kernel locations from recording and compilation are exposed
+    /// through [BuildError::location] and [CompileError::location].
+    pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
     /// Structured problems attached to the diagnostic. A single-message
     /// failure has no separate problems unless a check reported details.
     #[doc = include_str!("python_links/Error/problems.md")]

@@ -30,17 +30,29 @@ def mixed_return(q):
     return measured, mean
 
 
+def cutoff_diagnostic(result):
+    try:
+        _ = result.returned
+    except pulse.ExecutionError as error:
+        assert error.location is None
+        return {
+            "kind": type(error).__name__,
+            "code": getattr(error, "code", None),
+            "location": None,
+            "problems": [{"message": item.message, "fix": item.fix} for item in error.problems],
+            "exact_message": str(error),
+        }
+    raise AssertionError("the returned value should be outside the window")
+
+
 def fixture():
     qudit = SYSTEM.qudits[0]
     result = pulse.simulate(returned_expectations, qudit, levels=2, dt_ns=0.05)
     sampled = pulse.simulate(mixed_return, qudit, levels=2, dt_ns=0.05, shots_count=3, seed=7)
     truncated = pulse.simulate(returned_expectations, qudit, levels=2, dt_ns=0.05, t_end=5.0)
-    try:
-        _ = truncated.returned
-    except pulse.ExecutionError as error:
-        cutoff = str(error).split(" of the kernel", 1)[0]
-    else:
-        raise AssertionError("the late expectation should be outside the window")
+    truncated_measurement = pulse.simulate(
+        mixed_return, qudit, levels=2, dt_ns=0.05, shots_count=3, seed=7, t_end=1.0
+    )
     return {
         "returned": result.returned,
         "errors": result.errors,
@@ -48,7 +60,8 @@ def fixture():
         "sampled": [sampled.returned[0].tolist(), sampled.returned[1]],
         "sampled_errors": sampled.errors,
         "sampled_counts": sampled.counts,
-        "cutoff": cutoff,
+        "expectation_cutoff": cutoff_diagnostic(truncated),
+        "measurement_cutoff": cutoff_diagnostic(truncated_measurement),
     }
 
 

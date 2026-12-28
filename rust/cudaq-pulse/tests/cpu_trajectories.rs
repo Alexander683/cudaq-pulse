@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, NS, compile, kernel,
+    BuildResult, CompileOptions, ErrorKind, NS, compile, kernel,
     simulation::{Complex64, ExpectationWeight, SimOptions, simulate},
     system::QuantumSystem,
 };
@@ -19,6 +19,7 @@ struct Fixture {
     values: Vec<f64>,
     counts: Vec<usize>,
     errors: Vec<f64>,
+    postselection_error: serde_json::Value,
     rare_jump: RareJumpFixture,
 }
 
@@ -86,7 +87,17 @@ fn model_selects_seeded_cpu_trajectories_and_reports_uncertainty() {
     assert_eq!(result.records.as_ref().unwrap().len(), fixture.shots);
     assert_eq!(result.times_ns, fixture.times_ns);
     assert_eq!(result.density.dimension(), 3);
-    assert!(result.postselect(|_| true).is_err());
+    let error = result.postselect(|_| true).unwrap_err();
+    let expected = fixture.postselection_error;
+    assert_eq!(expected["kind"], "UnsupportedError");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(error.to_string(), expected["exact_message"]);
+    assert!(error.error_code().is_none() && expected["code"].is_null());
+    assert!(error.location().is_none() && expected["location"].is_null());
+    assert_eq!(
+        error.problems().count(),
+        expected["problems"].as_array().unwrap().len()
+    );
     for (entry, [real, imaginary]) in result.density.density().iter().zip(fixture.density) {
         assert!((entry.real - real).hypot(entry.imaginary - imaginary) <= 1e-9);
     }

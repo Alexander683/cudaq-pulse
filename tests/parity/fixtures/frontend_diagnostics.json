@@ -2,7 +2,9 @@
   "gpu_support_not_built": {
     "kind": "GpuSupportNotBuiltError",
     "problems": [],
-    "exact_message": "This cudaq-pulse build does not include GPU support, so it cannot run GPU simulations; CPU simulation (backend=\"cpu\") works without it. For GPU simulation, install a Linux wheel with GPU support via `pip install \"cudaq-pulse[cu12]\"` or `pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with -DCUDAQ_PULSE_ENABLE_GPU=ON."
+    "exact_message": "This cudaq-pulse build does not include GPU support, so it cannot run GPU simulations; CPU simulation (backend=\"cpu\") works without it. For GPU simulation, install a Linux wheel with GPU support via `pip install \"cudaq-pulse[cu12]\"` or `pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with -DCUDAQ_PULSE_ENABLE_GPU=ON.",
+    "code": null,
+    "location": null
   },
   "gpu_runtime_metadata": {
     "filename": "lab's écho",
@@ -13,41 +15,62 @@
     {
       "path": "/cudaq-pulse/missing/test/runtime.so",
       "kind": "GpuRuntimeLoadError",
-      "exact_message": "CUDM_RUNTIME_LIB is set to '/cudaq-pulse/missing/test/runtime.so', which is not a file."
+      "exact_message": "CUDM_RUNTIME_LIB is set to '/cudaq-pulse/missing/test/runtime.so', which is not a file.",
+      "code": null,
+      "location": null,
+      "problems": []
     },
     {
       "path": "/cudaq-pulse/missing/test/lab's runtime.so",
       "kind": "GpuRuntimeLoadError",
-      "exact_message": "CUDM_RUNTIME_LIB is set to \"/cudaq-pulse/missing/test/lab's runtime.so\", which is not a file."
+      "exact_message": "CUDM_RUNTIME_LIB is set to \"/cudaq-pulse/missing/test/lab's runtime.so\", which is not a file.",
+      "code": null,
+      "location": null,
+      "problems": []
     },
     {
       "path": "/",
       "kind": "GpuRuntimeLoadError",
-      "exact_message": "CUDM_RUNTIME_LIB is set to '/', which is not a file."
+      "exact_message": "CUDM_RUNTIME_LIB is set to '/', which is not a file.",
+      "code": null,
+      "location": null,
+      "problems": []
     }
   ],
   "gpu_device_unavailable": [
     {
       "status": 0,
       "kind": "GpuDeviceUnavailableError",
-      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports zero devices. Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
+      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports zero devices. Check the NVIDIA driver and CUDA_VISIBLE_DEVICES.",
+      "code": null,
+      "location": null,
+      "problems": []
     },
     {
       "status": 35,
       "kind": "GpuDeviceUnavailableError",
-      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports no usable device: cudaGetDeviceCount returned error 35 (mock CUDA failure). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
+      "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports no usable device: cudaGetDeviceCount returned error 35 (mock CUDA failure). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES.",
+      "code": null,
+      "location": null,
+      "problems": []
     }
   ],
   "emulation_host_failures": [
     {
       "status": 4,
       "kind": "ExecutionError",
-      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 4 (0 means success); see the handler's log"
+      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 4 (0 means success); see the handler's log",
+      "code": null,
+      "location": null,
+      "problems": []
     },
     {
       "status": 5,
       "kind": "ExecutionError",
-      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 5 (0 means success); see the handler's log"
+      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 5 (0 means success); see the handler's log",
+      "code": null,
+      "location": null,
+      "problems": []
     }
   ],
   "emulation_interoperation": {
@@ -62,11 +85,17 @@
   },
   "emulation_response_mismatch": {
     "kind": "ExecutionError",
-    "exact_message": "classical function 'decode__1' sent request 1 and got the answer to request 0: a late or repeated answer to an earlier request, or one meant for another client; a channel must return the answer to the request it was given"
+    "exact_message": "classical function 'decode__1' sent request 1 and got the answer to request 0: a late or repeated answer to an earlier request, or one meant for another client; a channel must return the answer to the request it was given",
+    "code": null,
+    "location": null,
+    "problems": []
   },
   "emulation_decoder_without_timeout": {
     "kind": "ExecutionError",
-    "message_template": "decoder call 'get_corrections__0_1' was answered NOT_READY (status 4) to request {request_id}, and the call has no timeout to fall back on; take it with .result(timeout=...) and branch on the flag"
+    "message_template": "decoder call 'get_corrections__0_1' was answered NOT_READY (status 4) to request {request_id}, and the call has no timeout to fall back on; take it with .result(timeout=...) and branch on the flag",
+    "code": null,
+    "location": null,
+    "problems": []
   },
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",

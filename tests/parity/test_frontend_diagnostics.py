@@ -461,8 +461,16 @@ def test_emulation_host_failure_diagnostic(expected):
 
     error = raised.value
     assert type(error).__name__ == expected["kind"]
-    assert getattr(error, "code", None) is None
+    assert_execution_metadata(error, expected)
     assert str(error) == expected["exact_message"]
+
+
+def assert_execution_metadata(error, expected):
+    assert getattr(error, "code", None) == expected["code"]
+    assert error.location is expected["location"]
+    assert [
+        {"message": problem.message, "fix": problem.fix} for problem in error.problems
+    ] == expected["problems"]
 
 
 def test_emulation_response_mismatch_diagnostic():
@@ -480,7 +488,7 @@ def test_emulation_response_mismatch_diagnostic():
 
     expected = EXPECTED["emulation_response_mismatch"]
     assert type(raised.value).__name__ == expected["kind"]
-    assert getattr(raised.value, "code", None) is None
+    assert_execution_metadata(raised.value, expected)
     assert str(raised.value) == expected["exact_message"]
 
 
@@ -498,7 +506,7 @@ def test_emulation_decoder_without_timeout_diagnostic():
 
     expected = EXPECTED["emulation_decoder_without_timeout"]
     assert type(raised.value).__name__ == expected["kind"]
-    assert getattr(raised.value, "code", None) is None
+    assert_execution_metadata(raised.value, expected)
     # This kernel enqueues syndromes before polling for an answer.
     assert str(raised.value) == expected["message_template"].format(request_id=1)
 

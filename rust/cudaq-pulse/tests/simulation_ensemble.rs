@@ -506,20 +506,55 @@ fn typed_returned_expectations_match_python() {
         },
         ..simulation
     };
-    let error = returned_expectations(&target)
+    let late_expectation = returned_expectations(&target)
         .unwrap()
         .evaluate_returned(&options, &[], &[], &cutoff)
         .err()
         .unwrap();
-    assert!(
-        error
-            .to_string()
-            .starts_with(expected["cutoff"].as_str().unwrap())
-    );
     assert!(matches!(
-        error,
+        late_expectation,
         KernelRunError::Simulation(Error::MissingReturnExpectation(1))
     ));
+
+    let sampled_cutoff = SimOptions {
+        program: CpuProgramOptions {
+            window_ns: Some([0.0, 1.0]),
+            ..program
+        },
+        ..sampled
+    };
+    let late_measurement = kernel
+        .simulate_returned(&options, &[], &[], &sampled_cutoff)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        late_measurement,
+        KernelRunError::Simulation(Error::MissingReturnMeasurement(0))
+    ));
+    for (error, name) in [
+        (late_expectation, "expectation_cutoff"),
+        (late_measurement, "measurement_cutoff"),
+    ] {
+        let KernelRunError::Simulation(error) = error else {
+            panic!("expected a simulation error reading a returned value");
+        };
+        let diagnostic = &expected[name];
+        assert_eq!(diagnostic["kind"], "ExecutionError");
+        assert_eq!(error.kind(), ErrorKind::Execution);
+        assert_eq!(
+            error.to_string(),
+            diagnostic["exact_message"]
+                .as_str()
+                .unwrap()
+                .replace("t_end", "window_ns")
+        );
+        assert!(error.error_code().is_none() && diagnostic["code"].is_null());
+        assert!(error.location().is_none() && diagnostic["location"].is_null());
+        assert_eq!(
+            error.problems().count(),
+            diagnostic["problems"].as_array().unwrap().len()
+        );
+    }
 }
 
 #[derive(Deserialize)]

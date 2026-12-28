@@ -40,6 +40,14 @@ def test_error_classes_are_distinct():
         assert all(not issubclass(error, other) for other in errors if other is not error)
 
 
+def _assert_runtime_metadata(error, expected):
+    assert getattr(error, "code", None) == expected["code"]
+    assert error.location is expected["location"]
+    assert [
+        {"message": problem.message, "fix": problem.fix} for problem in error.problems
+    ] == expected["problems"]
+
+
 @compiler_only
 def test_compiler_only_build_reports_missing_gpu_support(frontend_diagnostics):
     expected = frontend_diagnostics["gpu_support_not_built"]
@@ -47,7 +55,7 @@ def test_compiler_only_build_reports_missing_gpu_support(frontend_diagnostics):
         gpu.require_gpu_runtime()
     assert type(caught.value).__name__ == expected["kind"]
     assert str(caught.value) == expected["exact_message"]
-    assert list(caught.value.problems) == expected["problems"]
+    _assert_runtime_metadata(caught.value, expected)
 
 
 @compiler_only
@@ -83,6 +91,7 @@ def test_invalid_runtime_override_display_matches_oracle(monkeypatch, frontend_d
             gpu.require_gpu_runtime()
         assert type(caught.value).__name__ == case["kind"]
         assert str(caught.value) == case["exact_message"]
+        _assert_runtime_metadata(caught.value, case)
 
 
 def test_unloadable_library_is_a_load_error(monkeypatch, tmp_path):
@@ -113,6 +122,7 @@ def test_runtime_device_count_without_cuda(tmp_path, count, status, frontend_dia
             gpu._device_count(runtime, path)
         assert type(caught.value).__name__ == expected["kind"]
         assert str(caught.value) == expected["message_template"].format(path=path)
+        _assert_runtime_metadata(caught.value, expected)
 
 
 def _fake_site(root, relatives):

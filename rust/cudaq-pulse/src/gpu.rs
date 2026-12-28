@@ -67,13 +67,18 @@ impl std::error::Error for GpuRuntimeError {
 }
 
 impl GpuRuntimeError {
+    /// Source location attached to the underlying GPU diagnostic, when available.
+    pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.cause().location()
+    }
+
     /// Structured problems reported by the underlying GPU availability check.
     #[doc = include_str!("python_links/gpu/GpuRuntimeError/problems.md")]
     pub fn problems(&self) -> impl Iterator<Item = crate::system::Problem> + '_ {
         self.cause().problems()
     }
 
-    fn cause(&self) -> &Error {
+    const fn cause(&self) -> &Error {
         match self {
             Self::SupportNotBuilt(error)
             | Self::Load(error)

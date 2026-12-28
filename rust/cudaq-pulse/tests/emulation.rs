@@ -639,6 +639,17 @@ fn diagnostic_fixture() -> serde_json::Value {
     .unwrap()
 }
 
+fn assert_execution_metadata(error: &Error, expected: &serde_json::Value) {
+    assert_eq!(error.kind(), ErrorKind::Execution);
+    assert!(error.error_code().is_none() && expected["code"].is_null());
+    assert!(error.location().is_none() && expected["location"].is_null());
+    let problems: Vec<_> = error
+        .problems()
+        .map(|problem| serde_json::json!({"message": problem.message, "fix": problem.fix}))
+        .collect();
+    assert_eq!(serde_json::json!(problems), expected["problems"]);
+}
+
 #[test]
 fn failed_host_response_diagnostic_matches_python() {
     let fixture = diagnostic_fixture();
@@ -657,8 +668,7 @@ fn failed_host_response_diagnostic_matches_python() {
         )
         .unwrap_err();
         assert!(matches!(error, Error::ClassicalHostFailure { .. }));
-        assert_eq!(error.kind(), ErrorKind::Execution);
-        assert_eq!(error.error_code(), None);
+        assert_execution_metadata(&error, case);
         assert_eq!(error.to_string(), case["exact_message"]);
     }
 }
@@ -690,8 +700,7 @@ fn repeated_host_response_diagnostic_matches_python() {
             ..
         }
     ));
-    assert_eq!(error.kind(), ErrorKind::Execution);
-    assert_eq!(error.error_code(), None);
+    assert_execution_metadata(&error, case);
     assert_eq!(error.to_string(), case["exact_message"]);
 }
 
@@ -740,8 +749,6 @@ fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
             assert!(!call.in_time);
         } else {
             let error = result.unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Execution);
-            assert_eq!(error.error_code(), None);
             assert!(matches!(
                 error,
                 Error::DecoderNotReadyWithoutTimeout { request_id: 0, .. }
@@ -749,6 +756,7 @@ fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
             let fixture = diagnostic_fixture();
             let case = &fixture["emulation_decoder_without_timeout"];
             assert_eq!(case["kind"], "ExecutionError");
+            assert_execution_metadata(&error, case);
             assert_eq!(
                 error.to_string(),
                 case["message_template"]

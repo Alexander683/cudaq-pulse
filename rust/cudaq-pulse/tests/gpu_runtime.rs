@@ -9,7 +9,7 @@ use std::{
 };
 
 use cudaq_pulse::{
-    Error, NativeError,
+    Error,
     gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
 };
 
@@ -63,33 +63,83 @@ impl Drop for FixtureDirectory {
     }
 }
 
-#[test]
-fn missing_gpu_support_displays_like_python() {
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+fn diagnostic_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!(
         "../../../tests/parity/fixtures/frontend_diagnostics.json"
     ))
-    .unwrap();
-    let native = Error::Native(NativeError {
-        status: cudaq_pulse_sys::CQP_ERR_UNSUPPORTED,
-        code: 0,
-        packed_word: None,
-        message: Some("this build has no GPU runtime".into()),
-    });
-    let native_message = native.to_string();
-    let error = GpuRuntimeError::SupportNotBuilt(native);
+    .unwrap()
+}
+
+fn assert_gpu_metadata(error: &GpuRuntimeError, expected: &serde_json::Value) {
+    let cause = std::error::Error::source(error)
+        .and_then(|cause| cause.downcast_ref::<Error>())
+        .unwrap();
+    assert!(cause.error_code().is_none() && expected["code"].is_null());
+    assert!(error.location().is_none() && expected["location"].is_null());
+    let problems: Vec<_> = error
+        .problems()
+        .map(|problem| serde_json::json!({"message": problem.message, "fix": problem.fix}))
+        .collect();
+    assert_eq!(serde_json::json!(problems), expected["problems"]);
+}
+
+#[test]
+fn missing_gpu_support_displays_like_python() {
+    const CLEAN_ENV: &str = "CUDAQ_PULSE_GPU_SUPPORT_TEST_CLEAN_ENV";
+    if env::var_os(CLEAN_ENV).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "missing_gpu_support_displays_like_python"])
+            .env(CLEAN_ENV, "1")
+            .env_remove("CUDM_RUNTIME_LIB")
+            .env_remove("CUDAQ_PULSE_CUDA")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        return;
+    }
+
+    let runtime = cudaq_pulse::runtime::require_gpu_runtime();
+    let Err(error @ GpuRuntimeError::SupportNotBuilt(_)) = runtime else {
+        assert!(
+            !cfg!(target_os = "macos"),
+            "expected a compiler-only runtime: {runtime:?}"
+        );
+        return;
+    };
+    let oracle = diagnostic_fixture();
     let expected = &oracle["gpu_support_not_built"];
-    assert_eq!(
-        error.to_string(),
-        expected["exact_message"].as_str().unwrap()
-    );
-    assert_eq!(
-        error.problems().count(),
-        expected["problems"].as_array().unwrap().len()
-    );
-    assert_eq!(
-        std::error::Error::source(&error).unwrap().to_string(),
-        native_message
-    );
+    assert_eq!(error.to_string(), expected["exact_message"]);
+    assert_gpu_metadata(&error, expected);
+}
+
+#[test]
+fn invalid_runtime_override_diagnostics_match_python() {
+    const INHERITED_PATH: &str = "CUDAQ_PULSE_GPU_OVERRIDE_TEST_PATH";
+    let oracle = diagnostic_fixture();
+    let cases = oracle["gpu_runtime_invalid_overrides"].as_array().unwrap();
+    if let Ok(path) = env::var(INHERITED_PATH) {
+        let expected = cases.iter().find(|case| case["path"] == path).unwrap();
+        let error = cudaq_pulse::runtime::require_gpu_runtime().unwrap_err();
+        assert!(matches!(error, GpuRuntimeError::Load(_)));
+        assert_eq!(error.to_string(), expected["exact_message"]);
+        assert_gpu_metadata(&error, expected);
+        return;
+    }
+
+    for case in cases {
+        let path = case["path"].as_str().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "invalid_runtime_override_diagnostics_match_python",
+            ])
+            .env(INHERITED_PATH, path)
+            .env("CUDM_RUNTIME_LIB", path)
+            .env_remove("CUDAQ_PULSE_CUDA")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+    }
 }
 
 #[test]
@@ -183,10 +233,7 @@ fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
 #[test]
 fn runtime_abi_and_device_checks_do_not_require_cuda() {
     let fixtures = FixtureDirectory::new();
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/parity/fixtures/frontend_diagnostics.json"
-    ))
-    .unwrap();
+    let oracle = diagnostic_fixture();
     for case in oracle["gpu_device_unavailable"].as_array().unwrap() {
         assert_eq!(case["kind"], "GpuDeviceUnavailableError");
         let status = i32::try_from(case["status"].as_i64().unwrap()).unwrap();
@@ -204,6 +251,7 @@ fn runtime_abi_and_device_checks_do_not_require_cuda() {
                 .unwrap()
                 .replace("{path}", &library.to_string_lossy()),
         );
+        assert_gpu_metadata(&no_device, case);
     }
     let available = fixtures.build_runtime(1, 0);
 

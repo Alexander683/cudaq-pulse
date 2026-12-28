@@ -42,6 +42,19 @@ def trajectory_oracle():
     result = pulse.simulate(
         program, shots_count=shots, seed=seed, dt_ns=dt_ns, initial_state=[0, 1, 0]
     )
+    try:
+        result.postselect(lambda _: True)
+    except pulse.UnsupportedError as error:
+        assert error.location is None
+        postselection_error = {
+            "kind": type(error).__name__,
+            "code": getattr(error, "code", None),
+            "location": None,
+            "problems": [{"message": item.message, "fix": item.fix} for item in error.problems],
+            "exact_message": str(error),
+        }
+    else:
+        raise AssertionError("a trajectory result should reject branch postselection")
     negligible_until_ns = 0.001
     negligible = pulse.simulate(
         program,
@@ -79,6 +92,7 @@ def trajectory_oracle():
         "seed": seed,
         "dt_ns": dt_ns,
         "solver": type(result).__name__,
+        "postselection_error": postselection_error,
         "times_ns": list(result.times_ns),
         "density": [[float(value.real), float(value.imag)] for value in result.density_matrix.flat],
         "values": list(result.returned),
@@ -92,6 +106,7 @@ def test_seeded_cpu_trajectory_reference_is_reproducible():
     actual = trajectory_oracle()
     assert actual["solver"] == expected["solver"] == "_TrajectoryResult"
     assert actual["shots"] == expected["shots"]
+    assert actual["postselection_error"] == expected["postselection_error"]
     for key in ("values", "counts", "errors", "density", "times_ns"):
         np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
     for key, value in actual["rare_jump"].items():
