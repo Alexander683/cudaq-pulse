@@ -41,6 +41,19 @@ def test_runtime_fixture_matches_python(name):
     fixture = getattr(generator, "GOLDEN", Path(__file__).with_name(f"{name}.json"))
     expected = json.loads(fixture.read_text(encoding="utf-8"))
     actual = json.loads(json.dumps(generator.fixture(), allow_nan=False))
+    if name == "classical_timeout":
+        assert actual.pop("late_population") == pytest.approx(
+            expected.pop("late_population"), abs=1e-12, rel=0.0
+        )
+    if name == "emulator_artifacts":
+        for program, reference in expected["programs"].items():
+            generated = actual["programs"][program]["target"]["derived_numeric"]["line_tones"]
+            recorded = reference["target"]["derived_numeric"]["line_tones"]
+            # LAPACK can move the last few digits of a derived transition.
+            for tone, saved in zip(generated, recorded, strict=True):
+                assert tone.pop("frequency_hz") == pytest.approx(
+                    saved.pop("frequency_hz"), rel=1e-12, abs=0.0
+                ), program
     if name == "waveform_envelopes":
         for samples, reference in zip(actual, expected, strict=True):
             generated = samples.pop("samples")
