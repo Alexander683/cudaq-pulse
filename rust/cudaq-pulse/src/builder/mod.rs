@@ -97,6 +97,8 @@ pub type BuildResult<T> = Result<T, BuildError>;
 pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// The requested named line does not reach the carrier.
+    UnknownNamedLine(String),
     /// A classical argument has a different element count than its declaration.
     ClassicalArgumentLength {
         /// Name of the compiled function.
@@ -157,6 +159,7 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::UnknownNamedLine(diagnostic) => f.write_str(diagnostic),
             Self::ClassicalArgumentLength {
                 function,
                 argument,
@@ -812,7 +815,12 @@ impl<'a> KernelBuilder<'a> {
             }
             return self.record_broadcast_drive_line(members, placement, frequency_hz);
         }
-        Err(BuildError::InvalidInput(missing))
+        Err(target
+            .missing_named_line(qudit.index, LineRole::Drive, name)
+            .map_or(
+                BuildError::InvalidInput(missing),
+                BuildError::UnknownNamedLine,
+            ))
     }
 
     /// Acquire the named drive line's carrier handles in their declared order.
@@ -864,9 +872,18 @@ impl<'a> KernelBuilder<'a> {
                 target.readout_line_specification(qudit.index, Some(name))
             })
             .map_err(BuildError::InvalidInput)?
-            .ok_or(BuildError::InvalidInput(
-                "the target does not publish this named readout line for this carrier",
-            ))?;
+            .ok_or_else(|| {
+                self.target
+                    .and_then(|target| {
+                        target.missing_named_line(qudit.index, LineRole::Readout, name)
+                    })
+                    .map_or(
+                        BuildError::InvalidInput(
+                            "the target does not publish this named readout line for this carrier",
+                        ),
+                        BuildError::UnknownNamedLine,
+                    )
+            })?;
         let (key, tone) = self.allocate_line(qudit, LineRole::Readout, Some(specification))?;
         Ok(ReadoutLine(key, tone))
     }

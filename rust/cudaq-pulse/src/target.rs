@@ -21,6 +21,7 @@ use crate::simulation::SystemReadoutCrosstalk;
 
 mod drive_line_calibration;
 mod motion;
+mod named_line_diagnostics;
 
 const FORMAT: &str = "cudaq-pulse.target/1";
 const GATE_COUNT: usize = Gate::Z as usize + 1;
