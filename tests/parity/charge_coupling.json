@@ -2,8 +2,8 @@
   "definition": {
     "name": "charged_pair",
     "qudits": [
-      {"index": 0, "frequency_hz": 5000000000.0, "t1_us": 0.0, "t2_star_us": 0.0},
-      {"index": 2, "frequency_hz": 5200000000.0, "t1_us": 0.0, "t2_star_us": 0.0}
+      {"index": 0, "frequency_hz": 5000000000.0, "t1_us": 0.0, "t2_star_us": 0.0, "anharmonicity_hz": -200000000.0},
+      {"index": 2, "frequency_hz": 5200000000.0, "t1_us": 0.0, "t2_star_us": 0.0, "anharmonicity_hz": -200000000.0}
     ],
     "couplings": [{"qudits": [0, 2], "strength_hz": 200.0}],
     "tunings": [

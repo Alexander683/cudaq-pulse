@@ -101,10 +101,7 @@ fn installed_and_file_controller_descriptions_match_python()
 
     let system = QuantumSystem::from_dict(&json!({
         "name": "wired_lab",
-        "qudits": [
-            {"index": 0, "frequency_hz": 5.0e9, "t1_us": 0, "t2_star_us": 0},
-            {"index": 1, "frequency_hz": 5.1e9, "t1_us": 0, "t2_star_us": 0},
-        ],
+        "qudits": reference["system_qudits"],
         "control_system": {
             "controllers": [updated.as_dict(), {"drive_lines": [1]}],
             "links": {"fb": {"controllers": [0]}},

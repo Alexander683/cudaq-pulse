@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
+from cudaq_pulse._target import export
 
 from tests.parity.make_tuning_curves_golden import capture
 
@@ -85,7 +86,9 @@ def test_explicit_charge_coupling_fixture_matches_python():
 
     empty_charge = deepcopy(definition)
     empty_charge["interactions"][0]["charge_coupling_hz"] = None
-    assert "interactions" not in QuantumSystem.from_dict(empty_charge).as_dict()
+    bare = QuantumSystem.from_dict(empty_charge)
+    assert "interactions" not in bare.as_dict()
+    assert export(system) == export(bare)
 
     for case in expected["failures"]:
         with pytest.raises(QuantumSystemDefinitionError) as error:

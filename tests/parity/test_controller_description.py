@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
+from cudaq_pulse._target import export
 
 
 def test_controller_description_matches_python(tmp_path):
@@ -25,6 +26,18 @@ def test_controller_description_matches_python(tmp_path):
         peer_latency_cycles={1: 12},
     )
     assert loaded.as_dict() == expected["wired"]
+    system = pulse.QuantumSystem.from_dict(
+        {
+            "name": "wired_lab",
+            "qudits": expected["system_qudits"],
+            "control_system": {
+                "controllers": [loaded.as_dict() | {"instruction_cycles": 5}, {"drive_lines": [1]}],
+                "links": {"fb": {"controllers": [0]}},
+            },
+        }
+    )
+    assert system.control_system.controllers[0].instruction_cycles == 5
+    assert export(system)["carrier_ids"] == [0, 1]
     path.write_text(expected["edited_toml"], encoding="utf-8")
     reread = pulse.controller(path)
     assert {

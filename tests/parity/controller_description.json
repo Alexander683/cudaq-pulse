@@ -89,6 +89,10 @@
       }
     ]
   },
+  "system_qudits": [
+    {"index": 0, "frequency_hz": 5000000000.0, "t1_us": 0, "t2_star_us": 0, "anharmonicity_hz": -200000000.0},
+    {"index": 1, "frequency_hz": 5100000000.0, "t1_us": 0, "t2_star_us": 0, "anharmonicity_hz": -200000000.0}
+  ],
   "edited_toml": "model = \"lab.box\"\nversion = \"3\"\ninstruction_cycles = 4\nwaveform_memory = \"shared\"\n[[processors]]\nlinks = [\"fb\"]\nmax_concurrent_calls = 2\n[processors.cycles_per_op]\nadd = 3\n",
   "reread": {
     "version": "3",
