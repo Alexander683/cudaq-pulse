@@ -1425,7 +1425,13 @@ impl CompiledKernel {
     /// Print the generic Pulse IR before binding numeric arguments.
     #[doc = include_str!("python_links/compiler/CompiledKernel/mlir.md")]
     pub fn mlir(&self) -> Result<String, Error> {
-        self.state.source.print(IrLevel::Pulse)
+        self.mlir_at(IrLevel::Pulse)
+    }
+
+    /// Print the compiled module at the requested IR level. Lower a concrete
+    /// call before requesting a level that needs runtime values or carriers.
+    pub fn mlir_at(&self, level: IrLevel) -> Result<String, Error> {
+        self.state.source.print(level)
     }
 
     /// Bind and schedule a call without runtime qudits.
