@@ -30,7 +30,7 @@ def mixed_return(q):
     return measured, mean
 
 
-def main():
+def fixture():
     qudit = SYSTEM.qudits[0]
     result = pulse.simulate(returned_expectations, qudit, levels=2, dt_ns=0.05)
     sampled = pulse.simulate(mixed_return, qudit, levels=2, dt_ns=0.05, shots_count=3, seed=7)
@@ -41,7 +41,7 @@ def main():
         cutoff = str(error).split(" of the kernel", 1)[0]
     else:
         raise AssertionError("the late expectation should be outside the window")
-    values = {
+    return {
         "returned": result.returned,
         "errors": result.errors,
         "counts": result.counts,
@@ -50,10 +50,9 @@ def main():
         "sampled_counts": sampled.counts,
         "cutoff": cutoff,
     }
-    Path(__file__).with_name("returned_expectations.json").write_text(
-        json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
 
 
 if __name__ == "__main__":
-    main()
+    Path(__file__).with_name("returned_expectations.json").write_text(
+        json.dumps(fixture(), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
+    )

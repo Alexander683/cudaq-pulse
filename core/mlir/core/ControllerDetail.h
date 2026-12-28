@@ -104,6 +104,13 @@ struct ControllerDetailEvent {
   int64_t operationId;
 };
 
+struct ControllerDetailLoop {
+  size_t event;
+  int64_t trips;
+  int64_t firstIteration;
+  size_t bodyCount;
+};
+
 struct ControllerDetail {
   double clockGHz;
   std::vector<ControllerLine> lines;
@@ -117,6 +124,7 @@ struct ControllerDetail {
   std::vector<ControllerExpression> expressions;
   std::vector<ControllerRuntimeValues> runtimeValues;
   std::vector<ControllerTone> finalFrames, runtimeTones;
+  std::vector<ControllerDetailLoop> loops;
 };
 
 struct ControllerDetailOptions {
@@ -124,6 +132,7 @@ struct ControllerDetailOptions {
   bool segments = false;
   bool sampleLoops = false;
   bool rolledLoops = false;
+  bool instructions = false;
 };
 
 /// Walk occurrences in program cycles. The caller holds the module's lock.

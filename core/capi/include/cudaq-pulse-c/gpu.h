@@ -39,6 +39,10 @@ typedef struct {
   cqp_gpu_runtime_problem problem;
   int32_t device_count;
   int64_t cudensitymat_version;
+  /* Runtime identifier passed to the platform loader. Borrowed until free. */
+  const char *path;
+  /* Selected CUDA major, or zero when the runtime's major is unknown. */
+  int32_t cuda_major;
 } cqp_gpu_runtime_info;
 
 /* A successful runtime is owned by the caller. Initialize info->size. On

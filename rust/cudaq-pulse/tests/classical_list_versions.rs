@@ -44,13 +44,6 @@ struct AnswerErrors {
     emulation: String,
 }
 
-fn decode_slice(length: usize) -> ClassicalFunction {
-    let mut declaration = ClassicalFunction::new(format!("decode_slice__{length}"), 20.0);
-    declaration.args = vec![ClassicalType::Bits(length)];
-    declaration.results = vec![ClassicalType::F64, ClassicalType::Bits(length - 1)];
-    declaration
-}
-
 #[kernel]
 fn list_calls(
     two: &ClassicalFunction,
@@ -129,11 +122,21 @@ fn external_list_versions_and_length_diagnostics_match_python()
         "../../../tests/parity/classical_list_versions.json"
     ))?;
     let target = Target::from_json(fixture.target.to_string())?;
-    let two = decode_slice(2);
-    let three = decode_slice(3);
+    let mut decode_slice = ClassicalFunction::new("decode_slice", 20.0);
+    decode_slice.args = vec![ClassicalType::Bits(2)];
+    decode_slice.results = vec![ClassicalType::F64, ClassicalType::Bits(1)];
+    let two = decode_slice.specialize(&[(0, 2)], None)?;
+    let three = decode_slice.specialize(
+        &[(0, 3)],
+        Some(&[ClassicalType::F64, ClassicalType::Bits(2)]),
+    )?;
+    assert!(decode_slice.specialize(&[(0, 0)], None).is_err());
+    assert!(decode_slice.specialize(&[(1, 2)], None).is_err());
+    assert!(decode_slice.specialize(&[(0, 2), (0, 3)], None).is_err());
     let mut fixed = ClassicalFunction::new("fixed_pair", 20.0);
     fixed.args = vec![ClassicalType::Bits(2), ClassicalType::I32Array(2)];
     fixed.results = vec![ClassicalType::Bits(2)];
+    let fixed = fixed.specialize(&[], None)?;
     let error = list_calls(&target, &two, &three, &fixed, true)
         .err()
         .expect("a short argument must be refused");
