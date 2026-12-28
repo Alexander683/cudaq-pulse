@@ -16,6 +16,7 @@ from tests.parity import (
     make_program_split_golden,
     make_scheduled_clocks_golden,
     make_scheduled_event_views_golden,
+    make_scheduled_fine_delays_golden,
     make_timing_display_golden,
     make_timing_fields_golden,
 )
@@ -23,6 +24,7 @@ from tests.parity import (
 FIXTURES = (
     ("scheduled_clocks.json", make_scheduled_clocks_golden.fixture),
     ("scheduled_event_views.json", make_scheduled_event_views_golden.fixture),
+    ("scheduled_fine_delays.json", make_scheduled_fine_delays_golden.fixture),
     ("timing_display.json", make_timing_display_golden.fixture),
     ("timing_fields.json", make_timing_fields_golden.fixture),
     ("program_split.json", make_program_split_golden.fixture),

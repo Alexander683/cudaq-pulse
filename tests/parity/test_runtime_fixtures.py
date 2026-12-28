@@ -9,9 +9,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+from cudaq_pulse._target import FORMAT
 
 from tests._sources import whole_tree
+from tests.parity.test_system_targets import _compare_derived
+
+ROOT = Path(__file__).resolve().parents[2]
 
 FIXTURES = (
     "adaptive_example",
@@ -42,6 +47,79 @@ FIXTURES = (
     "unit_warning",
     "waveform_envelopes",
 )
+
+
+def compare_document_targets(actual, expected):
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys()
+        if expected.get("format") == FORMAT:
+            assert actual.pop("written_by").startswith("cudaq-pulse ")
+            assert expected.pop("written_by").startswith("cudaq-pulse ")
+            _compare_derived(actual.pop("derived_numeric"), expected.pop("derived_numeric"))
+            return
+        for key, value in expected.items():
+            compare_document_targets(actual[key], value)
+    elif isinstance(expected, list):
+        for value, reference in zip(actual, expected, strict=True):
+            compare_document_targets(value, reference)
+
+
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's examples and guides")
+@pytest.mark.parametrize(
+    "name", ("backend_coupling", "cat_target_guides", "hardware_composition", "neutral_electronics")
+)
+def test_guide_fixture_matches_python(name):
+    generator = importlib.import_module(f"tests.parity.make_{name}_golden")
+    if hasattr(generator, "fixtures"):
+        fixtures = generator.fixtures()
+    else:
+        fixtures = {generator.GOLDEN.relative_to(ROOT): generator.fixture()}
+    for filename, generated in fixtures.items():
+        saved = (ROOT / filename).read_text(encoding="utf-8")
+        if isinstance(generated, str):
+            assert generated == saved, filename
+            continue
+        actual = json.loads(json.dumps(generated, allow_nan=False))
+        reference = json.loads(saved)
+        compare_document_targets(actual, reference)
+        assert actual == reference, filename
+
+
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
+def test_cat_memory_round_matches_python():
+    from tests.parity.make_cat_memory_round_golden import GOLDEN, fixture
+
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(fixture(), allow_nan=False))
+    for case, reference in zip(actual, expected, strict=True):
+        compare_calculated_values(case, reference, "probability", "photons", "reset_excitation")
+    assert actual == expected
+
+
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's stabilized Cat example")
+def test_stabilized_cat_matches_python():
+    from tests.parity.make_stabilized_cat_golden import GOLDEN, fixture
+
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(fixture(), allow_nan=False))
+    for name in ("held", "eliminated"):
+        for field in (
+            "density", "code_density", "fock_density", "leakage", "fock_leakage", "photons", "parity"
+        ):
+            np.testing.assert_allclose(
+                actual[name].pop(field), expected[name].pop(field), atol=2e-12, rtol=0, strict=True
+            )
+    for name in ("left", "kept"):
+        for field in ("storage_densities", "code_densities", "leakages"):
+            np.testing.assert_allclose(
+                actual["pump_fill"][name].pop(field),
+                expected["pump_fill"][name].pop(field),
+                atol=2e-12,
+                rtol=0,
+                strict=True,
+            )
+    compare_document_targets(actual, expected)
+    assert actual == expected
 
 
 def compare_calculated_values(actual, expected, *fields):
