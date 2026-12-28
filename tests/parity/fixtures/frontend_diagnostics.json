@@ -1,13 +1,17 @@
 {
+  "gpu_support_not_built": {
+    "kind": "GpuSupportNotBuiltError",
+    "exact_message": "This cudaq-pulse build does not include GPU support, so it cannot run GPU simulations; CPU simulation (backend=\"cpu\") works without it. For GPU simulation, install a Linux wheel with GPU support via `pip install \"cudaq-pulse[cu12]\"` or `pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with -DCUDAQ_PULSE_ENABLE_GPU=ON."
+  },
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,
-    "message": "alpha and beta must be positive, got -0.0, 10.0"
+    "exact_message": "alpha and beta must be positive, got -0.0, 10.0"
   },
   "calibration_gaussian_prior": {
     "kind": "InvalidValueError",
     "code": null,
-    "message": "sigma_hz must be positive, got -1e-05"
+    "exact_message": "sigma_hz must be positive, got -1e-05"
   },
   "compile_missing_value": {"kind": "TypeError", "code": null},
   "compile_duplicate_qudit": {
@@ -18,7 +22,32 @@
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",
-    "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16"
+    "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16",
+    "location": null,
+    "problems": [],
+    "violation_count": 2,
+    "violation_prefix": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 12 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)"
+    ],
+    "exceeded": [
+      {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 2, "value": 8, "bound": 16, "unit": "cycles", "cycle": 0}
+    ]
+  },
+  "lower_minimum_pulse_rolled": {
+    "kind": "ControllerLimitError",
+    "code": "controller_limit",
+    "location": null,
+    "problems": [],
+    "violation_count": 100000,
+    "violation_prefix": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 16 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 32 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)"
+    ],
+    "exceeded": [
+      {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 100000, "value": 16, "bound": 64, "unit": "cycles", "cycle": 0}
+    ]
   },
   "compile_duration_budget": {
     "kind": "TimingError",
@@ -107,7 +136,7 @@
   "no_process_system": {
     "kind": "NoProcessQuantumSystemError",
     "code": null,
-    "message": "CUDAQ_PULSE_QUANTUM_SYSTEM",
+    "message": "quantum_system() with no argument returns the process quantum system, and none is configured: name one, as quantum_system(\"transmon_surface17\"), or set one of:\n    CUDAQ_PULSE_QUANTUM_SYSTEM=transmon_surface17 python script.py\n    python -m cudaq_pulse --quantum-system transmon_surface17 script.py\nAvailable quantum systems: atom_array, cat_chain, transmon_lattice, transmon_surface17",
     "location": null,
     "problems": []
   },
@@ -135,5 +164,11 @@
     "kind": "CompilationError",
     "code": "calibration",
     "message": "has no duration_ns, so it does not play"
+  },
+  "simulate_cpu_only_model": {
+    "kind": "UnsupportedError",
+    "code": null,
+    "message": "NeutralAtomModel simulates on the CPU only; pass backend='cpu'",
+    "problems": []
   }
 }

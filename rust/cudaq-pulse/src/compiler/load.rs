@@ -177,8 +177,8 @@ fn load_program(
         random_indices,
         Vec::new(),
         ProgramQudits::Allocated(Arc::from(carriers)),
-        false,
-        false,
+        super::ScheduleProperties::default(),
+        None,
         None,
     );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
@@ -530,6 +530,12 @@ impl LoadedRequest {
 #[derive(Clone, Copy, Debug)]
 pub struct GenericSchedule<'a> {
     program: &'a Scheduled,
+}
+
+impl std::fmt::Display for GenericSchedule<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.program.write_display(f, &self.parameters())
+    }
 }
 
 impl GenericSchedule<'_> {

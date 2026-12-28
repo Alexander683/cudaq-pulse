@@ -65,7 +65,7 @@ pub use classical::{
 };
 use conditions::CompoundFact;
 pub use conditions::Cond;
-pub use definitions::{Definition, DefinitionLines};
+pub use definitions::{Definition, DefinitionLines, StoredGate};
 use motion::MotionState;
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
@@ -97,6 +97,8 @@ pub type BuildResult<T> = Result<T, BuildError>;
 pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// The requested named line does not reach the carrier.
+    UnknownNamedLine(String),
     /// A classical argument has a different element count than its declaration.
     ClassicalArgumentLength {
         /// Name of the compiled function.
@@ -157,6 +159,7 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::UnknownNamedLine(diagnostic) => f.write_str(diagnostic),
             Self::ClassicalArgumentLength {
                 function,
                 argument,
@@ -812,7 +815,12 @@ impl<'a> KernelBuilder<'a> {
             }
             return self.record_broadcast_drive_line(members, placement, frequency_hz);
         }
-        Err(BuildError::InvalidInput(missing))
+        Err(target
+            .missing_named_line(qudit.index, LineRole::Drive, name)
+            .map_or(
+                BuildError::InvalidInput(missing),
+                BuildError::UnknownNamedLine,
+            ))
     }
 
     /// Acquire the named drive line's carrier handles in their declared order.
@@ -864,9 +872,18 @@ impl<'a> KernelBuilder<'a> {
                 target.readout_line_specification(qudit.index, Some(name))
             })
             .map_err(BuildError::InvalidInput)?
-            .ok_or(BuildError::InvalidInput(
-                "the target does not publish this named readout line for this carrier",
-            ))?;
+            .ok_or_else(|| {
+                self.target
+                    .and_then(|target| {
+                        target.missing_named_line(qudit.index, LineRole::Readout, name)
+                    })
+                    .map_or(
+                        BuildError::InvalidInput(
+                            "the target does not publish this named readout line for this carrier",
+                        ),
+                        BuildError::UnknownNamedLine,
+                    )
+            })?;
         let (key, tone) = self.allocate_line(qudit, LineRole::Readout, Some(specification))?;
         Ok(ReadoutLine(key, tone))
     }
@@ -1226,6 +1243,7 @@ impl<'a> KernelBuilder<'a> {
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
+    pub(crate) source_name: &'static str,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
@@ -1244,6 +1262,7 @@ pub struct Kernel<'a> {
     pub(crate) has_rolled_classical_calls: bool,
     pub(crate) uses_float_duration: bool,
     pub(crate) reused_trace_for_line_delays: bool,
+    pub(crate) trace_duration: std::time::Duration,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
 }
@@ -1259,13 +1278,15 @@ pub(crate) enum ProgramQudits {
 impl<'a> Kernel<'a> {
     /// Record a closure once using the target's carriers, calibrations, and clock.
     pub(crate) fn new(
-        name: impl Into<String>,
+        name: &'static str,
         target: &'a Target,
         record: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,
     ) -> BuildResult<Self> {
+        let recorded_at = std::time::Instant::now();
         let mut builder = KernelBuilder::for_target(target);
         record(&mut builder)?;
         builder.words()?;
+        let trace_duration = recorded_at.elapsed();
         let used_links = builder
             .classical_functions
             .iter()
@@ -1306,17 +1327,17 @@ impl<'a> Kernel<'a> {
         for (source, site) in builder.timing_break_sites {
             timing_break_sources[site] = source;
         }
-        let name = name.into();
         let (unit_warnings, warnings) =
             builder.diagnostics.map_or_else(Default::default, |state| {
                 (
                     state.unit.map_or_else(Vec::new, |unit| unit.warnings),
-                    specialization_warnings::warnings_for(&name, state.static_parameter_uses),
+                    specialization_warnings::warnings_for(name, state.static_parameter_uses),
                 )
             });
         Ok(Self {
             target,
             name: std::ffi::CString::new(name),
+            source_name: name,
             words: builder.words,
             parameters: builder
                 .parameters
@@ -1343,6 +1364,7 @@ impl<'a> Kernel<'a> {
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
             uses_float_duration: builder.uses_float_duration,
             reused_trace_for_line_delays: false,
+            trace_duration,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })

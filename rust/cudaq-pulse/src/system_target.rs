@@ -18,13 +18,13 @@ use std::{
 const PULSE_SHAPE_FIX: &str = "give finite pulse parameters or a published gate amplitude";
 
 #[derive(serde::Deserialize)]
-struct FrameFrequencies {
+struct CarrierFrequencies {
     registered: BTreeMap<String, Vec<f64>>,
 }
 
 pub(super) struct RegisteredTarget {
     pub target: &'static str,
-    pub frame_frequencies: &'static [f64],
+    pub carrier_frequencies: &'static [f64],
     pub description: &'static Value,
 }
 
@@ -65,16 +65,16 @@ pub(super) fn registered(name: &str) -> Option<RegisteredTarget> {
         )),
         _ => return None,
     };
-    static FRAMES: LazyLock<FrameFrequencies> = LazyLock::new(|| {
+    static FREQUENCIES: LazyLock<CarrierFrequencies> = LazyLock::new(|| {
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/parity/systems/frame_frequencies.json"
         )))
-        .expect("the published preset frame-frequency data is valid")
+        .expect("the published preset carrier-frequency data is valid")
     });
     Some(RegisteredTarget {
         target,
-        frame_frequencies: FRAMES.registered.get(name)?.as_slice(),
+        carrier_frequencies: FREQUENCIES.registered.get(name)?.as_slice(),
         description: REGISTERED_DESCRIPTIONS.get(name)?,
     })
 }

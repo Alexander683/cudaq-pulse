@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import ctypes
+import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import cudaq_pulse as pulse
 import pytest
@@ -33,8 +36,12 @@ def test_error_classes_are_distinct():
 
 @compiler_only
 def test_compiler_only_build_reports_missing_gpu_support():
-    with pytest.raises(gpu.GpuSupportNotBuiltError, match=r"cudaq-pulse\[cu12\].*\[cu13\]"):
+    fixture = Path(__file__).parents[1] / "parity/fixtures/frontend_diagnostics.json"
+    expected = json.loads(fixture.read_bytes())["gpu_support_not_built"]
+    with pytest.raises(gpu.GpuSupportNotBuiltError) as caught:
         gpu.require_gpu_runtime()
+    assert type(caught.value).__name__ == expected["kind"]
+    assert str(caught.value) == expected["exact_message"]
 
 
 @compiler_only
@@ -70,6 +77,21 @@ def test_unloadable_library_is_a_load_error(monkeypatch, tmp_path):
     with pytest.raises(gpu.GpuRuntimeLoadError) as info:
         gpu.require_gpu_runtime()
     assert isinstance(info.value.__cause__, OSError)
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_runtime_device_count_without_cuda(tmp_path, count):
+    def get_count(output):
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_int)).contents.value = count
+        return 0
+
+    runtime = SimpleNamespace(cudaGetDeviceCount=get_count, cudaGetErrorString=lambda _code: b"")
+    path = tmp_path / "libcudm-runtime.so"
+    if count:
+        assert gpu._device_count(runtime, path) == count
+    else:
+        with pytest.raises(gpu.GpuDeviceUnavailableError, match="zero devices"):
+            gpu._device_count(runtime, path)
 
 
 def _fake_site(root, relatives):

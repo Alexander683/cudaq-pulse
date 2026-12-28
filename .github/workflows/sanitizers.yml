@@ -3,9 +3,10 @@
 
 # cudaq-pulse's C++ (dialects, passes, bindings and the cuDensityMat runtime,
 # the last against its host fake) built with sanitizers. The prebuilt MLIR
-# toolchain is not instrumented. address+undefined runs the lit suite, the
-# runtime host test and a short check of the Python bindings; thread runs
-# the runtime host test, whose runs evolve concurrently. All of
+# toolchain is uninstrumented apart from MLIR's storage uniquer in the
+# thread-sanitized build. address+undefined runs the lit suite, the runtime
+# host test and a short check of the Python bindings. The thread job exercises
+# the concurrent runtime host and C API tests. All of
 # address+undefined blocks a merge; the thread row is informational.
 #
 # The Python suite but its slow tests runs under address+undefined in a job
@@ -113,6 +114,32 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - uses: ./.github/actions/mlir-toolchain
+
+      # The prebuilt StorageUniquer publishes new shards with atomics that
+      # TSan cannot see. The allocator and pthread intercepts otherwise report
+      # a race when a second compiler first locks a published shard.
+      - name: Instrument MLIR storage publication for TSan
+        if: matrix.sanitizers == 'thread'
+        run: |
+          set -euo pipefail
+          prefix="$(python3 tools/fetch-mlir-toolchain.py --print-prefix)"
+          archive="$prefix/lib/libMLIRSupport.a"
+          source="$RUNNER_TEMP/StorageUniquer.cpp"
+          object="$RUNNER_TEMP/StorageUniquer.cpp.o"
+          version="$(python3 -c 'import json; print(json.load(open("tools/mlir-toolchain.lock.json"))["llvm_version"])')"
+          test "$version" = 22.1.8
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$version/mlir/lib/Support/StorageUniquer.cpp" \
+            -o "$source"
+          test "$(git hash-object "$source")" = 2e9b17e1e1c76cd9d990a1b2c75b4443c59ef8a3
+          c++ -std=c++17 -O2 -g -DNDEBUG -fPIC -fno-exceptions -fno-rtti \
+            -fsanitize=thread -I"$prefix/include" -c "$source" -o "$object"
+          nm -u "$object" > "$RUNNER_TEMP/uniquer-symbols.txt"
+          grep '__tsan_atomic64_load' "$RUNNER_TEMP/uniquer-symbols.txt"
+          grep '__tsan_atomic64_compare_exchange' "$RUNNER_TEMP/uniquer-symbols.txt"
+          ar t "$archive" > "$RUNNER_TEMP/uniquer-archive.txt"
+          test "$(grep -xc StorageUniquer.cpp.o "$RUNNER_TEMP/uniquer-archive.txt")" = 1
+          ar rcs "$archive" "$object"
 
       # The runner kernel randomizes mmap with 32 bits, which leaves the
       # sanitizer runtimes no room for their shadow memory.

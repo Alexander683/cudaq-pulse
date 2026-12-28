@@ -111,6 +111,10 @@ META, DOCS, PYTHON, RUST, NATIVE = (
         (["examples/rust/02_two_qubit_cross_resonance.rs"], PYTHON | {"rust": True}),
         (["core/capi/abi/cqp-0.symbols", "core/schema/packed.toml"], RUST),
         (["tests/parity/cases.toml"], PYTHON | {"rust": True}),
+        (["tools/check-full-parity.py"], PYTHON | {"rust": True}),
+        (["tools/check-kernel-language.py"], PYTHON | {"rust": True}),
+        (["tools/check-rust-parity.py"], PYTHON | {"rust": True}),
+        (["tools/gen-rust-builder-oracle.py"], PYTHON | {"rust": True}),
         (["core/capi/lib/Version.cpp"], NATIVE),
         # What the native build reads from those directories is native: the
         # pinned toolchain and its fetcher, the compiled fake of the GPU
@@ -443,7 +447,7 @@ def test_no_compiler_cache_key_is_another_s_prefix():
         elif key == "linux-x86_64-${{ matrix.compiler }}":
             keys |= {f"linux-x86_64-{c}" for c in compilers}
         elif key == "${{ matrix.platform }}-rust":
-            keys.update(("linux-x86_64-rust", "macos-aarch64-rust"))
+            keys |= {f"{p}-rust" for p in platforms}
         else:
             assert "${{" not in key, key
             keys.add(key)
@@ -1080,13 +1084,15 @@ def test_no_test_reads_a_file_that_runs_lint_alone():
     """A file of META runs no test, so no test may read one."""
     names = [name.rstrip("/") for name in _module().META if not name.startswith(".github/")]
     names.remove(".gitignore")
-    readers = {
-        (path.name, name)
-        for path in (_ROOT / "tests").rglob("*.py")
-        if path.name != "test_ci_changes.py"
-        for name in names
-        if re.search(rf"[\"'/]{re.escape(name)}[\"']", path.read_text(encoding="utf-8"))
-    }
+    patterns = {name: re.compile(rf"[\"'/]{re.escape(name)}[\"']") for name in names}
+    readers = set()
+    for path in (_ROOT / "tests").rglob("*.py"):
+        if path.name == "test_ci_changes.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        readers.update(
+            (path.name, name) for name, pattern in patterns.items() if pattern.search(source)
+        )
     assert not readers
 
 

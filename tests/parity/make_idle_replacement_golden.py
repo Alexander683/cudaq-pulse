@@ -6,6 +6,7 @@
 import argparse
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -169,10 +170,19 @@ def sync_cases(system):
                 "windows": [
                     [window.start, window.end, window.result] for window in program.idle_windows
                 ],
+                "display": [window_display(window) for window in program.idle_windows],
                 "pulses": drive_times(program),
             }
         )
     return cases
+
+
+def window_display(window):
+    # The Rust twin uses compile() without retaining source locations.
+    before = window.before
+    if before is not None:
+        before = before.partition(" at line ")[0]
+    return str(replace(window, before=before))
 
 
 def fixture():

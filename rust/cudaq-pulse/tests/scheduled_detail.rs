@@ -229,6 +229,111 @@ fn waits_and_pulses_keep_both_python_branch_arms() {
     assert_eq!((negative.index, negative.start_cycles), (4, Some(32)));
 }
 
+#[test]
+fn runtime_carrier_detail_includes_native_lines_and_probe_acquisitions() {
+    #[kernel]
+    fn probed() {
+        let q = runtime_qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        drive(&mut d, square(16, 0.1)?)?;
+        sync(&mut d, &mut r)?;
+        let measured = probe(&mut r, square(32, 0.05)?)?;
+        let weights = square_complex(16, 1.0, 0.0)?;
+        acquire(measured, weights, 4, &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]])?;
+    }
+
+    let target = target();
+    let compiled = compile(&probed(&target).unwrap(), &CompileOptions::default()).unwrap();
+    for carrier in [1, 2] {
+        let schedule = compiled.lower_placed(&[], &[carrier]).unwrap();
+        let detail = schedule.detail().unwrap();
+        let lines = detail
+            .controller_lines()
+            .map(|(index, line, frequency)| (index, line.role.as_str(), line.qudit, frequency))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [
+                (
+                    0,
+                    "drive",
+                    Some(carrier),
+                    Some(target.qudit_frequencies_hz()[carrier as usize])
+                ),
+                (
+                    1,
+                    "readout",
+                    Some(carrier),
+                    Some(target.readout_frequencies_hz()[carrier as usize])
+                ),
+            ]
+        );
+        assert_eq!(detail.clock_ghz, target.clock_ghz());
+        let [window] = detail.acquisitions.as_slice() else {
+            panic!("unexpected acquisitions: {:?}", detail.acquisitions);
+        };
+        assert_eq!(window.index, 0);
+        assert_eq!(window.offset_cycles, Some(4));
+        assert_eq!(window.window_start_cycles, Some(20));
+        assert_eq!(window.window_cycles, Some(16));
+        assert_eq!(window.levels, [[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]]);
+        assert_eq!(detail.pulses[window.probe].kind, PulseKind::Probe);
+        assert_eq!(detail.pulses[window.probe].line, Some(1));
+        assert!(detail.waveform(window.weights).is_some());
+    }
+}
+
+#[test]
+fn measured_tone_changes_keep_their_python_conditions_and_frequencies() {
+    #[kernel]
+    fn retuned() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        let bit = readout(&mut r, square(32, 0.05)?)?;
+        sync(&mut r, &mut d)?;
+        if bit {
+            drive(&mut d, square(16, 0.1)?)?;
+            set_frequency(d.tone(), 5.01e9)?;
+        } else {
+            drive(&mut d, square(16, 0.1)?)?;
+            set_frequency(d.tone(), 5.02e9)?;
+        }
+    }
+
+    let detail = compile(
+        &retuned(&target()).unwrap(),
+        &CompileOptions {
+            passes: &[],
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap()
+    .detail()
+    .unwrap();
+    let changes = detail
+        .events()
+        .filter_map(|event| match event {
+            DetailEvent::ToneChange(change) => Some(change),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(changes.len(), 2);
+    for (change, arm, frequency) in [(changes[0], true, 5.01e9), (changes[1], false, 5.02e9)] {
+        assert_eq!(change.change, "set_frequency");
+        assert_eq!(change.frequency_hz, Some(frequency));
+        let [condition] = change.conditions.as_slice() else {
+            panic!("unexpected conditions: {:?}", change.conditions);
+        };
+        assert_eq!((condition.branch, condition.arm), (0, arm));
+        assert_eq!(condition.test, "is_set");
+        assert_eq!(condition.readouts, [0]);
+    }
+}
+
 #[derive(Deserialize)]
 struct PulseReference {
     qudit: i64,

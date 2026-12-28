@@ -768,6 +768,54 @@
         "readout_latency_cycles": 0,
         "reference_clock_ghz": null
       },
+      "diagnostic": {
+        "code": "controller_limit",
+        "exceeded": [
+          {
+            "bound": 100.0,
+            "count": 1,
+            "cycle": null,
+            "limit": "max_latency_ns",
+            "line": null,
+            "unit": "ns",
+            "value": 220.0,
+            "where": "estimate"
+          },
+          {
+            "bound": 1,
+            "count": 1,
+            "cycle": null,
+            "limit": "max_calls_per_shot",
+            "line": null,
+            "unit": "calls",
+            "value": 2,
+            "where": "processors[0] of controllers[0] (CheckedBoard)"
+          },
+          {
+            "bound": 127,
+            "count": 1,
+            "cycle": null,
+            "limit": "max_bytes_per_shot",
+            "line": null,
+            "unit": "bytes",
+            "value": 128,
+            "where": "processors[0] of controllers[0] (CheckedBoard)"
+          },
+          {
+            "bound": 1,
+            "count": 1,
+            "cycle": null,
+            "limit": "max_concurrent_calls",
+            "line": null,
+            "unit": "calls",
+            "value": 2,
+            "where": "processors[0] of controllers[0] (CheckedBoard)"
+          }
+        ],
+        "kind": "ControllerLimitError",
+        "location": null,
+        "problems": []
+      },
       "exceeded": [
         {
           "limit": "max_latency_ns",

@@ -23,7 +23,7 @@ const DEFAULT_UNROLL_THRESHOLD: usize = 8;
 /// Record the body produced by the kernel attribute.
 #[inline]
 pub fn record<'a>(
-    name: &str,
+    name: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
 ) -> BuildResult<Kernel<'a>> {
@@ -32,7 +32,7 @@ pub fn record<'a>(
 
 /// Record a kernel with a return value projected from later shots.
 pub fn record_returning<'a, R: KernelReturn>(
-    name: &str,
+    name: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<R>,
 ) -> BuildResult<ReturningKernel<'a, R>> {

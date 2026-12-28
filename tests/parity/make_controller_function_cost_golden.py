@@ -211,12 +211,20 @@ def checked_lowering(system):
             links={"controller": pulse.Link()},
         )
         compiled = pulse.compile(checked_calls, quantum_system=system, control_system=control)
+        diagnostic = None
         try:
             report = compiled.lower(system.qudits[0]).controller_usage
         except ControllerLimitError as error:
             assert name == "rejected"
             report = error.usage
             assert tuple(error.violations) == report.violations
+            diagnostic = {
+                "kind": type(error).__name__,
+                "code": error.code,
+                "location": None if error.location is None else str(error.location),
+                "problems": [str(problem) for problem in error.problems],
+                "exceeded": list(error.exceeded),
+            }
         else:
             assert name == "accepted"
         cost = processor.usage(estimate)
@@ -230,6 +238,8 @@ def checked_lowering(system):
             "op_count": cost.op_count,
             "state_bytes": cost.state_bytes,
         }
+        if diagnostic is not None:
+            cases[name]["diagnostic"] = diagnostic
     return cases
 
 
