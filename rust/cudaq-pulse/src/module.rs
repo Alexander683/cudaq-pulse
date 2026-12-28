@@ -19,6 +19,7 @@ mod readout;
 mod schedule;
 mod sites;
 mod timing;
+mod window;
 
 pub(crate) use control::ControlAttributes;
 pub use detail::{

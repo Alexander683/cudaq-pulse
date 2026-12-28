@@ -12,15 +12,15 @@ use crate::{Error, Scheduled, target::line_carriers};
 
 const LINE_ROLES: [(&str, &str); 2] = [("drive", "drive_lines"), ("readout", "readout_lines")];
 
-struct PhysicalLine<'a> {
-    role: &'a str,
-    index: usize,
+pub(super) struct PhysicalLine<'a> {
+    pub(super) role: &'a str,
+    pub(super) index: usize,
     record: &'a Value,
-    limit: u64,
+    pub(super) limit: u64,
 }
 
 impl PhysicalLine<'_> {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         let role = self.role;
         if let Some(name) = self.record["name"].as_str() {
             return format!("{role} line {}", PythonString(name));
@@ -35,14 +35,12 @@ impl PhysicalLine<'_> {
     }
 }
 
-fn physical_limit<'a>(line: &'a FlatLine, limits: &'a Value) -> Option<PhysicalLine<'a>> {
-    let &(_, field) = LINE_ROLES.iter().find(|(role, _)| *role == line.role)?;
-    let carrier = line
-        .qudits
-        .as_deref()
-        .and_then(|qudits| qudits.first())
-        .copied()
-        .unwrap_or(line.qudit);
+pub(super) fn physical_limit<'a>(
+    role: &'a str,
+    carrier: i64,
+    limits: &'a Value,
+) -> Option<PhysicalLine<'a>> {
+    let &(_, field) = LINE_ROLES.iter().find(|(name, _)| *name == role)?;
     let (index, record) = limits[field]
         .as_array()?
         .iter()
@@ -51,12 +49,24 @@ fn physical_limit<'a>(line: &'a FlatLine, limits: &'a Value) -> Option<PhysicalL
         .min_by_key(|(_, item)| item["name"].is_string())?;
     let limit = record["max_instructions"]
         .as_u64()
-        .or_else(|| limits["max_line_instructions"][line.role.as_str()].as_u64())?;
+        .or_else(|| limits["max_line_instructions"][role].as_u64())?;
+    if limit == 0 {
+        return None;
+    }
     Some(PhysicalLine {
-        role: &line.role,
+        role,
         index,
         record,
         limit,
+    })
+}
+
+pub(super) fn has_instruction_limits(limits: &Value) -> bool {
+    LINE_ROLES.into_iter().any(|(role, field)| {
+        limits["max_line_instructions"][role].is_u64()
+            || limits[field]
+                .as_array()
+                .is_some_and(|lines| lines.iter().any(|line| line["max_instructions"].is_u64()))
     })
 }
 
@@ -77,13 +87,7 @@ pub(super) fn check(
         )));
     };
     let limits = &row["limits"];
-    let stated = LINE_ROLES.into_iter().any(|(role, field)| {
-        limits["max_line_instructions"][role].is_u64()
-            || limits[field]
-                .as_array()
-                .is_some_and(|lines| lines.iter().any(|line| line["max_instructions"].is_u64()))
-    });
-    if !stated {
+    if !has_instruction_limits(limits) {
         return Ok(());
     }
     let partition = (controllers.len() > 1).then_some(controller);
@@ -98,7 +102,15 @@ pub(super) fn check(
     let limited = program
         .lines
         .iter()
-        .filter_map(|line| Some((line.line, physical_limit(line, limits)?)))
+        .filter_map(|line: &FlatLine| {
+            let carrier = line
+                .qudits
+                .as_deref()
+                .and_then(|qudits| qudits.first())
+                .copied()
+                .unwrap_or(line.qudit);
+            Some((line.line, physical_limit(&line.role, carrier, limits)?))
+        })
         .collect::<Vec<_>>();
     if limited.is_empty() {
         return Ok(());

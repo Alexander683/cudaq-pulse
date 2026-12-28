@@ -28,6 +28,7 @@ mod idle;
 mod load;
 mod schedule_usage;
 mod shot;
+mod split;
 mod static_cache;
 
 pub use clocks::{ClockPlan, ClockPlanError, ControllerClock};
@@ -925,13 +926,15 @@ impl Scheduled {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ScheduleTarget {
     target: Target,
     link_names: BTreeMap<i64, String>,
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
     program_qudits: ProgramQudits,
+    split_programs: Option<Arc<split::ProgramSplit>>,
+    has_instruction_limits: bool,
 }
 
 impl ScheduleTarget {
@@ -953,6 +956,8 @@ impl ScheduleTarget {
             random_indices,
             timing_break_sources,
             program_qudits,
+            split_programs: None,
+            has_instruction_limits: split::has_limits(target.export_control_system()),
         })
     }
 }
@@ -1432,7 +1437,7 @@ impl CompiledKernel {
         controller: usize,
         backend: &B,
     ) -> Result<Scheduled, CompileError> {
-        let mut scheduled = self.lower_placed(arguments, carriers)?;
+        let mut scheduled = self.lower_placed_unchecked(arguments, carriers)?;
         if let Some(source) = &self.state.backend_timing_source {
             scheduled = backend_readiness::settle(scheduled, controller, backend, || {
                 self.prepare_backend_timing_source(source, arguments, carriers)
@@ -1516,6 +1521,18 @@ impl CompiledKernel {
     /// arguments and schedule the call. Each slot must use a distinct carrier.
     /// Repeated calls reuse the native module.
     pub fn lower_placed(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+    ) -> Result<Scheduled, CompileError> {
+        let scheduled = self.lower_placed_unchecked(arguments, carriers)?;
+        if self.state.check_program_limits && scheduled.target.has_instruction_limits {
+            return Ok(scheduled.apply_instruction_limits()?);
+        }
+        Ok(scheduled)
+    }
+
+    fn lower_placed_unchecked(
         &self,
         arguments: &[Argument],
         carriers: &[i64],
