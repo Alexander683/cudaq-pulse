@@ -578,6 +578,8 @@ pub struct IdleWindow {
 enum WindowRefusal {
     ReadoutDuration(i64),
     HeldReadout,
+    UnusedReadout(&'static str),
+    ControllerLimit,
     BusyLine {
         start: i64,
         end: i64,
@@ -605,8 +607,8 @@ impl IdleWindow {
 
     /// Report the fill kernel or the reason the window was left alone.
     ///
-    /// A missing readout line and rejections while placing an otherwise
-    /// feasible readout fill use Rust's general readout refusal descriptions.
+    /// An unavailable readout line receives a general description when
+    /// the schedule has no authored fetch information.
     pub fn result(&self) -> String {
         let fill = self.fill_name.unwrap_or("idle fill");
         match self.status {
@@ -643,13 +645,23 @@ impl IdleWindow {
                      window begins (a sync of the kernel holds it, the qudit's own readout, or the \
                      time the controller takes to act on one)"
                 ),
+                Some(WindowRefusal::UnusedReadout(kernel)) => format!(
+                    "left alone: {fill}() uses a line that {kernel}() fetches and never uses, so \
+                     the program without the fill does not have it (a sync of that line with the \
+                     qudit's drive line in the kernel, before the window, is enough)"
+                ),
                 _ => format!(
                     "left alone: {fill}() uses a readout line that is unavailable in the window"
                 ),
             },
-            IdleWindowStatus::ResetRefused => format!(
-                "left alone: {fill}() would change authored timing or violate a controller limit"
-            ),
+            IdleWindowStatus::ResetRefused => match self.refusal {
+                Some(WindowRefusal::ControllerLimit) => format!(
+                    "left alone: with {fill}() written in, the program does not fit the control system"
+                ),
+                _ => format!(
+                    "left alone: {fill}() would change authored timing or violate a controller limit"
+                ),
+            },
             IdleWindowStatus::OtherCarrierBusy(carrier) => match self.refusal {
                 Some(WindowRefusal::BusyLine {
                     start,
@@ -857,6 +869,7 @@ struct RecordedFill {
     sites: usize,
     pulses: usize,
     readout: bool,
+    checked_readout_host: Option<&'static str>,
     coupling_pair: Option<[i64; 2]>,
     other_qudits: BTreeSet<i64>,
     readout_qudits: BTreeSet<i64>,
@@ -1078,8 +1091,12 @@ impl Scheduled {
                         )
                     }) {
                         window.status = IdleWindowStatus::ReadoutUnavailable;
-                        if qudit == interval.qudit && readout_syncs.contains_key(&qudit) {
-                            window.refusal = Some(WindowRefusal::HeldReadout);
+                        if readout_syncs.contains_key(&qudit) {
+                            if qudit == interval.qudit {
+                                window.refusal = Some(WindowRefusal::HeldReadout);
+                            }
+                        } else if let Some(kernel) = fill.checked_readout_host {
+                            window.refusal = Some(WindowRefusal::UnusedReadout(kernel));
                         }
                     } else if let Err(carrier) = claim_fill_lines(
                         windows.len(),
@@ -1142,6 +1159,11 @@ impl Scheduled {
                         Err(error) if reading_fill_refused(&error) => {
                             accepted.pop();
                             windows[*index].status = IdleWindowStatus::ResetRefused;
+                            if matches!(&error, IdleReplacementError::Native(error)
+                                if error.kind() == ErrorKind::ControllerLimit)
+                            {
+                                windows[*index].refusal = Some(WindowRefusal::ControllerLimit);
+                            }
                             windows[*index].fill_start_cycles = None;
                             windows[*index].colour = None;
                         }
@@ -1541,9 +1563,12 @@ fn record(
                 .line
                 .is_some_and(|line| tree.lines[line].role == SiteLineRole::Readout)
     });
-    if reads_out && let Some(fetches) = fetches {
+    let checked_readout_host = if reads_out && let Some(fetches) = fetches {
         fetches.validate(&kernel)?;
-    }
+        Some(fetches.host.kernel)
+    } else {
+        None
+    };
     // The submit may begin at the end of a reading fill's physical window.
     let fill_duration = if reads_out {
         tree.sites.iter().try_fold(0, |end, site| {
@@ -1696,6 +1721,7 @@ fn record(
         sites,
         pulses: drives + readouts,
         readout: reads_out,
+        checked_readout_host,
         coupling_pair,
         other_qudits: carriers,
         readout_qudits,

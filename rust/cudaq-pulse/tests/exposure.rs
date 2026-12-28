@@ -478,8 +478,28 @@ struct ActiveResetReference {
     filled_window: ActiveResetWindow,
     short_window: ActiveResetWindow,
     busy_readout_window: ActiveResetWindow,
+    authored_readout: AuthoredReadoutReference,
+    controller_budget: ControllerBudgetReference,
     pulses: Vec<(String, i64, i64, i64)>,
     branches: Vec<(Vec<i64>, f64)>,
+}
+
+#[derive(Deserialize)]
+struct AuthoredReadoutReference {
+    errors: BTreeMap<String, IdleFetchError>,
+    unused: ActiveResetWindow,
+}
+
+#[derive(Deserialize)]
+struct IdleFetchError {
+    code: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct ControllerBudgetReference {
+    system: serde_json::Value,
+    window: ActiveResetWindow,
 }
 
 #[derive(Deserialize)]
@@ -492,11 +512,15 @@ struct ActiveResetWindow {
 }
 
 impl ActiveResetWindow {
-    fn assert_matches(&self, window: &IdleWindow) {
+    fn assert_placement(&self, window: &IdleWindow) {
         assert_eq!(window.interval.qudit, self.qudit);
         assert_eq!(window.interval.start_cycles, self.start_cycles);
         assert_eq!(window.interval.end_cycles, self.end_cycles);
         assert_eq!(window.status == IdleWindowStatus::Filled, self.filled);
+    }
+
+    fn assert_matches(&self, window: &IdleWindow) {
+        self.assert_placement(window);
         assert_eq!(window.result(), self.result);
     }
 }
@@ -671,6 +695,7 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
 
 #[test]
 fn authored_idle_fetch_diagnostics_distinguish_absent_late_and_unused_lines() {
+    let expected = active_reset_reference().authored_readout;
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -686,8 +711,8 @@ fn authored_idle_fetch_diagnostics_distinguish_absent_late_and_unused_lines() {
         fill: Some(&active_reset),
         ..Default::default()
     };
-    for (early, late) in [(false, false), (false, true)] {
-        let kernel = reset_host_authored_fetch(&target, early, late).unwrap();
+    for (late, case) in [(false, "absent"), (true, "late")] {
+        let kernel = reset_host_authored_fetch(&target, false, late).unwrap();
         let plain = compile_for_idle(&kernel, &options)
             .unwrap()
             .lower_placed(&[], &[0, 1])
@@ -696,12 +721,12 @@ fn authored_idle_fetch_diagnostics_distinguish_absent_late_and_unused_lines() {
             panic!("expected an authored readout fetch error, late = {late}");
         };
         assert_eq!(error.kind(), ErrorKind::Compilation);
-        assert_eq!(error.error_code(), Some(ErrorCode::UnsupportedConstruct));
+        assert_eq!(
+            error.error_code().map(ErrorCode::as_str),
+            Some(expected.errors[case].code.as_str())
+        );
         assert!(error.location().is_some());
-        assert!(error.to_string().starts_with(
-            "idle replacement: fill active_reset() fetches a readout line the kernel does not hold \
-             (fetch the qudit's readout line in the kernel, before the window)"
-        ));
+        assert_eq!(error.to_string(), expected.errors[case].message);
     }
 
     let kernel = reset_host_authored_fetch(&target, true, false).unwrap();
@@ -713,9 +738,57 @@ fn authored_idle_fetch_diagnostics_distinguish_absent_late_and_unused_lines() {
     let [window] = outcome.windows.as_slice() else {
         panic!("expected one unfilled idle window");
     };
+    expected.unused.assert_matches(window);
     assert_eq!(window.status, IdleWindowStatus::ReadoutUnavailable);
     assert_eq!(window.fill_start_cycles, None);
     assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
+}
+
+#[test]
+fn reading_idle_fill_reports_the_controller_pulse_budget_refusal() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let expected = active_reset_reference().controller_budget;
+    let target = QuantumSystem::from_dict(&expected.system)
+        .unwrap()
+        .target()
+        .unwrap();
+    let kernel = reset_host(&target, 2000, true, false).unwrap();
+    let plain = compile_for_idle(
+        &kernel,
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let outcome = plain
+        .replace_idle(
+            &target,
+            &IdleReplacement {
+                threshold_cycles: 100,
+                qudits: Some(&[0]),
+                align: IdleAlign::Start,
+                fill: Some(&active_reset),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected one refused reading fill");
+    };
+    expected.window.assert_placement(window);
+    assert_eq!(window.status, IdleWindowStatus::ResetRefused);
+    assert_eq!(window.fill_start_cycles, None);
+    assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
+    let reason = "the program does not fit the control system";
+    assert!(expected.window.result.ends_with(reason));
+    assert_eq!(
+        window.result(),
+        format!("left alone: with active_reset() written in, {reason}")
+    );
 }
 
 #[derive(Deserialize)]
