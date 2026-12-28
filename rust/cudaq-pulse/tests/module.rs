@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::{BuildInputs, Context, Error, ErrorCode, IrLevel, Module, ReadOptions};
+use std::sync::Barrier;
+
+use cudaq_pulse::{
+    BuildInputs, Context, Error, ErrorCode, IrLevel, Module, ReadOptions, ScheduleOptions,
+};
 use cudaq_pulse_sys as sys;
 use serde_json::Value;
 
@@ -69,6 +73,35 @@ fn frequency_table(table: &Value) -> Vec<f64> {
         .iter()
         .map(|value| value.as_f64().unwrap())
         .collect()
+}
+
+#[test]
+fn shared_context_builds_on_both_threads_and_returns_owned_modules() {
+    let context = Context::acquire().unwrap();
+    let start = Barrier::new(2);
+    let options = ScheduleOptions {
+        max_drives: 4,
+        max_readouts: 2,
+        ..ScheduleOptions::default()
+    };
+    let run = || {
+        start.wait();
+        let module = context.build(&[], &BuildInputs::new(2.0, 0, &[])).unwrap();
+        module.schedule(&options).unwrap();
+        module
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(run);
+        let second = scope.spawn(run);
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    drop(context);
+    assert_eq!(first.duration_cycles().unwrap(), 0);
+    assert_eq!(second.duration_cycles().unwrap(), 0);
+    assert_eq!(
+        first.print(IrLevel::Pulse).unwrap(),
+        second.print(IrLevel::Pulse).unwrap()
+    );
 }
 
 #[test]

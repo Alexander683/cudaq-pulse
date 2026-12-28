@@ -4,8 +4,10 @@
 """Capture Python idle replacement schedules and tutorial crosstalk."""
 
 import argparse
+import difflib
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -74,6 +76,55 @@ def wait_only(qudit, window):
     wait(get_drive_line(qudit), window)
 
 
+@pulse.kernel
+def two_lines(first, second):
+    a, b = get_drive_line(first), get_drive_line(second)
+    drive(a, square(40, 0.1))
+    drive(b, square(400, 0.1))
+    sync(a, b)
+    drive(a, square(40, 0.1))
+
+
+@pulse.kernel
+def pi(qudit, window):
+    drive(get_drive_line(qudit), gaussian(40, 0.2, 10))
+
+
+def drive_lane_cases():
+    from cudaq_pulse._target import export
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    from tests._handles import ladder_target
+
+    box = pulse.Controller(
+        drive_lines=[DriveLine(q) for q in range(2)],
+        readout_lines=[ReadoutLine(q) for q in range(2)],
+    )
+    cases = []
+    for lanes in (1, 2):
+        system = ladder_target(
+            2, control_system=pulse.ControlSystem(controllers=[box], max_concurrent_drives=lanes)
+        )
+        compiled = pulse.compile(two_lines, schedule="alap_rcp", quantum_system=system)
+        plain = compiled.lower(*system.qudits)
+        rule = pulse.IdleReplacement(pi, threshold=100, leading=True)
+        program = compiled.replace_idle(rule).lower(*system.qudits)
+        cases.append(
+            {
+                "lanes": lanes,
+                "target": export(system),
+                "windows": [
+                    [window.qudit, window.start, window.end, window.filled, window.result]
+                    for window in program.idle_windows
+                ],
+                "plain_pulses": drive_times(plain),
+                "pulses": drive_times(program),
+                "duration_cycles": round(float(program.duration) * system.clock_ghz),
+            }
+        )
+    return cases
+
+
 def drive_times(program):
     return sorted(
         (event.qudit, event.start_cycles, event.duration_cycles)
@@ -125,7 +176,7 @@ def shared_gap_cases(system):
                 "busy_neighbour": busy,
                 "competing_fill": competing,
                 "windows": [
-                    [window.qudit, window.start, window.end, window.filled]
+                    [window.qudit, window.start, window.end, window.filled, window.result]
                     for window in program.idle_windows
                 ],
                 "pulses": drive_times(program),
@@ -169,10 +220,19 @@ def sync_cases(system):
                 "windows": [
                     [window.start, window.end, window.result] for window in program.idle_windows
                 ],
+                "display": [window_display(window) for window in program.idle_windows],
                 "pulses": drive_times(program),
             }
         )
     return cases
+
+
+def window_display(window):
+    # The Rust twin uses compile() without retaining source locations.
+    before = window.before
+    if before is not None:
+        before = before.partition(" at line ")[0]
+    return str(replace(window, before=before))
 
 
 def fixture():
@@ -249,7 +309,35 @@ def fixture():
         "rule_batches": rule_batches(system),
         "shared_gap_cases": shared_gap_cases(system),
         "sync_cases": sync_cases(system),
+        "drive_lane_cases": drive_lane_cases(),
     }
+
+
+def check_reference(actual, expected):
+    """Check exact authored data and schedules, allowing computed roundoff."""
+    for observed, recorded in zip(actual["frequency_hz"], expected["frequency_hz"], strict=True):
+        if not math.isclose(observed, recorded, rel_tol=1e-12, abs_tol=1e-12):
+            raise ValueError(f"carrier frequency {observed} differs from {recorded}")
+    del actual["frequency_hz"], expected["frequency_hz"]
+    observed = actual["resonator"].pop()
+    recorded = expected["resonator"].pop()
+    if not math.isclose(observed, recorded, rel_tol=1e-12, abs_tol=1e-12):
+        raise ValueError(f"readout photon number {observed} differs from {recorded}")
+    for got, want in zip(actual["counts"], expected["counts"], strict=True):
+        phase, reference = got.pop("phase_degrees"), want.pop("phase_degrees")
+        if not math.isclose(phase, reference, rel_tol=0.0, abs_tol=1e-8):
+            raise ValueError(f"idle replacement phase {phase} differs from {reference}")
+        for case, saved in zip(got["cases"], want["cases"], strict=True):
+            population, reference = case.pop("excited"), saved.pop("excited")
+            if not math.isclose(population, reference, rel_tol=0.0, abs_tol=1e-10):
+                raise ValueError(f"excited population {population} differs from {reference}")
+    observed = json.dumps(actual, sort_keys=True, indent=2)
+    recorded = json.dumps(expected, sort_keys=True, indent=2)
+    if observed != recorded:
+        diff = difflib.unified_diff(
+            recorded.splitlines(), observed.splitlines(), fromfile=GOLDEN.name, tofile="Python"
+        )
+        raise ValueError("\n".join(diff))
 
 
 if __name__ == "__main__":
@@ -258,7 +346,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     output = json.dumps(fixture(), sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
     if args.check:
-        if GOLDEN.read_text() != output:
-            raise SystemExit(f"{GOLDEN.name} differs from the Python idle replacement tutorial")
+        try:
+            check_reference(json.loads(output), json.loads(GOLDEN.read_bytes()))
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     else:
         GOLDEN.write_text(output)
