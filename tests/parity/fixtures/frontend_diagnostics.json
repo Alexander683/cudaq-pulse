@@ -32,6 +32,18 @@
       "message_template": "The cudaq-pulse GPU runtime ({path}) loaded, but CUDA reports no usable device: cudaGetDeviceCount returned error 35 (mock CUDA failure). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES."
     }
   ],
+  "emulation_host_failures": [
+    {
+      "status": 4,
+      "kind": "ExecutionError",
+      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 4 (0 means success); see the handler's log"
+    },
+    {
+      "status": 5,
+      "kind": "ExecutionError",
+      "exact_message": "classical function 'decode__1' failed on its host: request 0 was answered with status 5 (0 means success); see the handler's log"
+    }
+  ],
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,

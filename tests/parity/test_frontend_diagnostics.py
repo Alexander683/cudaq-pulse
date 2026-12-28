@@ -319,6 +319,28 @@ def test_unconfigured_process_system_diagnostic(monkeypatch):
     assert list(error.problems) == expected["problems"]
 
 
+@pytest.mark.parametrize(
+    "expected", EXPECTED["emulation_host_failures"], ids=lambda case: str(case["status"])
+)
+def test_emulation_host_failure_diagnostic(expected):
+    from cudaq_pulse.classical import emulation
+
+    from tests.classical.test_emulation import _Status, decode, feedback
+
+    system = pulse.quantum_system("transmon_surface17")
+    lowered = pulse.compile(feedback).lower(system.qudits[0])
+    inner = emulation.InProcess(lowered.classical, {"decode": decode.implementation})
+    channel = _Status(inner, {"decode__1"}, expected["status"])
+
+    with pytest.raises(pulse.ExecutionError) as raised:
+        emulation.emulate(lowered, channel=channel, service_time="none", seed=1)
+
+    error = raised.value
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) is None
+    assert str(error) == expected["exact_message"]
+
+
 @pytest.mark.level0
 def test_idle_active_reset_diagnostics_match_python():
     fixture = Path(__file__).with_name("idle_active_reset.json")

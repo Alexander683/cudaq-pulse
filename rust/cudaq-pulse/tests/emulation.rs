@@ -576,6 +576,54 @@ fn blocking_replies_and_discarded_answers_match_python() {
 }
 
 #[test]
+fn failed_host_response_diagnostic_matches_python() {
+    struct FailingChannel(i32);
+
+    impl Channel for FailingChannel {
+        fn call(
+            &mut self,
+            function: &ManifestFunction,
+            _schema: &Schema,
+            request: &[u8],
+            _history: &[CallTrace],
+        ) -> Result<ChannelReply, Error> {
+            let packet = Request::decode(request, Some(function.dispatch_key))?;
+            Ok(ChannelReply {
+                bytes: Response {
+                    status: self.0,
+                    request_id: packet.request_id,
+                    timestamp: packet.timestamp,
+                    payload: &[],
+                }
+                .encode()?,
+                service_ns: 0.0,
+            })
+        }
+    }
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let program = decoded_feed_forward(&oracle().decoder);
+    for case in fixture["emulation_host_failures"].as_array().unwrap() {
+        assert_eq!(case["kind"], "ExecutionError");
+        let status = i32::try_from(case["status"].as_i64().unwrap()).unwrap();
+        let error = emulate_with(
+            &program,
+            &EmulationOptions::default(),
+            &mut FailingChannel(status),
+            &mut NumpyEmulationRandom::from_seed(1),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::ClassicalHostFailure { .. }));
+        assert_eq!(error.kind(), ErrorKind::Execution);
+        assert_eq!(error.error_code(), None);
+        assert_eq!(error.to_string(), case["exact_message"]);
+    }
+}
+
+#[test]
 fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
     let target = Target::from_json(oracle().wait.target.to_string()).unwrap();
     let return_not_ready = |_: &[Value]| Err(Error::ClassicalNotReady);
