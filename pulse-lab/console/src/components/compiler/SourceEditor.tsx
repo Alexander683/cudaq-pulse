@@ -6,6 +6,7 @@ import type { SourceLanguage } from "../../stores/compilerStore";
 import type { editor } from "monaco-editor";
 import { monacoLanguage, registerMlir } from "./mlirLanguage";
 import { browserRuntime } from "../../pulse/runtimeMode";
+import { monacoThemeFor } from "../../pulse/monacoTheme";
 
 export type SourceJump = { line: number; sequence: number };
 
@@ -134,7 +135,7 @@ const SourceEditor = ({
               onChange={(next) => { if (!isReadOnly && !synchronizing.current) onEdit(next ?? ""); }}
               beforeMount={registerMlir}
               onMount={handleEditorMount}
-              theme={theme === "nvidia-light" ? "vs" : "vs-dark"}
+              theme={monacoThemeFor(theme)}
               options={{
                 ariaLabel: "Pulse source editor",
                 readOnly: isReadOnly,
@@ -194,7 +195,7 @@ export function GateSourceEditor({ toggle, expanded, fontSize }: { toggle: () =>
       <div className="min-h-0 flex-1">
         <Editor height="100%" path="gate-scratchpad" language={language} beforeMount={registerMlir}
           value={synced ? generated : draft} onChange={(value) => { if (!synced) editDraft(value ?? ""); }}
-          theme={theme === "nvidia-light" ? "vs" : "vs-dark"}
+          theme={monacoThemeFor(theme)}
           options={{ automaticLayout: true, ariaLabel: "Gate source scratchpad", readOnly: synced, fontSize, lineHeight: 1.5, minimap: { enabled: false }, scrollBeyondLastLine: false }} />
       </div>
     </div>

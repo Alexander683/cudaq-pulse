@@ -5,7 +5,9 @@ import { useExperimentStore } from "../../stores/experimentStore";
 import { rpc, scopedUrl } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import { registerMlir } from "./mlirLanguage";
+import { monacoThemeFor } from "../../pulse/monacoTheme";
 import { describeError, type Result, type Run } from "./pulseCompiler";
+import ScheduleGantt, { linkLines } from "./gantt/ScheduleGantt";
 
 const FILTER_KEYS: Array<{ key: keyof OutputFilters; label: string }> = [
   { key: "comments", label: "Comments" },
@@ -155,6 +157,10 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [selectedLine, setSelectedLine] = useState(1);
   const [copyState, setCopyState] = useState("");
+  const [linked, setLinked] = useState<number | null>(null);
+  const editorRef = useRef<Parameters<OnMount>[0]>();
+  const monacoRef = useRef<Parameters<OnMount>[1]>();
+  const decorations = useRef<string[]>([]);
   const run = result?.run;
   const routine = run?.recipe?.routine;
   const python = routine?.kind === "python" || (routine?.kind === "visual" && routine.options?.language === "python");
@@ -212,6 +218,10 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
   const visible = useMemo(() => filteredLines(actualLines, filters, selected?.language ?? ""), [actualLines, filters, selected]);
   const plain = useMemo(() => actualLines.map(({ text }) => text).join("\n"), [actualLines]);
   const display = useMemo(() => visible.map(({ text }) => text).join("\n"), [visible]);
+  const events = useMemo(() => run?.schedule?.events ?? run?.schedule?.instructions ?? [], [run]);
+  const links = useMemo(() => linkLines(events, visible.map(({ text }) => text), selected?.name === TRACE), [events, visible, selected]);
+  const lineLinks = useRef(links);
+  lineLinks.current = links;
 
   useEffect(() => {
     onMappedLines(currentSource ? [...new Set(visible.flatMap(({ source: loc }) => loc?.path === source ? [loc.line] : []))] : []);
@@ -224,11 +234,30 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
   const jump = useRef(onOpen);
   jump.current = onOpen;
   const handleEditorMount: OnMount = useCallback((editor, monaco) => {
+    editorRef.current = editor;
+    monacoRef.current = monaco;
+    editor.onMouseMove(({ target }) => {
+      const event = target.position ? lineLinks.current.toEvent.get(target.position.lineNumber) : undefined;
+      setLinked(current => current === (event ?? null) ? current : event ?? null);
+    });
+    editor.onMouseLeave(() => setLinked(null));
     editor.onDidChangeCursorPosition((event) => setSelectedLine(event.position.lineNumber));
     editor.onMouseDown(({ target }) => {
       if (target.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS && target.position) jump.current(target.position.lineNumber);
     });
   }, []);
+
+  const lineForLink = linked === null ? undefined : links.toLine.get(linked);
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    decorations.current = editor.deltaDecorations(decorations.current, lineForLink === undefined ? [] : [{
+      range: new monaco.Range(lineForLink, 1, lineForLink, 1),
+      options: { isWholeLine: true, className: "pl-mlir-link", linesDecorationsClassName: "pl-mlir-link-gutter" },
+    }]);
+    if (lineForLink !== undefined) editor.revealLineInCenterIfOutsideViewport(lineForLink);
+  }, [lineForLink, display]);
 
   const message = notice ? `Compilation error:\n\n${notice}` : assetError ||
     (artifact && artifact.encoding !== "utf-8" ? `Download this recorded artifact (${artifact.size ?? 0} bytes).`
@@ -271,6 +300,13 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
           {diagnostics.map((message, index) => <pre key={index} className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-amber-500">{describeError(message)}</pre>)}
         </div>
       )}
+      {run && !notice && <ScheduleGantt events={events} linked={linked} onLink={setLinked} onPick={(index) => {
+        const line = links.toLine.get(index);
+        if (line === undefined) return;
+        setSelectedLine(line);
+        editorRef.current?.setPosition({ lineNumber: line, column: 1 });
+        editorRef.current?.revealLineInCenter(line);
+      }} />}
       <div className="min-h-0 flex-1">
         <Editor
           height="100%"
@@ -278,7 +314,7 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
           language={message ? "plaintext" : selected?.language ?? "plaintext"}
           beforeMount={registerMlir}
           onMount={handleEditorMount}
-          theme={theme === "nvidia-light" ? "vs" : "vs-dark"}
+          theme={monacoThemeFor(theme)}
           options={{
             ariaLabel: "Recorded compiler output",
             readOnly: true,
