@@ -558,6 +558,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuditHandle::system;
     let _ = cudaq_pulse::system::Readout::frequency;
     let _ = cudaq_pulse::system::RegisterCompileError::NoQudits;
+    let _ = cudaq_pulse::system::RegisterCompileError::problems;
     let _ = cudaq_pulse::system::SystemError::Definition;
     let _ = cudaq_pulse::system::SystemError::InvalidType;
     let _ = cudaq_pulse::system::SystemError::NoProcessSystem;

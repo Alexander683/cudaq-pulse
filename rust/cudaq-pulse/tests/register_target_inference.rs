@@ -14,7 +14,7 @@ use cudaq_pulse::{
     Schedule, Target, compile, kernel,
     system::{QuantumSystem, QuditHandle, Register, RegisterCompileError},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[kernel]
 fn pair(first_cycles: i64) -> BuildResult<()> {
@@ -106,6 +106,37 @@ fn captured_handles_infer_one_system_and_reject_mixed_targets()
         ))
     ));
     Ok(())
+}
+
+#[test]
+fn missing_register_target_problem_metadata_matches_python() {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &oracle["inferred_system_missing"];
+    let Err(error) = Register::from_qudits([]) else {
+        panic!("target inference needs a qudit");
+    };
+    assert!(matches!(error, RegisterCompileError::NoQudits));
+    assert_eq!(expected["kind"], "NoQuantumSystemError");
+    assert_eq!(
+        error.problems().len(),
+        expected["problems"].as_array().unwrap().len()
+    );
+
+    let Err(error) = QuantumSystem::from_dict(&json!({
+        "name": "transmon_surface17",
+        "layout": [999],
+    })) else {
+        panic!("an out-of-range carrier must report a target problem");
+    };
+    let problems = error.problems().to_vec();
+    assert!(!problems.is_empty());
+    assert_eq!(
+        RegisterCompileError::Target(error).problems(),
+        problems.as_slice()
+    );
 }
 
 #[test]

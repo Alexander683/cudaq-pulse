@@ -6,7 +6,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use super::{Frequency, QuantumSystem, Register, SystemError};
+use super::{Frequency, Problem, QuantumSystem, Register, SystemError};
 use crate::{
     Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Gate,
     GateCalibration, Kernel, Scheduled, Target, compile,
@@ -150,6 +150,17 @@ pub enum RegisterCompileError {
     TargetMismatch,
     /// The kernel could not be compiled with this register's placement.
     Compile(CompileError),
+}
+
+impl RegisterCompileError {
+    /// Return validation problems from deriving the register's target.
+    #[doc = include_str!("../python_links/system/RegisterCompileError/problems.md")]
+    pub fn problems(&self) -> &[Problem] {
+        match self {
+            Self::Target(error) => error.problems(),
+            _ => &[],
+        }
+    }
 }
 
 impl fmt::Display for RegisterCompileError {

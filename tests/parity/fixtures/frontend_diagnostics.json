@@ -160,7 +160,9 @@
   "unknown_system_name": {
     "kind": "UnknownQuantumSystemError",
     "code": null,
-    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are "
+    "message": "no registered quantum system 'transmon_17'; did you mean 'transmon_surface17'? the registered names are ",
+    "location": null,
+    "problems": []
   },
   "record_negative_duration": {
     "kind": "CompilationError",
