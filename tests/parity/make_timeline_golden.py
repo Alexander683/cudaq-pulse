@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 import cudaq_pulse as pulse
 import matplotlib
 from cudaq_pulse._target import export
+from cudaq_pulse.controller import DriveLine
 from matplotlib import colors
 
 matplotlib.use("Agg")
@@ -31,6 +32,12 @@ def two_lines(q0, q1):
     drive(d1, gaussian(40, 0.1, 10.0))
     sync(d0, r0)
     readout(r0, square(100, 0.05))
+
+
+@pulse.kernel
+def named_line(qudit):
+    line = get_drive_line(qudit, line="auxiliary")
+    drive(line, square(40, 0.1))
 
 
 @pulse.classical(link="decoder", max_latency_ns=60)
@@ -110,6 +117,12 @@ def fixture():
     linked = pulse.compile(
         decode_and_drive, quantum_system=system, control_system=links, schedule="asap"
     ).lower(system.qudits[3])
+    named_control = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[DriveLine(3, name="auxiliary")])]
+    )
+    named = pulse.compile(
+        named_line, quantum_system=system, control_system=named_control, schedule="asap"
+    ).lower(system.qudits[3])
     figure = lowered.timeline(figsize=(7.5, 3.25), title="Timing <demo> & feedback")
     try:
         size = figure.get_size_inches().tolist()
@@ -128,6 +141,8 @@ def fixture():
         "saved_size_inches": saved_size,
         "linked": snapshot(linked),
         "linked_control": export(system, links)["control_system"],
+        "named": snapshot(named),
+        "named_control": export(system, named_control)["control_system"],
         "events": snapshot(list(lowered.schedule)),
         "links": snapshot(link_events),
         "link_events": raw,

@@ -164,8 +164,9 @@ pub use cudaq_pulse::units::RoundDirection as Symbol157;
 pub use cudaq_pulse::units::S as Symbol158;
 pub use cudaq_pulse::units::Time as Symbol159;
 pub use cudaq_pulse::units::US as Symbol160;
-pub use cudaq_pulse::wire as Symbol161;
-pub use cudaq_pulse::wire::dispatch_key as Symbol162;
+pub use cudaq_pulse::viz as Symbol161;
+pub use cudaq_pulse::wire as Symbol162;
+pub use cudaq_pulse::wire::dispatch_key as Symbol163;
 
 #[test]
 fn parity_value_symbols() {

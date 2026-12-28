@@ -331,6 +331,7 @@ pub mod simulation;
 pub mod system;
 mod target;
 pub mod units;
+#[doc = include_str!("python_links/viz.md")]
 pub mod viz;
 #[doc = include_str!("python_links/wire.md")]
 pub mod wire;
