@@ -161,6 +161,9 @@ pub const DEFAULT_PASSES: &[Pass] = &[
 pub struct CompileOptions<'a> {
     /// Policy the native scheduler uses to place operations.
     pub schedule: Schedule,
+    /// Schedule all nested blocks with their caller. Blocks with a declared
+    /// duration limit must keep their own policy.
+    pub flatten_schedules: bool,
     /// Passes to apply, in pipeline order.
     pub passes: &'a [Pass],
     /// Select kinds to hold for the controller when the target can evaluate them.
@@ -176,6 +179,7 @@ impl Default for CompileOptions<'_> {
     fn default() -> Self {
         Self {
             schedule: Schedule::default(),
+            flatten_schedules: false,
             passes: DEFAULT_PASSES,
             runtime_selects: &["amplitude", "phase", "frequency"],
             check_program_limits: true,
@@ -210,6 +214,13 @@ pub enum CompileError {
         message: String,
         /// The operation's location in the recorded Rust kernel.
         location: &'static Location<'static>,
+    },
+    /// A nested block cannot retain its own duration limit when flattened.
+    ScheduleBlockBudget {
+        /// Name of the block whose limit would be lost.
+        callee: String,
+        /// Location of the block in the recorded kernel.
+        location: Option<&'static Location<'static>>,
     },
     /// Classical traffic or supplied static costs exceed controller limits.
     ControllerUsageLimit {
@@ -268,7 +279,7 @@ impl CompileError {
     #[doc = include_str!("python_links/CompileError/location.md")]
     pub const fn location(&self) -> Option<&'static Location<'static>> {
         match self {
-            Self::Native { location, .. } => *location,
+            Self::Native { location, .. } | Self::ScheduleBlockBudget { location, .. } => *location,
             Self::UnsupportedConstruct { location, .. } => Some(*location),
             _ => None,
         }
@@ -296,7 +307,9 @@ impl CompileError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native { error, .. } => error.kind(),
-            Self::UnsupportedConstruct { .. } => ErrorKind::Compilation,
+            Self::UnsupportedConstruct { .. } | Self::ScheduleBlockBudget { .. } => {
+                ErrorKind::Compilation
+            }
             Self::ControllerUsageLimit { .. } => ErrorKind::ControllerLimit,
             Self::ArgumentCount { .. }
             | Self::ArgumentType { .. }
@@ -314,7 +327,19 @@ impl CompileError {
         match self {
             Self::Native { error, .. } => error.error_code(),
             Self::UnsupportedConstruct { .. } => Some(ErrorCode::UnsupportedConstruct),
+            Self::ScheduleBlockBudget { .. } => Some(ErrorCode::ScheduleBlock),
             Self::ControllerUsageLimit { .. } => Some(ErrorCode::ControllerLimit),
+            _ => None,
+        }
+    }
+
+    /// A suggested correction for a rejected scheduling option.
+    pub fn fix(&self) -> Option<&'static str> {
+        match self {
+            Self::ScheduleBlockBudget { .. } => Some("compile without flatten_schedules"),
+            error if error.error_code() == Some(ErrorCode::ScheduleBlock) => Some(
+                "remove schedule= from the called kernels, or compile with flatten_schedules=True",
+            ),
             _ => None,
         }
     }
@@ -332,6 +357,11 @@ impl fmt::Display for CompileError {
                 location: None,
             } => error.fmt(f),
             Self::UnsupportedConstruct { message, .. } => f.write_str(message),
+            Self::ScheduleBlockBudget { callee, .. } => write!(
+                f,
+                "flatten_schedules=True schedules {callee}() with its caller, so its \
+                 max_duration_cycles cannot hold; compile without flatten_schedules"
+            ),
             Self::ControllerUsageLimit { violations, .. } => f.write_str(&violations.join("\n")),
             Self::MissingClassicalCosts { functions } => write!(
                 f,
@@ -1260,6 +1290,64 @@ pub fn compile(
     compile_recorded(kernel, options, None)
 }
 
+struct FlattenedBlocks {
+    words: Vec<i64>,
+    removed: Vec<(usize, usize)>,
+}
+
+impl FlattenedBlocks {
+    fn from_words(
+        words: &[i64],
+        source_at: impl Fn(u64) -> Option<&'static Location<'static>>,
+    ) -> Result<Self, CompileError> {
+        let mut flattened = Self {
+            words: Vec::with_capacity(words.len()),
+            removed: Vec::new(),
+        };
+        let mut offset = 0;
+        while offset < words.len() {
+            let header = words[offset];
+            let length =
+                ((header >> packed::PAYLOAD_LEN_SHIFT) & packed::PAYLOAD_LEN_MASK) as usize;
+            let (payload, end) = if length == packed::EXTENDED_PAYLOAD {
+                (offset + 2, offset + 2 + words[offset + 1] as usize)
+            } else {
+                (offset + 1, offset + 1 + length)
+            };
+            match header & packed::OPCODE_MASK {
+                packed::OP_BLOCK_BEGIN => {
+                    let name_len = words[payload + 1] as usize;
+                    let name = &words[payload + 2..payload + 2 + name_len.div_ceil(8)];
+                    if end - payload == 3 + name.len() {
+                        let bytes: Vec<u8> =
+                            name.iter().flat_map(|word| word.to_ne_bytes()).collect();
+                        let callee = String::from_utf8_lossy(&bytes[..name_len]).into_owned();
+                        return Err(CompileError::ScheduleBlockBudget {
+                            callee,
+                            location: source_at(offset as u64),
+                        });
+                    }
+                    flattened.removed.push((flattened.words.len(), end));
+                }
+                packed::OP_BLOCK_END => flattened.removed.push((flattened.words.len(), end)),
+                _ => flattened.words.extend_from_slice(&words[offset..end]),
+            }
+            offset = end;
+        }
+        Ok(flattened)
+    }
+
+    fn original_offset(&self, word: u64) -> u64 {
+        let index = self
+            .removed
+            .partition_point(|&(output, _)| output as u64 <= word);
+        if let Some(&(output, input)) = index.checked_sub(1).and_then(|i| self.removed.get(i)) {
+            return word + (input - output) as u64;
+        }
+        word
+    }
+}
+
 fn compile_recorded(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
@@ -1283,6 +1371,17 @@ fn compile_recorded(
     let words = idle
         .as_ref()
         .map_or(kernel.packed_words(), |recording| recording.words());
+    let source_at = |word| match &idle {
+        Some(recording) => recording.source_at(word),
+        None => kernel.source_at(word),
+    };
+    let flattened = options
+        .flatten_schedules
+        .then(|| FlattenedBlocks::from_words(words, source_at))
+        .transpose()?;
+    let words = flattened
+        .as_ref()
+        .map_or(words, |input| input.words.as_slice());
     let module =
         Module::from_recorded(words, &inputs, kernel.name.as_deref()).map_err(|error| {
             let Error::Native(native) = error else {
@@ -1291,9 +1390,12 @@ fn compile_recorded(
                     location: None,
                 };
             };
-            let location = native.packed_word.and_then(|word| match &idle {
-                Some(recording) => recording.source_at(word),
-                None => kernel.source_at(word),
+            let location = native.packed_word.and_then(|word| {
+                source_at(
+                    flattened
+                        .as_ref()
+                        .map_or(word, |input| input.original_offset(word)),
+                )
             });
             // Python reports a rejected sigma literal as a wrong argument to
             // the kernel operation. Preserve the decoder's original code in

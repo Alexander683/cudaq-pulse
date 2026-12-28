@@ -105,6 +105,34 @@ def resource_constrained_schedule_block(system):
     pulse.compile(run, schedule="rcp").lower(system.qudits[0])
 
 
+def flatten_schedule_block_budget(system):
+    @pulse.kernel(schedule="asap", max_duration_cycles=100)
+    def own_schedule(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), square(80, 0.1))
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        own_schedule(qudit)
+
+    pulse.compile(run, flatten_schedules=True).lower(system.qudits[0])
+
+
+def test_flattened_blocks_use_the_callers_policy():
+    @pulse.kernel(schedule="asap")
+    def own_schedule(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), square(80, 0.1))
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        own_schedule(qudit)
+
+    qudit = pulse.quantum_system("transmon_surface17").qudits[0]
+    for policy in ("rcp", "alap_rcp"):
+        program = pulse.compile(run, schedule=policy, flatten_schedules=True).lower(qudit)
+        [event] = program.schedule
+        assert (event.kind, event.start_cycles, event.duration_cycles) == ("drive", 0, 80)
+
+
 def classical_link_slot_overflow(system):
     @pulse.classical(max_latency_ns=1, name="f")
     def f(a: float, b: float) -> None:
@@ -284,6 +312,7 @@ def test_dressed_layout_warning_matches_python():
         lower_minimum_pulse_rolled,
         compile_duration_budget,
         resource_constrained_schedule_block,
+        flatten_schedule_block_budget,
         classical_link_slot_overflow,
         record_assertion_location,
         compile_waveform_location,
@@ -318,6 +347,8 @@ def test_frontend_diagnostic_oracle(case):
         assert expected["message"] in str(error)
     if "exact_message" in expected:
         assert str(error) == expected["exact_message"]
+    if "fix" in expected:
+        assert error.fix == expected["fix"]
     if "violation_prefix" in expected:
         prefix = expected["violation_prefix"]
         assert list(error.violations[: len(prefix)]) == prefix

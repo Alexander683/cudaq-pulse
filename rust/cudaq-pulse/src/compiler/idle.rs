@@ -36,7 +36,7 @@ pub fn compile_for_idle(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledKernel, IdleReplacementError> {
-    let recorded = IdleRecording::new(kernel)?;
+    let recorded = IdleRecording::new(kernel, options.flatten_schedules)?;
     Ok(compile_recorded(kernel, options, Some(recorded))?)
 }
 
@@ -99,7 +99,7 @@ impl ReadoutLine {
 }
 
 impl IdleRecording {
-    fn new(kernel: &Kernel<'_>) -> IdleResult<Self> {
+    fn new(kernel: &Kernel<'_>, flatten_schedules: bool) -> IdleResult<Self> {
         let input = kernel.packed_words();
         let mut result = Self {
             words: Vec::with_capacity(input.len()),
@@ -122,13 +122,19 @@ impl IdleRecording {
             let opcode = header & packed::OPCODE_MASK;
             let point = AuthoredPoint { offset, scope };
             match opcode {
-                packed::OP_FOR_BEGIN | packed::OP_IF_BEGIN | packed::OP_BLOCK_BEGIN => {
+                packed::OP_FOR_BEGIN | packed::OP_IF_BEGIN => {
+                    scope = result.sites.enter_scope(scope);
+                }
+                packed::OP_BLOCK_BEGIN if !flatten_schedules => {
                     scope = result.sites.enter_scope(scope);
                 }
                 packed::OP_ELSE => {
                     scope = result.sites.enter_scope(result.sites.scope_parents[scope]);
                 }
-                packed::OP_FOR_END | packed::OP_IF_END | packed::OP_BLOCK_END => {
+                packed::OP_FOR_END | packed::OP_IF_END => {
+                    scope = result.sites.scope_parents[scope];
+                }
+                packed::OP_BLOCK_END if !flatten_schedules => {
                     scope = result.sites.scope_parents[scope];
                 }
                 packed::OP_ALLOC_READOUT => {
