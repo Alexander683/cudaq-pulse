@@ -1306,14 +1306,14 @@ fn record(
     }
     let mut drives = 0;
     let mut readouts = 0;
-    let mut carriers = BTreeSet::new();
+    let mut drive_qudits = BTreeSet::new();
     let mut readout_qudits = BTreeSet::new();
     let mut coupling_pair = None;
     if reads_out {
         for line in &tree.lines {
             match (line.role, line.carrier) {
                 (SiteLineRole::Drive, Some(qudit)) => {
-                    carriers.insert(qudit);
+                    drive_qudits.insert(qudit);
                 }
                 (SiteLineRole::Readout, Some(qudit)) => {
                     readout_qudits.insert(qudit);
@@ -1346,7 +1346,7 @@ fn record(
         };
         match (line.role, line.carrier, operation) {
             (SiteLineRole::Drive, Some(qudit), "drive" | "wait") => {
-                carriers.insert(qudit);
+                drive_qudits.insert(qudit);
                 drives += usize::from(operation == "drive");
             }
             (SiteLineRole::Readout, Some(_), "readout") if reads_out => {
@@ -1366,7 +1366,6 @@ fn record(
                     ));
                 }
                 coupling_pair = Some(pair);
-                carriers.extend(pair);
                 drives += 1;
             }
             _ => {
@@ -1377,7 +1376,7 @@ fn record(
         }
     }
     if let Some(pair) = coupling_pair
-        && (carriers.iter().any(|qudit| !pair.contains(qudit))
+        && (drive_qudits.iter().any(|qudit| !pair.contains(qudit))
             || tree
                 .sites
                 .iter()
@@ -1387,6 +1386,8 @@ fn record(
             "an idle pump needs fixed drives on its two carriers",
         ));
     }
+    let mut carriers = drive_qudits.clone();
+    carriers.extend(coupling_pair.into_iter().flatten());
     if !carriers.remove(&carrier) && (reads_out || !carriers.is_empty()) {
         return Err(IdleReplacementError::InvalidFill(
             "an idle fill must use its selected carrier's drive line",
@@ -1395,8 +1396,12 @@ fn record(
     if drives + readouts == 0 {
         return Ok((IdleWindowStatus::EmptyFill, None, fill_name));
     }
-    let lines = std::iter::once(carrier)
-        .chain(carriers.iter().copied())
+    // The anchor times the window even if the fill uses only other lines.
+    // A coupling carrier still needs a free window without contributing a
+    // drive grid unless its own drive line participates.
+    drive_qudits.insert(carrier);
+    let lines = drive_qudits
+        .into_iter()
         .map(|qudit| (qudit, LineRole::Drive))
         .chain(
             readout_qudits

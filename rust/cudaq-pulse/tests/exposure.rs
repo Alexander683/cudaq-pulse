@@ -4,64 +4,61 @@
 use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, ErrorCode, ErrorKind, IdleAlign, IdleFill, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions,
-    Schedule, Scheduled, Target, compile, compile_for_idle,
+    BuildResult, CompileOptions, CouplingPump, ErrorCode, ErrorKind, IdleAlign, IdleFill,
+    IdleReplacement, IdleReplacementError, IdleWindow, IdleWindowStatus, LoopMode, Module,
+    PulseKind, ReadOptions, Schedule, Scheduled, Target, compile, compile_for_idle,
     exposure::{CoherenceTimes, Exposure},
     kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
 };
 use serde::Deserialize;
 
+#[kernel]
+fn cat_idle_host(busy: bool, continuing: bool) -> BuildResult<()> {
+    let storage = qudit(0)?;
+    let buffer = qudit(1)?;
+    let other = qudit(2)?;
+    let mut storage_line = drive_line(&storage)?;
+    let mut other_line = drive_line(&other)?;
+    if continuing {
+        let mut coupling = coupling_line(&[storage, buffer])?;
+        let pump = CouplingPump {
+            frequency_hz: 1e9,
+            followers: [(0, 2), (1, -1)],
+        };
+        let tone = coupling_tone(&coupling, pump)?;
+        sync(&mut storage_line, &mut coupling)?;
+        drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
+        shift_phase(tone, 0.25)?;
+        sync(&mut storage_line, &mut coupling)?;
+    }
+    if busy {
+        let mut buffer_line = drive_line(&buffer)?;
+        sync(&mut storage_line, &mut other_line, &mut buffer_line)?;
+        drive(&mut buffer_line, square(32, 0.2)?)?;
+    } else {
+        sync(&mut storage_line, &mut other_line)?;
+    }
+    drive(&mut other_line, square(64, 0.1)?)?;
+    sync(&mut storage_line, &mut other_line)?;
+    if continuing {
+        let mut coupling = coupling_line(&[storage, buffer])?;
+        let pump = CouplingPump {
+            frequency_hz: 1e9,
+            followers: [(0, 2), (1, -1)],
+        };
+        let tone = coupling_tone(&coupling, pump)?;
+        sync(&mut storage_line, &mut coupling)?;
+        drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
+        sync(&mut storage_line, &mut coupling)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
-    use cudaq_pulse::{
-        CouplingPump,
-        system::{cat_chain, pump_fill},
-    };
+    use cudaq_pulse::system::{cat_chain, pump_fill};
     use serde_json::Value;
-
-    #[kernel]
-    fn host(busy: bool, continuing: bool) -> BuildResult<()> {
-        let storage = qudit(0)?;
-        let buffer = qudit(1)?;
-        let other = qudit(2)?;
-        let mut storage_line = drive_line(&storage)?;
-        let mut other_line = drive_line(&other)?;
-        if continuing {
-            let mut coupling = coupling_line(&[storage, buffer])?;
-            let pump = CouplingPump {
-                frequency_hz: 1e9,
-                followers: [(0, 2), (1, -1)],
-            };
-            let tone = coupling_tone(&coupling, pump)?;
-            sync(&mut storage_line, &mut coupling)?;
-            drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
-            shift_phase(tone, 0.25)?;
-            sync(&mut storage_line, &mut coupling)?;
-        }
-        if busy {
-            let mut buffer_line = drive_line(&buffer)?;
-            sync(&mut storage_line, &mut other_line, &mut buffer_line)?;
-            drive(&mut buffer_line, square(32, 0.2)?)?;
-        } else {
-            sync(&mut storage_line, &mut other_line)?;
-        }
-        drive(&mut other_line, square(64, 0.1)?)?;
-        sync(&mut storage_line, &mut other_line)?;
-        if continuing {
-            let mut coupling = coupling_line(&[storage, buffer])?;
-            let pump = CouplingPump {
-                frequency_hz: 1e9,
-                followers: [(0, 2), (1, -1)],
-            };
-            let tone = coupling_tone(&coupling, pump)?;
-            sync(&mut storage_line, &mut coupling)?;
-            drive_coupling_with_tone(&mut coupling, square(32, 0.5)?, tone)?;
-            sync(&mut storage_line, &mut coupling)?;
-        }
-        Ok(())
-    }
 
     let fixture: Value =
         serde_json::from_str(include_str!("../../../tests/parity/cat_pump_idle.json")).unwrap();
@@ -86,7 +83,7 @@ fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
             fill: Some(fill.as_ref()),
             ..IdleReplacement::default()
         };
-        let kernel = host(&target, busy, continuing).unwrap();
+        let kernel = cat_idle_host(&target, busy, continuing).unwrap();
         let ordinary = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
         let scheduled = if continuing {
             assert!(
@@ -182,6 +179,121 @@ fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn coupling_idle_fill_ignores_an_unused_drive_grid_but_checks_occupancy() {
+    use cudaq_pulse::{CouplingPlacement, LineRole, system::cat_chain};
+    use serde_json::{Value, json};
+
+    #[kernel]
+    fn short_pump(storage: i64, window: i64) -> BuildResult<()> {
+        let storage = qudit(storage)?;
+        let buffer = qudit(1)?;
+        let mut line = coupling_line_with_placement(
+            &[storage, buffer],
+            CouplingPlacement {
+                grid_cycles: 8,
+                ..CouplingPlacement::default()
+            },
+        )?;
+        let tone = coupling_tone(
+            &line,
+            CouplingPump {
+                frequency_hz: 1e9,
+                followers: [(0, 2), (1, -1)],
+            },
+        )?;
+        drive_coupling_with_tone(&mut line, square(window / 2, 0.5)?, tone)
+    }
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/cat_pump_idle.json")).unwrap();
+    let target = cat_chain(2).unwrap().target().unwrap();
+    let mut target: Value = serde_json::from_str(&target.canonical_json()).unwrap();
+    let buffer = target["line_grids"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|line| line["qudit"] == 1 && line["role"] == "drive")
+        .unwrap();
+    buffer["grid_cycles"] = json!(32);
+    let coupling = target["coupling_lines"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|line| line["qudits"] == json!([0, 1]))
+        .unwrap();
+    coupling["grid_cycles"] = json!(8);
+    let target = Target::from_json(target.to_string()).unwrap();
+    assert_eq!(
+        target.line_grid(1, LineRole::Drive).unwrap().grid_cycles,
+        32
+    );
+
+    let rule = IdleReplacement {
+        threshold_cycles: 16,
+        qudits: Some(&[0]),
+        leading: true,
+        trailing: true,
+        fill: Some(&short_pump),
+        ..IdleReplacement::default()
+    };
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+    for (name, busy) in [("available", false), ("busy", true)] {
+        let host = cat_idle_host(&target, busy, false).unwrap();
+        let scheduled = compile(&host, &options).unwrap().lower(&[]).unwrap();
+        let result = scheduled.replace_idle(&target, &rule).unwrap();
+        let [window] = result.windows.as_slice() else {
+            panic!("{name}: expected one window, got {:?}", result.windows);
+        };
+        let reference = &fixture["companion_grid"][name];
+        let status = if busy {
+            IdleWindowStatus::OtherCarrierBusy(1)
+        } else {
+            IdleWindowStatus::Filled
+        };
+        assert_eq!(window.status, status, "{name}");
+        assert_eq!(
+            json!([[
+                window.interval.start_cycles,
+                window.interval.end_cycles,
+                window.status == IdleWindowStatus::Filled
+            ]]),
+            reference["windows"],
+            "{name}"
+        );
+        let detail = result.schedule.detail().unwrap();
+        let mut drives: Vec<_> = detail
+            .pulses
+            .iter()
+            .filter(|pulse| pulse.kind == PulseKind::Drive)
+            .map(|pulse| {
+                (
+                    pulse.start_cycles,
+                    pulse.duration_cycles,
+                    detail.lines[pulse.line.unwrap()].role.as_str(),
+                )
+            })
+            .collect();
+        drives.sort_unstable();
+        let reference: Vec<_> = reference["drives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pulse| {
+                (
+                    pulse[0].as_i64(),
+                    pulse[1].as_i64(),
+                    pulse[2].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(drives, reference, "{name}");
     }
 }
 
