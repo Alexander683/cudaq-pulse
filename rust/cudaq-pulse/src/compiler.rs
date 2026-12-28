@@ -1591,10 +1591,15 @@ impl CompiledKernel {
 
         let mut cache = self.specialization_cache();
         // A cached call already validated these arguments and carriers.
-        let cached_index = cache
-            .calls
-            .iter()
-            .rposition(|(key, _)| matches_call(key, arguments, carriers));
+        let cached_index = cache.calls.split_last().and_then(|((key, _), older)| {
+            if matches_call(key, arguments, carriers) {
+                Some(older.len())
+            } else {
+                older
+                    .iter()
+                    .rposition(|(key, _)| matches_call(key, arguments, carriers))
+            }
+        });
         let (binding_arguments, concrete) = if let Some(index) = cached_index {
             cache.hits = cache.hits.saturating_add(1);
             let last = cache.calls.len() - 1;
