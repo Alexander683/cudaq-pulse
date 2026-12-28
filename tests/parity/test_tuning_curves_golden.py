@@ -50,7 +50,7 @@ def test_tuning_curves_fixture_matches_python():
     compare_tuning_results(
         pair,
         pair_reference,
-        ("hamiltonian", "exchange", "j_qq", "zz", "gap", "splitting"),
+        ("hamiltonian", "exchange", "j_qq", "zz", "gap", "splitting", "frequency"),
         tolerance=0.01,
     )
     for observed, reference in zip(
