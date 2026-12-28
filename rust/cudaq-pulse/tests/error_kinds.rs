@@ -66,6 +66,11 @@ fn load_diagnostic_kinds_and_codes_match_python() {
     let duplicate = load(TIMED.as_bytes(), &target, &[0, 0], &options).unwrap_err();
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
     assert_eq!(
+        oracle["load_duplicate_carrier"].get("location"),
+        Some(&Value::Null)
+    );
+    assert!(duplicate.location().is_none());
+    assert_eq!(
         duplicate.problems().count(),
         oracle["load_duplicate_carrier"]["problems"]
             .as_array()
