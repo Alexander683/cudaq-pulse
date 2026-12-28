@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use crate::{
     ClassicalIqCall, Error, Module, Scheduled,
+    classical::base_name,
     export::{CallManifest, ControllerCall, ExportOptions, ManifestFunction},
     formatting::{PythonFloat, PythonGeneral},
     simulation::{ClassicalHandler, ClassicalStop, Measurement, Sampler},
@@ -313,6 +314,7 @@ impl fmt::Display for InProcess<'_> {
 
 impl<'a> InProcess<'a> {
     /// Bind named callback handlers to an in-process channel.
+    /// A compiled function first uses its exact name, then its unspecialized name.
     ///
     /// # Errors
     ///
@@ -342,9 +344,12 @@ impl Channel for InProcess<'_> {
         request: &[u8],
         _history: &[CallTrace],
     ) -> Result<ChannelReply, Error> {
-        let handler = self.handlers.get(function.name.as_str()).ok_or_else(|| {
-            Error::ClassicalExecution(format!("no service for {:?}", function.name))
-        })?;
+        let name = function.name.as_str();
+        let handler = self
+            .handlers
+            .get(name)
+            .or_else(|| self.handlers.get(base_name(name)))
+            .ok_or_else(|| Error::ClassicalExecution(format!("no service for {name:?}")))?;
         let request = Request::decode(request, Some(function.dispatch_key))?;
         let inputs = schema.unpack(Part::Arguments, request.payload)?;
         let start = Instant::now();
