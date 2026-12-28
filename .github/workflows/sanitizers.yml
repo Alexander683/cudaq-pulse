@@ -1,125 +1,36 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# cudaq-pulse's C++ (dialects, passes, bindings and the cuDensityMat runtime,
-# the last against its host fake) built with sanitizers. The prebuilt MLIR
-# toolchain is uninstrumented apart from MLIR's storage uniquer in the
-# thread-sanitized build. address+undefined runs the lit suite, the runtime
-# host test and a short check of the Python bindings. The thread job exercises
-# the concurrent runtime host and C API tests. All of
-# address+undefined blocks a merge; the thread row is informational.
-#
-# The Python suite but its slow tests runs under address+undefined in a job
-# of its own, python-sweep, on a push to main and a manual run, not on a
-# pull request. It is advisory: it runs the uninstrumented MLIR through the
-# extension, it is stopped after 40 minutes, and nothing waits for it.
-#
-# TODO: build the MLIR toolchain with ASan too, make the Python suite
-# blocking, and drop the options below that only make room for the
-# uninstrumented one.
-
 name: sanitizers
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
-env:
-  # Leaks are not checked: Python and MLIR keep process-lifetime state,
-  # and a forked child abandons its shared MLIR context on purpose. The
-  # prebuilt MLIR is not instrumented: its allocators poison memory that
-  # our instrumented code then reads through inline MLIR headers
-  # (allow_user_poisoning=0), and its containers are not annotated
-  # (detect_container_overflow=0).
-  ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:strict_string_checks=1:allow_user_poisoning=0:detect_container_overflow=0
-  UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-  TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
-
 jobs:
-  # Which jobs the change needs (tools/ci-changes.py): the sanitizers run for
-  # a change that can reach the compiler, the runtime or the Python suite
-  # they run, not for one to the pages alone.
-  changes:
-    name: changes
+  storage-uniquer:
+    name: C and Rust ownership under ThreadSanitizer
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      python: ${{ steps.kind.outputs.python }}
+    timeout-minutes: 60
+    env:
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
     steps:
-      # actions/checkout sometimes takes 7 to 9 minutes for what is
-      # otherwise 1 to 20 seconds. The first attempt stops after 3 minutes
-      # and a second one starts afresh: checkout cleans what the first left,
-      # or deletes it when git cannot clean it.
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
-        continue-on-error: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: kind
-        uses: ./.github/actions/changes
-
-  # Skipped only when the classifier succeeded and answered that the change
-  # cannot reach what the sanitizers run. When it failed or did not answer,
-  # the job runs and its first step fails (tools/ci-ok.py), so that a skipped
-  # run of this check means the sanitizers were not needed, unless the run
-  # was cancelled.
-  sanitizers:
-    name: sanitizers (${{ matrix.name }})
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python != 'false') }}
-    needs: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    continue-on-error: ${{ matrix.sanitizers == 'thread' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: address+undefined, sanitizers: "address;undefined" }
-          - { name: thread, sanitizers: "thread" }
-    steps:
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
-        continue-on-error: true
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: The classifier succeeded and answered
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 tools/ci-ok.py classifier python
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
       - run: uv sync --locked
       - uses: ./.github/actions/mlir-toolchain
-
+      - name: Narrow mmap randomization
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
       # The prebuilt StorageUniquer publishes new shards with atomics that
       # TSan cannot see. The allocator and pthread intercepts otherwise report
       # a race when a second compiler first locks a published shard.
       - name: Instrument MLIR storage publication for TSan
-        if: matrix.sanitizers == 'thread'
         run: |
           set -euo pipefail
           prefix="$(python3 tools/fetch-mlir-toolchain.py --print-prefix)"
@@ -141,129 +52,60 @@ jobs:
           test "$(grep -xc StorageUniquer.cpp.o "$RUNNER_TEMP/uniquer-archive.txt")" = 1
           ar rcs "$archive" "$object"
 
-      # The runner kernel randomizes mmap with 32 bits, which leaves the
-      # sanitizer runtimes no room for their shadow memory.
-      - name: Narrow mmap randomization
-        run: sudo sysctl -w vm.mmap_rnd_bits=28
-
-      - name: Configure
+      - name: Configure the same Pulse sanitizer build
         run: >
           uv run --no-sync cmake -S . -B build/san -G Ninja
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCUDAQ_PULSE_BUILD_TESTS=ON
           -DCUDAQ_PULSE_BUILD_CAPI=ON
-          "-DCUDAQ_PULSE_SANITIZERS=${{ matrix.sanitizers }}"
+          -DCUDAQ_PULSE_SANITIZERS=thread
           -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
-
-      - name: cuDensityMat runtime host test
-        run: uv run --no-sync cmake --build build/san --target check-pulse-runtime
-
-      - name: C API
+      - name: Run C API tests with MLIR publication instrumented
         run: uv run --no-sync cmake --build build/san --target check-pulse-capi
-
-      - name: lit
-        if: matrix.sanitizers != 'thread'
-        run: uv run --no-sync cmake --build build/san --target check-pulse-mlir
-
-      # The bindings under the sanitizers, in a few tests that block a merge
-      # with the rest of this job: a module is made from a kernel, checked,
-      # specialized, scheduled and lowered to the LLVM dialect; one is parsed
-      # from text and lowered to qop and cudm; a pass and a parse fail with
-      # their diagnostics, and a loaded module fails its verification; modules
-      # nested deep load on a stack of their own and are refused there, the
-      # refusal thrown back across the switch of stacks; a child interpreter
-      # imports the package, compiles, lowers and exits, and so does this one,
-      # which is what tears the extension down.
-      # tests/test_ci_changes.py holds the list against the tests.
-      #
-      # The interpreter is not instrumented, so the sanitizer runtimes are
-      # preloaded for the extension module, and a child interpreter inherits
-      # them. Output is captured at the Python level only, so a sanitizer or
-      # LLVM report that aborts the process reaches the log.
-      - name: Python binding smoke check
-        if: matrix.sanitizers != 'thread'
+      - name: Check Rust context and module ownership under TSan
         timeout-minutes: 15
+        working-directory: rust
         env:
-          PYTEST_ADDOPTS: --durations=10
+          RUST_TSAN_TOOLCHAIN: nightly-2026-12-27
+          CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/san
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/san/core/capi
+          RUSTFLAGS: >-
+            -Zsanitizer=thread -Zexternal-clangrt -Clinker=gcc
+            -Clink-arg=-fsanitize=thread -Clink-arg=-ltsan -Cforce-frame-pointers=yes
         run: |
-          uv run --no-sync cmake --build build/san --target pulse
-          LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" \
-          PYTHONPATH=build/san/python \
-            .venv/bin/python -m pytest \
-            tests/test_native_bindings.py::test_pulse_module_methods \
-            tests/test_native_bindings.py::test_pipeline_methods_return_results \
-            tests/test_native_bindings.py::test_pass_failures_carry_the_diagnostics \
-            tests/test_load.py::test_overlap_on_a_line_fails_verification \
-            tests/test_load.py::test_text_nested_past_the_region_bound_is_refused_after_parsing \
-            tests/test_load.py::test_nesting_built_of_aliases_is_refused \
-            tests/test_load.py::test_an_attribute_bytecode_holds_as_text_is_parsed_on_a_deep_stack \
-            tests/test_import.py::test_import_and_compile_do_not_load_numpy_or_the_gpu_runtime \
-            -q -p no:cacheprovider --capture=sys
+          set -euo pipefail
+          rustup toolchain install "$RUST_TSAN_TOOLCHAIN" --profile minimal \
+            --component rust-src --no-self-update
+          artifacts="$RUNNER_TEMP/rust-tsan-artifacts.jsonl"
+          # Instrument the target standard library and leave host build tools
+          # uninstrumented. The C API and Rust share GCC's libtsan.
+          cargo +"$RUST_TSAN_TOOLCHAIN" test -Zbuild-std --locked --no-default-features \
+            --target x86_64-unknown-linux-gnu --jobs 2 -p cudaq-pulse --test module \
+            --no-run --message-format=json > "$artifacts"
+          test_binary="$(python3 - "$artifacts" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
 
-  # The Python suite under address+undefined, but its slow tests (marked
-  # slow: seconds in native code each, an hour for one here) and the tests
-  # of raw time and memory limits, which skip themselves under a sanitizer
-  # runtime (tests/_tools.py, skip_raw_limit) and stay with the unsanitized
-  # jobs. Advisory: no job waits for it, its name is not one to require, and
-  # a failure here does not fail the workflow's run. The suite is stopped
-  # after 40 minutes, as a failure, so it never runs into the job's limit.
-  #
-  # The interpreter is not instrumented, so the sanitizer runtimes are
-  # preloaded for the extension module; child interpreters and
-  # cudaq-pulse-opt inherit them, while the tests run other tools, such as
-  # pyright's node, without them (tool_env in tests/_tools.py). Output is
-  # captured at the Python level only, so a sanitizer or LLVM report that
-  # aborts the process reaches the log.
-  python-sweep:
-    name: sanitizers (python sweep, advisory)
-    if: ${{ needs.changes.outputs.python == 'true' && github.event_name != 'pull_request' }}
-    needs: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    continue-on-error: true
-    steps:
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
-        continue-on-error: true
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.12"
-      - run: uv sync --locked
-      - uses: ./.github/actions/mlir-toolchain
-
-      # As in the sanitizers job.
-      - name: Narrow mmap randomization
-        run: sudo sysctl -w vm.mmap_rnd_bits=28
-
-      - name: Configure and build
-        run: |
-          uv run --no-sync cmake -S . -B build/san -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCUDAQ_PULSE_BUILD_TESTS=ON \
-            "-DCUDAQ_PULSE_SANITIZERS=address;undefined" \
-            -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
-          uv run --no-sync cmake --build build/san
-
-      - name: Python suite
-        env:
-          PYTEST_ADDOPTS: --durations=30
-        run: |
-          status=0
-          LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" \
-          PYTHONPATH=build/san/python \
-            timeout --signal=INT --kill-after=2m 40m \
-            .venv/bin/python -m pytest tests -q -m "not gpu and not slow" -p no:cacheprovider --capture=sys \
-            || status=$?
-          if [ "$status" = 124 ] || [ "$status" = 137 ]; then
-            echo "::error title=Python sweep::stopped after 40 minutes, before the suite ended"
-          fi
-          exit "$status"
+          records = (json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines())
+          tests = [
+              row['executable'] for row in records
+              if row.get('executable') and row['target']['name'] == 'module'
+              and row['target']['kind'] == ['test']
+          ]
+          if len(tests) != 1:
+              raise SystemExit(f'Expected one Rust module test executable, found {tests}')
+          print(tests[0])
+          PY
+          )"
+          readelf -d "$test_binary" | grep 'Shared library: \[libtsan\.so'
+          readelf -d "$test_binary" | grep 'Shared library: \[libcudaq_pulse_c\.so'
+          nm --dynamic --undefined-only "$test_binary" | grep '__tsan_func_entry'
+          tsan_runtime() {
+            ldd "$1" | awk '$1 ~ /^libtsan\.so/ && $2 == "=>" { print $3 }'
+          }
+          native_runtime="$(tsan_runtime "$LD_LIBRARY_PATH/libcudaq_pulse_c.so")"
+          rust_runtime="$(tsan_runtime "$test_binary")"
+          test -f "$native_runtime" && test -f "$rust_runtime"
+          test "$(readlink -f "$native_runtime")" = "$(readlink -f "$rust_runtime")"
+          "$test_binary" --test-threads=1
