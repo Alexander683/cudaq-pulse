@@ -24,6 +24,7 @@ mod gate_frames;
 mod gate_result;
 mod iq;
 mod qubit_gate;
+mod transition_decay;
 mod two_qubit_gate;
 
 pub use cat::{TwoPhotonCoupling, eliminated_cat_jump};

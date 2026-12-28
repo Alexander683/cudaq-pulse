@@ -77,6 +77,7 @@ struct RelaxationQudit {
     label: String,
     t1_us: f64,
     simulation: SimulationCarrierDefaults,
+    transition_decay: Option<[Value; 2]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,6 +145,8 @@ impl ShotHardware {
                             bare_frequency_hz: qudit.frequency.compiler_hz(),
                             anharmonicity_hz: qudit.anharmonicity_hz.unwrap_or_default(),
                         },
+                        transition_decay: (qudit.t1_us.is_object() || qudit.t2_star_us.is_object())
+                            .then(|| [qudit.t1_us.clone(), qudit.t2_star_us.clone()]),
                     },
                 )
             })
@@ -152,6 +155,10 @@ impl ShotHardware {
 
     pub(crate) fn simulation_defaults(&self, carrier: i64) -> Option<SimulationCarrierDefaults> {
         Some(self.relaxation.get(&carrier)?.simulation)
+    }
+
+    pub(crate) fn simulation_transition_decay(&self, carrier: i64) -> Option<&[Value; 2]> {
+        self.relaxation.get(&carrier)?.transition_decay.as_ref()
     }
 
     pub(crate) fn has_relaxation(&self) -> bool {

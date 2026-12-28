@@ -22,6 +22,11 @@ mod reader;
 #[path = "system_target.rs"]
 mod target;
 
+pub(crate) use dressing::{
+    dressed_second_level, noise_coordinates, project_layout_anharmonicities,
+    project_layout_frequencies,
+};
+pub(crate) use reader::pair_text;
 pub(crate) use target::controller_ratio;
 
 pub use cat::{CatBuffer, CatModel};

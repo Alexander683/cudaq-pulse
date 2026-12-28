@@ -767,6 +767,12 @@ impl Target {
         )
     }
 
+    pub(crate) fn simulation_transition_decay(&self, carrier: i64) -> Option<&[Value; 2]> {
+        self.shot_hardware
+            .as_ref()?
+            .simulation_transition_decay(carrier)
+    }
+
     pub(crate) fn simulation_interactions(&self) -> Option<&SimulationInteractions> {
         self.shot_hardware
             .as_ref()?

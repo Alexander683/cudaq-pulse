@@ -82,6 +82,7 @@ def test_bare_simulation_target_dynamics_matches_python():
     expected = json.loads(DYNAMICS_GOLDEN.read_text(encoding="utf-8"))["cases"]
     actual = target_dynamics_oracle()["cases"]
     assert actual.keys() == expected.keys()
+    assert len(actual) == 12
     for name, case in expected.items():
         assert actual[name]["qudits"] == case["qudits"]
         actual_options = actual[name]["options"]
