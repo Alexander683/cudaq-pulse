@@ -104,7 +104,13 @@ def test_stabilized_cat_matches_python():
     actual = json.loads(json.dumps(fixture(), allow_nan=False))
     for name in ("held", "eliminated"):
         for field in (
-            "density", "code_density", "fock_density", "leakage", "fock_leakage", "photons", "parity"
+            "density",
+            "code_density",
+            "fock_density",
+            "leakage",
+            "fock_leakage",
+            "photons",
+            "parity",
         ):
             np.testing.assert_allclose(
                 actual[name].pop(field), expected[name].pop(field), atol=2e-12, rtol=0, strict=True
@@ -130,6 +136,30 @@ def compare_calculated_values(actual, expected, *fields):
             assert value is None, field
         else:
             assert value == pytest.approx(reference, abs=1e-12, rel=1e-12), field
+
+
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's calibration protocol example")
+def test_calibration_protocol_fixture_matches_python():
+    from tests.parity.make_calibration_protocol_golden import GOLDEN, fixture
+
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(fixture(), allow_nan=False))
+    # Use the linked example's tolerance for numerical callback inputs and answers.
+    for observed, reference in zip(
+        [actual["chain"], *actual["search"]], [expected["chain"], *expected["search"]], strict=True
+    ):
+        for field in ("frequency_hz", "anharmonicity_hz"):
+            assert observed["device"].pop(field) == pytest.approx(
+                reference["device"].pop(field), abs=0.01, rel=0.0
+            )
+        for call, saved in zip(observed["calls"], reference["calls"], strict=True):
+            for value, expected_value in zip(call["args"], saved["args"], strict=True):
+                if "number" in expected_value:
+                    assert value.pop("number") == pytest.approx(
+                        expected_value.pop("number"), abs=1e-9, rel=1e-9
+                    )
+            assert call.pop("answer") == pytest.approx(saved.pop("answer"), abs=1e-9, rel=1e-9)
+    assert actual == expected
 
 
 @pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
