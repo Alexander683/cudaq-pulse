@@ -146,12 +146,13 @@ chrome.stdio[4].setEncoding("utf8").on("data", data => {
 
 function cdp(method, params = {}, sessionId) {
   const id = ++sequence;
+  const timeout = method === "Target.createTarget" ? 45_000 : 10_000;
   return new Promise((resolve, reject) => {
     if (failure) return reject(failure);
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`${method} timed out`));
-    }, 10_000);
+    }, timeout);
     pending.set(id, message => {
       clearTimeout(timer);
       pending.delete(id);
