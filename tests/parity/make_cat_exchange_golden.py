@@ -23,7 +23,11 @@ def fixture():
         {
             "a": components(a),
             "b": components(buffer),
-            "value": components(two_photon_exchange(a, buffer)),
+            # BLAS implementations can choose either sign for a zero component.
+            "value": [
+                [real + 0.0, imag + 0.0]
+                for real, imag in components(two_photon_exchange(a, buffer))
+            ],
         }
         for buffer in (b, b[:2])
     ]
