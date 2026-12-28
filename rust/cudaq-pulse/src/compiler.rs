@@ -45,7 +45,9 @@ pub use idle::{
 };
 pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_events::ScheduleEvents;
-pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
+pub use schedule_usage::{
+    ConfiguredControllerLimitReport, FlatScheduleUsage, LaneUsage, LineUsage,
+};
 pub use scheduled_lines::{ScheduledLine, ScheduledLineComponent};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
