@@ -234,6 +234,7 @@ fn loaded_calibration_calls_use_the_module_scheduler() {
                 &[("drive", 0, 0, 24), ("drive", 2, second_start, 24)],
             );
             let schedule = program.schedule().unwrap();
+            assert!(!program.rescheduled());
             assert_eq!(schedule.len(), 2);
             let events = schedule.iter().collect::<Vec<_>>();
             for (event, (line, qudit, start)) in

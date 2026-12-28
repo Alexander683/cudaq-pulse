@@ -528,6 +528,12 @@ impl Scheduled {
         &self.target.target
     }
 
+    /// Whether float arguments supplied an operation's duration when lowering
+    /// this call. Cached calls retain the provenance of their schedule.
+    pub fn rescheduled(&self) -> bool {
+        self.target.uses_float_duration
+    }
+
     /// The output fine delay in nanoseconds by line role and physical carrier.
     ///
     /// A declared delay that resolves to whole cycles has a zero entry. Returns
@@ -934,6 +940,7 @@ struct ScheduleTarget {
     random_indices: BTreeMap<String, i64>,
     timing_break_sources: Vec<(&'static str, u32)>,
     program_qudits: ProgramQudits,
+    uses_float_duration: bool,
 }
 
 impl ScheduleTarget {
@@ -942,6 +949,7 @@ impl ScheduleTarget {
         random_indices: BTreeMap<String, i64>,
         timing_break_sources: Vec<(&'static str, u32)>,
         program_qudits: ProgramQudits,
+        uses_float_duration: bool,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -955,6 +963,7 @@ impl ScheduleTarget {
             random_indices,
             timing_break_sources,
             program_qudits,
+            uses_float_duration,
         })
     }
 }
@@ -1239,6 +1248,7 @@ pub fn compile(
             kernel.random_indices.clone(),
             kernel.timing_break_sources.clone(),
             kernel.program_qudits.clone(),
+            kernel.uses_float_duration,
         ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),

@@ -69,11 +69,33 @@ fn a_compiled_schedule_uses_the_float_waits_shortest_duration() {
     assert_eq!(schedule.get(1).unwrap().start(), Some(4));
 
     let call = compiled.lower(&[Argument::Float(6.0)]).unwrap();
+    assert!(call.rescheduled());
     assert_eq!(call.schedule().unwrap().get(1).unwrap().start(), Some(6));
     assert_eq!(
         compiled.schedule().unwrap().get(1).unwrap().start(),
         Some(4)
     );
+}
+
+#[test]
+fn a_float_waveform_duration_marks_the_call_and_its_cached_schedule() {
+    #[kernel]
+    fn pulse() {
+        let width = Param::<f64>::new(0, "width");
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        let cycles = (width.expr() + 0.5).cast(cudaq_pulse::NumericType::I64);
+        drive(&mut line, square(cycles, 0.2)?)?;
+    }
+
+    let target = target();
+    let compiled = compile(&pulse(&target).unwrap(), &CompileOptions::default()).unwrap();
+    for width in [14.0, 16.0, 16.0] {
+        let call = compiled.lower(&[Argument::Float(width)]).unwrap();
+        assert!(call.rescheduled());
+        assert_eq!(call.duration_cycles().unwrap(), width as i64);
+    }
+    assert_eq!(compiled.cache_info().hits, 1);
 }
 
 #[test]
