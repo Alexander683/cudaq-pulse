@@ -458,14 +458,14 @@ cqp_status cqp_module_load_function(cqp_module source,
       throw std::invalid_argument("load: function options must be provided");
     auto request = functionOptions(*options);
     auto &handle = getSource(source);
+    auto context = handle.context;
+    SharedContextPool::charge(context.get(),
+                              static_cast<int64_t>(handle.readBytes / 8));
     auto held = [&] {
       std::lock_guard guard(handle.mutex);
-      return ForeignModule{handle.context, mlir::OwningOpRef<mlir::ModuleOp>(
-                                               handle.decoded.module->clone())};
+      auto loaded = loader::function(*handle.decoded.module, request);
+      return ForeignModule{std::move(context), std::move(loaded)};
     }();
-    SharedContextPool::charge(held.context.get(),
-                              static_cast<int64_t>(handle.readBytes / 8));
-    held.module = loader::function(std::move(held.module), request);
 
     std::string bytes;
     if (bytecode) {
