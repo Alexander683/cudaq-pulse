@@ -4,6 +4,7 @@
 //! Inline quantum-system inputs and their compile-facing spectral data.
 
 mod cat;
+mod controls;
 mod crosstalk;
 mod description;
 mod display;
@@ -12,6 +13,7 @@ mod factories;
 mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
+mod pulses;
 mod register;
 mod registry;
 mod spectra;
@@ -25,9 +27,16 @@ mod reader;
 #[path = "system_target.rs"]
 mod target;
 
+pub(crate) use dressing::{
+    dressed_second_level, noise_coordinates, project_layout_anharmonicities,
+    project_layout_frequencies,
+};
+pub(crate) use reader::pair_text;
 pub(crate) use target::controller_ratio;
 
+pub(crate) use cat::CatSimulation;
 pub use cat::{CatBuffer, CatModel};
+pub use controls::{BackendReference, ControlSystem, ControllerConfiguration};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
@@ -36,6 +45,7 @@ pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
+pub use pulses::{CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
 use serde_json::{Map, Value, json};
@@ -48,7 +58,10 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Error, formatting::PythonString};
+use crate::{
+    Error,
+    formatting::{PythonString, closest},
+};
 
 const SYSTEM_FORMAT: &str = "cudaq-pulse.system/1";
 const CALIBRATION_FORMAT: &str = "cudaq-pulse.system/2";
@@ -150,7 +163,7 @@ impl fmt::Display for SystemError {
                 let names = available_quantum_systems();
                 let candidates: Vec<_> = names.iter().map(String::as_str).collect();
                 let name = spec.split_once(':').map_or(spec.as_str(), |(name, _)| name);
-                let hint = reader::closest(name, &candidates).map_or(String::new(), |near| {
+                let hint = closest(name, &candidates).map_or(String::new(), |near| {
                     format!("did you mean {}? ", PythonString(near))
                 });
                 write!(
@@ -222,6 +235,34 @@ pub struct Drive {
     /// The amplitude scale, if published, in radians per nanosecond.
     #[doc = include_str!("python_links/system/Drive/amplitude_scale_rad_per_ns.md")]
     pub amplitude_scale_rad_per_ns: Option<f64>,
+}
+
+impl Drive {
+    /// Rabi response in radians per nanosecond for an amplitude and transition.
+    /// An omitted transition uses levels zero and one. When this drive has no
+    /// explicit scale, the qudit's published X calibration supplies it.
+    #[doc = include_str!("python_links/system/Drive/rabi_rate_rad_per_ns.md")]
+    pub fn rabi_rate_rad_per_ns(
+        &self,
+        amplitude: f64,
+        qudit: &PhysicalQudit,
+        transition: Option<[usize; 2]>,
+    ) -> Result<f64, SystemError> {
+        let transition = transition.unwrap_or([0, 1]);
+        let [lower, upper] = transition;
+        if lower >= upper {
+            return Err(SystemError::Definition(vec![Problem {
+                path: "transition".into(),
+                kind: ProblemKind::Invalid,
+                message: format!(
+                    "a transition is (lower, upper) levels, 0 <= lower < upper, as (1, 2); got ({lower}, {upper})"
+                ),
+                fix: None,
+            }]));
+        }
+        let scale = target::scale_for_drive(qudit, self)?;
+        Ok(amplitude * target::scale_for_transition(qudit, transition, scale))
+    }
 }
 
 #[derive(Clone)]
@@ -404,6 +445,38 @@ impl DispersiveReadout {
     }
 }
 
+/// The readout modality configured for a physical qudit.
+#[doc = include_str!("python_links/system/Readout.md")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Readout<'a> {
+    /// A dispersive receiver with a readout resonator.
+    Dispersive(&'a DispersiveReadout),
+    /// Fluorescence imaging with assignment errors.
+    Fluorescence(&'a FluorescenceReadout),
+}
+
+impl Readout<'_> {
+    /// The default readout frequency, preserving absolute and offset values.
+    /// An absent frequency lets the readout line use the qudit's frequency.
+    #[doc = include_str!("python_links/system/Readout/frequency.md")]
+    pub fn frequency(self) -> Option<Frequency> {
+        match self {
+            Self::Dispersive(readout) => readout.frequency,
+            Self::Fluorescence(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Readout<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dispersive(readout) => readout.fmt(f),
+            Self::Fluorescence(readout) => readout.fmt(f),
+        }
+    }
+}
+
 /// A calibrated pulse for a gate on a qudit or coupling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calibration {
@@ -420,7 +493,8 @@ impl Calibration {
         &self.fields
     }
 
-    fn as_value(&self) -> Value {
+    /// Write the gate, transition, and pulse fields in system-file form.
+    pub fn as_value(&self) -> Value {
         let mut fields = self.fields.clone();
         fields.insert("gate".into(), json!(self.gate));
         if let Some(transition) = self.transition {
@@ -475,6 +549,33 @@ pub struct PhysicalQudit {
 }
 
 impl PhysicalQudit {
+    /// Borrow the configured readout component, regardless of its modality.
+    #[doc = include_str!("python_links/system/PhysicalQudit/readout.md")]
+    pub fn readout(&self) -> Option<Readout<'_>> {
+        if let Some(readout) = &self.fluorescence_readout {
+            return Some(Readout::Fluorescence(readout));
+        }
+        self.readout.as_ref().map(Readout::Dispersive)
+    }
+
+    /// Time to wait between readouts, in nanoseconds.
+    /// When no delay is supplied, a resonator's linewidth determines the time
+    /// for its photon population to fall to one percent.
+    #[doc = include_str!("python_links/system/PhysicalQudit/depletion_ns.md")]
+    pub fn depletion_ns(&self) -> f64 {
+        let Some(readout) = &self.readout else {
+            return 0.0;
+        };
+        readout.depletion_ns().unwrap_or_else(|| {
+            readout
+                .linewidth_hz()
+                .filter(|width| *width > 0.0)
+                .map_or(0.0, |width| {
+                    100.0_f64.ln() / (2.0 * std::f64::consts::PI * width * 1e-9)
+                })
+        })
+    }
+
     /// Find the last calibration for the gate and transition. An omitted
     /// transition in a calibration applies to levels zero and one.
     pub fn gate(&self, gate: &str, transition: [usize; 2]) -> Option<&Calibration> {
@@ -892,7 +993,7 @@ impl QuantumSystem {
             .iter()
             .copied()
             .find(|candidate| candidate.to_lowercase() == wanted)
-            .or_else(|| reader::closest(label, &labels))
+            .or_else(|| closest(label, &labels))
             .map_or(String::new(), |near| {
                 format!("did you mean {}? ", PythonString(near))
             });
@@ -986,6 +1087,37 @@ impl QuantumSystem {
         &self.residual_zz
     }
 
+    pub(crate) fn simulation_interactions(&self) -> crate::target::SimulationInteractions {
+        use crate::target::SimulationFrequencyFrame;
+
+        let exchange = match self.model.kind {
+            Some(ModelKind::Oscillator | ModelKind::Transmon) => self
+                .couplings
+                .iter()
+                .map(|coupling| Coupling {
+                    qudits: coupling.qudits,
+                    strength_hz: coupling.strength_hz,
+                    calibrations: Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        crate::target::SimulationInteractions {
+            exchange,
+            residual_zz: self.residual_zz.clone(),
+            cat: self
+                .model
+                .cat()
+                .map(|model| CatSimulation::new(self, model)),
+            dressed_frames: self.dress,
+            reference: match self.qudits.values().next().map(|qudit| qudit.frequency) {
+                Some(Frequency::Offset(_)) => SimulationFrequencyFrame::SharedReference,
+                Some(Frequency::OwnCarrier) => SimulationFrequencyFrame::OwnCarrier,
+                _ => SimulationFrequencyFrame::Absolute,
+            },
+        }
+    }
+
     /// Directed resonator shifts in system-file order.
     #[doc = include_str!("python_links/system/QuantumSystem/readout_crosstalk.md")]
     pub fn readout_crosstalk(&self) -> &[ReadoutCrosstalk] {
@@ -997,25 +1129,42 @@ impl QuantumSystem {
         self.control_system.as_ref()
     }
 
+    /// Read the scalar settings of a controller by its zero-based index.
+    pub fn controller_settings(
+        &self,
+        index: usize,
+    ) -> Result<Option<crate::controller::ControllerSettings>, SystemError> {
+        self.control_configuration()
+            .and_then(|control| control.controller(index))
+            .map(|controller| controller.settings())
+            .transpose()
+    }
+
+    /// Read a named classical link from the configured control system.
+    pub fn classical_link(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::classical::Link>, crate::classical::LinkError> {
+        self.control_configuration()
+            .map_or(Ok(None), |control| control.link(name))
+    }
+
     /// Select the backend this controller names from the supplied instances.
     pub fn controller_backend<'a, B: crate::backends::Backend>(
         &self,
         controller: usize,
         backends: &[&'a B],
     ) -> Option<&'a B> {
-        let record = self.control_system.as_ref()?["controllers"].get(controller)?;
-        let backend = &record["backend"];
-        if let Some(name) = backend.as_str() {
-            return backends
-                .iter()
-                .copied()
-                .find(|backend| backend.name() == name);
-        }
-        let (name, id) = (backend["name"].as_str()?, backend["id"].as_str()?);
-        backends
-            .iter()
-            .copied()
-            .find(|backend| backend.name() == name && backend.backend_id() == Some(id))
+        let identity = self
+            .control_configuration()?
+            .controller(controller)?
+            .backend()?;
+        backends.iter().copied().find(|backend| {
+            backend.name() == identity.name
+                && identity
+                    .id
+                    .is_none_or(|id| backend.backend_id() == Some(id))
+        })
     }
 
     fn system_format(&self) -> &'static str {
@@ -1153,6 +1302,12 @@ impl QuantumSystem {
         }
     }
 
+    /// Look up a calibration name to pass to the kernel's `call_gate` operation.
+    #[doc = include_str!("python_links/system/QuantumSystem/gate.md")]
+    pub fn gate(&self, name: &str) -> Result<crate::StoredGate, crate::Error> {
+        crate::StoredGate::find(name, self.name(), self.mlir_definitions())
+    }
+
     /// Replace the definitions after checking each callee.
     ///
     /// Use the compile target to serialize replacements on a registered system.
@@ -1218,6 +1373,30 @@ impl QuantumSystem {
 
     /// Build a compile target from the system's spectral data, layout, and calibrations.
     pub fn target(&self) -> Result<crate::Target, SystemError> {
+        use crate::compiler::ScheduledLineComponent;
+
+        let line_components = self
+            .tuning_curves
+            .qudits
+            .iter()
+            .map(|(&carrier, tuning)| {
+                let component = match tuning {
+                    tuning::QuditTuning::Table(table) => {
+                        ScheduledLineComponent::TuningTable(table.clone())
+                    }
+                    tuning::QuditTuning::Flux(flux) => {
+                        ScheduledLineComponent::FluxTuning(flux.clone())
+                    }
+                };
+                (vec![carrier], component)
+            })
+            .chain(self.tuning_curves.controls.iter().map(|(pair, control)| {
+                (
+                    pair.to_vec(),
+                    ScheduledLineComponent::CouplingControl(control.clone()),
+                )
+            }))
+            .collect();
         let linear_drives = self
             .qudits
             .values()
@@ -1244,18 +1423,40 @@ impl QuantumSystem {
             CompileData::Inline(spectrum) => spectrum,
             CompileData::Registered { target, .. } => {
                 let mut target = target.as_ref().clone();
+                target.set_system_name(&self.name);
                 target.set_shot_system(self);
                 target.set_linear_drives(linear_drives);
+                target.set_line_components(line_components);
+                if !self.sites().is_empty() {
+                    target
+                        .set_move_sites(
+                            self.qudits
+                                .values()
+                                .filter_map(|qudit| qudit.site.map(|site| (qudit.index, site))),
+                        )
+                        .map_err(SystemError::Target)?;
+                }
                 return Ok(target);
             }
         };
         let value = target::document(self, spectrum)?;
         let bytes = serde_json::to_vec(&value).map_err(SystemError::Json)?;
         let mut target = crate::Target::from_json(bytes).map_err(SystemError::Target)?;
+        target.set_system_name(&self.name);
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
         target.set_linear_drives(linear_drives);
+        target.set_line_components(line_components);
+        if !self.sites().is_empty() {
+            target
+                .set_move_sites(
+                    self.qudits
+                        .values()
+                        .filter_map(|qudit| qudit.site.map(|site| (qudit.index, site))),
+                )
+                .map_err(SystemError::Target)?;
+        }
         let mut stop_dead_cycles = 0;
         let mut round_trip_ns = BTreeMap::new();
         let controllers = self

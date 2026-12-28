@@ -245,6 +245,19 @@ fn mixed_controller_diagnostics_match_python_report_order() {
     link.slots = serde_json::from_value(case["slots"].clone()).unwrap();
     link.slot_bytes = serde_json::from_value(case["slot_bytes"].clone()).unwrap();
 
+    let controllers = usage
+        .controllers()
+        .map(|controller| {
+            let indices = controller
+                .processors
+                .iter()
+                .map(|row| row.processor)
+                .collect::<Vec<_>>();
+            json!([controller.controller, controller.model, indices])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(json!(controllers), case["controllers"]);
+    assert_eq!(usage.to_string(), case["display"]);
     assert_eq!(json!(usage.violations().unwrap()), case["violations"]);
     assert!(!usage.within_limits().unwrap());
     assert_limit_records(
@@ -252,6 +265,14 @@ fn mixed_controller_diagnostics_match_python_report_order() {
         &case["exceeded"],
         "mixed report",
     );
+    let off_board = &case["without_processors"];
+    let program = scheduled_with(&off_board["control_system"], "dynamic");
+    let usage = program.controller_usage_with_costs(&[], &profiles).unwrap();
+    assert_eq!(
+        json!(usage.off_board_functions().collect::<Vec<_>>()),
+        off_board["off_board"]
+    );
+    assert_eq!(usage.to_string(), off_board["display"]);
 }
 
 #[test]

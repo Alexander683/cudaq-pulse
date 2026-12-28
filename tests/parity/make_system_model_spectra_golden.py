@@ -4,9 +4,10 @@
 """Capture Python energy ladders, transition frequencies, and model validation."""
 
 import json
+import math
 from pathlib import Path
 
-from cudaq_pulse import InvalidValueError, QuantumSystem
+from cudaq_pulse import InvalidValueError, QuantumSystem, quantum_system
 from cudaq_pulse.quantum_systems import Offset, PhysicalQudit
 from cudaq_pulse.quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
@@ -24,7 +25,37 @@ def describe(model, qudit, levels):
     }
 
 
-def main():
+def transition_tables():
+    systems = [
+        quantum_system(
+            "logical_order",
+            qudits={
+                0: PhysicalQudit(0, 5e9, 0.0, 0.0, anharmonicity_hz=-2.5e8),
+                2: PhysicalQudit(2, 5.3e9, 0.0, 0.0, anharmonicity_hz=-1.5e8),
+            },
+            model=TransmonModel({2: 4}),
+            layout=[2, 0],
+        ),
+        quantum_system("empty", qudits={}, model=TransmonModel()),
+    ]
+    result = []
+    for system in systems:
+        source = system.as_dict()
+        source.pop("written_by", None)
+        if not system.layout:
+            source.pop("layout", None)
+        table = QuantumSystem.from_dict(source).transition_freq
+        result.append(
+            {
+                "system": source,
+                "shape": table.shape,
+                "values": [None if math.isnan(value) else float(value) for value in table.flat],
+            }
+        )
+    return result
+
+
+def spectra_fixture():
     fixtures = Path(__file__).with_name("systems")
     models = {
         "generic": SimulationModel({2: 4}),
@@ -66,9 +97,17 @@ def main():
             SimulationModel(overrides)
         except InvalidValueError as error:
             invalid.append(str(error))
-    result = {"spectra": cases, "levels": levels, "invalid_overrides": invalid}
+    return {
+        "spectra": cases,
+        "levels": levels,
+        "invalid_overrides": invalid,
+        "transition_tables": transition_tables(),
+    }
+
+
+def main():
     Path(__file__).with_name("system_model_spectra.json").write_text(
-        json.dumps(result, allow_nan=False, separators=(",", ":")) + "\n"
+        json.dumps(spectra_fixture(), allow_nan=False, separators=(",", ":")) + "\n"
     )
 
 

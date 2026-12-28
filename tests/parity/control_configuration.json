@@ -1,0 +1,156 @@
+{
+  "control": {
+    "controllers": [
+      {
+        "clock_ghz": 2.0,
+        "cycles_per_timestep": 1,
+        "instruction_cycles": 1,
+        "min_idle_cycles": 0,
+        "sample_rate_ghz": null,
+        "waveform_memory_samples": null,
+        "max_frequencies_per_line": null,
+        "detectors": {
+          "0": 4,
+          "1": 4
+        },
+        "detector_recovery_cycles": 0,
+        "feedback_latency_cycles": 0,
+        "max_pulses": null,
+        "max_fine_delay_ns": 0.0,
+        "alignment_tolerance_cycles": 0,
+        "supports_timeouts": true,
+        "drive_lines": [
+          0,
+          1
+        ],
+        "readout_lines": [
+          0,
+          1
+        ],
+        "update_buses": [
+          {
+            "drive_lines": [
+              1,
+              0
+            ],
+            "readout_lines": [
+              1
+            ],
+            "cycles_per_update": 4
+          }
+        ],
+        "clock_skew_cycles": 0,
+        "supports": [
+          "play",
+          "wait",
+          "runtime_frequency",
+          "runtime_phase"
+        ],
+        "backend": null,
+        "model": null,
+        "version": null,
+        "processors": [
+          {
+            "links": [
+              "zeta",
+              1
+            ],
+            "clock_ghz": 0.25,
+            "cycles_per_op": {
+              "add": 0,
+              "div": 4
+            },
+            "unsupported": [
+              "loop",
+              "sqrt"
+            ],
+            "max_concurrent_calls": 2,
+            "max_ops_per_function": 80,
+            "max_ops_total": 120,
+            "max_state_bytes_per_function": 32,
+            "max_state_bytes_total": 50,
+            "max_calls_per_shot": 4,
+            "max_bytes_per_shot": 1200,
+            "fixed_cost_only": true,
+            "dispatch_keys": {
+              "measure": 3
+            }
+          }
+        ],
+        "max_line_instructions": {
+          "drive": 64,
+          "readout": 33,
+          "coupling": 12
+        }
+      }
+    ],
+    "links": {
+      "zeta": {
+        "fixed_ns": 6.5,
+        "bytes_per_ns": 0.0,
+        "feedback_ns": 0.0,
+        "slots": 64,
+        "slot_bytes": 1024,
+        "controllers": [
+          0
+        ]
+      },
+      "alpha": {
+        "fixed_ns": 0.0,
+        "bytes_per_ns": 0.0,
+        "feedback_ns": 0.0,
+        "slots": 64,
+        "slot_bytes": 1024
+      }
+    },
+    "max_concurrent_drives": 2,
+    "max_concurrent_readouts": 1,
+    "line_switch_penalty_cycles": 3,
+    "reference_clock_ghz": 1.0
+  },
+  "link_order": [
+    "zeta",
+    "alpha"
+  ],
+  "bus_repr": "UpdateBus(drive_lines=(1, 0), readout_lines=(1,), cycles_per_update=4)",
+  "processor_repr": "Processor(links=('zeta', 1), clock_ghz=0.25, cycles_per_op=OpCycles(add=0, div=4), unsupported=(<OpClass.LOOP: 'loop'>, <OpClass.SQRT: 'sqrt'>), max_concurrent_calls=2, max_ops_per_function=80, max_ops_total=120, max_state_bytes_per_function=32, max_state_bytes_total=50, max_calls_per_shot=4, max_bytes_per_shot=1200, fixed_cost_only=True, dispatch_keys={'measure': 3})",
+  "processor_default": [
+    {
+      "links": [
+        "controller"
+      ],
+      "clock_ghz": null,
+      "cycles_per_op": {},
+      "unsupported": [],
+      "max_concurrent_calls": 1,
+      "max_ops_per_function": null,
+      "max_ops_total": null,
+      "max_state_bytes_per_function": null,
+      "max_state_bytes_total": null,
+      "max_calls_per_shot": null,
+      "max_bytes_per_shot": null,
+      "fixed_cost_only": false,
+      "dispatch_keys": {}
+    },
+    "Processor(links=('controller',))"
+  ],
+  "supports": {
+    "play": true,
+    "readout": false,
+    "wait": true,
+    "sync": false,
+    "call": false,
+    "answer": false,
+    "branch": false,
+    "runtime_frequency": true,
+    "runtime_phase": true,
+    "forward_outcome": false,
+    "loop": false
+  },
+  "failures": {
+    "no_lines": "UpdateBus lists no lines",
+    "negative_carrier": "UpdateBus.drive_lines holds carrier indices (ints >= 0), got [-1]",
+    "repeated_carrier": "UpdateBus.readout_lines lists a carrier twice: [1, 1]",
+    "zero_cycles": "UpdateBus.cycles_per_update must be an int of at least 1, got 0"
+  }
+}

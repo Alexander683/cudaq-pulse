@@ -528,6 +528,25 @@ the CUDA-Q host-call signature, ``void handler(const void *request, void
 *answer, size_t slot_bytes)``, so the same compiled handler serves
 simulation, emulation and a real dispatcher.
 
+Encode a request with the function's declared signature, then decode it
+with the same signature.
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.classical import wire
+
+   @pulse.classical(max_latency_ns=0)
+   def scale(value: float) -> float:
+       return 2 * value
+
+   packet = wire.encode_request(scale, [0.5], request_id=7)
+   request_id, timestamp, arguments = wire.decode_request(scale, packet)
+   assert (request_id, timestamp, arguments) == (7, 0, [0.5])
+
+.. rust-code:: user_guide/classical_calls.rs
+   :region: wire_request
+
 .. _cudaq-qec-decoders:
 
 CUDA-Q QEC decoders

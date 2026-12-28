@@ -11,6 +11,7 @@ import pytest
 
 from .make_simulation_ensemble_goldens import (
     DEFAULTS_GOLDEN,
+    DYNAMICS_GOLDEN,
     GOLDEN,
     OPTIONS_GOLDEN,
     SYSTEM,
@@ -19,6 +20,7 @@ from .make_simulation_ensemble_goldens import (
     option_case,
     option_results,
     oracle,
+    target_dynamics_oracle,
 )
 
 CASES = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
@@ -76,11 +78,38 @@ def test_simulation_defaults_match_python():
         np.testing.assert_allclose(observed["density"], case["density"], atol=1e-9, rtol=0)
 
 
+def test_bare_simulation_target_dynamics_matches_python():
+    fixture = json.loads(DYNAMICS_GOLDEN.read_text(encoding="utf-8"))
+    observed = target_dynamics_oracle()
+    assert observed["missing_echo"] == fixture["missing_echo"]
+    assert observed["missing_carrier"] == fixture["missing_carrier"]
+    assert observed["coarse_step_warnings"] == fixture["coarse_step_warnings"]
+    assert len(observed["missing_echo"]) == 2
+    expected = fixture["cases"]
+    actual = observed["cases"]
+    assert actual.keys() == expected.keys()
+    assert len(actual) == 29
+    for name, case in expected.items():
+        assert actual[name]["qudits"] == case["qudits"]
+        actual_options = actual[name]["options"]
+        expected_options = case["options"]
+        assert actual_options["dims"] == expected_options["dims"]
+        assert actual_options["times_ns"] == expected_options["times_ns"]
+        np.testing.assert_allclose(
+            actual_options["density"], expected_options["density"], atol=1e-9, rtol=0
+        )
+
+
 @pytest.mark.parametrize(
     ("options", "message"),
     [
         ({"shots_count": 0}, "shots_count must be a positive int"),
         ({"branches": "sampled"}, "pass shots_count"),
+        ({"dt_ns": 0.0}, "dt_ns must be positive"),
+        ({"dt_ns": float("nan")}, "dt_ns must be positive"),
+        ({"dt_ns": float("inf")}, "dt_ns must be finite"),
+        ({"accuracy": 0.0}, "accuracy must be a positive finite number"),
+        ({"accuracy": 1e-10, "dt_ns": 0.05}, "got both dt_ns and accuracy"),
         ({"levels": 1}, "at least two"),
         ({"initial_state": [1, 0, 0]}, "must have shape"),
         ({"initial_state": [[1.002, 0], [0, -0.002]]}, "none below -0.001"),
@@ -91,3 +120,27 @@ def test_simulation_rejects_invalid_options(options, message):
     program = delayed_readout.lower(SYSTEM.qudits[0])
     with pytest.raises(pulse.InvalidValueError, match=message):
         pulse.simulate(program, **{"levels": 2, **options})
+
+
+@pytest.mark.parametrize("integrator", ["rk1", "rk2", "magnus", "crank_nicolson"])
+def test_cpu_simulation_rejects_gpu_integrators(integrator):
+    program = delayed_readout.lower(SYSTEM.qudits[0])
+    with pytest.raises(
+        pulse.InvalidValueError, match=f"integrator='{integrator}' is for backend='gpu'"
+    ):
+        pulse.simulate(program, integrator=integrator)
+
+
+@pytest.mark.parametrize("branches", ["all", "sampled"])
+def test_simulation_seed_replays_sampling(branches):
+    program = delayed_readout.lower(SYSTEM.qudits[0])
+    common = dict(
+        levels=2, initial_state=[0.5, 1j * np.sqrt(0.75)], shots_count=32, branches=branches
+    )
+    records = [
+        pulse.simulate(program, seed=seed, **common).records
+        for seed in (0, 0, 2**64 - 1, 2**64 - 1)
+    ]
+    np.testing.assert_array_equal(records[0], records[1])
+    np.testing.assert_array_equal(records[2], records[3])
+    assert not np.array_equal(records[0], records[2])

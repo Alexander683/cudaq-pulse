@@ -120,7 +120,7 @@ _WANTED = [
     ("lower", "api/compile.html#cudaq_pulse.CompiledKernel.lower", 1),
     ("readout", "api/ops.html#cudaq_pulse.ops.readout", 1),
     ("cudaq_pulse::simulate", "api/simulation.html", 1),
-    ("move_line", "api/ops.html", 1),
+    ("move_line", "api/ops.html#cudaq_pulse.ops.get_move_line", 1),
     ("install", "getting_started.html", 1),
     ("T1", "tutorials/coherence.html", 3),
     ("controller", "api/quantum_systems.html#cudaq_pulse.Controller", 3),

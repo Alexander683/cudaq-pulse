@@ -34,6 +34,54 @@ def named(q):
 
 
 @pulse.kernel
+def retarget_shapes(q):
+    line = get_drive_line(q)
+    alternate = line.tones[(1, 2)]
+    square_area = square(40, area=0.5, tone=alternate)
+    cosine_area = cosine(40, area=0.5, tone=alternate)
+    ramp_area = tanh_ramp(40, area=0.5, tone=alternate)
+    drive(line, square_area)
+    drive(line, square_area, tone=alternate)
+    drive(line, cosine_area)
+    drive(line, cosine_area, tone=alternate)
+    drive(line, ramp_area)
+    drive(line, ramp_area, tone=alternate)
+
+
+@pulse.kernel
+def explicit_readout_tone(q):
+    line = get_readout_line(q)
+    readout(line, square(100, 0.1))
+    shift_frequency(line.tone, 2e6)
+    readout(line, square(100, 0.1), tone=line.tones[(0, 1)])
+
+
+def sample_shape(time):
+    return 0.25 + time / 160.0
+
+
+@pulse.kernel
+def retarget_sampled_shapes(q):
+    line = get_drive_line(q)
+    alternate = line.tones[(1, 2)]
+    gaussian_area = gaussian_square(40, sigma=5, width=20, area=0.5, tone=alternate)
+    ramp = tanh_ramp(40, sigma=7, area=0.5, tone=alternate)
+    sampled = custom(40, sample_shape, area=0.5, tone=alternate)
+    samples = custom_samples([0.5] * 40, area=0.5, tone=alternate)
+    drag_waveform = drag(40, sigma=10, beta=0.25, area=0.5, tone=alternate)
+    drive(line, gaussian_area)
+    drive(line, gaussian_area, tone=alternate)
+    drive(line, ramp)
+    drive(line, ramp, tone=alternate)
+    drive(line, sampled)
+    drive(line, sampled, tone=alternate)
+    drive(line, samples)
+    drive(line, samples, tone=alternate)
+    drive(line, drag_waveform)
+    drive(line, drag_waveform, tone=alternate)
+
+
+@pulse.kernel
 def wrong_carrier(a, b):
     line = get_drive_line(a)
     drive(get_drive_line(b), gaussian(40, area=1.0, tone=line.tone))
@@ -167,6 +215,13 @@ def fixture():
         "retargeted": runs,
         "named_system": named_source,
         "named": samples(named.lower(machine.qudits[0])),
+        "retargeted_shapes": samples(retarget_shapes.lower(carrier)),
+        "retargeted_sampled_shapes": samples(retarget_sampled_shapes.lower(carrier)),
+        "readout_tone_frequencies": [
+            event["frequency_hz"]
+            for event in explicit_readout_tone.lower(carrier).export_to_controller()["events"]
+            if event["kind"] == "readout"
+        ],
         "expanded": samples(expanded_feedback.lower(carrier, system.qudits[1], False)),
         "rejected": rejected,
     }

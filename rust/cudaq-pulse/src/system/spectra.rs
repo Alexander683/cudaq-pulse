@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use super::{BareQudit, ModelKind, PhysicalQudit, Problem, ProblemKind, SystemError, SystemModel};
+use super::{
+    BareQudit, ModelKind, PhysicalQudit, Problem, ProblemKind, QuantumSystem, SystemError,
+    SystemModel,
+};
 use crate::system::dressing::SpectrumError;
 
 impl SystemModel {
@@ -105,6 +108,49 @@ impl SystemModel {
             levels,
         }
         .per_transition(self.kind.unwrap_or(ModelKind::Generic))
+    }
+}
+
+impl QuantumSystem {
+    /// Transition frequencies in hertz, as a row-major buffer and its shape.
+    /// The axes are logical qudit, first level, and second level. Reversing the
+    /// levels gives the same frequency. Unmodeled levels have `NaN` entries.
+    #[doc = include_str!("../python_links/system/QuantumSystem/transition_frequencies_hz.md")]
+    pub fn transition_frequencies_hz(&self) -> Result<(Vec<f64>, [usize; 3]), SystemError> {
+        let model = self.model();
+        let levels = self
+            .layout()
+            .iter()
+            .map(|&carrier| model.levels_of(carrier))
+            .max()
+            .unwrap_or_else(|| model.default_levels());
+        let mut values = Vec::new();
+        let allocation_error = || invalid_model("qudits", "transition table is too large".into());
+        let size = self
+            .layout()
+            .len()
+            .checked_mul(levels)
+            .and_then(|rows| rows.checked_mul(levels))
+            .ok_or_else(allocation_error)?;
+        values
+            .try_reserve_exact(size)
+            .map_err(|_| allocation_error())?;
+        for &carrier in self.layout() {
+            let energies = model.energies_hz(&self.qudits()[&carrier], model.levels_of(carrier))?;
+            for first in 0..levels {
+                for second in 0..levels {
+                    let lower = first.min(second);
+                    let upper = first.max(second);
+                    let frequency = if upper < energies.len() {
+                        energies[upper] - energies[lower] + 0.0
+                    } else {
+                        f64::NAN
+                    };
+                    values.push(frequency);
+                }
+            }
+        }
+        Ok((values, [self.layout().len(), levels, levels]))
     }
 }
 

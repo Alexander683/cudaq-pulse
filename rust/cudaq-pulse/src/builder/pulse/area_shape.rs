@@ -4,8 +4,8 @@
 use std::f64::consts::PI;
 
 use super::{
-    AreaLength, AreaResponse, BuildError, BuildResult, DriveLine, Expr, KernelBuilder, ShapeTime,
-    Waveform, gaussian_sample,
+    AreaLength, AreaResponse, AreaSelection, BuildError, BuildResult, DriveLine, Expr,
+    KernelBuilder, ShapeTime, Waveform, gaussian_sample,
 };
 use crate::units::gaussian_area_ns;
 
@@ -53,7 +53,13 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<Waveform> {
         let area = area.into();
         if let AreaShape::GaussianSquare(sigma) = shape {
-            return self.record_gaussian_square_area_with_length(line, length, Some(sigma), area);
+            return self.record_gaussian_square_area_with_length(
+                line,
+                AreaSelection::default(),
+                length,
+                Some(sigma),
+                area,
+            );
         }
         if let AreaLength::Fixed(duration) = length {
             return match shape {

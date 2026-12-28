@@ -6,6 +6,7 @@
 #include "cudaq-pulse-c/cudaq_pulse.h"
 
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -31,6 +32,81 @@ static void *read_modules(void *data) {
     read_ir(modules->second);
   }
   return NULL;
+}
+
+struct compile_gate {
+  pthread_mutex_t mutex;
+  pthread_cond_t condition;
+  unsigned ready;
+};
+
+struct compile_worker {
+  struct compile_gate *gate;
+  int64_t cycles;
+};
+
+static void *build_and_schedule(void *data) {
+  const struct compile_worker *worker = data;
+  cqp_context context = NULL;
+  assert(cqp_context_acquire(&context) == CQP_OK);
+
+  // Both leases exist before either worker can enter the compiler.
+  struct compile_gate *gate = worker->gate;
+  assert(pthread_mutex_lock(&gate->mutex) == 0);
+  ++gate->ready;
+  assert(pthread_cond_broadcast(&gate->condition) == 0);
+  while (gate->ready < 2)
+    assert(pthread_cond_wait(&gate->condition, &gate->mutex) == 0);
+  assert(pthread_mutex_unlock(&gate->mutex) == 0);
+
+  const double frequency = 5.0e9;
+  const cqp_build_inputs inputs = {.size = sizeof(inputs),
+                                   .schema_major = CQP_PACKED_SCHEMA_MAJOR,
+                                   .schema_minor = CQP_PACKED_SCHEMA_MINOR,
+                                   .clock_ghz = 2.0,
+                                   .qudit_count = 1,
+                                   .qubit_freqs = &frequency,
+                                   .qubit_freq_count = 1};
+  const cqp_schedule_options schedule = {.size = sizeof(schedule),
+                                         .policy = "asap",
+                                         .max_drives = 4,
+                                         .max_readouts = 2};
+  const int64_t words[] = {
+      // Allocate qudit 0's drive line and tone.
+      (3 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_ALLOC_DRIVE, 0, 1, 2,
+      // Record a square with the worker's duration and amplitude 0.5.
+      (4 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_WF_SQUARE, 3, worker->cycles,
+      INT64_C(0x3fe0000000000000), 0,
+      // Drive the square on the allocated line and tone.
+      (7 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_DRIVE, 1, 3, 2, 4, 5,
+      CQP_PACKED_UNSCHEDULED, CQP_PACKED_UNSCHEDULED};
+  for (int i = 0; i < 8; ++i) {
+    cqp_module module = NULL;
+    assert(cqp_module_build_packed(context, words,
+                                   sizeof(words) / sizeof(*words), &inputs,
+                                   &module) == CQP_OK);
+    assert(cqp_module_schedule(module, &schedule) == CQP_OK);
+    int64_t duration = -1;
+    assert(cqp_module_duration_cycles(module, &duration) == CQP_OK);
+    assert(duration == worker->cycles);
+    cqp_module_free(module);
+  }
+  cqp_context_release(context);
+  return NULL;
+}
+
+static void check_concurrent_builds(void) {
+  struct compile_gate gate = {PTHREAD_MUTEX_INITIALIZER,
+                              PTHREAD_COND_INITIALIZER, 0};
+  struct compile_worker left = {&gate, 32};
+  struct compile_worker right = {&gate, 64};
+  pthread_t threads[2];
+  assert(pthread_create(&threads[0], NULL, build_and_schedule, &left) == 0);
+  assert(pthread_create(&threads[1], NULL, build_and_schedule, &right) == 0);
+  assert(pthread_join(threads[0], NULL) == 0);
+  assert(pthread_join(threads[1], NULL) == 0);
+  assert(pthread_cond_destroy(&gate.condition) == 0);
+  assert(pthread_mutex_destroy(&gate.mutex) == 0);
 }
 
 static void check_modules(void) {
@@ -68,6 +144,25 @@ static void check_modules(void) {
   schedule.max_drives = 4;
   schedule.max_readouts = 2;
   assert(cqp_module_schedule(first, &schedule) == CQP_OK);
+
+  cqp_module window = NULL;
+  cqp_window_tone_table tones = {.size = sizeof(tones) - 1};
+  assert(cqp_module_window_tones(first, 0, &tones) == CQP_ERR_ABI);
+  tones.size = sizeof(tones);
+  assert(cqp_module_window_tones(first, -1, &tones) == CQP_ERR_INVALID_VALUE);
+  assert(cqp_module_window_tones(first, 0, &tones) == CQP_OK);
+  assert(tones.count == 0);
+  cqp_buffer_free(tones.storage);
+  assert(cqp_module_program_window(first, 4, 4, NULL, 0, NAN, &window) ==
+         CQP_ERR_INVALID_VALUE);
+  assert(window == NULL);
+  assert(cqp_module_program_window(first, 0, 4, NULL, 0, NAN, &window) ==
+         CQP_OK);
+  int64_t duration = -1;
+  assert(cqp_module_duration_cycles(window, &duration) == CQP_OK);
+  assert(duration == 0);
+  cqp_module_free(window);
+
   cqp_export_options export = {0};
   export.size = sizeof(export);
   export.quantum_system = "empty";
@@ -101,6 +196,13 @@ static void check_modules(void) {
   assert(cqp_module_events(first, 100, &events) == CQP_OK);
   assert(events.root_end == 0);
   cqp_buffer_free(events.storage);
+
+  cqp_program_line_table lines = {.size = sizeof(lines) - 1};
+  assert(cqp_module_lines(first, &lines) == CQP_ERR_ABI);
+  lines.size = sizeof(lines);
+  assert(cqp_module_lines(first, &lines) == CQP_OK);
+  assert(lines.line_count == 0 && lines.qudits.size == 0);
+  cqp_buffer_free(lines.storage);
 
   cqp_site_table sites = {.size = sizeof(sites) - 1};
   assert(cqp_module_site_tree(first, &sites) == CQP_ERR_ABI);
@@ -156,6 +258,13 @@ static void check_simulation_stops(void) {
   assert(sites.row_count == 1 && sites.line_count == 1);
   assert(sites.lines[0].role == CQP_SITE_READOUT_LINE &&
          sites.lines[0].carrier == 3);
+  cqp_program_line_table lines = {.size = sizeof(lines)};
+  assert(cqp_module_lines(module, &lines) == CQP_OK);
+  assert(lines.line_count == 1 && lines.qudits.size == 1);
+  assert(lines.lines[0].role == CQP_SITE_READOUT_LINE &&
+         lines.lines[0].place == 0 && lines.lines[0].qudits.begin == 0 &&
+         lines.lines[0].qudits.count == 1 && lines.qudits.data[0] == 3);
+  cqp_buffer_free(lines.storage);
   assert(sites.rows[0].kind == CQP_SITE_TIMED && sites.rows[0].flags == 6 &&
          sites.rows[0].line == 0 && sites.rows[0].tone == 0 &&
          sites.rows[0].start == 10 && sites.rows[0].duration == 20 &&
@@ -225,17 +334,44 @@ static void check_simulation_stops(void) {
   assert(cqp_module_next_classical_call_iq(module, &path, 1, &call) == CQP_OK);
   assert(!call.call.found && !call.call.storage.data && !call.iq_count);
 
-  call.size = offsetof(cqp_classical_call_iq_stop, timing);
+  const size_t legacy = offsetof(cqp_classical_call_iq_stop, timing);
+  unsigned char timing_canary[sizeof(call.timing)];
+  memset(timing_canary, 0x5a, sizeof(timing_canary));
+  memcpy(&call.timing, timing_canary, sizeof(timing_canary));
+  call.size = legacy + 1;
+  assert(cqp_module_next_classical_call_iq(module, &path, 1, &call) == CQP_OK);
+  assert(call.size == legacy + 1 && !call.call.found && !call.iq_count);
+  assert(memcmp(&call.timing, timing_canary, sizeof(timing_canary)) == 0);
+
+  call.size = legacy;
   assert(cqp_module_next_emulation_call(module, &path, 1, &call) ==
          CQP_ERR_ABI);
-  call.size = sizeof(call);
-  assert(cqp_module_next_emulation_call(module, &path, 1, &call) == CQP_OK);
-  assert(!call.call.found && !call.call.storage.data && !call.iq_count);
+  assert(memcmp(&call.timing, timing_canary, sizeof(timing_canary)) == 0);
+  struct {
+    cqp_classical_call_iq_stop call;
+    unsigned char tail[8];
+  } extended = {.call = {.size = sizeof(extended)}};
+  memset(extended.tail, 0x5a, sizeof(extended.tail));
+  assert(cqp_module_next_emulation_call(module, &path, 1, &extended.call) ==
+         CQP_OK);
+  assert(extended.call.size == sizeof(extended) && !extended.call.call.found);
+  assert(!extended.call.call.storage.data && !extended.call.iq_count);
+  assert(memcmp(extended.tail, timing_canary, sizeof(extended.tail)) == 0);
   cqp_module bound = NULL;
   cqp_span_f64 empty = {0};
   assert(cqp_module_bind_emulation_call(module, 0, empty, -1.0, &bound) ==
          CQP_ERR_INVALID_VALUE);
   assert(!bound);
+
+  cqp_classical_report classical = {.size = 0};
+  assert(cqp_module_classical_report(module, empty, &classical) == CQP_ERR_ABI);
+  classical.size = sizeof(classical);
+  assert(cqp_module_classical_report(module, empty, &classical) == CQP_OK);
+  assert(!classical.count && !classical.storage.data);
+  const double invalid_depletion = -1.0;
+  assert(cqp_module_classical_report(module,
+                                     (cqp_span_f64){&invalid_depletion, 1},
+                                     &classical) == CQP_ERR_INVALID_VALUE);
 
   cqp_expectation_stop_table expectations = {.size = sizeof(expectations)};
   assert(cqp_module_expectation_stops(module, &expectations) == CQP_OK);
@@ -308,6 +444,11 @@ static void check_unclocked_alignment(void) {
                                    .max_readouts = 2};
   assert(cqp_module_schedule(module, &schedule) == CQP_OK);
   // A caller with the older input size has no alignment policy.
+  assert(cqp_module_check_program_limits(module, 0) == CQP_OK);
+
+  // A partial optional span does not enable alignment checking.
+  facts.size += sizeof(facts.unclocked_alignment_tolerances) - 1;
+  assert(cqp_control_system_attributes(module, &facts) == CQP_OK);
   assert(cqp_module_check_program_limits(module, 0) == CQP_OK);
 
   facts.size = sizeof(facts);
@@ -638,6 +779,7 @@ static void check_wire(void) {
 
 int main(void) {
   check_modules();
+  check_concurrent_builds();
   check_simulation_stops();
   check_unclocked_alignment();
   check_outcome_forwarding();

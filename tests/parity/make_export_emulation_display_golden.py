@@ -18,6 +18,7 @@ from cudaq_pulse.classical.emulation import (
 )
 from cudaq_pulse.compiler import ClassicalCall, IRLevel
 from cudaq_pulse.controller import Event, LinkUsage
+from cudaq_pulse.ops import drive, get_drive_line, square
 
 
 def classical_declarations():
@@ -72,15 +73,39 @@ def classical_call_timing():
         "fully exposed reply": replace(
             timed, first_use_cycles=64, deadline_cycles=70, exposed_cycles=43
         ),
+        "specialized function on an unnamed link": replace(
+            timed, compiled_name="decode__3", iteration=(2,), link_name=None, controller=None
+        ),
     }
     return {
         name: {
             "call": asdict(call),
+            "display": str(call),
             "hidden_cycles": call.hidden_cycles,
             "slack_cycles": call.slack_cycles,
             "deadline_slack_cycles": call.deadline_slack_cycles,
         }
         for name, call in rows.items()
+    }
+
+
+def scheduled_kernel_display():
+    system = pulse.quantum_system("transmon_surface17")
+
+    @pulse.kernel
+    def fixed(q):
+        drive(get_drive_line(q), square(40, 0.125))
+
+    @pulse.kernel
+    def variable(q: pulse.Qudit, amplitude: float):
+        drive(get_drive_line(q), square(40, amplitude))
+
+    qudit = system.qudits[0]
+    bound = variable.lower(qudit, 0.125)
+    return {
+        "fixed": str(fixed.lower(qudit)),
+        "bound": str(bound),
+        "generic": str(bound._generic),
     }
 
 
@@ -105,6 +130,7 @@ def run():
         "classical declarations": classical_declarations(),
         "controller events": {event.name: str(event) for event in Event},
         "IR levels": {level.name: str(level) for level in IRLevel},
+        "scheduled kernels": scheduled_kernel_display(),
         "UDP channels": udp_channels,
         "reports and channels": {
             "numbered link": str(LinkUsage(3, 0, 0, 4, 0, 64, 0)),

@@ -189,6 +189,21 @@ CQP_API cqp_status cqp_module_rebind_amplitude(cqp_module module,
                                                cqp_module *out);
 
 typedef struct {
+  int64_t tone;
+  double phase_rad;
+} cqp_window_phase;
+
+/* Cut a scheduled module to [start_cycles, end_cycles) and move its origin
+ * to cycle zero. Each gap phase is applied to the named tone. A NaN
+ * restart_ns preserves oscillators between programs; otherwise their phase
+ * restarts after this much time from the shot's beginning. The independently
+ * owned result is released with cqp_module_free. */
+CQP_API cqp_status cqp_module_program_window(
+    cqp_module module, int64_t start_cycles, int64_t end_cycles,
+    const cqp_window_phase *gap_phases, size_t gap_phase_count,
+    double restart_ns, cqp_module *out);
+
+typedef struct {
   const char *name;
   int64_t cycles;
 } cqp_calibration_length;

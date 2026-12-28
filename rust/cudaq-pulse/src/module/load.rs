@@ -19,7 +19,7 @@ pub struct ReadOptions<'a> {
     pub lines: &'a [(bool, bool)],
 }
 
-/// Replacement for a named value in a loaded function.
+/// Replacement for a named value in a program.
 #[derive(Clone, Copy, Debug)]
 pub enum LoadValue<'a> {
     /// A floating-point value.

@@ -10,10 +10,14 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use super::{Calibration, Coupling, PhysicalQudit, Problem, ProblemKind, SystemError, dressing};
+use super::{
+    Calibration, Coupling, PhysicalQudit, Problem, ProblemKind, SystemError, dressing,
+    tuning::{ChargeCoupledPair, TransmonCircuit},
+};
 
 /// A run selected from a calibration document and its published values.
 #[derive(Clone, Debug)]
+#[doc = include_str!("../python_links/system/MeasurementCalibration.md")]
 pub struct MeasurementCalibration {
     name: String,
     run: String,
@@ -22,6 +26,34 @@ pub struct MeasurementCalibration {
 }
 
 impl MeasurementCalibration {
+    /// Select a named run from an inline calibration document.
+    /// An omitted run selects the document's default.
+    pub fn from_dict(
+        data: &Value,
+        name: &str,
+        measurement_run: Option<&str>,
+    ) -> Result<Self, SystemError> {
+        if !data.is_object() {
+            return Err(invalid("calibration", "the data must be a mapping"));
+        }
+        Self::select_run(
+            name.into(),
+            data.clone(),
+            false,
+            measurement_run,
+            "calibration",
+        )
+    }
+
+    /// Load a shipped calibration name or a path to a calibration document.
+    /// The default source is `transmon_surface17`.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/load.md")]
+    pub fn load(source: Option<&Path>, measurement_run: Option<&str>) -> Result<Self, SystemError> {
+        let (name, document, shipped) =
+            Self::read_source(source.unwrap_or_else(|| Path::new("transmon_surface17")))?;
+        Self::select_run(name, document, shipped, measurement_run, "measurement_run")
+    }
+
     /// The shipped name, file stem, or inline calibration name.
     pub fn name(&self) -> &str {
         &self.name
@@ -30,6 +62,67 @@ impl MeasurementCalibration {
     /// Identifier of the measurement run selected from the calibration document.
     pub fn measurement_run(&self) -> &str {
         &self.run
+    }
+
+    /// The name of the quantum system in the calibration schema, when present.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/quantum_system.md")]
+    pub fn quantum_system(&self) -> Option<&str> {
+        self.document["_schema"]["quantum_system"].as_str()
+    }
+
+    /// Labels of qudits with calibrated flux circuits, in file order.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/flux_qudits.md")]
+    pub fn flux_qudits(&self) -> impl Iterator<Item = &str> {
+        self.document["qudits"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, qudit)| {
+                (qudit["flux_quanta_capable"].as_bool() == Some(true)).then_some(name.as_str())
+            })
+    }
+
+    /// Coupled-pair labels in file order, with the auxiliary label first.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/pairs.md")]
+    pub fn pairs(&self) -> impl Iterator<Item = &str> {
+        self.document["coupling"]["charge_coupling_g_c"]["idle_exchange"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The asymmetric-SQUID circuit fitted for a flux-tunable qudit.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/circuit.md")]
+    pub fn circuit(&self, qudit: &str) -> Result<TransmonCircuit, SystemError> {
+        let circuit = self.circuit_parameters(qudit)?;
+        TransmonCircuit::new(circuit.ec_hz, circuit.ej_max_hz, circuit.asymmetry, qudit)
+            .map_err(|error| invalid("calibration", error.to_string()))
+    }
+
+    /// The system-wide charge coupling for a measured pair, in hertz.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/charge_coupling_hz.md")]
+    pub fn charge_coupling_hz(&self, pair: &str) -> Result<f64, SystemError> {
+        let (auxiliary, data) = pair_names(pair)?;
+        self.charge_coupling(auxiliary, data)
+    }
+
+    /// Construct the calibrated pair in `(data, auxiliary)` order.
+    /// An omitted level count retains five levels per circuit.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/pair.md")]
+    pub fn pair(
+        &self,
+        pair: &str,
+        level_count: Option<usize>,
+    ) -> Result<ChargeCoupledPair, SystemError> {
+        let (auxiliary, data) = pair_names(pair)?;
+        ChargeCoupledPair::new(
+            self.circuit(data)?,
+            self.circuit(auxiliary)?,
+            self.charge_coupling(auxiliary, data)?,
+            level_count.unwrap_or(5),
+        )
+        .map_err(|error| invalid("calibration", error.to_string()))
     }
 
     /// The full provenance record at a path such as `["qudits", "D4", "ec"]`.
@@ -59,7 +152,7 @@ impl MeasurementCalibration {
     /// Flux-induced frequency change from the calibrated idle point, in Hz.
     #[doc = include_str!("../python_links/system/MeasurementCalibration/detuning_for_flux.md")]
     pub fn detuning_for_flux(&self, qudit: &str, flux: f64) -> Result<f64, SystemError> {
-        let circuit = self.circuit(qudit)?;
+        let circuit = self.circuit_parameters(qudit)?;
         let idle = self.idle_flux(qudit)?;
         Ok(circuit.transition(flux)?.0 - circuit.transition(idle)?.0)
     }
@@ -67,7 +160,7 @@ impl MeasurementCalibration {
     /// Flux in quanta, between the two sweet spots, for a detuning in Hz.
     #[doc = include_str!("../python_links/system/MeasurementCalibration/flux_for_detuning.md")]
     pub fn flux_for_detuning(&self, qudit: &str, detuning_hz: f64) -> Result<f64, SystemError> {
-        let circuit = self.circuit(qudit)?;
+        let circuit = self.circuit_parameters(qudit)?;
         let idle = self.idle_flux(qudit)?;
         circuit.flux_for(circuit.transition(idle)?.0 + detuning_hz)
     }
@@ -89,8 +182,8 @@ impl MeasurementCalibration {
     pub fn idle_zz_hz(&self, pair: &str) -> Result<f64, SystemError> {
         let (auxiliary, data) = pair_names(pair)?;
         let coupling = self.charge_coupling(auxiliary, data)?;
-        let auxiliary_circuit = self.circuit(auxiliary)?;
-        let data_circuit = self.circuit(data)?;
+        let auxiliary_circuit = self.circuit_parameters(auxiliary)?;
+        let data_circuit = self.circuit_parameters(data)?;
         let auxiliary_ej = auxiliary_circuit.josephson_energy(self.idle_flux(auxiliary)?);
         let data_ej = data_circuit.josephson_energy(self.idle_flux(data)?);
         dressing::transmon_idle_zz(
@@ -112,7 +205,7 @@ impl MeasurementCalibration {
             || gates["x12"].get(qudit).is_some()
     }
 
-    fn circuit(&self, qudit: &str) -> Result<Circuit, SystemError> {
+    fn circuit_parameters(&self, qudit: &str) -> Result<Circuit, SystemError> {
         if !self.has_flux_qudit(qudit) {
             return Err(invalid(
                 "calibration",
@@ -127,7 +220,9 @@ impl MeasurementCalibration {
         })
     }
 
-    fn idle_flux(&self, qudit: &str) -> Result<f64, SystemError> {
+    /// Flux in flux quanta at the qudit's calibrated idle sweet spot.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/idle_flux.md")]
+    pub fn idle_flux(&self, qudit: &str) -> Result<f64, SystemError> {
         match self.document["qudits"][qudit]["sweet_spot_idle"].as_str() {
             Some("upper") => Ok(0.0),
             Some("lower") => Ok(0.5),
@@ -161,8 +256,8 @@ impl MeasurementCalibration {
         data_hz: Option<f64>,
     ) -> Result<f64, SystemError> {
         let charge_coupling = self.charge_coupling(auxiliary, data)?;
-        let circuit_a = self.circuit(auxiliary)?;
-        let circuit_b = self.circuit(data)?;
+        let circuit_a = self.circuit_parameters(auxiliary)?;
+        let circuit_b = self.circuit_parameters(data)?;
         let flux_a = match auxiliary_hz {
             Some(hz) => circuit_a.flux_for(hz)?,
             None => self.idle_flux(auxiliary)?,
@@ -198,36 +293,7 @@ impl MeasurementCalibration {
         };
         let (name, document, shipped) = match calibration {
             Value::Object(_) => ("inline".into(), calibration.clone(), false),
-            Value::String(name) if super::target::registered_calibration(name).is_some() => {
-                let data = match name.as_str() {
-                    "transmon_surface17" => include_str!(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../core/frontend/cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json"
-                    )),
-                    _ => {
-                        return Err(invalid(
-                            "calibration",
-                            "shipped calibration data is unavailable",
-                        ));
-                    }
-                };
-                let document = serde_json::from_str(data).map_err(SystemError::Json)?;
-                (name.clone(), document, true)
-            }
-            Value::String(source) => {
-                let path = Path::new(source);
-                let name = path
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(source);
-                let bytes = fs::read(path).map_err(|error| {
-                    invalid("calibration", format!("cannot read {source:?}: {error}"))
-                })?;
-                let document = serde_json::from_slice(&bytes).map_err(|error| {
-                    invalid("calibration", format!("cannot parse {source:?}: {error}"))
-                })?;
-                (name.into(), document, false)
-            }
+            Value::String(source) => Self::read_source(Path::new(source))?,
             _ => {
                 return Err(invalid(
                     "calibration",
@@ -235,33 +301,80 @@ impl MeasurementCalibration {
                 ));
             }
         };
+        let error_path = if calibration.is_object() {
+            "calibration"
+        } else {
+            "measurement_run"
+        };
+        let requested = run
+            .map(|value| {
+                value.as_str().ok_or_else(|| {
+                    invalid(
+                        error_path,
+                        "the calibration has no measurement run of that name",
+                    )
+                })
+            })
+            .transpose()?;
+        Self::select_run(name, document, shipped, requested, error_path).map(Some)
+    }
+
+    fn read_source(source: &Path) -> Result<(String, Value, bool), SystemError> {
+        if let Some(name) = source
+            .to_str()
+            .filter(|name| super::target::registered_calibration(name).is_some())
+        {
+            let data = match name {
+                "transmon_surface17" => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../core/frontend/cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json"
+                )),
+                _ => {
+                    return Err(invalid(
+                        "calibration",
+                        "shipped calibration data is unavailable",
+                    ));
+                }
+            };
+            let document = serde_json::from_str(data).map_err(SystemError::Json)?;
+            return Ok((name.into(), document, true));
+        }
+        let name = source.file_stem().unwrap_or(source.as_os_str());
+        let bytes = fs::read(source)
+            .map_err(|error| invalid("calibration", format!("cannot read {source:?}: {error}")))?;
+        let document = serde_json::from_slice(&bytes)
+            .map_err(|error| invalid("calibration", format!("cannot parse {source:?}: {error}")))?;
+        Ok((name.to_string_lossy().into_owned(), document, false))
+    }
+
+    fn select_run(
+        name: String,
+        document: Value,
+        shipped: bool,
+        requested: Option<&str>,
+        error_path: &str,
+    ) -> Result<Self, SystemError> {
         let Some(runs) = document.get("measurement_runs").and_then(Value::as_object) else {
             return Err(invalid(
                 "calibration",
                 "the document must name its measurement runs",
             ));
         };
-        let requested = run.or_else(|| document["_schema"].get("default_measurement_run"));
         let Some(run) = requested
-            .and_then(Value::as_str)
+            .or_else(|| document["_schema"]["default_measurement_run"].as_str())
             .filter(|run| runs.contains_key(*run))
         else {
-            let path = if calibration.is_object() {
-                "calibration"
-            } else {
-                "measurement_run"
-            };
             return Err(invalid(
-                path,
+                error_path,
                 "the calibration has no measurement run of that name",
             ));
         };
-        Ok(Some(Self {
+        Ok(Self {
             name,
             run: run.into(),
             document: Arc::new(document),
             shipped,
-        }))
+        })
     }
 
     fn apply_qudit(&self, qudit: &mut PhysicalQudit) -> Result<(), SystemError> {

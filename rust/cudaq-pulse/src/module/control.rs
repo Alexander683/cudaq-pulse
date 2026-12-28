@@ -32,6 +32,14 @@ pub(crate) struct ControlAttributes {
 }
 
 impl ControlAttributes {
+    pub(crate) fn same_line_delays(&self, other: &Self) -> bool {
+        let delayed = |&&(_, _, _, cycles, fine): &&LineAttributes| cycles != 0 || fine != 0.0;
+        self.lines
+            .iter()
+            .filter(delayed)
+            .eq(other.lines.iter().filter(delayed))
+    }
+
     pub(crate) fn line_delay_cycles(&self, readout: bool, qudit: i64) -> i64 {
         self.lines
             .iter()

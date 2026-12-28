@@ -195,6 +195,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     declarations.push(correct); // docs:hide
     // [/docs:deadline]
 
+    // [docs:wire_request]
+    docs_snippets::region("wire_request"); // docs:hide
+    use cudaq_pulse::wire::{Field, FunctionCodec};
+
+    let mut scale = ClassicalFunction::new("scale", 0.0);
+    scale.args = vec![ClassicalType::F64];
+    scale.results = vec![ClassicalType::F64];
+    let codec = FunctionCodec::new(&scale)?;
+    let packet = codec.encode_request(&[Field::F64(&[0.5])], 7, 0, None)?;
+    let (request, arguments) = codec.decode_request(&packet, None)?;
+    assert_eq!((request.request_id, request.timestamp), (7, 0));
+    assert_eq!(arguments, [Value::F64(vec![0.5])]);
+    // [/docs:wire_request]
+
     // [docs:links]
     docs_snippets::region("links"); // docs:hide
     let system = QuantumSystem::from_dict(&json!({

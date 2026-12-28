@@ -9,6 +9,7 @@
 #include "Loader.h"
 #include "Module.h"
 #include "Status.h"
+#include "llvm/Support/JSON.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 
 #include <array>
@@ -514,6 +515,59 @@ cqp_check_calibration_definition(const cqp_load_definition *definition,
     const auto &why = checked.begin()->second;
     if (!why.empty())
       throw std::invalid_argument(why);
+  });
+}
+
+cqp_status
+cqp_calibration_definition_signature(const cqp_load_definition *definition,
+                                     const cqp_load_qudit_lines *lines,
+                                     size_t line_count, cqp_buffer *out) {
+  return capi::protect([&] {
+    if (!out)
+      throw std::invalid_argument(
+          "definition signature output must be provided");
+    *out = {};
+    if (!definition)
+      throw std::invalid_argument("calibration definition must be provided");
+    auto given = input(lines, line_count, "qudit lines");
+    std::vector<std::pair<bool, bool>> flags;
+    flags.reserve(given.size());
+    for (const auto &[drive, readout] : given) {
+      if (drive > 1 || readout > 1)
+        throw std::invalid_argument("qudit line flags must be 0 or 1");
+      flags.emplace_back(drive != 0, readout != 0);
+    }
+    const auto signature = definitions::signature(
+        text(definition->name, "definition name"),
+        text(definition->module, "definition module"), flags);
+    llvm::json::Array values, qudits, coupling, returned;
+    for (const auto &[name, type, length] : signature.values)
+      values.emplace_back(llvm::json::Array{name, type, length});
+    for (const auto &[drive, readout] : signature.qudits)
+      qudits.emplace_back(llvm::json::Array{drive, readout});
+    for (const auto &line : signature.coupling) {
+      llvm::json::Array positions;
+      for (int64_t qudit : line)
+        positions.emplace_back(qudit);
+      coupling.emplace_back(std::move(positions));
+    }
+    for (int64_t index : signature.returned)
+      returned.emplace_back(index);
+    llvm::json::Object defaults;
+    for (const auto &[name, cycles] : signature.lengthDefaults)
+      defaults[name] = cycles;
+    const auto json = llvm::json::Value(
+        llvm::json::Object{{"values", std::move(values)},
+                           {"qudits", std::move(qudits)},
+                           {"coupling", std::move(coupling)},
+                           {"readouts", signature.readouts},
+                           {"returned", std::move(returned)},
+                           {"defaults", std::move(defaults)}});
+    std::string bytes;
+    llvm::raw_string_ostream stream(bytes);
+    stream << json;
+    auto owned = ownedBytes(bytes);
+    *out = {owned.release(), bytes.size()};
   });
 }
 
