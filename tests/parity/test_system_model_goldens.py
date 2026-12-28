@@ -79,5 +79,9 @@ def test_system_model_spectra_fixture_matches_python():
                     assert hz == pytest.approx(expected_hz, **tolerance)
 
     for seen, saved in zip(actual["transition_tables"], expected["transition_tables"], strict=True):
-        assert seen.pop("values") == pytest.approx(saved.pop("values"), **tolerance)
+        for value, reference_value in zip(seen.pop("values"), saved.pop("values"), strict=True):
+            if reference_value is None:
+                assert value is None
+            else:
+                assert value == pytest.approx(reference_value, **tolerance)
     assert canonical_bytes(actual) == canonical_bytes(expected)
