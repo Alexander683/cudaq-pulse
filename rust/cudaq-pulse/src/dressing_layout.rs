@@ -5,17 +5,19 @@ use super::{Eigensystem, Matrix, SpectrumError, float_sum, jacobi, sector_basis}
 
 type IndexedExchange = (usize, usize, f64);
 const FREQUENCY_TOLERANCE_HZ: f64 = 1e-3;
+const WARNING_TOLERANCE_HZ: f64 = 1.0;
 
 /// Fit the frequencies of the retained register to its whole-system
-/// single-excitation spectrum, while retaining its internal exchange.
+/// single-excitation spectrum, while retaining its internal exchange. An
+/// inexact fit reports the dominant modes and largest residual in hertz.
 pub(crate) fn project_layout_frequencies(
     frequencies: &mut [f64],
     dressed: &[f64],
     exchange: &[IndexedExchange],
-) -> Result<(), SpectrumError> {
+) -> Result<Option<(Vec<usize>, f64)>, SpectrumError> {
     if exchange.is_empty() {
         frequencies.copy_from_slice(dressed);
-        return Ok(());
+        return Ok(None);
     }
     let mut targets = dressed.to_vec();
     targets.sort_by(f64::total_cmp);
@@ -58,7 +60,23 @@ pub(crate) fn project_layout_frequencies(
         }
         damping *= 10.0;
     }
-    Ok(())
+    if current.worst <= WARNING_TOLERANCE_HZ {
+        return Ok(None);
+    }
+    let modes = current
+        .weights
+        .iter()
+        .zip(current.error)
+        .filter(|(_, error)| error.abs() > WARNING_TOLERANCE_HZ)
+        .filter_map(|(weights, _)| {
+            weights
+                .iter()
+                .enumerate()
+                .max_by(|(a, lhs), (b, rhs)| lhs.total_cmp(rhs).then_with(|| b.cmp(a)))
+                .map(|(index, _)| index)
+        })
+        .collect();
+    Ok(Some((modes, current.worst)))
 }
 
 struct LayoutFit {

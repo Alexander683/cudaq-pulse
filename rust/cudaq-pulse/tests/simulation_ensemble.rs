@@ -1983,6 +1983,38 @@ fn dephasing_calibration_matches_python() {
 }
 
 #[test]
+fn a_dressed_layout_warning_matches_python_when_neighbors_are_omitted() {
+    #[kernel]
+    fn wait_pair() {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut first = drive_line(&first)?;
+        let mut second = drive_line(&second)?;
+        wait(&mut first, 32)?;
+        wait(&mut second, 32)?;
+    }
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &fixture["simulate_dressed_layout_warning"];
+    for frames in ["dressed", "bare"] {
+        let mut source = expected["system"].clone();
+        source["frames"] = frames.into();
+        let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
+        let program = compile(&wait_pair(&target).unwrap(), &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let result = simulate(&program, &SimOptions::default()).unwrap();
+        let actual = result.dressed_layout_warning().map(ToString::to_string);
+        let expected = (frames == "dressed").then(|| expected["exact_message"].as_str().unwrap());
+        assert_eq!(actual.as_deref(), expected, "{frames}");
+    }
+}
+
+#[test]
 fn partial_dressed_layout_dynamics_match_python() {
     use cudaq_pulse::system::QuantumSystem;
 

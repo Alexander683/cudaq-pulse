@@ -314,6 +314,7 @@ mod tests {
             callback_iq: None,
             iq: None,
             coarse_step_warning: None,
+            dressed_layout_warning: None,
         };
         let sampled = SimulationResult {
             measurements: vec![root.clone(), repeated.clone(), nested.clone()],

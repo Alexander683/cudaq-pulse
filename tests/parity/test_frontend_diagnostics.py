@@ -3,6 +3,7 @@
 """Python oracle for diagnostic kinds, codes, and messages checked in Rust."""
 
 import json
+import warnings
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -246,6 +247,30 @@ def simulate_cpu_only_model(_system):
         drive(get_drive_line(q), square(16, 0.1))
 
     pulse.simulate(probe.lower(system.qudits[0]), backend="gpu")
+
+
+def test_dressed_layout_warning_matches_python():
+    expected = EXPECTED["simulate_dressed_layout_warning"]
+
+    @pulse.kernel
+    def wait_pair(a, b):
+        wait(get_drive_line(a), 32)
+        wait(get_drive_line(b), 32)
+
+    for frames in ("dressed", "bare"):
+        system = pulse.QuantumSystem.from_dict({**expected["system"], "frames": frames})
+        program = pulse.compile(wait_pair, quantum_system=system).lower(
+            system.qudits[0], system.qudits[1]
+        )
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            pulse.simulate(program, backend="cpu")
+        if frames == "bare":
+            assert captured == []
+        else:
+            (warning,) = captured
+            assert warning.category.__name__ == expected["kind"]
+            assert str(warning.message) == expected["exact_message"]
 
 
 @pytest.mark.parametrize(

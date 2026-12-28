@@ -10,8 +10,8 @@ use std::{
 
 use super::{
     ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, CoarseStepWarning, Complex64,
-    CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
-    MAX_PROGRAM_DIMENSION, MAX_TRAJECTORY_DIMENSION, MeasurementStop,
+    CpuProgramOptions, DensityResult, DressedLayoutWarning, ExpectationStop, IqCallbackModel,
+    IqTrace, MAX_PROGRAM_DIMENSION, MAX_TRAJECTORY_DIMENSION, MeasurementStop,
     classical::Handler,
     coarse_step::{coarsest_timestep, default_timestep},
     defaults::with_simulation_options,
@@ -386,6 +386,7 @@ pub struct SimulationResult {
     callback_iq: Option<Vec<CallbackIqShot>>,
     iq: Option<IqResult>,
     coarse_step_warning: Option<CoarseStepWarning>,
+    dressed_layout_warning: Option<DressedLayoutWarning>,
 }
 
 impl SimulationResult {
@@ -397,6 +398,11 @@ impl SimulationResult {
     /// See whether an explicit step was too coarse for the neutral-atom pair terms.
     pub fn coarse_step_warning(&self) -> Option<&CoarseStepWarning> {
         self.coarse_step_warning.as_ref()
+    }
+
+    /// See whether the simulated qudits could match their whole-system dressed frequencies.
+    pub fn dressed_layout_warning(&self) -> Option<&DressedLayoutWarning> {
+        self.dressed_layout_warning.as_ref()
     }
 
     /// Keep the branches accepted by a predicate, normalizing their probabilities
@@ -563,6 +569,7 @@ impl SimulationResult {
             times_ns: self.times_ns,
             acceptance: self.acceptance * accepted,
             coarse_step_warning: self.coarse_step_warning.clone(),
+            dressed_layout_warning: self.dressed_layout_warning.clone(),
         })
     }
 
@@ -1694,8 +1701,10 @@ pub(super) fn simulate_with_grid(
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
     let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
-    with_simulation_options(program, options, |program, options, cat| {
-        simulate_resolved(program, options, infer_timestep, adapt_large, cat)
+    with_simulation_options(program, options, |program, options, cat, warning| {
+        let mut result = simulate_resolved(program, options, infer_timestep, adapt_large, cat)?;
+        result.dressed_layout_warning = warning;
+        Ok(result)
     })
 }
 
@@ -2456,6 +2465,7 @@ fn simulate_resolved(
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
+        dressed_layout_warning: None,
         coarse_step_warning: explicit_timestep.and_then(|step| {
             if program.is_neutral_atom_model() {
                 CoarseStepWarning::neutral_atom(

@@ -206,6 +206,7 @@ pub(super) fn simulate(
         callback_iq: None,
         iq: None,
         coarse_step_warning: None,
+        dressed_layout_warning: None,
     })
 }
 

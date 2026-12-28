@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    CpuProgramOptions, Dephasing, SimOptions, alternate_system, cat, ensemble::invalid,
-    readout_model::with_readouts, transition_decay,
+    CpuProgramOptions, Dephasing, DressedLayoutWarning, SimOptions, alternate_system, cat,
+    ensemble::invalid, readout_model::with_readouts, transition_decay,
 };
 use crate::{
     Error, LineRole, Scheduled, Target,
@@ -19,13 +19,18 @@ use crate::{
 pub(super) fn with_simulation_options<T>(
     program: &Scheduled,
     options: &SimOptions<'_>,
-    run: impl FnOnce(&Scheduled, &SimOptions<'_>, Option<&CatModel>) -> Result<T, Error>,
+    run: impl FnOnce(
+        &Scheduled,
+        &SimOptions<'_>,
+        Option<&CatModel>,
+        Option<DressedLayoutWarning>,
+    ) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let infer_modes = options.program.modes.is_empty();
     let system = options.quantum_system;
     if system.is_none() && !infer_modes && !options.program.level_counts.is_empty() {
         return with_readouts(program.target(), options, |options| {
-            run(program, options, None)
+            run(program, options, None, None)
         });
     }
     let scheduled_carriers = if infer_modes || system.is_some() {
@@ -210,7 +215,14 @@ pub(super) fn with_simulation_options<T>(
             quantum_system: None,
             ..*options
         },
-        |resolved| run(program, resolved, cat.map(|cat| &cat.model)),
+        |resolved| {
+            run(
+                program,
+                resolved,
+                cat.map(|cat| &cat.model),
+                interactions.dressed_layout_warning,
+            )
+        },
     )
 }
 
@@ -249,6 +261,7 @@ struct InferredInteractions {
     residual_zz: Vec<ResidualZZ>,
     frequencies: Vec<f64>,
     anharmonicity: Vec<f64>,
+    dressed_layout_warning: Option<DressedLayoutWarning>,
 }
 
 impl InferredInteractions {
@@ -339,8 +352,14 @@ impl InferredInteractions {
                     .iter()
                     .map(|&id| target.qudit_frequencies_hz()[id as usize])
                     .collect();
-                project_layout_frequencies(&mut frequencies, &dressed, &exchange)
-                    .map_err(|error| invalid(error.to_string()))?;
+                if let Some((mismatched, residual_hz)) =
+                    project_layout_frequencies(&mut frequencies, &dressed, &exchange)
+                        .map_err(|error| invalid(error.to_string()))?
+                {
+                    let missing = mismatched.into_iter().map(|index| modes[index]).collect();
+                    inferred.dressed_layout_warning =
+                        Some(layout_warning(model, modes, &missing, residual_hz));
+                }
             }
             if infer_anharmonicity {
                 let desired_levels = modes
@@ -425,6 +444,30 @@ fn nonzero_pairs(model: &SimulationInteractions) -> impl Iterator<Item = [i64; 2
             .filter(|&strength| strength != 0.0)
             .map(|_| pair.qudits)
     })
+}
+
+fn layout_warning(
+    model: &SimulationInteractions,
+    modes: &[i64],
+    missing: &BTreeSet<i64>,
+    residual_hz: f64,
+) -> DressedLayoutWarning {
+    let active: BTreeSet<_> = modes.iter().copied().collect();
+    let neighbors_of = |qudits: &BTreeSet<i64>| {
+        nonzero_pairs(model)
+            .filter_map(|[a, b]| match (qudits.contains(&a), qudits.contains(&b)) {
+                (true, false) => Some(b),
+                (false, true) => Some(a),
+                _ => None,
+            })
+            .filter(|id| !active.contains(id))
+            .collect::<BTreeSet<_>>()
+    };
+    let mut neighbors = neighbors_of(missing);
+    if neighbors.is_empty() {
+        neighbors = neighbors_of(&active);
+    }
+    DressedLayoutWarning::new(missing, &neighbors, residual_hz)
 }
 
 fn target_second_level(
