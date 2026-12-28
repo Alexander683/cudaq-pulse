@@ -964,6 +964,18 @@ mod tests {
             &rebound.loaded.as_ref().unwrap().parsed,
         ));
 
+        let (before, drives) = definition.split_once("    %dc1, %tc1 = ").unwrap();
+        let (control, drive) = drives.split_once("    %du1, %tu1 = ").unwrap();
+        let (drive, after) = drive.split_once("    %e:2 = ").unwrap();
+        let reordered =
+            format!("{before}    %du1, %tu1 = {drive}    %dc1, %tc1 = {control}    %e:2 = {after}");
+        let rescheduled = original.rebind_definitions(&[("cx", &reordered)]).unwrap();
+        assert!(!Arc::ptr_eq(placement(&original), placement(&rescheduled)));
+        assert_eq!(
+            original.duration_cycles().unwrap(),
+            rescheduled.duration_cycles().unwrap()
+        );
+
         let longer = same.replace("96 : i64", "104 : i64");
         let rescheduled = rebound.rebind_definitions(&[("cx", &longer)]).unwrap();
         assert!(!Arc::ptr_eq(placement(&rebound), placement(&rescheduled)));
