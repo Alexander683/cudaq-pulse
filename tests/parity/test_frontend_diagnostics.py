@@ -22,6 +22,7 @@ from cudaq_pulse.ops import (
 )
 from cudaq_pulse.quantum_systems import ReadoutPulse
 
+from tests.parity.make_idle_active_reset_golden import fixture as idle_active_reset_fixture
 from tests.test_load import MODULE
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -291,3 +292,16 @@ def test_unconfigured_process_system_diagnostic(monkeypatch):
     assert expected["message"] in str(error)
     assert error.location is expected["location"]
     assert list(error.problems) == expected["problems"]
+
+
+@pytest.mark.level0
+def test_idle_active_reset_diagnostics_match_python():
+    fixture = Path(__file__).with_name("idle_active_reset.json")
+    expected = json.loads(fixture.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(idle_active_reset_fixture(), allow_nan=False))
+    for (actual_levels, actual_prob), (expected_levels, expected_prob) in zip(
+        actual.pop("branches"), expected.pop("branches"), strict=True
+    ):
+        assert actual_levels == expected_levels
+        assert actual_prob == pytest.approx(expected_prob, abs=1e-6)
+    assert actual == expected

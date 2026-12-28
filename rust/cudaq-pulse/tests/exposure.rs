@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, f64::consts::FRAC_PI_4, sync::OnceLock};
 
 use cudaq_pulse::{
     BuildResult, CompileOptions, IdleAlign, IdleFill, IdleReplacement, IdleReplacementError,
-    IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions, Schedule, Scheduled, Target,
-    compile, compile_for_idle,
+    IdleWindow, IdleWindowStatus, LoopMode, Module, PulseKind, ReadOptions, Schedule, Scheduled,
+    Target, compile, compile_for_idle,
     exposure::{CoherenceTimes, Exposure},
     kernel,
     simulation::{CpuProgramOptions, SimOptions, simulate},
@@ -53,14 +53,36 @@ fn active_reset(carrier: i64, _duration: i64) -> BuildResult<()> {
 
 #[derive(Deserialize)]
 struct ActiveResetReference {
+    filled_window: ActiveResetWindow,
+    short_window: ActiveResetWindow,
     pulses: Vec<(String, i64, i64, i64)>,
     branches: Vec<(Vec<i64>, f64)>,
 }
 
+#[derive(Deserialize)]
+struct ActiveResetWindow {
+    qudit: i64,
+    start_cycles: i64,
+    end_cycles: i64,
+    filled: bool,
+}
+
+impl ActiveResetWindow {
+    fn assert_matches(&self, window: &IdleWindow) {
+        assert_eq!(window.interval.qudit, self.qudit);
+        assert_eq!(window.interval.start_cycles, self.start_cycles);
+        assert_eq!(window.interval.end_cycles, self.end_cycles);
+        assert_eq!(window.status == IdleWindowStatus::Filled, self.filled);
+    }
+}
+
+fn active_reset_reference() -> ActiveResetReference {
+    serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap()
+}
+
 #[test]
 fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
-    let expected: ActiveResetReference =
-        serde_json::from_str(include_str!("../../../tests/parity/idle_active_reset.json")).unwrap();
+    let expected = active_reset_reference();
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -83,8 +105,15 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
             },
         )
         .unwrap();
-    assert_eq!(outcome.windows[0].status, IdleWindowStatus::Filled);
-    assert_eq!(outcome.windows[0].fill_start_cycles, Some(40));
+    let [window] = outcome.windows.as_slice() else {
+        panic!("expected one held-readout idle window");
+    };
+    expected.filled_window.assert_matches(window);
+    assert_eq!(window.status, IdleWindowStatus::Filled);
+    assert_eq!(
+        window.fill_start_cycles,
+        Some(expected.filled_window.start_cycles)
+    );
     let filled = outcome.schedule;
     assert_eq!(
         filled.duration_cycles().unwrap(),
@@ -152,6 +181,7 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
 
 #[test]
 fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
+    let expected = active_reset_reference();
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -178,7 +208,14 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
                 },
             )
             .unwrap();
-        assert_eq!(outcome.windows[0].status, status);
+        let [window] = outcome.windows.as_slice() else {
+            panic!("expected one unfilled idle window");
+        };
+        if status == IdleWindowStatus::ReadoutDoesNotFit {
+            expected.short_window.assert_matches(window);
+        }
+        assert_eq!(window.status, status);
+        assert_eq!(window.fill_start_cycles, None);
         assert_eq!(outcome.schedule.detail().unwrap(), plain.detail().unwrap());
     }
 }
