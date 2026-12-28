@@ -261,14 +261,29 @@ impl DensityResult {
         self.dimension
     }
 
-    /// Borrow the propagated density matrix in row-major order.
+    /// Borrow the matrix in row-major order. A population-only trajectory
+    /// result has an empty slice.
     pub fn density(&self) -> &[Complex64] {
         &self.density
     }
 
-    /// Return the diagonal probability for a register basis state, if in range.
+    /// Borrow the matrix or report a population-only trajectory result.
+    pub fn try_density(&self) -> Result<&[Complex64], Error> {
+        if self.density.is_empty() {
+            return Err(Error::InvalidSimulationInput(format!(
+                "this {0}-level trajectory result holds level populations without a density matrix",
+                self.dimension
+            )));
+        }
+        Ok(&self.density)
+    }
+
+    /// Return the diagonal probability when the matrix contains that basis state.
     pub fn probability(&self, level: usize) -> Option<f64> {
-        (level < self.dimension).then(|| self.density[level * (self.dimension + 1)].real)
+        if self.density.is_empty() || level >= self.dimension {
+            return None;
+        }
+        Some(self.density[level * (self.dimension + 1)].real)
     }
 }
 

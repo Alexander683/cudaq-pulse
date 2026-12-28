@@ -25,6 +25,7 @@ use observable::Observable;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Summary {
     pub(super) count: usize,
+    pub(super) populations: Option<Vec<Vec<f64>>>,
     pub(super) expectations: BTreeMap<i64, (ExpectationStatistics, f64)>,
 }
 
@@ -38,7 +39,6 @@ pub(super) fn simulate(
     program: &Scheduled,
     options: &SimOptions<'_>,
     dims: Vec<usize>,
-    density: Vec<Complex64>,
     operators: Vec<Operator<'_>>,
     times: [f64; 2],
 ) -> Result<SimulationResult, Error> {
@@ -71,7 +71,7 @@ pub(super) fn simulate(
         invalid("this register is simulated by trajectories, one per shot; pass shots_count")
     })?;
     let dimension = dims.iter().product::<usize>();
-    let initial = Initial::prepare(options.initial_state_vector, density, dimension)?;
+    let initial = Initial::prepare(options, &dims, dimension)?;
     let unresolved = unresolved_jumps(program, options, &initial, times, count)?;
     let seed = options.seed.unwrap_or_else(|| {
         SystemTime::now()
@@ -85,7 +85,7 @@ pub(super) fn simulate(
         .map_err(|_| invalid("the trajectory count exceeds the available storage"))?;
     for _ in 0..count {
         let threshold = root.unit().max(f64::EPSILON / 4.0);
-        let ket = initial.draw(&mut root);
+        let ket = initial.draw(&mut root)?;
         trajectories.push(Trajectory {
             ket,
             threshold,
@@ -129,21 +129,7 @@ pub(super) fn simulate(
     }
     evolve(program, options, &mut trajectories, [time, times[1]])?;
 
-    let mut density = DensityResult {
-        dimension,
-        density: vec![Complex64::default(); dimension * dimension],
-    };
-    for trajectory in &trajectories {
-        let scale = (norm(&trajectory.ket) * count as f64).recip();
-        for (row, left) in trajectory.ket.iter().enumerate() {
-            for (column, right) in trajectory.ket.iter().enumerate() {
-                let entry = &mut density.density[row * dimension + column];
-                entry.real += scale * (left.real * right.real + left.imaginary * right.imaginary);
-                entry.imaginary +=
-                    scale * (left.imaginary * right.real - left.real * right.imaginary);
-            }
-        }
-    }
+    let (density, populations) = trajectory_state(&trajectories, &dims, dimension)?;
     let branch = Branch {
         levels: Vec::new(),
         probability: 1.0,
@@ -167,6 +153,7 @@ pub(super) fn simulate(
         expectation_shots: None,
         trajectory: Some(Summary {
             count,
+            populations,
             expectations,
         }),
         true_records: None,
@@ -174,6 +161,68 @@ pub(super) fn simulate(
         iq: None,
         coarse_step_warning: None,
     })
+}
+
+// Match the Python trajectory result's limit for an explicitly formed
+// register density. Above it the mode populations are still available.
+const DENSITY_LIMIT: usize = 2048;
+
+fn trajectory_state(
+    trajectories: &[Trajectory],
+    dims: &[usize],
+    dimension: usize,
+) -> Result<(DensityResult, Option<Vec<Vec<f64>>>), Error> {
+    let count = trajectories.len() as f64;
+    let mut density = DensityResult {
+        dimension,
+        density: Vec::new(),
+    };
+    if dimension <= DENSITY_LIMIT {
+        let cells = dimension * dimension;
+        density
+            .density
+            .try_reserve_exact(cells)
+            .map_err(|_| invalid("trajectory density exceeds the available storage"))?;
+        density.density.resize(cells, Complex64::default());
+        for trajectory in trajectories {
+            let scale = (norm(&trajectory.ket) * count).recip();
+            for (row, left) in trajectory.ket.iter().enumerate() {
+                for (column, right) in trajectory.ket.iter().enumerate() {
+                    let entry = &mut density.density[row * dimension + column];
+                    entry.real +=
+                        scale * (left.real * right.real + left.imaginary * right.imaginary);
+                    entry.imaginary +=
+                        scale * (left.imaginary * right.real - left.real * right.imaginary);
+                }
+            }
+        }
+        return Ok((density, None));
+    }
+
+    let mut final_weights = Vec::new();
+    final_weights
+        .try_reserve_exact(dimension)
+        .map_err(|_| invalid("trajectory populations exceed the available storage"))?;
+    final_weights.resize(dimension, 0.0);
+    for trajectory in trajectories {
+        let scale = (norm(&trajectory.ket) * count).recip();
+        for (weight, &amplitude) in final_weights.iter_mut().zip(&trajectory.ket) {
+            *weight += squared(amplitude) * scale;
+        }
+    }
+    let mut stride = 1;
+    let populations = dims
+        .iter()
+        .map(|&levels| {
+            let mut values = vec![0.0; levels];
+            for (basis, &weight) in final_weights.iter().enumerate() {
+                values[basis / stride % levels] += weight;
+            }
+            stride *= levels;
+            values
+        })
+        .collect();
+    Ok((density, Some(populations)))
 }
 
 fn evolve(
