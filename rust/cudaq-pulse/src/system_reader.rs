@@ -1420,34 +1420,51 @@ impl Reader {
         qudits: &BTreeMap<i64, PhysicalQudit>,
         backend_given: &dyn Fn(&str, &str) -> bool,
     ) -> (Option<Value>, f64) {
-        let mut clock = declared.unwrap_or(2.0);
+        let default_clock = declared.unwrap_or(2.0);
         let Some(input) = input.filter(|value| !value.is_null()) else {
-            return (None, clock);
+            return (None, default_clock);
         };
         let Some(fields) = self.object(input, "control_system") else {
-            return (None, clock);
+            return (None, default_clock);
         };
         self.keys(fields, "control_system", CONTROL);
         let mut normalized = input.clone();
         let controllers = fields
             .get("controllers")
             .map_or(&[][..], |v| self.list(v, "control_system.controllers"));
-        if controllers.len() > 1 {
-            self.unsupported("control_system.controllers", "several controllers");
-            return (None, clock);
-        }
-        if let Some(value) = controllers.first() {
-            let base = "control_system.controllers[0]";
-            if let Some(controller) = self.object(value, base) {
-                self.keys(controller, base, CONTROLLER);
+        let clock = declared
+            .or_else(|| {
+                controllers
+                    .iter()
+                    .filter_map(|controller| finite(&controller["clock_ghz"]))
+                    .filter(|clock| *clock > 0.0)
+                    .max_by(f64::total_cmp)
+            })
+            .unwrap_or(default_clock);
+        let mut owners = BTreeMap::new();
+        let mut coupling_owners = BTreeSet::new();
+        for (index, value) in controllers.iter().enumerate() {
+            let base = format!("control_system.controllers[{index}]");
+            if let Some(controller) = self.object(value, &base) {
+                self.keys(controller, &base, CONTROLLER);
+                let output = &mut normalized["controllers"][index];
                 if let Some(shot) = controller.get("shot").filter(|shot| !shot.is_null()) {
                     if let Err(error) = crate::controller::Shot::from_dict(shot) {
                         self.invalid(&format!("{base}.shot"), &error.to_string());
                     }
                 }
                 if let Some(lines) = controller.get("coupling_lines") {
-                    normalized["controllers"][0]["coupling_lines"] =
+                    output["coupling_lines"] =
                         self.coupling_lines(lines, &format!("{base}.coupling_lines"), qudits);
+                    for line in output["coupling_lines"].as_array().unwrap() {
+                        let carriers = crate::target::line_carriers(line).collect::<Vec<_>>();
+                        if !coupling_owners.insert(carriers) {
+                            self.invalid(
+                                &format!("{base}.coupling_lines"),
+                                "a coupling line is assigned to more than one output",
+                            );
+                        }
+                    }
                 }
                 if let Some(lines) = controller.get("move_lines") {
                     let path = format!("{base}.move_lines");
@@ -1511,7 +1528,7 @@ impl Reader {
                     use crate::controller::WaveformMemoryScope;
                     match WaveformMemoryScope::from_value(value) {
                         Some(WaveformMemoryScope::PerLine) => {
-                            if let Some(fields) = normalized["controllers"][0].as_object_mut() {
+                            if let Some(fields) = output.as_object_mut() {
                                 fields.remove("waveform_memory");
                             }
                         }
@@ -1534,7 +1551,7 @@ impl Reader {
                         .and_then(|count| i64::try_from(count).ok())
                         .filter(|&count| count > 0);
                     if let Some(count) = count {
-                        normalized["controllers"][0][field] = json!(count);
+                        output[field] = json!(count);
                     } else {
                         self.invalid(
                             &format!("{base}.{field}"),
@@ -1564,7 +1581,16 @@ impl Reader {
                             qudits,
                             field == "readout_lines",
                         );
-                        normalized["controllers"][0][field] = Value::Array(lines);
+                        for carrier in lines.iter().flat_map(crate::target::line_carriers) {
+                            let owner = owners.entry((field, carrier)).or_insert(index);
+                            if *owner != index {
+                                self.invalid(
+                                    &format!("{base}.{field}"),
+                                    "the output's qudit is already assigned to another controller",
+                                );
+                            }
+                        }
+                        output[field] = Value::Array(lines);
                     }
                 }
                 if controller
@@ -1575,14 +1601,14 @@ impl Reader {
                 }
                 if let Some(value) = controller.get("update_buses") {
                     match crate::controller::file::update_buses(value) {
-                        Ok(buses) => normalized["controllers"][0]["update_buses"] = buses,
+                        Ok(buses) => output["update_buses"] = buses,
                         Err((field, message)) => self.invalid(&format!("{base}.{field}"), message),
                     }
                 }
                 if let Some(value) = controller.get("processors") {
                     let links = fields.get("links").and_then(Value::as_object);
                     match crate::controller::file::processors(value, links) {
-                        Ok(processors) => normalized["controllers"][0]["processors"] = processors,
+                        Ok(processors) => output["processors"] = processors,
                         Err((field, message)) => self.invalid(&format!("{base}.{field}"), message),
                     }
                 }
@@ -1597,14 +1623,16 @@ impl Reader {
                         }
                         Some(hz)
                     });
-                if declared.is_none() {
-                    clock = own.unwrap_or(clock);
-                } else if let Some(own) = own {
-                    if super::target::controller_ratio(own, clock).is_none() {
-                        self.invalid(
+                if let Some(own) = own {
+                    match super::target::controller_ratio(own, clock) {
+                        None => self.invalid(
                             "clock_ghz",
                             "controller clock has no whole-cycle ratio to the program clock",
-                        );
+                        ),
+                        Some([numerator, _]) if declared.is_none() && numerator != 1 => {
+                            self.invalid("clock_ghz", "controller clocks do not divide evenly into the fastest clock; give an explicit program clock");
+                        }
+                        _ => {}
                     }
                 }
                 if let Some(reference) = fields.get("reference_clock_ghz").filter(|v| !v.is_null())
@@ -1644,6 +1672,22 @@ impl Reader {
                         }
                     }
                 }
+                if let Some(peers) = controller
+                    .get("peer_latency_cycles")
+                    .filter(|value| !value.is_null())
+                {
+                    let valid = peers.as_u64().is_some()
+                        || peers.as_object().is_some_and(|peers| {
+                            peers.iter().all(|(key, value)| {
+                                key.parse::<usize>()
+                                    .is_ok_and(|peer| peer < controllers.len() && peer != index)
+                                    && value.as_u64().is_some()
+                            })
+                        });
+                    if !valid {
+                        self.invalid(&format!("{base}.peer_latency_cycles"), "expected a cycle count or a map from other controller indices to cycle counts");
+                    }
+                }
             }
         }
         if let Some(links) = fields.get("links") {
@@ -1654,6 +1698,22 @@ impl Reader {
                         continue;
                     };
                     self.keys(row, &path, LINK);
+                    if let Some(ids) = row.get("controllers").filter(|value| !value.is_null())
+                        && !ids.as_array().is_some_and(|ids| {
+                            let mut seen = BTreeSet::new();
+                            ids.iter().all(|value| {
+                                value
+                                    .as_u64()
+                                    .and_then(|id| usize::try_from(id).ok())
+                                    .is_some_and(|id| id < controllers.len() && seen.insert(id))
+                            })
+                        })
+                    {
+                        self.invalid(
+                            &format!("{path}.controllers"),
+                            "expected distinct indices of configured controllers",
+                        );
+                    }
                     for field in ["fixed_ns", "bytes_per_ns", "feedback_ns"] {
                         if row
                             .get(field)

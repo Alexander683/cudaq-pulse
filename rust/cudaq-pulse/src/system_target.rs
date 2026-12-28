@@ -194,7 +194,7 @@ fn links(control: &Value, order: &[String], controllers: &[Value]) -> Vec<Value>
             let mut row = json!({
                 "id": id,
                 "name": name,
-                "controllers": if link["controllers"].is_array() { Some([0]) } else { None },
+                "controllers": link["controllers"],
                 "fixed_ns": link["fixed_ns"].as_f64().unwrap_or(0.0),
                 "bytes_per_ns": link["bytes_per_ns"].as_f64().unwrap_or(0.0),
                 "feedback_ns": link["feedback_ns"].as_f64().unwrap_or(0.0),
@@ -282,6 +282,8 @@ fn line_delay_parts(
 
 fn native_line_delays(
     controller: &Value,
+    controller_index: usize,
+    include_ownership: bool,
     grid: u64,
     program_ghz: f64,
     own_ghz: f64,
@@ -302,10 +304,13 @@ fn native_line_delays(
             .flatten()
             .enumerate()
         {
-            let Some(ns) = line["delay_ns"].as_f64().filter(|&ns| ns > 0.0) else {
+            let ns = line["delay_ns"].as_f64().unwrap_or_default();
+            if !include_ownership && ns == 0.0 {
                 continue;
+            }
+            let path = || {
+                format!("control_system.controllers[{controller_index}].{field}[{index}].delay_ns")
             };
-            let path = || format!("control_system.controllers[0].{field}[{index}].delay_ns");
             let (whole, fine) =
                 line_delay_parts(ns, step_ns, own_ghz, fine_max, fine_step, tolerance)
                     .map_err(|message| fail(&path(), message))?;
@@ -313,11 +318,11 @@ fn native_line_delays(
             if !cycles.is_finite() || cycles > (1_u64 << 60) as f64 {
                 return Err(fail(&path(), "delay_ns is more than 2**60 program cycles"));
             }
-            if cycles > 0.0 || fine > 0.0 {
+            if include_ownership || cycles > 0.0 || fine > 0.0 {
                 for carrier in crate::target::line_carriers(line) {
                     rows.insert(
                         (readout, carrier),
-                        json!([readout, carrier, 0, cycles as i64, fine]),
+                        json!([readout, carrier, controller_index, cycles as i64, fine]),
                     );
                 }
             }
@@ -453,16 +458,22 @@ fn controller_limits(controller: &Value) -> Value {
 
 fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError> {
     let input = system.control_system.as_ref().unwrap_or(&Value::Null);
-    let controllers = input["controllers"].as_array();
+    let controllers = input["controllers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let multiple = controllers.len() > 1;
+    let extra_skew = u64::from(input["reference_clock_ghz"].is_null());
     let mut rows = Vec::new();
     let mut owners = Vec::new();
     let mut native_controllers = Vec::new();
     let mut native_lines = Vec::new();
     let mut program_limits = Vec::new();
     let mut latency = 0u64;
-    let mut grid = 1;
-    let mut sample_rate = [1, 1];
-    if let Some(controller) = controllers.and_then(|values| values.first()) {
+    let mut default_grid = 1;
+    let mut default_sample_rate = [1, 1];
+    let mut common_grid = 1;
+    for (index, controller) in controllers.iter().enumerate() {
+        let path = format!("control_system.controllers[{index}]");
         let own = controller["clock_ghz"].as_f64().unwrap_or(system.clock_ghz);
         let ratio = controller_ratio(own, system.clock_ghz).ok_or_else(|| {
             fail(
@@ -471,27 +482,27 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
             )
         })?;
         let sampling = controller["sample_rate_ghz"].as_f64();
-        if let Some(frequency) = sampling {
-            sample_rate = controller_ratio(frequency, system.clock_ghz).ok_or_else(|| {
+        let sample_rate = if let Some(frequency) = sampling {
+            controller_ratio(frequency, system.clock_ghz).ok_or_else(|| {
                 fail(
-                    "control_system.controllers[0].sample_rate_ghz",
+                    &format!("{path}.sample_rate_ghz"),
                     "sample rate has no integral ratio",
                 )
-            })?;
+            })?
         } else {
-            sample_rate = ratio;
-        }
+            ratio
+        };
         let samples_per_own_cycle = match sampling {
             Some(frequency) => controller_ratio(frequency, own).ok_or_else(|| {
                 fail(
-                    "control_system.controllers[0].sample_rate_ghz",
+                    &format!("{path}.sample_rate_ghz"),
                     "sample rate has no controller-cycle ratio",
                 )
             })?,
             None => [1, 1],
         };
         let steps = controller["cycles_per_timestep"].as_u64().unwrap_or(1);
-        grid = grid_of(
+        let grid = grid_of(
             ratio,
             steps,
             if sampling.is_some() {
@@ -502,39 +513,83 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
         )
         .ok_or_else(|| {
             fail(
-                "control_system.controllers[0].cycles_per_timestep",
+                &format!("{path}.cycles_per_timestep"),
                 "invalid common timestep",
             )
         })?;
-        native_lines = native_line_delays(controller, grid, system.clock_ghz, own)?;
+        common_grid = grid_of([1, common_grid], 1, grid).ok_or_else(|| {
+            fail(
+                "control_system.controllers",
+                "the common timestep exceeds 2**40 program cycles",
+            )
+        })?;
+        if index == 0 {
+            default_grid = grid;
+            default_sample_rate = sample_rate;
+        }
+        native_lines.extend(native_line_delays(
+            controller,
+            index,
+            multiple,
+            grid,
+            system.clock_ghz,
+            own,
+        )?);
         let feedback = controller["feedback_latency_cycles"].as_u64().unwrap_or(0);
         let ready = (u128::from(feedback) * u128::from(ratio[1])).div_ceil(u128::from(ratio[0]));
-        latency = u64::try_from(ready).map_err(|_| {
+        let ready = u64::try_from(ready).map_err(|_| {
             fail(
-                "control_system.controllers[0].feedback_latency_cycles",
+                &format!("{path}.feedback_latency_cycles"),
                 "feedback latency is too large",
             )
         })?;
+        latency = latency.max(ready);
 
         let duration_ns = controller["max_program_duration"].as_f64();
         let duration_cycles =
             duration_ns.map(|ns| ((ns * system.clock_ghz + 1e-9).floor() as u64).max(1));
         let label = match controller["model"].as_str().filter(|v| !v.is_empty()) {
-            Some(model) => format!("controllers[0] ({model})"),
-            None => "controllers[0]".to_owned(),
+            Some(model) => format!("controllers[{index}] ({model})"),
+            None => format!("controllers[{index}]"),
         };
         let persistent = controller["persistent_frames"].as_bool().unwrap_or(false);
         let blocks = controller["blocks_on_calls"].as_bool().unwrap_or(false);
         // Python's one-controller compile path records its grid and state flags.
         // Peer latency, clock skew, and placement apply to multiple controllers.
-        if grid > 1 || persistent || blocks {
+        if multiple {
+            let peers = &controller["peer_latency_cycles"];
+            let mut by_index = BTreeMap::new();
+            for (peer, value) in peers.as_object().into_iter().flat_map(Map::iter) {
+                by_index.insert(peer.parse::<usize>().expect("validated peer index"), value);
+            }
+            let scalar = if peers.is_object() {
+                None
+            } else {
+                Some(peers.as_u64().unwrap_or(0))
+            };
+            let skew = controller["clock_skew_cycles"].as_u64().unwrap_or_default();
+            let skew = skew
+                .checked_add(extra_skew)
+                .ok_or_else(|| fail(&path, "clock skew is too large"))?;
+            native_controllers.push(json!([
+                grid,
+                ratio[0],
+                ratio[1],
+                feedback,
+                scalar,
+                by_index.into_iter().collect::<Vec<_>>(),
+                skew,
+                false,
+                blocks
+            ]));
+        } else if grid > 1 || persistent || blocks {
             native_controllers.push(json!([grid, 1, 1, 0, null, [], 0, persistent, blocks]));
         }
         if let Some(duration) = duration_ns {
-            program_limits.push(json!([0, duration, label]));
+            program_limits.push(json!([index, duration, label]));
         }
         rows.push(json!({
-            "index": 0,
+            "index": index,
             "name": label,
             "grid_cycles": grid,
             "clock_ratio": ratio,
@@ -548,24 +603,50 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
         }));
         for (role, field) in [("drive", "drive_lines"), ("readout", "readout_lines")] {
             for carrier in line_ids(&controller[field]) {
-                owners.push(json!({"role": role, "qudit": carrier, "controller": 0}));
+                owners.push(json!({"role": role, "qudit": carrier, "controller": index}));
             }
         }
     }
+    if multiple {
+        latency = longest_readout_latency(controllers, &native_controllers)?;
+        native_lines.sort_by_key(|row| (row[0].as_bool(), row[1].as_i64()));
+        owners.sort_by(|left, right| {
+            left["role"]
+                .as_str()
+                .cmp(&right["role"].as_str())
+                .then_with(|| left["qudit"].as_i64().cmp(&right["qudit"].as_i64()))
+        });
+    }
     let links = links(input, &system.link_order, &rows);
+    let clock_uncertainty = if multiple {
+        controller_uncertainty(&native_controllers)
+    } else {
+        Vec::new()
+    };
     let native_links: Vec<_> = links
         .iter()
         .map(|link| {
+            let per_controller = link["per_controller"].as_bool().unwrap_or(false);
+            let uncertainty = if multiple && !per_controller {
+                link_uncertainty_ns(&clock_uncertainty, &link["controllers"], system.clock_ghz)
+            } else {
+                0.0
+            };
+            let name = if multiple && per_controller {
+                link["name"].as_str().unwrap_or("")
+            } else {
+                ""
+            };
             json!([
                 link["id"],
                 link["fixed_ns"],
                 link["bytes_per_ns"],
                 link["feedback_ns"],
-                0.0,
+                uncertainty,
                 link["slots"],
                 link["slot_bytes"],
                 link["per_controller"],
-                ""
+                name
             ])
         })
         .collect();
@@ -593,7 +674,105 @@ fn control(system: &QuantumSystem) -> Result<(Value, u64, [u64; 2]), SystemError
             "links": native_links,
         });
     }
-    Ok((value, grid, sample_rate))
+    Ok((value, default_grid, default_sample_rate))
+}
+
+fn controller_cycles_to_program(native: &Value, cycles: u64) -> BigRational {
+    let num = native[1].as_u64().expect("controller clock numerator");
+    let den = native[2].as_u64().expect("controller clock denominator");
+    BigRational::from_integer(cycles.into()) * BigRational::new(den.into(), num.into())
+}
+
+fn controller_uncertainty(native: &[Value]) -> Vec<BigRational> {
+    native
+        .iter()
+        .map(|controller| {
+            controller_cycles_to_program(controller, controller[6].as_u64().expect("clock skew"))
+        })
+        .collect()
+}
+
+fn link_uncertainty_ns(uncertainty: &[BigRational], scope: &Value, clock_ghz: f64) -> f64 {
+    let mut reached = if let Some(indices) = scope.as_array() {
+        indices
+            .iter()
+            .filter_map(|value| uncertainty.get(value.as_u64()? as usize))
+            .collect::<Vec<_>>()
+    } else {
+        uncertainty.iter().collect()
+    };
+    reached.sort_unstable_by(|left, right| right.cmp(left));
+    if let [first, second, ..] = reached.as_slice() {
+        let clock = BigRational::from_float(clock_ghz).expect("validated program clock");
+        ((*first + *second) / clock)
+            .to_f64()
+            .expect("representable link uncertainty")
+    } else {
+        0.0
+    }
+}
+
+fn longest_readout_latency(controllers: &[Value], native: &[Value]) -> Result<u64, SystemError> {
+    let scale = |index: usize, cycles: u64| controller_cycles_to_program(&native[index], cycles);
+    let feedback: Vec<_> = native
+        .iter()
+        .map(|controller| controller[3].as_u64().unwrap())
+        .collect();
+    let uncertainty = controller_uncertainty(native);
+    let mut readers: Vec<_> = controllers
+        .iter()
+        .enumerate()
+        .filter(|(_, controller)| !line_ids(&controller["readout_lines"]).is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let mut users: Vec<_> = controllers
+        .iter()
+        .enumerate()
+        .filter(|(_, controller)| {
+            ["readout_lines", "drive_lines"]
+                .iter()
+                .any(|role| !line_ids(&controller[*role]).is_empty())
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if readers.is_empty() {
+        readers.extend(0..controllers.len());
+    }
+    if users.is_empty() {
+        users.extend(0..controllers.len());
+    }
+    let mut upper = BigRational::from_integer(0.into());
+    for reader in readers {
+        upper = upper.max(scale(reader, feedback[reader]));
+        for &user in &users {
+            if reader == user {
+                continue;
+            }
+            let peer = &controllers[reader]["peer_latency_cycles"];
+            let cycles = peer
+                .as_u64()
+                .or_else(|| peer[user.to_string()].as_u64())
+                .unwrap_or_default();
+            let own = feedback[reader].checked_add(cycles).ok_or_else(|| {
+                fail(
+                    "control_system.controllers",
+                    "feedback latency is too large",
+                )
+            })?;
+            upper = upper.max(scale(reader, own) + &uncertainty[reader] + &uncertainty[user]);
+        }
+    }
+    upper
+        .ceil()
+        .to_integer()
+        .to_u64()
+        .filter(|cycles| *cycles <= i64::MAX as u64)
+        .ok_or_else(|| {
+            fail(
+                "control_system.controllers",
+                "feedback latency is too large",
+            )
+        })
 }
 
 pub(super) fn linear_drive_scale(qudit: &PhysicalQudit) -> Result<Option<f64>, SystemError> {
@@ -883,29 +1062,25 @@ fn measured_couplings(system: &QuantumSystem) -> Vec<Value> {
         .collect()
 }
 
-fn coupling_lines(
-    system: &QuantumSystem,
-    sample_rate: [u64; 2],
-) -> Result<Vec<Value>, SystemError> {
+fn coupling_lines(system: &QuantumSystem, controls: &Value) -> Result<Vec<Value>, SystemError> {
     let Some(control) = system.control_configuration() else {
         return Ok(measured_couplings(system));
     };
-    let Some(controller) = control.controller(0) else {
-        return Ok(Vec::new());
-    };
-    let settings = controller.settings()?;
-    let clock = settings.clock_ghz.unwrap_or(system.clock_ghz);
-    let ratio = controller_ratio(clock, system.clock_ghz).ok_or_else(|| {
-        fail(
-            "clock_ghz",
-            "controller and program clocks have no integral ratio",
-        )
-    })?;
-    controller
-        .coupling_lines()
-        .enumerate()
-        .map(|(index, line)| {
-            let path = format!("control_system.controllers[0].coupling_lines[{index}]");
+    let mut rows = Vec::new();
+    for (controller_index, controller) in control.controllers().enumerate() {
+        let settings = controller.settings()?;
+        let clock = settings.clock_ghz.unwrap_or(system.clock_ghz);
+        let ratio = controller_ratio(clock, system.clock_ghz).ok_or_else(|| {
+            fail(
+                "clock_ghz",
+                "controller and program clocks have no integral ratio",
+            )
+        })?;
+        let rate = &controls["controllers"][controller_index]["sample_rate"];
+        let sample_rate = [rate[0].as_u64().unwrap(), rate[1].as_u64().unwrap()];
+        for (index, line) in controller.coupling_lines().enumerate() {
+            let path =
+                format!("control_system.controllers[{controller_index}].coupling_lines[{index}]");
             let line = line.map_err(|error| fail(&path, &error.to_string()))?;
             let options = line.options();
             let reached = match line.qudits() {
@@ -952,15 +1127,16 @@ fn coupling_lines(
             } else {
                 0
             };
-            Ok(json!({
-                "controller": 0,
+            rows.push(json!({
+                "controller": controller_index,
                 "qudits": line.qudits(),
                 "grid_cycles": grid,
                 "sample_rate": rate,
                 "limits": options,
-            }))
-        })
-        .collect()
+            }));
+        }
+    }
+    Ok(rows)
 }
 
 pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Value, SystemError> {
@@ -1049,13 +1225,33 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
     }
     let (control, grid, sample_rate) = control(system)?;
     let mut grids = Vec::new();
+    let owners: BTreeMap<_, _> = control["line_owners"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                (row["role"].as_str()?, row["qudit"].as_i64()?),
+                row["controller"].as_u64()? as usize,
+            ))
+        })
+        .collect();
     for role in ["drive", "readout"] {
         for &id in &ids {
-            grids.push(
-                json!({"role": role, "qudit": id, "grid_cycles": grid, "sample_rate": sample_rate}),
-            );
+            let owner = owners.get(&(role, id)).copied().unwrap_or_default();
+            let controller = &control["controllers"][owner];
+            let grid_cycles = controller["grid_cycles"].as_u64().unwrap_or(grid);
+            let rate = controller["sample_rate"]
+                .as_array()
+                .map_or(sample_rate, |rate| {
+                    [rate[0].as_u64().unwrap(), rate[1].as_u64().unwrap()]
+                });
+            grids.push(json!({
+                "role": role, "qudit": id, "grid_cycles": grid_cycles, "sample_rate": rate,
+            }));
         }
     }
+    let coupling = coupling_lines(system, &control)?;
     let clock = BigRational::from_float(system.clock_ghz)
         .ok_or_else(|| fail("clock_ghz", "invalid program clock"))?;
     let mut target = json!({
@@ -1077,7 +1273,7 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
         "control_system": control,
         "calibration_definitions": system.definitions,
         "gate_calibrations": gate_rows(system)?,
-        "coupling_lines": coupling_lines(system, sample_rate)?,
+        "coupling_lines": coupling,
         "move_lines": [],
         "derived_numeric": {
             "qudit_frequencies_hz": derived_frequencies,

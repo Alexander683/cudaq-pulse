@@ -4,7 +4,10 @@
 use cudaq_pulse::system::QuantumSystem;
 use cudaq_pulse::{
     BuildResult, CompileOptions, Schedule, compile,
-    controller::{CouplingLine, CouplingLineOptions, OpClass, Processor, ProcessorLink, UpdateBus},
+    controller::{
+        CouplingLine, CouplingLineOptions, OpClass, PeerLatency, Processor, ProcessorLink,
+        UpdateBus,
+    },
     kernel,
 };
 use serde_json::{Value, json};
@@ -228,4 +231,87 @@ fn coupling_line_configuration_matches_python_through_compilation() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn multi_controller_clock_placement_and_feedback_match_python() {
+    #[kernel]
+    fn feedback() {
+        let first = qudit(0)?;
+        let second = qudit(1)?;
+        let mut r = readout_line(&first)?;
+        let mut d = drive_line(&second)?;
+        let result = readout(&mut r, square(16, 0.05)?)?;
+        sync(&mut r, &mut d)?;
+        if result {
+            drive(&mut d, square(24, 0.1)?)?;
+        }
+    }
+
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/multi_controller_system.json"
+    ))
+    .unwrap();
+    for (name, case) in reference.as_object().unwrap() {
+        let system = QuantumSystem::from_dict(&case["system"]).unwrap();
+        assert_eq!(
+            Some(system.clock_ghz()),
+            case["clock_ghz"].as_f64(),
+            "{name}"
+        );
+        let target = system.target().unwrap();
+        let target_fields: Value = serde_json::from_str(&target.canonical_json()).unwrap();
+        let actual = &target_fields["control_system"];
+        for field in ["readout_latency_cycles", "line_owners", "links", "native"] {
+            assert_eq!(actual[field], case["control"][field], "{name}.{field}");
+        }
+        assert_eq!(target_fields["line_grids"], case["line_grids"], "{name}");
+        let program = compile(
+            &feedback(&target).unwrap(),
+            &CompileOptions {
+                schedule: Schedule::Asap,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let schedule = program.events(100).unwrap();
+        let events = schedule
+            .root_events()
+            .iter()
+            .map(|event| {
+                json!([
+                    event.operation(),
+                    event.line(),
+                    event.qudit(),
+                    event.start(),
+                    event.duration_cycles()
+                ])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(json!(events), case["schedule"], "{name}");
+        assert_eq!(
+            system
+                .control_configuration()
+                .unwrap()
+                .controllers()
+                .count(),
+            2
+        );
+        let first = system.controller_settings(0).unwrap().unwrap();
+        let second = system.controller_settings(1).unwrap().unwrap();
+        assert_eq!(
+            first.peer_latency_cycles,
+            Some(PeerLatency::ByController([(1, 5)].into_iter().collect()))
+        );
+        assert_eq!(second.peer_latency_cycles, Some(PeerLatency::Uniform(3)));
+    }
+
+    let mut system = reference["shared_clock"]["system"].clone();
+    system["control_system"]["controllers"][1]["drive_lines"] = json!([0]);
+    assert!(QuantumSystem::from_dict(&system).is_err());
+    let mut system = reference["independent_clocks"]["system"].clone();
+    system["control_system"]["controllers"][1]["clock_ghz"] = json!(1.3);
+    assert!(QuantumSystem::from_dict(&system).is_err());
 }

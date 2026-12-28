@@ -13,6 +13,7 @@ use crate::controller::{
 
 /// The loaded control configuration and its controller and link order.
 #[derive(Clone, Copy)]
+#[doc = include_str!("../python_links/system/ControlSystem.md")]
 pub struct ControlSystem<'a> {
     record: &'a Value,
     link_order: &'a [String],

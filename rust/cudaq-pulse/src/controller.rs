@@ -30,7 +30,7 @@ pub use lines::{
 pub use motion::MoveLine;
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
 pub use processor::{Processor, ProcessorError, ProcessorLink};
-pub use settings::ControllerSettings;
+pub use settings::{ControllerSettings, PeerLatency};
 pub use update_bus::{UpdateBus, UpdateBusError};
 pub(crate) use usage::report_usage;
 pub use usage::{

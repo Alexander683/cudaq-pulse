@@ -3,8 +3,30 @@
 
 use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use super::WaveformMemoryScope;
+
+/// Outcome forwarding delay from a controller, in its own clock cycles.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PeerLatency {
+    /// One delay shared by all destinations.
+    Uniform(u64),
+    /// Delays by destination index. An unlisted destination has zero delay.
+    ByController(BTreeMap<usize, u64>),
+}
+
+impl<'de> Deserialize<'de> for PeerLatency {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if let Some(cycles) = value.as_u64() {
+            return Ok(Self::Uniform(cycles));
+        }
+        BTreeMap::deserialize(value)
+            .map(Self::ByController)
+            .map_err(D::Error::custom)
+    }
+}
 
 /// The scalar clock, control, and resource settings of a configured controller.
 ///
@@ -103,6 +125,10 @@ pub struct ControllerSettings {
     #[doc = include_str!("../python_links/controller/ControllerSettings/clock_skew_cycles.md")]
     #[serde(default)]
     pub clock_skew_cycles: u64,
+    /// Feedback propagation to other controllers, in this controller's cycles.
+    #[serde(default)]
+    #[doc = include_str!("../python_links/controller/ControllerSettings/peer_latency_cycles.md")]
+    pub peer_latency_cycles: Option<PeerLatency>,
     /// Model of the configured controller.
     #[doc = include_str!("../python_links/controller/ControllerSettings/model.md")]
     #[serde(default)]

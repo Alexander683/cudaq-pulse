@@ -57,8 +57,10 @@ def main():
         program = pulse.compile(baseband, quantum_system=system, schedule="asap").lower(
             *system.qudits
         )
+        data = system.as_dict()
+        data.pop("written_by", None)
         cases[name] = {
-            "system": system.as_dict(),
+            "system": data,
             "lines": export(system)["coupling_lines"],
             "schedule": [
                 [event.kind, event.line, event.qudit, event.start_cycles, event.duration_cycles]

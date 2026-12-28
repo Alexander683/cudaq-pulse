@@ -195,8 +195,7 @@
             "qudit": 1,
             "source": ""
           }
-        ],
-        "written_by": "cudaq-pulse 0.1.dev4444"
+        ]
       }
     },
     "implicit": {
@@ -343,8 +342,7 @@
             "qudit": 1,
             "source": ""
           }
-        ],
-        "written_by": "cudaq-pulse 0.1.dev4444"
+        ]
       }
     }
   },
