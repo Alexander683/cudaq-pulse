@@ -4,6 +4,7 @@
 use std::{
     fmt,
     hash::{Hash, Hasher},
+    panic::Location,
 };
 
 use super::{Frequency, Problem, QuantumSystem, Register, SystemError};
@@ -153,6 +154,16 @@ pub enum RegisterCompileError {
 }
 
 impl RegisterCompileError {
+    /// Return the Rust kernel location for a recording or compilation error.
+    #[doc = include_str!("../python_links/system/RegisterCompileError/location.md")]
+    pub const fn location(&self) -> Option<&'static Location<'static>> {
+        match self {
+            Self::Record(error) => error.location(),
+            Self::Compile(error) => error.location(),
+            _ => None,
+        }
+    }
+
     /// Return validation problems from deriving the register's target.
     #[doc = include_str!("../python_links/system/RegisterCompileError/problems.md")]
     pub fn problems(&self) -> &[Problem] {

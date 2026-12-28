@@ -186,6 +186,16 @@ def inferred_system_missing(_system):
     with_no_handles.lower()
 
 
+def inferred_system_mismatch(system):
+    @pulse.kernel
+    def with_two_systems(first: pulse.Qudit, second: pulse.Qudit):
+        drive(get_drive_line(first), square(40, 0.2))
+        drive(get_drive_line(second), square(40, 0.2))
+
+    other = pulse.quantum_system(system.name, layout=[2, 0, 1])
+    with_two_systems.lower(system.qudits[0], other.qudits[0])
+
+
 def unknown_system_name(system):
     pulse.quantum_system("transmon_17")
 
@@ -261,6 +271,7 @@ def simulate_cpu_only_model(_system):
         lookup_omitted_qudit,
         system_data_type,
         inferred_system_missing,
+        inferred_system_mismatch,
         unknown_system_name,
         record_negative_duration,
         record_empty_envelope,

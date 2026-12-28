@@ -178,6 +178,12 @@
     "location": null,
     "problems": []
   },
+  "inferred_system_mismatch": {
+    "kind": "QuantumSystemMismatchError",
+    "code": null,
+    "location": null,
+    "problems": []
+  },
   "no_process_system": {
     "kind": "NoProcessQuantumSystemError",
     "code": null,
