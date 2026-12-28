@@ -53,6 +53,18 @@ def coupled(a, b):
     drive(get_coupling_line(b, a), square(40, -0.025))
 
 
+@pulse.kernel
+def nested_readouts(a, b, c):
+    first = readout(get_readout_line(a), square(40, 0.05))
+    second = readout(get_readout_line(b), square(40, 0.05))
+    output = get_drive_line(c)
+    if first:
+        if second:
+            drive(output, square(24, 0.1))
+    if second:
+        drive(output, square(16, 0.05))
+
+
 def system(control, count=2):
     return pulse.quantum_system(
         name="instruction_placement",
@@ -93,6 +105,22 @@ def record(kernel, described, counts):
     raise AssertionError("expected an instruction limit failure")
 
 
+def condition_readouts():
+    control = pulse.ControlSystem(
+        controllers=[pulse.Controller(readout_lines=[0, 1], drive_lines=[2])]
+    )
+    target = system(control, count=3)
+    placed = pulse.compile(
+        nested_readouts, quantum_system=target, schedule="asap", passes=()
+    ).lower(*target.qudits)
+    fits = pulse.Controller(max_condition_readouts=2)
+    limited = pulse.Controller(max_condition_readouts=1)
+    assert not pulse.controller.check(placed, limits=fits)
+    data = target.as_dict()
+    data.pop("written_by", None)
+    return {"system": data, "violations": list(pulse.controller.check(placed, limits=limited))}
+
+
 def fixture():
     slow = [
         capability for capability in pulse.Capability if capability is not pulse.Capability.LOOP
@@ -115,6 +143,7 @@ def fixture():
         "mixed": record(distributed, system(mixed), (3, 18)),
         "probe": record(probed, system(probe_box, 1), (2,)),
         "coupling": record(coupled, coupling_box, (2,)),
+        "condition_readouts": condition_readouts(),
     }
 
 

@@ -39,6 +39,81 @@ pub(crate) enum InstructionKind {
 
 impl Module {
     pub(crate) fn instruction_events(&self) -> Result<Vec<InstructionEvent>, Error> {
+        let (raw, storage) = self.instruction_table()?;
+        read_events(&raw, &storage)
+    }
+
+    pub(crate) fn condition_readout_violations(&self, most: u64) -> Result<Vec<String>, Error> {
+        if most == 0 {
+            return Err(Error::UnsupportedControllerReport(
+                "Controller.max_condition_readouts must be a positive integer",
+            ));
+        }
+        let (raw, storage) = self.instruction_table()?;
+        // SAFETY: These columns belong to the successful native detail table.
+        let (strings, lines, kinds, event_lines, starts, present, spans, conditions, integers) = unsafe {
+            (
+                storage.table_strings(raw.strings, OPERATION)?,
+                storage.column(raw.lines, raw.line_count, OPERATION)?,
+                storage.column(raw.kinds, raw.count, OPERATION)?,
+                storage.column(raw.event_lines, raw.count, OPERATION)?,
+                storage.column(raw.starts, raw.count, OPERATION)?,
+                storage.column(raw.present, raw.count, OPERATION)?,
+                storage.column(raw.conditions, raw.count, OPERATION)?,
+                storage.column(raw.condition_rows, raw.condition_count, OPERATION)?,
+                storage.column(raw.integers.data, raw.integers.size, OPERATION)?,
+            )
+        };
+        let line_at = |index: usize| {
+            let line = usize::try_from(*event_lines.get(index)?).ok()?;
+            lines.get(line)
+        };
+        let mut violations = Vec::new();
+        for (index, &span) in spans.iter().enumerate() {
+            if span.count == 0 {
+                continue;
+            }
+            let kind = strings.get(kinds[index])?;
+            let Some(line) = line_at(index).filter(|_| !matches!(kind, "submit" | "answer")) else {
+                continue;
+            };
+            let mut seen = BTreeSet::new();
+            let mut readouts = Vec::new();
+            for condition in section(conditions, span)? {
+                for &reference in section(integers, condition.readouts)? {
+                    if seen.insert(reference) {
+                        let source = usize::try_from(reference)
+                            .ok()
+                            .and_then(line_at)
+                            .ok_or_else(|| {
+                                invalid("condition refers to an unknown readout line")
+                            })?;
+                        readouts.push(source.qudit);
+                    }
+                }
+            }
+            if readouts.len() as u64 > most {
+                let role = strings.get(line.role)?;
+                let at = if present[index] & 1 == 0 {
+                    String::new()
+                } else {
+                    format!(" at cycle {}", starts[index])
+                };
+                let qudits = readouts
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                violations.push(format!(
+                    "the {kind} on the {role} line of qudit {}{at} depends on {} readouts (qudits {qudits}, in nested measured branches); the controller decides on at most {most} (max_condition_readouts)",
+                    line.qudit, readouts.len(),
+                ));
+            }
+        }
+        Ok(violations)
+    }
+
+    fn instruction_table(&self) -> Result<(sys::cqp_detail_table, Buffer), Error> {
         // SAFETY: The output table consists of scalars and nullable pointers.
         let mut raw: sys::cqp_detail_table = unsafe { mem::zeroed() };
         raw.size = mem::size_of_val(&raw);
@@ -48,7 +123,7 @@ impl Module {
         };
         let storage = Buffer(raw.storage);
         check_status(status)?;
-        read_events(&raw, &storage)
+        Ok((raw, storage))
     }
 }
 

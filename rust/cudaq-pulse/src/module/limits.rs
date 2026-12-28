@@ -42,6 +42,8 @@ pub struct ControllerLimits<'a> {
     pub max_instructions: Option<u64>,
     /// Whether the instruction budget counts a retained loop body once.
     pub supports_loops: bool,
+    /// Maximum distinct readouts governing an operation in measured branches.
+    pub max_condition_readouts: Option<u64>,
     /// Maximum envelope magnitude on a drive or readout line.
     pub max_amplitude: Option<f64>,
     /// Minimum recovery time between acquisition windows on the same detector.
@@ -80,6 +82,7 @@ impl Default for ControllerLimits<'_> {
             max_events: None,
             max_instructions: None,
             supports_loops: true,
+            max_condition_readouts: None,
             max_amplitude: None,
             detector_recovery_cycles: 0,
             feedback_latency_cycles: 0,
@@ -442,6 +445,11 @@ impl Module {
                 crate::compiler::check_total_instructions(self, most, limits.supports_loops)?
         {
             report.violations.push(message);
+        }
+        if let Some(most) = limits.max_condition_readouts {
+            report
+                .violations
+                .extend(self.condition_readout_violations(most)?);
         }
         Ok(report)
     }

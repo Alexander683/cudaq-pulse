@@ -3,8 +3,8 @@
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, ErrorKind, LoopMode, Schedule, compile, controller::check, kernel,
-    system::QuantumSystem,
+    CompileOptions, ControllerLimits, ErrorKind, LoopMode, Schedule, compile, controller::check,
+    kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
@@ -62,7 +62,8 @@ fn configured_instruction_limits_match_python_beyond_controller_exports() {
     let mut reply = ClassicalFunction::new("instruction_reply__1", 100.0);
     reply.args = vec![ClassicalType::Bits(1)];
     reply.results = vec![ClassicalType::Bits(1)];
-    for (name, case) in fixtures.as_object().unwrap() {
+    for name in ["mixed", "probe", "coupling"] {
+        let case = &fixtures[name];
         let lower = |less, check_program_limits| {
             let mut source = case["system"].clone();
             for (controller, count) in source["control_system"]["controllers"]
@@ -74,7 +75,7 @@ fn configured_instruction_limits_match_python_beyond_controller_exports() {
                 controller["max_instructions"] = json!(count.as_u64().unwrap() - less);
             }
             let target = QuantumSystem::from_dict(&source).unwrap().target().unwrap();
-            let kernel = match name.as_str() {
+            let kernel = match name {
                 "mixed" => mixed(&target, &reply),
                 "probe" => probed(&target),
                 "coupling" => coupled(&target),
@@ -106,4 +107,58 @@ fn configured_instruction_limits_match_python_beyond_controller_exports() {
             assert_eq!(json!(placed.summary().unwrap().exceeded), case["exceeded"]);
         }
     }
+}
+
+#[kernel]
+fn nested_readouts() -> BuildResult<()> {
+    let mut a = readout_line(&qudit(0)?)?;
+    let mut b = readout_line(&qudit(1)?)?;
+    let mut output = drive_line(&qudit(2)?)?;
+    let first = readout(&mut a, square(40, 0.05)?)?;
+    let second = readout(&mut b, square(40, 0.05)?)?;
+    if first {
+        if second {
+            drive(&mut output, square(24, 0.1)?)?;
+        }
+    }
+    if second {
+        drive(&mut output, square(16, 0.05)?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_condition_readout_limit_matches_python() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let case = &fixtures["condition_readouts"];
+    let target = QuantumSystem::from_dict(&case["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let placed = compile(
+        &nested_readouts(&target).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            passes: &[],
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let limited = ControllerLimits {
+        max_condition_readouts: Some(1),
+        ..ControllerLimits::default()
+    };
+    let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+    assert_eq!(placed.check_limits(&limited).unwrap().violations, expected);
+    assert_eq!(check(&placed, Some(&limited)).unwrap().violations, expected);
+    let fits = ControllerLimits {
+        max_condition_readouts: Some(2),
+        ..limited
+    };
+    assert_eq!(check(&placed, Some(&fits)).unwrap().violation_count, 0);
 }
