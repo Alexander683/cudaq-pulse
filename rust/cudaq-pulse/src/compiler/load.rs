@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{
     Argument, ArgumentKey, CompileError, CompileMetrics, CompiledKernel, ProgramQudits, Schedule,
@@ -217,7 +217,7 @@ fn load_program(
         };
         program.loaded = Some(Arc::new(LoadedRequest {
             source: Arc::new(source),
-            parsed: Arc::new(parsed),
+            parsed: Arc::new(ParsedLoad::new(parsed)),
             values: Arc::new(
                 options
                     .values
@@ -333,6 +333,7 @@ fn load_entry(
             placed: placed.map(|module| PlacedCalls {
                 module: Arc::new(module),
                 definitions: BTreeMap::new(),
+                op_count: metrics.op_count,
             }),
         },
     ))
@@ -458,6 +459,7 @@ struct ReadSource {
 struct PlacedCalls {
     module: Arc<Module>,
     definitions: BTreeMap<String, String>,
+    op_count: usize,
 }
 
 impl PlacedCalls {
@@ -478,7 +480,7 @@ impl PlacedCalls {
             })
             .map(String::as_str)
             .collect::<Vec<_>>();
-        self.module.swap_placed(&replacement.parsed, &names)
+        self.module.swap_placed(&replacement.parsed.module, &names)
     }
 }
 
@@ -499,10 +501,46 @@ struct ArgumentBindings {
     placed: Option<PlacedCalls>,
 }
 
+#[derive(Debug)]
+struct ParsedLoad {
+    module: Module,
+    calibrations: OnceLock<Vec<String>>,
+}
+
+impl ParsedLoad {
+    fn new(module: Module) -> Self {
+        Self {
+            module,
+            calibrations: OnceLock::new(),
+        }
+    }
+
+    fn held_calibrations(&self) -> Result<&[String], Error> {
+        if let Some(names) = self.calibrations.get() {
+            return Ok(names);
+        }
+        let mut names = self.module.held_calls()?;
+        names.retain_mut(|name| {
+            let Some((base, suffix)) = name.rsplit_once('.') else {
+                return false;
+            };
+            if suffix.len() != 8 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return false;
+            }
+            let base_len = base.len();
+            name.truncate(base_len);
+            true
+        });
+        names.sort_unstable();
+        names.dedup();
+        Ok(self.calibrations.get_or_init(|| names))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
-    parsed: Arc<Module>,
+    parsed: Arc<ParsedLoad>,
     values: LoadedValues,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
@@ -541,7 +579,7 @@ impl LoadedRequest {
             )
         };
         let (mut program, bindings) = load_entry(
-            &self.parsed,
+            &self.parsed.module,
             target,
             &source.carriers,
             &options,
@@ -580,7 +618,7 @@ impl GenericSchedule<'_> {
                 .bindings
                 .symbolic
                 .as_deref()
-                .unwrap_or(&loaded.parsed)
+                .unwrap_or(&loaded.parsed.module)
         } else {
             &self.program.module
         }
@@ -856,7 +894,7 @@ impl Scheduled {
         }
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
-        let called = original.parsed.held_calls()?;
+        let called = original.parsed.held_calibrations()?;
         let mut changed = BTreeMap::new();
         let base = source.target.calibration_definitions();
         for &(name, definition) in definitions {
@@ -866,13 +904,9 @@ impl Scheduled {
                 ));
             }
             if !base.contains_key(name)
-                || !called.iter().any(|callee| {
-                    callee.rsplit_once('.').is_some_and(|(base, suffix)| {
-                        base == name
-                            && suffix.len() == 8
-                            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-                })
+                || called
+                    .binary_search_by(|callee| callee.as_str().cmp(name))
+                    .is_err()
             {
                 return Err(Error::InvalidLoadInput(
                     "the loaded program calls no calibration definition with this name",
@@ -897,12 +931,14 @@ impl Scheduled {
         };
         let swapped = original
             .parsed
+            .module
             .swap_definitions(&read, source.target.clock_ghz())
             .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
-        updated.parsed = Arc::new(swapped);
+        updated.parsed = Arc::new(ParsedLoad::new(swapped));
 
         if let Some(placed) = &original.bindings.placed {
             let mut swapped = placed.swap(&updated)?;
+            let mut op_count = placed.op_count;
             if swapped.is_none() {
                 // Sibling replacements share one recent placement for identical
                 // load values. Native code still compares every changed callee.
@@ -919,6 +955,7 @@ impl Scheduled {
                 {
                     swapped = recent.placed.swap(&updated)?;
                     if swapped.is_some() {
+                        op_count = recent.placed.op_count;
                         updated.bindings.placed = Some(recent.placed.clone());
                     }
                 }
@@ -942,7 +979,9 @@ impl Scheduled {
                     source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
-                rebound.metrics.op_count = concrete.root_operation_count()?;
+                // The placed swap compares timed operations and their operands
+                // before using the retained schedule.
+                rebound.metrics.op_count = op_count;
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return rebound.apply_instruction_limits();
@@ -1035,6 +1074,10 @@ mod tests {
         let rebound = original.rebind_definitions(&[("cx", &same)]).unwrap();
         assert!(Arc::ptr_eq(placement(&original), placement(&rebound)));
         assert_eq!(original.events(100).unwrap(), rebound.events(100).unwrap());
+        assert_eq!(
+            rebound.metrics().op_count,
+            rebound.module.root_operation_count().unwrap()
+        );
 
         let export = crate::export::ExportOptions::new("perf-gate", &target);
         let reverted = rebound.rebind_definitions(&[("cx", definition)]).unwrap();
@@ -1108,5 +1151,9 @@ mod tests {
             sibling.export_v2(&export).unwrap()
         );
         assert_eq!(fresh.metrics().op_count, sibling.metrics().op_count);
+        assert_eq!(
+            sibling.metrics().op_count,
+            sibling.module.root_operation_count().unwrap()
+        );
     }
 }
