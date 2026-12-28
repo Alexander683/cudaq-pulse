@@ -22,6 +22,65 @@ fn assert_timing_problems<'a>(
     }
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn cross_controller_outcome_diagnostic_matches_python() {
+    use cudaq_pulse::{BuildResult, CompileOptions, Target, compile, kernel};
+
+    #[kernel]
+    fn flip_other() -> BuildResult<()> {
+        let mut source = readout_line(&runtime_qudit(0)?)?;
+        let mut destination = drive_line(&runtime_qudit(1)?)?;
+        let outcome = readout(&mut source, square(200, 0.05)?)?;
+        sync(&mut source, &mut destination)?;
+        if outcome {
+            drive(&mut destination, gaussian(40, 0.5, 10)?)?;
+        }
+        Ok(())
+    }
+
+    let targets: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/rust/targets/isa_limits.json")).unwrap();
+    let target = Target::from_json(targets["local_only"].to_string()).unwrap();
+    let kernel = flip_other(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    compiled.lower_placed(&[], &[0, 1]).unwrap();
+    let error = compiled.lower_placed(&[], &[0, 2]).unwrap_err();
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["compile_cross_controller_outcome"];
+    assert_eq!(expected["kind"], "ControllerLimitError");
+    assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    let message = expected["exact_message"].as_str().unwrap();
+    assert_eq!(error.to_string(), message);
+
+    let raw = error.source().unwrap().source().unwrap();
+    let raw = raw.downcast_ref::<NativeError>().unwrap();
+    let violation = message
+        .strip_prefix("the program does not fit the control system:\n  ")
+        .unwrap();
+    assert_eq!(raw.error_code(), Some(ErrorCode::LimitExceeded));
+    assert_eq!(raw.message.as_deref(), Some(violation));
+
+    let unchecked = compile(
+        &kernel,
+        &CompileOptions {
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower_placed(&[], &[0, 2])
+    .unwrap();
+    let report = unchecked.check_configured_limits().unwrap();
+    assert_eq!(report.violations, [violation]);
+    assert_eq!(report.violation_count, 1);
+}
+
 #[test]
 fn classical_link_slot_overflow_matches_python() {
     let program = r#"

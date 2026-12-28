@@ -3,8 +3,8 @@
 
 use cudaq_pulse::{
     Argument, BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction,
-    ClassicalType, CompileError, CompileOptions, Error, ErrorKind, EventKind, Kernel, LoopMode,
-    Param, Scheduled, Target, compile,
+    ClassicalType, CompileError, CompileOptions, Error, ErrorCode, ErrorKind, EventKind, Kernel,
+    LoopMode, Param, Scheduled, Target, compile,
     export::{ControllerProgram, EventKind as ExportEventKind, ExportOptions, Scalar, shape_key},
     kernel,
 };
@@ -235,7 +235,11 @@ fn main() -> ExampleResult {
     let error = lower(&kernel).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
     let CompileError::Native {
-        error: Error::Native(native),
+        error:
+            Error::Compilation {
+                error: native,
+                code: ErrorCode::ControllerLimit,
+            },
         ..
     } = error
     else {

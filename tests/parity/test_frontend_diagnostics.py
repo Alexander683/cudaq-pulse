@@ -4,6 +4,7 @@
 
 import json
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -19,10 +20,12 @@ from cudaq_pulse.ops import (
     get_readout_line,
     readout,
     square,
+    sync,
     wait,
 )
 from cudaq_pulse.quantum_systems import ReadoutPulse, _registry
 
+from examples.isa_lowering.toy_isa import toy_control_system, toy_qpu
 from tests.parity.make_idle_active_reset_golden import fixture as idle_active_reset_fixture
 from tests.test_load import MODULE
 
@@ -54,6 +57,25 @@ def compile_duplicate_qudit(system):
 
     qudit = system.qudits[0]
     pulse.compile(pair).lower(qudit, qudit)
+
+
+def compile_cross_controller_outcome(_system):
+    @pulse.kernel
+    def flip_other(measured, other):
+        source = get_readout_line(measured)
+        destination = get_drive_line(other)
+        outcome = readout(source, square(200, 0.05))
+        sync(source, destination)
+        if outcome:
+            drive(destination, gaussian(40, 0.5, 10))
+
+    qpu = toy_qpu()
+    first, second = toy_control_system().controllers
+    local = replace(first, supports=["play", "readout", "wait", "sync", "branch"])
+    control = ControlSystem(controllers=[local, second], reference_clock_ghz=0.25)
+    pulse.compile(flip_other, quantum_system=qpu, control_system=control).lower(
+        qpu.qudits[0], qpu.qudits[2]
+    )
 
 
 def compile_minimum_pulse(system):
@@ -365,6 +387,7 @@ def test_dressed_layout_warning_matches_python():
         calibration_gaussian_prior,
         compile_missing_value,
         compile_duplicate_qudit,
+        compile_cross_controller_outcome,
         compile_minimum_pulse,
         lower_minimum_pulse_rolled,
         compile_duration_budget,

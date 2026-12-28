@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::{Scheduled, check_schedule};
 use crate::{
-    Detail, Error, ErrorKind, LineRole, Pulse, PulseKind, SiteKind, SiteLineRole,
+    Detail, Error, ErrorCode, ErrorKind, LineRole, NativeError, Pulse, PulseKind, SiteKind,
+    SiteLineRole,
     controller::{PulseLengthReport, PulseLengthViolation},
     export::shape_key,
     module::TargetControllerLimits,
@@ -52,6 +53,13 @@ impl ConfiguredControllerLimitReport {
                 let count = violations.len() as u64;
                 (violations, count)
             }
+            Err(Error::Compilation {
+                error: NativeError {
+                    message: Some(violation),
+                    ..
+                },
+                code: ErrorCode::ControllerLimit,
+            }) => (vec![violation], 1),
             Err(Error::SummarizedControllerLimit {
                 violations,
                 minimum_pulses,

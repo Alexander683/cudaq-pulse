@@ -678,6 +678,13 @@ impl fmt::Display for Error {
                 Some(message) if message.starts_with("load: ") => f.write_str(message),
                 _ => error.fmt(f),
             },
+            Self::Compilation {
+                error,
+                code: ErrorCode::ControllerLimit,
+            } => match &error.message {
+                Some(violation) => controller::write_limit_error(f, true, [violation], 1),
+                None => error.fmt(f),
+            },
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
             Self::GpuRuntimeOverrideNotFile { path, .. } => write!(
                 f,
@@ -869,6 +876,10 @@ impl Error {
                 code: ErrorCode::Timing,
                 ..
             } => ErrorKind::Timing,
+            Self::Compilation {
+                code: ErrorCode::ControllerLimit,
+                ..
+            } => ErrorKind::ControllerLimit,
             Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. }
             | Self::ControlSystemLimit { .. }
