@@ -605,6 +605,7 @@ impl Scheduled {
     /// Read the wire manifest of every classical function the program calls.
     ///
     /// The manifest contains dispatch keys, payload schemas, deadlines, and link capacity.
+    #[doc = include_str!("python_links/compiler/Scheduled/classical_manifest.md")]
     pub fn classical_manifest(&self) -> Result<serde_json::Value, Error> {
         let metadata = self.module.classical_metadata()?;
         crate::export::metadata::classical_manifest(

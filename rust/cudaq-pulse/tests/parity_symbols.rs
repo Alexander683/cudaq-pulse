@@ -297,6 +297,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::CompiledKernel::mlir;
     let _ = cudaq_pulse::compiler::CompiledKernel::parameters;
     let _ = cudaq_pulse::compiler::CompiledKernel::schedule;
+    let _ = cudaq_pulse::compiler::Scheduled::classical_manifest;
     let _ = cudaq_pulse::compiler::Scheduled::clocks;
     let _ = cudaq_pulse::compiler::Scheduled::controller_usage_with_costs;
     let _ = cudaq_pulse::compiler::Scheduled::detail;
@@ -604,6 +605,9 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::Acquisition| {
         let _ = &record.window_start_cycles;
+    };
+    let _ = |record: &cudaq_pulse::ClassicalFunction| {
+        let _ = &record.reaction_deadline_ns;
     };
     let _ = |record: &cudaq_pulse::Detail| {
         let _ = &record.acquisitions;

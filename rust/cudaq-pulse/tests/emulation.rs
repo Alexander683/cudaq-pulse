@@ -10,7 +10,7 @@ use std::{
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Error, ErrorKind, LatencyMode, NS, Scheduled, Target,
+    CompileOptions, Error, ErrorKind, IrLevel, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
         CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
         InProcess, LinkSelector, NumpyEmulationRandom, ServiceTime, Transport, emulate,
@@ -21,6 +21,7 @@ use cudaq_pulse::{
     export::ManifestFunction,
     kernel,
     simulation::{ClassicalHandler, Measurement},
+    system::QuantumSystem,
     wire::{Field, Part, Request, Response, Schema, Value},
 };
 use serde::Deserialize;
@@ -268,6 +269,60 @@ fn classical_manifest_matches_python() {
     .unwrap();
     let program = bounded_wait(&oracle().wait);
     assert_eq!(program.classical_manifest().unwrap(), artifact["manifest"]);
+}
+
+#[test]
+fn declared_classical_options_match_python_manifest_and_mlir() {
+    #[kernel]
+    fn scheduled(function: &ClassicalFunction) -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        submit_classical(function, &[ClassicalArgument::Numbers(&[0.25.into()])])?;
+        drive(&mut line, square(20, 0.25)?)
+    }
+
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/classical_declaration_options.json"
+    ))
+    .unwrap();
+    let system = QuantumSystem::from_dict(&reference["system"]).unwrap();
+    let target = system.target().unwrap();
+    let controls = system.control_configuration().unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let mode = case["mode"].as_str().unwrap();
+        let mut function = ClassicalFunction::new(format!("{mode}_choice"), 10.0);
+        function.minimum_ns = 3.0;
+        function.nominal_ns = 5.0;
+        function.link = controls.link_index("control").unwrap();
+        function.args = vec![ClassicalType::F64];
+        function.results = vec![ClassicalType::F64];
+        function.deadline_ns = Some(25.0);
+        function.reaction_deadline_ns = Some(30.0);
+        function.mode = match mode {
+            "bounded" => LatencyMode::Bounded,
+            "timeout" => LatencyMode::Timeout(17.0),
+            "blocking" => LatencyMode::Blocking,
+            _ => panic!("unknown latency mode {mode}"),
+        };
+        function.lazy_submit = mode == "bounded";
+        let kernel = scheduled(&target, &function).unwrap();
+        let lowered = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        assert_eq!(
+            lowered.classical_manifest().unwrap(),
+            case["manifest"],
+            "{mode}"
+        );
+        let mlir = lowered.mlir(IrLevel::Pulse).unwrap();
+        let declaration = mlir
+            .lines()
+            .find(|line| line.contains("classical.callable"))
+            .unwrap()
+            .trim();
+        assert_eq!(declaration, case["callable"].as_str().unwrap(), "{mode}");
+    }
 }
 
 #[test]

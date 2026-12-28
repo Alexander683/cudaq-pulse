@@ -128,6 +128,7 @@ fn parameter_reader_answers_with_the_current_value_within_bounds()
     let fixture = loop_fixture().reader;
     let system = QuantumSystem::from_dict(&json!({
         "name": "parameter_reader",
+        "qudits": [{"index": 0, "frequency_hz": 5e9, "t1_us": 0, "t2_star_us": 0}],
         "control_system": {
             "controllers": [{}],
             "links": {"first": {}, "feedback": {}}

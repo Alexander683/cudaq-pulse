@@ -42,7 +42,9 @@ def transition_tables():
     for system in systems:
         source = system.as_dict()
         source.pop("written_by", None)
-        table = system.transition_freq
+        if not system.layout:
+            source.pop("layout", None)
+        table = QuantumSystem.from_dict(source).transition_freq
         result.append(
             {
                 "system": source,
