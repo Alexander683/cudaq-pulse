@@ -313,6 +313,7 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     assert_eq!(compiled.metrics().parameter_count, 1);
     assert_eq!(compiled.compile_timings().schedule_ms(), 0.0);
+    assert!(compiled.quantum_system_name().is_empty());
     assert_eq!(compiled.parameters()[0].name.as_ref(), "amplitude");
     assert!(!compiled.mlir().unwrap().is_empty());
     assert_eq!(
@@ -396,6 +397,7 @@ fn default_passes_and_compiled_ir_levels_match_the_lowered_program() {
 
 #[test]
 fn compile_timings_capture_each_concrete_stage_and_survive_lowering() {
+    use cudaq_pulse::system::QuantumSystem;
     #[kernel]
     fn recorded() {
         let carrier = qudit(0)?;
@@ -403,19 +405,31 @@ fn compile_timings_capture_each_concrete_stage_and_survive_lowering() {
         drive(&mut line, square(32, 0.1)?)?;
     }
 
-    let target = Target::from_json(TARGET).unwrap();
-    let program = compile(&recorded(&target).unwrap(), &CompileOptions::default()).unwrap();
-    let timings = program.compile_timings();
-    let stages = [
-        timings.trace_ms(),
-        timings.ffi_ms(),
-        timings.passes_ms(),
-        timings.schedule_ms(),
-    ];
-    assert!(stages.iter().all(|stage| stage.is_finite() && *stage > 0.0));
-    let sum = stages.into_iter().sum::<f64>();
-    assert!((timings.total_ms() - sum).abs() < 1e-9);
-    assert_eq!(program.lower(&[]).unwrap().compile_timings(), timings);
+    let registered = QuantumSystem::from_spec("transmon_surface17").unwrap();
+    let inline = QuantumSystem::from_dict(&serde_json::json!({
+        "name": "timed-inline",
+        "model": {"kind": "transmon"},
+        "clock_ghz": 2.0,
+        "qudits": [{"index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -2.5e8, "t1_us": 0.0, "t2_star_us": 0.0}],
+    })).unwrap();
+    for system in [registered, inline] {
+        let target = system.target().unwrap();
+        let program = compile(&recorded(&target).unwrap(), &CompileOptions::default()).unwrap();
+        let timings = program.compile_timings();
+        let stages = [
+            timings.trace_ms(),
+            timings.ffi_ms(),
+            timings.passes_ms(),
+            timings.schedule_ms(),
+        ];
+        assert!(stages.iter().all(|stage| stage.is_finite() && *stage > 0.0));
+        let sum = stages.into_iter().sum::<f64>();
+        assert!((timings.total_ms() - sum).abs() < 1e-9);
+        let call = program.lower(&[]).unwrap();
+        assert_eq!(call.compile_timings(), timings);
+        assert_eq!(program.quantum_system_name(), system.name());
+        assert_eq!(call.quantum_system_name(), system.name());
+    }
 }
 
 #[test]

@@ -2410,6 +2410,7 @@ fn read_definition(
             layout_explicit,
             calibration,
         }) => {
+            target.set_system_name(&name);
             if target.layout() != layout {
                 target.replace_layout(&layout);
             }

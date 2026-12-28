@@ -49,6 +49,12 @@ impl CompiledKernel {
     pub fn compile_timings(&self) -> &CompileTimings {
         &self.state.target.properties.timings
     }
+
+    /// Name of the quantum system that produced the compile target. A raw target
+    /// document without a system object has an empty name.
+    pub fn quantum_system_name(&self) -> &str {
+        self.state.target.target.system_name()
+    }
 }
 
 impl Scheduled {
@@ -56,5 +62,10 @@ impl Scheduled {
     /// read by the loader has zero times for these Rust compilation stages.
     pub fn compile_timings(&self) -> &CompileTimings {
         &self.target.properties.timings
+    }
+
+    /// Name of the quantum system used to compile or load this program.
+    pub fn quantum_system_name(&self) -> &str {
+        self.target().system_name()
     }
 }

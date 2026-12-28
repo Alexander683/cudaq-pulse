@@ -1339,6 +1339,7 @@ impl QuantumSystem {
             CompileData::Inline(spectrum) => spectrum,
             CompileData::Registered { target, .. } => {
                 let mut target = target.as_ref().clone();
+                target.set_system_name(&self.name);
                 target.set_shot_system(self);
                 target.set_linear_drives(linear_drives);
                 target.set_line_components(line_components);
@@ -1357,6 +1358,7 @@ impl QuantumSystem {
         let value = target::document(self, spectrum)?;
         let bytes = serde_json::to_vec(&value).map_err(SystemError::Json)?;
         let mut target = crate::Target::from_json(bytes).map_err(SystemError::Target)?;
+        target.set_system_name(&self.name);
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
