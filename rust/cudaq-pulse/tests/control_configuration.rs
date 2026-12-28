@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::controller::UpdateBus;
+use cudaq_pulse::controller::{OpClass, Processor, ProcessorLink, UpdateBus};
 use cudaq_pulse::system::QuantumSystem;
 use serde_json::{Value, json};
 
@@ -62,6 +62,53 @@ fn typed_control_configuration_matches_python() {
     assert_eq!(bus.readout_lines(), &[1]);
     assert_eq!(bus.cycles_per_update(), 4);
     assert_eq!(bus.to_string(), fixture["bus_repr"]);
+
+    let processors = controller
+        .processors()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let [processor] = processors.as_slice() else {
+        panic!("expected one controller processor");
+    };
+    assert_eq!(
+        processor.as_dict(),
+        expected["controllers"][0]["processors"][0]
+    );
+    assert_eq!(processor.to_string(), fixture["processor_repr"]);
+    assert_eq!(
+        processor.links(),
+        [ProcessorLink::Name("zeta"), ProcessorLink::Id(1)]
+    );
+    assert_eq!(processor.clock_ghz(), Some(0.25));
+    assert_eq!(processor.cycles_per_op().get(OpClass::Div), 4);
+    assert_eq!(processor.cycles_per_op().get(OpClass::Add), 0);
+    assert_eq!(processor.cycles_per_op().get(OpClass::Load), 1);
+    assert_eq!(
+        processor.unsupported().collect::<Vec<_>>(),
+        [OpClass::Loop, OpClass::Sqrt]
+    );
+    assert!(!processor.loops());
+    assert!(processor.fixed_cost_only());
+    assert_eq!(
+        processor.dispatch_keys().collect::<Vec<_>>(),
+        [("measure", 3)]
+    );
+    assert_eq!(processor.static_limits().max_state_bytes_total, Some(50));
+    assert_eq!(processor.traffic_limits().max_bytes_per_shot, Some(1200));
+
+    let default = Processor::from_dict(&json!({})).unwrap();
+    assert_eq!(default.as_dict(), fixture["processor_default"][0]);
+    assert_eq!(default.to_string(), fixture["processor_default"][1]);
+    for invalid in [
+        json!({"clock_ghz": 0}),
+        json!({"links": ["a", "a"]}),
+        json!({"links": ["bad-name"]}),
+        json!({"links": [false]}),
+        json!({"cycles_per_op": {"div": 3}, "unsupported": ["div"]}),
+        json!({"dispatch_keys": {"a": 1, "b": 1}}),
+    ] {
+        assert!(Processor::from_dict(&invalid).is_err(), "{invalid}");
+    }
 
     let links: Vec<_> = control.links().collect::<Result<_, _>>().unwrap();
     assert_eq!(

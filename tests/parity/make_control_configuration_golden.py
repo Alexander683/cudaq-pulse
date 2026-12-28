@@ -6,17 +6,33 @@
 import json
 from pathlib import Path
 
-from cudaq_pulse import Controller, ControlSystem, InvalidValueError, Link
-from cudaq_pulse.controller import UpdateBus
+from cudaq_pulse import Controller, ControlSystem, InvalidValueError, Link, Processor
+from cudaq_pulse.controller import OpCycles, UpdateBus
 
 
 def main():
     bus = UpdateBus(drive_lines=[1, 0], readout_lines=[1], cycles_per_update=4)
+    processor = Processor(
+        links=["zeta", 1],
+        clock_ghz=0.25,
+        cycles_per_op=OpCycles(div=4, add=0),
+        unsupported=["loop", "sqrt"],
+        max_concurrent_calls=2,
+        max_ops_per_function=80,
+        max_ops_total=120,
+        max_state_bytes_per_function=32,
+        max_state_bytes_total=50,
+        max_calls_per_shot=4,
+        max_bytes_per_shot=1200,
+        fixed_cost_only=True,
+        dispatch_keys={"measure": 3},
+    )
     controller = Controller(
         clock_ghz=2.0,
         drive_lines=[0, 1],
         readout_lines=[0, 1],
         update_buses=[bus],
+        processors=[processor],
     )
     control = ControlSystem(
         controllers=[controller],
@@ -41,6 +57,8 @@ def main():
         "control": control.as_dict(),
         "link_order": list(control.links),
         "bus_repr": repr(bus),
+        "processor_repr": repr(processor),
+        "processor_default": [Processor().as_dict(), repr(Processor())],
         "failures": failures,
     }
     Path(__file__).with_name("control_configuration.json").write_text(

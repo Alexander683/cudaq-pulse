@@ -10,6 +10,7 @@ mod line_display;
 mod lines;
 mod motion;
 mod operation_cost;
+mod processor;
 mod settings;
 mod update_bus;
 mod usage;
@@ -26,6 +27,7 @@ pub use lines::{
 };
 pub use motion::MoveLine;
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
+pub use processor::{Processor, ProcessorError, ProcessorLink};
 pub use settings::ControllerSettings;
 pub use update_bus::{UpdateBus, UpdateBusError};
 pub(crate) use usage::report_usage;

@@ -7,7 +7,8 @@ use serde_json::Value;
 use super::{QuantumSystem, SystemError};
 use crate::classical::{Link, LinkError};
 use crate::controller::{
-    ControllerSettings, DriveLine, LineError, ReadoutLine, UpdateBus, UpdateBusError,
+    ControllerSettings, DriveLine, LineError, Processor, ProcessorError, ReadoutLine, UpdateBus,
+    UpdateBusError,
 };
 
 /// The loaded control configuration and its controller and link order.
@@ -113,6 +114,12 @@ impl ControllerConfiguration<'_> {
     #[doc = include_str!("../python_links/system/ControllerConfiguration/update_buses.md")]
     pub fn update_buses(&self) -> impl Iterator<Item = Result<UpdateBus, UpdateBusError>> + '_ {
         records(self.record, "update_buses").map(UpdateBus::from_record)
+    }
+
+    /// Classical processors in controller declaration order.
+    #[doc = include_str!("../python_links/system/ControllerConfiguration/processors.md")]
+    pub fn processors(&self) -> impl Iterator<Item = Result<Processor, ProcessorError>> + '_ {
+        records(self.record, "processors").map(Processor::from_dict)
     }
 }
 

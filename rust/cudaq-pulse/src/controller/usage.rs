@@ -966,7 +966,7 @@ fn processors_for<'a>(
     }
 }
 
-fn operation_cycles(processor: &Value) -> OpCycles {
+pub(super) fn operation_cycles(processor: &Value) -> OpCycles {
     let mut costs = OpCycles::default();
     for class in OpClass::ALL {
         if let Some(cycles) = processor["cycles_per_op"][class.name()].as_u64() {
