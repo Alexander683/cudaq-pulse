@@ -141,7 +141,8 @@ typedef struct {
   size_t body_end;
   size_t subtree_end;
   cqp_walk_range shifts;
-  /* A sync's line indices, or a move's carried qudits. */
+  /* A sync's line indices, a move's carried qudits, or a coupling drive
+   * or readout's carrier IDs. */
   cqp_walk_range operands;
   cqp_walk_range from_sites;
   cqp_walk_range to_sites;

@@ -86,7 +86,23 @@ fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
         ("continued_tone", false, true),
     ] {
         let kernel = host(&target, busy, continuing).unwrap();
-        let scheduled = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let ordinary = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let scheduled = if continuing {
+            assert!(
+                ordinary
+                    .mlir(cudaq_pulse::IrLevel::Pulse)
+                    .unwrap()
+                    .contains("frame_phase_offset")
+            );
+            let error = ordinary.replace_idle(&target, &rule).unwrap_err();
+            assert!(error.to_string().contains("compile_for_idle"), "{error}");
+            compile_for_idle(&kernel, &options)
+                .unwrap()
+                .lower(&[])
+                .unwrap()
+        } else {
+            ordinary
+        };
         let result = scheduled.replace_idle(&target, &rule).unwrap();
         let expected = &fixture[name];
         let windows: Vec<_> = result

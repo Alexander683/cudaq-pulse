@@ -418,6 +418,12 @@ void insertIdleDrive(mlir::Block &block, mlir::Value line, mlir::Value tone,
     tone = nextIdleValue(*toneUse);
     toneUse = nextIdleUse(tone);
   }
+  if (mlir::isa<pulse::CouplingLineType>(line.getType()) && toneUse) {
+    auto next = mlir::dyn_cast<pulse::DriveOp>(toneUse->getOwner());
+    if (next && next->hasAttr("frame_phase_offset"))
+      throw Unsupported("an idle pump needs scheduled coupling phase shifts; "
+                        "compile the kernel with compile_for_idle");
+  }
   if (toneUse && times(toneUse->getOwner()).first < end)
     throw Unsupported("an authored tone change crosses the filled interval");
 
@@ -500,7 +506,20 @@ mlir::Value idlePumpRoot(mlir::Block &block, mlir::Operation *source) {
     } else if (auto line = mlir::dyn_cast<pulse::GetDriveLineOp>(op)) {
       matches =
           line.getOthers().empty() &&
-          idleCarrier(line.getQudit()) == idleCarrier(source->getOperand(0));
+          idleCarrier(line.getQudit()) == idleCarrier(source->getOperand(0)) &&
+          pulse::lineNumberOf(line) == pulse::lineNumberOf(source);
+      if (matches) {
+        for (llvm::StringRef attr :
+             {"drive_scale_rad_per_ns", "transition", "drives_one_transition"})
+          if (line->getAttr(attr) != source->getAttr(attr))
+            throw Unsupported("an idle pump drive's line calibration differs "
+                              "from the program");
+        auto existing = line->getAttr("frequency_hz");
+        auto supplied = source->getAttr("frequency_hz");
+        if (existing && supplied && existing != supplied)
+          throw Unsupported("an idle pump drive's line frequency differs "
+                            "from the program");
+      }
     }
     if (!matches)
       continue;
@@ -563,15 +582,17 @@ void extendIdlePumpFrequencies(mlir::ModuleOp base, mlir::ModuleOp donor,
         before[qudit] != from[qudit])
       throw InvalidValue(
           "an idle pump's carrier frequency differs from the program");
+  auto *context = base.getContext();
+  auto declared = base->getAttrOfType<mlir::IntegerAttr>("pulse.qudit_count");
+  if (!declared || declared.getInt() < pair[1] + 1)
+    base->setAttr("pulse.qudit_count",
+                  mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
+                                         pair[1] + 1));
   if (before.size() >= count)
     return;
   llvm::SmallVector<double> frequencies(before);
   llvm::append_range(frequencies,
                      from.slice(before.size(), count - before.size()));
-  auto *context = base.getContext();
-  base->setAttr(
-      "pulse.qudit_count",
-      mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), count));
   base->setAttr(pulse::kQuantumSystemAttr,
                 pulse::QuantumSystemAttr::get(
                     context, mlir::DenseF64ArrayAttr::get(context, frequencies),

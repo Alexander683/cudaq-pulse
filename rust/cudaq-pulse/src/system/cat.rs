@@ -294,21 +294,27 @@ mod fill {
                     grid_cycles: line["grid_cycles"].as_u64().unwrap_or_default(),
                 });
             pump_on(
-                target, storage, buffer, window, tone, placement, pump, amplitude,
+                target,
+                [storage, buffer],
+                window,
+                tone,
+                placement,
+                pump,
+                amplitude,
             )
         }))
     }
 
     #[kernel]
     fn pump_on(
-        storage: i64,
-        buffer: i64,
+        pair: [i64; 2],
         window: i64,
         tone: CouplingPump,
         placement: CouplingPlacement,
         pump: f64,
         amplitude: f64,
     ) -> BuildResult<()> {
+        let [storage, buffer] = pair;
         let storage = qudit(storage)?;
         let buffer = qudit(buffer)?;
         let mut coupling = coupling_line_with_placement(&[storage, buffer], placement)?;

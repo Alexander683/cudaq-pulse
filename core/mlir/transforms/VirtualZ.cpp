@@ -48,11 +48,6 @@ struct FoldShiftPhaseIntoDrive
     auto driveOp = mlir::dyn_cast<pulse::DriveOp>(user);
     if (!driveOp || driveOp.getTone() != result)
       return mlir::failure();
-    // Coupling-line idle insertion can expose another pulse before the
-    // authored drive. Keep the change at its own scheduled time.
-    if (pulse::saysCouplingLines(driveOp.getOperation()) &&
-        mlir::isa<pulse::CouplingLineType>(driveOp.getLine().getType()))
-      return mlir::failure();
 
     auto attr = driveOp->getAttrOfType<mlir::FloatAttr>("frame_phase_offset");
     double existing = attr ? attr.getValueAsDouble() : 0.0;

@@ -858,6 +858,100 @@ static void check_waveform_sample_offset(void) {
   cqp_buffer_free(midpoint);
 }
 
+static void check_idle_pump_carrier_and_line_identity(void) {
+  const char program[] =
+      "module attributes {"
+      "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>,"
+      "pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = "
+      "[4.0e9, 7.0e9]>, pulse.qudit_count = 1 : i64} {"
+      "  func.func @main() attributes {"
+      "      pulse.schedule_state = #pulse.schedule_state<timed>} {"
+      "    %q = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit"
+      "    %alternate, %tone = pulse.get_drive_line %q {line = 1 : i64, "
+      "        frequency_hz = 7.1e9 : f64}"
+      "        : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)"
+      "    %duration = arith.constant 32 : i64"
+      "    %amp = arith.constant 1.0 : f64"
+      "    %zero = arith.constant 0.0 : f64"
+      "    %wave = pulse.square %duration, %amp, %zero"
+      "        : i64, f64, f64 -> !pulse.waveform"
+      "    %d, %t = pulse.drive %alternate, %wave, %tone"
+      "        <{duration_cycles = 32 : i64, start_cycles = 32 : i64}>"
+      "        : !pulse.drive_line, !pulse.waveform, !pulse.tone"
+      "        -> !pulse.drive_line, !pulse.tone"
+      "    return"
+      "  }"
+      "}";
+  const char pump[] =
+      "module attributes {pulse.coupling_lines,"
+      "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>,"
+      "pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = "
+      "[4.0e9, 7.0e9]>, pulse.qudit_count = 2 : i64} {"
+      "  func.func @main() attributes {"
+      "      pulse.schedule_state = #pulse.schedule_state<timed>} {"
+      "    %s = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit"
+      "    %b = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit"
+      "    %buffer, %bt = pulse.get_drive_line %b {frequency_hz = 7.0e9 : f64}"
+      "        : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)"
+      "    %line = pulse.get_coupling_line %s, %b"
+      "        : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line"
+      "    %hz = arith.constant 1.0e9 : f64"
+      "    %duration = arith.constant 32 : i64"
+      "    %amp = arith.constant 0.5 : f64"
+      "    %zero = arith.constant 0.0 : f64"
+      "    %tone = pulse.tone %hz, %zero"
+      "        {pulse.coupling_tone = array<i64: 0, 2, 1, -1>}"
+      "        : f64, f64 -> !pulse.tone"
+      "    %wave = pulse.square %duration, %amp, %zero"
+      "        : i64, f64, f64 -> !pulse.waveform"
+      "    %cd, %ct = pulse.drive %line, %wave, %tone"
+      "        <{duration_cycles = 32 : i64, start_cycles = 0 : i64}>"
+      "        : !pulse.coupling_line, !pulse.waveform, !pulse.tone"
+      "        -> !pulse.coupling_line, !pulse.tone"
+      "    %bd, %bt1 = pulse.drive %buffer, %wave, %bt"
+      "        <{duration_cycles = 32 : i64, start_cycles = 0 : i64}>"
+      "        : !pulse.drive_line, !pulse.waveform, !pulse.tone"
+      "        -> !pulse.drive_line, !pulse.tone"
+      "    return"
+      "  }"
+      "}";
+  cqp_module source = NULL;
+  cqp_module donor = NULL;
+  assert(cqp_module_read(program, sizeof(program) - 1, NULL, &source) ==
+         CQP_OK);
+  assert(cqp_module_read(pump, sizeof(pump) - 1, NULL, &donor) == CQP_OK);
+  cqp_buffer bytecode = {0};
+  assert(cqp_module_serialize(donor, &bytecode) == CQP_OK);
+  cqp_idle_fill fill = {.size = sizeof(fill),
+                        .qudit = 0,
+                        .start_cycles = 0,
+                        .end_cycles = 32,
+                        .bytecode = bytecode.data,
+                        .bytecode_size = bytecode.size};
+  cqp_module result = NULL;
+  assert(cqp_module_insert_idle_fills(source, &fill, 1, &result) == CQP_OK);
+  cqp_buffer ir = {0};
+  assert(cqp_module_print(result, CQP_IR_PULSE, &ir) == CQP_OK);
+  assert(strstr((const char *)ir.data, "pulse.qudit_count = 2 : i64"));
+
+  cqp_program_line_table lines = {.size = sizeof(lines)};
+  assert(cqp_module_lines(result, &lines) == CQP_OK);
+  assert(lines.line_count == 3);
+  assert(lines.lines[0].role == CQP_SITE_DRIVE_LINE &&
+         lines.lines[0].place == 1);
+  assert(lines.lines[1].role == CQP_SITE_COUPLING_LINE);
+  assert(lines.lines[2].role == CQP_SITE_DRIVE_LINE &&
+         lines.lines[2].place == 0);
+  assert(lines.qudits.data[lines.lines[2].qudits.begin] == 1);
+
+  cqp_buffer_free(lines.storage);
+  cqp_buffer_free(ir);
+  cqp_module_free(result);
+  cqp_buffer_free(bytecode);
+  cqp_module_free(donor);
+  cqp_module_free(source);
+}
+
 int main(void) {
   check_modules();
   check_concurrent_builds();
@@ -868,6 +962,7 @@ int main(void) {
   check_classical_declarations();
   check_waveform_sample_offset();
   check_wire();
+  check_idle_pump_carrier_and_line_identity();
   puts("Module and classical wire checks passed");
   // CHECK: Module and classical wire checks passed
   return 0;

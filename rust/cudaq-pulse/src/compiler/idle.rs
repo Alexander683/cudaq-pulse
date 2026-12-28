@@ -12,8 +12,8 @@ use std::{
 use cudaq_pulse_sys::packed_schema as packed;
 
 use super::{
-    CompileError, CompileOptions, CompiledKernel, Schedule, Scheduled, check_schedule, compile,
-    compile_recorded,
+    CompileError, CompileOptions, CompiledKernel, Pass, Schedule, Scheduled, check_schedule,
+    compile, compile_recorded,
 };
 use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
@@ -32,11 +32,35 @@ mod rolled;
 /// added to a copy of the packed input used for this compilation. Authored
 /// readout fetches are retained to diagnose a fill whose line is unavailable
 /// at its source insertion point.
+/// When a kernel shifts phase on a program with coupling lines, the phase
+/// changes stay at their scheduled times so a later idle fill can see them.
 pub fn compile_for_idle(
     kernel: &Kernel<'_>,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledKernel, IdleReplacementError> {
     let recorded = IdleRecording::new(kernel, options.flatten_schedules)?;
+    let has_operation = |expected| {
+        kernel
+            .sources
+            .iter()
+            .any(|&(offset, _)| kernel.words[offset] & packed::OPCODE_MASK == expected)
+    };
+    if has_operation(packed::OP_ALLOC_COUPLING) && has_operation(packed::OP_SHIFT_PHASE) {
+        let passes: Vec<_> = options
+            .passes
+            .iter()
+            .copied()
+            .filter(|&pass| pass != Pass::FoldPhases)
+            .collect();
+        return Ok(compile_recorded(
+            kernel,
+            &CompileOptions {
+                passes: &passes,
+                ..*options
+            },
+            Some(recorded),
+        )?);
+    }
     Ok(compile_recorded(kernel, options, Some(recorded))?)
 }
 
@@ -1431,6 +1455,7 @@ fn common_fill_grid(
                             target.export_control_system()["controllers"].get(owner as usize)
                         })
                         .and_then(|controller| controller["grid_cycles"].as_u64())
+                        .filter(|&grid| grid != 0)
                         .unwrap_or(1)
                 })
         });
