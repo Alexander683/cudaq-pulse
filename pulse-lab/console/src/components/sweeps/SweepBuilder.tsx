@@ -193,12 +193,10 @@ const SweepBuilder = ({
         )}
         {!executionOnly && displayOrder.map(index => {
           const axis = axes[index];
-          const title = index === 1 ? "Outer Sweep (Y-axis)" : index === 0 ? "Inner Sweep (X-axis)" : "Slice axis " + (index + 1);
-          const name = axis.label || axis.name;
+          const name = axis.label || axis.name || "Sweep parameter";
           return (
             <fieldset key={axis.id} disabled={busy || running || conflicted} className="min-w-0 rounded-md border border-[var(--border)] p-3">
-              <legend className="max-w-full break-words px-1 font-semibold">{title}</legend>
-              <p className="mb-2 break-words text-[var(--muted)]">{name}{axis.unit ? " (" + axis.unit + ")" : ""}</p>
+              <legend className="max-w-full break-words px-1 font-semibold">{name}{axis.unit ? ` (${axis.unit})` : ""}</legend>
               {editAxis && (
                 <div className="sweep-fields mb-3 gap-3">
                   <label className={field + " col-span-full"}>Parameter name

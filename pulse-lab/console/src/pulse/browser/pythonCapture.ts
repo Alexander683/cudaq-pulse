@@ -9,17 +9,24 @@ const maxSourceBytes = 16 * 1024;
 const encoder = new TextEncoder();
 
 export type WorkspacePythonModule = { path: string; source: string };
+type CapturedPython = { experiment: PortableExperiment; sources: { path: string; text: string }[] };
 export type PythonCaptureRequest = { source: string; path: string; base: string; device?: string };
 export type WorkspacePythonImports = { modules: Record<string, WorkspacePythonModule> } | { error: string };
 
 async function readModules(names: string[], path: string) {
   const directory = path.slice(0, path.lastIndexOf("/") + 1);
+  const reads = new Map<string, Promise<{ text: string }>>();
   const modules = await Promise.all(names.map(async name => {
     const relative = name.split(".").join("/") + ".py";
     for (const modulePath of new Set([directory + relative, relative])) {
       if (modulePath === path) break;
       try {
-        const { text } = await rpc<{ text: string }>("read_file", { path: modulePath });
+        let reading = reads.get(modulePath);
+        if (!reading) {
+          reading = rpc<{ text: string }>("read_file", { path: modulePath });
+          reads.set(modulePath, reading);
+        }
+        const { text } = await reading;
         if (encoder.encode(text).byteLength > maxSourceBytes) {
           throw new Error(`Choose a Python calibration module under 16 KiB. ${modulePath} exceeds that limit.`);
         }
@@ -35,7 +42,7 @@ async function readModules(names: string[], path: string) {
 
 export function captureBrowserPython({ source, path, device }: {
   source: string; path: string; device?: string;
-}, signal: AbortSignal): Promise<PortableExperiment> {
+}, signal: AbortSignal): Promise<CapturedPython> {
   const size = encoder.encode(source).byteLength;
   if (!size || size > maxSourceBytes) return Promise.reject(new Error("Choose a Python kernel under 16 KiB."));
   if (device !== undefined && encoder.encode(device).byteLength > maxSourceBytes) {
@@ -45,6 +52,7 @@ export function captureBrowserPython({ source, path, device }: {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./pythonCapture.worker.ts", import.meta.url), { type: "module" });
     let closed = false;
+    const captured = new Map([[path, source]]);
     const timer = setTimeout(() => {
       close();
       reject(new Error("The browser Python capture did not finish within 45 seconds."));
@@ -65,12 +73,17 @@ export function captureBrowserPython({ source, path, device }: {
         } catch (error) {
           reply = { error: error instanceof Error ? error.message : String(error) };
         }
-        if (!closed) worker.postMessage(reply);
+        if (!closed) {
+          if ("modules" in reply) {
+            for (const module of Object.values(reply.modules)) captured.set(module.path, module.source);
+          }
+          worker.postMessage(reply);
+        }
         return;
       }
       close();
       if ("error" in data) reject(new Error(data.error));
-      else resolve(data.result);
+      else resolve({ experiment: data.result, sources: [...captured].map(([path, text]) => ({ path, text })) });
     };
     worker.onerror = event => { close(); reject(new Error(event.message || "Could not start browser Python.")); };
     const request: PythonCaptureRequest = { source, device, path, base: new URL(import.meta.env.BASE_URL, location.href).href };

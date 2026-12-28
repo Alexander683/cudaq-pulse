@@ -215,6 +215,8 @@ For Python host code, use **Run Python script** in Compiler Explorer. The script
 
 With the browser Rust runtime included, use **Rust source → Open editable recorder example**, then **Build and import**. The recorder uses the current Rust editor draft and saves its captured program as an experiment. [Browser Rust compiler](tools/pages/README.md#include-the-optional-browser-rust-compiler)
 
+Open **Captured source inputs** in a recorded browser run to see the exact authoring files used for the generated Pulse MLIR. Each path opens read-only in Compiler Explorer. When the working file exists, **Use captured text as draft** brings that revision into the editor for another pass. The browser retains the working file until you save the draft. Portable experiment links and downloads carry the generated program and its simulation recipe.
+
 Open a compatible direct Pulse MLIR simulation or a visual simulation lowered to Pulse MLIR in **Run → Recorded runs**. In its details, use **Download browser experiment**. Import the result as an experiment bundle in the browser workspace picker. The bundle includes the exact captured source, sweep bindings, shot settings, and compatible device data.
 
 Direct Pulse MLIR bundles carry captured exchange, static ZZ, sampled flux tuning, and two-photon coupling settings when they match the browser CPU simulator’s model inputs.

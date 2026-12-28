@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { rpc, scopedUrl } from "../../pulse/rpc";
@@ -11,7 +11,7 @@ import RecordedMeasurements from "../controller/RecordedMeasurements";
 import Heatmap from "./Heatmap";
 import {
   axisLabel, axisValues, buildHeatmap, displayPoint, formatValue, getMetrics, matchingPoints, metricValues, sweepAxes,
-  type Calibration, type Comparison, type Coordinates, type Fit, type SweepPoint, type SweepRun,
+  type Calibration, type Comparison, type Coordinates, type Fit, type SweepAxis, type SweepPoint, type SweepRun,
 } from "./sweepData";
 
 const input = "w-full min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--panel)] px-2 py-1";
@@ -135,17 +135,18 @@ function LineResults({ run, points, values, metric }: {
   );
 }
 
-function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
+function AnalysisPanel({ run, metric, point, slices, defaultAxis, onCalibrationChange }: {
   run: SweepRun;
   metric: string;
   point: SweepPoint | null;
   slices: Coordinates;
+  defaultAxis: string;
   onCalibrationChange?: () => void;
 }) {
   const axes = sweepAxes(run);
-  const [axis, setAxis] = useState(axes[0]?.name ?? "");
+  const [axis, setAxis] = useState(defaultAxis);
   const [fit, setFit] = useState<Fit | null>(null);
-  const [parameter, setParameter] = useState(axes[0]?.name ?? "");
+  const [parameter, setParameter] = useState(defaultAxis);
   const [calibration, setCalibration] = useState<Calibration | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -263,20 +264,36 @@ function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationCh
   const linked = points.find(point => point.index === initialPoint);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(linked?.index ?? null);
   const [slices, setSlices] = useState<Coordinates>(() => linked ? displayPoint(linked) : {});
+  const [projection, setProjection] = useState<[string, string]>();
+  const [transposed, setTransposed] = useState(false);
   const [comparisonChoice, setCompareChoice] = useState("");
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [compareError, setCompareError] = useState("");
   const metric = metrics.includes(chosenMetric) ? chosenMetric : metrics.includes("population") ? "population" : metrics[0] ?? "";
   const candidates = runs.filter(other => other.id !== run?.id && other.action === "run" && other.status === "succeeded");
-  const sliceValues = Object.fromEntries(axes.slice(2).flatMap(axis => {
-    const value = slices[axis.name] ?? axisValues(axis, points)[0];
-    return value === undefined ? [] : [[axis.name, value]];
+  const projectedX = axes.find(axis => axis.name === projection?.[0]);
+  const projectedY = axes.find(axis => axis.name === projection?.[1]);
+  const [baseX, baseY] = projectedX && projectedY ? [projectedX, projectedY] : axes;
+  const [xAxis, yAxis] = transposed && baseY ? [baseY, baseX] : [baseX, baseY];
+  const plottedAxes = [xAxis, yAxis].filter((axis): axis is SweepAxis => Boolean(axis));
+  const fixedAxes = axes.filter(axis => axis !== xAxis && axis !== yAxis).map(axis => ({ axis, values: axisValues(axis, points) }))
+    .filter(({ values }) => values.length > 0);
+  const sliceValues = Object.fromEntries(fixedAxes.map(({ axis, values }) => {
+    const value = slices[axis.name];
+    return [axis.name, value !== undefined && values.includes(value) ? value : values[0]];
   }));
+  const sliceKey = JSON.stringify(sliceValues);
   const visible = matchingPoints(run, sliceValues);
   const selectedPoint = visible.find(point => point.index === selectedIndex) ?? (visible.length === 1 ? visible[0] : null);
   const values = metricValues(visible, metric, comparison);
-  const heatmap = buildHeatmap(run, visible, values);
+  const heatmap = buildHeatmap(xAxis, yAxis, visible, values);
   const metricLabel = comparison ? "Δ " + metric : metric;
+
+  function project(horizontal: string, vertical: string) {
+    if (selectedPoint) setSlices(current => ({ ...current, ...displayPoint(selectedPoint) }));
+    setProjection([horizontal, vertical]);
+    setTransposed(false);
+  }
 
   useEffect(() => {
     let active = true;
@@ -292,10 +309,11 @@ function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationCh
     return () => { active = false; };
   }, [run?.id, run?.status, comparisonChoice]);
 
-  const pointChoices = useMemo(() => visible.map(point => ({
+  const pointChoices = visible.map(point => ({
     index: point.index,
-    label: (point.index + 1) + " · " + axes.slice(0, 2).map(axis => formatValue(displayPoint(point)[axis.name])).join(" / "),
-  })), [visible, axes]);
+    label: (point.index + 1) + " · " + plottedAxes.map(axis =>
+      `${axis.label || axis.name} ${formatValue(displayPoint(point)[axis.name])}`).join(" / "),
+  }));
   let result: ReactNode;
   if (!run || !points.length) {
     result = <p className="text-xs text-[var(--muted)]">{run ? run.error || "Waiting for recorded results." : "Run the experiment to record data."}</p>;
@@ -324,19 +342,6 @@ function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationCh
             {metrics.map(metric => <option key={metric}>{metric}</option>)}
           </select>
         </label>}
-        {axes.slice(2).map(axis => {
-          const values = axisValues(axis, points);
-          return values.length > 0 && (
-            <label className={filterField} key={axis.name}>{axisLabel(axis)}
-              <select className={input} value={values.indexOf(sliceValues[axis.name])} onChange={event => {
-                setSlices(current => ({ ...current, [axis.name]: values[Number(event.target.value)] }));
-                setSelectedIndex(null);
-              }}>
-                {values.map((value, index) => <option value={index} key={index}>{formatValue(value)}</option>)}
-              </select>
-            </label>
-          );
-        })}
         {pointChoices.length > 1 && (
           <label className={filterField}>Point
             <select className={input} value={selectedPoint?.index ?? ""} onChange={event => setSelectedIndex(event.target.value === "" ? null : Number(event.target.value))}>
@@ -355,21 +360,52 @@ function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationCh
         )}
       </div>
     )}
+    {!!points.length && axes.length > 2 && xAxis && yAxis && (
+      <div className="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-2 border-t border-[var(--border)] pt-2">
+        <fieldset className="grid min-w-0 grid-cols-2 gap-2">
+          <legend className="mb-1 font-semibold">Heatmap axes</legend>
+          <label className={filterField}>X axis
+            <select className={input} value={xAxis.name} onChange={event => project(event.target.value, yAxis.name)}>
+              {axes.map(axis => <option key={axis.name} value={axis.name} disabled={axis === yAxis}>{axisLabel(axis)}</option>)}
+            </select>
+          </label>
+          <label className={filterField}>Y axis
+            <select className={input} value={yAxis.name} onChange={event => project(xAxis.name, event.target.value)}>
+              {axes.map(axis => <option key={axis.name} value={axis.name} disabled={axis === xAxis}>{axisLabel(axis)}</option>)}
+            </select>
+          </label>
+        </fieldset>
+        {!!fixedAxes.length && <fieldset className="flex min-w-0 flex-wrap items-end gap-2">
+          <legend className="mb-1 font-semibold">Fixed slice</legend>
+          {fixedAxes.map(({ axis, values }) => (
+            <label className={filterField} key={axis.name}>{axisLabel(axis)}
+              <select className={input} value={values.indexOf(sliceValues[axis.name])} onChange={event => {
+                setSlices(current => ({ ...current, [axis.name]: values[Number(event.target.value)] }));
+                setSelectedIndex(null);
+              }}>
+                {values.map((value, index) => <option value={index} key={index}>{formatValue(value)}</option>)}
+              </select>
+            </label>
+          ))}
+        </fieldset>}
+      </div>
+    )}
     {comparison && <p className="text-[var(--muted)]">{comparison.matched_points} matching points · selected run − comparison run</p>}
     {compareError && <p className="text-[var(--danger)]" role="alert">{compareError}</p>}
     </>
   );
 
   const analysis = !experimentMode && run?.status === "succeeded" && metric
-    ? <AnalysisPanel key={JSON.stringify([run.id, metric, selectedPoint?.index, sliceValues])}
+    ? <AnalysisPanel key={JSON.stringify([run.id, metric, baseX?.name, selectedPoint?.index, sliceKey])}
       run={run} metric={metric} point={selectedPoint} slices={sliceValues}
-      onCalibrationChange={onCalibrationChange} />
+      defaultAxis={baseX?.name ?? ""} onCalibrationChange={onCalibrationChange} />
     : null;
 
   return (
     <div className="min-w-0 space-y-4">
       {heatmap ? (
-        <Heatmap key={metricLabel} heatmapData={heatmap} selectedIndex={selectedPoint?.index ?? null} onSelect={setSelectedIndex} controls={controls} />
+        <Heatmap key={metricLabel} heatmapData={heatmap} selectedIndex={selectedPoint?.index ?? null} onSelect={setSelectedIndex}
+          transposed={transposed} onTranspose={() => setTransposed(value => !value)} sliceKey={sliceKey} controls={controls} />
       ) : (
         <Panel title={experimentMode ? "Experiment Results" : "Sweep Results"}>
           <div className="space-y-3 text-xs">{controls}{result}</div>

@@ -36,7 +36,7 @@ export async function validateRustSourceCompiler(root, release, revision) {
 export async function smokeRustSource({ clickButton, evaluate, page, rpc, until }) {
   const example = "routines/browser-rust-recorder.rs";
   const directory = "routines/browser-rust-calibration";
-  const path = `${directory}/recorder.rs`;
+  const path = `${directory}/src/recorder.rs`;
   const targetPath = "devices/browser-rust-recorder-target.json";
   const needle = "width.expr(), 0.25";
 
@@ -45,16 +45,46 @@ export async function smokeRustSource({ clickButton, evaluate, page, rpc, until 
   await until(() => evaluate(`!document.querySelector('dialog[open]') &&
     new URLSearchParams(location.hash.split('?')[1]).get('source') === ${JSON.stringify(example)}`), "the staged Rust recorder");
   const [fixture, target] = await Promise.all([rpc("read_file", { path: example }), rpc("read_file", { path: targetPath })]);
-  const calibration = [
-    { path: `${directory}/calibration.rs`, text: 'include!("calibration/drive parameters.rs");\n' },
-    { path: `${directory}/calibration/drive parameters.rs`, text: "pub const DEFAULT_AMPLITUDE: f64 = 0.175;\n" },
+  const inputs = [
+    { path: `${directory}/Cargo.toml`, kind: "Cargo manifest", text: `[package]
+name = "calibrated-recorder"
+version = "0.2.3-preview.1"
+edition = "2021"
+
+[lib]
+name = "pulse_calibration"
+path = "src/recorder.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+cudaq-pulse = { path = "../cudaq-pulse/rust/cudaq-pulse" }
+serde_json = "1.0.120"
+` },
+    { path: `${directory}/assets/gain profile.json`, kind: "workspace data", text: '{"amplitude": 0.175}\n' },
+    { path: `${directory}/assets/profile.txt`, kind: "workspace data", text: "room temperature\n" },
+    { path: `${directory}/src/calibration.rs`, kind: "workspace source", text: 'include!("calibration/drive parameters.rs");\n' },
+    { path: `${directory}/src/calibration/drive parameters.rs`, kind: "workspace source", text: `
+pub fn amplitude() -> Result<f64, String> {
+    let settings = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/gain profile.json"));
+    let profile = include_bytes!("../../assets/profile.txt");
+    if profile != b"room temperature\\n"
+        || env!("CARGO_PKG_NAME") != "calibrated-recorder"
+        || env!("CARGO_PKG_VERSION") != "0.2.3-preview.1"
+        || env!("CARGO_PKG_VERSION_PRE") != "preview.1"
+    {
+        return Err("Wrong Cargo package or calibration asset".into());
+    }
+    let data: serde_json::Value = serde_json::from_str(settings).map_err(|error| error.to_string())?;
+    data["amplitude"].as_f64().ok_or_else(|| "Expected numeric amplitude".into())
+}
+` },
   ];
   const primary = fixture.text.replace("use std::cell::RefCell;", "mod calibration;\n\nuse std::cell::RefCell;")
-    .replace('[0.125, 6]', '[calibration::DEFAULT_AMPLITUDE, 6]');
-  assert(primary.includes("mod calibration;") && primary.includes("calibration::DEFAULT_AMPLITUDE"));
+    .replace("[0.125, 6]", "[calibration::amplitude()?, 6]");
+  assert(primary.includes("mod calibration;") && primary.includes("calibration::amplitude()?"));
   const [saved] = await Promise.all([
     rpc("create_file", { path, text: primary }),
-    ...calibration.map(file => rpc("create_file", file)),
+    ...inputs.map(({ path, text }) => rpc("create_file", { path, text })),
     rpc("create_file", { path: "routines/calibration.rs", text: "pub const DEFAULT_AMPLITUDE: f64 = 0.9;\n" }),
   ]);
   await evaluate(`location.hash = ${JSON.stringify("/?" + new URLSearchParams({ source: path }))}`);
@@ -104,25 +134,38 @@ export async function smokeRustSource({ clickButton, evaluate, page, rpc, until 
   const imported = await rpc("read_recipe", { path: importedPath });
   const recorded = await rpc("read_file", { path: imported.recipe.routine.source });
   assert.deepEqual(imported.recipe.parameters, { amplitude: 0.175, width_cycles: 6 });
+  assert.equal(imported.recipe.name, "calibrated-recorder");
   assert.match(recorded.text, /Rust Wasm recorder SHA-256 [a-f0-9]{64}/);
   assert(recorded.text.includes(`Rust source SHA-256 ${sha256(draft)}`));
   assert(recorded.text.includes(`Rust target JSON SHA-256 ${sha256(target.text)}`));
-  const companionDigests = recorded.text.split("\n").filter(line => line.startsWith("// Rust workspace source SHA-256 "));
-  assert.deepEqual(companionDigests, calibration.map(file =>
-    `// Rust workspace source SHA-256 ${sha256(file.text)} ${JSON.stringify(file.path)}`));
+  const companionDigests = recorded.text.split("\n").filter(line => /^\/\/ Rust (Cargo manifest|workspace (source|data)) SHA-256 /.test(line));
+  assert.deepEqual(companionDigests, inputs.map(file =>
+    `// Rust ${file.kind} SHA-256 ${sha256(file.text)} ${JSON.stringify(file.path)}`));
   assert.equal((await rpc("read_file", { path })).text, saved.text);
 
+  const gain = await rpc("read_file", { path: inputs[1].path });
+  await rpc("write_file", { path: gain.path, revision: gain.revision, text: '{"amplitude": 0.9}\n' });
   const { id } = await rpc("submit", { path: importedPath, action: "run" });
-  await until(async () => {
+  const run = await until(async () => {
     const run = await rpc("get_run", { id });
     assert.notEqual(run.status, "failed", run.error);
-    return run.status === "succeeded";
+    return run.status === "succeeded" && run;
   }, "simulation of the browser-compiled Rust experiment", 65_000);
+  const captured = [{ path, text: draft }, ...inputs, { path: targetPath, text: target.text }];
+  assert.deepEqual(run.source_inputs, captured.map(({ path, text }) => ({
+    path, revision: sha256(text), size: Buffer.byteLength(text),
+  })));
+  for (const input of captured) {
+    const snapshot = await rpc("read_snapshot_file", { id, path: input.path, source_input: true });
+    assert.equal(snapshot.text, input.text, input.path);
+  }
+  const portable = await rpc("export_browser_experiment", { path: importedPath });
+  assert(!portable.captured_sources && !portable.source_inputs && !portable.source.includes(draft));
   const point = await rpc("get_point", { id, index: 0 });
   const schedule = JSON.parse((await rpc("read_artifact", { id, index: 0, name: "schedule" })).text);
   const timed = schedule.events.map(event => [event.operation, event.line, event.start_cycles, event.duration_cycles]);
   assert.deepEqual(timed, [["drive", 0, 0, 20], ["wait", 1, 0, 8], ["drive", 1, 8, 6]]);
   const expected = Math.sin(0.175 * 10 / 2) ** 2 * Math.sin(0.30 * 3 / 2) ** 2;
   assert(Math.abs(point.metrics.population - expected) < 1e-10);
-  console.log(`Chrome built and simulated an unsaved Rust draft with a saved module and nested include! in ${((Date.now() - started) / 1000).toFixed(1)} s and retained every input digest.`);
+  console.log(`Chrome built and simulated an unsaved Cargo library draft with saved modules and data assets in ${((Date.now() - started) / 1000).toFixed(1)} s and verified every captured input.`);
 }

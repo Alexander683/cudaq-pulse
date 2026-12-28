@@ -5,8 +5,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { PulseRpcError, rpc } from "../../pulse/rpc";
 import { captureRustRecorder } from "../../pulse/browser/rustRecorder";
+import { cargoManifestPath, planRustBuild } from "../../pulse/browser/rustCargoProject";
 import { maxRustInputBytes, maxRustSourceBytes, type RustSourceBuild, type RustSourceInput,
-  validateRustSourcePaths } from "../../pulse/browser/rustSourceInputs";
+  validateRustInputPath } from "../../pulse/browser/rustSourceInputs";
 import { describeError, type ProjectFile } from "./pulseCompiler";
 
 const button = "rounded-md border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--accent)] disabled:opacity-50";
@@ -47,7 +48,7 @@ function buildSource(worker: Worker, input: RustSourceBuild, signal: AbortSignal
     signal.addEventListener("abort", abort, { once: true });
     worker.addEventListener("message", message);
     worker.addEventListener("error", failed);
-    worker.postMessage(input, [...input.sources.map(file => file.bytes.buffer), input.target.buffer]);
+    worker.postMessage(input, [...input.files.map(file => file.bytes.buffer), input.target.buffer]);
   });
 }
 
@@ -67,28 +68,22 @@ async function sourceDigest(bytes: Uint8Array<ArrayBuffer>) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function companionSources(source: string, directory: string, paths: string[]) {
-  return paths.filter(path => path !== source && path.startsWith(directory) && /\.rs$/i.test(path)).sort();
-}
-
-async function readRustSources(paths: string[], directory: string, draft: string | undefined, signal: AbortSignal) {
-  const relative = paths.map(path => path.slice(directory.length));
-  validateRustSourcePaths(relative);
+async function readRustFiles(plan: ReturnType<typeof planRustBuild>, known: Map<string, string>, signal: AbortSignal) {
   const encoder = new TextEncoder();
-  const sources: RustSourceInput[] = [];
+  const files: RustSourceInput[] = [];
   let total = 0;
-  for (const [index, path] of paths.entries()) {
+  for (const [index, { path, guestPath }] of plan.files.entries()) {
     signal.throwIfAborted();
-    const text = index === 0 && draft !== undefined ? draft : (await rpc<ProjectFile>("read_file", { path })).text;
+    const text = known.get(path) ?? (await rpc<ProjectFile>("read_file", { path })).text;
     const bytes = encoder.encode(text);
     if (bytes.length > maxRustInputBytes || (index === 0 && !bytes.length)) {
-      throw new Error(`Choose a nonempty recorder and Rust source files up to 1 MiB each. Check ${path}.`);
+      throw new Error(`Choose a nonempty recorder and files up to 1 MiB each. Check ${path}.`);
     }
     total += bytes.length;
-    if (total > maxRustSourceBytes) throw new Error("The Rust source directory exceeds the 4 MiB browser build limit.");
-    sources.push({ path: relative[index], bytes });
+    if (total > maxRustSourceBytes) throw new Error("The Rust project exceeds the 4 MiB browser build limit.");
+    files.push({ path: guestPath, bytes });
   }
-  return sources;
+  return files;
 }
 
 export default function BrowserRustSourceBuild({ path, paths, drafts, visible, editorSource, loading, onCreated }: {
@@ -113,12 +108,15 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
   const [error, setError] = useState("");
   const sourcePaths = [...new Set([...paths, path])].filter(name => /\.rs$/i.test(name));
   const sourceDirectory = source.slice(0, source.lastIndexOf("/") + 1);
+  const manifestPath = source ? cargoManifestPath(source, paths) : undefined;
+  const projectDirectory = manifestPath?.slice(0, manifestPath.lastIndexOf("/") + 1) ?? sourceDirectory;
   const targetPaths = paths.filter(name => /\.json$/i.test(name) && !/\.lab\.json$/i.test(name) && name !== "pulse-lab.json");
   const useEditorSource = source === path;
   const waitingForEditor = useEditorSource && loading;
   const usingEditorDraft = useEditorSource && drafts.includes(source);
   const usingSavedRevision = (!useEditorSource && drafts.includes(source)) || drafts.includes(target) ||
-    (source && companionSources(source, sourceDirectory, drafts).length > 0);
+    (source && drafts.some(name => name !== source && name.startsWith(projectDirectory) &&
+      (manifestPath || /\.rs$/i.test(name))));
 
   useEffect(() => () => {
     active.current?.abort();
@@ -172,47 +170,67 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
     setPhase("building");
     setStatus("Preparing the recorder source and target…");
     try {
-      const latest = await rpc<Array<{ path: string }>>("list_files");
-      const companions = companionSources(source, sourceDirectory, latest.map(file => file.path));
-      const sourceFiles = [source, ...companions];
-      const [sources, device] = await Promise.all([
-        readRustSources(sourceFiles, sourceDirectory, useEditorSource ? editorSource : undefined, controller.signal),
+      validateRustInputPath(target);
+      const [latest, device] = await Promise.all([
+        rpc<Array<{ path: string }>>("list_files"),
         rpc<ProjectFile>("read_file", { path: target }),
       ]);
+      controller.signal.throwIfAborted();
+      const projectPaths = latest.map(file => file.path);
+      const cargoPath = cargoManifestPath(source, projectPaths);
+      const cargo = cargoPath ? await rpc<ProjectFile>("read_file", { path: cargoPath }) : undefined;
+      const known = new Map([[target, device.text]]);
+      if (cargo) {
+        if (new TextEncoder().encode(cargo.text).length > maxRustInputBytes) throw new Error("Choose a Cargo.toml file up to 1 MiB.");
+        known.set(cargo.path, cargo.text);
+      }
+      if (useEditorSource) known.set(source, editorSource);
+      const plan = planRustBuild(source, projectPaths, cargo);
+      const files = await readRustFiles(plan, known, controller.signal);
       const targetBytes = new TextEncoder().encode(device.text);
       if (!targetBytes.length || targetBytes.length > maxRustInputBytes) {
         throw new Error("Choose a nonempty Rust target JSON file up to 1 MiB.");
       }
-      const [targetSha256, ...sourceDigests] = await Promise.all([
-        sourceDigest(targetBytes), ...sources.map(file => sourceDigest(file.bytes)),
+      const [targetSha256, ...digests] = await Promise.all([
+        sourceDigest(targetBytes), ...files.map(file => sourceDigest(file.bytes)),
       ]);
+      const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      const captured = new Map(plan.files.map(({ path }, index) => [path, decoder.decode(files[index].bytes)]));
+      captured.set(target, decoder.decode(targetBytes));
+      const capturedSources = Array.from(captured, ([path, text]) => ({ path, text }));
       controller.signal.throwIfAborted();
       const compiler = worker.current ?? (worker.current =
         new Worker(new URL("../../pulse/browser/rustSourceBuild.worker.ts", import.meta.url), { type: "module" }));
-      const input = { id: ++operation.current, runtime: runtimeRoot().href, sources, target: targetBytes };
+      const input = { id: ++operation.current, runtime: runtimeRoot().href, files, target: targetBytes, settings: plan.settings };
       const wasm = await buildSource(compiler, input, controller.signal, setStatus, () => {
         compiler.terminate();
         worker.current = undefined;
       });
       setPhase("capturing");
       setStatus("Capturing the pulse program…");
-      const name = source.split("/").pop()?.replace(/\.rs$/i, "").slice(0, 120) || "Rust recorder";
+      const name = plan.settings.packageName || source.split("/").pop()?.replace(/\.rs$/i, "").slice(0, 120) || "Rust recorder";
       const recording = await captureRustRecorder(new File([wasm], name + ".wasm"), Number(cycles), controller.signal);
       controller.signal.throwIfAborted();
       setPhase("saving");
       setStatus("Saving the recorded experiment…");
-      const sourceNotes = companions.map((path, index) =>
-        `// Rust workspace source SHA-256 ${sourceDigests[index + 1]} ${JSON.stringify(path)}\n`).join("");
+      const primary = plan.files.findIndex(file => file.path === source);
+      const sourceNotes = plan.files.map(({ path }, index) => {
+        if (index === primary) return "";
+        const kind = path === cargoPath ? "Cargo manifest" : /\.rs$/i.test(path) ? "workspace source" : "workspace data";
+        return `// Rust ${kind} SHA-256 ${digests[index]} ${JSON.stringify(path)}\n`;
+      }).join("");
       const document = {
         format: "cudaq-pulse.lab.experiment/1",
-        source: `// Rust source SHA-256 ${sourceDigests[0]}\n// Rust target JSON SHA-256 ${targetSha256}\n${sourceNotes}${recording.source}`,
+        source: `// Rust source SHA-256 ${digests[primary]}\n// Rust target JSON SHA-256 ${targetSha256}\n${sourceNotes}${recording.source}`,
         recipe: {
           version: 1, name, target: recording.target, backend: "simulator", shots: 0, axes: [],
           parameters: recording.parameters,
           routine: { kind: "mlir", source: "recorded-rust.mlir", entry: "main", options: recording.options },
         },
       };
-      const imported = await rpc<{ path: string }>("import_browser_experiment", { payload: JSON.stringify(document) });
+      const imported = await rpc<{ path: string }>("import_browser_experiment", {
+        payload: JSON.stringify(document), captured_sources: capturedSources,
+      });
       controller.signal.throwIfAborted();
       dialog.current?.close();
       navigate({ pathname: "/run", search: new URLSearchParams({ recipe: imported.path }).toString() });
@@ -259,6 +277,7 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
             disabled={!!phase} onChange={event => setCycles(event.target.value)} />
         </label>
         {usingEditorDraft && <p className="text-[var(--muted)]">Using the current editor draft.</p>}
+        {manifestPath && <p className="break-all text-[var(--muted)]">Cargo library from {manifestPath}</p>}
         {usingSavedRevision && <p className="text-[var(--muted)]">Other workspace files use their saved revisions.</p>}
         <button type="submit" className={button} disabled={!!phase || waitingForEditor || !source || !target}>Build and import</button>
       </form>

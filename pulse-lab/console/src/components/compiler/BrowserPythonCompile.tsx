@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { PulseRpcError, rpc } from "../../pulse/rpc";
 import { captureBrowserPython, MAX_BROWSER_PYTHON_CARRIERS } from "../../pulse/browser/pythonCapture";
 import type { BrowserDeviceProfile } from "../../pulse/browser/workspace";
+import waveformExampleSource from "../../pulse/browser/examples/waveform-suite.py?raw";
 import fluxExampleSource from "../../pulse/browser/examples/flux-pair.py?raw";
 import fluxDeviceSource from "../../pulse/browser/examples/flux-pair-system.json?raw";
 import pairExampleSource from "../../pulse/browser/examples/independent-pair.py?raw";
@@ -13,6 +14,7 @@ import pairDeviceSource from "../../pulse/browser/examples/independent-pair-syst
 import readoutExampleSource from "../../pulse/browser/examples/terminal-readout.py?raw";
 import probeExampleSource from "../../pulse/browser/examples/terminal-probe.py?raw";
 import readoutDeviceSource from "../../pulse/browser/examples/terminal-readout-system.json?raw";
+import twoArmExampleSource from "../../pulse/browser/examples/two-arm-feedback.py?raw";
 import resetExampleSource from "../../pulse/browser/examples/active-reset.py?raw";
 import replyExampleSource from "../../pulse/browser/examples/inverted-readout-reply.py?raw";
 import retainedResetSource from "../../pulse/browser/examples/retained-readout-reset.py?raw";
@@ -21,12 +23,14 @@ import { describeError, type ProjectFile } from "./pulseCompiler";
 import BrowserPythonRun from "./BrowserPythonRun";
 
 const examplePath = "routines/browser-python-drive.py";
+const waveformExamplePath = "routines/browser-python-waveform-suite.py";
 const fluxExamplePath = "routines/browser-python-flux-pair.py";
 const fluxDevicePath = "devices/browser-python-flux-pair.json";
 const pairExamplePath = "routines/browser-python-independent-pair.py";
 const pairDevicePath = "devices/browser-python-independent-pair.json";
 const readoutExamplePath = "routines/browser-python-readout.py";
 const probeExamplePath = "routines/browser-python-probe.py";
+const twoArmExamplePath = "routines/browser-python-two-arm-feedback.py";
 const resetExamplePath = "routines/browser-python-active-reset.py";
 const replyExamplePath = "routines/browser-python-inverted-reply.py";
 const retainedResetPath = "routines/browser-python-retained-reset.py";
@@ -38,6 +42,7 @@ const exampleDevices: Record<string, string> = {
   [readoutExamplePath]: readoutDevicePath,
   [probeExamplePath]: readoutDevicePath,
   [resetExamplePath]: readoutDevicePath,
+  [twoArmExamplePath]: readoutDevicePath,
   [replyExamplePath]: readoutDevicePath,
   [retainedResetPath]: readoutDevicePath,
   [retainedProbePath]: readoutDevicePath,
@@ -97,14 +102,16 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
     return () => { current = false; };
   }, [paths, pythonSource]);
 
-  async function openExample(kind: "drive" | "pair" | "measure" | "flux") {
+  async function openExample(kind: "drive" | "pair" | "measure" | "flux" | "waveform") {
     setError("");
     setRecipe("");
     if (kind === "drive" && paths.includes(examplePath)) { onOpen(examplePath); return; }
     setPhase("example");
     try {
       let file: ProjectFile;
-      if (kind === "flux") {
+      if (kind === "waveform") {
+        file = await stageFile(waveformExamplePath, waveformExampleSource);
+      } else if (kind === "flux") {
         await stageFile(fluxDevicePath, fluxDeviceSource);
         file = await stageFile(fluxExamplePath, fluxExampleSource);
       } else if (kind === "pair") {
@@ -115,6 +122,7 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
         await stageFile(readoutDevicePath, readoutDeviceSource);
         await stageFile(probeExamplePath, probeExampleSource);
         await stageFile(resetExamplePath, resetExampleSource);
+        await stageFile(twoArmExamplePath, twoArmExampleSource);
         await stageFile(replyExamplePath, replyExampleSource);
         await stageFile(retainedResetPath, retainedResetSource);
         await stageFile(retainedProbePath, retainedProbeSource);
@@ -140,10 +148,13 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
     try {
       const device = devicePath ? await rpc<ProjectFile>("read_file", { path: devicePath }) : undefined;
       controller.signal.throwIfAborted();
-      const document = await captureBrowserPython({ source, path, device: device?.text }, controller.signal);
+      const { experiment, sources } = await captureBrowserPython({ source, path, device: device?.text }, controller.signal);
       controller.signal.throwIfAborted();
       setPhase("save");
-      const result = await rpc<{ path: string }>("import_browser_experiment", { payload: JSON.stringify(document) });
+      const result = await rpc<{ path: string }>("import_browser_experiment", {
+        payload: JSON.stringify(experiment),
+        captured_sources: device ? [...sources, { path: device.path, text: device.text }] : sources,
+      });
       if (!controller.signal.aborted) setRecipe(result.path);
     } catch (reason) {
       if (!controller.signal.aborted) setError(describeError(reason));
@@ -157,6 +168,7 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
     <button type="button" className={button} disabled={loading || !!phase} onClick={() => void openExample("drive")}>Python example</button>
     {pythonSource && <>
       <button type="button" className={button} disabled={loading || !!phase} onClick={() => void openExample("pair")}>Two-carrier example</button>
+      <button type="button" className={button} disabled={loading || !!phase} onClick={() => void openExample("waveform")}>Waveform example</button>
       <button type="button" className={button} disabled={loading || !!phase} onClick={() => void openExample("flux")}>Flux tuning example</button>
       <button type="button" className={button} disabled={loading || !!phase} onClick={() => void openExample("measure")}>Measurement example</button>
       <select aria-label="Python device profile" className="max-w-[14rem] rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-xs"

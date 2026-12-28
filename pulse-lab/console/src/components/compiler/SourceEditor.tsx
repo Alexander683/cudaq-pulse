@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import Editor, { type OnMount } from "@monaco-editor/react";
+import Editor, { type Monaco, type OnMount } from "@monaco-editor/react";
 import { useExperimentStore } from "../../stores/experimentStore";
 import { toSource, useCircuitStore } from "../../stores/circuitStore";
 import type { SourceLanguage } from "../../stores/compilerStore";
@@ -20,8 +20,11 @@ type SourceProps = {
   mappedLines: number[];
   jump?: SourceJump;
   builderActive: boolean;
+  capturedInput?: boolean;
   toggleBuilder?: () => void;
   onPath: (path: string) => void;
+  showWorkingFile?: boolean;
+  onUseCapturedDraft?: () => void;
   onNewSource: () => void;
   onEdit: (value: string) => void;
   onSave: () => void;
@@ -34,23 +37,43 @@ const picker = "min-w-0 rounded border border-[var(--border)] bg-[var(--bg)] px-
 
 const SourceEditor = ({
   path, value, snapshot, loading, notice, dirty, fontSize, mappedLines, jump,
-  builderActive, toggleBuilder, onPath, onNewSource, onEdit, onSave, onReload,
+  builderActive, capturedInput, toggleBuilder, onPath, showWorkingFile = true, onUseCapturedDraft, onNewSource, onEdit, onSave, onReload,
 }: SourceProps) => {
   const theme = useExperimentStore((state) => state.theme);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<Monaco | null>(null);
+  const synchronizing = useRef(false);
   const decorations = useRef<editor.IEditorDecorationsCollection | null>(null);
   const [editorReady, setEditorReady] = useState(false);
   const isReadOnly = Boolean(snapshot) || loading;
   const language = monacoLanguage(path);
+  const modelPath = snapshot ? `snapshot/${snapshot}/${capturedInput ? "inputs/" : "files/"}${path}` : `project/${path}`;
   const sdkSource = browserRuntime && !snapshot && (language === "python" || language === "rust");
   const browserPython = language === "python" && import.meta.env.VITE_PULSE_PYTHON_RUNTIME === "1";
   const browserRust = language === "rust" && import.meta.env.VITE_PULSE_RUST_RUNTIME === "1";
 
-  const handleEditorMount: OnMount = useCallback((ed) => {
+  const handleEditorMount: OnMount = useCallback((ed, monaco) => {
     editorRef.current = ed;
+    monacoRef.current = monaco;
     decorations.current = ed.createDecorationsCollection();
     setEditorReady(true);
   }, []);
+
+  useEffect(() => {
+    const model = editorRef.current?.getModel();
+    const uri = monacoRef.current?.Uri.parse(modelPath);
+    if (!model || !uri || model.uri.toString() !== uri.toString() || model.getValue() === value) return;
+
+    // Switching from a snapshot can select a cached working model while the value prop stays the same.
+    synchronizing.current = true;
+    try {
+      model.pushStackElement();
+      model.pushEditOperations(null, [{ range: model.getFullModelRange(), text: value }], () => null);
+      model.pushStackElement();
+    } finally {
+      synchronizing.current = false;
+    }
+  }, [modelPath, value, editorReady]);
 
   useEffect(() => {
     const count = editorRef.current?.getModel()?.getLineCount() ?? 0;
@@ -62,7 +85,7 @@ const SourceEditor = ({
         overviewRuler: { color: "rgba(118, 185, 0, .55)", position: 1 },
       },
     })));
-  }, [mappedLines, editorReady, value]);
+  }, [mappedLines, editorReady, modelPath, value]);
 
   useEffect(() => {
     const ed = editorRef.current;
@@ -87,7 +110,10 @@ const SourceEditor = ({
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <button type="button" className={control} onClick={onNewSource} disabled={loading}>New source</button>
           {snapshot
-            ? <button className={control} onClick={() => onPath(path)}>Working file</button>
+            ? <>
+                {showWorkingFile && <button className={control} onClick={() => onPath(path)}>Working file</button>}
+                {onUseCapturedDraft && <button className={control} onClick={onUseCapturedDraft}>Use captured text as draft</button>}
+              </>
             : <>
                 <button className={control} disabled={!path || loading} onClick={onReload}>Reload</button>
                 <button className={control} disabled={!dirty || loading} onClick={onSave}>Save</button>
@@ -102,10 +128,10 @@ const SourceEditor = ({
         {path && !/\.(?:packed|mlirbc)$/i.test(path)
           ? <Editor
               height="100%"
-              path={snapshot ? `snapshot/${snapshot}/${path}` : `project/${path}`}
+              path={modelPath}
               language={language}
               value={value}
-              onChange={(next) => { if (!isReadOnly) onEdit(next ?? ""); }}
+              onChange={(next) => { if (!isReadOnly && !synchronizing.current) onEdit(next ?? ""); }}
               beforeMount={registerMlir}
               onMount={handleEditorMount}
               theme={theme === "nvidia-light" ? "vs" : "vs-dark"}

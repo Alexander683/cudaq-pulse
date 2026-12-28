@@ -3,7 +3,8 @@
 
 import guestInit from "./guest-init.sh?raw";
 import guestBuild from "./guest-build.sh?raw";
-import { maxRustInputBytes, maxRustSourceBytes, type RustSourceBuild, validateRustSourcePaths } from "./rustSourceInputs";
+import { maxRustInputBytes, maxRustSourceBytes, type RustSourceBuild,
+  validateRustBuildPaths, validateRustBuildSettings } from "./rustSourceInputs";
 
 const version = "cudaq-pulse.lab.rust-source-runtime/1";
 const assets = ["v86.mjs", "v86.wasm", "seabios.bin", "vgabios.bin", "bzimage.bin", "toolchain.tar.gz"] as const;
@@ -169,10 +170,11 @@ async function stageAndCompile(guest: Guest, data: RustSourceBuild, paths: strin
   const target = `target-${nonce}.json`;
   const output = `recorder-${nonce}.wasm`;
   try {
-    for (const [index, file] of data.sources.entries()) {
+    for (const [index, file] of data.files.entries()) {
       await guest.create_file(`${sources}-${index}.rs`, file.bytes);
     }
-    await guest.create_file(manifest, encoder.encode(paths.join("\n") + "\n"));
+    const { edition, crate, packageName, packageVersion } = data.settings;
+    await guest.create_file(manifest, encoder.encode([edition, crate, packageName, packageVersion, ...paths].join("\n") + "\n"));
     await guest.create_file(target, data.target);
     onProgress("Compiling and linking the Rust recorder…");
     await shell(`sh /mnt/pulse-build.sh ${nonce}`);
@@ -195,12 +197,13 @@ self.onmessage = async ({ data }: MessageEvent<RustSourceBuild>) => {
   try {
     const runtime = new URL(data.runtime);
     if (runtime.origin !== location.origin) throw new Error("The Rust runtime must be served by this Lab.");
-    const paths = data.sources.map(file => file.path);
-    validateRustSourcePaths(paths);
-    const totalBytes = data.sources.reduce((total, file) => total + file.bytes.length, 0);
-    if (!data.sources[0].bytes.length || !data.target.length || data.target.length > maxRustInputBytes ||
-        totalBytes > maxRustSourceBytes || data.sources.some(file => file.bytes.length > maxRustInputBytes)) {
-      throw new Error("Choose Rust source files and a target under 1 MiB each, with up to 4 MiB of Rust source.");
+    const paths = data.files.map(file => file.path);
+    validateRustBuildPaths(paths);
+    validateRustBuildSettings(data.settings);
+    const totalBytes = data.files.reduce((total, file) => total + file.bytes.length, 0);
+    if (!/\.rs$/i.test(paths[0]) || !data.files[0].bytes.length || !data.target.length || data.target.length > maxRustInputBytes ||
+        totalBytes > maxRustSourceBytes || data.files.some(file => file.bytes.length > maxRustInputBytes)) {
+      throw new Error("Choose a Rust library and a target with files up to 1 MiB each and up to 4 MiB total before the target.");
     }
     if (!initialized) await initialize(runtime, sendProgress);
     if (!guest) throw new Error("Could not start the Rust compiler.");

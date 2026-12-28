@@ -13,7 +13,11 @@ from contextlib import contextmanager
 from itertools import pairwise
 
 
-RESERVED = {"_", "pulse", "float", "bool", "get_drive_line", "get_readout_line", "get_coupling_line", "drive", "square", "gaussian",
+WAVEFORM_SHAPES = {"square": 2, "gaussian": 3, "drag": 4, "cosine": 2, "gaussian_square": 4, "tanh_ramp": 3}
+WAVEFORM_ALGEBRA = {"wf_add": 2, "wf_sub": 2, "wf_mul": 2, "wf_scale": 2, "wf_neg": 1, "derivative": 1}
+WAVEFORM_NAMES = WAVEFORM_SHAPES.keys() | WAVEFORM_ALGEBRA.keys() | {"custom_samples"}
+
+RESERVED = WAVEFORM_NAMES | {"_", "pulse", "float", "bool", "get_drive_line", "get_readout_line", "get_coupling_line", "drive", "square", "gaussian",
             "wait", "sync", "range", "shift_phase", "shift_frequency", "readout", "probe", "acquire"}
 MAX_CARRIERS = 4
 
@@ -195,23 +199,107 @@ def bounded(node, maximum, label, *, minimum=1):
 
 
 def waveform_cycles(waveform, bindings, *, square_only=False, arithmetic=False, durations=None):
-    square = call(waveform, "square", 2)
     if square_only:
-        require(square, waveform, "Use square(cycles, amplitude) here.")
+        require(call(waveform, "square", 2), waveform, "Use square(cycles, amplitude) here.")
     else:
-        require(square or call(waveform, "gaussian", 3), waveform,
+        require(call(waveform, "square", 2) or call(waveform, "gaussian", 3), waveform,
                 "Use square(cycles, amplitude) or gaussian(cycles, amplitude, sigma_cycles).")
+    return shape_cycles(waveform, bindings, arithmetic=arithmetic, durations=durations)
+
+
+def shape_cycles(waveform, bindings, *, arithmetic=True, durations=None):
     duration, amplitude, *shape = waveform.args
     check_amplitude = calibration_number if arithmetic else number
     check_amplitude(amplitude, bindings, 1e6, "amplitude")
     if shape:
         sigma = literal(shape[0])
-        require(sigma is not None and 0 < sigma <= 4096, shape[0], "Use a literal Gaussian sigma greater than zero and at most 4,096 cycles.")
+        require(sigma is not None and 0 < sigma <= 4096, shape[0],
+                "Use a literal waveform sigma greater than zero and at most 4,096 cycles.")
     if durations is not None and isinstance(duration, ast.Name) and duration.id in durations:
         require(1 <= bindings[duration.id] <= 4096, duration, "Choose a flux duration default from 1 to 4,096 cycles.")
         durations[duration.id] = True
         return 4096
-    return bounded(duration, 4096, "waveform duration in cycles")
+    cycles = bounded(duration, 4096, "waveform duration in cycles")
+    if waveform.func.id == "drag":
+        calibration_number(shape[1], bindings, 1e6, "DRAG beta in cycles")
+    elif waveform.func.id == "gaussian_square":
+        width = bounded(shape[1], cycles - 1, "Gaussian-square flat top in cycles", minimum=0)
+        require((cycles - width) % 2 == 0, shape[1], "Give Gaussian-square equal whole-cycle rising and falling edges.")
+    return cycles
+
+
+def samples_cycles(waveform, clock):
+    args, keywords = waveform.args, waveform.keywords
+    require((len(args) in (1, 2) and not keywords) or
+            (len(args) == 1 and len(keywords) == 1 and keywords[0].arg == "sample_rate_ghz"),
+            waveform, "Use custom_samples([values]) or give its sample rate in GHz.")
+    if len(args) == 2 or keywords:
+        rate = args[1] if len(args) == 2 else keywords[0].value
+        require(literal(rate) == clock, rate, f"Use the line's {clock:g} GHz program clock for custom samples.")
+    samples = args[0]
+    require(isinstance(samples, (ast.List, ast.Tuple)) and 1 <= len(samples.elts) <= 252,
+            samples, "Give custom_samples 1 to 252 real numeric literals.")
+    for sample in samples.elts:
+        value = literal(sample)
+        require(value is not None and abs(value) <= 1e6, sample,
+                "Use a finite real literal of magnitude at most 1,000,000 for every custom sample.")
+    return len(samples.elts)
+
+
+def join_waveforms(node, left, right):
+    require(left[0] == right[0], node, "Waveform arithmetic needs equal durations.")
+    size = 1 + left[1] + right[1]
+    require(size <= 256, node, "Use at most 256 operations in a waveform expression.")
+    return left[0], size
+
+
+def waveform_expression(node, bindings, waveforms, clock, depth=0):
+    """Validate shape and duration. The SDK emits all waveform operations."""
+    require(depth <= 16, node, "Use up to 16 nested waveform expressions.")
+
+    def expression(child):
+        return waveform_expression(child, bindings, waveforms, clock, depth + 1)
+
+    if isinstance(node, ast.Name):
+        return waveforms.get(node.id)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        name = node.func.id
+        if name in WAVEFORM_SHAPES:
+            require(call(node, name, WAVEFORM_SHAPES[name]), node, f"Give {name} its explicit positional shape arguments.")
+            return shape_cycles(node, bindings), 1
+        if name == "custom_samples":
+            return samples_cycles(node, clock), 1
+        if name in WAVEFORM_ALGEBRA:
+            require(call(node, name, WAVEFORM_ALGEBRA[name]), node, f"Check the positional arguments to {name}.")
+            left = expression(node.args[0])
+            require(left, node.args[0], "Use a waveform here.")
+            if name in {"wf_add", "wf_sub", "wf_mul"}:
+                right = expression(node.args[1])
+                require(right, node.args[1], "Use a waveform here.")
+                return join_waveforms(node, left, right)
+            if name == "wf_scale":
+                calibration_number(node.args[1], bindings, 1e6, "a waveform scale", complex_scale=True)
+            require(left[1] < 256, node, "Use at most 256 operations in a waveform expression.")
+            return left[0], left[1] + 1
+    if isinstance(node, ast.UnaryOp):
+        operand = expression(node.operand)
+        if operand:
+            require(isinstance(node.op, ast.USub), node, "Use unary minus to negate a waveform.")
+            require(operand[1] < 256, node, "Use at most 256 operations in a waveform expression.")
+            return operand[0], operand[1] + 1
+    if isinstance(node, ast.BinOp):
+        left, right = expression(node.left), expression(node.right)
+        if left and right:
+            require(isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)), node, "Combine two waveforms with +, - or *.")
+            return join_waveforms(node, left, right)
+        if left or right:
+            wave, scalar = (left, node.right) if left else (right, node.left)
+            require(isinstance(node.op, ast.Mult) or left and isinstance(node.op, ast.Div),
+                    node, "Multiply a waveform by a scalar, or divide a waveform by a scalar.")
+            calibration_number(scalar, bindings, 1e6, "a waveform scale", complex_scale=True)
+            require(wave[1] < 256, node, "Use at most 256 operations in a waveform expression.")
+            return wave[0], wave[1] + 1
+    return None
 
 
 def number(node, bindings, maximum, label):
@@ -221,7 +309,7 @@ def number(node, bindings, maximum, label):
     return value
 
 
-def calibration_number(node, bindings, maximum, label):
+def calibration_number(node, bindings, maximum, label, *, complex_scale=False):
     """Validate expression syntax and leaves before the SDK traces the original bytecode."""
     pending = [node]
     operators = 0
@@ -234,7 +322,10 @@ def calibration_number(node, bindings, maximum, label):
         elif isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub):
             pending.append(value.operand)
         else:
-            number(value, bindings, maximum, label)
+            if complex_scale and isinstance(value, ast.Constant) and type(value.value) is complex:
+                require(abs(value.value) <= maximum, value, f"Use a finite complex literal for {label}.")
+            else:
+                number(value, bindings, maximum, label)
             continue
         operators += 1
         require(operators <= 16, node, f"Use up to 16 arithmetic operators in an expression for {label}.")
@@ -278,16 +369,28 @@ def synchronizes(operation, ports, readouts):
     return len(lines & ports) == 1 and len(lines & readouts) == 1
 
 
-def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=frozenset(), durations=None):
+def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=frozenset(), durations=None,
+             clock=None, reserved=RESERVED, waveforms=None):
     driven = set()
     events = cycles = 0
+    if waveforms is None:
+        waveforms = {}
     for stmt in statements:
-        if isinstance(stmt, ast.For):
+        if clock is not None and isinstance(stmt, ast.Assign):
+            require(depth == 0 and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name),
+                    stmt, "Assign a waveform to one name outside loops.")
+            name = stmt.targets[0].id
+            symbol(name, stmt, reserved | waveforms.keys())
+            expression = waveform_expression(stmt.value, bindings, waveforms, clock)
+            require(expression, stmt, "Assign a pulse waveform or waveform expression.")
+            waveforms[name] = expression
+        elif isinstance(stmt, ast.For):
             require(depth < 3 and named(stmt.target, "_") and not stmt.orelse and call(stmt.iter, "range", 1),
                     stmt, "Repeat with 'for _ in range(count)' and at most three nested loops.")
             count = bounded(stmt.iter.args[0], 128, "loop count")
             inner_driven, inner_events, inner_cycles = sequence(
-                stmt.body, ports, bindings, readouts, depth + 1, flux_ports=flux_ports, durations=durations)
+                stmt.body, ports, bindings, readouts, depth + 1, flux_ports=flux_ports, durations=durations,
+                clock=clock, reserved=reserved, waveforms=waveforms)
             driven.update(inner_driven)
             events += count * inner_events
             cycles += count * inner_cycles
@@ -296,7 +399,12 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
             require(isinstance(line, ast.Name) and line.id in ports | flux_ports, line, "Drive a declared drive or flux line.")
             flux = line.id in flux_ports
             require(not flux or not stmt.value.keywords, stmt, "Drive a flux line with a baseband waveform.")
-            cycles += waveform_cycles(waveform, bindings, arithmetic=True, durations=durations if flux else None)
+            if flux or clock is None:
+                cycles += waveform_cycles(waveform, bindings, arithmetic=True, durations=durations if flux else None)
+            else:
+                expression = waveform_expression(waveform, bindings, waveforms, clock)
+                require(expression, waveform, "Drive a waveform or waveform expression.")
+                cycles += expression[0]
             driven.add(line.id)
             events += 1
         elif isinstance(stmt, ast.Expr) and call(stmt.value, "wait", 2):
@@ -418,8 +526,9 @@ def bit_reply(statement, inverter, measured, reserved):
 def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter, *, allow_probe=False):
     branch = statements[-1]
     tail_length = 4 if inverter is not None else 3
-    require(len(statements) >= tail_length and not branch.orelse and len(branch.body) == 1, branch,
-            "End with one measurement-conditioned drive. Use the native Lab for multiple arms or nested feedback.")
+    two_arms = not allow_probe and inverter is None and len(branch.orelse) == 1
+    require(len(statements) >= tail_length and len(branch.body) == 1 and (not branch.orelse or two_arms), branch,
+            "Use one square drive per arm of a terminal measured if. Use one arm for retained loops or registered bit replies.")
     outcome, align, *reply = statements[-tail_length:-1]
     require(isinstance(outcome, ast.Assign) and len(outcome.targets) == 1 and isinstance(outcome.targets[0], ast.Name), outcome,
             "Assign the measurement result immediately before syncing and testing it.")
@@ -435,15 +544,16 @@ def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter,
         if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
             test = test.operand
         require(named(test, result), branch.test, "Test the measured result with 'if result' or 'if not result'.")
-    correction = branch.body[0]
-    require(isinstance(correction, ast.Expr) and drive_call(correction.value), correction,
-            "Use one square drive inside the measurement-conditioned branch.")
-    line, waveform = correction.value.args
-    require(isinstance(line, ast.Name) and line.id in ports, line, "Drive the declared drive line.")
-    correction_cycles = waveform_cycles(waveform, bindings, square_only=True, arithmetic=True)
+    correction_cycles = 0
+    for correction in [*branch.body, *branch.orelse]:
+        require(isinstance(correction, ast.Expr) and drive_call(correction.value), correction,
+                "Use one square drive inside each measurement-conditioned arm.")
+        line, waveform = correction.value.args
+        require(isinstance(line, ast.Name) and line.id in ports, line, "Drive the declared drive line.")
+        correction_cycles += waveform_cycles(waveform, bindings, square_only=True, arithmetic=True)
     if call(outcome.value, "readout", 2):
         cycles = readout_cycles(outcome.value, readouts, bindings) + correction_cycles
-        return statements[:-tail_length], "readout", tail_length, cycles
+        return statements[:-tail_length], "readout", tail_length + len(branch.orelse), cycles
     require(allow_probe and is_acquire(outcome.value) and len(statements) > tail_length, outcome,
             "Use a readout or assign a probe and acquire its window inside a retained reset loop.")
     tail_length += 1
@@ -623,7 +733,8 @@ def validate(tree, kernel, inverter, device, constants):
     else:
         body, measurement, measurement_events, measurement_cycles = terminal_measurement(
             statements, ports, readouts, numbers, reserved, inverter)
-        driven, events, cycles = sequence(body, ports, numbers, readouts, flux_ports=flux_ports, durations=durations)
+        driven, events, cycles = sequence(body, ports, numbers, readouts, flux_ports=flux_ports, durations=durations,
+                                          clock=device["clock"], reserved=reserved)
         events += measurement_events
         cycles += measurement_cycles
     require(driven == ports | flux_ports and driven, kernel, "Add a drive on each declared line.")

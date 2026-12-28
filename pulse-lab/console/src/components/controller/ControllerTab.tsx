@@ -13,6 +13,7 @@ import RecordedPulseTimeline from "./RecordedPulseTimeline";
 import RecordedSharedOutputs from "./RecordedSharedOutputs";
 import RecordedShotCounts from "./RecordedShotCounts";
 import RecordedSimulationRun from "./RecordedSimulationRun";
+import RecordedSourceInputs from "./RecordedSourceInputs";
 import RecordedWaveforms from "./RecordedWaveforms";
 import {
   artifactLabel, broadcastQudits, buildTimeline, controllerReadoutRoutes, formatValue, getArtifacts, graphQuery, operationTone, record,
@@ -393,6 +394,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
               ["Requested controller partition", partition || snapshotsLoading || controller.loading ? undefined : requestedPartition],
             ]} />
             <RecordedSimulationRun key={run.id} run={run} point={point} disabled={loading} refresh={refresh} />
+            <RecordedSourceInputs key={`source-inputs:${run.id}`} run={run} point={point?.index} />
             {point && <div className="space-y-2 border-t border-[var(--border)] pt-3">
               <h3 className="text-xs font-semibold">Point bindings and results</h3>
               <Facts values={Object.entries({ ...(point.display_point ?? point.point), ...point.metrics } as Fields)} />

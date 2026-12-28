@@ -12,8 +12,11 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { smokeRustSource, validateRustSourceCompiler } from "./smoke-browser-rust-source.mjs";
+import { smokeSourceInputs } from "./smoke-browser-source-inputs.mjs";
 import { smokePythonScript } from "./smoke-browser-python-script.mjs";
 import { smokePythonFlux } from "./smoke-browser-python-flux.mjs";
+import { smokePythonEnvelopes } from "./smoke-browser-python-envelopes.mjs";
+import { smokePythonFeedback } from "./smoke-browser-python-feedback.mjs";
 
 const options = ["--require-provenance", "--require-electronics", "--require-python", "--require-rust-source"];
 assert(process.argv[2] && process.argv.slice(3).every(arg => options.includes(arg)),
@@ -1128,6 +1131,11 @@ try {
   await until(() => evaluate('Boolean(document.querySelector(".pulse-compiler"))'), "Compiler Explorer for the Python packaging check");
   const pythonRequests = () => requests.filter(({ path }) => path.startsWith(base + "engine/python/"));
   assert.deepEqual(pythonRequests(), [], "Opening Compiler Explorer fetched the optional Python runtime");
+  await smokeSourceInputs({ url, navigate, rpc, evaluate, until, page, clickButton });
+  await navigate(pythonRoute.href);
+  await until(() => evaluate('!location.search && Boolean(document.querySelector(".pulse-compiler"))'),
+    "return to the default Compiler Explorer workspace");
+
   if (python) {
     async function editPythonValue(path, prefix, before, after, suffix = ")") {
       await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(sourceEditor)})) &&
@@ -1461,6 +1469,8 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
     console.log("Chrome retained both Python reset loops and matched the native outcomes and acquisition timing by round.");
     await smokePythonScript({ url, navigate, clickButton, evaluate, until, rpc, editPythonValue });
     await smokePythonFlux({ url, navigate, clickButton, until, rpc, editPythonValue, capturePython });
+    await smokePythonEnvelopes({ url, navigate, clickButton, until, rpc, editPythonValue, capturePython });
+    await smokePythonFeedback({ url, navigate, clickButton, evaluate, until, rpc, editPythonValue, capturePython });
 
     const calibratedSource = "routines/browser-python-calibrated-ramsey.py";
     await rpc("create_file", { path: calibratedSource, text: `import cudaq_pulse as pulse

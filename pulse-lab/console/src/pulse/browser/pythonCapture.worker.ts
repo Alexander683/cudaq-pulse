@@ -76,6 +76,7 @@ async function capture({ source, path, base, device: deviceText }: PythonCapture
   if (recording.measurement_loop && !/\bscf\.for\b/.test(mlir)) {
     throw new Error("The SDK recording did not preserve the requested measurement loop.");
   }
+  const previewSamples = /\bpulse\.(?:drag|cosine|gaussian_square|tanh_ramp|custom_samples|derivative|scale|add|sub|mul|neg)\b/.test(mlir);
   const modes = carriers.map((_, index) => index);
   const frequencies = carriers.map(carrier => carrier.frequency);
   const readout = carriers.map(carrier => carrier.readout ?? carrier.frequency);
@@ -95,6 +96,7 @@ async function capture({ source, path, base, device: deviceText }: PythonCapture
         clock_ghz: clock, schedule: "asap", carriers: modes, modes, level_counts: carriers.map(() => 2),
         drive_scale_rad_per_ns: carriers.map(carrier => carrier.scale), dt_ns: 0.025, place_qudits: false,
         qudit_frequency_hz: frequencies, drive_frequencies_hz: frequencies, readout_frequencies_hz: readout,
+        ...(previewSamples && { sample_rate_ghz: clock }),
         ...(recording.measurement && { readout_depletion_ns: carriers.map(() => 0) }),
         ...(recording.measurement === "acquire" && { controller_export: false }),
         ...(recording.measurement_loop && recording.measurement === "readout" && { controller: { version: 2 } }),

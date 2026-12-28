@@ -112,6 +112,8 @@ export interface Calibration {
 export interface HeatmapData {
   data: number[][];
   pointIndices: Array<Array<number | null>>;
+  xName: string;
+  yName: string;
   xLabel: string;
   yLabel: string;
   xValues: AxisValue[];
@@ -170,8 +172,8 @@ export function metricValues(points: SweepPoint[], metric: string, comparison: C
   }));
 }
 
-export function buildHeatmap(run: SweepRun | null, points: SweepPoint[], values: Map<number, number>): HeatmapData | null {
-  const [x, y] = sweepAxes(run);
+export function buildHeatmap(x: SweepAxis | undefined, y: SweepAxis | undefined, points: SweepPoint[],
+  values: Map<number, number>): HeatmapData | null {
   if (!x || !y || !points.length || !values.size) return null;
   const xValues = axisValues(x, points);
   const yValues = axisValues(y, points);
@@ -194,5 +196,5 @@ export function buildHeatmap(run: SweepRun | null, points: SweepPoint[], values:
     }
   }
 
-  return { data, pointIndices, xValues, yValues, xLabel: axisLabel(x), yLabel: axisLabel(y) };
+  return { data, pointIndices, xValues, yValues, xName: x.name, yName: y.name, xLabel: axisLabel(x), yLabel: axisLabel(y) };
 }

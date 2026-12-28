@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AxisValue, Recipe, SweepAxis, SweepRun } from "../../components/sweeps/sweepData";
+import type { RecordedSourceInput } from "../../components/controller/recordedTypes";
 import { PulseRpcError, workspaceId } from "../rpc";
 import { runEngine, type EnginePoint, type EngineRequest } from "./engine";
 import { BrowserStore } from "./storage";
@@ -92,6 +93,7 @@ interface BrowserRun {
   source: SourceFile;
   recipe: SourceFile;
   pythonScript?: SourceFile;
+  capture?: { key: string; files: RecordedSourceInput[] };
   profile?: SourceFile;
   composition?: SourceFile;
   graph?: SourceFile;
@@ -146,6 +148,44 @@ async function revision(text: string) {
 async function file(path: string, text: string): Promise<SourceFile> {
   if (bytes(text).byteLength > 2 * 1024 * 1024) fail("Workspace files can contain at most 2 MiB.", "too_large");
   return { path, text, revision: await revision(text) };
+}
+
+function sourceInput(input: SourceFile): RecordedSourceInput {
+  return { path: input.path, revision: input.revision, size: bytes(input.text).byteLength };
+}
+
+function captureKey(source: SourceFile) {
+  return `source-capture/${source.revision}/${source.path}`;
+}
+
+async function capturedSources(value: unknown): Promise<SourceFile[]> {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.length || value.length > 36) {
+    fail("A source capture can contain 1 to 36 files.");
+  }
+  const paths = new Set<string>();
+  let size = 0;
+  const inputs = value.map(item => {
+    const input = calibrationOptions(item, "Captured source");
+    const path = projectPath(input.path);
+    if (/[\x00-\x1f\x7f]/.test(path) || bytes(path).byteLength > 512 || /\p{Surrogate}/u.test(path)) {
+      fail("Captured sources require a readable project-relative path.");
+    }
+    if (paths.has(path)) fail(`Duplicate captured source: ${path}.`);
+    paths.add(path);
+    if (typeof input.text !== "string" || /\p{Surrogate}/u.test(input.text)) {
+      fail(`Captured source must be UTF-8 text: ${path}.`);
+    }
+    size += bytes(input.text).byteLength;
+    return { path, text: input.text };
+  });
+  if (size > 6 * 1024 * 1024) fail("Captured source files can contain at most 6 MiB in total.", "too_large");
+  for (const path of paths) {
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      if (paths.has(path.slice(0, slash))) fail("A captured source file conflicts with a folder of the same name.");
+    }
+  }
+  return Promise.all(inputs.map(input => file(input.path, input.text)));
 }
 
 let seeded: Promise<void> | undefined;
@@ -438,9 +478,10 @@ async function configureDevice(params: Record<string, unknown>) {
   return { ...await write(saved.path, JSON.stringify(updated, null, 2) + "\n", saved.revision), recipe: updated };
 }
 
-async function prepareBundle(payload: string) {
+async function prepareBundle(payload: string, capture?: SourceFile[], suffix = "") {
   const portable = portableExperiment(JSON.parse(payload));
-  const hash = (await revision(payload)).slice(0, 16);
+  const inputs = capture?.length ? JSON.stringify(capture.map(({ path, revision }) => [path, revision])) : "";
+  const hash = (await revision(inputs ? `${payload}\0${inputs}${suffix}` : payload)).slice(0, 16);
   const extension = portable.recipe.routine.kind === "visual" ? graphExtension : ".mlir";
   const sourcePath = `routines/shared-${hash}${extension}`;
   const targetPath = `devices/shared-${hash}.json`;
@@ -459,12 +500,22 @@ async function prepareBundle(payload: string) {
   const composition = portable.electronics === undefined ? undefined : await file(compositionPath, portable.electronics);
   await plan(recipe, source, target, composition);
   const saved = await file(recipePath, JSON.stringify(recipe, null, 2) + "\n");
-  return { recipePath, files: [source, ...(target ? [target] : []), ...(composition ? [composition] : []), saved] };
+  return { recipePath, source, files: [source, ...(target ? [target] : []), ...(composition ? [composition] : []), saved] };
 }
 
-async function importBundle(payload: string) {
-  const prepared = await prepareBundle(payload);
-  await store.seedFiles(prepared.files);
+async function importBundle(payload: string, sources?: unknown) {
+  const captured = await capturedSources(sources);
+  let prepared = await prepareBundle(payload, captured);
+  if (!captured.length) {
+    await store.seedFiles(prepared.files);
+    return prepared.recipePath;
+  }
+  const save = (value: typeof prepared) => store.seedFiles(value.files, { key: captureKey(value.source), value: captured });
+  if (!await save(prepared)) {
+    // A fresh capture keeps its generated inputs even when an earlier experiment was edited.
+    prepared = await prepareBundle(payload, captured, `\0${crypto.randomUUID()}`);
+    if (!await save(prepared)) fail("The generated experiment path changed. Compile the source again.", "conflict");
+  }
   return prepared.recipePath;
 }
 
@@ -722,8 +773,12 @@ function publicRun(run: BrowserRun, summary = false) {
   const first = run.results[0];
   const files = [run.source, run.recipe, run.pythonScript, run.profile, run.composition, run.graph, run.sourceLink].flatMap(input =>
     input ? [[input.path, { revision: input.revision, size: bytes(input.text).byteLength }]] : []);
+  const script = run.pythonScript;
+  const inputs = run.capture?.files.filter(input => input.path !== script?.path) ?? [];
+  if (script) inputs.unshift(sourceInput(script));
   return { ...run.status, input_revision: run.input_revision,
     source_revision: (run.graph ?? run.source).revision, files: Object.fromEntries(files),
+    ...(!summary && inputs.length > 0 && { source_inputs: inputs }),
     ...(run.visual && { visual_source: run.visual }),
     ...(!summary && { schedule: first?.schedule, artifacts: artifactIndex(first),
       results: run.results.map(({ index, display_point, point, metrics }) => ({ index, display_point, point, metrics })) }) };
@@ -986,11 +1041,14 @@ async function submit(params: Record<string, unknown>, draft = false, reviewed?:
   // Capture a generated seed with the run so an unseeded experiment can still be reproduced.
   const seed = action === "run" && shots > 0 ? validated.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] : undefined;
   const options = seed === undefined ? validated.options : { ...validated.options, seed };
+  const key = captureKey(input);
+  const captured = await store.get<SourceFile[]>(key);
+  const capture = captured && { key, files: captured.map(sourceInput) };
   return start({
-    source, recipe: saved, pythonScript, profile, composition, graph, sourceLink, visual,
+    source, recipe: saved, pythonScript, capture, profile, composition, graph, sourceLink, visual,
     input_revision: await revision(saved.revision + source.revision + (profile?.revision ?? "") +
       (composition?.revision ?? "") + (graph?.revision ?? "") + (sourceLink?.revision ?? "") +
-      (pythonScript?.revision ?? "") + (seed ?? "")), displayed,
+      (pythonScript?.revision ?? "") + (capture?.key ?? "") + (seed ?? "")), displayed,
     engine: { action, source: source.text, entry: emitted?.entry ?? recipe.routine.entry, options, points, shots },
   }, {
     recipe, recipe_path: saved.path, recipe_revision: saved.revision, action,
@@ -1086,7 +1144,8 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     case "import_browser_experiment": {
       const payload = checkedBundle(params.payload);
       const document = JSON.parse(payload);
-      return document?.format === "cudaq-pulse.lab.iq-recording/1" ? importIqRecording(document) : { path: await importBundle(payload) };
+      return document?.format === "cudaq-pulse.lab.iq-recording/1" ? importIqRecording(document)
+        : { path: await importBundle(payload, params.captured_sources) };
     }
     case "list_files": return (await store.list<SourceFile>("file/")).map(({ path, text }) => ({ path, size: bytes(text).byteLength }));
     case "read_file": return read(params.path);
@@ -1130,6 +1189,18 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     }
     case "read_snapshot_file": {
       const run = await getRun(params.id);
+      if (params.source_input === true) {
+        const script = run.pythonScript?.path === params.path ? run.pythonScript : undefined;
+        const expected = script ?? run.capture?.files.find(input => input.path === params.path);
+        if (!expected) fail("Captured source input unavailable.", "not_found");
+        const captured = !script && run.capture ? await store.get<SourceFile[]>(run.capture.key) : undefined;
+        const input = script ?? captured?.find(input => input.path === params.path);
+        if (!input) fail("Captured source input unavailable.", "not_found");
+        if (input.revision !== expected.revision || await revision(input.text) !== expected.revision) {
+          fail("The captured source no longer matches its recorded revision.", "conflict");
+        }
+        return input;
+      }
       return [run.source, run.recipe, run.pythonScript, run.profile, run.composition, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
         fail("Captured file unavailable.", "not_found");
     }

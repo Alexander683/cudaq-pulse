@@ -48,7 +48,7 @@ export type Run = {
   artifacts?: Record<string, Artifact>;
 };
 export type Result = { run: Run; draftText?: string; pointIndex?: number };
-type Intent = { run?: string; source?: string; recipe?: string; line?: number; point?: number };
+type Intent = { run?: string; source?: string; recipe?: string; line?: number; point?: number; sourceInput?: boolean };
 type Draft = { file: ProjectFile; text: string };
 type Catalog = { workspace: Workspace; recipes: RecipeItem[]; paths: string[] };
 
@@ -190,15 +190,16 @@ export function usePulseCompiler(savedRevision = 0) {
       const candidate = [recipeItem, defaultRecipe, ...recipes].find((item) => item?.source === requested);
       const selected = candidate && !pinned ? await rpc<Recipe>("read_recipe", { path: candidate.path }) : null;
       const gate = selected?.recipe.routine.kind ?? pinned?.recipe?.routine.kind;
+      const sourceInput = Boolean(pinned && intent.sourceInput);
       const saved = requested && gate !== "packed" && !binaryInput(requested)
         ? await rpc<ProjectFile>(pinned ? "read_snapshot_file" : "read_file",
-          pinned ? { path: requested, id: pinned.id } : { path: requested })
+          pinned ? { path: requested, id: pinned.id, ...(sourceInput && { source_input: true }) } : { path: requested })
         : null;
       if (!use) return;
       const draft = requested && !pinned ? drafts.get(requested) : undefined;
       const nextText = draft?.text ?? saved?.text ?? "";
       const activePath = requested ?? "";
-      const context = `${activePath}\0${selected?.path ?? ""}\0${pinned?.id ?? ""}\0${pinned ? intent.point ?? "" : ""}`;
+      const context = `${activePath}\0${selected?.path ?? ""}\0${pinned?.id ?? ""}\0${pinned ? intent.point ?? "" : ""}\0${sourceInput}`;
       const sameContext = contextRef.current === context;
       contextRef.current = context;
       latestText.current = nextText;
@@ -294,7 +295,7 @@ export function usePulseCompiler(savedRevision = 0) {
 
   const editGenerated = useCallback(async (draft: { path: string; text: string }) => {
     const existing = drafts.get(draft.path);
-    if (existing && existing.text !== draft.text && !window.confirm("Replace the current source draft with the generated text?")) return false;
+    if (existing && existing.text !== draft.text && !window.confirm("Replace the current editor draft?")) return false;
     try {
       const saved = draft.path === file?.path && !snapshot ? file : await rpc<ProjectFile>("read_file", { path: draft.path });
       drafts.set(draft.path, { file: saved, text: draft.text });
@@ -406,6 +407,7 @@ export function usePulseCompiler(savedRevision = 0) {
   const shownRecipes = (catalog?.recipes ?? []).filter((item) => item.source === path);
   const selection = {
     paths: catalog?.paths ?? [], draftPaths: [...drafts.keys()], selectedPath: requestedPath, path, snapshot, text,
+    sourceInput: Boolean(snapshot && searchIntent(location.search).sourceInput),
     dirty, loading: loading || routeLoading, externalLine, error, notice, canCompile, compileKey, busy, pendingRun, revision: file?.revision,
     result, recipe, recipes: shownRecipes, allRecipes: catalog?.recipes ?? [],
     hardware: Object.keys(catalog?.workspace.hardware_backends ?? {}),
@@ -435,5 +437,6 @@ function searchIntent(search: string): Intent {
     recipe: params.get("recipe") ?? undefined,
     line: Number(params.get("line")) || undefined,
     point: params.has("point") ? Number(params.get("point")) : undefined,
+    sourceInput: params.get("source_input") === "1",
   };
 }

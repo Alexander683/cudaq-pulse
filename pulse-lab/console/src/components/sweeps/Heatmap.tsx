@@ -27,6 +27,9 @@ interface HeatmapProps {
   heatmapData: HeatmapData;
   selectedIndex: number | null;
   onSelect: (index: number) => void;
+  transposed: boolean;
+  onTranspose: () => void;
+  sliceKey: string;
   controls: ReactNode;
 }
 
@@ -64,7 +67,7 @@ function labelWidth(labels: string[], limit: number) {
   return Math.min(limit, labels.reduce((width, label) => Math.max(width, 6 * label.length + 4), 20));
 }
 
-const Heatmap = ({ heatmapData, selectedIndex, onSelect, controls }: HeatmapProps) => {
+const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose, sliceKey, controls }: HeatmapProps) => {
   const values = useMemo(() => heatmapData.data.flat().filter(Number.isFinite).sort((a, b) => a - b), [heatmapData]);
   const fullMin = Math.min(0, values[0] ?? 0);
   const fullMax = Math.max(1, values[values.length - 1] ?? 1);
@@ -75,7 +78,6 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, controls }: HeatmapProp
   const [showCrosshair, setShowCrosshair] = useState(true);
   const [crosshairX, setCrosshairX] = useState(0.5);
   const [crosshairY, setCrosshairY] = useState(0.5);
-  const [transpose, setTranspose] = useState(false);
   const [interpolate, setInterpolate] = useState(false);
   const [regionMode, setRegionMode] = useState(false);
   const [region, setRegion] = useState<Region>();
@@ -100,19 +102,7 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, controls }: HeatmapProp
     return () => observer.disconnect();
   }, []);
 
-  const { data, pointIndices, xLabel, yLabel, xValues, yValues } = useMemo(() => {
-    if (transpose) {
-      return {
-        data: heatmapData.data[0].map((_, c) => heatmapData.data.map(row => row[c])),
-        pointIndices: heatmapData.pointIndices[0].map((_, c) => heatmapData.pointIndices.map(row => row[c])),
-        xLabel: heatmapData.yLabel,
-        yLabel: heatmapData.xLabel,
-        xValues: heatmapData.yValues,
-        yValues: heatmapData.xValues,
-      };
-    }
-    return heatmapData;
-  }, [heatmapData, transpose]);
+  const { data, pointIndices, xName, yName, xLabel, yLabel, xValues, yValues } = heatmapData;
 
   const xLabels = useMemo(() => axisTickLabels(xValues), [xValues]);
   const yLabels = useMemo(() => axisTickLabels(yValues), [yValues]);
@@ -143,7 +133,7 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, controls }: HeatmapProp
     return { count, mean: total / count, minimum, maximum, peak };
   }, [data, pointIndices, region]);
 
-  useEffect(() => { setRegion(undefined); setHover(undefined); }, [rows, cols, transpose, xLabel, yLabel]);
+  useEffect(() => { setRegion(undefined); setHover(undefined); }, [rows, cols, xName, yName, sliceKey]);
 
   const contrastWidth = Math.max(Number.EPSILON, contrastMax - contrastMin);
 
@@ -454,9 +444,10 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, controls }: HeatmapProp
           </select>
           
           <button
-            aria-pressed={transpose}
-            onClick={() => setTranspose(!transpose)}
-            className={`px-2 py-1 rounded border ${transpose ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"}`}
+            type="button"
+            aria-pressed={transposed}
+            onClick={onTranspose}
+            className={`px-2 py-1 rounded border ${transposed ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"}`}
           >
             Transpose
           </button>

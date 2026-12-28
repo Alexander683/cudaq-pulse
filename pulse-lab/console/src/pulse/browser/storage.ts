@@ -111,14 +111,20 @@ export class BrowserStore {
     });
   }
 
-  seedFiles<T extends { path: string }>(files: T[]) {
+  seedFiles<T extends WorkspaceFile>(files: T[], capture?: { key: string; value: unknown }) {
     return this.write(async store => {
       await this.requireWorkspace(store);
       const keys = files.map(file => this.prefix + "file/" + file.path);
-      const records = await Promise.all(keys.map(key => result(store.get(key))));
+      const records = await Promise.all(keys.map(key => result<WorkspaceFile | undefined>(store.get(key))));
+      if (capture && records.some((record, index) => record && record.revision !== files[index].revision)) return false;
       files.forEach((file, index) => {
         if (records[index] === undefined) store.add(file, keys[index]);
       });
+      if (capture) {
+        const key = this.prefix + capture.key;
+        if (await result(store.get(key)) === undefined) store.add(capture.value, key);
+      }
+      return true;
     });
   }
 

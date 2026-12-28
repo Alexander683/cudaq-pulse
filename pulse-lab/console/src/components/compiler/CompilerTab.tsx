@@ -378,6 +378,10 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
               dirty={dirty} mappedLines={mappedLines} jump={jump} builderActive={builderActive}
               toggleBuilder={toggleBuilder} onPath={(path) => { setLocalJump(undefined); compiler.selectPath(path); }}
               onNewSource={() => setAuthoring({ type: "source" })}
+              capturedInput={compiler.sourceInput}
+              showWorkingFile={!compiler.sourceInput || compiler.paths.includes(compiler.path)}
+              onUseCapturedDraft={compiler.sourceInput && !compiler.loading && compiler.paths.includes(compiler.path)
+                ? () => void compiler.editGenerated({ path: compiler.path, text: sourceText }) : undefined}
               onEdit={compiler.edit} onSave={save} onReload={compiler.reload}
             /> : <GateSourceEditor toggle={toggleBuilder} expanded={builderActive} fontSize={editorFontSize} />}
             </div>

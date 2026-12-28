@@ -11,6 +11,12 @@ export interface RecordedRecipe {
   routine?: { kind?: string; source?: string; entry?: string; options?: Fields };
 }
 
+export interface RecordedSourceInput {
+  path: string;
+  revision: string;
+  size: number;
+}
+
 export interface RecordedRun {
   id: string;
   action: string;
@@ -28,6 +34,7 @@ export interface RecordedRun {
   decoder_point?: number | null;
   execution?: { mode?: string; backend?: string };
   files?: Record<string, unknown>;
+  source_inputs?: RecordedSourceInput[];
   results?: RecordedPoint[];
   schedule?: unknown;
   artifacts?: unknown;

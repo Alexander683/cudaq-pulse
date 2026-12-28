@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ReactNode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import PulseCalibration from "../../pulse/PulseCalibration";
@@ -172,6 +172,34 @@ it("passes the displayed sweep slice to both analysis and proposal without requi
   expect(rpc).toHaveBeenCalledWith("analyze_run", expect.objectContaining(scope));
   fireEvent.click(screen.getByRole("button", { name: "Propose calibration" }));
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("propose_calibration", expect.objectContaining({ ...scope, parameter: "amplitude" })));
+});
+
+it("preserves the selected execution and its calibration slice when changing the heatmap axes", async () => {
+  const run = slicedRun;
+  const fit = { method: "peak", value: 1, point_index: 3, fixed: { amplitude: 1, detuning: 0 } };
+  vi.mocked(rpc).mockImplementation(async (method, params) => {
+    if (method === "get_point") return run.results?.find(point => point.index === params?.index) as never;
+    if (method === "analyze_run") return fit as never;
+    throw new Error(method);
+  });
+  open("/calibration", <SweepResults run={run} runs={[]} experimentMode={false} />);
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Bias" }), { target: { value: "1" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Point" }), { target: { value: "3" } });
+  const horizontal = screen.getByRole("combobox", { name: "X axis" });
+  expect(horizontal).toHaveValue("amplitude");
+  expect(within(horizontal).getByRole("option", { name: "detuning" })).toBeDisabled();
+  fireEvent.change(horizontal, { target: { value: "bias" } });
+
+  expect(screen.getByRole("combobox", { name: "amplitude" })).toHaveValue("1");
+  expect(screen.getByRole("combobox", { name: "Fit axis" })).toHaveValue("bias");
+  expect(screen.getByRole("combobox", { name: "Point" })).toHaveValue("3");
+  expect(screen.getByRole("link", { name: "Inspect execution" })).toHaveAttribute("href", "/run?run=sweep&point=3");
+  fireEvent.click(screen.getByRole("button", { name: "Find peak" }));
+  expect(await screen.findByText("Peak coordinate 1")).toBeInTheDocument();
+  expect(rpc).toHaveBeenCalledWith("analyze_run", {
+    id: run.id, axis: "bias", metric: "population", method: "peak", point_index: 3, fixed: { amplitude: 1, detuning: 0 },
+  });
 });
 
 it("opens the linked sweep slice and pins the saved revision to its recorded peak", async () => {
