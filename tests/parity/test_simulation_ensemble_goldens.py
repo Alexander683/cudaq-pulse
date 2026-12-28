@@ -87,7 +87,7 @@ def test_bare_simulation_target_dynamics_matches_python():
     expected = fixture["cases"]
     actual = observed["cases"]
     assert actual.keys() == expected.keys()
-    assert len(actual) == 16
+    assert len(actual) == 18
     for name, case in expected.items():
         assert actual[name]["qudits"] == case["qudits"]
         actual_options = actual[name]["options"]

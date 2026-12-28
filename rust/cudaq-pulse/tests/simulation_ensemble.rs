@@ -908,6 +908,70 @@ fn bare_simulation_target_dynamics_matches_python() {
 }
 
 #[test]
+fn alternate_system_interactions_match_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    #[kernel]
+    fn wait_pair() -> BuildResult<()> {
+        let high = qudit(1)?;
+        let low = qudit(0)?;
+        let mut high_line = drive_line(&high)?;
+        let mut low_line = drive_line(&low)?;
+        wait(&mut high_line, 32)?;
+        wait(&mut low_line, 32)
+    }
+    let zero = Complex64::default();
+    let cat_state = [zero, zero, Complex64::new(1.0, 0.0), zero, zero, zero];
+    let atom_state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+    ];
+    for (case, original, alternate, state) in [
+        (
+            "alternate_cat",
+            "cat_baseline",
+            "cat_alternative",
+            cat_state.as_slice(),
+        ),
+        (
+            "alternate_neutral_atoms",
+            "neutral_atoms_baseline",
+            "neutral_atoms_alternative",
+            atom_state.as_slice(),
+        ),
+    ] {
+        let target = QuantumSystem::from_dict(&fixture.systems[original])
+            .unwrap()
+            .target()
+            .unwrap();
+        let alternate = QuantumSystem::from_dict(&fixture.systems[alternate]).unwrap();
+        let program = compile(&wait_pair(&target).unwrap(), &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let result = simulate(
+            &program,
+            &SimOptions {
+                quantum_system: Some(&alternate),
+                initial_state_vector: Some(state),
+                dt_ns: Some(0.005),
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let expected = &fixture.cases[case];
+        assert_eq!(result.qudits, expected.qudits, "{case}");
+        check_simulation_options(&result, &expected.options);
+    }
+}
+
+#[test]
 fn transition_resolved_decay_matches_python() {
     use cudaq_pulse::system::QuantumSystem;
 

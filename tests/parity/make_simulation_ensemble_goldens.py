@@ -18,6 +18,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     TransmonModel,
 )
+from cudaq_pulse.systems import atom_array, cat_chain
 
 GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
 OPTIONS_GOLDEN = Path(__file__).with_name("simulation_options.json")
@@ -213,6 +214,36 @@ def transition_dynamics_oracle():
     return systems, results
 
 
+def alternate_dynamics_oracle():
+    models = {}
+    results = {}
+    for name, template, state in (
+        ("neutral_atoms", atom_array(2), [0.5, 0.5j, -0.5, 0.5j]),
+        ("cat", cat_chain(1), [0, 0, 1, 0, 0, 0]),
+    ):
+        baseline = template.as_dict()
+        baseline["name"] = f"simulation-{name}-baseline"
+        baseline["frames"] = "bare"
+        if name == "cat":
+            baseline["model"]["levels"] = {"0": 3, "1": 2}
+            baseline.pop("controls", None)
+        original = pulse.QuantumSystem.from_dict(baseline)
+        alternative = original.as_dict()
+        alternative["name"] = f"simulation-{name}-alternative"
+        if name == "cat":
+            alternative["couplings"][0]["strength_hz"] = 6e6
+        else:
+            alternative["sites"][1][0] = 6.5
+        simulated = pulse.QuantumSystem.from_dict(alternative)
+        program = wait_on_two_carriers.lower(original.qudits[1], original.qudits[0])
+        models[f"{name}_baseline"] = original
+        models[f"{name}_alternative"] = simulated
+        results[f"alternate_{name}"] = pulse.simulate(
+            program, quantum_system=simulated, initial_state=state, dt_ns=0.005
+        )
+    return models, results
+
+
 def target_dynamics_oracle():
     def hardware(frames, override=False, spectator=True):
         t1 = [0.0, 0.12, 0.06] if override else [0.08, 0.052, 0.06]
@@ -302,6 +333,7 @@ def target_dynamics_oracle():
         mixed_layout.qudits[2], mixed_layout.qudits[1], mixed_layout.qudits[0]
     )
     transition_systems, transition_results = transition_dynamics_oracle()
+    alternate_systems, alternate_results = alternate_dynamics_oracle()
     qubit_state = [math.sqrt(0.4), 1j * math.sqrt(0.6)]
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
     results = {
@@ -338,6 +370,7 @@ def target_dynamics_oracle():
         dt_ns=0.005,
     )
     results.update(transition_results)
+    results.update(alternate_results)
     missing_echo = {}
     for name, system in (
         ("dressed", dressed),
@@ -363,6 +396,7 @@ def target_dynamics_oracle():
             "mixed_layout": mixed_layout.as_dict(),
             "moved": moved.as_dict(),
             **{name: system.as_dict() for name, system in transition_systems.items()},
+            **{name: system.as_dict() for name, system in alternate_systems.items()},
         },
         "cases": {
             name: {"qudits": list(result.qudits), "options": option_case(result)}
