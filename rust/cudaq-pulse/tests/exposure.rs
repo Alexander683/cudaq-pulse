@@ -386,6 +386,7 @@ struct IdleSyncCase {
     threshold: i64,
     enabled: bool,
     windows: Vec<(i64, i64, String)>,
+    display: Vec<String>,
     pulses: Vec<(i64, i64, i64)>,
 }
 
@@ -772,6 +773,14 @@ fn idle_sync_windows_and_statuses_match_python() {
             )
             .unwrap();
         assert_eq!(filled.windows.len(), case.windows.len());
+        assert_eq!(
+            filled
+                .windows
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            case.display
+        );
         for (window, (start, end, result)) in filled.windows.iter().zip(&case.windows) {
             let status = if result.starts_with("filled by") {
                 IdleWindowStatus::Filled

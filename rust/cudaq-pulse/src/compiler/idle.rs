@@ -19,6 +19,7 @@ use crate::{
     BuildError, BuildResult, Detail, Error, ErrorKind, Kernel, LineRole, Pulse, Site, SiteKind,
     SiteLineRole, SiteTree, Target,
     exposure::{IdleInterval, fixed_idle_intervals},
+    formatting::{PythonOption, PythonString},
     module::{FlatIdleFill, TargetControllerLimits},
     system::{QuantumSystem, SystemError, stagger},
 };
@@ -322,6 +323,27 @@ impl IdleWindow {
                 "left alone: {fill}() shares qudit {carrier}'s drive line with another fill"
             ),
         }
+    }
+}
+
+impl fmt::Display for IdleWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let before = self.before.map(|boundary| boundary.to_string());
+        let filled = if self.status == IdleWindowStatus::Filled {
+            "True"
+        } else {
+            "False"
+        };
+        write!(
+            f,
+            "IdleWindow(qudit={}, start={}, end={}, rounds={}, before={}, filled={filled}, result={})",
+            self.interval.qudit,
+            self.interval.start_cycles,
+            self.interval.end_cycles,
+            self.rounds(),
+            PythonOption(before.as_deref().map(PythonString)),
+            PythonString(&self.result()),
+        )
     }
 }
 
