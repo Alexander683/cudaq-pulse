@@ -611,11 +611,12 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
     std::vector<simulation::CatEliminationPair> catPairs;
     if (const auto pairs = prepared->attributes.getAs<mlir::DenseI64ArrayAttr>(
             "qop.eliminated_cat_modes")) {
-      if (pairs.size() % 2)
+      const auto modes = pairs.asArrayRef();
+      if (modes.size() % 2)
         throw InvalidValue(
             "cat elimination needs paired storage and buffer modes");
-      for (size_t index = 0; index < pairs.size(); index += 2)
-        catPairs.emplace_back(pairs[index], pairs[index + 1]);
+      for (size_t index = 0; index < modes.size(); index += 2)
+        catPairs.emplace_back(modes[index], modes[index + 1]);
     }
     const size_t n =
         catPairs.empty()

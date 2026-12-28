@@ -1159,7 +1159,7 @@ fn alternate_system_interactions_match_python() {
 
 #[test]
 fn time_dependent_cat_elimination_matches_python() {
-    use cudaq_pulse::{Argument, CouplingPump, system::QuantumSystem};
+    use cudaq_pulse::{CouplingPump, system::QuantumSystem};
 
     let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
         "../../../tests/parity/simulation_target_dynamics.json"
@@ -1185,36 +1185,34 @@ fn time_dependent_cat_elimination_matches_python() {
             },
         )?;
         sync(&mut storage_line, &mut buffer_line, &mut pump)?;
-        shift_frequency(buffer_line.tone(), &offset)?;
+        shift_frequency(buffer_line.tone(), offset)?;
         drive_coupling_with_tone(&mut pump, gaussian(80, 0.8, 20)?, tone)?;
         drive(&mut buffer_line, gaussian(80, -0.16, 20)?)
     }
 
-    let compiled = compile(
-        &shape_cat_pump(&target).unwrap(),
-        &CompileOptions::default(),
-    )
-    .unwrap();
+    let schedule = |target: &Target, offset: f64| {
+        compile(
+            &shape_cat_pump(target, offset).unwrap(),
+            &CompileOptions::default(),
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap()
+    };
     let options = SimOptions {
         quantum_system: Some(&eliminated),
         dt_ns: Some(0.025),
         ..SimOptions::default()
     };
     for (name, offset) in [("eliminated_cat", 0.0), ("detuned_eliminated_cat", 1e6)] {
-        let program = compiled.lower(&[Argument::Float(offset)]).unwrap();
+        let program = schedule(&target, offset);
         let result = simulate(&program, &options).unwrap();
         let case = &fixture.cases[name];
         assert_eq!(result.qudits, case.qudits);
         check_simulation_options(&result, &case.options);
     }
-    let program = compiled.lower(&[Argument::Float(0.0)]).unwrap();
-    let compiled_eliminated = compile(
-        &shape_cat_pump(&eliminated_target).unwrap(),
-        &CompileOptions::default(),
-    )
-    .unwrap()
-    .lower(&[Argument::Float(0.0)])
-    .unwrap();
+    let program = schedule(&target, 0.0);
+    let compiled_eliminated = schedule(&eliminated_target, 0.0);
     let result = simulate(
         &compiled_eliminated,
         &SimOptions {
