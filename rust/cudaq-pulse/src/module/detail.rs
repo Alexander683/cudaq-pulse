@@ -36,6 +36,7 @@ impl Detail {
     /// Lines served by this detail's controller, with their global indices and
     /// shot-start frequencies when known. A whole-program detail enumerates
     /// every acquired line.
+    #[doc = include_str!("../python_links/Detail/controller_lines.md")]
     pub fn controller_lines(&self) -> impl Iterator<Item = (usize, &DetailLine, Option<f64>)> {
         self.lines.iter().enumerate().filter_map(|(index, line)| {
             let frequency = match &self.selected_lines {
@@ -271,6 +272,7 @@ pub struct ToneChange {
     #[doc = include_str!("../python_links/ToneChange/value.md")]
     pub value: Option<usize>,
     /// Tone frequency after the change in hertz, when known.
+    #[doc = include_str!("../python_links/ToneChange/frequency_hz.md")]
     pub frequency_hz: Option<f64>,
     /// Tone phase after the change in radians, when known.
     #[doc = include_str!("../python_links/ToneChange/phase_rad.md")]
@@ -279,6 +281,7 @@ pub struct ToneChange {
     #[doc = include_str!("../python_links/ToneChange/iteration.md")]
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
+    #[doc = include_str!("../python_links/ToneChange/conditions.md")]
     pub conditions: Vec<DetailCondition>,
 }
 
