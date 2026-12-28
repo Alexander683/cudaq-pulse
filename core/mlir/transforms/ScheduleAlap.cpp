@@ -2329,6 +2329,8 @@ public:
       variableName = mlir::StringAttr::get(context, "classical.variable");
       holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
     }
+    if (classical)
+      blockingName = mlir::StringAttr::get(context, "classical.blocking");
     auto count = static_cast<size_t>(isolated() ? lanesPer->count : 1);
     floors.assign(count, 0);
     ends.assign(count, 0);
@@ -10334,19 +10336,21 @@ private:
 
   void forwardWait(classical::WaitOp wait) {
     int64_t t = timelineOf(wait);
-    int64_t start =
-        std::max({ready(wait.getFuture()), floorOf(t), armFloorOf(kAnyOwner)});
+    const int64_t arrival = ready(wait.getFuture());
+    const bool blocking =
+        static_cast<bool>(wait->getDiscardableAttr(blockingName));
+    int64_t start = std::max({arrival, floorOf(t), armFloorOf(kAnyOwner)});
     // A blocking wait is a barrier: every line of its timeline is done
     // before it, and its answer has arrived: classical.late_cycles after it
     // was due where bind_call bound it as late.
-    if (wait->hasAttr("classical.blocking"))
-      start = std::max({start, endOf(t),
-                        ready(wait.getFuture()) +
-                            classical::intAttr(wait, "classical.late_cycles")});
+    if (blocking)
+      start = std::max(
+          {start, endOf(t),
+           arrival + classical::intAttr(wait, "classical.late_cycles")});
     record(wait, start);
     for (mlir::Value value : wait.getValues())
       readyAt[value] = start;
-    if (wait->hasAttr("classical.blocking")) {
+    if (blocking) {
       floors[t] = std::max(floors[t], start);
       if constexpr (Gridded)
         if (controllers.count() > 1)
@@ -13648,10 +13652,12 @@ private:
 
   void backwardWait(classical::WaitOp wait) {
     int64_t t = timelineOf(wait);
+    const bool blocking =
+        static_cast<bool>(wait->getDiscardableAttr(blockingName));
     int64_t start = kNever;
     for (mlir::Value value : wait.getValues())
       start = std::min(start, late(value));
-    if (start == kNever || wait->hasAttr("classical.blocking")) {
+    if (start == kNever || blocking) {
       start = forwardStartOf(wait);
       pinned.insert(wait);
     }
@@ -13674,7 +13680,7 @@ private:
     record(wait, start);
     armStart = std::min(armStart, start);
     bound(wait.getFuture(), start);
-    if (wait->hasAttr("classical.blocking")) {
+    if (blocking) {
       ceilings[t] = std::min(ceilings[t], start);
       if constexpr (Gridded)
         if (!earliestAfter.empty())
@@ -15399,8 +15405,8 @@ private:
   llvm::SmallVector<llvm::SmallVector<int64_t> *, 2> marginWatch;
   /// carriedEndsKnown, by loop.
   llvm::DenseMap<mlir::Operation *, bool> endsKnown;
-  /// The names variableWait and heldFor read.
-  mlir::StringAttr variableName, holdName;
+  /// The names read while timing variable waits, holds and classical waits.
+  mlir::StringAttr variableName, holdName, blockingName;
   void noteMargin(int64_t margin) {
     for (auto *margins : marginWatch)
       margins->push_back(margin);
