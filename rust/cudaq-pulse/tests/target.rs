@@ -176,6 +176,80 @@ fn drive_bounds_match_python_on_controllers_and_drive_lines() {
 }
 
 #[test]
+fn controller_timing_fields_are_validated_at_target_load() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/target_controller_timing.json"
+    ))
+    .unwrap();
+    let mut original: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/controller-resources.target.json"
+    ))
+    .unwrap();
+    let path = "/control_system/controllers/0";
+    let row = original.pointer_mut(path).unwrap();
+    for (key, value) in fixture["exported"].as_object().unwrap() {
+        row[key] = value.clone();
+    }
+    for (key, value) in fixture["settings"].as_object().unwrap() {
+        row["limits"][key] = value.clone();
+    }
+    parse(&original).unwrap();
+
+    let mut legacy = original.clone();
+    let legacy_row = legacy.pointer_mut(path).unwrap().as_object_mut().unwrap();
+    for key in fixture["exported"].as_object().unwrap().keys() {
+        legacy_row.remove(key);
+    }
+    legacy_row
+        .get_mut("limits")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("cycles_per_timestep");
+    parse(&legacy).unwrap();
+
+    let mut wide_ratio = original.clone();
+    wide_ratio.pointer_mut(path).unwrap()["clock_ratio"] =
+        serde_json::from_str("[1,18446744073709551616]").unwrap();
+    parse(&wide_ratio).unwrap();
+
+    let rejected = |parts: &str, value: &Value| {
+        let mut document = original.clone();
+        *document.pointer_mut(&format!("{path}{parts}")).unwrap() = value.clone();
+        let field = parts.rsplit('/').next().unwrap();
+        let error = parse(&document).unwrap_err();
+        assert!(
+            matches!(&error, TargetError::Invalid(message)
+                if message.contains("control_system.controllers[0]") && message.contains(field)),
+            "{parts} = {value}: {error}"
+        );
+    };
+    for (key, cases) in fixture["physical"].as_object().unwrap() {
+        for value in cases["invalid"].as_array().unwrap() {
+            rejected(&format!("/limits/{key}"), value);
+        }
+        for value in cases["valid"].as_array().unwrap() {
+            let mut document = original.clone();
+            document.pointer_mut(path).unwrap()["limits"][key] = value.clone();
+            assert!(parse(&document).is_ok(), "{key} = {value}");
+        }
+    }
+    for value in fixture["physical"]["cycles_per_timestep"]["invalid"]
+        .as_array()
+        .unwrap()
+    {
+        rejected("/grid_cycles", value);
+    }
+    for key in ["clock_ratio", "sample_rate", "samples_per_controller_cycle"] {
+        for value in fixture["invalid_ratios"].as_array().unwrap() {
+            rejected(&format!("/{key}"), value);
+        }
+    }
+    rejected("/limits", &json!([]));
+    rejected("", &json!(false));
+}
+
+#[test]
 fn canonical_json_uses_python_number_spelling_and_ascii_escapes() {
     let mut contents: Value = serde_json::from_str(LATTICE).unwrap();
     contents["calibration_definitions"]["µ 😀"] = json!("\n\u{7f}");

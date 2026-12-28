@@ -60,6 +60,22 @@ def test_target_drive_bounds_match_python_constructors(is_line):
                 construct(**{field: value})
 
 
+@pytest.mark.level0
+def test_target_controller_timing_rejects_invalid_physical_values():
+    path = Path(__file__).with_name("fixtures") / "target_controller_timing.json"
+    fixture = json.loads(path.read_bytes())
+    system = pulse.quantum_system("transmon_surface17")
+    for field, cases in fixture["physical"].items():
+        for value in cases["valid"]:
+            pulse.Controller(**{field: value})
+        for value in cases["invalid"]:
+            with pytest.raises((pulse.InvalidTypeError, pulse.InvalidValueError)):
+                pulse.Controller(**{field: value})
+    controller = pulse.Controller(**fixture["settings"])
+    row = export(system, controller)["control_system"]["controllers"][0]
+    assert {key: row[key] for key in fixture["exported"]} == fixture["exported"]
+
+
 def _compare_derived_rows(actual, expected):
     assert len(actual) == len(expected)
     for value, saved in zip(actual, expected, strict=True):

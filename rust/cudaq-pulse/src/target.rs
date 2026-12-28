@@ -1440,6 +1440,63 @@ fn float_lexeme(number: &Number) -> bool {
     number.as_str().contains(['.', 'e', 'E'])
 }
 
+fn positive_target_integer(value: &Value) -> bool {
+    // Python's clock and sampling ratios are exact integers. Whether a
+    // particular ratio fits the native scheduler is checked when it is used.
+    value.as_number().is_some_and(|number| {
+        !float_lexeme(number) && !number.as_str().starts_with('-') && number.as_str() != "0"
+    })
+}
+
+fn validate_controller_timing(row: &Value, path: fmt::Arguments<'_>) -> Result<(), TargetError> {
+    if !row.is_object() {
+        return Err(invalid(format!("{path} must be an object")));
+    }
+    if let Some(grid) = row.get("grid_cycles")
+        && !positive_target_integer(grid)
+    {
+        return Err(invalid(format!(
+            "{path}.grid_cycles must be a positive integer"
+        )));
+    }
+    for key in ["clock_ratio", "sample_rate", "samples_per_controller_cycle"] {
+        if let Some(ratio) = row.get(key)
+            && !ratio
+                .as_array()
+                .is_some_and(|parts| parts.len() == 2 && parts.iter().all(positive_target_integer))
+        {
+            return Err(invalid(format!(
+                "{path}.{key} must be a ratio of two positive integers"
+            )));
+        }
+    }
+    if let Some(limits) = row.get("limits") {
+        if !limits.is_object() {
+            return Err(invalid(format!("{path}.limits must be an object")));
+        }
+        for key in ["clock_ghz", "sample_rate_ghz"] {
+            let setting = &limits[key];
+            if !setting.is_null()
+                && !setting
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && value > 0.0)
+            {
+                return Err(invalid(format!(
+                    "{path}.limits.{key} must be finite and positive"
+                )));
+            }
+        }
+        if let Some(timestep) = limits.get("cycles_per_timestep")
+            && !positive_target_integer(timestep)
+        {
+            return Err(invalid(format!(
+                "{path}.limits.cycles_per_timestep must be a positive integer"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_drive_bounds(fields: &Value, path: impl fmt::Display) -> Result<(), TargetError> {
     for (key, allows_zero) in [
         ("max_slew_per_ns", false),
@@ -1530,6 +1587,10 @@ fn validate_document(document: &Value) -> Result<(), TargetError> {
         }
     }
     for (controller, row) in controllers.iter().enumerate() {
+        validate_controller_timing(
+            row,
+            format_args!("control_system.controllers[{controller}]"),
+        )?;
         let limits = &row["limits"];
         validate_drive_bounds(
             limits,
