@@ -27,6 +27,7 @@ pub struct LocatedProblem<'a> {
     #[doc = include_str!("../python_links/system/LocatedProblem/column.md")]
     pub column: usize,
     /// The trimmed source text of the line as it was read.
+    #[doc = include_str!("../python_links/system/LocatedProblem/source.md")]
     pub source: &'a str,
 }
 

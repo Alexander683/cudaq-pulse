@@ -1551,6 +1551,9 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::system::LocatedProblem| {
         let _ = &record.line;
     };
+    let _ = |record: &cudaq_pulse::system::LocatedProblem| {
+        let _ = &record.source;
+    };
     let _ = |record: &cudaq_pulse::system::PhysicalQudit| {
         let _ = &record.anharmonicity_hz;
     };
