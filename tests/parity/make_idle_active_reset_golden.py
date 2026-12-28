@@ -17,12 +17,18 @@ SCALE = math.pi / 4.0
 
 
 @pulse.kernel
-def host(a, b, span: int):
+def host(a, b, span: int, sync_readout_inside: bool):
     da, db, ra = get_drive_line(a), get_drive_line(b), get_readout_line(a)
     drive(da, square(40, 0.1))
     drive(db, square(40, 0.1))
     sync(da, db, ra)
-    drive(db, square(span, 0.01))
+    if sync_readout_inside:
+        first = span // 2
+        drive(db, square(first, 0.01))
+        sync(db, ra)
+        drive(db, square(span - first, 0.01))
+    else:
+        drive(db, square(span, 0.01))
     sync(da, db, ra)
     drive(da, square(40, 0.05))
     sync(da, ra)
@@ -39,7 +45,7 @@ def reset(a, _window):
         drive(d, square(40, 0.2))
 
 
-def _lower_with_diagnostic(replacing, qudits, span, diagnostic):
+def _lower_with_diagnostic(replacing, qudits, span, sync_readout_inside, diagnostic):
     # The frontend catches these diagnostics before returning its window report.
     caught = None
 
@@ -52,7 +58,7 @@ def _lower_with_diagnostic(replacing, qudits, span, diagnostic):
     previous = sys.gettrace()
     sys.settrace(trace)
     try:
-        program = replacing.lower(*qudits, span)
+        program = replacing.lower(*qudits, span, sync_readout_inside)
     finally:
         sys.settrace(previous)
     assert caught is not None, f"the {span}-cycle window must exercise {diagnostic.__name__}"
@@ -68,6 +74,17 @@ def _window(window, diagnostic):
         "result": window.result,
         "diagnostic": type(diagnostic).__name__,
     }
+
+
+def _left_alone_window(compiled, replacing, qudits, span, *, sync_readout_inside):
+    program, diagnostic = _lower_with_diagnostic(
+        replacing, qudits, span, sync_readout_inside, LeftAloneError
+    )
+    (window,) = program.idle_windows
+    assert diagnostic.windows == {(window.qudit, window.start, window.end): window.result}
+    plain = compiled.lower(*qudits, span, sync_readout_inside)
+    assert list(program.schedule) == list(plain.schedule)
+    return _window(window, diagnostic)
 
 
 def fixture():
@@ -89,19 +106,17 @@ def fixture():
     compiled = pulse.compile(host, quantum_system=system, schedule="asap")
     rule = pulse.IdleReplacement(reset, threshold=100, align="start", qudits=[system.qudits[0]])
     replacing = compiled.replace_idle(rule)
-    program, reading = _lower_with_diagnostic(replacing, system.qudits, 2000, NotPlainError)
-    short, left_alone = _lower_with_diagnostic(replacing, system.qudits, 120, LeftAloneError)
+    program, reading = _lower_with_diagnostic(replacing, system.qudits, 2000, False, NotPlainError)
     (filled_window,) = program.idle_windows
-    (short_window,) = short.idle_windows
-    assert left_alone.windows == {
-        (short_window.qudit, short_window.start, short_window.end): short_window.result,
-    }
-    assert list(short.schedule) == list(compiled.lower(*system.qudits, 120).schedule)
-
     result = pulse.simulate(program, dt_ns=0.25)
     return {
         "filled_window": _window(filled_window, reading),
-        "short_window": _window(short_window, left_alone),
+        "short_window": _left_alone_window(
+            compiled, replacing, system.qudits, 120, sync_readout_inside=False
+        ),
+        "busy_readout_window": _left_alone_window(
+            compiled, replacing, system.qudits, 2000, sync_readout_inside=True
+        ),
         "pulses": sorted(
             (e.kind, e.qudit, e.start, e.end)
             for e in program.schedule

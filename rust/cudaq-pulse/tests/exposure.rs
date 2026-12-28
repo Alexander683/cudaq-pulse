@@ -14,7 +14,7 @@ use cudaq_pulse::{
 use serde::Deserialize;
 
 #[kernel]
-fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
+fn reset_host(idle: i64, hold_readout: bool, sync_readout_inside: bool) -> BuildResult<()> {
     let q = qudit(0)?;
     let mut d = drive_line(&q)?;
     let mut busy = drive_line(&qudit(1)?)?;
@@ -23,7 +23,14 @@ fn reset_host(idle: i64, hold_readout: bool) -> BuildResult<()> {
     if hold_readout {
         let mut probe = readout_line(&q)?;
         sync(&mut d, &mut busy, &mut probe)?;
-        drive(&mut busy, square(idle, 0.01)?)?;
+        if sync_readout_inside {
+            let first = idle / 2;
+            drive(&mut busy, square(first, 0.01)?)?;
+            sync(&mut busy, &mut probe)?;
+            drive(&mut busy, square(idle - first, 0.01)?)?;
+        } else {
+            drive(&mut busy, square(idle, 0.01)?)?;
+        }
         sync(&mut d, &mut busy, &mut probe)?;
         drive(&mut d, square(40, 0.05)?)?;
         sync(&mut d, &mut probe)?;
@@ -55,6 +62,7 @@ fn active_reset(carrier: i64, _duration: i64) -> BuildResult<()> {
 struct ActiveResetReference {
     filled_window: ActiveResetWindow,
     short_window: ActiveResetWindow,
+    busy_readout_window: ActiveResetWindow,
     pulses: Vec<(String, i64, i64, i64)>,
     branches: Vec<(Vec<i64>, f64)>,
 }
@@ -91,7 +99,7 @@ fn active_reset_idle_fill_matches_python_schedule_and_outcomes() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    let kernel = reset_host(&target, 2000, true).unwrap();
+    let kernel = reset_host(&target, 2000, true, false).unwrap();
     let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
     let outcome = plain
         .replace_idle(
@@ -190,11 +198,24 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
         schedule: Schedule::Asap,
         ..Default::default()
     };
-    for (span, held, status) in [
-        (120, true, IdleWindowStatus::ReadoutDoesNotFit),
-        (2000, false, IdleWindowStatus::ReadoutUnavailable),
+    for (span, held, sync_inside, status, reference) in [
+        (
+            120,
+            true,
+            false,
+            IdleWindowStatus::ReadoutDoesNotFit,
+            Some(&expected.short_window),
+        ),
+        (
+            2000,
+            true,
+            true,
+            IdleWindowStatus::ReadoutUnavailable,
+            Some(&expected.busy_readout_window),
+        ),
+        (2000, false, false, IdleWindowStatus::ReadoutUnavailable, None),
     ] {
-        let kernel = reset_host(&target, span, held).unwrap();
+        let kernel = reset_host(&target, span, held, sync_inside).unwrap();
         let plain = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
         let outcome = plain
             .replace_idle(
@@ -211,8 +232,8 @@ fn active_reset_leaves_short_windows_and_unavailable_readout_lines_alone() {
         let [window] = outcome.windows.as_slice() else {
             panic!("expected one unfilled idle window");
         };
-        if status == IdleWindowStatus::ReadoutDoesNotFit {
-            expected.short_window.assert_matches(window);
+        if let Some(reference) = reference {
+            reference.assert_matches(window);
         }
         assert_eq!(window.status, status);
         assert_eq!(window.fill_start_cycles, None);
