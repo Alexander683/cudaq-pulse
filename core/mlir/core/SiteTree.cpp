@@ -125,14 +125,16 @@ private:
           mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                     pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
         auto node = timed(op);
-        if (played || wait)
-          node.line = indexOf(op.getOperand(0));
-        if (mlir::isa<pulse::DriveOp>(op) &&
-            mlir::isa<pulse::CouplingLineType>(op.getOperand(0).getType())) {
-          auto *root = trace(op.getOperand(0));
-          if (mlir::isa_and_nonnull<pulse::GetCouplingLineOp>(root))
-            llvm::append_range(node.operands,
-                               pulse::coupled::couplingQudits(root));
+        if (played || wait) {
+          mlir::Value line = op.getOperand(0);
+          node.line = indexOf(line);
+          if (played && mlir::isa<pulse::CouplingLineType>(line.getType()) &&
+              mlir::isa<pulse::DriveOp>(op)) {
+            auto *root = trace(line);
+            if (mlir::isa_and_nonnull<pulse::GetCouplingLineOp>(root))
+              llvm::append_range(node.operands,
+                                 pulse::coupled::couplingQudits(root));
+          }
         }
         if (!wait)
           node.tone = indexOf(op.getOperand(played ? 2 : 0));
