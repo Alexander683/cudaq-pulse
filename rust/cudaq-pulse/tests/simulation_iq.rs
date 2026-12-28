@@ -241,11 +241,25 @@ struct ByLevel {
 
 #[test]
 fn two_level_relaxation_matches_python_readout_models() {
+    use cudaq_pulse::{ReadoutMode, system::QuantumSystem};
+
     let reference: RelaxationReference =
         serde_json::from_str(include_str!("../../../tests/parity/relaxing_iq.json")).unwrap();
-    let target = Target::from_json(include_bytes!(
-        "../../../docs/rust/targets/transmon_surface17.json"
-    ))
+    let target = QuantumSystem::from_dict(&serde_json::json!({
+        "name": "relaxing-iq-demo",
+        "clock_ghz": 2.0,
+        "model": {"kind": "transmon"},
+        "qudits": [{
+            "index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -200e6,
+            "t1_us": 0.15, "t2_star_us": 0.0,
+            "readout": {
+                "kind": "dispersive", "dispersive_shift_hz": -2e6,
+                "linewidth_hz": 6.3e6, "photons_at_unit_amplitude": 1600.0
+            }
+        }]
+    }))
+    .unwrap()
+    .target()
     .unwrap();
     #[kernel]
     fn relaxing_readout() -> BuildResult<()> {
@@ -280,15 +294,15 @@ fn two_level_relaxation_matches_python_readout_models() {
         efficiency: 0.5,
     };
     for case in reference.cases {
-        let during_window = match case.readout_model.as_str() {
-            "model" => false,
-            "model_with_decay" => true,
+        let readout = match case.readout_model.as_str() {
+            "model" => ReadoutMode::Model,
+            "model_with_decay" => ReadoutMode::ModelWithDecay,
             other => panic!("unexpected Python model {other}"),
         };
         let relaxation = Some(IqRelaxation {
             t1_ns: 150.0,
             thermal_population: 0.0,
-            during_window,
+            during_window: readout == ReadoutMode::ModelWithDecay,
         });
         let iq = resonator
             .sample_window(
@@ -306,14 +320,7 @@ fn two_level_relaxation_matches_python_readout_models() {
             &program,
             &SimOptions {
                 iq: true,
-                iq_callbacks: &[IqCallbackModel {
-                    qudit: 0,
-                    resonator,
-                    receiver: IqReceiver {
-                        relaxation,
-                        ..Default::default()
-                    },
-                }],
+                readout,
                 ..options
             },
         )
