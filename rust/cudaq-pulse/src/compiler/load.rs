@@ -223,7 +223,7 @@ fn load_program(
                 options
                     .values
                     .iter()
-                    .map(|(name, value)| (name.to_string(), OwnedValue::from(*value)))
+                    .map(|(name, value)| (Arc::from(*name), OwnedValue::from(*value)))
                     .collect(),
             ),
             definitions: BTreeMap::new(),
@@ -506,7 +506,7 @@ impl ParsedLoad {
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
     parsed: Arc<ParsedLoad>,
-    values: Arc<BTreeMap<String, OwnedValue>>,
+    values: Arc<BTreeMap<Arc<str>, OwnedValue>>,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
 }
@@ -518,7 +518,7 @@ impl LoadedRequest {
         let values = self
             .values
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_load_value()))
+            .map(|(name, value)| (name.as_ref(), value.as_load_value()))
             .collect::<Vec<_>>();
         let latencies = config
             .latencies
