@@ -4,7 +4,10 @@
 use cudaq_pulse::{
     BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileError, CompileOptions,
     Error, ErrorCode, ErrorKind, Scheduled, Target, classical_cost, compile,
-    controller::{FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles, OperationObservations},
+    controller::{
+        ControllerUsage, FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles,
+        OperationObservations, Processor,
+    },
     kernel,
 };
 use serde_json::{Value, json};
@@ -14,6 +17,24 @@ fn fixture() -> Value {
         "../../../tests/parity/controller_function_cost.json"
     ))
     .unwrap()
+}
+
+fn assert_usage_records(usage: &ControllerUsage, expected: &Value) {
+    let controllers: Vec<_> = usage.controllers().collect();
+    let expected = expected.as_array().unwrap();
+    assert_eq!(controllers.len(), expected.len());
+    for (controller, expected) in controllers.iter().zip(expected) {
+        let processors = expected["processors"].as_array().unwrap();
+        assert_eq!(controller.processors.len(), processors.len());
+        for (processor, expected) in controller.processors.iter().zip(processors) {
+            assert_eq!(
+                processor.processor_configuration().unwrap().as_dict(),
+                expected["configuration"]
+            );
+            assert_eq!(processor.to_string(), expected["display"]);
+        }
+        assert_eq!(controller.to_string(), expected["display"]);
+    }
 }
 
 fn profile(row: &Value) -> FunctionCost {
@@ -127,6 +148,13 @@ fn checked_lowering_reports_classical_costs_in_python_order() {
             let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
             let ordinary = compiled.lower_placed(&[], carriers).unwrap();
             let usage = ordinary.controller_usage_with_costs(&[], &costs).unwrap();
+            assert_eq!(
+                usage.processors[0]
+                    .processor_configuration()
+                    .unwrap()
+                    .as_dict(),
+                case["processor_configuration"]
+            );
             let lower = |costs: &[FunctionCost]| {
                 if placed {
                     compiled.lower_placed_with_controller_costs(&[], carriers, costs)
@@ -144,8 +172,28 @@ fn checked_lowering_reports_classical_costs_in_python_order() {
             } else {
                 let error = result.unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-                assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
+                let expected = &case["diagnostic"];
+                assert_eq!(expected["kind"], "ControllerLimitError");
+                assert_eq!(error.to_string(), expected["exact_message"]);
+                assert_eq!(
+                    error.error_code().map(ErrorCode::as_str),
+                    expected["code"].as_str()
+                );
+                assert_eq!(error.location().is_none(), expected["location"].is_null());
                 assert_eq!(error.controller_usage(), Some(&usage));
+                let exceeded = error.controller_usage().unwrap().limits_exceeded().unwrap();
+                let expected = expected["exceeded"].as_array().unwrap();
+                assert_eq!(exceeded.len(), expected.len());
+                for (row, reference) in exceeded.iter().zip(expected) {
+                    assert_eq!(row.location, reference["where"]);
+                    assert_eq!(row.limit, reference["limit"]);
+                    assert_eq!(Some(row.value), reference["value"].as_f64());
+                    assert_eq!(Some(row.most), reference["bound"].as_f64());
+                    assert_eq!(row.unit, reference["unit"]);
+                    assert_eq!(reference["count"], 1);
+                    assert!(reference["line"].is_null());
+                    assert!(reference["cycle"].is_null());
+                }
                 let CompileError::ControllerUsageLimit { violations, .. } = error else {
                     panic!("expected a structured controller-limit error");
                 };
@@ -257,6 +305,7 @@ fn mixed_controller_diagnostics_match_python_report_order() {
         })
         .collect::<Vec<_>>();
     assert_eq!(json!(controllers), case["controllers"]);
+    assert_usage_records(&usage, &case["usage_records"]);
     assert_eq!(usage.to_string(), case["display"]);
     assert_eq!(json!(usage.violations().unwrap()), case["violations"]);
     assert!(!usage.within_limits().unwrap());
@@ -334,6 +383,68 @@ fn static_function_cost_matches_python_for_rolled_and_unrolled_processors() {
             .unwrap()
     );
     assert!(!dynamic.violations.is_empty());
+}
+
+#[test]
+fn standalone_processor_usage_matches_python_with_and_without_clock() {
+    let reference = fixture();
+    for case in reference["cases"].as_object().unwrap().values() {
+        let control = &case["control_system"];
+        let settings = &control["controllers"][0]["limits"]["processors"][0];
+        let processor = Processor::from_dict(settings).unwrap();
+        let mut expected = case["cost"].clone();
+        let link = control["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["name"] == expected["link"])
+            .unwrap();
+        // The declaration carries the ID that resolves Python's named link.
+        expected["link"] = link["id"].clone();
+        let mut function = declaration("accumulate", 240.0);
+        function.link = serde_json::from_value(expected["link"].clone()).unwrap();
+        assert_standalone_usage(&processor, &function, &case["profile"], &expected);
+    }
+
+    let case = &reference["standalone_without_clock"];
+    let processor = Processor::from_dict(&case["processor"]).unwrap();
+    let mut function = declaration("has_signal", 85.0);
+    function.link = 9;
+    function.results = vec![ClassicalType::Bits(1)];
+    assert_standalone_usage(&processor, &function, &case["profile"], &case["cost"]);
+    let mismatched = profile(&reference["cases"]["rolled"]["profile"]);
+    assert!(matches!(
+        processor.usage(&function, mismatched),
+        Err(Error::UnsupportedControllerReport(_))
+    ));
+}
+
+fn assert_standalone_usage(
+    processor: &Processor,
+    function: &ClassicalFunction,
+    cost: &Value,
+    expected: &Value,
+) {
+    let cost = profile(cost);
+    let usage = processor.usage(function, cost.clone()).unwrap();
+    assert_eq!(usage.cost, cost);
+    assert_eq!(
+        json!({
+            "function": usage.function,
+            "link": usage.link,
+            "op_count": usage.op_count,
+            "unrolled": usage.unrolled,
+            "state_bytes": usage.state_bytes,
+            "request_bytes": usage.request_bytes,
+            "answer_bytes": usage.answer_bytes,
+            "compute_cycles": usage.compute_cycles,
+            "compute_ns": usage.compute_ns,
+            "max_latency_ns": usage.max_latency_ns,
+            "calls_per_shot": usage.calls_per_shot(),
+            "slack_ns": usage.slack_ns(),
+        }),
+        *expected
+    );
 }
 
 #[test]

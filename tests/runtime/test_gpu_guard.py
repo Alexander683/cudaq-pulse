@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import ctypes
+import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import cudaq_pulse as pulse
 import pytest
@@ -18,6 +21,12 @@ compiler_only = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope="module")
+def frontend_diagnostics():
+    fixture = Path(__file__).parents[1] / "parity/fixtures/frontend_diagnostics.json"
+    return json.loads(fixture.read_bytes())
+
+
 @pytest.fixture(autouse=True)
 def _fresh_guard(monkeypatch):
     monkeypatch.delenv("CUDM_RUNTIME_LIB", raising=False)
@@ -31,10 +40,22 @@ def test_error_classes_are_distinct():
         assert all(not issubclass(error, other) for other in errors if other is not error)
 
 
+def _assert_runtime_metadata(error, expected):
+    assert getattr(error, "code", None) == expected["code"]
+    assert error.location is expected["location"]
+    assert [
+        {"message": problem.message, "fix": problem.fix} for problem in error.problems
+    ] == expected["problems"]
+
+
 @compiler_only
-def test_compiler_only_build_reports_missing_gpu_support():
-    with pytest.raises(gpu.GpuSupportNotBuiltError, match=r"cudaq-pulse\[cu12\].*\[cu13\]"):
+def test_compiler_only_build_reports_missing_gpu_support(frontend_diagnostics):
+    expected = frontend_diagnostics["gpu_support_not_built"]
+    with pytest.raises(gpu.GpuSupportNotBuiltError) as caught:
         gpu.require_gpu_runtime()
+    assert type(caught.value).__name__ == expected["kind"]
+    assert str(caught.value) == expected["exact_message"]
+    _assert_runtime_metadata(caught.value, expected)
 
 
 @compiler_only
@@ -63,6 +84,16 @@ def test_override_pointing_nowhere_is_a_load_error(monkeypatch, tmp_path):
         gpu.require_gpu_runtime()
 
 
+def test_invalid_runtime_override_display_matches_oracle(monkeypatch, frontend_diagnostics):
+    for case in frontend_diagnostics["gpu_runtime_invalid_overrides"]:
+        monkeypatch.setenv("CUDM_RUNTIME_LIB", case["path"])
+        with pytest.raises(gpu.GpuRuntimeLoadError) as caught:
+            gpu.require_gpu_runtime()
+        assert type(caught.value).__name__ == case["kind"]
+        assert str(caught.value) == case["exact_message"]
+        _assert_runtime_metadata(caught.value, case)
+
+
 def test_unloadable_library_is_a_load_error(monkeypatch, tmp_path):
     bogus = tmp_path / "libcudm-runtime.so"
     bogus.write_bytes(b"not a shared library")
@@ -70,6 +101,28 @@ def test_unloadable_library_is_a_load_error(monkeypatch, tmp_path):
     with pytest.raises(gpu.GpuRuntimeLoadError) as info:
         gpu.require_gpu_runtime()
     assert isinstance(info.value.__cause__, OSError)
+
+
+@pytest.mark.parametrize(("count", "status"), [(0, 0), (1, 0), (0, 35)])
+def test_runtime_device_count_without_cuda(tmp_path, count, status, frontend_diagnostics):
+    def get_count(output):
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_int)).contents.value = count
+        return status
+
+    runtime = SimpleNamespace(
+        cudaGetDeviceCount=get_count, cudaGetErrorString=lambda _code: b"mock CUDA failure"
+    )
+    path = tmp_path / "libcudm-runtime.so"
+    if count:
+        assert gpu._device_count(runtime, path) == count
+    else:
+        cases = frontend_diagnostics["gpu_device_unavailable"]
+        expected = next(case for case in cases if case["status"] == status)
+        with pytest.raises(gpu.GpuDeviceUnavailableError) as caught:
+            gpu._device_count(runtime, path)
+        assert type(caught.value).__name__ == expected["kind"]
+        assert str(caught.value) == expected["message_template"].format(path=path)
+        _assert_runtime_metadata(caught.value, expected)
 
 
 def _fake_site(root, relatives):
