@@ -79,8 +79,8 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
       setRecipes(listed);
       setSelection({ key: selectionKey, experiment, run });
       if (experiment) setWorkspaceRecipe(experiment.path);
-      if (candidate && !selected) setError(`Experiment unavailable: ${candidate}.`);
-      else if (requestedRun && (!explicitRun || explicitRun.recipe_path !== candidate)) setError("The requested run belongs to another experiment or workspace.");
+      if (candidate && !selected) setError(`Experiment unavailable: ${candidate}. Choose another experiment.`);
+      else if (requestedRun && (!explicitRun || explicitRun.recipe_path !== candidate)) setError("This run was recorded for another experiment or workspace. Open it from Run, or choose one of this experiment’s runs.");
     }
     void load().catch(reason => {
       if (current) {

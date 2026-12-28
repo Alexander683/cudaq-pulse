@@ -313,7 +313,7 @@ export default function ControlWiringCanvas({
         </select>
       </Field>
       <button type="button" className={controlButton} draggable={!busy} onDragStart={startDrag} onClick={() => addPart(kind)}
-        title="Click to add, or drag onto the wiring canvas">+ Add control unit</button>
+        title="Click to add, or drag onto the wiring canvas"><span aria-hidden="true">+ </span>Add control unit</button>
       <Field label="Physical carrier" className="w-[7rem]">
         <input className={controlInput} value={newCarrier} inputMode="numeric" placeholder={String(carriers[0] ?? 0)}
           onChange={event => setNewCarrier(event.target.value)} />
@@ -322,7 +322,7 @@ export default function ControlWiringCanvas({
         setExtraCarriers(previous => [...previous, addedCarrier]);
         setNewCarrier("");
         setFitRequest(request => request + 1);
-      }}>+ Add carrier</button>
+      }}><span aria-hidden="true">+ </span>Add carrier</button>
       <button type="button" className={controlButton} aria-pressed={showParts} onClick={() => {
         setShowParts(previous => !previous);
         setFitRequest(request => request + 1);

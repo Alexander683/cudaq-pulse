@@ -64,7 +64,7 @@ it("blocks execution for a missing explicit recipe and lets the user pick a vali
   expect(screen.queryByRole("button", { name: "Compile" })).not.toBeInTheDocument();
   expect(rpc).not.toHaveBeenCalledWith("read_recipe", { path: recipe.path });
 
-  fireEvent.change(screen.getByRole("combobox", { name: "Recipe to execute" }), { target: { value: recipe.path } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Experiment" }), { target: { value: recipe.path } });
   expect(await screen.findByRole("button", { name: "Run experiment" })).toBeEnabled();
   expect(rpc).toHaveBeenCalledWith("read_recipe", { path: recipe.path });
   const diagnostic = await screen.findByRole("alert");
@@ -93,16 +93,16 @@ it("keeps a pinned inspection and the working recipe independent in Run", async 
     <button type="button" onClick={() => selectRun(prior.id)}>Inspect earlier run</button>
   </>} />);
 
-  const picker = await screen.findByRole("combobox", { name: "Recipe to execute" });
+  const picker = await screen.findByRole("combobox", { name: "Experiment" });
   expect(picker).toHaveValue(earlier.path);
   expect(screen.getByText(earlier.recipe.name, { selector: "p" })).toBeInTheDocument();
   fireEvent.change(picker, { target: { value: recipe.path } });
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Recipe to execute" })).toHaveValue(recipe.path));
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Experiment" })).toHaveValue(recipe.path));
   expect(screen.getByText(earlier.recipe.name, { selector: "p" })).toBeInTheDocument();
   expect(screen.queryByText(prior.error!)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Inspect earlier run" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Run experiment" })).toBeEnabled());
-  expect(screen.getByRole("combobox", { name: "Recipe to execute" })).toHaveValue(recipe.path);
+  expect(screen.getByRole("combobox", { name: "Experiment" })).toHaveValue(recipe.path);
 });
 
 it("offers Compile for a motion capture and disables Run", async () => {

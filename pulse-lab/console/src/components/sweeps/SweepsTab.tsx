@@ -256,9 +256,9 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
   }
 
   const picker = (
-    <label className="grid min-w-0 gap-1 text-xs text-[var(--muted)]">{mergedRun ? "Recipe to execute" : "Experiment recipe"}
+    <label className="grid min-w-0 gap-1 text-xs text-[var(--muted)]">Experiment
       <select className={input + " text-[var(--text)]"} value={record?.path ?? ""} disabled={busy} onChange={event => chooseRecipe(event.target.value)}>
-        {!record && <option value="">{busy ? "Loading…" : "Select a recipe"}</option>}
+        {!record && <option value="">{busy ? "Loading…" : "Select an experiment"}</option>}
         {recipes.map(recipe => <option key={recipe.path} value={recipe.path}>{recipe.name}</option>)}
       </select>
     </label>
@@ -296,7 +296,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
           ) : <Panel title="Project experiments" actions={!busy && !recipes.length && <Link className="text-xs text-[var(--accent)]" to="/">Open Compiler</Link>}>
             <div className="space-y-2">
               {!beforeBuilder && recipes.length > 0 && picker}
-              <p role={!busy && error ? "alert" : "status"} className="break-words text-xs text-[var(--muted)]">{busy ? "Loading experiment recipes…" : error ?? (run ? "The recorded recipe is no longer in this workspace." : "Register an experiment in Compiler to run it here.")}</p>
+              <p role={!busy && error ? "alert" : "status"} className="break-words text-xs text-[var(--muted)]">{busy ? "Loading experiments…" : error ?? (run ? "The recorded experiment is no longer in this workspace." : "Register an experiment in Compiler to run it here.")}</p>
             </div>
           </Panel>}
         </section>
@@ -322,7 +322,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
 
       {!experimentMode && (
         <section id="templates" className={part}>
-          <SectionHeader label="Experiments" title="Saved sweep recipes" />
+          <SectionHeader label="Experiments" title="Saved in this workspace" />
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {recipes.map(recipe => (
               <button type="button" key={recipe.path} disabled={busy} aria-pressed={recipe.path === record?.path}
@@ -337,7 +337,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
       )}
 
       {!renderInspection && <section id={experimentMode ? "diagnostics" : "program"} className={part}>
-        <SectionHeader label="Measurement Program" title="Executable experiment recipe" />
+        <SectionHeader label="Program" title="What this experiment executes" />
         {record ? (
           <Panel title={<span className="break-words">{record.recipe.name}</span>} actions={(
             <Link className="rounded border border-[var(--border)] px-2 py-1 text-xs"
@@ -353,7 +353,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
               <pre className="mt-2 max-h-64 overflow-auto text-xs">{JSON.stringify(run?.recipe ?? record.recipe, null, 2)}</pre>
             </details>
           </Panel>
-        ) : <Panel title="Experiment recipe"><p className="text-xs text-[var(--muted)]">Select a recipe to inspect its program.</p></Panel>}
+        ) : <Panel title="Experiment"><p className="text-xs text-[var(--muted)]">Select an experiment to inspect its program.</p></Panel>}
       </section>}
 
       {!renderInspection && (!experimentMode || runs.length > 0) && (

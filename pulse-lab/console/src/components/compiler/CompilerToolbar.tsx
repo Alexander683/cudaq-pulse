@@ -53,7 +53,7 @@ const CompilerToolbar = ({
       <div className="h-5 w-px bg-[var(--border)]" aria-hidden="true" />
       {!!recipes.length && !immutable && (
         <label className="flex min-w-0 max-w-full items-center gap-2">
-          <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">Experiment</span>
+          <span className="text-xs font-medium text-[var(--muted)]">Experiment</span>
           <select value={recipe} onChange={(event) => onRecipe(event.target.value)}
             className="min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text)]">
             {!recipe && <option value="" disabled>Choose an experiment</option>}

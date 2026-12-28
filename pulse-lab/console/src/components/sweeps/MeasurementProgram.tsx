@@ -175,7 +175,7 @@ const MeasurementProgram = () => {
               onClick={addStep}
               className="rounded-md border border-[var(--border)] px-2 py-1 text-[10px] text-[var(--muted)] hover:text-[var(--text)]"
             >
-              + Add Step
+              <span aria-hidden="true">+ </span>Add step
             </button>
           </div>
         </div>

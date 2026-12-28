@@ -339,7 +339,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
             </select>
           </label>
           <span aria-live="polite" className="ml-auto font-mono text-[10px] text-[var(--muted)]">
-            {position < 0 ? "Ready" : `Instruction ${position + 1}/${shown.length}`}
+            {position < 0 ? "Ready to replay" : `Instruction ${position + 1}/${shown.length}`}
           </span>
         </div>
       </div>

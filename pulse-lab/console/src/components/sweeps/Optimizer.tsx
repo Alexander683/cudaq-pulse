@@ -416,7 +416,7 @@ const Optimizer = () => {
               disabled={status === "running"}
               className="text-[10px] px-2 py-0.5 rounded border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)]"
             >
-              + Add
+              <span aria-hidden="true">+ </span>Add parameter
             </button>
           </div>
           <div className="space-y-2">

@@ -174,7 +174,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
     <div className="space-y-3">
       <Panel title="Experiment">
         <form className="space-y-2" onSubmit={propose}>
-          <label className="block text-xs text-[var(--muted)]">Recipe
+          <label className="block text-xs text-[var(--muted)]">Experiment
             <select className={input} value={recipe} onChange={event => setRecipe(event.target.value)} disabled={!recipes.length || busy}>
               {recipes.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}
             </select>

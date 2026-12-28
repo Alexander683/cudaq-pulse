@@ -100,10 +100,10 @@ it("preserves incomplete axis text per recipe through navigation and runs only t
   expect(canLeave()).toBe(false);
   expect(readSweepDraft("/workspace/another", primary)).toBeUndefined();
 
-  fireEvent.change(screen.getByRole("combobox", { name: "Experiment recipe" }), { target: { value: secondary } });
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Experiment recipe" })).toHaveValue(secondary));
+  fireEvent.change(screen.getByRole("combobox", { name: "Experiment" }), { target: { value: secondary } });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Experiment" })).toHaveValue(secondary));
   expect(screen.getByLabelText("Start")).toHaveValue("0");
-  fireEvent.change(screen.getByRole("combobox", { name: "Experiment recipe" }), { target: { value: primary } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Experiment" }), { target: { value: primary } });
   await waitFor(() => expect(screen.getByLabelText("Start")).toHaveValue("1e-"));
   expect(screen.getByLabelText("Points (JSON array)")).toHaveValue("[1,");
 

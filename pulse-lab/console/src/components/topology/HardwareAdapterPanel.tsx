@@ -168,7 +168,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
   }
 
   return <Panel title="Hardware adapters" actions={
-    <button type="button" className={button} onClick={() => open()} disabled={busy || Boolean(draft)}>+ Add adapter</button>
+    <button type="button" className={button} onClick={() => open()} disabled={busy || Boolean(draft)}><span aria-hidden="true">+ </span>Add adapter</button>
   }>
     <div className="min-w-0 space-y-3">
       {!Object.keys(adapters).length && !draft && <p className={quiet}>Connect an existing control integration to run on lab hardware.</p>}
@@ -226,7 +226,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
                 Create Python adapter script
               </button>}
               <button className={button} type="button" onClick={() => change("executable", profile?.python ?? "")}>Use workspace Python</button>
-              <button className={button} type="button" onClick={() => change("args", [...draft.args, ""])}>+ Argument</button>
+              <button className={button} type="button" onClick={() => change("args", [...draft.args, ""])}><span aria-hidden="true">+ </span>Add argument</button>
             </div>
             {draft.args.map((value, index) => <div key={index} className="flex gap-2">
               <input aria-label={`Argument ${index + 1}`} className={`${field} font-mono`} value={value}

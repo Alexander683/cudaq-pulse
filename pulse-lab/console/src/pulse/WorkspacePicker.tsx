@@ -90,7 +90,7 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
   return (
     <div className="grid gap-4">
       <section aria-labelledby={starterHeading}>
-        <h2 id={starterHeading} className="mb-3 text-sm font-semibold">QPU starter workspaces</h2>
+        <h2 id={starterHeading} className="mb-3 text-sm font-semibold text-[var(--muted)]">Starter workspaces</h2>
         {loadError ? (
           <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--border)] bg-[var(--panel)] p-4">
             <p className="break-words text-xs text-rose-400" role="alert">{loadError}</p>
