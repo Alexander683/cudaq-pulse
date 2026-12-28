@@ -169,11 +169,19 @@ def test_squares_of_amplitudes_bound_equal_stay_two_and_written_equal_fuse():
     assert "fused" not in equal.mlir()
     assert equal.schedule == compiled.lower(Q[0], 0.2, 0.3).schedule
     assert len(equal.schedule) == 2
-    assert "fused" in pulse.compile(_two_written_squares).lower(Q[0]).mlir()
+    fused = pulse.compile(_two_written_squares).lower(Q[0])
+    assert "fused" in fused.mlir()
+    assert [(event.start_cycles, event.duration_cycles) for event in fused.schedule] == [(0, 100)]
     unfused = pulse.compile(
         _two_written_squares, passes=("verify", "fold_constants", "fold_phases")
     )
-    assert "fused" not in unfused.lower(Q[0]).mlir()
+    unfused = unfused.lower(Q[0])
+    assert "fused" not in unfused.mlir()
+    for program in (unfused, pulse.compile(_two_written_squares, passes=()).lower(Q[0])):
+        assert [(event.start_cycles, event.duration_cycles) for event in program.schedule] == [
+            (0, 50),
+            (50, 50),
+        ]
 
 
 def test_passes_are_members_or_their_names():

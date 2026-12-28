@@ -13,6 +13,44 @@ use cudaq_pulse::{
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
 
 #[test]
+fn explicit_compiler_passes_control_pulse_fusion_like_python() {
+    use cudaq_pulse::{DEFAULT_PASSES, Pass};
+
+    #[kernel]
+    fn pulse_pair() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        drive(&mut line, square(50, 0.2)?)?;
+        drive(&mut line, square(50, 0.2)?)
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    let kernel = pulse_pair(&target).unwrap();
+    let without_fusion = [Pass::Verify, Pass::FoldConstants, Pass::FoldPhases];
+    for (passes, expected) in [
+        (DEFAULT_PASSES, &[(Some(0), Some(100))][..]),
+        (
+            &without_fusion,
+            &[(Some(0), Some(50)), (Some(50), Some(50))],
+        ),
+        (&[], &[(Some(0), Some(50)), (Some(50), Some(50))]),
+    ] {
+        let options = CompileOptions {
+            passes,
+            ..CompileOptions::default()
+        };
+        let program = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
+        let operations = program
+            .schedule()
+            .unwrap()
+            .iter()
+            .map(|event| (event.start_cycles, event.duration_cycles))
+            .collect::<Vec<_>>();
+        assert_eq!(operations, expected, "{passes:?}");
+    }
+}
+
+#[test]
 fn named_moves_resolve_sites_and_check_duration_rules() {
     use cudaq_pulse::{Duration, SiteKind};
 
