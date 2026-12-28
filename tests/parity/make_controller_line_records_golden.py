@@ -7,7 +7,17 @@ import json
 import math
 from pathlib import Path
 
-from cudaq_pulse import CompilationError, Controller, QuantumSystem, compile, kernel, ns
+from cudaq_pulse import (
+    CompilationError,
+    Controller,
+    InvalidValueError,
+    QuantumSystem,
+    QuantumSystemDefinitionError,
+    UnsupportedError,
+    compile,
+    kernel,
+    ns,
+)
 from cudaq_pulse.controller import DriveLine, ReadoutLine
 from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square
 from cudaq_pulse.quantum_systems.base import DragPulse, VirtualZ
@@ -57,8 +67,56 @@ def configuration_fixture():
         "drive_lines": [repr(line) for line in controller.drive_lines],
         "readout_lines": [repr(line) for line in controller.readout_lines],
     }
+    records["readout_role"] = readout_role_cases()
     records["missing_names"] = missing_name_cases()
     return records
+
+
+def readout_role_cases():
+    source = json.loads(
+        (Path(__file__).with_name("systems") / "oscillator.system.json").read_text(encoding="utf-8")
+    )
+    restricted = {
+        "broadcast": True,
+        "frequency_hz": 5.1e9,
+        "amplitude_scale_rad_per_ns": 0.15,
+        "max_slew_per_ns": 0.3,
+        "max_frequency_offset_hz": 2e7,
+        "feedback_from": ["feed"],
+        "reaches_moving": True,
+    }
+    base = {"qudits": [1, 0], "name": "feed", "max_concurrent_tones": 2}
+    valid = ReadoutLine(**base)
+    properties = {key: getattr(valid, key) for key in restricted}
+    explicit = {
+        **base,
+        **{key: value for key, value in properties.items() if key != "amplitude_scale_rad_per_ns"},
+    }
+
+    def system_with(record):
+        control = {"controllers": [{"readout_lines": [record]}]}
+        return QuantumSystem.from_dict({**source, "control_system": control})
+
+    controller = system_with(explicit).control_system.controllers[0]
+    (record,) = controller.as_dict()["readout_lines"]
+    assert record == base
+    assert {key: getattr(controller.readout_lines[0], key) for key in restricted} == properties
+    rejected = []
+    for key, value in restricted.items():
+        invalid = {**base, key: value}
+        try:
+            ReadoutLine(**invalid)
+        except (InvalidValueError, UnsupportedError):
+            pass
+        else:
+            raise AssertionError(f"ReadoutLine accepted {key}")
+        try:
+            system_with(invalid)
+        except (QuantumSystemDefinitionError, UnsupportedError):
+            rejected.append({key: value})
+        else:
+            raise AssertionError(f"The system reader accepted readout {key}")
+    return {"explicit": explicit, "record": record, "properties": properties, "rejected": rejected}
 
 
 def missing_name_cases():

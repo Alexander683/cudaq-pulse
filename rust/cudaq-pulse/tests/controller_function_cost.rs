@@ -144,8 +144,27 @@ fn checked_lowering_reports_classical_costs_in_python_order() {
             } else {
                 let error = result.unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-                assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
+                let expected = &case["diagnostic"];
+                assert_eq!(expected["kind"], "ControllerLimitError");
+                assert_eq!(
+                    error.error_code().map(ErrorCode::as_str),
+                    expected["code"].as_str()
+                );
+                assert_eq!(error.location().is_none(), expected["location"].is_null());
                 assert_eq!(error.controller_usage(), Some(&usage));
+                let exceeded = error.controller_usage().unwrap().limits_exceeded().unwrap();
+                let expected = expected["exceeded"].as_array().unwrap();
+                assert_eq!(exceeded.len(), expected.len());
+                for (row, reference) in exceeded.iter().zip(expected) {
+                    assert_eq!(row.location, reference["where"]);
+                    assert_eq!(row.limit, reference["limit"]);
+                    assert_eq!(Some(row.value), reference["value"].as_f64());
+                    assert_eq!(Some(row.most), reference["bound"].as_f64());
+                    assert_eq!(row.unit, reference["unit"]);
+                    assert_eq!(reference["count"], 1);
+                    assert!(reference["line"].is_null());
+                    assert!(reference["cycle"].is_null());
+                }
                 let CompileError::ControllerUsageLimit { violations, .. } = error else {
                     panic!("expected a structured controller-limit error");
                 };

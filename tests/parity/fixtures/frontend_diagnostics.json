@@ -22,7 +22,32 @@
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",
-    "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16"
+    "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16",
+    "location": null,
+    "problems": [],
+    "violation_count": 2,
+    "violation_prefix": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 12 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)"
+    ],
+    "exceeded": [
+      {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 2, "value": 8, "bound": 16, "unit": "cycles", "cycle": 0}
+    ]
+  },
+  "lower_minimum_pulse_rolled": {
+    "kind": "ControllerLimitError",
+    "code": "controller_limit",
+    "location": null,
+    "problems": [],
+    "violation_count": 100000,
+    "violation_prefix": [
+      "line 0 (drive of qudit 0): the drive at 0 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 16 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)",
+      "line 0 (drive of qudit 0): the drive at 32 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)"
+    ],
+    "exceeded": [
+      {"where": "controllers[0]", "limit": "min_pulse_cycles", "line": 0, "count": 100000, "value": 16, "bound": 64, "unit": "cycles", "cycle": 0}
+    ]
   },
   "compile_duration_budget": {
     "kind": "TimingError",

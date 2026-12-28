@@ -250,6 +250,57 @@ fn drive_and_readout_records_match_python_system_files() {
 }
 
 #[test]
+fn readout_line_role_defaults_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))?;
+    let case = &reference["readout_role"];
+    let line = ReadoutLine::from_dict(&case["explicit"])?;
+    assert_eq!(line.as_dict(), case["record"]);
+    assert_eq!(
+        json!({
+            "broadcast": line.broadcast(),
+            "frequency_hz": line.frequency_hz(),
+            "amplitude_scale_rad_per_ns": line.amplitude_scale_rad_per_ns(),
+            "max_slew_per_ns": line.max_slew_per_ns(),
+            "max_frequency_offset_hz": line.max_frequency_offset_hz(),
+            "feedback_from": line.feedback_from(),
+            "reaches_moving": line.reaches_moving(),
+        }),
+        case["properties"]
+    );
+    let mut source: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))?;
+    let control = |record: &Value| json!({"controllers": [{"readout_lines": [record]}]});
+    source["control_system"] = control(&case["explicit"]);
+    let system = QuantumSystem::from_dict(&source)?;
+    assert_eq!(system.controller_readout_line(0, 0)?, Some(line));
+    assert_eq!(
+        system.as_dict()["control_system"]["controllers"][0]["readout_lines"][0],
+        case["record"]
+    );
+    source["control_system"] = control(&case["record"]);
+    let plain = QuantumSystem::from_dict(&source)?;
+    assert_eq!(
+        system.target()?.canonical_json(),
+        plain.target()?.canonical_json()
+    );
+
+    for rejected in case["rejected"].as_array().unwrap() {
+        let mut invalid = case["record"].clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(rejected.as_object().unwrap().clone());
+        assert!(ReadoutLine::from_dict(&invalid).is_err(), "{rejected}");
+        source["control_system"] = control(&invalid);
+        assert!(QuantumSystem::from_dict(&source).is_err(), "{rejected}");
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_physical_lines_are_refused() {
     for record in [
         json!(-1),

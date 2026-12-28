@@ -326,6 +326,7 @@ pub mod system;
 mod target;
 pub mod units;
 pub mod viz;
+#[doc = include_str!("python_links/wire.md")]
 pub mod wire;
 
 pub use builder::{

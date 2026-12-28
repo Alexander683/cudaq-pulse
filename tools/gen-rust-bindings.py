@@ -23,27 +23,8 @@ HEADER = ROOT / "core/capi/include/cudaq-pulse-c/cudaq_pulse.h"
 BINDINGS = RUST / "cudaq-pulse-sys/src/bindings.rs"
 COUNTED = BINDINGS.with_name("counted.rs")
 BINDGEN_VERSION = "0.72.1"
-# Cover by-value arguments, counted input/output structs, embedded spans,
-# fixed arrays, and the layout of records passed in arrays at the C boundary.
-LAYOUT_STRUCTS = (
-    "cqp_buffer",
-    "cqp_error",
-    "cqp_wire_type",
-    "cqp_classical_schema",
-    "cqp_wire_packet",
-    "cqp_build_inputs",
-    "cqp_result_wait",
-    "cqp_calibration_length",
-    "cqp_span_i64",
-    "cqp_span_f64",
-    "cqp_span_complex_f64",
-    "cqp_static_zz",
-    "cqp_cpu_program_options",
-    "cqp_cpu_first_jump",
-    "cqp_cpu_first_jumps",
-    "cqp_walk_range",
-    "cqp_detail_acquisition",
-)
+# Bindgen appends an underscore when a C field is a Rust keyword.
+C_FIELD_NAMES = {("cqp_detail_expression", "type_"): "type"}
 LICENSE = """\
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
@@ -105,13 +86,18 @@ def counted_bindings(bindings: str) -> str:
 
 
 def layout_fields(bindings: str) -> dict[str, list[str]]:
-    structs = dict(re.findall(r"^pub struct (cqp_\w+) \{\n(.*?)^\}$", bindings, re.M | re.S))
+    structs = re.findall(r"^pub struct (cqp_\w+) \{\n(.*?)^\}$", bindings, re.M | re.S)
     layouts = {}
-    for name in LAYOUT_STRUCTS:
-        fields = re.findall(r"^    pub (\w+):", structs.get(name, ""), re.M)
+    for name, body in structs:
+        # Bindgen emits zero-sized placeholders for incomplete C handle types.
+        if body.strip() == "_unused: [u8; 0],":
+            continue
+        fields = re.findall(r"^    pub (\w+):", body, re.M)
         if not fields:
             raise ValueError(f"no public fields found for {name} in {BINDINGS.name}")
         layouts[name] = fields
+    if not layouts:
+        raise ValueError(f"no concrete C ABI records found in {BINDINGS.name}")
     return layouts
 
 
@@ -137,9 +123,10 @@ def layout_sources(layouts: dict[str, list[str]]) -> tuple[str, str]:
             f"size_of::<bindings::{name}>(), align_of::<bindings::{name}>());"
         )
         for field in fields:
+            c_field = C_FIELD_NAMES.get((name, field), field)
             c.append(
                 f'  printf("{name}.{field} offset=%zu size=%zu\\n", '
-                f"offsetof({name}, {field}), sizeof((({name} *)0)->{field}));"
+                f"offsetof({name}, {c_field}), sizeof((({name} *)0)->{c_field}));"
             )
             rust.append(
                 f'    println!("{name}.{field} offset={{}} size={{}}", '

@@ -3,8 +3,11 @@
 
 //! Host libraries for classical pulse workflows.
 
+#[doc = include_str!("python_links/classical/calibration.md")]
 pub mod calibration;
+#[doc = include_str!("python_links/classical/calibration_loop.md")]
 pub mod calibration_loop;
+#[doc = include_str!("python_links/classical/emulation.md")]
 pub mod emulation;
 pub mod qec;
 

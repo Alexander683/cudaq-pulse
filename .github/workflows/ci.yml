@@ -85,7 +85,8 @@ jobs:
             --test timing_display --test timeline --test host_calibration \
             --test system_data_diagnostics --test simulation_ensemble --test simulation_chevron \
             --test control_configuration --test controller_line_records --test system_corpus \
-            --test emulation_udp --test random_index --test static_cache
+            --test emulation_udp --test random_index --test static_cache \
+            --test controller_pulse_length --test controller_function_cost
       - name: Verify native layouts and checked-in ABI bindings
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: |
@@ -99,7 +100,17 @@ jobs:
         working-directory: rust
         run: |
           cargo test --locked -p cudaq-pulse-examples --examples
-          cargo run --locked -p cudaq-pulse-docs-snippets --example tutorials--controller_headroom
+          cargo test --locked -p cudaq-pulse-docs-snippets --test snippets
+      - name: Use the installed versioned C API from Rust
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: |
+          export CUDAQ_PULSE_C_DIR="$RUNNER_TEMP/cqp-install"
+          export CUDAQ_PULSE_SYS_RPATH=0
+          export LD_LIBRARY_PATH="$CUDAQ_PULSE_C_DIR/lib"
+          uv run --no-sync cmake --install build/dev --prefix "$CUDAQ_PULSE_C_DIR" --component CudaqPulseCAPI
+          readelf -d "$LD_LIBRARY_PATH/libcudaq_pulse_c.so" | grep -F 'libcudaq_pulse_c.so.0.49'
+          cd rust
+          cargo run --locked -p cudaq-pulse-docs-snippets --example getting_started
       - name: Check the strict parity inventory and documentation
         if: ${{ !cancelled() }}
         run: |

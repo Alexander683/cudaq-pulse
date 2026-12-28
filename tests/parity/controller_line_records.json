@@ -102,6 +102,64 @@
       "ReadoutLine([4, 5], return_delay_ns=8.0)"
     ]
   },
+  "readout_role": {
+    "explicit": {
+      "qudits": [
+        1,
+        0
+      ],
+      "name": "feed",
+      "max_concurrent_tones": 2,
+      "broadcast": false,
+      "frequency_hz": null,
+      "max_slew_per_ns": null,
+      "max_frequency_offset_hz": null,
+      "feedback_from": null,
+      "reaches_moving": false
+    },
+    "record": {
+      "qudits": [
+        1,
+        0
+      ],
+      "max_concurrent_tones": 2,
+      "name": "feed"
+    },
+    "properties": {
+      "broadcast": false,
+      "frequency_hz": null,
+      "amplitude_scale_rad_per_ns": null,
+      "max_slew_per_ns": null,
+      "max_frequency_offset_hz": null,
+      "feedback_from": null,
+      "reaches_moving": false
+    },
+    "rejected": [
+      {
+        "broadcast": true
+      },
+      {
+        "frequency_hz": 5100000000.0
+      },
+      {
+        "amplitude_scale_rad_per_ns": 0.15
+      },
+      {
+        "max_slew_per_ns": 0.3
+      },
+      {
+        "max_frequency_offset_hz": 20000000.0
+      },
+      {
+        "feedback_from": [
+          "feed"
+        ]
+      },
+      {
+        "reaches_moving": true
+      }
+    ]
+  },
   "missing_names": [
     {
       "control": {
