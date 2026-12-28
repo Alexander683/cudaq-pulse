@@ -291,7 +291,7 @@ fn load_entry(
         )
     } else {
         let concrete = if arguments.is_empty() {
-            loaded.place_qudits(carriers, drive, readout)?
+            loaded.place_qudits_owned(carriers, drive, readout)?
         } else {
             loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
         };
@@ -311,7 +311,6 @@ fn load_entry(
     };
     Ok((
         Scheduled {
-            pair_controls: None,
             module: Arc::new(module),
             callback_source: None,
             carriers: None,

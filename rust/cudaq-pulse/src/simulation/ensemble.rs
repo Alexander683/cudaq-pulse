@@ -13,7 +13,7 @@ use super::{
     CpuProgramOptions, DensityResult, DressedLayoutWarning, ExpectationStop, IqCallbackModel,
     IqTrace, MAX_PROGRAM_DIMENSION, MAX_TRAJECTORY_DIMENSION, MeasurementStop,
     classical::Handler,
-    coarse_step::{coarsest_timestep, default_timestep},
+    coarse_step::{coarsest_timestep, default_timestep, divergence_message},
     defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
@@ -1248,6 +1248,7 @@ fn evolve(
     options: &SimOptions<'_>,
     path: &mut Path,
     end: f64,
+    on_cpu_failure: impl FnOnce(Error, Option<f64>) -> Error,
 ) -> Result<(), Error> {
     if end > path.time {
         let entries: Vec<_> = path.entries.iter().map(Vec::as_slice).collect();
@@ -1280,7 +1281,11 @@ fn evolve(
                         || !options.handlers_with_history.is_empty()
                         || !program.random_indices().is_empty(),
                     program.pair_controls(),
-                )?,
+                )
+                .map_err(|error| {
+                    let step = (steps != 0).then(|| (end - path.time) / steps as f64);
+                    on_cpu_failure(error, step)
+                })?,
             SimulationBackend::Gpu(runtime) => program.propagate_gpu(runtime, &settings)?,
         };
         if state.dimension != path.state.dimension {
@@ -1679,6 +1684,9 @@ impl Sampler {
 /// Transition-resolved decay and dephasing use local collapse operators.
 /// Targets loaded from compiler-only JSON supply two levels and zero thermal
 /// population when the document has no quantum-system model data.
+///
+/// A nonfinite dense CPU result returns [Error::SimulationDiverged] with
+/// timestep guidance and the native diagnostic as its error source.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
     simulate_with_grid(program, options, true)
@@ -1954,6 +1962,29 @@ pub(super) fn simulate_resolved(
         }
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
+    let has_expectations = !stops.is_empty();
+    if has_expectations && options.iq && !takes_trajectories {
+        return Err(Error::UnsupportedFeature(
+            "simulate(iq=True): a program that takes expectations keeps no IQ points \
+             for result.iq; simulate it without iq=True",
+        ));
+    }
+    if has_expectations && matches!(options.backend, SimulationBackend::Gpu(_)) {
+        return Err(Error::UnsupportedFeature(
+            "a program that takes an expectation is not simulated on the GPU (backend='gpu') yet",
+        ));
+    }
+    if has_expectations && has_classical {
+        return Err(Error::UnsupportedFeature(
+            "a program that takes an expectation is not simulated with classical calls yet",
+        ));
+    }
+    let sampled = options.branches == BranchCoverage::Sampled;
+    if has_expectations && sampled && !takes_trajectories {
+        return Err(Error::UnsupportedFeature(
+            "a program that takes an expectation is not simulated with branches='sampled' yet",
+        ));
+    }
     let reduced = if cat_modes.is_empty() {
         None
     } else {
@@ -2036,6 +2067,31 @@ pub(super) fn simulate_resolved(
         None
     };
     let program = adapted.as_ref().unwrap_or(program);
+    let evolve_path = |path: &mut Path, end| {
+        evolve(program, options, path, end, |failure, step| {
+            // The C API groups the dense RK4 overflow with invalid values.
+            // Only its specific diagnostic is an integration failure.
+            match failure {
+                Error::Native(error)
+                    if error.status == cudaq_pulse_sys::CQP_ERR_INVALID_VALUE
+                        && error.code == cudaq_pulse_sys::CQP_CODE_WRONG_ARGUMENT
+                        && error.message.as_deref()
+                            == Some("CPU simulation diverged; use smaller time steps") =>
+                {
+                    let message = divergence_message(
+                        explicit_timestep,
+                        step.filter(|_| eliminated_cat.is_none()),
+                        clock,
+                        &options.program,
+                        program.target().qudit_frequencies_hz(),
+                        rotation,
+                    );
+                    Error::SimulationDiverged { message, error }
+                }
+                error => error,
+            }
+        })
+    };
     let mut operators = stops
         .into_iter()
         .map(|stop| operator(stop, clock, &dims, options))
@@ -2045,35 +2101,21 @@ pub(super) fn simulate_resolved(
             .total_cmp(&b.time)
             .then_with(|| (a.readouts_before, a.number).cmp(&(b.readouts_before, b.number)))
     });
-    let has_expectations = !operators.is_empty();
-    if has_expectations && has_classical {
-        return Err(invalid(
-            "classical host callbacks cannot be combined with expectations",
-        ));
-    }
     operators.retain(|op| op.time <= times[1]);
     if takes_trajectories {
         return trajectory::simulate(program, options, dims, operators, times);
     }
-    let sampled = options.branches == BranchCoverage::Sampled;
     let shots = options.shots_count.unwrap_or_default();
-    if options.iq && (shots == 0 || has_expectations) {
-        return Err(invalid(
-            "IQ results require positive shots and no expectation stops",
-        ));
+    if options.iq && shots == 0 {
+        return Err(invalid("IQ results require positive shots"));
     }
     if options.retain_callback_iq && (!sampled || shots == 0) {
         return Err(invalid(
             "retaining callback IQ requires sampled branches and positive shots",
         ));
     }
-    if sampled && (shots == 0 || has_expectations) {
-        return Err(invalid(
-            "sampled branches require positive shots and no expectation stops",
-        ));
-    }
-    if has_expectations && matches!(options.backend, SimulationBackend::Gpu(_)) {
-        return Err(invalid("expectation stops require CPU simulation"));
+    if sampled && shots == 0 {
+        return Err(invalid("sampled branches require positive shots"));
     }
     let mut sampler = Sampler(options.seed.unwrap_or_else(|| {
         SystemTime::now()
@@ -2150,7 +2192,7 @@ pub(super) fn simulate_resolved(
                 ));
             }
             if let Some(&count) = program.random_indices().get(call.function.as_str()) {
-                evolve(program, options, &mut path, call.start_ns)?;
+                evolve_path(&mut path, call.start_ns)?;
                 let replies = random_replies(&call, count, &path, sampled, &mut index_random)?;
                 pending.extend(reply_paths(
                     &path,
@@ -2175,7 +2217,7 @@ pub(super) fn simulate_resolved(
                 ));
             }
             let points = prepare_call_points(module, &path, &call, &iq_models, clock)?;
-            evolve(program, options, &mut path, call.start_ns)?;
+            evolve_path(&mut path, call.start_ns)?;
             let replies = call_answers(
                 &call,
                 *handler,
@@ -2203,20 +2245,20 @@ pub(super) fn simulate_resolved(
             {
                 break;
             }
-            evolve(program, options, &mut path, op.time)?;
+            evolve_path(&mut path, op.time)?;
             path.values
                 .insert(op.number, expectation(&path.state, &dims, op));
             path.next_expectation += 1;
         }
         let Some(stop) = measurement else {
             let end = path.end;
-            evolve(program, options, &mut path, end)?;
+            evolve_path(&mut path, end)?;
             leaves.push(path);
             continue;
         };
         let carrier = stop.measurement.qudit;
         let m = mode(options.program.modes, carrier)?;
-        evolve(program, options, &mut path, stop.measurement.end_ns)?;
+        evolve_path(&mut path, stop.measurement.end_ns)?;
         let earliest = seen
             .entry(Readout(stop.index, stop.iteration.clone()))
             .or_insert_with(|| stop.measurement.clone());

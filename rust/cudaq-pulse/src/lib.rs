@@ -320,7 +320,8 @@ pub mod prelude;
 /// Availability checks and metadata for the GPU runtime.
 pub mod runtime {
     pub use crate::gpu::{
-        self, GpuRuntime, GpuRuntimeError, GpuRuntimeOptions, require_gpu_runtime,
+        self, GpuRuntime, GpuRuntimeError, GpuRuntimeLibrary, GpuRuntimeOptions, GpuRuntimeSymbol,
+        require_gpu_runtime,
     };
 }
 pub mod simulation;
@@ -421,6 +422,20 @@ pub const EXPECTED_ABI: AbiVersion = AbiVersion {
     minor: sys::CQP_ABI_MINOR,
 };
 
+/// A warning from kernel recording, simulation, or quantum system loading.
+///
+/// Borrow different warning types as `&dyn PulseWarning` to format them
+/// through a common interface. The operation that produced a warning also
+/// exposes its concrete type and any associated fields.
+#[doc = include_str!("python_links/PulseWarning.md")]
+pub trait PulseWarning: fmt::Display + fmt::Debug {}
+
+impl PulseWarning for UnitWarning {}
+impl PulseWarning for SpecializationWarning {}
+impl PulseWarning for simulation::CoarseStepWarning {}
+impl PulseWarning for simulation::DressedLayoutWarning {}
+impl PulseWarning for UpgradeNotice {}
+
 /// Category of a Rust frontend diagnostic, independent of its message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -487,6 +502,11 @@ pub enum Error {
     /// Limit violations reported while checking a scheduled program.
     ControllerLimit {
         /// Diagnostics for the controller limits that were exceeded.
+        violations: Vec<String>,
+    },
+    /// Limit violations from checking a schedule across its control system.
+    ControlSystemLimit {
+        /// Ordered diagnostics for the limits that were exceeded.
         violations: Vec<String>,
     },
     /// Other controller violations and a bounded report for a large minimum-pulse failure.
@@ -590,6 +610,13 @@ pub enum Error {
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),
+    /// The CPU integrator produced a nonfinite density matrix.
+    SimulationDiverged {
+        /// Simulation diagnostic with guidance on a smaller timestep.
+        message: String,
+        /// Error from the native integrator.
+        error: NativeError,
+    },
     /// A gate analysis requires a single, known output tone for every drive line.
     UnsupportedGateMetrics(String),
     /// Postselection rejected all branches with positive probability.
@@ -659,6 +686,13 @@ impl fmt::Display for Error {
                 Some(message) if message.starts_with("load: ") => f.write_str(message),
                 _ => error.fmt(f),
             },
+            Self::Compilation {
+                error,
+                code: ErrorCode::ControllerLimit,
+            } => match &error.message {
+                Some(violation) => controller::write_limit_error(f, true, [violation], 1),
+                None => error.fmt(f),
+            },
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
             Self::GpuRuntimeOverrideNotFile { path, .. } => write!(
                 f,
@@ -668,6 +702,9 @@ impl fmt::Display for Error {
             Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
             Self::ControllerLimit { violations } => {
                 controller::write_limit_error(f, false, violations, violations.len() as u64)
+            }
+            Self::ControlSystemLimit { violations } => {
+                controller::write_limit_error(f, true, violations, violations.len() as u64)
             }
             Self::SummarizedControllerLimit {
                 violations,
@@ -760,6 +797,7 @@ impl fmt::Display for Error {
             ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
+            Self::SimulationDiverged { message, .. } => f.write_str(message),
             Self::UnsupportedGateMetrics(reason) => f.write_str(reason),
             Self::EmptyPostselection(branches) => write!(
                 f,
@@ -793,6 +831,7 @@ impl std::error::Error for Error {
         match self {
             Self::Native(error)
             | Self::Compilation { error, .. }
+            | Self::SimulationDiverged { error, .. }
             | Self::GpuRuntimeOverrideNotFile { error, .. } => Some(error),
             _ => None,
         }
@@ -804,6 +843,7 @@ impl Error {
     ///
     /// Authored kernel locations from recording and compilation are exposed
     /// through [BuildError::location] and [CompileError::location].
+    #[doc = include_str!("python_links/Error/location.md")]
     pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
         None
     }
@@ -847,8 +887,13 @@ impl Error {
                 code: ErrorCode::Timing,
                 ..
             } => ErrorKind::Timing,
+            Self::Compilation {
+                code: ErrorCode::ControllerLimit,
+                ..
+            } => ErrorKind::ControllerLimit,
             Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. }
+            | Self::ControlSystemLimit { .. }
             | Self::SummarizedControllerLimit { .. }
             | Self::SummarizedPulseLengthLimits { .. } => ErrorKind::ControllerLimit,
             Self::ClassicalExecution(_)
@@ -858,6 +903,7 @@ impl Error {
             | Self::MissingReturnMeasurement(_)
             | Self::MissingReturnExpectation(_)
             | Self::ClassicalCallTimeout { .. }
+            | Self::SimulationDiverged { .. }
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
             Self::CpuOnlySimulationModel(_)
@@ -889,6 +935,7 @@ impl Error {
             }
             Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. }
+            | Self::ControlSystemLimit { .. }
             | Self::SummarizedControllerLimit { .. }
             | Self::SummarizedPulseLengthLimits { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,

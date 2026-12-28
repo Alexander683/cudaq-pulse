@@ -54,6 +54,14 @@ pub use pulse_length::{
 };
 pub(crate) use pulse_length::{PulseLengthLimits, check_pulse_lengths, pulse_length_events};
 
+pub(crate) fn limit_error(violations: Vec<String>, system: bool) -> Error {
+    if system {
+        Error::ControlSystemLimit { violations }
+    } else {
+        Error::ControllerLimit { violations }
+    }
+}
+
 pub(crate) fn write_limit_error<'a>(
     f: &mut fmt::Formatter<'_>,
     system: bool,

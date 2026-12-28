@@ -21,6 +21,7 @@ _cqp_export_controller_v2_with_role
 _cqp_export_emulator
 _cqp_gpu_runtime_free
 _cqp_gpu_runtime_load
+_cqp_gpu_runtime_lookup_symbol
 _cqp_last_error
 _cqp_module_acquisition_windows
 _cqp_module_amplitude_argument
@@ -60,6 +61,7 @@ _cqp_module_next_classical_call_iq
 _cqp_module_next_emulation_call
 _cqp_module_next_measurement
 _cqp_module_place_qudits
+_cqp_module_place_qudits_owned
 _cqp_module_print
 _cqp_module_program_window
 _cqp_module_read

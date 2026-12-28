@@ -458,7 +458,7 @@ impl TargetControllerLimits {
         if violations.is_empty() {
             Ok(())
         } else {
-            Err(Error::ControllerLimit { violations })
+            Err(crate::controller::limit_error(violations, !single))
         }
     }
 }

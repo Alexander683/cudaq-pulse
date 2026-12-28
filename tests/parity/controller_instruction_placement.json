@@ -148,7 +148,8 @@
         "unit": "instructions",
         "cycle": null
       }
-    ]
+    ],
+    "display": "the program does not fit the control system:\n  controllers[0] (reader): 3 instructions, a rolled loop's body counted once; the controller holds at most 2\n  controllers[1] (driver): 18 instructions; the controller holds at most 17. It does not support 'loop', so rolled loops are unrolled for it: the loop of 6 iterations from cycle 281 holds 15 more"
   },
   "probe": {
     "system": {

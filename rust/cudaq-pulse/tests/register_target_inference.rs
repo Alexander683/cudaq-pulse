@@ -145,6 +145,8 @@ fn register_target_problem_metadata_matches_python() {
     let RegisterCompileError::MixedSystems {
         expected: first,
         found: second,
+        expected_layout: first_layout,
+        found_layout: second_layout,
     } = &error
     else {
         panic!("expected one mixed-system diagnostic");
@@ -153,14 +155,17 @@ fn register_target_problem_metadata_matches_python() {
         (first.as_str(), second.as_str()),
         (system.name(), other.name())
     );
+    assert_eq!(first_layout, system.layout());
+    assert_eq!(second_layout, other.layout());
     assert_eq!(expected["kind"], "QuantumSystemMismatchError");
     assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert!(error.problems().is_empty());
     assert_eq!(expected["problems"], json!([]));
+    let python = expected["exact_message"].as_str().unwrap();
+    let rust = error.to_string();
     assert_eq!(
-        error.to_string(),
-        "Register::from_qudits() got qudits of two different quantum systems, both named \
-         'transmon_surface17'; pass handles of one quantum system"
+        rust.strip_prefix("Register::from_qudits()").unwrap(),
+        python.strip_prefix("with_two_systems()").unwrap()
     );
 
     #[kernel]
@@ -185,6 +190,7 @@ fn register_target_problem_metadata_matches_python() {
     let BuildError::QuantumSystemMismatch {
         system: name,
         carrier,
+        target_system,
         ..
     } = build
     else {
@@ -193,19 +199,18 @@ fn register_target_problem_metadata_matches_python() {
     assert_eq!(expected["kind"], "QuantumSystemMismatchError");
     assert_eq!(name, handle.system().name());
     assert_eq!(*carrier, handle.carrier());
-    assert!(
-        expected["exact_message"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("qudit {carrier} of {name}"))
-    );
+    assert_eq!(target_system.as_deref(), Some(system.name()));
+    let python = expected["exact_message"].as_str().unwrap();
+    assert!(python.contains(&format!("qudit {carrier} of {name}")));
+    assert!(python.contains(&format!("the kernel compiles for {}", system.name())));
     assert!(build.error_code().is_none());
     assert!(expected["code"].is_null());
     assert!(error.problems().is_empty());
     assert_eq!(expected["problems"], json!([]));
     assert_eq!(
         build.to_string(),
-        "qudit 2 of transmon_surface17 differs from the kernel's compile target: \
+        "bound_qudit(): qudit 2 of transmon_surface17 differs from the kernel's compile target \
+         'transmon_surface17': \
          take the handle from the quantum system the kernel was compiled for"
     );
     let location = error.location().unwrap();

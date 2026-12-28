@@ -1071,9 +1071,15 @@ impl QuantumSystem {
         self.source.as_deref().unwrap_or("data")
     }
 
-    fn with_registered_source(mut self, spec: &str) -> Self {
-        self.source = Some(format!("quantum system {spec}").into());
+    /// Use a caller-supplied source label. The label identifies provenance
+    /// while preserving the system's serialized and compiler-facing data.
+    pub fn with_source(mut self, source: impl Into<Arc<str>>) -> Self {
+        self.source = Some(source.into());
         self
+    }
+
+    fn with_registered_source(self, spec: &str) -> Self {
+        self.with_source(format!("quantum system {spec}"))
     }
 
     fn with_replacement_source(mut self) -> Self {

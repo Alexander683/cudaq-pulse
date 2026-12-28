@@ -3,7 +3,7 @@
 
 use cudaq_pulse::{
     BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
-    ErrorKind, Schedule, Scheduled, Target, compile, kernel,
+    ErrorKind, PulseWarning, Schedule, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
         SimOptions, SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
@@ -341,27 +341,25 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
         expectation(&[q], "pauli_z")?;
         Ok(())
     }
+    let operators = [(0, z.as_slice()), (1, z.as_slice())];
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            modes: &[0],
+            level_counts: &[2],
+            ..CpuProgramOptions::default()
+        },
+        shots_count: Some(12),
+        seed: Some(43),
+        expectations: &operators,
+        ..SimOptions::default()
+    };
     for case in fixture.cases {
         let kernel = turn_and_read(&target, case.angle).unwrap();
         let scheduled = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])
             .unwrap();
-        let result = simulate(
-            &scheduled,
-            &SimOptions {
-                program: CpuProgramOptions {
-                    modes: &[0],
-                    level_counts: &[2],
-                    ..CpuProgramOptions::default()
-                },
-                shots_count: Some(12),
-                seed: Some(43),
-                expectations: &[(0, &z), (1, &z)],
-                ..SimOptions::default()
-            },
-        )
-        .unwrap();
+        let result = simulate(&scheduled, &options).unwrap();
         assert_eq!(result.measurements.len(), case.measurements.len());
         for (actual, (readout, iteration, qudit, start, end)) in
             result.measurements.iter().zip(case.measurements)
@@ -385,6 +383,39 @@ fn expectation_stops_and_readout_match_the_python_ensemble() {
             close(actual.imaginary, imag);
         }
         assert_eq!(result.records.unwrap().len(), 12);
+    }
+
+    let kernel = turn_and_read(&target, 1.0).unwrap();
+    let scheduled = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let cases = &fixture["simulate_expectation_options"];
+    for (name, options) in [
+        (
+            "iq",
+            SimOptions {
+                iq: true,
+                ..options
+            },
+        ),
+        (
+            "sampled",
+            SimOptions {
+                branches: BranchCoverage::Sampled,
+                ..options
+            },
+        ),
+    ] {
+        let error = simulate(&scheduled, &options).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{name}");
+        assert_eq!(error.to_string(), cases[name].as_str().unwrap(), "{name}");
+        assert!(error.location().is_none());
+        assert_eq!(error.problems().count(), 0);
     }
 }
 
@@ -1715,6 +1746,86 @@ fn shaped_pulse_accuracy_matches_python() {
 }
 
 #[test]
+fn dense_cpu_divergence_matches_python() {
+    use std::error::Error as _;
+
+    use cudaq_pulse::NativeError;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        coarse_dt_ns: f64,
+        fine_dt_ns: f64,
+        message: String,
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/simulation_divergence.json"
+    ))
+    .unwrap();
+    let dynamics: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&dynamics.systems["accuracy"])
+        .unwrap()
+        .target()
+        .unwrap();
+    #[kernel]
+    fn weak_shaped_drive() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, gaussian(400, 1e-6, 80.0)?)
+    }
+    let program = compile(
+        &weak_shaped_drive(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let options = SimOptions {
+        dt_ns: Some(fixture.coarse_dt_ns),
+        program: CpuProgramOptions {
+            level_counts: &[5],
+            ..CpuProgramOptions::default()
+        },
+        ..SimOptions::default()
+    };
+    let error = simulate(&program, &options).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Execution);
+    assert_eq!(error.to_string(), fixture.message);
+    assert_eq!(error.error_code(), None);
+    assert_eq!(error.location(), None);
+    assert_eq!(error.problems().count(), 0);
+    let source = error
+        .source()
+        .unwrap()
+        .downcast_ref::<NativeError>()
+        .unwrap();
+    assert_eq!(source.kind(), ErrorKind::InvalidValue);
+    assert_eq!(
+        source.message.as_deref(),
+        Some("CPU simulation diverged; use smaller time steps")
+    );
+
+    let fine = simulate(
+        &program,
+        &SimOptions {
+            dt_ns: Some(fixture.fine_dt_ns),
+            ..options
+        },
+    )
+    .unwrap();
+    assert!(fine.coarse_step_warning().is_none());
+    assert!(
+        fine.density
+            .density()
+            .iter()
+            .all(|entry| { entry.real.is_finite() && entry.imaginary.is_finite() })
+    );
+}
+
+#[test]
 fn explicit_timestep_warnings_match_python() {
     use cudaq_pulse::system::QuantumSystem;
 
@@ -2043,7 +2154,10 @@ fn a_dressed_layout_warning_matches_python_when_neighbors_are_omitted() {
             .lower(&[])
             .unwrap();
         let result = simulate(&program, &SimOptions::default()).unwrap();
-        let actual = result.dressed_layout_warning().map(ToString::to_string);
+        let actual = result.dressed_layout_warning().map(|warning| {
+            let view: &dyn PulseWarning = warning;
+            view.to_string()
+        });
         let expected = (frames == "dressed").then(|| expected["exact_message"].as_str().unwrap());
         assert_eq!(actual.as_deref(), expected, "{frames}");
     }

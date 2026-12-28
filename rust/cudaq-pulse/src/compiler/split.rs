@@ -192,12 +192,12 @@ impl Scheduled {
             return if violations.is_empty() {
                 Ok(self)
             } else {
-                Err(Error::ControllerLimit { violations })
+                Err(self.instruction_limit_error(violations))
             };
         };
         if !violations.is_empty() {
             violations.extend(limit.violations);
-            return Err(Error::ControllerLimit { violations });
+            return Err(self.instruction_limit_error(violations));
         }
         if limit.violations.is_empty() {
             return Ok(self);
@@ -219,15 +219,13 @@ impl Scheduled {
         let mut violations = total_instructions::violations(&self)?;
         if !violations.is_empty() {
             violations.extend(budget.violations);
-            return Err(Error::ControllerLimit { violations });
+            return Err(self.instruction_limit_error(violations));
         }
         if budget.violations.is_empty() {
             return Ok(self);
         }
         if self.controller_shot(controller).is_none() {
-            return Err(Error::ControllerLimit {
-                violations: budget.violations,
-            });
+            return Err(self.instruction_limit_error(budget.violations));
         }
         let program = controller_program(&self)?;
         self.split_overrun(&program, budget, &|piece| {
@@ -256,6 +254,13 @@ impl Scheduled {
             })
     }
 
+    fn instruction_limit_error(&self, violations: Vec<String>) -> Error {
+        let system = self.target().export_control_system()["controllers"]
+            .as_array()
+            .is_none_or(|controllers| controllers.len() != 1);
+        crate::controller::limit_error(violations, system)
+    }
+
     fn split_overrun(
         self,
         program: &ControllerProgram,
@@ -270,7 +275,7 @@ impl Scheduled {
                 violations.push(format!(
                     "the program is not split into programs that fit: {reason}"
                 ));
-                Err(Error::ControllerLimit { violations })
+                Err(self.instruction_limit_error(violations))
             }
             Err(error) => Err(error),
         }

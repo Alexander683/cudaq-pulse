@@ -523,7 +523,6 @@ pub struct Scheduled {
     target: Arc<ScheduleTarget>,
     cpu_only_model: Option<&'static str>,
     system_readout_crosstalk: Option<Arc<SystemReadoutCrosstalk>>,
-    pair_controls: Option<Arc<crate::simulation::PreparedPairControls>>,
     shot_qudits: Option<Arc<[i64]>>,
     loaded: Option<Arc<load::LoadedRequest>>,
     binding_arguments: Option<Arc<BindingKey>>,
@@ -591,7 +590,7 @@ impl Scheduled {
     }
 
     pub(crate) fn pair_controls(&self) -> Option<&crate::simulation::PreparedPairControls> {
-        self.pair_controls.as_deref()
+        self.target.pair_controls.as_deref()
     }
 
     pub(crate) fn with_pair_controls(
@@ -599,9 +598,9 @@ impl Scheduled {
         controls: Vec<crate::system::PairControlCallback>,
     ) -> Self {
         let mut program = self.clone();
-        program.pair_controls = Some(Arc::new(crate::simulation::PreparedPairControls::new(
-            controls,
-        )));
+        Arc::make_mut(&mut program.target).pair_controls = Some(Arc::new(
+            crate::simulation::PreparedPairControls::new(controls),
+        ));
         program
     }
 
@@ -1173,6 +1172,7 @@ struct ScheduleTarget {
     properties: ScheduleProperties,
     split_programs: Option<Arc<split::ProgramSplit>>,
     compiled_source: Option<Arc<CompiledState>>,
+    pair_controls: Option<Arc<crate::simulation::PreparedPairControls>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1208,6 +1208,7 @@ impl ScheduleTarget {
             properties,
             split_programs: None,
             compiled_source,
+            pair_controls: None,
         })
     }
 }
@@ -1994,7 +1995,6 @@ impl CompiledKernel {
                 target: Arc::clone(&self.call_target),
                 cpu_only_model: self.state.cpu_only_model,
                 system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
-                pair_controls: None,
                 shot_qudits: self.state.shot_qudits.clone(),
                 loaded: None,
                 binding_arguments: None,
@@ -2160,7 +2160,6 @@ impl CompiledKernel {
             target: Arc::clone(&self.call_target),
             cpu_only_model: self.state.cpu_only_model,
             system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
-            pair_controls: None,
             shot_qudits: concrete.shot_qudits.clone(),
             loaded: None,
             binding_arguments,

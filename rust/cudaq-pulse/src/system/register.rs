@@ -142,6 +142,10 @@ pub enum RegisterCompileError {
         expected: String,
         /// The system of a later selected qudit.
         found: String,
+        /// Physical carriers in the first system's logical order.
+        expected_layout: Vec<i64>,
+        /// Physical carriers in the other system's logical order.
+        found_layout: Vec<i64>,
     },
     /// The register's quantum system could not supply a target.
     Target(SystemError),
@@ -181,20 +185,27 @@ impl fmt::Display for RegisterCompileError {
                 "Register::from_qudits() needs at least one qudit handle to infer a quantum \
                  system: pass handles of a quantum system, or compile the kernel with an explicit target",
             ),
-            Self::MixedSystems { expected, found } if expected == found => write!(
-                f,
-                "Register::from_qudits() got qudits of two different quantum systems, both named {}; \
-                 pass handles of one quantum system",
-                PythonString(expected)
-            ),
-            Self::MixedSystems { expected, found } => {
-                write!(
-                    f,
-                    "Register::from_qudits() got qudits of two different quantum systems, named {} and {}; \
-                     pass handles of one quantum system",
-                    PythonString(expected),
-                    PythonString(found)
-                )
+            Self::MixedSystems {
+                expected,
+                found,
+                expected_layout,
+                found_layout,
+            } => {
+                f.write_str("Register::from_qudits() got qudits of two different quantum systems, ")?;
+                if expected == found {
+                    write!(f, "both named {}", PythonString(expected))?;
+                } else {
+                    write!(f, "named {} and {}", PythonString(expected), PythonString(found))?;
+                }
+                if expected_layout != found_layout {
+                    write!(
+                        f,
+                        ": one with layout {}, the other with layout {}",
+                        LayoutRanges(expected_layout),
+                        LayoutRanges(found_layout)
+                    )?;
+                }
+                f.write_str("; pass handles of one quantum system")
             }
             Self::Target(error) => {
                 write!(f, "could not derive the register's compile target: {error}")
@@ -207,6 +218,27 @@ impl fmt::Display for RegisterCompileError {
             }
             Self::Compile(error) => error.fmt(f),
         }
+    }
+}
+
+struct LayoutRanges<'a>(&'a [i64]);
+
+impl fmt::Display for LayoutRanges<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut sorted = self.0.to_vec();
+        sorted.sort_unstable();
+        let ranges = sorted.chunk_by(|left, right| left.checked_add(1) == Some(*right));
+        for (index, run) in ranges.enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            if let [first, .., last] = run {
+                write!(f, "{first}..{last}")?;
+            } else {
+                write!(f, "{}", run[0])?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -257,6 +289,8 @@ impl<'a> Register<'a> {
                 return Err(RegisterCompileError::MixedSystems {
                     expected: first.system().name().into(),
                     found: qudit.system().name().into(),
+                    expected_layout: first.system().layout().to_vec(),
+                    found_layout: qudit.system().layout().to_vec(),
                 });
             }
             carriers.push(qudit.carrier());

@@ -56,11 +56,20 @@ def constructor_sources(path):
     data["control_system"] = {"controllers": [{}]}
     inline = QuantumSystem.from_dict(data)
     loaded = QuantumSystem.load(path)
+    explicit = QuantumSystem(
+        inline._base_target,
+        name=inline.name,
+        layout=inline.layout,
+        control_system=inline.control_system,
+        source="lab calibration workbook",
+    )
+    assert explicit.fingerprint == inline.fingerprint
     return {
         "registered": registered.source,
         "registered_data": QuantumSystem.from_dict({"name": registered.name}).source,
         "parameterized": quantum_system("transmon_lattice:3").source,
         "data": inline.source,
+        "explicit": explicit.source,
         "file": loaded.source.replace(str(path), "{path}", 1),
         "controller_replacement": inline.replace(control_system=inline.control_system).source,
         "definitions_replacement": registered.replace(mlir_definitions={}).source,

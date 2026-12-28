@@ -195,6 +195,11 @@ counted_functions! {
         info: *mut cqp_gpu_runtime_info,
     ) -> cqp_status;
     pub fn cqp_gpu_runtime_free(runtime: cqp_gpu_runtime);
+    pub fn cqp_gpu_runtime_lookup_symbol(
+        runtime: cqp_gpu_runtime,
+        name: *const ::std::os::raw::c_char,
+        out: *mut *mut ::std::os::raw::c_void,
+    ) -> cqp_status;
     pub fn cqp_module_simulate_gpu(
         runtime: cqp_gpu_runtime,
         module: cqp_module,
@@ -352,6 +357,10 @@ counted_functions! {
         module: cqp_module,
         placement: *const cqp_qudit_placement,
         out: *mut cqp_module,
+    ) -> cqp_status;
+    pub fn cqp_module_place_qudits_owned(
+        module: *mut cqp_module,
+        placement: *const cqp_qudit_placement,
     ) -> cqp_status;
     pub fn cqp_module_specialize_placed(
         module: cqp_module,

@@ -98,12 +98,15 @@ def record(kernel, described, counts):
     except ControllerLimitError as error:
         data = described.as_dict()
         data.pop("written_by", None)
-        return {
+        case = {
             "system": data,
             "counts": counts,
             "violations": list(error.violations),
             "exceeded": list(error.exceeded),
         }
+        if len(counts) > 1:
+            case["display"] = str(error)
+        return case
     raise AssertionError("expected an instruction limit failure")
 
 

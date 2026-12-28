@@ -5,8 +5,10 @@
 
 use std::{
     env,
-    ffi::{CStr, CString, OsStr},
-    fmt, mem,
+    ffi::{CStr, CString, OsStr, c_void},
+    fmt,
+    marker::PhantomData,
+    mem,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr::{self, NonNull},
@@ -67,7 +69,19 @@ impl std::error::Error for GpuRuntimeError {
 }
 
 impl GpuRuntimeError {
+    /// Diagnostic code for an unexpected native failure.
+    ///
+    /// Availability and loader errors carry their category in the variant.
+    /// Their native cause is available through `std::error::Error::source`.
+    pub fn error_code(&self) -> Option<crate::ErrorCode> {
+        match self {
+            Self::Native(error) => error.error_code(),
+            Self::SupportNotBuilt(_) | Self::Load(_) | Self::DeviceUnavailable(_) => None,
+        }
+    }
+
     /// Source location attached to the underlying GPU diagnostic, when available.
+    #[doc = include_str!("python_links/gpu/GpuRuntimeError/location.md")]
     pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
         self.cause().location()
     }
@@ -107,6 +121,57 @@ pub struct GpuRuntime {
     device_count: i32,
     cudensitymat_version: i64,
     cuda_major: Option<i32>,
+}
+
+/// A borrowed view of the already loaded GPU runtime library.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuRuntimeLibrary<'runtime> {
+    runtime: &'runtime GpuRuntime,
+}
+
+/// The address of a function or data symbol in the loaded GPU runtime.
+#[derive(Debug)]
+pub struct GpuRuntimeSymbol<'runtime> {
+    address: NonNull<c_void>,
+    runtime: PhantomData<&'runtime GpuRuntime>,
+}
+
+impl<'runtime> GpuRuntimeLibrary<'runtime> {
+    /// Resolve a symbol in this runtime library's loader scope. Libraries
+    /// preloaded separately through [GpuRuntimeOptions::dependencies] have
+    /// their own lookup scopes. A forked child receives an execution error.
+    pub fn symbol(self, name: &CStr) -> Result<GpuRuntimeSymbol<'runtime>, Error> {
+        let mut address = ptr::null_mut();
+        // SAFETY: The runtime is borrowed, name is NUL-terminated, and address
+        // is writable. The symbol remains borrowed from the runtime.
+        let status = unsafe {
+            sys::cqp_gpu_runtime_lookup_symbol(
+                self.runtime.raw.0.as_ptr(),
+                name.as_ptr(),
+                &mut address,
+            )
+        };
+        check_status(status)?;
+        let address = NonNull::new(address).ok_or(Error::InvalidNativeOutput {
+            operation: "resolve GPU runtime symbol",
+            reason: "missing symbol address",
+        })?;
+        Ok(GpuRuntimeSymbol {
+            address,
+            runtime: PhantomData,
+        })
+    }
+}
+
+impl GpuRuntimeSymbol<'_> {
+    /// Return the raw address. Keep the owning [GpuRuntime] alive for every
+    /// use of this pointer and use it in the process that loaded the runtime.
+    /// Accessing data or calling a function through it is unsafe and requires
+    /// the symbol's exact type and, for a function, its calling convention and
+    /// argument preconditions.
+    pub const fn as_ptr(&self) -> *mut c_void {
+        self.address.as_ptr()
+    }
 }
 
 struct RuntimeHandle(NonNull<sys::cqp_gpu_runtime_s>);
@@ -266,6 +331,12 @@ impl GpuRuntime {
     #[doc = include_str!("python_links/gpu/GpuRuntime/path.md")]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Borrow the loaded runtime library for symbol lookup.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/library.md")]
+    pub const fn library(&self) -> GpuRuntimeLibrary<'_> {
+        GpuRuntimeLibrary { runtime: self }
     }
 
     /// Selected CUDA major, when the runtime configuration identifies it.

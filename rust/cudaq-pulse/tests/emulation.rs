@@ -551,13 +551,18 @@ fn blocking_replies_and_discarded_answers_match_python() {
         .lower(&[])
         .unwrap();
     let echo = |inputs: &[Value]| Ok(inputs.to_vec());
+    let always_false = |_: &[Value]| Ok(vec![Value::U8(vec![0])]);
     let mut channel = InProcess::new(&[
+        ClassicalHandler {
+            function: "decide",
+            handle: &always_false,
+        },
         ClassicalHandler {
             function: "decide__1",
             handle: &echo,
         },
         ClassicalHandler {
-            function: "log__1",
+            function: "log",
             handle: &echo,
         },
     ])

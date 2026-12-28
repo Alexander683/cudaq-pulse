@@ -303,7 +303,7 @@ fn pulse_target(fixture: &str, limits: &[(i64, bool)]) -> Target {
 
 fn limit_message(error: CompileError) -> String {
     let CompileError::Native {
-        error: Error::ControllerLimit { violations },
+        error: Error::ControllerLimit { violations } | Error::ControlSystemLimit { violations },
         ..
     } = error
     else {
@@ -473,7 +473,7 @@ fn mixed_period_loops_check_waveforms_and_oscillators_per_controller() {
         )
     );
     let CompileError::Native {
-        error: Error::ControllerLimit { violations },
+        error: Error::ControlSystemLimit { violations },
         ..
     } = make("per_line", 16, 47, 1).unwrap_err()
     else {

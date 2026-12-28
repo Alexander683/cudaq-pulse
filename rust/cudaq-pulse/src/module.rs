@@ -99,6 +99,15 @@ impl NativeError {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
     }
 
+    fn outcome_forwarding_refusal(&self) -> bool {
+        self.status == sys::CQP_ERR_CONTROLLER_LIMIT
+            && self.code == sys::CQP_CODE_LIMIT_EXCEEDED
+            && self
+                .message
+                .as_deref()
+                .is_some_and(|message| message.ends_with("or write it without 'forward_outcome'"))
+    }
+
     fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
         let (message, fix) = diagnostic.split_once("; ")?;
         let (kernel, reason) = message.strip_prefix("kernel '")?.split_once("' ")?;
@@ -979,9 +988,18 @@ impl Module {
     /// Check the scheduled program against its attached limits.
     pub fn check_program_limits(&self, readout_latency_cycles: i64) -> Result<(), Error> {
         // SAFETY: The borrowed module owns a live native handle.
-        check_status(unsafe {
+        let result = check_status(unsafe {
             sys::cqp_module_check_program_limits(self.raw.as_ptr(), readout_latency_cycles)
-        })
+        });
+        match result {
+            Err(Error::Native(error)) if error.outcome_forwarding_refusal() => {
+                Err(Error::Compilation {
+                    error,
+                    code: crate::ErrorCode::ControllerLimit,
+                })
+            }
+            result => result,
+        }
     }
 
     pub(crate) fn apply_loaded_line_delays(

@@ -37,6 +37,7 @@ mod definitions;
 mod gates;
 mod motion;
 mod numeric;
+#[cfg(feature = "macros")]
 pub(crate) use numeric::float_array_element_name;
 mod pulse;
 mod regions;
@@ -55,7 +56,9 @@ use std::{
 };
 
 use crate::{
-    LineRole, Target, packed_schema as packed,
+    LineRole, Target,
+    formatting::PythonString,
+    packed_schema as packed,
     units::{RoundDirection, Time, UnitError},
 };
 
@@ -136,6 +139,8 @@ pub enum BuildError {
         system: String,
         /// The fixed physical carrier.
         carrier: i64,
+        /// The name of the kernel's compile target, when available.
+        target_system: Option<String>,
         /// Source location of the handle binding.
         location: &'static SourceLocation<'static>,
     },
@@ -192,13 +197,19 @@ impl fmt::Display for BuildError {
                 expected.descriptor(),
             ),
             Self::QuantumSystemMismatch {
-                system, carrier, ..
+                system,
+                carrier,
+                target_system,
+                ..
             } => {
                 write!(
                     f,
-                    "qudit {carrier} of {system} differs from the kernel's compile target: \
-                     take the handle from the quantum system the kernel was compiled for"
-                )
+                    "bound_qudit(): qudit {carrier} of {system} differs from the kernel's compile target"
+                )?;
+                if let Some(name) = target_system {
+                    write!(f, " {}", PythonString(name))?;
+                }
+                f.write_str(": take the handle from the quantum system the kernel was compiled for")
             }
             Self::WrongBuilder => f.write_str("this value comes from another kernel builder"),
             Self::OutOfScope => f.write_str("this value is outside its kernel region"),
@@ -722,9 +733,11 @@ impl<'a> KernelBuilder<'a> {
             BuildError::Calibration("the qudit's quantum system could not supply a compile target")
         })?;
         if !target.same_recording_document(&owner) {
+            let target_name = target.system_name();
             return Err(BuildError::QuantumSystemMismatch {
                 system: qudit.system().name().into(),
                 carrier: qudit.carrier(),
+                target_system: (!target_name.is_empty()).then(|| target_name.to_owned()),
                 location: SourceLocation::caller(),
             });
         }

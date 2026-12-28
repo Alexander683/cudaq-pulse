@@ -2,66 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    env, fs,
+    env,
+    ffi::CString,
+    fs,
     path::{Path, PathBuf},
-    process::{self, Command},
-    time::{SystemTime, UNIX_EPOCH},
+    process::Command,
 };
 
 use cudaq_pulse::{
-    Error,
+    Error, ErrorKind,
     gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
 };
 
-struct FixtureDirectory(PathBuf);
+#[path = "fixtures/gpu_runtime.rs"]
+mod mock;
 
-impl FixtureDirectory {
-    fn new() -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let path = env::temp_dir().join(format!(
-            "cudaq-pulse-mock-gpu-{}-{}",
-            process::id(),
-            stamp.as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn build_runtime(&self, devices: i32, status: i32) -> PathBuf {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = self.0.join(format!(
-            "runtime-{devices}-{status}.{}",
-            env::consts::DLL_EXTENSION
-        ));
-        let shared = if cfg!(target_os = "macos") {
-            "-dynamiclib"
-        } else {
-            "-shared"
-        };
-        let output = Command::new(env::var_os("CXX").unwrap_or_else(|| "c++".into()))
-            .args(["-std=c++20", shared, "-fPIC", "-I"])
-            .arg(manifest.join("../../core/runtime/cudm"))
-            .arg(format!("-DMOCK_GPU_COUNT={devices}"))
-            .arg(format!("-DMOCK_GPU_STATUS={status}"))
-            .arg(manifest.join("tests/fixtures/gpu_runtime.cpp"))
-            .arg("-o")
-            .arg(&path)
-            .output()
-            .expect("run the C++ compiler for the mock runtime");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        path
-    }
-}
-
-impl Drop for FixtureDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use mock::FixtureDirectory;
 
 fn diagnostic_fixture() -> serde_json::Value {
     serde_json::from_str(include_str!(
@@ -70,11 +26,45 @@ fn diagnostic_fixture() -> serde_json::Value {
     .unwrap()
 }
 
+#[test]
+fn gpu_runtime_library_looks_up_only_the_runtime_scope() {
+    let fixture = FixtureDirectory::new();
+    let runtime_path = fixture.build_runtime(1, 0);
+    let dependency = fixture.build_library("dependency", &["-DMOCK_GPU_DEPENDENCY"]);
+    let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
+        library: Some(&runtime_path),
+        dependencies: &[&dependency],
+        ..GpuRuntimeOptions::default()
+    })
+    .unwrap();
+    let oracle = diagnostic_fixture();
+    let expected = &oracle["gpu_runtime_library"];
+    let symbol = |key: &str| CString::new(expected[key].as_str().unwrap()).unwrap();
+    let library = runtime.library();
+    let value = library.symbol(&symbol("symbol")).unwrap();
+    // SAFETY: This address names the mock's C function returning int with no
+    // parameters. The borrowed symbol and its owning runtime remain alive.
+    let value_fn = unsafe {
+        std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn() -> std::ffi::c_int>(
+            value.as_ptr(),
+        )
+    };
+    // SAFETY: The mock function takes no arguments and has no preconditions.
+    let observed = unsafe { value_fn() };
+    assert_eq!(i64::from(observed), expected["value"].as_i64().unwrap());
+    for name in ["dependency_symbol", "missing"] {
+        let error = library.symbol(&symbol(name)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+    }
+    assert_eq!(
+        library.symbol(c"").unwrap_err().kind(),
+        ErrorKind::InvalidValue
+    );
+}
+
 fn assert_gpu_metadata(error: &GpuRuntimeError, expected: &serde_json::Value) {
-    let cause = std::error::Error::source(error)
-        .and_then(|cause| cause.downcast_ref::<Error>())
-        .unwrap();
-    assert!(cause.error_code().is_none() && expected["code"].is_null());
+    assert!(std::error::Error::source(error).is_some_and(|cause| cause.is::<Error>()));
+    assert!(error.error_code().is_none() && expected["code"].is_null());
     assert!(error.location().is_none() && expected["location"].is_null());
     let problems: Vec<_> = error
         .problems()

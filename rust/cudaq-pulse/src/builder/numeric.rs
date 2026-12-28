@@ -311,6 +311,7 @@ pub struct ParameterInfo {
     pub dtype: NumericType,
 }
 
+#[cfg(feature = "macros")]
 pub(crate) fn float_array_element_name(name: &str, index: usize) -> String {
     format!("{name}[{index}]")
 }
@@ -324,6 +325,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Declare a numeric argument before recording its uses.
+    #[cfg(feature = "macros")]
     #[track_caller]
     pub(crate) fn declare_numeric_parameter(
         &mut self,
@@ -337,6 +339,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Declare the contiguous numeric slots of a runtime float array.
+    #[cfg(feature = "macros")]
     #[track_caller]
     pub(crate) fn declare_float_array<const N: usize>(
         &mut self,

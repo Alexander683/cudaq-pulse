@@ -4,6 +4,7 @@
     "controller_replacement": "oscillator.replace()",
     "data": "data",
     "definitions_replacement": "quantum system transmon_surface17",
+    "explicit": "lab calibration workbook",
     "file": "file {path}",
     "parameterized": "quantum system transmon_lattice:3",
     "registered": "quantum system transmon_surface17",
