@@ -19,7 +19,7 @@ use crate::{
     ClassicalIqCall, Error, Module, Scheduled,
     classical::base_name,
     export::{CallManifest, ControllerCall, ExportOptions, ManifestFunction},
-    formatting::{PythonFloat, PythonGeneral},
+    formatting::{PythonFloat, PythonGeneral, PythonString},
     simulation::{ClassicalHandler, ClassicalStop, Measurement, Sampler},
     wire::{Part, Request, Response, Schema, Value},
 };
@@ -349,7 +349,7 @@ impl Channel for InProcess<'_> {
             .handlers
             .get(name)
             .or_else(|| self.handlers.get(base_name(name)))
-            .ok_or_else(|| Error::ClassicalExecution(format!("no service for {name:?}")))?;
+            .ok_or_else(|| Error::NotFound(format!("no service for {}", PythonString(name))))?;
         let request = Request::decode(request, Some(function.dispatch_key))?;
         let inputs = schema.unpack(Part::Arguments, request.payload)?;
         let start = Instant::now();

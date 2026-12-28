@@ -97,12 +97,26 @@ def fixture():
         else:
             raise AssertionError(f"{name} accepted a short answer for decode_slice__3")
 
+    try:
+        emulation.emulate(
+            program,
+            handlers={name: handler for name, handler in handlers.items() if name != "fixed_pair"},
+            outcomes=lambda *_: 0,
+            service_time="none",
+        )
+    except pulse.NotFoundError as error:
+        assert error.location is None and not error.problems
+        missing_service = str(error)
+    else:
+        raise AssertionError("emulation accepted a request without a service")
+
     return {
         "target": export_target(system, controls),
         "versions": versions,
         "calls": calls,
         "argument_error": argument_error,
         "answer_errors": answer_errors,
+        "missing_service": missing_service,
     }
 
 

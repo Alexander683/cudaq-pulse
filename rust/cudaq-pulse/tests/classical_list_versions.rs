@@ -5,7 +5,7 @@
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Error, Target,
+    CompileOptions, Error, ErrorKind, Target,
     classical::emulation::{EmulationOptions, ServiceTime, emulate},
     compile,
     export::ExportOptions,
@@ -23,6 +23,7 @@ struct Fixture {
     calls: Vec<RecordedCall>,
     argument_error: ArgumentError,
     answer_errors: AnswerErrors,
+    missing_service: String,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +253,19 @@ fn external_list_versions_and_length_diagnostics_match_python()
         .expect_err("emulation must reject the short reply"),
         &fixture.answer_errors.emulation,
     );
+    let missing = emulate(
+        &program,
+        &EmulationOptions {
+            handlers: &handlers[..2],
+            service_time: ServiceTime::None,
+            ..Default::default()
+        },
+    )
+    .expect_err("emulation must reject a call without a service");
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+    assert_eq!(missing.to_string(), fixture.missing_service);
+    assert!(missing.location().is_none());
+    assert_eq!(missing.problems().count(), 0);
     Ok(())
 }
 
