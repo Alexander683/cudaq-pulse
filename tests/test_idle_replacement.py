@@ -61,6 +61,19 @@ def test_replace_idle_takes_only_a_rule():
         pulse.compile(two_lines).replace_idle(echo)
 
 
+def test_an_authored_drive_wait_is_not_a_replacement_window():
+    @pulse.kernel
+    def held(q):
+        line = get_drive_line(q)
+        drive(line, square(20, 0.25))
+        wait(line, 40)
+
+    rule = pulse.IdleReplacement(None, threshold=40, leading=True, trailing=True)
+    lowered = pulse.compile(held).replace_idle(rule).lower(Q[0])
+    assert not lowered.idle_windows
+    assert str(lowered.idle_windows) == "no idle windows"
+
+
 def test_replace_idle_leaves_the_compiled_kernel_as_it_is():
     compiled = pulse.compile(two_lines)
     idled = compiled.replace_idle(_rule())

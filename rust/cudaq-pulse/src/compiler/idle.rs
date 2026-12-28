@@ -564,7 +564,7 @@ impl Scheduled {
             .transpose()?;
         let syncs = line_syncs(&authored, SiteLineRole::Drive)?;
         let readout_syncs = line_syncs(&authored, SiteLineRole::Readout)?;
-        let play_starts = idle_play_starts(&authored);
+        let operation_starts = idle_operation_starts(&authored);
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
         let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
@@ -635,13 +635,14 @@ impl Scheduled {
                 let boundary = syncs
                     .get(&span.qudit)
                     .and_then(|timed| timed.get(&end))
-                    .or_else(|| play_starts.get(&(span.qudit, end)));
+                    .or_else(|| operation_starts.get(&(span.qudit, end)));
                 let before = boundary.map(|&index| {
                     let site = &authored.sites[index];
                     let operation = match site.operation.as_str() {
                         "drive" => "drive",
                         "readout" => "readout",
                         "probe" => "probe",
+                        "wait" => "wait",
                         _ => "sync",
                     };
                     let sources = self.target.idle_sites.as_deref();
@@ -870,20 +871,21 @@ fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<LineSyncs> {
     Ok(by_carrier)
 }
 
-fn idle_play_starts(tree: &SiteTree) -> BTreeMap<(i64, i64), usize> {
+fn idle_operation_starts(tree: &SiteTree) -> BTreeMap<(i64, i64), usize> {
     let mut result = BTreeMap::new();
     for (index, site) in tree.sites.iter().enumerate() {
         let Some(start) = site.start_cycles else {
             continue;
         };
-        if !matches!(site.operation.as_str(), "drive" | "readout" | "probe") {
-            continue;
-        }
         let line = site.line.and_then(|index| tree.lines.get(index));
-        let tone = site
-            .tone
-            .and_then(|index| tree.lines.get(index))
-            .filter(|tone| tone.role == SiteLineRole::Drive);
+        let tone = match site.operation.as_str() {
+            "wait" if line.is_some_and(|line| line.role == SiteLineRole::Drive) => None,
+            "drive" | "readout" | "probe" => site
+                .tone
+                .and_then(|index| tree.lines.get(index))
+                .filter(|tone| tone.role == SiteLineRole::Drive),
+            _ => continue,
+        };
         for carrier in [line, tone]
             .into_iter()
             .flatten()

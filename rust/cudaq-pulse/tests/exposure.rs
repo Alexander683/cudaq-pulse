@@ -534,11 +534,14 @@ fn idle_fill_on_a_second_drive_matches_python_and_preserves_busy_lines() {
 #[test]
 fn idle_windows_report_the_rust_site_that_ends_them() {
     #[kernel]
-    fn idle_before_a_drive() {
-        let q = qudit(0)?;
-        let mut line = drive_line(&q)?;
+    fn idle_before_sync() {
+        let mut line = drive_line(&qudit(0)?)?;
+        let mut other = drive_line(&qudit(1)?)?;
         drive(&mut line, square(40, 0.1)?)?;
-        wait(&mut line, 80)?;
+        drive(&mut other, square(40, 0.1)?)?;
+        sync(&mut line, &mut other)?;
+        drive(&mut other, square(80, 0.1)?)?;
+        sync(&mut line, &mut other)?;
         drive(&mut line, square(40, 0.2)?)?;
     }
 
@@ -546,7 +549,7 @@ fn idle_windows_report_the_rust_site_that_ends_them() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = idle_before_a_drive(&target).unwrap();
+    let kernel = idle_before_sync(&target).unwrap();
     let options = CompileOptions::default();
     let authored = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
     let annotated = compile_for_idle(&kernel, &options)
@@ -555,6 +558,7 @@ fn idle_windows_report_the_rust_site_that_ends_them() {
         .unwrap();
     let rule = IdleReplacement {
         threshold_cycles: 80,
+        qudits: Some(&[0]),
         ..Default::default()
     };
     let original = authored.replace_idle(&target, &rule).unwrap();
@@ -566,13 +570,10 @@ fn idle_windows_report_the_rust_site_that_ends_them() {
     assert_eq!(window.cycles(), 80);
     assert_eq!(window.status, original.windows[0].status);
     let before = window.before.unwrap();
-    assert_eq!(before.operation, "drive");
-    let location = before.location.expect("source location for authored drive");
+    assert_eq!(before.operation, "sync");
+    let location = before.location.expect("source location for authored sync");
     assert!(location.file().ends_with("exposure.rs"), "{location}");
-    let boundary = format!(
-        "drive() at line {} of idle_before_a_drive()",
-        location.line()
-    );
+    let boundary = format!("sync() at line {} of idle_before_sync()", location.line());
     assert_eq!(before.to_string(), boundary);
     assert_eq!(window.rounds(), 1);
     assert_eq!(window.result(), "not filled: the rule has no fill");
@@ -802,4 +803,13 @@ fn scheduled_exposure_reads_the_current_compiled_module() {
             .unwrap()
             .is_empty()
     );
+    let rule = IdleReplacement {
+        threshold_cycles: 40,
+        leading: true,
+        trailing: true,
+        ..Default::default()
+    };
+    let outcome = scheduled.replace_idle(&target, &rule).unwrap();
+    assert!(outcome.windows.is_empty(), "{:?}", outcome.windows);
+    assert_eq!(outcome.window_report().to_string(), "no idle windows");
 }
