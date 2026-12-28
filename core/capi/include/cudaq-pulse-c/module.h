@@ -127,7 +127,7 @@ CQP_API cqp_status cqp_module_swap_placed(cqp_module placed,
 
 CQP_API cqp_status cqp_module_check_program_limits(cqp_module module,
                                                    int64_t readout_latency);
-/* Apply attached line delays to a timed loaded entry and place its frame
+/* Apply attached line delays to a timed loaded entry and place its tone-state
  * changes again. An entry already placed is left as is. On failure the
  * module is unchanged. Readout latency is in program cycles. */
 CQP_API cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
@@ -161,6 +161,12 @@ typedef struct {
 CQP_API cqp_status cqp_module_place_qudits(cqp_module module,
                                            const cqp_qudit_placement *placement,
                                            cqp_module *out);
+
+/* Place runtime qudits on an exclusively owned module. On success, *module
+ * retains ownership. On failure the module is freed and *module is NULL.
+ * Placement spans are borrowed for the duration of the call. */
+CQP_API cqp_status cqp_module_place_qudits_owned(
+    cqp_module *module, const cqp_qudit_placement *placement);
 
 /* Bind runtime qudits and numeric arguments on a copy before scheduling.
  * The input module and all spans are borrowed for the call. */

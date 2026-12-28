@@ -33,6 +33,110 @@ pub struct MinimumPulseViolation {
     pub first_cycle: i64,
 }
 
+/// The duration bound exceeded by a drive or readout pulse.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PulseLengthBound {
+    /// Shortest allowed duration in the controller's cycles.
+    Minimum(u64),
+    /// Longest allowed duration in the controller's cycles.
+    Maximum(u64),
+}
+
+impl PulseLengthBound {
+    pub(crate) const fn cycles(self) -> u64 {
+        match self {
+            Self::Minimum(cycles) | Self::Maximum(cycles) => cycles,
+        }
+    }
+
+    pub(crate) const fn limit_name(self) -> &'static str {
+        match self {
+            Self::Minimum(_) => "min_pulse_cycles",
+            Self::Maximum(_) => "max_pulse_cycles",
+        }
+    }
+
+    const fn comparison(self) -> &'static str {
+        match self {
+            Self::Minimum(_) => "shorter",
+            Self::Maximum(_) => "longer",
+        }
+    }
+}
+
+/// Pulse-length violations grouped by schedule line and bound.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PulseLengthViolation {
+    /// The controller label when an automatic check has multiple controllers.
+    pub controller: Option<String>,
+    /// Line index in the schedule.
+    pub line: i64,
+    /// Number of violating pulse executions for this bound on the line.
+    pub count: u64,
+    /// Shortest or longest offending duration in the controller's cycles.
+    pub duration_cycles: u64,
+    /// Configuration bound this group exceeds.
+    pub bound: PulseLengthBound,
+    /// Earliest violation start in the controller's cycles.
+    pub first_cycle: i64,
+}
+
+/// A bounded diagnostic sample and full counts for pulse-length violations.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PulseLengthReport {
+    /// Total pulse-length violations, counting every execution.
+    pub violation_count: u64,
+    /// One group per line and bound.
+    pub exceeded: Vec<PulseLengthViolation>,
+    /// A bounded sample of the pulse diagnostics.
+    pub diagnostics: Vec<String>,
+}
+
+impl PulseLengthReport {
+    pub(crate) fn into_minimum_report(self) -> MinimumPulseReport {
+        MinimumPulseReport {
+            violation_count: self.violation_count,
+            exceeded: self
+                .exceeded
+                .into_iter()
+                .map(|row| {
+                    debug_assert!(matches!(row.bound, PulseLengthBound::Minimum(_)));
+                    MinimumPulseViolation {
+                        controller: row.controller,
+                        line: row.line,
+                        count: row.count,
+                        shortest_cycles: row.duration_cycles,
+                        minimum_cycles: row.bound.cycles(),
+                        first_cycle: row.first_cycle,
+                    }
+                })
+                .collect(),
+            diagnostics: self.diagnostics,
+        }
+    }
+}
+
+impl From<MinimumPulseReport> for PulseLengthReport {
+    fn from(report: MinimumPulseReport) -> Self {
+        Self {
+            violation_count: report.violation_count,
+            exceeded: report
+                .exceeded
+                .into_iter()
+                .map(|row| PulseLengthViolation {
+                    controller: row.controller,
+                    line: row.line,
+                    count: row.count,
+                    duration_cycles: row.shortest_cycles,
+                    bound: PulseLengthBound::Minimum(row.minimum_cycles),
+                    first_cycle: row.first_cycle,
+                })
+                .collect(),
+            diagnostics: report.diagnostics,
+        }
+    }
+}
+
 /// Count drives and readout pulses shorter than `minimum_cycles`.
 ///
 /// Both the bound and the returned times use program cycles. The report reads
@@ -53,21 +157,23 @@ pub fn minimum_pulse_report(
         return Ok(MinimumPulseReport::default());
     }
     check_pulse_lengths(
-        &scheduled.minimum_pulse_events()?,
+        &scheduled.pulse_length_events()?,
         diagnostic_limit,
         |_, _| {
-            Some(MinimumPulseLimit {
-                cycles: minimum_cycles,
+            Some(PulseLengthLimits {
+                minimum: minimum_cycles,
+                maximum: None,
                 clock_ratio: [1, 1],
                 controller: None,
             })
         },
     )
+    .map(PulseLengthReport::into_minimum_report)
 }
 
 /// Copy just the drive and readout timing, expanding calls without changing
 /// the scheduled module that the caller will use.
-pub(crate) fn minimum_pulse_events(module: &Module) -> Result<EventTable, Error> {
+pub(crate) fn pulse_length_events(module: &Module) -> Result<EventTable, Error> {
     let projected = module.without_coupling_lines()?;
     let events = projected.as_ref().unwrap_or(module).events(-1)?;
     if events.layout != EventLayout::Calls {
@@ -82,8 +188,9 @@ pub(crate) fn minimum_pulse_events(module: &Module) -> Result<EventTable, Error>
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct MinimumPulseLimit<'a> {
-    pub cycles: u64,
+pub(crate) struct PulseLengthLimits<'a> {
+    pub minimum: u64,
+    pub maximum: Option<u64>,
     pub clock_ratio: [i64; 2],
     pub controller: Option<&'a str>,
 }
@@ -91,9 +198,9 @@ pub(crate) struct MinimumPulseLimit<'a> {
 pub(crate) fn check_pulse_lengths<'a>(
     events: &EventTable,
     diagnostic_limit: usize,
-    limit: impl Fn(bool, i64) -> Option<MinimumPulseLimit<'a>>,
-) -> Result<MinimumPulseReport, Error> {
-    let mut report = MinimumPulseReport::default();
+    limit: impl Fn(bool, i64) -> Option<PulseLengthLimits<'a>>,
+) -> Result<PulseLengthReport, Error> {
+    let mut report = PulseLengthReport::default();
     let mut check = LengthCheck {
         events: events.root_events(),
         limit: &limit,
@@ -105,40 +212,73 @@ pub(crate) fn check_pulse_lengths<'a>(
         report.exceeded.push(violation);
     }
     if diagnostic_limit != 0 {
-        write_samples(
-            &violations,
-            &mut Vec::new(),
-            diagnostic_limit,
-            &mut report.diagnostics,
-        )?;
+        let has_maximum = report
+            .exceeded
+            .iter()
+            .any(|row| matches!(row.bound, PulseLengthBound::Maximum(_)));
+        if has_maximum {
+            let mut previous = None;
+            for row in &report.exceeded {
+                if report.diagnostics.len() == diagnostic_limit {
+                    break;
+                }
+                if previous != Some(row.line) {
+                    write_samples(
+                        &violations,
+                        &mut Vec::new(),
+                        diagnostic_limit,
+                        Some(row.line),
+                        &mut report.diagnostics,
+                    )?;
+                    previous = Some(row.line);
+                }
+            }
+        } else {
+            write_samples(
+                &violations,
+                &mut Vec::new(),
+                diagnostic_limit,
+                None,
+                &mut report.diagnostics,
+            )?;
+        }
     }
     Ok(report)
 }
 
 struct LengthCheck<'a, 'controller> {
     events: &'a [Event],
-    limit: &'a dyn Fn(bool, i64) -> Option<MinimumPulseLimit<'controller>>,
-    exceeded: BTreeMap<i64, MinimumPulseViolation>,
+    limit: &'a dyn Fn(bool, i64) -> Option<PulseLengthLimits<'controller>>,
+    exceeded: BTreeMap<(i64, PulseLengthBound), PulseLengthViolation>,
 }
 
-struct ShortPulse<'a> {
+struct PulseViolation<'a> {
     kind: &'a str,
     line: i64,
     qudit: i64,
     cycle: i64,
     length: u64,
-    minimum: u64,
+    bound: PulseLengthBound,
     controller: Option<String>,
     clock_ratio: [i64; 2],
     shifts: &'a [Option<i64>],
 }
 
 enum Violations<'a> {
-    Pulse(ShortPulse<'a>),
+    Pulse(PulseViolation<'a>),
     Loop {
         trips: i64,
         body: Vec<Violations<'a>>,
     },
+}
+
+impl Violations<'_> {
+    fn on_line(&self, line: i64) -> bool {
+        match self {
+            Self::Pulse(pulse) => pulse.line == line,
+            Self::Loop { body, .. } => body.iter().any(|violation| violation.on_line(line)),
+        }
+    }
 }
 
 fn add_count(left: u64, right: u64) -> Result<u64, Error> {
@@ -202,7 +342,15 @@ impl<'a> LengthCheck<'a, '_> {
                                 operation: "read minimum-pulse report",
                                 reason: "negative pulse duration",
                             })?;
-                        if length < limit.cycles {
+                        let exceeded = if length < limit.minimum {
+                            Some(PulseLengthBound::Minimum(limit.minimum))
+                        } else {
+                            limit
+                                .maximum
+                                .filter(|&most| length > most)
+                                .map(PulseLengthBound::Maximum)
+                        };
+                        if let Some(bound) = exceeded {
                             let cycle =
                                 event
                                     .start_cycles
@@ -210,13 +358,13 @@ impl<'a> LengthCheck<'a, '_> {
                                         "minimum-pulse report requires a concrete start",
                                     ))?;
                             let first_cycle = own_cycles(cycle, limit.clock_ratio)?;
-                            let row = self.exceeded.entry(*line).or_insert_with(|| {
-                                MinimumPulseViolation {
+                            let row = self.exceeded.entry((*line, bound)).or_insert_with(|| {
+                                PulseLengthViolation {
                                     controller: limit.controller.map(str::to_owned),
                                     line: *line,
                                     count: 0,
-                                    shortest_cycles: length,
-                                    minimum_cycles: limit.cycles,
+                                    duration_cycles: length,
+                                    bound,
                                     first_cycle,
                                 }
                             });
@@ -224,15 +372,18 @@ impl<'a> LengthCheck<'a, '_> {
                                 "violation count exceeds the supported range",
                             ))?;
                             row.count = add_count(row.count, count)?;
-                            row.shortest_cycles = row.shortest_cycles.min(length);
+                            row.duration_cycles = match bound {
+                                PulseLengthBound::Minimum(_) => row.duration_cycles.min(length),
+                                PulseLengthBound::Maximum(_) => row.duration_cycles.max(length),
+                            };
                             row.first_cycle = row.first_cycle.min(first_cycle);
-                            violations.push(Violations::Pulse(ShortPulse {
+                            violations.push(Violations::Pulse(PulseViolation {
                                 kind,
                                 line: *line,
                                 qudit,
                                 cycle,
                                 length,
-                                minimum: limit.cycles,
+                                bound,
                                 controller: limit.controller.map(str::to_owned),
                                 clock_ratio: limit.clock_ratio,
                                 shifts: &event.shifts,
@@ -252,21 +403,25 @@ fn write_samples(
     violations: &[Violations<'_>],
     rounds: &mut Vec<i64>,
     limit: usize,
+    line: Option<i64>,
     output: &mut Vec<String>,
 ) -> Result<(), Error> {
     for violation in violations {
         if output.len() == limit {
             break;
         }
+        if line.is_some_and(|selected| !violation.on_line(selected)) {
+            continue;
+        }
         match violation {
             Violations::Pulse(pulse) => {
                 let at = pulse.at_rounds(rounds)?;
-                let ShortPulse {
+                let PulseViolation {
                     kind,
                     line,
                     qudit,
                     length,
-                    minimum,
+                    bound,
                     ..
                 } = pulse;
                 let prefix = pulse
@@ -275,8 +430,8 @@ fn write_samples(
                     .map_or_else(String::new, |controller| format!("{controller}: "));
                 output.push(format!(
                     "{prefix}line {line} ({kind} of qudit {qudit}): the {kind} at {at} lasts {length} \
-                     cycles; the controller plays none shorter than {minimum} \
-                     (Controller.min_pulse_cycles)"
+                     cycles; the controller plays none {} than {} (Controller.{})",
+                    bound.comparison(), bound.cycles(), bound.limit_name(),
                 ));
             }
             Violations::Loop { trips, body } => {
@@ -285,7 +440,7 @@ fn write_samples(
                         break;
                     }
                     rounds.push(round);
-                    write_samples(body, rounds, limit, output)?;
+                    write_samples(body, rounds, limit, line, output)?;
                     rounds.pop();
                 }
             }
@@ -294,7 +449,7 @@ fn write_samples(
     Ok(())
 }
 
-impl ShortPulse<'_> {
+impl PulseViolation<'_> {
     fn at_rounds(&self, rounds: &[i64]) -> Result<i64, Error> {
         if rounds.len() != self.shifts.len() {
             return Err(Error::InvalidNativeOutput {

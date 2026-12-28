@@ -547,6 +547,21 @@ impl Module {
         Self::from_raw(out, "place module qudits")
     }
 
+    pub(crate) fn place_qudits_owned(
+        self,
+        carriers: &[i64],
+        drive_frequencies_hz: &[f64],
+        readout_frequencies_hz: &[f64],
+    ) -> Result<Self, Error> {
+        let placement = qudit_placement(carriers, drive_frequencies_hz, readout_frequencies_hz);
+        let mut module = mem::ManuallyDrop::new(self).raw.as_ptr();
+        // SAFETY: The handle is exclusively owned and the placement borrows
+        // live inputs. The native call returns ownership on success and frees
+        // the handle on failure.
+        check_status(unsafe { sys::cqp_module_place_qudits_owned(&mut module, &placement) })?;
+        Self::from_raw(module, "place owned module qudits")
+    }
+
     /// Bind runtime qudit slots and numeric arguments on a copy.
     /// Frequency tables are indexed by physical carrier ID. Missing readout
     /// entries use the corresponding drive frequency.
@@ -595,6 +610,19 @@ impl Module {
         let storage = Buffer(table.storage);
         check_status(status)?;
         copy_event_table(&table, &storage)
+    }
+
+    pub(crate) fn root_operation_count(&self) -> Result<usize, Error> {
+        let mut count = 0;
+        let mut available = 0;
+        // SAFETY: The module is live and both output pointers are writable.
+        check_status(unsafe {
+            sys::cqp_module_root_event_count(self.raw.as_ptr(), &mut count, &mut available)
+        })?;
+        if available == 0 {
+            return Ok(self.events(-1)?.root_operation_count());
+        }
+        Ok(count)
     }
 }
 

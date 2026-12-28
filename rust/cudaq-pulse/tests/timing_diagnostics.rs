@@ -22,6 +22,65 @@ fn assert_timing_problems<'a>(
     }
 }
 
+#[cfg(feature = "macros")]
+#[test]
+fn cross_controller_outcome_diagnostic_matches_python() {
+    use cudaq_pulse::{BuildResult, CompileOptions, Target, compile, kernel};
+
+    #[kernel]
+    fn flip_other() -> BuildResult<()> {
+        let mut source = readout_line(&runtime_qudit(0)?)?;
+        let mut destination = drive_line(&runtime_qudit(1)?)?;
+        let outcome = readout(&mut source, square(200, 0.05)?)?;
+        sync(&mut source, &mut destination)?;
+        if outcome {
+            drive(&mut destination, gaussian(40, 0.5, 10)?)?;
+        }
+        Ok(())
+    }
+
+    let targets: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/rust/targets/isa_limits.json")).unwrap();
+    let target = Target::from_json(targets["local_only"].to_string()).unwrap();
+    let kernel = flip_other(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    compiled.lower_placed(&[], &[0, 1]).unwrap();
+    let error = compiled.lower_placed(&[], &[0, 2]).unwrap_err();
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["compile_cross_controller_outcome"];
+    assert_eq!(expected["kind"], "ControllerLimitError");
+    assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    let message = expected["exact_message"].as_str().unwrap();
+    assert_eq!(error.to_string(), message);
+
+    let raw = error.source().unwrap().source().unwrap();
+    let raw = raw.downcast_ref::<NativeError>().unwrap();
+    let violation = message
+        .strip_prefix("the program does not fit the control system:\n  ")
+        .unwrap();
+    assert_eq!(raw.error_code(), Some(ErrorCode::LimitExceeded));
+    assert_eq!(raw.message.as_deref(), Some(violation));
+
+    let unchecked = compile(
+        &kernel,
+        &CompileOptions {
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower_placed(&[], &[0, 2])
+    .unwrap();
+    let report = unchecked.check_configured_limits().unwrap();
+    assert_eq!(report.violations, [violation]);
+    assert_eq!(report.violation_count, 1);
+}
+
 #[test]
 fn classical_link_slot_overflow_matches_python() {
     let program = r#"
@@ -114,7 +173,74 @@ fn resource_constrained_schedule_block_code_matches_python() {
         let raw = error.source().unwrap().source().unwrap();
         assert!(raw.downcast_ref::<NativeError>().is_some());
         assert!(error.to_string().contains("flatten_schedules=True"));
+        assert_eq!(error.fix(), expected["fix"].as_str());
+
+        let flattened = compile(
+            &kernel,
+            &CompileOptions {
+                schedule,
+                flatten_schedules: true,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let detail = flattened.detail().unwrap();
+        let [event] = detail.pulses.as_slice() else {
+            panic!("expected a single drive after flattening");
+        };
+        assert_eq!(event.start_cycles, Some(0));
+        assert_eq!(event.duration_cycles, Some(80));
     }
+}
+
+#[cfg(feature = "macros")]
+#[test]
+fn flattening_refuses_a_nested_block_budget_like_python() {
+    use cudaq_pulse::{BlockPolicy, BuildResult, CompileOptions, Target, compile, kernel};
+
+    #[kernel]
+    fn run() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        block(BlockPolicy::Asap, "outer", None, {
+            block(BlockPolicy::Asap, "own_schedule", Some(100), {
+                drive(&mut line, square(80, 0.1)?)?;
+            })?;
+        })
+    }
+
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let kernel = run(&target).unwrap();
+    let Err(error) = compile(
+        &kernel,
+        &CompileOptions {
+            flatten_schedules: true,
+            ..CompileOptions::default()
+        },
+    ) else {
+        panic!("flattening must retain an error for the declared duration limit");
+    };
+    let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
+    let expected = &oracle["flatten_schedule_block_budget"];
+    assert_eq!(error.kind(), ErrorKind::Compilation);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    assert_eq!(error.fix(), expected["fix"].as_str());
+    assert_eq!(error.to_string(), expected["exact_message"]);
+    assert!(
+        error
+            .location()
+            .unwrap()
+            .file()
+            .ends_with("timing_diagnostics.rs")
+    );
 }
 
 #[cfg(feature = "macros")]
@@ -145,6 +271,11 @@ fn kernel_limit_cycles_reports_declared_duration_error() {
     let expected = &oracle["compile_duration_budget"];
     assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
     assert_timing_problems(error.timing_problems(), expected);
+    let problems: Vec<_> = error
+        .problems()
+        .map(|problem| serde_json::json!({"message": problem.message, "fix": problem.fix}))
+        .collect();
+    assert_eq!(serde_json::json!(problems), expected["problems"]);
 }
 
 #[test]

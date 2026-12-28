@@ -1106,6 +1106,12 @@ definitionSignature(const std::string &name, const std::string &text,
         "the definition " + name +
         " does not run on these qudits:" + scratch.taken());
   LoadedDefinitionSignature signature;
+  if (auto defaults =
+          module->getAttrOfType<mlir::DictionaryAttr>("pulse.length_defaults"))
+    for (mlir::NamedAttribute entry : defaults)
+      if (auto value = mlir::dyn_cast<mlir::IntegerAttr>(entry.getValue());
+          value && value.getType().isInteger(64))
+        signature.lengthDefaults.emplace(entry.getName().str(), value.getInt());
   unsigned valueIndex = 0, quditIndex = 0;
   for (mlir::BlockArgument argument : definition.getArguments()) {
     mlir::Type type = argument.getType();

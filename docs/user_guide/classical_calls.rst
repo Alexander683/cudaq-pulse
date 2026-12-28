@@ -547,6 +547,36 @@ with the same signature.
 .. rust-code:: user_guide/classical_calls.rs
    :region: wire_request
 
+The native handler uses a resolved signature. This fixture's ``parity``
+symbol takes four packed bits and returns one bit.
+
+.. code-block:: python
+   :class: fragment
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.classical import wire
+
+   @pulse.classical(max_latency_ns=0)
+   def parity(bits: pulse.Bits) -> pulse.Bits:
+       return [sum(bits) % 2]
+
+   handler = wire.native(library, "parity", parity.specialize(bits=4))
+   assert handler([1, 1, 0, 1]) == [1]
+
+.. rust-code:: user_guide/classical_calls.rs
+   :region: native_handler
+   :example-source: src/native_wire_handler.rs
+
+Load only a trusted library. The handler reads the request, writes the
+response within ``slot_bytes`` and keeps neither pointer after it returns.
+Wire fields are packed, so use byte reads or copies for unaligned fields.
+
+.. lang-only:: rust
+
+   The documentation example type-checks the native call. The CPU
+   ``wire_native`` test builds the C fixture and runs this same Rust
+   function against it.
+
 .. _cudaq-qec-decoders:
 
 CUDA-Q QEC decoders
