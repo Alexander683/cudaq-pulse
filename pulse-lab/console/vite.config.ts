@@ -24,11 +24,17 @@ export default defineConfig({
     target: "es2020",
     rollupOptions: {
       output: {
-        manualChunks: {
-          "vendor-react": ["react", "react-dom", "react-router-dom"],
-          "vendor-charts": ["recharts"],
-          "vendor-flow": ["reactflow"],
-          "vendor-math": ["katex", "react-markdown"],
+        // Path-based groups keep shared helpers out of the math chunk, so KaTeX loads only with the Learn panel.
+        manualChunks(id) {
+          // Monaco uses dynamic imports, so without this the preload helper lands in vendor-monaco and drags it onto every page.
+          if (id.includes("vite/preload-helper")) return "vendor-react";
+          if (!id.includes("node_modules")) return undefined;
+          if (/node_modules\/(react|react-dom|react-router|react-router-dom|scheduler|@remix-run\/router)\//.test(id)) return "vendor-react";
+          if (/node_modules\/(recharts|recharts-scale|victory-vendor|d3-[a-z-]+)\//.test(id)) return "vendor-charts";
+          if (/node_modules\/(reactflow|@reactflow)\//.test(id)) return "vendor-flow";
+          if (/node_modules\/(katex)\//.test(id)) return "vendor-math";
+          if (/node_modules\/(monaco-editor|@monaco-editor)\//.test(id)) return "vendor-monaco";
+          return undefined;
         },
       },
     },

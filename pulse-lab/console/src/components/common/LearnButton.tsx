@@ -1,4 +1,4 @@
-import { getGlossaryEntry } from "../../config/educationGlossary";
+import { GLOSSARY_TERMS } from "../../config/glossaryTerms";
 import { useExperimentStore } from "../../stores/experimentStore";
 
 interface LearnButtonProps {
@@ -7,8 +7,7 @@ interface LearnButtonProps {
 
 const LearnButton = ({ topic }: LearnButtonProps) => {
   const setLearnPanelTopic = useExperimentStore((s) => s.setLearnPanelTopic);
-  const entry = getGlossaryEntry(topic);
-  const label = entry?.term ?? topic;
+  const label = GLOSSARY_TERMS[topic] ?? topic;
 
   return (
     <button
