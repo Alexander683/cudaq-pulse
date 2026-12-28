@@ -1024,7 +1024,7 @@ fn default_timestep_resolves_fast_exchange_like_python() {
         let low = qudit(0)?;
         let mut high_line = drive_line(&high)?;
         let mut low_line = drive_line(&low)?;
-        wait(&mut high_line, 32)?;
+        drive(&mut high_line, square(32, 0.02)?)?;
         wait(&mut low_line, 32)
     }
     let program = compile(

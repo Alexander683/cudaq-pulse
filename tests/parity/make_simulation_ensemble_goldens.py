@@ -166,6 +166,12 @@ def drive_one(q):
 
 
 @pulse.kernel
+def drive_coupled_pair(high, low):
+    drive(get_drive_line(high), square(32, 0.02))
+    wait(get_drive_line(low), 32)
+
+
+@pulse.kernel
 def wait_on_three_carriers(high, middle, low):
     wait(get_drive_line(high), 32)
     wait(get_drive_line(middle), 32)
@@ -277,7 +283,7 @@ def target_dynamics_oracle():
     dressed = hardware("dressed")
     dressed_complete = hardware("dressed", spectator=False)
     pair = wait_on_two_carriers.lower(bare.qudits[1], bare.qudits[0])
-    separated_pair = wait_on_two_carriers.lower(separated.qudits[1], separated.qudits[0])
+    separated_pair = drive_coupled_pair.lower(separated.qudits[1], separated.qudits[0])
     single = wait_one.lower(bare.qudits[0])
     dressed_single = drive_one.lower(dressed.qudits[1])
     dressed_pair = wait_on_two_carriers.lower(
