@@ -211,6 +211,13 @@ counted_functions! {
         options: *const cqp_read_options,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_read_entry(
+        data: *const ::std::os::raw::c_void,
+        byte_count: usize,
+        read_options: *const cqp_read_options,
+        load_options: *const cqp_load_options,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_resolve_definitions(
         module: cqp_module,
         options: *const cqp_read_options,
@@ -324,6 +331,10 @@ counted_functions! {
         placement: *const cqp_qudit_placement,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_place_qudits_owned(
+        module: *mut cqp_module,
+        placement: *const cqp_qudit_placement,
+    ) -> cqp_status;
     pub fn cqp_module_specialize_placed(
         module: cqp_module,
         floats: cqp_span_f64,
@@ -359,6 +370,11 @@ counted_functions! {
         module: cqp_module,
         inline_limit: i64,
         out: *mut cqp_event_table,
+    ) -> cqp_status;
+    pub fn cqp_module_root_event_count(
+        module: cqp_module,
+        out: *mut usize,
+        available: *mut u8,
     ) -> cqp_status;
     pub fn cqp_module_acquisition_windows(
         module: cqp_module,

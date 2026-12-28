@@ -101,6 +101,11 @@ static void check_modules(void) {
   assert(cqp_module_events(first, 100, &events) == CQP_OK);
   assert(events.root_end == 0);
   cqp_buffer_free(events.storage);
+  size_t op_count = 1;
+  uint8_t count_available = 0;
+  assert(cqp_module_root_event_count(first, &op_count, &count_available) ==
+         CQP_OK);
+  assert(count_available == 1 && op_count == 0);
 
   cqp_site_table sites = {.size = sizeof(sites) - 1};
   assert(cqp_module_site_tree(first, &sites) == CQP_ERR_ABI);
@@ -150,6 +155,12 @@ static void check_simulation_stops(void) {
       "}";
   cqp_module module = NULL;
   assert(cqp_module_read(ir, sizeof(ir) - 1, NULL, &module) == CQP_OK);
+
+  size_t op_count = 0;
+  uint8_t count_available = 0;
+  assert(cqp_module_root_event_count(module, &op_count, &count_available) ==
+         CQP_OK);
+  assert(count_available == 1 && op_count == 1);
 
   cqp_site_table sites = {.size = sizeof(sites)};
   assert(cqp_module_site_tree(module, &sites) == CQP_OK);
@@ -535,6 +546,23 @@ static void check_loaded_arguments(void) {
   assert(arguments.count == 2 && arguments.names[0].kind == CQP_LOAD_FLOAT);
   cqp_buffer_free(arguments.storage);
   cqp_module_free(placed);
+
+  cqp_module owned = NULL;
+  assert(cqp_module_read_entry(input, sizeof(input) - 1, NULL, &options,
+                               &owned) == CQP_OK);
+  cqp_module original = owned;
+  assert(cqp_module_place_qudits_owned(&owned, &placement) == CQP_OK);
+  assert(owned == original);
+  assert(cqp_module_loaded_arguments(owned, &arguments) == CQP_OK);
+  assert(arguments.count == 2 && arguments.names[0].kind == CQP_LOAD_FLOAT);
+  cqp_buffer_free(arguments.storage);
+  cqp_module_free(owned);
+
+  assert(cqp_module_read_entry(input, sizeof(input) - 1, NULL, &options,
+                               &owned) == CQP_OK);
+  placement.size = 0;
+  assert(cqp_module_place_qudits_owned(&owned, &placement) == CQP_ERR_ABI);
+  assert(owned == NULL);
 }
 
 static void check_classical_declarations(void) {

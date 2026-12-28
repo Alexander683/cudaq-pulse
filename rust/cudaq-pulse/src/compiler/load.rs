@@ -163,22 +163,33 @@ fn load_program(
         definitions: Some(target.calibration_definitions()),
         lines: &lines,
     };
-    let parsed = Module::read(bytes, &read)
-        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
-    if !classical.is_empty() {
-        validate_classical_overrides(&parsed, classical)?;
-    }
+    let retain_source = !options.values.is_empty() || !target.calibration_definitions().is_empty();
+    let parsed = if retain_source || !classical.is_empty() {
+        let parsed = Module::read(bytes, &read)
+            .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+        if !classical.is_empty() {
+            validate_classical_overrides(&parsed, classical)?;
+        }
+        Some(parsed)
+    } else {
+        None
+    };
     let schedule_target = ScheduleTarget::new(target, random_indices, Vec::new());
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
-    let (mut program, bindings) = load_entry(
-        &parsed,
+    let entry = match &parsed {
+        Some(parsed) => parsed.load_function(options),
+        None => Module::read_entry(bytes, &read, options),
+    }
+    .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+    let (mut program, bindings) = lower_entry(
+        entry,
         schedule_target,
         carriers,
         options,
         policy,
         controller_limits.as_deref(),
     )?;
-    if !options.values.is_empty() || !target.calibration_definitions().is_empty() {
+    if let Some(parsed) = parsed.filter(|_| retain_source) {
         let config = LoadConfig {
             entry: options.entry.to_owned(),
             policy,
@@ -217,8 +228,8 @@ fn load_program(
     Ok(program)
 }
 
-fn load_entry(
-    parsed: &Module,
+fn lower_entry(
+    loaded: Module,
     schedule_target: Arc<ScheduleTarget>,
     carriers: &[i64],
     options: &LoadOptions<'_>,
@@ -226,9 +237,6 @@ fn load_entry(
     controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(Scheduled, ArgumentBindings), Error> {
     let target = &schedule_target.target;
-    let loaded = parsed
-        .load_function(options)
-        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
     let given = options.values.iter().copied().collect::<BTreeMap<_, _>>();
     let arguments = loaded.loaded_arguments()?;
     let floats = argument_values(&arguments, |name| given.get(name).copied())?;
@@ -279,7 +287,7 @@ fn load_entry(
         )
     } else {
         let concrete = if arguments.is_empty() {
-            loaded.place_qudits(carriers, drive, readout)?
+            loaded.place_qudits_owned(carriers, drive, readout)?
         } else {
             loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
         };
@@ -294,7 +302,7 @@ fn load_entry(
         controller_limits,
     )?;
     let metrics = CompileMetrics {
-        op_count: module.events(-1)?.root_operation_count(),
+        op_count: module.root_operation_count()?,
         parameter_count: floats.len(),
     };
     Ok((
@@ -498,8 +506,12 @@ impl LoadedRequest {
                 source.carriers.len() as i64,
             )
         };
-        let (mut program, bindings) = load_entry(
-            &self.parsed,
+        let entry = self
+            .parsed
+            .load_function(&options)
+            .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+        let (mut program, bindings) = lower_entry(
+            entry,
             target,
             &source.carriers,
             &options,
@@ -673,7 +685,7 @@ impl Scheduled {
                     source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
-                rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
+                rebound.metrics.op_count = concrete.root_operation_count()?;
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return Ok(rebound);

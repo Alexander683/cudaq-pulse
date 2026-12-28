@@ -9,6 +9,7 @@
 #include "Loader.h"
 #include "Module.h"
 #include "Status.h"
+#include "llvm/ADT/StringRef.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 
 #include <array>
@@ -97,7 +98,7 @@ struct ForeignModule {
 };
 
 ForeignModule readWithContext(std::shared_ptr<mlir::MLIRContext> context,
-                              const std::string &data, bool verify) {
+                              llvm::StringRef data, bool verify) {
   auto parse = [&] {
     auto program = loader::read(context.get(), data, verify);
     return ForeignModule{context, std::move(program)};
@@ -117,10 +118,10 @@ ForeignModule readWithContext(std::shared_ptr<mlir::MLIRContext> context,
   return parse();
 }
 
-ForeignModule readForeign(const std::string &data, const Reading &options) {
+ForeignModule readForeign(llvm::StringRef data, const Reading &options) {
   const bool resolve = !options.definitions.empty();
-  const bool coupled = data.find("coupling_line") != std::string::npos ||
-                       data.find("move_line") != std::string::npos;
+  const bool coupled =
+      data.contains("coupling_line") || data.contains("move_line");
   auto load = [&](bool requireCoupled) {
     auto program = readWithContext(
         SharedContextPool::acquireForLoad(requireCoupled), data, !resolve);
@@ -135,6 +136,18 @@ ForeignModule readForeign(const std::string &data, const Reading &options) {
     // A resolved definition can require dialects absent from the source.
     return load(true);
   }
+}
+
+ForeignModule readInput(const void *data, size_t byteCount,
+                        const cqp_read_options *options) {
+  const auto bytes =
+      input(static_cast<const char *>(data), byteCount, "module");
+  if (bytes.size() > std::string{}.max_size())
+    throw std::invalid_argument("load: module is too large");
+  auto reading = readingOptions(options);
+  registerContextForkHandlers();
+  return readForeign({bytes.empty() ? "" : bytes.data(), bytes.size()},
+                     reading);
 }
 
 loader::GivenValue argument(const cqp_load_value &value) {
@@ -378,12 +391,27 @@ cqp_status cqp_module_read(const void *data, size_t byte_count,
     if (!out)
       throw std::invalid_argument("load: out must be provided");
     *out = nullptr;
-    auto dataBytes =
-        text(static_cast<const char *>(data), byte_count, "module");
-    auto reading = readingOptions(options);
-    registerContextForkHandlers();
-    auto held = moduleHandle(readForeign(dataBytes, reading), byte_count);
-    *out = held.release();
+    *out = moduleHandle(readInput(data, byte_count, options), byte_count)
+               .release();
+  });
+}
+
+cqp_status cqp_module_read_entry(const void *data, size_t byte_count,
+                                 const cqp_read_options *read_options,
+                                 const cqp_load_options *load_options,
+                                 cqp_module *out) {
+  return capi::protect([&] {
+    if (!out)
+      throw std::invalid_argument("load: out must be provided");
+    *out = nullptr;
+    auto held = readInput(data, byte_count, read_options);
+    if (!load_options)
+      throw std::invalid_argument("load: function options must be provided");
+    auto request = functionOptions(*load_options);
+    SharedContextPool::charge(held.context.get(),
+                              static_cast<int64_t>(byte_count / 8));
+    held.module = loader::function(std::move(held.module), request);
+    *out = moduleHandle(std::move(held), byte_count).release();
   });
 }
 
