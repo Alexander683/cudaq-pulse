@@ -76,6 +76,32 @@ def test_completion_requires_resolving_symbols_and_keyword_options():
     assert tools["check_pending_entries"](symbols) == []
 
 
+def test_completion_requires_direct_keyword_evidence(tmp_path):
+    tools = checker()
+    source = tmp_path / "reader.rs"
+    source.write_text("fn reports_timing() {}\n")
+    option = {"status": "done"}
+    symbols = {
+        "cudaq_pulse.Reader.run": {
+            "status": "done",
+            "test": "reader.rs::reports_timing",
+            "options": {"timing": option},
+        },
+    }
+    check = tools["check_keyword_evidence"]
+    assert check(tmp_path, symbols) == []
+    assert check(tmp_path, symbols, require_complete=True) == [
+        f"{tools['PARITY']}: 1 done keyword options lack a direct Rust test reference"
+    ]
+    option["test"] = "reader.rs::missing"
+    assert check(tmp_path, symbols) == [
+        f"{tools['PARITY']}: cudaq_pulse.Reader.run.timing cites a missing Rust test: "
+        "reader.rs::missing"
+    ]
+    option["test"] = "reader.rs::reports_timing"
+    assert check(tmp_path, symbols, require_complete=True) == []
+
+
 def test_public_field_parity_compiles_the_field_access():
     tools = checker()
     name = "cudaq_pulse.Estimate.truth"

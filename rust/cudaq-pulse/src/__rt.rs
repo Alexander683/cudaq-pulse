@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use crate::{
-    BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Kernel, KernelReturn,
-    LoopMode, Measurement, ReturningKernel, Target,
+    BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Expr, Kernel, KernelReturn,
+    LoopMode, Measurement, NumericType, Qudit, ReturningKernel, Target,
 };
 
 pub use crate::builder::KernelBuilder as Recorder;
@@ -18,12 +18,10 @@ pub mod qec {
     };
 }
 
-const DEFAULT_UNROLL_THRESHOLD: usize = 8;
-
 /// Record the body produced by the kernel attribute.
 #[inline]
 pub fn record<'a>(
-    name: &str,
+    name: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
 ) -> BuildResult<Kernel<'a>> {
@@ -32,11 +30,58 @@ pub fn record<'a>(
 
 /// Record a kernel with a return value projected from later shots.
 pub fn record_returning<'a, R: KernelReturn>(
-    name: &str,
+    name: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<R>,
 ) -> BuildResult<ReturningKernel<'a, R>> {
     ReturningKernel::record(name, target, body)
+}
+
+/// Declare a runtime numeric argument and return its symbolic expression.
+#[track_caller]
+pub fn runtime_numeric(
+    recorder: &mut Recorder<'_>,
+    index: usize,
+    name: &'static str,
+    dtype: NumericType,
+) -> BuildResult<Expr> {
+    recorder.declare_numeric_parameter(index, name, dtype)
+}
+
+/// Bind a declared runtime carrier slot.
+#[track_caller]
+pub fn runtime_carrier(recorder: &mut Recorder<'_>, index: usize) -> BuildResult<Qudit> {
+    recorder.runtime_qudit(i64::try_from(index).map_err(|_| BuildError::ValueOverflow)?)
+}
+
+/// Bind the consecutive runtime slots of a declared register.
+#[track_caller]
+pub fn runtime_register<const N: usize>(
+    recorder: &mut Recorder<'_>,
+    first: usize,
+) -> BuildResult<[Qudit; N]> {
+    let end = first.checked_add(N).ok_or(BuildError::ValueOverflow)?;
+    let mut qudits = [None; N];
+    for (qudit, index) in qudits.iter_mut().zip(first..end) {
+        *qudit = Some(runtime_carrier(recorder, index)?);
+    }
+    Ok(qudits.map(|qudit| qudit.expect("each declared runtime slot was bound")))
+}
+
+/// Check that manual runtime bindings agree with the macro's declaration.
+pub fn validate_runtime_arguments(
+    kernel: &Kernel<'_>,
+    numeric: &[&str],
+    carriers: usize,
+) -> BuildResult<()> {
+    if !kernel.runtime_parameter_names().eq(numeric.iter().copied())
+        || usize::try_from(kernel.runtime_qudit_count()) != Ok(carriers)
+    {
+        return Err(BuildError::InvalidInput(
+            "recorded runtime arguments differ from the kernel declaration",
+        ));
+    }
+    Ok(())
 }
 
 /// Return a host value and record why this kernel specializes on it.
@@ -51,7 +96,21 @@ pub fn static_value(
     value
 }
 
-/// Use the default tracing threshold to record or unroll a fixed-shape range.
+/// Apply the recording controls shared with inline kernel helpers.
+pub fn set_recording_options(
+    recorder: &mut Recorder<'_>,
+    unroll_threshold: Option<usize>,
+    max_traced_operations: Option<usize>,
+) {
+    if let Some(threshold) = unroll_threshold {
+        recorder.unroll_threshold = threshold;
+    }
+    if let Some(budget) = max_traced_operations {
+        recorder.max_traced_operations = budget;
+    }
+}
+
+/// Use the kernel's tracing threshold to record or unroll a fixed-shape range.
 #[track_caller]
 pub fn repeat<'a>(
     builder: &mut Recorder<'a>,
@@ -68,7 +127,7 @@ pub fn repeat<'a>(
     let trips = end.checked_sub(start).ok_or(BuildError::LimitExceeded(
         "a pulse loop may have at most i64::MAX trips",
     ))?;
-    if trips > (DEFAULT_UNROLL_THRESHOLD / calls.max(1)) as i64 {
+    if trips as u64 > (builder.unroll_threshold / calls.max(1)) as u64 {
         return builder.repeat(start, end, 1, body);
     }
     for _ in start..end {
