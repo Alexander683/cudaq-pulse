@@ -60,6 +60,21 @@ def has_signal(value: int) -> bool:
     return value > 7
 
 
+def declare_source_only(function):
+    function.__name__ = function.__qualname__ = "source_only"
+    function.__annotations__ = {"value": int, "return": int}
+    return pulse.classical(max_latency_ns=100, link="controller")(function)
+
+
+source_only = declare_source_only(lambda value: value + 1)
+
+
+@pulse.kernel
+def source_only_call(q):
+    source_only.submit(1).result()
+    drive(get_drive_line(q), square(20, 0.1))
+
+
 @pulse.kernel
 def two_calls(q):
     first = accumulate.submit(5)
@@ -295,6 +310,76 @@ def checked_lowering(system):
     return cases
 
 
+def standalone_report():
+    from cudaq_pulse.controller import (
+        ControllerUsage,
+        LimitExceeded,
+        LinkUsage,
+        ProcessorUsage,
+        UsageReport,
+    )
+
+    processor = ProcessorUsage(
+        controller=0,
+        index=0,
+        processor=pulse.Processor(clock_ghz=0.25, max_concurrent_calls=2),
+        clock_ghz=0.25,
+        functions=(),
+        op_count=0,
+        state_bytes=0,
+        calls_per_shot=0,
+        bytes_per_shot=0,
+        peak_concurrent_calls=0,
+    )
+    report = UsageReport(
+        controllers=(ControllerUsage(0, "MeasuredBoard", (processor,)),),
+        off_board=("archive_trace", "send_metrics"),
+        violations=(
+            "link 'telemetry' holds 4 requests at once; it has 2 slots: 2 requests over",
+        ),
+        exceeded=(LimitExceeded("link 'telemetry'", "slots", 4, 2, "requests"),),
+        links=(LinkUsage("telemetry", 6, 4, 2, 48, 64, 256),),
+    )
+    without_text = replace(report, violations=())
+    return {
+        "empty_display": str(UsageReport(controllers=(), off_board=(), violations=())),
+        "display": str(report),
+        "within_limits": report.within_limits,
+        "exceeded": [asdict(limit) | {"over": limit.over} for limit in report.exceeded],
+        "without_text": {
+            "display": str(without_text),
+            "within_limits": without_text.within_limits,
+        },
+    }
+
+
+def source_only_lowering(system):
+    board = pulse.Controller(processors=[pulse.Processor(fixed_cost_only=True)], model="CostBoard")
+    link = pulse.Link()
+    strict = pulse.ControlSystem(controllers=[board], links={"controller": link})
+    relaxed = pulse.ControlSystem(
+        controllers=[pulse.Controller(processors=[pulse.Processor()], model="CostBoard")],
+        links={"controller": link},
+    )
+    qudit = system.qudits[0]
+    accepted = pulse.compile(source_only_call, quantum_system=system, control_system=relaxed).lower(
+        qudit
+    )
+    compiled = pulse.compile(source_only_call, quantum_system=system, control_system=strict)
+    try:
+        compiled.lower(qudit)
+    except ControllerLimitError as error:
+        return {
+            "control_system": export(system, strict)["control_system"],
+            "profile": profile(board.processors[0].usage(source_only).cost),
+            "accepted_violations": accepted.controller_usage.violations,
+            "code": error.code,
+            "exact_message": str(error),
+            "violations": error.violations,
+        }
+    raise AssertionError("the fixed-cost processor should reject unreadable callable source")
+
+
 def fixture():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
@@ -359,6 +444,8 @@ def fixture():
         "feasibility": feasibility_cases(system),
         "mixed_report": mixed_report(system),
         "checked_lowering": checked_lowering(system),
+        "standalone_report": standalone_report(),
+        "source_only_lowering": source_only_lowering(system),
     }
 
 

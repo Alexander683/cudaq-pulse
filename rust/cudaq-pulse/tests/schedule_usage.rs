@@ -341,13 +341,13 @@ fn controller_pulse_length_violations_index_nested_rounds() {
     #[kernel]
     fn nested_pulse_lengths() -> BuildResult<()> {
         let mut line = drive_line(&qudit(0)?)?;
-        repeat(0..1_000_000_000_000, LoopMode::Recorded, {
+        repeat(0..1_000_000_000_000_i64, LoopMode::Recorded, {
             drive(&mut line, square(4, 0.1)?)?;
             repeat(0..3, LoopMode::Recorded, {
                 wait(&mut line, 4)?;
-                drive(&mut line, square(16, 0.1)?)
+                drive(&mut line, square(16, 0.1)?)?;
             })?;
-            wait(&mut line, 4)
+            wait(&mut line, 4)?;
         })
     }
 

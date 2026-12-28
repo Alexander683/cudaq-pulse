@@ -44,7 +44,7 @@ pub(crate) use usage::report_usage;
 pub use usage::{
     ControllerProcessors, ControllerUsage, FunctionUsage, LimitExceeded, LinkUsage,
     ObservedFunctionCost, OperationObservations, ProcessorStaticLimits, ProcessorTrafficLimits,
-    ProcessorUsage, StaticFunctionCost, StaticProcessorCost,
+    ProcessorUsage, StaticFunctionCost, StaticProcessorCost, UsageReport,
 };
 mod pulse_length;
 mod shot_display;
@@ -99,6 +99,7 @@ pub(crate) fn write_limit_error<'a>(
 /// 10,000 violations and keep a bounded sample above that count. Use
 /// [`ConfiguredControllerLimitReport::violation`] to read any occurrence.
 /// Only violations known for the given placement are reported.
+#[doc = include_str!("python_links/controller/check.md")]
 pub fn check(
     lowered: &Scheduled,
     limits: Option<&ControllerLimits<'_>>,

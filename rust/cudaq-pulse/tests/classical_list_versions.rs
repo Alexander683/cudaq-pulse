@@ -11,7 +11,8 @@ use cudaq_pulse::{
     export::ExportOptions,
     kernel,
     simulation::{ClassicalHandler, CpuProgramOptions, SimOptions, simulate},
-    wire::Value,
+    system::{Problem, ProblemKind},
+    wire::{Field, FunctionCodec, Value},
 };
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -24,6 +25,8 @@ struct Fixture {
     argument_error: ArgumentError,
     answer_errors: AnswerErrors,
     missing_service: String,
+    internal_error: InternalDiagnostic,
+    fixed_wire_request: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +46,12 @@ struct ArgumentError {
 struct AnswerErrors {
     simulation: String,
     emulation: String,
+}
+
+#[derive(Deserialize)]
+struct InternalDiagnostic {
+    message: String,
+    problems: Vec<String>,
 }
 
 #[kernel]
@@ -138,6 +147,12 @@ fn external_list_versions_and_length_diagnostics_match_python()
     fixed.args = vec![ClassicalType::Bits(2), ClassicalType::I32Array(2)];
     fixed.results = vec![ClassicalType::Bits(2)];
     let fixed = fixed.specialize(&[], None)?;
+    let mut explicit_service = fixed.clone();
+    explicit_service.fixed_dispatch_key = Some(0x423c_00f1);
+    assert_eq!(explicit_service.dispatch_key()?, 0x423c_00f1);
+    let codec = FunctionCodec::new(&explicit_service)?;
+    let request = codec.encode_request(&[Field::U8(&[0, 1]), Field::I32(&[7, 11])], 17, 0, None)?;
+    assert_eq!(request, fixture.fixed_wire_request);
     let error = list_calls(&target, &two, &three, &fixed, true)
         .err()
         .expect("a short argument must be refused");
@@ -266,6 +281,52 @@ fn external_list_versions_and_length_diagnostics_match_python()
     assert_eq!(missing.to_string(), fixture.missing_service);
     assert!(missing.location().is_none());
     assert_eq!(missing.problems().count(), 0);
+
+    let failed_cache = |_: &[Value]| {
+        Err(Error::Internal {
+            message: "callback cache is inconsistent".into(),
+            problems: vec![Problem {
+                path: "cache[0]".into(),
+                kind: ProblemKind::Invalid,
+                message: "expected a cached reply".into(),
+                value: None,
+                fix: Some("reset cache".into()),
+            }],
+            location: None,
+        })
+    };
+    let failed_handlers = [
+        ClassicalHandler {
+            function: &two.name,
+            handle: &failed_cache,
+        },
+        handlers[1],
+        handlers[2],
+    ];
+    let failure = simulate(
+        &program,
+        &SimOptions {
+            handlers: &failed_handlers,
+            ..options
+        },
+    )
+    .expect_err("simulation must propagate a callback invariant failure");
+    assert_eq!(failure.kind(), ErrorKind::Internal);
+    assert_eq!(
+        failure.to_string(),
+        fixture
+            .internal_error
+            .message
+            .replace("{version}", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(failure.location().is_none());
+    assert_eq!(
+        failure
+            .problems()
+            .map(|problem| problem.to_string())
+            .collect::<Vec<_>>(),
+        fixture.internal_error.problems,
+    );
     Ok(())
 }
 

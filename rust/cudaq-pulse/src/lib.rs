@@ -561,6 +561,15 @@ pub enum Error {
         /// Reason the returned value is invalid.
         reason: &'static str,
     },
+    /// An internal failure with diagnostics from the component that detected it.
+    Internal {
+        /// Summary of the failed invariant.
+        message: String,
+        /// Structured details, in reporting order.
+        problems: Vec<system::Problem>,
+        /// Rust source location of the failure, when the caller has one.
+        location: Option<&'static std::panic::Location<'static>>,
+    },
     /// A classical wire value does not match its schema.
     InvalidWireInput(&'static str),
     /// Invalid options for loading an MLIR entry.
@@ -745,6 +754,17 @@ impl fmt::Display for Error {
                 write!(f, "{argument} contains a NUL byte at offset {position}")
             }
             Self::InvalidNativeOutput { operation, reason } => write!(f, "{operation}: {reason}"),
+            Self::Internal {
+                message, problems, ..
+            } => {
+                write!(
+                    f,
+                    "{message}; this is a bug in cudaq-pulse {}; please report it at \
+                     https://github.com/NVIDIA/cudaq-pulse/issues with the kernel that raised it",
+                    env!("CARGO_PKG_VERSION"),
+                )?;
+                system::write_problem_lines(f, problems.len(), problems.iter())
+            }
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
             Self::DuplicateLoadCarrier => f.write_str("load(qudits=) names a qudit twice"),
@@ -854,20 +874,30 @@ impl Error {
     /// through [BuildError::location] and [CompileError::location].
     #[doc = include_str!("python_links/Error/location.md")]
     pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
+        match self {
+            Self::Internal { location, .. } => *location,
+            _ => None,
+        }
     }
 
     /// Structured problems attached to the diagnostic. A single-message
     /// failure has no separate problems unless a check reported details.
     #[doc = include_str!("python_links/Error/problems.md")]
     pub fn problems(&self) -> impl Iterator<Item = system::Problem> + '_ {
-        self.timing_problems().map(|problem| system::Problem {
-            path: String::new(),
-            kind: system::ProblemKind::Invalid,
-            message: problem.message.into(),
-            value: None,
-            fix: Some(problem.fix.into()),
-        })
+        let internal = match self {
+            Self::Internal { problems, .. } => problems.as_slice(),
+            _ => &[],
+        };
+        internal
+            .iter()
+            .cloned()
+            .chain(self.timing_problems().map(|problem| system::Problem {
+                path: String::new(),
+                kind: system::ProblemKind::Invalid,
+                message: problem.message.into(),
+                value: None,
+                fix: Some(problem.fix.into()),
+            }))
     }
 
     /// Structured problems for declared kernel duration failures.
@@ -931,7 +961,9 @@ impl Error {
             | Self::InvalidSimulationInput(_)
             | Self::EmptyPostselection(_)
             | Self::InvalidExport(_) => ErrorKind::InvalidValue,
-            Self::InvalidNativeOutput { .. } | Self::InvalidBuildStamp => ErrorKind::Internal,
+            Self::InvalidNativeOutput { .. } | Self::InvalidBuildStamp | Self::Internal { .. } => {
+                ErrorKind::Internal
+            }
             Self::AbiMismatch { .. } => ErrorKind::AbiMismatch,
         }
     }

@@ -5,8 +5,8 @@ use cudaq_pulse::{
     BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileError, CompileOptions,
     Error, ErrorCode, ErrorKind, Scheduled, Target, classical_cost, compile,
     controller::{
-        ControllerUsage, FunctionCost, LimitExceeded, OpClass, OpCounts, OpCycles,
-        OperationObservations, Processor,
+        ControllerProcessors, ControllerUsage, FunctionCost, LimitExceeded, LinkUsage, OpClass,
+        OpCounts, OpCycles, OperationObservations, Processor, UsageReport,
     },
     kernel,
 };
@@ -235,6 +235,53 @@ fn checked_lowering_reports_classical_costs_in_python_order() {
 }
 
 #[test]
+fn unanalyzable_classical_cost_supports_typed_processor_refusal() {
+    #[kernel]
+    fn source_only_call(callback: &ClassicalFunction) -> BuildResult<()> {
+        let values = [1_i64.into()];
+        let mut pending = submit_classical(callback, &[ClassicalArgument::Numbers(&values)])?;
+        wait_classical(&mut pending, None)?;
+        let mut line = drive_line(&qudit(0)?)?;
+        drive(&mut line, square(20, 0.1)?)
+    }
+
+    let reference = fixture();
+    let case = &reference["source_only_lowering"];
+    let mut control = case["control_system"].clone();
+    let cost = profile(&case["profile"]);
+    assert!(!cost.runs_on_processor());
+    let costs = &[cost];
+    let callback = declaration("source_only", 100.0);
+    let target = processor_target(&control);
+    let kernel = source_only_call(&target, &callback).unwrap();
+    let error = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower_with_controller_costs(&[], costs)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        case["code"].as_str()
+    );
+    assert_eq!(error.to_string(), case["exact_message"]);
+    let usage = error.controller_usage().unwrap();
+    assert_eq!(json!(usage.violations().unwrap()), case["violations"]);
+
+    control["controllers"][0]["limits"]["processors"][0]["fixed_cost_only"] = json!(false);
+    let target = processor_target(&control);
+    let kernel = source_only_call(&target, &callback).unwrap();
+    let accepted = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower_with_controller_costs(&[], costs)
+        .unwrap();
+    let usage = accepted.controller_usage_with_costs(&[], costs).unwrap();
+    assert_eq!(
+        json!(usage.violations().unwrap()),
+        case["accepted_violations"]
+    );
+}
+
+#[test]
 fn static_processor_feasibility_matches_python() {
     let reference = fixture();
     let profiles = [
@@ -322,6 +369,75 @@ fn mixed_controller_diagnostics_match_python_report_order() {
         off_board["off_board"]
     );
     assert_eq!(usage.to_string(), off_board["display"]);
+}
+
+#[test]
+fn standalone_usage_report_matches_python_constructor() {
+    #[kernel]
+    fn report_source() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        drive(&mut line, square(20, 0.1)?)
+    }
+
+    let reference = fixture();
+    let target = processor_target(&reference["checked_lowering"]["accepted"]["control_system"]);
+    let program = compile(&report_source(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let calculated = program.controller_usage(&[]).unwrap();
+    let [processor] = calculated.processors.as_slice() else {
+        panic!("expected one processor report");
+    };
+
+    let case = &reference["standalone_report"];
+    assert_eq!(UsageReport::default().to_string(), case["empty_display"]);
+    let report = UsageReport {
+        controllers: vec![ControllerProcessors {
+            controller: processor.controller,
+            model: Some("MeasuredBoard"),
+            processors: std::slice::from_ref(processor),
+        }],
+        off_board: vec!["archive_trace".into(), "send_metrics".into()],
+        violations: vec![
+            "link 'telemetry' holds 4 requests at once; it has 2 slots: 2 requests over".into(),
+        ],
+        exceeded: vec![LimitExceeded {
+            location: "link 'telemetry'".into(),
+            limit: "slots".into(),
+            value: 4.0,
+            most: 2.0,
+            unit: "requests".into(),
+        }],
+        links: vec![LinkUsage {
+            link: 0,
+            name: Some("telemetry".into()),
+            controller: None,
+            calls_per_shot: 6,
+            busy_cycles: 0,
+            peak_slots_used: 4,
+            slots: 2,
+            largest_message_bytes: 48,
+            slot_bytes: 64,
+            bytes_per_shot: 256,
+            min_slack_cycles: None,
+        }],
+    };
+    assert_eq!(report.to_string(), case["display"]);
+    assert_eq!(json!(report.within_limits()), case["within_limits"]);
+    assert_limit_records(&report.exceeded, &case["exceeded"], "supplied report");
+
+    let without_text = UsageReport {
+        violations: Vec::new(),
+        ..report
+    };
+    assert_eq!(without_text.to_string(), case["without_text"]["display"]);
+    assert_eq!(
+        json!(without_text.within_limits()),
+        case["without_text"]["within_limits"]
+    );
+    assert_limit_records(&without_text.exceeded, &case["exceeded"], "without text");
 }
 
 #[test]

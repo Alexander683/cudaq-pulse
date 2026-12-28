@@ -609,6 +609,7 @@ impl IdleWindow {
     ///
     /// An unavailable readout line receives a general description when
     /// the schedule has no authored fetch information.
+    #[doc = include_str!("../python_links/compiler/IdleWindow/result.md")]
     pub fn result(&self) -> String {
         let fill = self.fill_name.unwrap_or("idle fill");
         match self.status {

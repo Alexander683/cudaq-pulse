@@ -8,16 +8,38 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 from cudaq_pulse._target import export
-from cudaq_pulse.controller import CouplingLine
+from cudaq_pulse.controller import ControllerLimitError, CouplingLine
 from cudaq_pulse.ops import drive, get_coupling_line, square
 from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+from tests.test_coupling_lines_control_system import _arms, _box, _system
 
 
 @pulse.kernel
 def baseband(first, second):
     drive(get_coupling_line(first), square(40, 0.05))
     drive(get_coupling_line(second, first), square(40, -0.025))
+
+
+def overlapping_arms_voltage():
+    # The other arm overlaps the rolled coupling pulses. The compact
+    # coupling check switches to its per-execution walk for this schedule.
+    system = _system(_box(CouplingLine(0, amplitude_per_volt=1.0, max_volts=0.075)))
+    compiled = pulse.compile(_arms(100), quantum_system=system, schedule="alap", unroll_threshold=0)
+    try:
+        compiled.lower(*system.qudits)
+    except ControllerLimitError as error:
+        violations = error.violations
+        return {
+            "target": export(system),
+            "code": error.code,
+            "count": len(violations),
+            "first": violations[0],
+            "middle": violations[len(violations) // 2],
+            "last": violations[-1],
+        }
+    raise AssertionError("the coupling voltage limit should reject pulses from both arms")
 
 
 def configuration_fixture():
@@ -81,6 +103,7 @@ def configuration_fixture():
         "cases": cases,
         "display": [str(line) for line in lines],
         "delayed": CouplingLine(0, delay_ns=1.5)._data(),
+        "overlapping_arms_voltage": overlapping_arms_voltage(),
     }
     return fixture
 

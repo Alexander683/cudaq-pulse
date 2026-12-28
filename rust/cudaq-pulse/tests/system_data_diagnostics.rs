@@ -85,20 +85,39 @@ fn file_problem_locations_and_json_diagnostics_match_python() {
         let text = case["text"].as_str().unwrap();
         fs::write(&path, text).unwrap();
         let error = QuantumSystem::load(&path).err().unwrap();
+        let mut output = Vec::new();
+        let status = cudaq_pulse::doctor::run(
+            [
+                std::ffi::OsStr::new("--json"),
+                std::ffi::OsStr::new("--system"),
+                path.as_os_str(),
+            ],
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(status, 1, "{name}");
+        let doctor: Value = serde_json::from_slice(&output).unwrap();
+        let reported = doctor["problems"].as_array().unwrap();
         fs::write(&path, "").unwrap();
         let expected = case["problems"].as_array().unwrap();
         let located = error.located_problems().collect::<Vec<_>>();
         assert_eq!(error.problems().len(), expected.len(), "{name}: {error}");
         assert_eq!(located.len(), expected.len(), "{name}: {error}");
+        assert_eq!(reported.len(), expected.len(), "{name}: {doctor}");
         assert_eq!(error.location(), located.first().copied(), "{name}");
         let count = expected.len();
         let noun = if count == 1 { "problem" } else { "problems" };
         let mut displayed = format!("{count} {noun} in quantum system file {}:", path.display());
-        for (found, oracle) in located.iter().zip(expected) {
+        for ((found, oracle), reported) in located.iter().zip(expected).zip(reported) {
             assert_eq!(found.file, path.as_path(), "{name}");
             assert_eq!(found.problem.path, oracle["path"], "{name}");
             let expected_source = text.lines().nth(found.line - 1).unwrap_or("").trim();
             assert_eq!(found.source, expected_source, "{name}");
+            assert_eq!(
+                reported["source"].as_str().unwrap_or(""),
+                expected_source,
+                "{name}"
+            );
             assert_eq!(
                 found.line,
                 oracle["line"].as_u64().unwrap() as usize,
