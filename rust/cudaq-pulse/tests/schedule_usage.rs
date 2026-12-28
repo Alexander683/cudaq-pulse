@@ -71,6 +71,20 @@ fn long_rounds() -> BuildResult<()> {
     })
 }
 
+#[kernel]
+fn long_rounds_with_waits() -> BuildResult<()> {
+    let mut a = drive_line(&qudit(0)?)?;
+    let mut b = drive_line(&qudit(1)?)?;
+    wait(&mut a, 6)?;
+    sync(&mut a, &mut b)?;
+    repeat(0..1_000_000_000_000_i64, LoopMode::Recorded, {
+        drive(&mut a, square(4, 0.1)?)?;
+        drive(&mut b, square(8, 0.1)?)?;
+        sync(&mut a, &mut b)?;
+    })?;
+    wait(&mut b, 4)
+}
+
 fn compare(report: &FlatScheduleUsage, expected: &Value) {
     assert_eq!(json!(report.duration_cycles), expected["duration_cycles"]);
     assert_eq!(json!(report.clock_ghz), expected["clock_ghz"]);
@@ -308,6 +322,9 @@ fn a_long_repeated_round_reports_exact_lane_peaks() {
     };
     let report = compile_summary(&long_rounds(&target).unwrap(), &options, &[], &[]).unwrap();
     compare_summary(&report, &expected["long_rounds"]);
+    let kernel = long_rounds_with_waits(&target).unwrap();
+    let report = compile_summary(&kernel, &options, &[], &[]).unwrap();
+    compare_summary(&report, &expected["long_rounds_with_waits"]);
 }
 
 #[test]

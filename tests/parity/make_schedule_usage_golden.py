@@ -42,6 +42,18 @@ def long_rounds(a, b):
         sync(da, db)
 
 
+@pulse.kernel(unroll_threshold=0)
+def long_rounds_with_waits(a, b):
+    da, db = get_drive_line(a), get_drive_line(b)
+    wait(da, 6)
+    sync(da, db)
+    for _ in range(10**12):
+        drive(da, square(4, 0.1))
+        drive(db, square(8, 0.1))
+        sync(da, db)
+    wait(db, 4)
+
+
 @pulse.classical(max_latency_ns=50.0)
 def schedule_delay() -> float:
     return 20.0
@@ -76,6 +88,9 @@ def fixture():
     )
     rows["long_rounds"] = summary(
         pulse.compile(long_rounds, quantum_system=QS, schedule="asap"), *Q[:2]
+    )
+    rows["long_rounds_with_waits"] = summary(
+        pulse.compile(long_rounds_with_waits, quantum_system=QS, schedule="asap"), *Q[:2]
     )
     controller = pulse.Controller(detectors={Q[0].index: 4}, detector_recovery_cycles=7)
     rows["feedback_rounds"] = summary(

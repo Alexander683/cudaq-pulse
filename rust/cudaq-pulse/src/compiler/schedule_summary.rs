@@ -210,8 +210,7 @@ impl Scheduled {
         } else if !timing.exact() {
             LaneWindow::Unknown
         } else {
-            isolated_period(&tree, &detail, &loops)
-                .map_or(LaneWindow::Unknown, LaneWindow::FirstRound)
+            isolated_round(&tree, &loops).unwrap_or(LaneWindow::Unknown)
         };
         let expanded = (matches!(window, LaneWindow::Expanded) && rolled)
             .then(|| self.module.summary_detail(false, segments))
@@ -220,7 +219,7 @@ impl Scheduled {
         if segments && lanes_slide(timed) {
             window = LaneWindow::Sliding;
         }
-        let [drive, readout] = summarize_lanes(timed, self.target(), window)?;
+        let [drive, readout] = summarize_lanes(timed, &tree, self.target(), window)?;
         let mut programs = Vec::new();
         if self.programs().len() > 1 {
             for (program, &start_cycles) in self.programs().iter().zip(self.program_starts()) {
@@ -550,11 +549,12 @@ fn summarize_detectors(target: &Target, lines: &[LineUsage]) -> Result<Vec<Detec
     Ok(rows)
 }
 
-enum LaneWindow {
+#[derive(Clone, Copy)]
+enum LaneWindow<'a> {
     Unknown,
     Sliding,
     Expanded,
-    FirstRound(i64),
+    FirstRound { period: i64, sites: &'a [Site] },
 }
 
 fn lanes_slide(detail: &Detail) -> bool {
@@ -599,34 +599,67 @@ fn timeline_root(roots: &mut [usize], mut line: usize) -> usize {
     line
 }
 
-fn isolated_period(tree: &SiteTree, detail: &Detail, loops: &[ScheduleLoopUsage]) -> Option<i64> {
+fn isolated_round<'a>(tree: &'a SiteTree, loops: &[ScheduleLoopUsage]) -> Option<LaneWindow<'a>> {
     let [row] = loops else {
         return None;
     };
     let period = row.period_cycles.filter(|&period| period > 0)?;
-    let root = tree.sites.first()?;
-    let SiteKind::Loop { body, .. } = &root.kind else {
-        return None;
-    };
-    if body.end != tree.sites.len() {
-        return None;
+    let mut root = None;
+    let mut index = 0;
+    while let Some(site) = tree.sites.get(index) {
+        match &site.kind {
+            SiteKind::Loop { body, trips } if root.is_none() && *trips == row.trips => {
+                root = Some(tree.sites.get(body.clone())?);
+            }
+            SiteKind::Sync(_) => {}
+            SiteKind::Timed if lane_role(site).is_none() && site.operation != "probe" => {}
+            _ => return None,
+        }
+        index = site.subtree_end;
     }
-    let sites = tree.sites[body.clone()]
+    let sites = root?;
+    // The site tree supplies the shift of every pulse in the retained body.
+    // A pulse in a nested loop or moving by another period cannot use this sweep.
+    sites
         .iter()
-        .filter(|site| matches!(site.operation.as_str(), "drive" | "readout"))
-        .count();
-    let initial = detail
-        .pulses
-        .iter()
-        .filter(|pulse| pulse.iteration == [0])
-        .count();
-    (initial == sites).then_some(period)
+        .filter(|site| lane_role(site).is_some())
+        .all(|site| site.shifts == [Some(period)])
+        .then_some(LaneWindow::FirstRound { period, sites })
+}
+
+fn lane_role(site: &Site) -> Option<usize> {
+    match site.operation.as_str() {
+        "drive" => Some(0),
+        "readout" => Some(1),
+        _ => None,
+    }
+}
+
+fn lane_span(
+    start: Option<i64>,
+    duration: Option<i64>,
+    qudit: Option<i64>,
+    role: usize,
+    target: &Target,
+) -> Result<(i64, i64), Error> {
+    let delay = target
+        .native_control()
+        .line_delay_cycles(role == 1, qudit.ok_or(UNSUPPORTED)?);
+    let start = start
+        .ok_or(UNSUPPORTED)?
+        .checked_sub(delay)
+        .ok_or(OVERFLOW)?;
+    let end = start
+        .checked_add(duration.ok_or(UNSUPPORTED)?)
+        .ok_or(OVERFLOW)?;
+    Ok((start, end))
 }
 
 fn summarize_lanes(
     detail: &Detail,
+    tree: &SiteTree,
     target: &Target,
-    window: LaneWindow,
+    mut window: LaneWindow<'_>,
 ) -> Result<[LaneSummary; 2], Error> {
     let control = target.export_control_system();
     let limits = [
@@ -642,36 +675,75 @@ fn summarize_lanes(
         return Ok(lanes);
     }
     let mut edges = [Vec::new(), Vec::new()];
-    for pulse in &detail.pulses {
-        let role = match pulse.kind {
-            PulseKind::Drive => 0,
-            PulseKind::Readout => 1,
-            PulseKind::Probe => continue,
-        };
-        match window {
-            LaneWindow::Unknown => continue,
-            LaneWindow::FirstRound(_) if pulse.iteration != [0] => continue,
-            _ => {}
+    if let LaneWindow::FirstRound { sites, .. } = window
+        && !sites
+            .iter()
+            .any(|site| matches!(site.kind, SiteKind::Branch { .. }))
+    {
+        // With no branch arms to resolve, timed sites describe the complete
+        // first round even when the controller detail compresses its events.
+        for (site, role) in sites
+            .iter()
+            .filter_map(|site| lane_role(site).map(|role| (site, role)))
+        {
+            let qudit = site
+                .line
+                .and_then(|line| tree.lines.get(line))
+                .and_then(|line| line.carrier);
+            let (start, end) =
+                lane_span(site.start_cycles, site.duration_cycles, qudit, role, target)?;
+            if start < end {
+                let unconditional: &[DetailCondition] = &[];
+                edges[role].extend([(start, 1, unconditional), (end, -1, unconditional)]);
+            }
         }
-        let start = pulse.start_cycles.ok_or(UNSUPPORTED)?;
-        let duration = pulse.duration_cycles.ok_or(UNSUPPORTED)?;
-        let qudit = pulse.qudit.ok_or(UNSUPPORTED)?;
-        let delay = target.native_control().line_delay_cycles(role == 1, qudit);
-        let start = start.checked_sub(delay).ok_or(OVERFLOW)?;
-        let end = start.checked_add(duration).ok_or(OVERFLOW)?;
-        if start < end {
-            let path = pulse.conditions.as_slice();
-            edges[role].extend([(start, 1, path), (end, -1, path)]);
+    } else {
+        if let LaneWindow::FirstRound { sites, .. } = window {
+            let plays = sites
+                .iter()
+                .filter(|site| lane_role(site).is_some())
+                .count();
+            let initial = detail
+                .pulses
+                .iter()
+                .filter(|pulse| pulse.iteration == [0])
+                .count();
+            if plays != initial {
+                window = LaneWindow::Unknown;
+            }
+        }
+        for pulse in &detail.pulses {
+            let role = match pulse.kind {
+                PulseKind::Drive => 0,
+                PulseKind::Readout => 1,
+                PulseKind::Probe => continue,
+            };
+            match window {
+                LaneWindow::Unknown => continue,
+                LaneWindow::FirstRound { .. } if pulse.iteration != [0] => continue,
+                _ => {}
+            }
+            let (start, end) = lane_span(
+                pulse.start_cycles,
+                pulse.duration_cycles,
+                pulse.qudit,
+                role,
+                target,
+            )?;
+            if start < end {
+                let path = pulse.conditions.as_slice();
+                edges[role].extend([(start, 1, path), (end, -1, path)]);
+            }
         }
     }
     for (index, mut events) in edges.into_iter().enumerate() {
         let kind = [PulseKind::Drive, PulseKind::Readout][index];
-        let has_pulses = detail.pulses.iter().any(|pulse| pulse.kind == kind);
+        let has_pulses = !events.is_empty() || detail.pulses.iter().any(|pulse| pulse.kind == kind);
         if !has_pulses {
             lanes[index].peak = Some(0);
         } else if !matches!(window, LaneWindow::Unknown) {
             events.sort_unstable_by_key(|&(cycle, delta, _)| (cycle, delta));
-            if let LaneWindow::FirstRound(period) = window
+            if let LaneWindow::FirstRound { period, .. } = window
                 && let Some((first, last)) = events.first().zip(events.last())
                 && last.0.checked_sub(first.0).ok_or(OVERFLOW)? > period
             {
