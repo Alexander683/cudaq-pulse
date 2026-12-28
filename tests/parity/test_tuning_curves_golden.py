@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError
 
 from tests.parity.make_tuning_curves_golden import capture
 
@@ -67,3 +68,26 @@ def test_tuning_curves_fixture_matches_python():
     compare_tuning_results(actual["system"], expected["system"], ("flux_hz",), tolerance=0.01)
     compare_tuning_results(actual, expected, ("phased",), tolerance=1e-8)
     assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def test_explicit_charge_coupling_fixture_matches_python():
+    from copy import deepcopy
+
+    path = Path(__file__).with_name("charge_coupling.json")
+    expected = json.loads(path.read_text(encoding="utf-8"))
+    definition = expected["definition"]
+    system = QuantumSystem.from_dict(definition)
+    coupling = system.couplings[0]
+    assert coupling.charge_coupling_hz == expected["serialized"][0]["charge_coupling_hz"]
+    assert coupling.strength_hz == definition["couplings"][0]["strength_hz"]
+    assert system.as_dict()["interactions"] == expected["serialized"]
+    assert QuantumSystem.from_dict(system.as_dict()) == system
+
+    empty_charge = deepcopy(definition)
+    empty_charge["interactions"][0]["charge_coupling_hz"] = None
+    assert "interactions" not in QuantumSystem.from_dict(empty_charge).as_dict()
+
+    for case in expected["failures"]:
+        with pytest.raises(QuantumSystemDefinitionError) as error:
+            QuantumSystem.from_dict(definition | case["overrides"])
+        assert [[p.path, p.message] for p in error.value.problems] == case["problems"], case["name"]

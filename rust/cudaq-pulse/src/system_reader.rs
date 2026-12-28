@@ -55,7 +55,6 @@ const TOP: &[&str] = &[
     "interactions",
     "calibrated",
 ];
-const REFUSED: &[&str] = &["interactions", "calibrated"];
 const QUDIT: &[&str] = &[
     "index",
     "frequency_hz",
@@ -2344,10 +2343,11 @@ fn read_definition(
         return Err(SystemError::Definition(reader.problems));
     };
     reader.keys(fields, "", TOP);
-    for field in REFUSED {
-        if fields.contains_key(*field) {
-            reader.unsupported(field, "system-file component uses Python target data");
-        }
+    if fields.contains_key("calibrated") {
+        reader.unsupported(
+            "calibrated",
+            "system-file component uses Python target data",
+        );
     }
     let format = fields
         .get("format")
@@ -2694,6 +2694,10 @@ fn read_definition(
         rabi_responses: Default::default(),
         compile_data,
     };
+    reader.charge_couplings(fields, &mut system);
+    if !reader.problems.is_empty() {
+        return Err(SystemError::Definition(reader.problems));
+    }
     let calibrated = match &system.compile_data {
         CompileData::Registered { target, .. } => {
             super::target::registered_measurements(&system, target)?
