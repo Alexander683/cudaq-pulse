@@ -129,7 +129,13 @@
     ]
   },
   "cudaq_pulse._errors.UpgradeNotice": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::UpgradeNotice",
+        "test": "rust/cudaq-pulse/tests/controller_description.rs::system_reads_report_each_installed_controller_version_mismatch_once"
+      }
+    ]
   },
   "cudaq_pulse._errors._CallTimeoutError": {
     "status": "done",

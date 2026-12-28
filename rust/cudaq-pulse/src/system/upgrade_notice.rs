@@ -16,6 +16,7 @@ use crate::{
 };
 
 /// A saved controller uses a different version of an installed description.
+#[doc = include_str!("../python_links/UpgradeNotice.md")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct UpgradeNotice {

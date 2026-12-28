@@ -68,6 +68,7 @@ impl BackendError {
     }
 
     /// Problems reported by the backend, in their supplied order.
+    #[doc = include_str!("../python_links/backends/BackendError/problems.md")]
     pub fn problems(&self) -> &[BackendProblem] {
         match self {
             Self::WithProblems { problems, .. } => problems,
@@ -76,6 +77,7 @@ impl BackendError {
     }
 
     /// The first reported problem that names an input file.
+    #[doc = include_str!("../python_links/backends/BackendError/location.md")]
     pub fn location(&self) -> Option<&BackendProblem> {
         self.problems()
             .iter()
