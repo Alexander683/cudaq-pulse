@@ -319,9 +319,8 @@ class Workspace:
         hardware_backends = {}
         for name, adapter in config.get("hardware_backends", {}).items():
             summary = {key: adapter[key] for key in ("targets", "max_points", "max_shots", "max_total_shots") if key in adapter}
-            command = adapter["command"]
-            source = command[1].removeprefix("./") if len(command) > 1 else ""
-            if source.endswith(".py") and source in adapter.get("dependencies", ()):
+            source = hardware_adapter_source(adapter)
+            if source:
                 summary["source"] = source
             hardware_backends[name] = summary
         return {
@@ -574,6 +573,9 @@ class Workspace:
         if plan["execution"]["mode"] == "hardware":
             adapter = config["hardware_backends"][plan["execution"]["adapter"]]
             dependencies.extend(adapter.get("dependencies", []))
+            adapter_source = hardware_adapter_source(adapter)
+            if adapter_source:
+                dependencies.append(adapter_source)
         for name in dict.fromkeys([source, *dependencies]):
             if name not in captured:
                 remaining = CAPTURE_LIMIT - sum(len(raw) for raw in captured.values())
@@ -643,6 +645,22 @@ class Workspace:
         except (OSError, subprocess.SubprocessError):
             return None
         return result.stdout.strip()
+
+
+def hardware_adapter_source(adapter: dict) -> str | None:
+    """Find a Python script that the hardware command names in the project."""
+
+    command = adapter["command"]
+    if len(command) < 2:
+        return None
+    script = command[1]
+    if not script.endswith(".py") or script.startswith("-") or Path(script).is_absolute():
+        return None
+    source = script.removeprefix("./")
+    executable = Path(command[0]).name
+    if source in adapter.get("dependencies", ()) or re.fullmatch(r"python(?:\d+(?:\.\d+)?)?t?d?(?:\.exe)?", executable):
+        return source
+    return None
 
 
 def routine_dependencies(routine: dict) -> list[str]:

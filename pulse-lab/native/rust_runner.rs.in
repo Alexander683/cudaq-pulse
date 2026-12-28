@@ -201,29 +201,27 @@ fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_targ
                 _ => continue,
             };
             let operation = if transfers.is_empty() { "wait" } else { "move" };
+            let mut shifts = site.shifts.iter().copied();
+            let context: Vec<_> = parents.iter().filter_map(|parent| match &parent.kind {
+                SiteKind::Loop { trips, .. } => Some(json!({"kind": "loop", "trips": trips, "shift_cycles": shifts.next().flatten()})),
+                SiteKind::Branch { then_arm, .. } => Some(json!({"kind": "branch", "arm": if index < then_arm.end { "then" } else { "else" }})),
+                _ => None,
+            }).collect();
             let mut row = json!({
                 "id": format!("motion-{index}"), "node": "motion", "operation": operation,
-                "line": line_index, "channel": format!("move.{}", line.carrier.unwrap_or(line_index as i64)),
+                "line": line.carrier, "channel": line.carrier.map_or_else(|| "motion".into(), |line| format!("motion line {line}")),
                 "qudit": null, "site": site.number, "moves": transfers, "shifts_cycles": site.shifts,
                 "start_cycles": site.start_cycles, "duration_cycles": site.duration_cycles,
                 "start_ns": site.start_cycles.map(|value| value as f64 / clock),
                 "duration_ns": site.duration_cycles.map(|value| value as f64 / clock),
+                "context": context,
             });
             if operation == "move" {
                 if let Some(line) = unique_operation_line(input, &["move_qudits("]) {
                     row["source"] = json!({"path": source_name, "line": line, "kind":"unique-input-operation"});
                 }
-                let mut shifts = site.shifts.iter().copied();
-                let context: Vec<_> = parents.iter().filter_map(|parent| match &parent.kind {
-                    SiteKind::Loop { trips, .. } => Some(json!({"kind": "loop", "trips": trips, "shift_cycles": shifts.next().flatten()})),
-                    SiteKind::Branch { then_arm, .. } => Some(json!({"kind": "branch", "arm": if index < then_arm.end { "then" } else { "else" }})),
-                    _ => None,
-                }).collect();
                 let mut motion = row.clone();
                 motion["kind"] = json!("move");
-                motion["line"] = json!(line.carrier);
-                motion["channel"] = json!(line.carrier.map_or_else(|| "motion".into(), |line| format!("motion line {line}")));
-                motion["context"] = json!(context);
                 motion_events.push(motion);
             }
             events.push(row);

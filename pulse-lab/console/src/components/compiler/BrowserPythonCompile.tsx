@@ -11,6 +11,7 @@ import fluxExampleSource from "../../pulse/browser/examples/flux-pair.py?raw";
 import fluxDeviceSource from "../../pulse/browser/examples/flux-pair-system.json?raw";
 import pairExampleSource from "../../pulse/browser/examples/independent-pair.py?raw";
 import pairDeviceSource from "../../pulse/browser/examples/independent-pair-system.json?raw";
+import synchronizedPairSource from "../../pulse/browser/examples/synchronized-pair.py?raw";
 import readoutExampleSource from "../../pulse/browser/examples/terminal-readout.py?raw";
 import probeExampleSource from "../../pulse/browser/examples/terminal-probe.py?raw";
 import readoutDeviceSource from "../../pulse/browser/examples/terminal-readout-system.json?raw";
@@ -27,6 +28,7 @@ const waveformExamplePath = "routines/browser-python-waveform-suite.py";
 const fluxExamplePath = "routines/browser-python-flux-pair.py";
 const fluxDevicePath = "devices/browser-python-flux-pair.json";
 const pairExamplePath = "routines/browser-python-independent-pair.py";
+const synchronizedPairPath = "routines/browser-python-synchronized-pair.py";
 const pairDevicePath = "devices/browser-python-independent-pair.json";
 const readoutExamplePath = "routines/browser-python-readout.py";
 const probeExamplePath = "routines/browser-python-probe.py";
@@ -38,6 +40,7 @@ const retainedProbePath = "routines/browser-python-retained-probe.py";
 const readoutDevicePath = "devices/browser-python-readout.json";
 const exampleDevices: Record<string, string> = {
   [pairExamplePath]: pairDevicePath,
+  [synchronizedPairPath]: pairDevicePath,
   [fluxExamplePath]: fluxDevicePath,
   [readoutExamplePath]: readoutDevicePath,
   [probeExamplePath]: readoutDevicePath,
@@ -116,6 +119,7 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
         file = await stageFile(fluxExamplePath, fluxExampleSource);
       } else if (kind === "pair") {
         await stageFile(pairDevicePath, pairDeviceSource);
+        await stageFile(synchronizedPairPath, synchronizedPairSource);
         setDeviceBySource(previous => ({ ...previous, [pairExamplePath]: pairDevicePath }));
         file = await stageFile(pairExamplePath, pairExampleSource);
       } else if (kind === "measure") {

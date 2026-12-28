@@ -60,6 +60,7 @@ const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 30
 const filesMatch = (path: string) => !/\.(?:lab\.json|pulsemap\.json)$/i.test(path);
 const sourceMatch = (path: string) => /\.(?:py|rs|mlir|mlirbc|packed|pulse\.json|sh|js|ts|jl|rb|lua|cpp|c)$/i.test(path);
 const binaryInput = (path: string) => /\.(?:packed|mlirbc)$/i.test(path);
+const changedWorkingFile = "The working file changed while this draft was open. Reload before saving or compiling it.";
 
 export const describeError = (error: unknown): string =>
   typeof error === "string" ? error :
@@ -216,7 +217,7 @@ export function usePulseCompiler(savedRevision = 0) {
         setPoint((current) => Math.min(current, pointCount(selected) - 1));
       }
       if (draft && saved && draft.file.revision !== saved.revision) {
-        setNotice("The working file changed while this draft was open. Reload before saving or compiling it.");
+        setNotice(changedWorkingFile);
       }
       if (!pinned && requested) lastSource = requested;
       sourceLoaded = true;
@@ -319,6 +320,15 @@ export function usePulseCompiler(savedRevision = 0) {
       setError(describeError(reason));
     }
   }, [navigate, path]);
+
+  const refreshSavedGraph = useCallback(({ path: savedPath, revision }: Pick<ProjectFile, "path" | "revision">) => {
+    if (!compilerRoute || snapshot || file?.path !== savedPath || file.revision === revision) return;
+    if (drafts.has(savedPath) || pendingWrites.current.has(savedPath)) {
+      setNotice(changedWorkingFile);
+      return;
+    }
+    refresh((version) => version + 1);
+  }, [compilerRoute, file, snapshot]);
 
   const selectPath = useCallback((source: string) => {
     setRequestedPath(source);
@@ -425,7 +435,7 @@ export function usePulseCompiler(savedRevision = 0) {
       search: `?run=${encodeURIComponent(run.id)}${pointIndex === undefined ? "" : `&point=${pointIndex}`}`,
       hash: "recorded-run",
     }),
-    compile, cancel, reload, editGenerated, loadBuilderResult,
+    compile, cancel, reload, editGenerated, loadBuilderResult, refreshSavedGraph,
   };
 }
 

@@ -14,6 +14,7 @@ import math
 import os
 import sys
 import traceback
+from collections import Counter
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -129,9 +130,9 @@ def routine_source_hints(root, routine):
             for name, lines in calls.items() if len(lines) == 1}
 
 
-def motion_rows(program, clock, source_hints):
+def motion_rows(program, clock, source_hints, *, legacy=False):
     """Read scheduled moves and move-line waits omitted by the pulse-event API."""
-    if not getattr(program._module, "moves", False):
+    if not getattr(program._module, "moves", legacy):
         return
     lines, nodes = program._concrete().site_tree()
     moving_lines = {index: row[1] for index, row in enumerate(lines) if row[0] == "move"}
@@ -141,7 +142,8 @@ def motion_rows(program, clock, source_hints):
         for node in segment:
             operation = node[0]
             if operation == "for":
-                yield from walk(node[2], (*parents, ("loop", node[1])))
+                if node[1] != 0:
+                    yield from walk(node[2], (*parents, ("loop", node[1])))
                 continue
             if operation == "if":
                 yield from walk(node[1], (*parents, ("branch", "then")))
@@ -150,31 +152,56 @@ def motion_rows(program, clock, source_hints):
             if operation not in {"move", "wait"} or node[2] not in moving_lines:
                 continue
             number, line, start, length, shifts = node[1], node[2], node[4], node[5], node[6]
+            line = moving_lines[line]
             loops = tuple(value for kind, value in parents if kind == "loop")
             arms = tuple(value for kind, value in parents if kind == "branch")
+            offsets = iter(shifts)
+            context = [{"kind": kind, "trips": value, "shift_cycles": next(offsets, None)} if kind == "loop"
+                       else {"kind": kind, "arm": value} for kind, value in parents]
             event = {"id": f"motion-{next(identifiers)}", "operation": operation,
-                     "channel": f"move.{moving_lines[line]}", "line": line, "qudit": None,
+                     "channel": f"motion line {line}" if line is not None else "motion", "line": line, "qudit": None,
                      "start_cycles": start, "duration_cycles": length,
                      "start_ns": start / clock if start is not None else None,
                      "duration_ns": length / clock if length is not None else None,
                      "site": number, "loop_trips": loops, "branch_arms": arms,
-                     "shifts_cycles": shifts}
+                     "shifts_cycles": shifts, "context": context}
             if operation == "move":
                 event["moves"] = [{"carrier": qudit, "from": start_site, "to": end_site}
                                   for qudit, start_site, end_site in zip(*node[8:11], strict=True)]
             if operation in source_hints:
                 event["source"] = source_hints[operation]
-            motion = None
-            if operation == "move" and 0 not in loops:
-                line = moving_lines[line]
-                offsets = iter(shifts)
-                context = [{"kind": kind, "trips": value, "shift_cycles": next(offsets, None)} if kind == "loop"
-                           else {"kind": kind, "arm": value} for kind, value in parents]
-                motion = {**event, "kind": "move", "line": line, "context": context,
-                          "channel": f"motion line {line}" if line is not None else "motion"}
+            motion = {**event, "kind": "move"} if operation == "move" else None
             yield event, motion
 
     yield from walk(nodes)
+
+
+def recorded_motion_rows(program, clock, source_hints, events):
+    if getattr(program._module, "moves", None) is not None or not any(row["operation"] == "move" for row in events):
+        return motion_rows(program, clock, source_hints)
+    try:
+        # Some SDKs expose transport in their schedule before providing a move flag.
+        moves = ((row, move) for row, move in motion_rows(program, clock, source_hints, legacy=True) if move is not None)
+        rows = list(itertools.islice(moves, MAX_DISPLAY_EVENTS + 1))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+        return ()
+    if len(rows) > MAX_DISPLAY_EVENTS:
+        return ()
+
+    def key(row):
+        return (row["line"], row["start_cycles"], row["duration_cycles"])
+
+    replacements = Counter(key(move) for _, move in rows if move is not None)
+    preserved = []
+    for event in events:
+        if event["operation"] == "move" and replacements[key(event)] > 0:
+            replacements[key(event)] -= 1
+        else:
+            preserved.append(event)
+    if any(replacements.values()):
+        return ()
+    events[:] = preserved
+    return rows
 
 
 def acquisition_events(program, clock, source_hints):
@@ -215,8 +242,9 @@ def scheduled(program, source_hints):
         if event.kind in source_hints:
             timed["source"] = source_hints[event.kind]
         events.append(timed)
+    motion_rows_for_schedule = recorded_motion_rows(program, clock, source_hints, events)
     available = MAX_DISPLAY_EVENTS - len(events)
-    supplemental = itertools.chain(motion_rows(program, clock, source_hints),
+    supplemental = itertools.chain(motion_rows_for_schedule,
                                    ((row, None) for row in acquisition_events(program, clock, source_hints)))
     windows = list(itertools.islice(supplemental, available + 1))
     events.extend(row for row, _ in windows[:available])

@@ -21,6 +21,7 @@ interface Adapter {
 interface AdapterProfile {
   revision: string;
   adapters: Record<string, Adapter>;
+  sources: Record<string, string>;
   python: string;
 }
 
@@ -174,11 +175,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
       {Object.entries(adapters).map(([name, adapter]) => {
         const selected = active === `hardware:${name}`;
         const supports = target !== undefined && adapter.targets.includes(target);
-        const configured = profile?.adapters[name];
-        const entry = configured?.command[1]?.replace(/^\.\//, "");
-        const source = configured
-          ? (entry?.endsWith(".py") && configured.dependencies?.includes(entry) ? entry : undefined)
-          : workspace.hardware_backends?.[name]?.source;
+        const source = profile ? profile.sources[name] : workspace.hardware_backends?.[name]?.source;
         return <article key={name} className="space-y-2 rounded-md border border-[var(--border)] p-3">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h3 className="break-all font-mono text-xs font-semibold">{name}</h3>

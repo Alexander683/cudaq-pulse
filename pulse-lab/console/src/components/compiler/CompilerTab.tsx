@@ -337,7 +337,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
                 <div className="min-h-0 flex-1 overflow-auto">
                   <div hidden={!isPulse} className="h-full">
                     {(builderOpened || builderActive) && (
-                      <PulseBuilderFrame contextReady={!compiler.loading} source={compiler.path} recipe={compiler.recipe?.path} onDraft={compiler.editGenerated} onCompiled={compiler.loadBuilderResult}
+                      <PulseBuilderFrame contextReady={!compiler.loading} source={compiler.path} recipe={compiler.recipe?.path} onDraft={compiler.editGenerated} onCompiled={compiler.loadBuilderResult} onSaved={compiler.refreshSavedGraph}
                         onRegister={generated => setAuthoring({ type: "experiment", source: generated.path, generated })}
                       />
                     )}

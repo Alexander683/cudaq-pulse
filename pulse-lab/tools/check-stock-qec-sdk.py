@@ -94,6 +94,24 @@ def verify_fixture(report, preset, basis, qubits, supports):
     }
 
 
+def exercise_workspace(service):
+    document = {
+        "version": 1, "name": "Two-carrier phase detector", "qubits": 2, "memory_basis": "X",
+        "checks": [{"id": "X01", "basis": "X", "support": [0, 1]}],
+        "logical": {"X": [0], "Z": [0, 1]},
+    }
+    service.call("create_file", {"path": "qec/memory.json", "text": json.dumps(document)})
+    report = service.call("check_qec_decoder", {"code": "workspace", "basis": "X"})
+    cases = sorted(report["cases"], key=lambda case: case["qubit"])
+    if (report["check_ids"] != ["X01"] or report["checks"] != [[0, 1]]
+            or [case["qubit"] for case in cases] != [0, 1]
+            or any(not case["matched"] or case["syndrome"] != [1] or len(case["correction"]) != 1 for case in cases)
+            or cases[0]["correction"] != cases[1]["correction"]
+            or {case["logical_flip"] for case in cases} != {False, True}):
+        raise ValueError("The workspace decoder must match both identical syndromes and leave exactly one logical flip.")
+    return report
+
+
 def exercise():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pulselab.service import Service
@@ -118,9 +136,10 @@ def exercise():
                 report = service.call("check_qec_decoder", {"code": preset, "basis": basis})
                 summary = verify_fixture(report, preset, basis, qubits, supports)
                 reports.append({"preset": preset, "basis": basis, **report, **summary})
+            workspace = exercise_workspace(service)
         finally:
             service.runs.close()
-    return reports
+    return reports, workspace
 
 
 def main():
@@ -131,10 +150,10 @@ def main():
     try:
         with redirect_stdout(sys.stderr):
             sdk = verify_sdk(args.flavor)
-        reports = exercise()
+        reports, workspace = exercise()
     except (ImportError, ValueError, RuntimeError) as error:
         parser.exit(1, f"Stock QEC acceptance failed. {error}\n")
-    result = {"sdk": sdk, "fixture_revision": FIXTURE_REVISION, "reports": reports}
+    result = {"sdk": sdk, "fixture_revision": FIXTURE_REVISION, "reports": reports, "workspace": workspace}
     print(json.dumps(result, indent=2))
 
 

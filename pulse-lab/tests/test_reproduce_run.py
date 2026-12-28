@@ -116,6 +116,44 @@ class ReproduceRunTests(unittest.TestCase):
         self.assertIn(path, result["files"])
         self.assertEqual([point["metrics"]["signal"] for point in result["results"]], [1, 3, 5])
 
+    def test_manually_registered_python_adapter_is_captured_and_pinned_to_approval(self):
+        path = "adapters/site awg.py"
+        profile = self.service.call("hardware_adapters")
+        saved = self.service.call("save_hardware_adapter", {
+            "name": "private", "revision": profile["revision"],
+            "adapter": {"command": [sys.executable, f"./{path}"], "targets": ["test"],
+                        "max_points": 3, "max_shots": 1},
+        })
+        self.assertEqual(saved["sources"], {"private": path})
+        check_args = {"name": "private"}
+        check = self.service.call("check_hardware_adapter", check_args)
+        self.assertEqual(check["status"], "missing")
+        self.assertIn(path, check["message"])
+        recipe = self.recipe(backend="hardware:private")
+        preflight_args = {"path": recipe["path"], "revision": recipe["revision"]}
+        with self.assertRaisesRegex(WorkspaceError, "Project file does not exist: adapters/site awg.py"):
+            self.service.call("hardware_preflight", preflight_args)
+
+        script = self.project / path
+        script.parent.mkdir()
+        script.write_text(WORKER, encoding="utf-8")
+        self.assertEqual(self.service.call("check_hardware_adapter", check_args)["status"], "ready")
+        ticket = self.service.call("hardware_preflight", preflight_args)
+        self.assertEqual(ticket["files"][path]["revision"], content_revision(WORKER.encode("utf-8")))
+        edited = WORKER.replace("* scale,", "* scale + 1,")
+        script.write_text(edited, encoding="utf-8")
+        with self.assertRaisesRegex(WorkspaceError, "inputs changed after hardware preflight"):
+            self.submit(recipe, approval=ticket["approval"])
+        self.assertEqual(self.service.call("list_runs"), [])
+
+        ticket = self.service.call("hardware_preflight", preflight_args)
+        with self.service.runs._lock:
+            job = self.submit(recipe, approval=ticket["approval"])
+            script.write_text("raise AssertionError('workspace edit after submission')\n", encoding="utf-8")
+        result = self.finish(job)
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual([point["metrics"]["signal"] for point in result["results"]], [4, 7, 10])
+
     def test_exports_verified_mlir_and_effective_device_settings(self):
         self.service.runs.native_worker = [sys.executable, str(self.project / "worker.py")]
         source = self.project / "pulse.mlir"

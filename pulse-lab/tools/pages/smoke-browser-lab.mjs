@@ -1313,6 +1313,31 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
     }
     console.log("Chrome matched native timing and all four basis populations at three Python points on the staged two-carrier device.");
 
+    const syncFixture = JSON.parse(await readFile(new URL("./native-python-sync.json", import.meta.url), "utf8"));
+    const syncPath = "routines/browser-python-synchronized-pair.py";
+    assert.equal(syncFixture.core_revision, revision);
+    assert.equal(sha256(profile), syncFixture.profile_sha256);
+    assert.equal(sha256((await rpc("read_file", { path: syncPath })).text), syncFixture.source_sha256);
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: syncPath });
+    await navigate(pythonRoute.href);
+    const editedSync = await editPythonValue(syncPath, "phase_rad: float = ", "0.25", "0.5");
+    const syncCapture = await capturePython(editedSync);
+    assert.equal(syncCapture.recipe.parameters.phase_rad, 0.5);
+    for (const [index, expected] of syncFixture.points.entries()) {
+      const path = `experiments/browser-python-sync-${index + 1}.lab.json`;
+      const point = await runSeededPythonPoint(path, `Synchronized Python pair point ${index + 1}`,
+        syncCapture.recipe, expected.parameters);
+      const controller = JSON.parse((await rpc("read_artifact", { id: point.runId, index: 0, name: "controller" })).text);
+      const events = controller.events.map(({ kind, qudit, start_cycles, duration_cycles, frequency_hz, phase_rad }) =>
+        [kind, qudit ?? null, start_cycles, duration_cycles, frequency_hz ?? null, phase_rad ?? null]);
+      assert.deepEqual(events, expected.events);
+      assert.equal(point.populations.length, expected.populations.length);
+      for (const [basis, population] of expected.populations.entries()) {
+        assert(Math.abs(point.populations[basis] - population) < 1e-11, `Synchronized pair point ${index + 1}, basis ${basis}`);
+      }
+    }
+    console.log("Chrome matched native synchronization, absolute and relative tone updates, and all basis populations on a two-carrier kernel.");
+
     pythonRoute.hash = "/?" + new URLSearchParams({ source: "routines/browser-python-drive.py" });
     await navigate(pythonRoute.href);
     await clickButton("Measurement example");

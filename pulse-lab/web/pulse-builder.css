@@ -26,7 +26,7 @@ body { display: block; font-size: .8125rem; }
 .visual-embedded .visual-outline > summary,
 .visual-embedded .visual-output-disclosure > summary,
 .visual-embedded .visual-board-actions .button,
-.visual-embedded .visual-toolbar .view-actions > :is(button, select),
+.visual-embedded .visual-toolbar :is(.view-actions, .visual-history-actions) :is(button, select),
 .visual-embedded .visual-grid-corner,
 .visual-embedded .visual-grid-step,
 .visual-embedded .visual-lane-name {

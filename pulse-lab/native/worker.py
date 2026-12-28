@@ -162,11 +162,13 @@ def schedule_result(abi, module, settings, hints):
         event["channel"] = (f"line {event['line']}" if event["line"] is not None else "program")
     if abi.has_site_tree:
         # The duration query rejects programs mixing motion and retained calls.
-        motion = [] if schedule["layout"] == "calls" else abi.motion_events(module, settings["clock_ghz"])
-        if "move" in hints:
-            for event in motion:
-                event["source"] = hints["move"]
+        motion, waits = ([], []) if schedule["layout"] == "calls" else abi.motion_schedule(module, settings["clock_ghz"])
+        for event in (*motion, *waits):
+            if event["operation"] in hints:
+                event["source"] = hints[event["operation"]]
         schedule["motion_events"] = motion
+        schedule["events"].extend(waits)
+        schedule["root_end"] += len(waits)
     schedule["engine"] = "CUDA-Q Pulse"
     return schedule
 

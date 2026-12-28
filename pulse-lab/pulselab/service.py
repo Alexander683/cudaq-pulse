@@ -18,12 +18,15 @@ from . import rust_recorder
 from .agent import Proposals
 from .analysis import Calibrations, analyze_run
 from .authoring import generate_routine
-from .qec_sdk_worker import STOCK_CODES, validate_decoder_report
+from .qec_sdk_worker import STOCK_CODES, WORKSPACE_MEMORY_PATH, validate_decoder_report, workspace_decoder_input
 from .runner import RunManager
 from .toolchain import check_hardware_command, check_toolchain, python_command, worker_environment
 from .visual_execution import lower_visual
 from .visual_workspace import VisualWorkspace
-from .workspace import ADAPTER_NAME, PROJECT_FILE, TEXT_LIMIT, Workspace, format_json, json_object, mapping, resolved_points, string
+from .workspace import (
+    ADAPTER_NAME, PROJECT_FILE, TEXT_LIMIT, Workspace, WorkspaceError, format_json,
+    hardware_adapter_source, json_object, mapping, resolved_points, string,
+)
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -135,9 +138,15 @@ class Service:
             raise ApiError("Provide a recipe path or recipe object")
         return self.workspace.validate(recipe if recipe is not None else path)
 
-    def check_qec_decoder(self, code, basis):
-        if not isinstance(code, str) or code not in STOCK_CODES or basis not in ("X", "Z"):
-            raise ApiError("Choose a stock QEC code and an X or Z memory basis.")
+    def check_qec_decoder(self, code, basis, revision=None):
+        if not isinstance(code, str) or (code not in STOCK_CODES and code != "workspace") or basis not in ("X", "Z"):
+            raise ApiError("Choose a QEC code and an X or Z memory basis.")
+        request = {"code": code, "basis": basis}
+        if code == "workspace":
+            source = self.workspace.read_file(WORKSPACE_MEMORY_PATH)
+            if revision is not None and revision != source["revision"]:
+                raise ApiError(f"{WORKSPACE_MEMORY_PATH} changed. Reload the saved code before checking the decoder.", "conflict")
+            request["workspace_code"] = workspace_decoder_input(json_object(source["text"], WORKSPACE_MEMORY_PATH), basis)
         profile = self.workspace._read_config().get("environment", {})
         python = python_command(profile, self.workspace.root, interpreter="qec_python")
         environment = worker_environment(profile)
@@ -147,7 +156,7 @@ class Service:
         try:
             process = subprocess.run(
                 [python, "-m", "pulselab.qec_sdk_worker"],
-                cwd=APP_DIR, env=environment, input=json_bytes({"code": code, "basis": basis}),
+                cwd=APP_DIR, env=environment, input=json_bytes(request),
                 capture_output=True, timeout=20, check=True,
             )
         except subprocess.TimeoutExpired as error:
@@ -165,7 +174,7 @@ class Service:
         if isinstance(response.get("error"), str) and isinstance(response.get("code"), str):
             raise ApiError(response["error"], response["code"])
         try:
-            return validate_decoder_report(response.get("result"), code)
+            return validate_decoder_report(response.get("result"), code, request.get("workspace_code"))
         except ValueError as error:
             raise ApiError(f"The selected Python returned an invalid QEC result. {error}", "qec_sdk_failed") from error
 
@@ -267,7 +276,8 @@ class Service:
             name: {field: adapter[field] for field in ADAPTER_FIELDS if field in adapter}
             for name, adapter in config.get("hardware_backends", {}).items()
         }
-        return {"revision": revision, "adapters": adapters,
+        sources = {name: source for name, adapter in adapters.items() if (source := hardware_adapter_source(adapter))}
+        return {"revision": revision, "adapters": adapters, "sources": sources,
                 "python": python_command(config.get("environment", {}), self.workspace.root)}
 
     def create_hardware_adapter_script(self, name):
@@ -300,7 +310,17 @@ class Service:
         adapter = config.get("hardware_backends", {}).get(name)
         if adapter is None:
             raise ApiError("Choose a saved hardware adapter.", "not_found")
-        return check_hardware_command(adapter["command"], config.get("environment", {}))
+        check = check_hardware_command(adapter["command"], config.get("environment", {}))
+        source = hardware_adapter_source(adapter)
+        if check["status"] == "ready" and source:
+            try:
+                exists = self.workspace._project_path(source).is_file()
+                if not exists:
+                    raise WorkspaceError(f"Adapter script does not exist in the workspace: {source}")
+            except WorkspaceError as error:
+                return {**check, "status": "missing", "field": "hardware", "message": str(error)}
+            check["message"] = "Found the executable and the workspace script. Device readiness is managed by the adapter."
+        return check
 
     def select_hardware_adapter(self, path, revision, name=None):
         string(revision, "Recipe revision")

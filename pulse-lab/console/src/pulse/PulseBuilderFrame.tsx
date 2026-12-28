@@ -21,6 +21,7 @@ function builderUrl() {
 }
 
 type Draft = { path: string; text: string; language: string };
+type SavedGraph = { path: string; revision: string };
 export type SourceRegistration = {
   path: string;
   entry?: string;
@@ -36,13 +37,14 @@ interface PulseBuilderFrameProps {
   recipe?: string;
   onDraft?: (draft: Draft) => boolean | void | Promise<boolean | void>;
   onCompiled?: (id: string) => void;
+  onSaved?: (graph: SavedGraph) => void;
   onRegister?: (source: SourceRegistration) => void;
 }
 
-export default function PulseBuilderFrame({ contextReady, source, recipe, onDraft, onCompiled, onRegister }: PulseBuilderFrameProps) {
+export default function PulseBuilderFrame({ contextReady, source, recipe, onDraft, onCompiled, onSaved, onRegister }: PulseBuilderFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const callbacks = useRef({ onDraft, onCompiled, onRegister });
-  callbacks.current = { onDraft, onCompiled, onRegister };
+  const callbacks = useRef({ onDraft, onCompiled, onSaved, onRegister });
+  callbacks.current = { onDraft, onCompiled, onSaved, onRegister };
   const navigate = useNavigate();
   const location = useLocation();
   const theme = useExperimentStore(state => state.theme);
@@ -84,6 +86,9 @@ export default function PulseBuilderFrame({ contextReady, source, recipe, onDraf
       } else if ((action === "compiled" || action === "open-run") && typeof payload === "string" && runId.test(payload)) {
         if (action === "compiled") callbacks.current.onCompiled?.(payload);
         else navigate({ pathname: "/run", search: new URLSearchParams({ run: payload }).toString(), hash: "recorded-run" });
+      } else if (action === "graph-saved" && typeof payload?.path === "string" && payload.path.endsWith(".pulse.json") &&
+        typeof payload?.revision === "string") {
+        callbacks.current.onSaved?.(payload);
       } else if (action === "open-source" && typeof payload === "string") {
         navigate("/?" + new URLSearchParams({ source: payload }));
       } else if (action === "register" && typeof payload?.path === "string") {

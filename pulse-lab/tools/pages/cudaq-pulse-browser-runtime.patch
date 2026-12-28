@@ -120,7 +120,7 @@ diff --git a/core/capi/lib/BrowserEngine.cpp b/core/capi/lib/BrowserEngine.cpp
 new file mode 100644
 --- /dev/null
 +++ b/core/capi/lib/BrowserEngine.cpp
-@@ -0,0 +1,3050 @@
+@@ -0,0 +1,3069 @@
 +// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 +// SPDX-License-Identifier: Apache-2.0
 +
@@ -847,7 +847,7 @@ new file mode 100644
 +  return physical;
 +}
 +
-+json::Array motionEvents(cqp_module module, double clock, size_t pulseCount) {
++json::Array motionEvents(cqp_module module, double clock, json::Array &timed) {
 +  auto sites = sized<cqp_site_table>();
 +  check(cqp_module_site_tree(module, &sites));
 +  OwnedBuffer storage{sites.storage};
@@ -863,9 +863,18 @@ new file mode 100644
 +    }
 +    if (row.kind == CQP_SITE_LOOP || row.kind == CQP_SITE_BRANCH)
 +      parents.push_back(i);
-+    if (row.kind != CQP_SITE_MOVE)
++    const auto *line = row.line >= 0 &&
++                               static_cast<size_t>(row.line) < sites.line_count
++                           ? &sites.lines[row.line]
++                           : nullptr;
++    const bool move = row.kind == CQP_SITE_MOVE;
++    const bool wait =
++        row.kind == CQP_SITE_TIMED && line && line->role == CQP_SITE_MOVE_LINE &&
++        std::strcmp(sites.strings.bytes + sites.strings.offsets[row.operation],
++                    "wait") == 0;
++    if (!move && !wait)
 +      continue;
-+    if (pulseCount + events.size() >= maxEvents)
++    if (timed.size() + events.size() >= maxEvents)
 +      throw std::invalid_argument(
 +          "The Pulse program has too many display events");
 +
@@ -901,12 +910,12 @@ new file mode 100644
 +                                                                      : "else"}});
 +      }
 +    }
-+    const auto line = row.line < 0 ? -1 : sites.lines[row.line].carrier;
-+    events.emplace_back(json::Object{
-+        {"operation", "move"},
-+        {"kind", "move"},
-+        {"line", line < 0 ? json::Value(nullptr) : json::Value(line)},
-+        {"channel", line < 0 ? "motion" : "motion line " + std::to_string(line)},
++    const auto index = line ? line->carrier : -1;
++    json::Object event{
++        {"operation", move ? "move" : "wait"},
++        {"kind", move ? "move" : "timed"},
++        {"line", index < 0 ? json::Value(nullptr) : json::Value(index)},
++        {"channel", index < 0 ? "motion" : "motion line " + std::to_string(index)},
 +        {"start_cycles", row.flags & 2 ? json::Value(row.start)
 +                                       : json::Value(nullptr)},
 +        {"duration_cycles", row.flags & 4 ? json::Value(row.duration)
@@ -915,9 +924,17 @@ new file mode 100644
 +                                   : json::Value(nullptr)},
 +        {"duration_ns", row.flags & 4 ? json::Value(row.duration / clock)
 +                                      : json::Value(nullptr)},
-+        {"moves", std::move(moves)},
 +        {"context", std::move(context)},
-+    });
++    };
++    if (move) {
++      event["moves"] = std::move(moves);
++      events.emplace_back(std::move(event));
++    } else {
++      event["id"] = "motion-wait-" + std::to_string(i);
++      event["node"] = "motion";
++      event["qudit"] = nullptr;
++      timed.emplace_back(std::move(event));
++    }
 +  }
 +  return events;
 +}
@@ -994,19 +1011,21 @@ new file mode 100644
 +                     {"begin", static_cast<int64_t>(item.begin)},
 +                     {"end", static_cast<int64_t>(item.end)}});
 +  }
++  // The duration query already rejects modules combining motion and retained
++  // calls. The site tree does not walk retained calls.
++  auto motion = table.layout == CQP_EVENT_CALLS
++                    ? json::Array{}
++                    : motionEvents(module, clock, events);
++  const size_t rootEnd = table.root_end + (events.size() - table.count);
 +  json::Object result{{"clock_ghz", clock},
 +                      {"duration_cycles", duration},
 +                      {"duration_ns", duration / clock},
 +                      {"engine", "CUDA-Q Pulse WebAssembly"},
 +                      {"layout", layouts[table.layout]},
-+                      {"root_end", static_cast<int64_t>(table.root_end)},
++                      {"root_end", static_cast<int64_t>(rootEnd)},
 +                      {"definitions", std::move(definitions)},
 +                      {"events", std::move(events)},
-+                      {"motion_events", json::Array{}}};
-+  // The duration query already rejects modules combining motion and retained
-+  // calls. The site tree does not walk retained calls.
-+  if (table.layout != CQP_EVENT_CALLS)
-+    result["motion_events"] = motionEvents(module, clock, table.count);
++                      {"motion_events", std::move(motion)}};
 +  OwnedBuffer places;
 +  check(cqp_module_line_places(module, &places.data));
 +  const auto *linePlaces = static_cast<const int64_t *>(places.data.data);
@@ -3864,7 +3883,7 @@ diff --git a/test/CAPI/browser-engine-smoke.mjs b/test/CAPI/browser-engine-smoke
 new file mode 100644
 --- /dev/null
 +++ b/test/CAPI/browser-engine-smoke.mjs
-@@ -0,0 +1,654 @@
+@@ -0,0 +1,724 @@
 +// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 +// SPDX-License-Identifier: Apache-2.0
 +
@@ -3939,6 +3958,76 @@ new file mode 100644
 +assert.match(scheduled.artifacts.scheduled_mlir, /schedule_state<timed>/);
 +assert.equal(scheduled.schedule.duration_ns, 20);
 +assert.deepEqual(scheduled.results[0].metrics, point.metrics);
++
++const motionSource = `
++module attributes {pulse.moves, pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>, pulse.qudit_count = 1 : i64} {
++  func.func @main() {
++    %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
++    %m = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
++
++    %prep_ticks = arith.constant 20 : i64
++    %prep_len = pulse.duration_from_int %prep_ticks : (i64) -> !pulse.duration
++    %prepared = pulse.wait %m, %prep_len : (!pulse.move_line, !pulse.duration) -> !pulse.move_line
++    %ticks = arith.constant 40000 : i64
++    %length = pulse.duration_from_int %ticks : (i64) -> !pulse.duration
++    %m1 = pulse.move %prepared, %length, %q {from_sites = array<i64: 0>, to_sites = array<i64: 4>} : (!pulse.move_line, !pulse.duration, !pulse.qudit) -> !pulse.move_line
++    %l, %t = pulse.get_drive_line %q {frequency_hz = 0.0 : f64} : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
++    %m2, %l1 = pulse.sync %m1, %l : !pulse.move_line, !pulse.drive_line -> !pulse.move_line, !pulse.drive_line
++    %count = arith.constant 100 : i64
++    %amp = arith.constant 0.01 : f64
++    %phase = arith.constant 0.0 : f64
++    %w = pulse.square %count, %amp, %phase : i64, f64, f64 -> !pulse.waveform
++    %l2, %t1 = pulse.drive %l1, %w, %t : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
++
++    %m3, %l3 = pulse.sync %m2, %l2 : !pulse.move_line, !pulse.drive_line -> !pulse.move_line, !pulse.drive_line
++    %tail_ticks = arith.constant 300 : i64
++    %tail_len = pulse.duration_from_int %tail_ticks : (i64) -> !pulse.duration
++    %hold = pulse.wait %m3, %tail_len : (!pulse.move_line, !pulse.duration) -> !pulse.move_line
++    return
++  }
++}
++`;
++const motionOptions = { place_qudits: false, clock_ghz: 1, carriers: [0], drive_frequencies_hz: [0],
++  modes: [0], level_counts: [2], t1_ns: [200], dt_ns: 0.25 };
++const motionRequest = { action: "compile", source: motionSource, entry: "main", points: [{}], options: motionOptions };
++const transport = call(motionRequest);
++const waiting = schedule => schedule.events.filter(event => event.operation === "wait" && event.channel === "motion line 0");
++const windows = schedule => waiting(schedule).map(event => [event.start_ns, event.duration_ns]);
++assert.equal(transport.ok, true, transport.error);
++assert.equal(transport.schedule.duration_ns, 40420);
++assert.deepEqual(windows(transport.schedule), [[0, 20], [40120, 300]]);
++assert.deepEqual(transport.schedule.motion_events.map(event => [event.start_ns, event.duration_ns]), [[20, 40000]]);
++assert.match(call({ ...motionRequest, action: "run" }).error, /cannot evolve qudit motion/);
++
++const stationarySource = motionSource.split("\n")
++  .filter(line => !line.includes("%ticks =") && !line.includes("%length =") && !line.includes("pulse.move %"))
++  .join("\n").replace("pulse.sync %m1,", "pulse.sync %prepared,");
++const stationary = call({ ...motionRequest, source: stationarySource, action: "run" });
++assert.equal(stationary.ok, true, stationary.error);
++const [parked] = stationary.results;
++assert.equal(parked.schedule.duration_ns, 420);
++assert.deepEqual(windows(parked.schedule), [[0, 20], [120, 300]]);
++assert.deepEqual(parked.schedule.motion_events, []);
++// Independent pinned native CPU result, including the terminal idle with T1.
++assert(Math.abs(parked.metrics.population - 0.04032698961911051) < 1e-12);
++
++const repeatedWait = stationarySource.replace(
++  "    %prepared = pulse.wait %m, %prep_len : (!pulse.move_line, !pulse.duration) -> !pulse.move_line",
++  `    %zero = arith.constant 0 : index
++    %end = arith.constant 3 : index
++    %one = arith.constant 1 : index
++    %prepared = scf.for %i = %zero to %end step %one iter_args(%m_iter = %m) -> (!pulse.move_line) {
++      %m_wait = pulse.wait %m_iter, %prep_len : (!pulse.move_line, !pulse.duration) -> !pulse.move_line
++      scf.yield %m_wait : !pulse.move_line
++    }`);
++const retainedWait = call({ ...motionRequest, source: repeatedWait });
++assert.equal(retainedWait.ok, true, retainedWait.error);
++assert.equal(retainedWait.schedule.duration_ns, 460);
++assert.deepEqual(windows(retainedWait.schedule), [[0, 20], [160, 300]]);
++assert.deepEqual(waiting(retainedWait.schedule)[0].context, [{ kind: "loop", trips: 3, shift_cycles: 20 }]);
++const skippedWait = call({ ...motionRequest, source: repeatedWait.replace("constant 3 : index", "constant 0 : index") });
++assert.equal(skippedWait.ok, true, skippedWait.error);
++assert.deepEqual(windows(skippedWait.schedule), [[100, 300]]);
 +
 +const broadcastSource = await readFile(new URL("./browser-broadcast.mlir", import.meta.url), "utf8");
 +const broadcastQudits = [0, 1];

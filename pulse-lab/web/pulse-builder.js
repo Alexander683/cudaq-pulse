@@ -113,6 +113,7 @@ const builder = installVisualEditor(root, {
   openRun: id => tell("open-run", id),
   onUseSource: useDraft,
   onCompiled: run => tell("compiled", run.id),
+  onSaved: saved => tell("graph-saved", saved),
 });
 builder.setEmbedded(true);
 let sourceRequest = 0;

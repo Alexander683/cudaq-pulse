@@ -21,10 +21,17 @@ type SdkReport = {
   decoder: string;
   code: string;
   checks: number[][];
-  cases: { qubit: number; syndrome: number[]; correction: number[]; matched: boolean; time_ns: number }[];
+  check_ids?: string[];
+  cases: { qubit: number; syndrome: number[]; correction: number[]; matched: boolean; time_ns: number;
+    logical_flip?: boolean | null }[];
 };
 
-function FaultParity({ checks, fault, id }: { checks: number[][]; fault: SdkReport["cases"][number]; id: string }) {
+function FaultParity({ checks, checkIds, fault, id }: {
+  checks: number[][];
+  checkIds?: string[];
+  fault: SdkReport["cases"][number];
+  id: string;
+}) {
   const correction = new Set(fault.correction);
   return <section id={id} aria-label={`Fault q${fault.qubit} parity checks`} className="space-y-1.5 border-t border-[var(--border)] pt-2">
     <h3 className="font-semibold">Fault q{fault.qubit} parity checks</h3>
@@ -36,7 +43,7 @@ function FaultParity({ checks, fault, id }: { checks: number[][]; fault: SdkRepo
           const bit = support.filter(qubit => correction.has(qubit)).length % 2;
           const mismatch = fault.syndrome[index] !== bit;
           return <tr key={index} className={`border-t border-[var(--border)] font-mono ${mismatch ? "text-[var(--danger)]" : ""}`}>
-            <th scope="row" className="px-1.5 py-1 font-normal sm:px-2">{index}</th>
+            <th scope="row" className="px-1.5 py-1 font-normal sm:px-2">{checkIds?.[index] ?? index}</th>
             <td className="px-1.5 py-1 sm:px-2">{support.map(qubit => `q${qubit}`).join(", ")}</td>
             <td className="px-1.5 py-1 sm:px-2">{fault.syndrome[index]}</td>
             <td className="px-1.5 py-1 sm:px-2">{bit}</td>
@@ -47,9 +54,10 @@ function FaultParity({ checks, fault, id }: { checks: number[][]; fault: SdkRepo
   </section>;
 }
 
-function StockDecoderCheck({ preset, basis, onInterpreterSettings }: {
-  preset: string;
+function StockDecoderCheck({ code, basis, codeRevision, onInterpreterSettings }: {
+  code: string;
   basis: Basis;
+  codeRevision?: string;
   onInterpreterSettings?: () => void;
 }) {
   const [result, setResult] = useState<{ report?: SdkReport; error?: string }>();
@@ -61,7 +69,7 @@ function StockDecoderCheck({ preset, basis, onInterpreterSettings }: {
     setResult(undefined);
     select(undefined);
     try {
-      setResult({ report: await rpc<SdkReport>("check_qec_decoder", { code: preset, basis }) });
+      setResult({ report: await rpc<SdkReport>("check_qec_decoder", { code, basis, ...(codeRevision && { revision: codeRevision }) }) });
     } catch (error) {
       setResult({ error: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -69,7 +77,10 @@ function StockDecoderCheck({ preset, basis, onInterpreterSettings }: {
     }
   }
   const report = result?.report;
-  const fault = report?.cases.find(item => item.qubit === selected) ?? report?.cases.find(item => !item.matched) ?? report?.cases[0];
+  const fault = report?.cases.find(item => item.qubit === selected) ??
+    report?.cases.find(item => !item.matched || item.logical_flip) ?? report?.cases[0];
+  const logicalFlips = report?.check_ids ? report.cases.filter(item => item.logical_flip).length : undefined;
+  const showLogicalFlips = logicalFlips !== undefined;
   return <details className="rounded border border-[var(--border)] px-3 py-2">
     <summary className="cursor-pointer font-semibold">CUDA-Q QEC SDK check</summary>
     <div className="mt-2 space-y-2">
@@ -83,10 +94,12 @@ function StockDecoderCheck({ preset, basis, onInterpreterSettings }: {
       </div>
       {result?.error && <p role="alert" className="text-[var(--danger)]">{result.error}</p>}
       {report && <div className="space-y-2">
-        <p role="status"><code>{report.code} · {report.decoder}</code> · {report.cases.filter(item => item.matched).length} / {report.cases.length} syndromes matched</p>
+        <p role="status"><code>{report.code} · {report.decoder}</code> · {report.cases.filter(item => item.matched).length} / {report.cases.length} syndromes matched
+          {showLogicalFlips && ` · ${logicalFlips} residual logical ${logicalFlips === 1 ? "flip" : "flips"}`}
+        </p>
         <div className="overflow-x-auto">
           <table className="w-full text-left tabular-nums" aria-label="Stock decoder check results">
-            <thead><tr className={muted}>{["Fault", "Syndrome", "Correction", "Match", "Decode time"].map(label =>
+            <thead><tr className={muted}>{["Fault", "Syndrome", "Correction", "Match", ...(showLogicalFlips ? ["Logical flip"] : []), "Decode time"].map(label =>
               <th scope="col" className="px-1.5 py-1 font-medium sm:px-2" key={label}>{label}</th>)}</tr></thead>
             <tbody>{report.cases.map(item => <tr key={item.qubit} className="border-t border-[var(--border)] font-mono">
               <th scope="row" className="px-1.5 py-1 font-normal sm:px-2">
@@ -98,11 +111,14 @@ function StockDecoderCheck({ preset, basis, onInterpreterSettings }: {
               <td className="px-1.5 py-1 sm:px-2">{item.syndrome.join("")}</td>
               <td className="px-1.5 py-1 sm:px-2">{item.correction.map(qubit => `q${qubit}`).join(", ") || "—"}</td>
               <td className="px-1.5 py-1 sm:px-2">{item.matched ? "Yes" : "No"}</td>
+              {showLogicalFlips && <td className="px-1.5 py-1 sm:px-2">
+                {item.logical_flip == null ? "—" : item.logical_flip ? "Yes" : "No"}
+              </td>}
               <td className="whitespace-nowrap px-1.5 py-1 sm:px-2">{(item.time_ns / 1000).toFixed(1)} µs</td>
             </tr>)}</tbody>
           </table>
         </div>
-        {fault && <FaultParity id={parityId} checks={report.checks} fault={fault} />}
+        {fault && <FaultParity id={parityId} checks={report.checks} checkIds={report.check_ids} fault={fault} />}
       </div>}
     </div>
   </details>;
@@ -164,9 +180,10 @@ function SimulationResult({ fixture, settings, result }: {
   </div>;
 }
 
-function MemoryExperiment({ fixture, preset, onInterpreterSettings }: {
+function MemoryExperiment({ fixture, code, codeRevision, onInterpreterSettings }: {
   fixture: WorkspaceMemoryCode;
-  preset?: string;
+  code: string;
+  codeRevision?: string;
   onInterpreterSettings?: () => void;
 }) {
   const [draft, setDraft] = useState(() => defaultSettings(fixture));
@@ -225,8 +242,9 @@ function MemoryExperiment({ fixture, preset, onInterpreterSettings }: {
     {current?.result ? <SimulationResult fixture={fixture} settings={settings} result={current.result} />
       : current?.error ? <p role="alert" className="text-[var(--danger)]">{current.error}</p>
       : <p role="status" className={muted}>Simulating detector rounds…</p>}
-    {!browserRuntime && preset && (hasChecksInBasis
-      ? <StockDecoderCheck key={draft.basis} preset={preset} basis={draft.basis} onInterpreterSettings={onInterpreterSettings} />
+    {!browserRuntime && (hasChecksInBasis
+      ? <StockDecoderCheck key={draft.basis} code={code} codeRevision={codeRevision} basis={draft.basis}
+        onInterpreterSettings={onInterpreterSettings} />
       : <p className={muted}>This code has no {draft.basis}-basis checks for the SDK comparison.</p>)}
   </>;
 }
@@ -257,13 +275,14 @@ export default function QecMemoryPanel({ starter, workspaceRevision, onInterpret
     void load();
     return () => { active = false; };
   }, [workspaceRevision]);
-  const code = selection ?? (workspace?.code ? "workspace" : fallback);
+  const selected = selection ?? (workspace?.code ? "workspace" : fallback);
+  const code = selected === "workspace" && !workspace?.code ? fallback : selected;
   const fixture = code === "workspace" && workspace?.code ? workspace.code : (starterCodes.get(code) ?? starterCodes.get(fallback)!);
   return <section id="detector-simulation" className="min-w-0 scroll-mt-24" aria-label="QEC memory simulation">
     <Panel title="Memory simulation" actions={<span className="rounded border border-[var(--border)] px-2 py-0.5 text-xs">Simulated</span>}>
       <div className="min-w-0 space-y-3 text-xs">
         <label className={`block max-w-xs ${muted}`}>Detector code
-          <select value={code === "workspace" && !workspace?.code ? fallback : code}
+          <select value={code}
             onChange={event => select(event.target.value)} className={`${field} mt-1 text-[var(--text)]`}>
             {workspace?.code && <option value="workspace">{workspace.code.experiment} · Workspace</option>}
             {detectorCodeOptions.map(([key, item]) => <option key={key} value={key}>{item.experiment}</option>)}
@@ -271,7 +290,8 @@ export default function QecMemoryPanel({ starter, workspaceRevision, onInterpret
         </label>
         {workspace?.error && <p role="alert" className="text-[var(--danger)]"><code>{workspaceMemoryPath}</code> · {workspace.error}</p>}
         <MemoryExperiment key={code === "workspace" ? workspace?.revision ?? fallback : code}
-          fixture={fixture} preset={code === "workspace" ? undefined : code} onInterpreterSettings={onInterpreterSettings} />
+          fixture={fixture} code={code} codeRevision={code === "workspace" ? workspace?.revision : undefined}
+          onInterpreterSettings={onInterpreterSettings} />
       </div>
     </Panel>
   </section>;

@@ -118,9 +118,11 @@ EventTable = record(
 )
 AcquisitionRound = record("AcquisitionRound", [("trips", i64), ("shift", i64), ("has_shift", u8)])
 WalkRange = record("WalkRange", [("begin", size), ("count", size)])
+SITE_TIMED = 0
 SITE_LOOP = 3
 SITE_BRANCH = 4
 SITE_MOVE = 5
+SITE_MOVE_LINE = 3
 SiteLine = record("SiteLine", [("role", u8), ("carrier", i64)])
 SiteRow = record(
     "SiteRow",
@@ -596,7 +598,7 @@ class PulseABI:
             raise ValueError("Native line places are not a complete array of 64-bit integers")
         return list((i64 * count).from_buffer_copy(data))
 
-    def motion_events(self, module, clock_ghz):
+    def motion_schedule(self, module, clock_ghz):
         table = sized(SiteTable)
         try:
             self.call("module_site_tree", module, C.byref(table))
@@ -605,8 +607,11 @@ class PulseABI:
             operands = _storage_view(table.storage, table.operands.data, i64, table.operands.size)
             shifts = _storage_view(table.storage, table.shifts.data, i64, table.shifts.size)
             present = _storage_view(table.storage, table.shift_present, u8, table.shifts.size)
+            names = bytes(_storage_view(table.storage, table.strings.bytes, u8, table.strings.byte_count))
+            name_offsets = _storage_view(table.storage, table.strings.offsets, size, table.strings.count)
             parents = []
-            events = []
+            moves = []
+            waits = []
             index = 0
             while index < len(rows):
                 row = rows[index]
@@ -620,9 +625,12 @@ class PulseABI:
                         continue
                     parents.append(row)
                 elif row.kind == SITE_MOVE:
-                    events.append(self.motion_event(row, index, parents, lines, operands, shifts, present, clock_ghz))
+                    moves.append(self.motion_event(row, index, parents, lines, operands, shifts, present, clock_ghz))
+                elif (row.kind == SITE_TIMED and 0 <= row.line < len(lines) and lines[row.line].role == SITE_MOVE_LINE
+                      and names.startswith(b"wait\0", name_offsets[row.operation])):
+                    waits.append(self.motion_event(row, index, parents, lines, operands, shifts, present, clock_ghz))
                 index += 1
-            return events
+            return moves, waits
         finally:
             self.library.cqp_buffer_free(table.storage)
 
@@ -633,11 +641,6 @@ class PulseABI:
                 raise ValueError("Native move operands are outside the site tree.")
             return [value if value >= 0 else None for value in operands[span.begin:span.begin + span.count]]
 
-        carriers = columns(row.operands)
-        starts = columns(row.from_sites)
-        destinations = columns(row.to_sites)
-        moves = [{"carrier": carrier, "from": starts[i] if i < len(starts) else None,
-                  "to": destinations[i] if i < len(destinations) else None} for i, carrier in enumerate(carriers)]
         context = []
         shift_index = row.shifts.begin
         shift_end = shift_index + row.shifts.count
@@ -655,14 +658,26 @@ class PulseABI:
         line = lines[row.line].carrier if row.line >= 0 else -1
         start = row.start if row.flags & 2 else None
         duration = row.duration if row.flags & 4 else None
-        return {
-            "operation": "move", "kind": "move",
+        move = row.kind == SITE_MOVE
+        event = {
+            "operation": "move" if move else "wait", "kind": "move" if move else "timed",
             "line": line if line >= 0 else None, "channel": f"motion line {line}" if line >= 0 else "motion",
             "start_cycles": start, "duration_cycles": duration,
             "start_ns": start / clock_ghz if start is not None else None,
             "duration_ns": duration / clock_ghz if duration is not None else None,
-            "moves": moves, "context": context,
+            "context": context,
         }
+        if move:
+            starts = columns(row.from_sites)
+            destinations = columns(row.to_sites)
+            event["moves"] = [
+                {"carrier": carrier, "from": starts[i] if i < len(starts) else None,
+                 "to": destinations[i] if i < len(destinations) else None}
+                for i, carrier in enumerate(columns(row.operands))
+            ]
+        else:
+            event.update(id=f"motion-wait-{index}", node="motion", qudit=None)
+        return event
 
     def acquisition_windows(self, module):
         if not self.has_acquisition_windows:

@@ -12,7 +12,7 @@ vi.mock("../../pulse/rpc", () => ({ rpc: vi.fn() }));
 it("captures a selected project's Python script in the saved adapter configuration", async () => {
   const script = "instrument mock/adapter.py";
   const python = "/scratch/project/.venv/bin/python";
-  const profile = { revision: "profile", python, adapters: {} };
+  const profile = { revision: "profile", python, adapters: {}, sources: {} };
   const workspace = { root: "/scratch/project", name: "Partner integration", environment: {} };
   const experiment = { path: "experiments/partner.lab.json", revision: "recipe",
     recipe: { name: "Partner", target: "qpu", axes: [], routine: { kind: "rust", source: "kernels/rust.rs", entry: "run" } } };
@@ -21,7 +21,9 @@ it("captures a selected project's Python script in the saved adapter configurati
   vi.mocked(rpc).mockImplementation(async method => {
     if (method === "hardware_adapters") return profile as never;
     if (method === "list_files") return [{ path: script }, { path: "kernels/rust.rs" }] as never;
-    if (method === "save_hardware_adapter") return { ...profile, revision: "saved", adapters: { mock: expected } } as never;
+    if (method === "save_hardware_adapter") return {
+      ...profile, revision: "saved", adapters: { mock: expected }, sources: { mock: script },
+    } as never;
     throw new Error(method);
   });
 
@@ -52,7 +54,7 @@ it("creates an editable Python adapter before registering it", async () => {
   vi.mocked(rpc).mockClear();
   const script = "adapters/partner-test.py";
   const python = "/scratch/project/.venv/bin/python";
-  const profile = { revision: "profile", python, adapters: {} };
+  const profile = { revision: "profile", python, adapters: {}, sources: {} };
   const adapter = { command: [python, script], targets: ["qpu"], max_points: 1, max_shots: 1, dependencies: [script] };
   const workspace = { root: "/scratch/project", name: "Partner integration", environment: {} };
   const experiment = { path: "experiments/partner.lab.json", revision: "recipe",
@@ -61,7 +63,9 @@ it("creates an editable Python adapter before registering it", async () => {
     if (method === "hardware_adapters") return profile as never;
     if (method === "list_files") return [] as never;
     if (method === "create_hardware_adapter_script") return { path: script } as never;
-    if (method === "save_hardware_adapter") return { ...profile, adapters: { "partner-test": adapter } } as never;
+    if (method === "save_hardware_adapter") return {
+      ...profile, adapters: { "partner-test": adapter }, sources: { "partner-test": script },
+    } as never;
     throw new Error(method);
   });
 
@@ -87,4 +91,26 @@ it("creates an editable Python adapter before registering it", async () => {
     name: "partner-test", adapter, revision: "profile", replace: false,
   });
   expect(rpc).not.toHaveBeenCalledWith("submit", expect.anything());
+});
+
+it("links to a manually registered Python entry while editing the adapter profile", async () => {
+  const script = "adapters/site awg.py";
+  const limits = { targets: ["qpu"], max_points: 3, max_shots: 1 };
+  const profile = { revision: "profile", python: "python3", sources: { partner: script },
+    adapters: { partner: { ...limits, command: ["python3", `./${script}`] } } };
+  const workspace = { root: "/scratch/project", name: "Partner integration", environment: {},
+    hardware_backends: { partner: limits } };
+  vi.mocked(rpc).mockImplementation(async method => {
+    if (method === "hardware_adapters") return profile as never;
+    if (method === "list_files") return [{ path: script }] as never;
+    throw new Error(method);
+  });
+
+  render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <HardwareAdapterPanel workspace={workspace} experiment={null} />
+  </MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(await screen.findByRole("link", { name: "Open Python source" })).toHaveAttribute(
+    "href", "/?source=adapters%2Fsite+awg.py",
+  );
 });

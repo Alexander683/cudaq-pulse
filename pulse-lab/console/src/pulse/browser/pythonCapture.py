@@ -16,9 +16,10 @@ from itertools import pairwise
 WAVEFORM_SHAPES = {"square": 2, "gaussian": 3, "drag": 4, "cosine": 2, "gaussian_square": 4, "tanh_ramp": 3}
 WAVEFORM_ALGEBRA = {"wf_add": 2, "wf_sub": 2, "wf_mul": 2, "wf_scale": 2, "wf_neg": 1, "derivative": 1}
 WAVEFORM_NAMES = WAVEFORM_SHAPES.keys() | WAVEFORM_ALGEBRA.keys() | {"custom_samples"}
+TONE_OPERATIONS = {"set_phase", "shift_phase", "set_frequency", "shift_frequency"}
 
-RESERVED = WAVEFORM_NAMES | {"_", "pulse", "float", "bool", "get_drive_line", "get_readout_line", "get_coupling_line", "drive", "square", "gaussian",
-            "wait", "sync", "range", "shift_phase", "shift_frequency", "readout", "probe", "acquire"}
+RESERVED = WAVEFORM_NAMES | TONE_OPERATIONS | {"_", "pulse", "float", "bool", "get_drive_line", "get_readout_line",
+            "get_coupling_line", "drive", "wait", "sync", "range", "readout", "probe", "acquire"}
 MAX_CARRIERS = 4
 
 
@@ -198,32 +199,48 @@ def bounded(node, maximum, label, *, minimum=1):
     return value
 
 
-def waveform_cycles(waveform, bindings, *, square_only=False, arithmetic=False, durations=None):
+def time_cycles(node, clock, label, *, whole=True):
+    if (clock is not None and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult)):
+        for amount, unit in ((node.left, node.right), (node.right, node.left)):
+            if isinstance(unit, ast.Attribute) and named(unit.value, "pulse") and unit.attr in {"ns", "us", "ms", "s"}:
+                from cudaq_pulse import _units
+
+                value = number(amount, {}, 1e12, label)
+                cycles, divisor = _units.in_cycles(value * getattr(_units, unit.attr), clock)
+                require(not whole or divisor == 1, node, f"Choose a {label} aligned to the {clock:g} GHz program clock.")
+                return cycles if whole else cycles / divisor
+    return literal(node)
+
+
+def waveform_cycles(waveform, bindings, *, square_only=False, arithmetic=False, durations=None, clock=None):
     if square_only:
         require(call(waveform, "square", 2), waveform, "Use square(cycles, amplitude) here.")
     else:
         require(call(waveform, "square", 2) or call(waveform, "gaussian", 3), waveform,
                 "Use square(cycles, amplitude) or gaussian(cycles, amplitude, sigma_cycles).")
-    return shape_cycles(waveform, bindings, arithmetic=arithmetic, durations=durations)
+    return shape_cycles(waveform, bindings, arithmetic=arithmetic, durations=durations, clock=clock)
 
 
-def shape_cycles(waveform, bindings, *, arithmetic=True, durations=None):
+def shape_cycles(waveform, bindings, *, arithmetic=True, durations=None, clock=None):
     duration, amplitude, *shape = waveform.args
     check_amplitude = calibration_number if arithmetic else number
     check_amplitude(amplitude, bindings, 1e6, "amplitude")
     if shape:
-        sigma = literal(shape[0])
+        sigma = time_cycles(shape[0], clock, "waveform shape time", whole=False)
         require(sigma is not None and 0 < sigma <= 4096, shape[0],
                 "Use a literal waveform sigma greater than zero and at most 4,096 cycles.")
     if durations is not None and isinstance(duration, ast.Name) and duration.id in durations:
         require(1 <= bindings[duration.id] <= 4096, duration, "Choose a flux duration default from 1 to 4,096 cycles.")
         durations[duration.id] = True
         return 4096
-    cycles = bounded(duration, 4096, "waveform duration in cycles")
+    cycles = time_cycles(duration, clock, "waveform duration")
+    require(type(cycles) is int and 1 <= cycles <= 4096, duration,
+            "Use a waveform duration from 1 to 4,096 cycles or its equivalent in time units.")
     if waveform.func.id == "drag":
         calibration_number(shape[1], bindings, 1e6, "DRAG beta in cycles")
     elif waveform.func.id == "gaussian_square":
-        width = bounded(shape[1], cycles - 1, "Gaussian-square flat top in cycles", minimum=0)
+        width = time_cycles(shape[1], clock, "Gaussian-square flat top")
+        require(type(width) is int and 0 <= width < cycles, shape[1], "Use a flat top shorter than the Gaussian-square duration.")
         require((cycles - width) % 2 == 0, shape[1], "Give Gaussian-square equal whole-cycle rising and falling edges.")
     return cycles
 
@@ -266,7 +283,7 @@ def waveform_expression(node, bindings, waveforms, clock, depth=0):
         name = node.func.id
         if name in WAVEFORM_SHAPES:
             require(call(node, name, WAVEFORM_SHAPES[name]), node, f"Give {name} its explicit positional shape arguments.")
-            return shape_cycles(node, bindings), 1
+            return shape_cycles(node, bindings, clock=clock), 1
         if name == "custom_samples":
             return samples_cycles(node, clock), 1
         if name in WAVEFORM_ALGEBRA:
@@ -372,6 +389,7 @@ def synchronizes(operation, ports, readouts):
 def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=frozenset(), durations=None,
              clock=None, reserved=RESERVED, waveforms=None):
     driven = set()
+    lines = ports | readouts | flux_ports
     events = cycles = 0
     if waveforms is None:
         waveforms = {}
@@ -400,7 +418,8 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
             flux = line.id in flux_ports
             require(not flux or not stmt.value.keywords, stmt, "Drive a flux line with a baseband waveform.")
             if flux or clock is None:
-                cycles += waveform_cycles(waveform, bindings, arithmetic=True, durations=durations if flux else None)
+                cycles += waveform_cycles(waveform, bindings, arithmetic=True, durations=durations if flux else None,
+                                          clock=clock)
             else:
                 expression = waveform_expression(waveform, bindings, waveforms, clock)
                 require(expression, waveform, "Drive a waveform or waveform expression.")
@@ -409,25 +428,31 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
             events += 1
         elif isinstance(stmt, ast.Expr) and call(stmt.value, "wait", 2):
             line, duration = stmt.value.args
-            require(isinstance(line, ast.Name) and line.id in ports, line, "Wait on a declared drive line.")
-            cycles += bounded(duration, 4096, "wait in cycles")
+            require(isinstance(line, ast.Name) and line.id in lines, line, "Wait on a declared pulse line.")
+            wait = time_cycles(duration, clock, "wait duration")
+            require(type(wait) is int and 0 <= wait <= 4096, duration,
+                    "Use a wait from 0 to 4,096 cycles or its equivalent in time units.")
+            cycles += wait
             events += 1
-        elif isinstance(stmt, ast.Expr) and call(stmt.value, "sync", 2):
-            require(depth == 0 and synchronizes(stmt.value, ports, readouts | flux_ports),
-                    stmt, "Sync a drive line with a readout or flux line outside loops.")
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and named(stmt.value.func, "sync"):
+            args = stmt.value.args
+            require(not stmt.value.keywords and args and
+                    all(isinstance(line, ast.Name) and line.id in lines for line in args) and
+                    len({line.id for line in args}) == len(args),
+                    stmt, "Pass distinct declared pulse lines to sync.")
             events += 1
-        elif isinstance(stmt, ast.Expr) and (call(stmt.value, "shift_phase", 2) or call(stmt.value, "shift_frequency", 2)):
-            tone, delta = stmt.value.args
+        elif isinstance(stmt, ast.Expr) and any(call(stmt.value, name, 2) for name in TONE_OPERATIONS):
+            tone, value = stmt.value.args
             require(isinstance(tone, ast.Attribute) and tone.attr == "tone" and
                     isinstance(tone.value, ast.Name) and tone.value.id in ports,
-                    tone, "Shift a declared drive line's default tone.")
-            if stmt.value.func.id == "shift_phase":
-                calibration_number(delta, bindings, 1e6, "phase in radians")
+                    tone, "Update a declared drive line's default tone.")
+            if stmt.value.func.id.endswith("_phase"):
+                calibration_number(value, bindings, 1e6, "phase in radians")
             else:
-                calibration_number(delta, bindings, 1e12, "frequency shift in Hz")
+                calibration_number(value, bindings, 1e12, "frequency in Hz")
             events += 1
         else:
-            require(False, stmt, "Use drives, waits, synchronization, default-tone shifts or bounded for-range loops before the readout. Use the native Pulse Lab for other operations.")
+            require(False, stmt, "Use drives, waits, synchronization, tone updates or bounded for-range loops before the readout. Use the native Pulse Lab for other operations.")
         require(events <= 256 and cycles <= 65536, stmt, "Use at most 256 expanded operations and 65,536 cycles.")
     return driven, events, cycles
 

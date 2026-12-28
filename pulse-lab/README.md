@@ -70,7 +70,7 @@ Register a Pulse Builder graph as a `visual` routine with the saved `.pulse.json
 
 In **Pulse Builder → Timing**, drag an operation to change its start or use its duration handle to resize it. The view snaps to the selected target clock. You can also type a time or use arrow keys for one-cycle adjustments. Timing expressions use their existing graph bindings. The browser can lower sampled waveforms with their explicit clock ratios, captured alternate drive tones, and repeat regions that export their final measurement for feedback.
 
-A visual motion channel binds a move line index. Each move sets the carriers, their source and destination sites, and the move duration. Compile shows the move intervals and retained control flow. Simulating a reachable move requires a transport model, so direct MLIR runs with reachable moves return a diagnostic in both Labs.
+A visual motion channel binds a move line index. Each move sets the carriers, their source and destination sites, and the move duration. Compile shows move intervals, motion-line waits, and retained control flow. Stationary sequences with motion-line waits can run in both Labs. Simulating a reachable move requires a transport model, so direct MLIR runs with reachable moves return a diagnostic in both Labs.
 
 To rebuild the frontend, run the following in the project checkout.
 
@@ -138,7 +138,7 @@ To use your own CSS stabilizers in **QEC → Memory simulation**, create `qec/me
 }
 ```
 
-The native Lab’s **CUDA-Q QEC SDK check** exercises the stock `single_error_lut` decoder on each detectable single-qubit fault using the selected code’s parity checks. It uses the workspace Python by default. To use a separate environment with CUDA-Q QEC and NumPy, select **QEC Python settings** and set **CUDA-Q QEC interpreter**. The workspace saves the path as `environment.qec_python` in `pulse-lab.json`. Clear the field to return to the workspace Python.
+The native Lab’s **CUDA-Q QEC SDK check** exercises the stock `single_error_lut` decoder on each detectable single-qubit fault using the selected code’s parity checks. Select the workspace code to pass its saved CSS check matrix to the same decoder. The parity table identifies the saved checks, and the fault list flags residual logical flips even when a correction matches the syndrome. It uses the workspace Python by default. To use a separate environment with CUDA-Q QEC and NumPy, select **QEC Python settings** and set **CUDA-Q QEC interpreter**. The workspace saves the path as `environment.qec_python` in `pulse-lab.json`. Clear the field to return to the workspace Python.
 
 To verify this path on Linux with CPython 3.12, use the official `cudaq-qec-cu13==0.9.1` wheel and the hash-locked CPU dependencies. The environment needs the system OpenMP, GMP, and MPFR libraries.
 
@@ -178,6 +178,8 @@ Add a `hardware_backends` entry in `pulse-lab.json` for a site-owned command ada
 The operator preview shows the selected backend, target, point count, and shot budget. The execution ticket is single-use and bound to the exact recipe, source, and adapter profile. Compile uses the routine's compiler adapter. The hardware command receives an approved `run` request and owns controller transport, the instrument reservation, and safe cancellation. Pulse Lab includes no vendor driver and the hardware adapter boundary was exercised with a mock instrument only.
 
 An existing Python integration can register an adapter command using its own virtualenv or installed entry point. The command reads a version 1 request from stdin and returns a JSON object with one result per point in request order. The request includes the captured project, routine, target, ordered points, shots, calibration and artifact directory. Under **Review hardware run**, open **Adapter request preview** to see and download an example with the resolved routine and the first three points in adapter units. The worker launches after **Confirm hardware run**. Return metrics and relative artifact paths so Pulse Lab can display the results under the same experiment. Resolve instrument credentials in the adapter's environment outside the captured project files. A local lab host can serve the GUI directly from the partner's private checkout.
+
+When the command names a workspace Python script directly, such as `["python", "adapters/site.py"]`, the Lab checks the script during adapter setup, links it in Compiler Explorer, and captures it with the run. List any other project files the adapter reads under **Additional workspace files**.
 
 From **Device → Hardware adapters**, enter an adapter name and choose **Create Python adapter script**. Save the adapter, then choose **Open Python source** to connect `acquire_point()` to your existing integration in Compiler Explorer. Pulse Lab captures the script with the experiment and runs it with the workspace Python interpreter.
 
@@ -228,6 +230,8 @@ For a Python drive and wait routine, **Compiler Explorer → Download Python bro
 For an eligible single-carrier Python transmon sweep, **Download Python browser sweep** captures the symbolic Pulse MLIR emitted by the local SDK before scheduling. Import the bundle via **Share → Open bundle**. The browser specializes and schedules the recorded float grid locally, then runs the CPU simulation. Axis values, units, fixed parameters, and device settings travel with the capture. An axis that changes the Python trace, such as an integer loop count or structural pulse length, uses the compiled-point workflow.
 
 For a local compile with neutral-atom motion, select its recorded point and choose **Download browser motion capture**. Open the bundle in the browser and choose **Compile** to inspect its recorded motion timeline, including the carrier, source and destination sites, and exact cycle range. The bundle is marked compile-only because the CPU model uses stationary sites.
+
+A local Python project can select an installed motion-aware CUDA-Q Pulse SDK under **Project environment** and run a transport simulation through the regular Python experiment path. Pulse Lab records the carrier and site route when the SDK exposes the scheduled site tree.
 
 In the local Lab, **Compiler Explorer → Rust recorder** opens the editable example and builds the saved source with a registered offline Rust toolchain. Download its Wasm or a reproducible archive, then use **Import Rust recorder** in the browser to capture an editable Pulse MLIR experiment. [Precompiled Rust recorders](tools/pages/rust-recorder.md)
 

@@ -8,6 +8,7 @@ from importlib.metadata import PackageNotFoundError, distribution
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from time import perf_counter_ns
 
@@ -18,6 +19,7 @@ STOCK_CODES = {
     "cat-qubits": ("repetition", {"distance": 3}),
 }
 STOCK_DECODER = "single_error_lut"
+WORKSPACE_MEMORY_PATH = "qec/memory.json"
 WHEEL_LIBRARIES = {
     "cu12": (("nvidia-cuda-runtime-cu12", "libcudart.so.12"), ("custabilizer-cu12", "libcustabilizer.so.0")),
     "cu13": (("nvidia-cuda-runtime", "libcudart.so.13"), ("custabilizer-cu13", "libcustabilizer.so.0")),
@@ -75,15 +77,65 @@ def _valid_indices(values, count):
             and len(set(values)) == len(values))
 
 
-def validate_decoder_report(report, preset):
+def workspace_decoder_input(document, basis):
+    """Select the measured checks and logical operator from a saved CSS code."""
+    name = document.get("name")
+    qubits = document.get("qubits")
+    if (type(document.get("version")) is not int or document["version"] != 1
+            or not isinstance(name, str) or not name.strip() or len(name) > 80
+            or type(qubits) is not int or not 2 <= qubits <= 16 or document.get("memory_basis") not in ("X", "Z")):
+        raise ValueError("Provide version 1, a name, 2–16 data qubits, and an X or Z memory_basis.")
+    checks = document.get("checks")
+    if not isinstance(checks, list) or not 1 <= len(checks) < qubits:
+        raise ValueError("Provide one or more checks, with fewer checks than data qubits.")
+    supports = {"X": [], "Z": []}
+    ids = set()
+    for check in checks:
+        if not isinstance(check, dict):
+            raise ValueError("Each stabilizer check must be an object.")
+        label, check_basis, indices = check.get("id"), check.get("basis"), check.get("support")
+        if (not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", label) or label in ids
+                or check_basis not in ("X", "Z") or not _valid_indices(indices, qubits) or not indices):
+            raise ValueError("Each check needs a unique id, an X or Z basis, and distinct zero-based qubit indices.")
+        ids.add(label)
+        supports[check_basis].append((label, sorted(indices)))
+
+    def anticommutes(left, right):
+        return len(set(left).intersection(right)) % 2 != 0
+
+    logical = document.get("logical")
+    if (not isinstance(logical, dict)
+            or not all(_valid_indices(logical.get(key), qubits) and logical[key] for key in ("X", "Z"))
+            or not anticommutes(logical["X"], logical["Z"])
+            or any(anticommutes(indices, logical[other])
+                   for key, other in (("X", "Z"), ("Z", "X")) for _, indices in supports[key])):
+        raise ValueError("Logical X and Z must anticommute with one another and commute with every check.")
+    if any(anticommutes(x, z) for _, x in supports["X"] for _, z in supports["Z"]):
+        raise ValueError("All stabilizer checks must commute.")
+    if not supports[basis]:
+        raise ValueError(f"The saved code has no {basis}-basis parity checks.")
+    check_ids, selected = zip(*supports[basis])
+    return {"code": name.strip(), "qubit_count": qubits, "checks": list(selected),
+            "check_ids": list(check_ids), "logical": logical[basis]}
+
+
+def _logical_flip(logical, fault, correction, matched):
+    return bool(len(set(logical) & ({fault} ^ set(correction))) % 2) if matched else None
+
+
+def validate_decoder_report(report, preset, workspace_code=None):
     """Check the fault coverage and recompute each reported syndrome match."""
-    if not isinstance(report, dict) or (report.get("code"), report.get("decoder")) != (STOCK_CODES[preset][0], STOCK_DECODER):
+    code_name = workspace_code["code"] if workspace_code else STOCK_CODES[preset][0]
+    if not isinstance(report, dict) or (report.get("code"), report.get("decoder")) != (code_name, STOCK_DECODER):
         raise ValueError("Expected the requested stock code and decoder.")
     qubits = report.get("qubit_count")
     checks = report.get("checks")
     if (type(qubits) is not int or qubits < 1 or not isinstance(checks, list) or not checks
             or not all(_valid_indices(row, qubits) for row in checks)):
         raise ValueError("Expected valid parity check supports.")
+    if workspace_code and (qubits, checks, report.get("check_ids")) != (
+            workspace_code["qubit_count"], workspace_code["checks"], workspace_code["check_ids"]):
+        raise ValueError("The reported checks differ from the saved workspace code.")
     supports = [set(row) for row in checks]
     detectable = set().union(*supports)
     cases = report.get("cases")
@@ -111,16 +163,26 @@ def validate_decoder_report(report, preset):
         matched = case.get("matched")
         if type(matched) is not bool or matched != (reproduced == expected):
             raise ValueError("A reported match disagrees with the correction syndrome.")
+        if workspace_code and ("logical_flip" not in case or
+                               case["logical_flip"] is not _logical_flip(workspace_code["logical"], qubit, correction, matched)):
+            raise ValueError("A reported logical flip disagrees with the residual error.")
     return report
 
 
-def check_decoder(qec, np, preset, basis):
+def check_decoder(qec, np, preset, basis, workspace_code=None):
     if preset == "cat-qubits" and basis != "X":
         raise ValueError("The cat starter defines X-basis repetition checks. Select X memory for its SDK check.")
-    code_name, options = STOCK_CODES[preset]
-    code = qec.get_code(code_name, **options)
-    # The cat workspace rotates the stock ZZ repetition checks into X.
-    parity = code.get_parity_x() if basis == "X" and preset != "cat-qubits" else code.get_parity_z()
+    if workspace_code is None:
+        code_name, options = STOCK_CODES[preset]
+        code = qec.get_code(code_name, **options)
+        # The cat workspace rotates the stock ZZ repetition checks into X.
+        parity = code.get_parity_x() if basis == "X" and preset != "cat-qubits" else code.get_parity_z()
+    else:
+        code_name = workspace_code["code"]
+        checks = workspace_code["checks"]
+        parity = np.zeros((len(checks), workspace_code["qubit_count"]), dtype=np.uint8)
+        for index, support in enumerate(checks):
+            parity[index, support] = 1
     parity = np.asarray(parity)
     if parity.ndim != 2 or not parity.size:
         raise ValueError("The selected code and basis have no parity checks.")
@@ -142,15 +204,18 @@ def check_decoder(qec, np, preset, basis):
         if correction.shape != (parity.shape[1],) or not np.isin(correction, [0, 1]).all():
             raise ValueError("The installed decoder did not return a binary correction vector.")
         reproduced = (parity @ correction.astype(np.uint8)) % 2
-        cases.append({
-            "qubit": qubit,
-            "syndrome": syndrome.tolist(),
-            "correction": np.flatnonzero(correction).tolist(),
-            "matched": bool(np.array_equal(reproduced, syndrome)),
-            "time_ns": elapsed,
-        })
-    return {"decoder": STOCK_DECODER, "code": code_name, "qubit_count": parity.shape[1],
-            "checks": [np.flatnonzero(row).tolist() for row in parity], "cases": cases}
+        corrected = np.flatnonzero(correction).tolist()
+        matched = bool(np.array_equal(reproduced, syndrome))
+        case = {"qubit": qubit, "syndrome": syndrome.tolist(), "correction": corrected,
+                "matched": matched, "time_ns": elapsed}
+        if workspace_code:
+            case["logical_flip"] = _logical_flip(workspace_code["logical"], qubit, corrected, matched)
+        cases.append(case)
+    report = {"decoder": STOCK_DECODER, "code": code_name, "qubit_count": parity.shape[1],
+              "checks": [np.flatnonzero(row).tolist() for row in parity], "cases": cases}
+    if workspace_code:
+        report["check_ids"] = workspace_code["check_ids"]
+    return report
 
 
 def main():
@@ -165,7 +230,7 @@ def main():
 
             # Keep the request unread until the interpreter can load the SDK.
             request = json.load(sys.stdin)
-            response = {"result": check_decoder(cudaq_qec, numpy, request["code"], request["basis"])}
+            response = {"result": check_decoder(cudaq_qec, numpy, request["code"], request["basis"], request.get("workspace_code"))}
     except ImportError:
         response = {"error": "Install CUDA-Q QEC and NumPy in the Python selected for this SDK check.",
                     "code": "qec_sdk_missing"}

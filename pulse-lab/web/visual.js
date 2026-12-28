@@ -5,6 +5,8 @@ import { scheduleEvents, showTimeline } from "./charts.js";
 
 const emptyProgram = name => ({version: 2, name, channels: [], parameters: [], operations: []});
 const copy = value => JSON.parse(JSON.stringify(value));
+const maxHistoryEntries = 40;
+const maxHistoryCharacters = 8 * 1024 * 1024;
 const sourceLanguages = [
   {value: "python", label: "Python"},
   {value: "rust", label: "Rust"},
@@ -237,7 +239,7 @@ function choose(options, value, fallback) {
 export function installVisualEditor(root, hooks) {
   const {
     rpc, files, refresh, openSource, registerRoutine, recipes, openRun, status, activeProgram,
-    onUseSource, onCompiled, graphRoutines, visualContext,
+    onUseSource, onCompiled, onSaved, graphRoutines, visualContext,
   } = hooks;
   const languages = hooks.languages ? sourceLanguages.filter(item => hooks.languages.includes(item.value)) : sourceLanguages;
   let catalog;
@@ -253,6 +255,9 @@ export function installVisualEditor(root, hooks) {
   let embedded = false;
   let dragged = null;
   let clearDropMarker = () => {};
+  const history = [];
+  let historyIndex = -1;
+  let savedDraft = null;
   const state = {
     program: null, saved: null, draftPath: "", dirty: false, language: languages[0].value, selected: null, scope: "root",
     browse: "operation", preview: null, previewKey: null, emitted: null, run: null, scheduleSelected: null,
@@ -261,12 +266,27 @@ export function installVisualEditor(root, hooks) {
     boardView: "steps", timingClock: null, lastCompileClock: null,
   };
   const title = node("h2", "", "Pulse program");
-  const location = node("p", "quiet mono");
+  const identityLine = node("p", "visual-identity-line quiet");
+  const location = node("span", "visual-graph-path mono");
+  const draftStatus = node("span", "visual-draft-status");
+  identityLine.append(location, draftStatus);
   const actions = node("div", "view-actions");
+  const historyActions = node("div", "visual-history-actions");
+  historyActions.setAttribute("role", "group");
+  historyActions.setAttribute("aria-label", "Edit history");
+  const undo = control("Undo", () => restoreDraft(-1));
+  const redo = control("Redo", () => restoreDraft(1));
+  undo.title = "Undo graph edit (Ctrl or Command + Z)";
+  redo.title = "Redo graph edit (Ctrl or Command + Shift + Z)";
+  undo.setAttribute("aria-keyshortcuts", "Control+Z Meta+Z");
+  redo.setAttribute("aria-keyshortcuts", "Control+Shift+Z Meta+Shift+Z Control+Y");
+  historyActions.append(undo, redo);
   const viewHead = node("header", "view-header visual-toolbar");
-  const identity = node("div");
-  identity.append(title, location);
-  viewHead.append(identity, actions);
+  const heading = node("div", "visual-toolbar-heading");
+  const identity = node("div", "visual-graph-identity");
+  identity.append(title, identityLine);
+  heading.append(identity, historyActions);
+  viewHead.append(heading, actions);
   const flash = node("p", "visual-feedback inline-status");
   flash.setAttribute("role", "status");
   flash.hidden = true;
@@ -557,11 +577,67 @@ export function installVisualEditor(root, hooks) {
     return [noValue("Select " + field.type + "…"), ...choices];
   }
 
-  function dirty(redraw = true) {
-    state.dirty = true;
+  function draft() {
+    return {program: JSON.stringify(state.program), path: state.draftPath, selected: state.selected, scope: state.gridScope};
+  }
+
+  function sameDraft(left, right) {
+    return left?.program === right?.program && left?.path === right?.path;
+  }
+
+  function resetHistory() {
+    savedDraft = draft();
+    history.splice(0, history.length, savedDraft);
+    historyIndex = 0;
+    state.dirty = false;
+  }
+
+  function graphChanged() {
+    state.dirty = !sameDraft(history[historyIndex], savedDraft);
     if (state.run) state.run.stale = true;
+  }
+
+  function dirty(redraw = true) {
+    const next = draft();
+    if (!sameDraft(history[historyIndex], next)) {
+      history.splice(historyIndex + 1, history.length, next);
+      while (history.length > 2 && (history.length > maxHistoryEntries ||
+        history.reduce((length, entry) => length + entry.program.length, 0) > maxHistoryCharacters)) history.shift();
+      historyIndex = history.length - 1;
+      graphChanged();
+    }
     if (redraw) render();
     else renderTop();
+  }
+
+  function restoreDraft(offset) {
+    const next = history[historyIndex + offset];
+    if (!next || state.snapshot || phase || dialog.open) return false;
+    const focused = document.activeElement;
+    const timing = focused?.dataset.timingControl;
+    history[historyIndex] = {...history[historyIndex], selected: state.selected, scope: state.gridScope};
+    historyIndex += offset;
+    state.program = JSON.parse(next.program);
+    state.draftPath = next.path;
+    const selected = selectedOperation() ?? enumerateOperations().find(item => item.op.id === next.selected);
+    state.selected = selected?.op.id ?? null;
+    state.gridScope = selected ? scopeKey(selected.parent, selected.region) : scopeDetails(next.scope).key;
+    state.scope = scopeDetails(state.scope).key;
+    state.placing = null;
+    graphChanged();
+    report(offset < 0 ? "Undid graph edit." : "Redid graph edit.");
+    render();
+    if (focused === undo || focused === redo) {
+      (focused.disabled ? (focused === undo ? redo : undo) : focused).focus({preventScroll: true});
+    } else if (timing) {
+      (Array.from(lanes.querySelectorAll("[data-timing-control]")).find(control =>
+        control.dataset.timingControl === timing && control.dataset.operation === state.selected) ??
+        lanes.querySelector("[data-timing-control]:not(:disabled)") ?? lanes.querySelector(".visual-add-operation"))?.focus({preventScroll: true});
+    } else if (focused?.closest("[data-visual-operation]")) {
+      if (selected) focusSelected();
+      else lanes.querySelector(".visual-add-operation:not(:disabled)")?.focus({preventScroll: true});
+    }
+    return true;
   }
 
   function focusSelected() {
@@ -662,6 +738,14 @@ export function installVisualEditor(root, hooks) {
       return;
     }
     if (event.target.closest("input, textarea, select, [contenteditable]")) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const offset = key === "z" ? (event.shiftKey ? 1 : -1) : key === "y" && event.ctrlKey ? 1 : 0;
+      if (offset && restoreDraft(offset)) {
+        event.preventDefault();
+        return;
+      }
+    }
     if (event.key === "Escape" && state.placing) {
       event.preventDefault();
       const kind = state.placing;
@@ -685,15 +769,19 @@ export function installVisualEditor(root, hooks) {
   }
 
   function renderTop() {
+    historyActions.hidden = !state.program || Boolean(state.snapshot);
+    draftStatus.textContent = phase;
+    draftStatus.dataset.dirty = String(state.dirty && !phase);
     if (!state.program) {
       title.textContent = embedded ? "Pulse Builder" : "Visual program";
-      location.textContent = phase || "";
+      location.textContent = "";
       actions.replaceChildren();
       return;
     }
     title.textContent = embedded ? "Pulse Builder" : state.program.name || "Untitled pulse program";
-    location.textContent = phase || (state.saved?.path ?? "New visual program") + (state.dirty ? " · Unsaved edits" : state.saved ? " · Saved" : "");
+    location.textContent = state.draftPath || "New visual program";
     location.title = location.textContent;
+    if (!phase) draftStatus.textContent = state.snapshot ? "Recorded" : state.dirty ? "Unsaved edits" : state.saved ? "Saved" : "New draft";
     const changeLanguage = dropdown(languages, state.language,
       "Generate source language", language => {
         state.language = language;
@@ -712,6 +800,8 @@ export function installVisualEditor(root, hooks) {
     create.disabled = Boolean(phase);
     preview.disabled = Boolean(phase);
     changeLanguage.disabled = Boolean(phase);
+    undo.disabled = Boolean(phase) || historyIndex <= 0;
+    redo.disabled = Boolean(phase) || historyIndex >= history.length - 1;
     actions.replaceChildren(create, changeLanguage, save, preview);
     if (!state.snapshot && graphRoutines?.() && state.saved) {
       const register = control("Register graph", () => registerRoutine(state.saved.path, {
@@ -727,6 +817,7 @@ export function installVisualEditor(root, hooks) {
       prepareProgram(program.name + "_fork");
       state.program = {...program, name: program.name + "_fork"};
       state.selected = state.program.operations[0]?.id ?? null;
+      resetHistory();
       render();
     }));
   }
@@ -2663,11 +2754,19 @@ export function installVisualEditor(root, hooks) {
     if (state.snapshot) throw new Error("Fork the recorded program before saving edits.");
     const path = state.draftPath || "routines/" + slug(state.program.name) + ".pulse.json";
     const current = state.saved?.path === path ? state.saved.revision : null;
-    const before = key();
-    const saved = await rpc("save_visual", {path, program: copy(state.program), revision: current});
+    const before = draft();
+    const checkpoint = savedDraft;
+    const saved = await rpc("save_visual", {path, program: JSON.parse(before.program), revision: current});
+    onSaved?.({path: saved.path || path, revision: saved.revision});
+    if (savedDraft !== checkpoint) {
+      await refresh();
+      return saved;
+    }
     state.saved = saved;
-    state.draftPath = saved.path || path;
-    if (key() === before) state.dirty = false;
+    savedDraft = {...before, path: saved.path || path};
+    if (state.draftPath === before.path) state.draftPath = savedDraft.path;
+    history[historyIndex] = draft();
+    state.dirty = !sameDraft(history[historyIndex], savedDraft);
     report("Saved " + path + ".");
     await refresh();
     renderTop();
@@ -2845,6 +2944,7 @@ export function installVisualEditor(root, hooks) {
     if (state.dirty && !window.confirm("Discard unsaved visual program edits?")) return;
     prepareProgram("pulse_routine");
     if (profiles.channels.has("drive")) state.program.channels.push(defaultChannel("drive"));
+    resetHistory();
     report("");
     render();
   }
@@ -2916,7 +3016,7 @@ export function installVisualEditor(root, hooks) {
       const item = selectedOperation();
       state.gridScope = scopeKey(item?.parent, item?.region);
     }
-    state.dirty = false;
+    resetHistory();
     if (snapshot) {
       if (capturedSource) {
         state.language = saved.language ?? state.language;

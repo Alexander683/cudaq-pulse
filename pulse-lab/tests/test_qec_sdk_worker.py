@@ -132,6 +132,42 @@ class StockDecoderReportTests(unittest.TestCase):
                 self.receive({"result": report})
             self.assertEqual(caught.exception.code, "qec_sdk_failed")
 
+    def test_workspace_code_checks_saved_parity_and_distinguishes_logical_flips(self):
+        document = {
+            "version": 1, "name": "Custom phase detector", "qubits": 2, "memory_basis": "X",
+            "checks": [{"id": "X01", "basis": "X", "support": [1, 0]}],
+            "logical": {"X": [0], "Z": [0, 1]},
+        }
+        source = self.service.call("create_file", {"path": "qec/memory.json", "text": json.dumps(document)})
+        request = {"code": "workspace", "basis": "X", "revision": source["revision"]}
+        report = {
+            "decoder": "single_error_lut", "code": document["name"], "qubit_count": 2,
+            "checks": [[0, 1]], "check_ids": ["X01"], "cases": [
+                {"qubit": 0, "syndrome": [1], "correction": [0], "matched": True, "time_ns": 1, "logical_flip": False},
+                {"qubit": 1, "syndrome": [1], "correction": [0], "matched": True, "time_ns": 1, "logical_flip": True},
+            ],
+        }
+        with patch("pulselab.service.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps({"result": report}))) as launch:
+            self.assertEqual(self.service.call("check_qec_decoder", request), report)
+        sent = json.loads(launch.call_args.kwargs["input"])
+        self.assertEqual(sent["workspace_code"], {
+            "code": document["name"], "qubit_count": 2, "checks": [[0, 1]], "check_ids": ["X01"], "logical": [0],
+        })
+
+        for altered in ({"check_ids": ["other"]}, {"cases": [report["cases"][0], {**report["cases"][1], "logical_flip": False}]}):
+            response = {"result": {**report, **altered}}
+            with (
+                patch("pulselab.service.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(response))),
+                self.assertRaises(ApiError) as error,
+            ):
+                self.service.call("check_qec_decoder", request)
+            self.assertEqual(error.exception.code, "qec_sdk_failed")
+
+        with patch("pulselab.service.subprocess.run") as launch, self.assertRaises(ApiError) as error:
+            self.service.call("check_qec_decoder", {**request, "revision": "stale"})
+        self.assertEqual(error.exception.code, "conflict")
+        launch.assert_not_called()
+
     def test_unavailable_sdk_remains_a_distinct_error(self):
         with self.assertRaises(ApiError) as caught:
             self.receive({"error": "The SDK is missing.", "code": "qec_sdk_missing"})

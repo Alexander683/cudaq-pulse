@@ -87,24 +87,42 @@ def check_gaussian_area(engine):
 def check_authored_motion(engine):
     graph = CASES["motion"]()
     graph["channels"].append(Q0)
+    graph["operations"].insert(0, node("prepare_mover", "wait", channel="tweezers", duration_ns=20))
     graph["operations"].extend([
         node("align_mover", "sync", channels=["tweezers", "q0"]),
         node("verify_timing", "square", channel="q0", duration_ns=100, amplitude=0.01),
+        node("align_after_drive", "sync", channels=["tweezers", "q0"]),
+        node("parked_wait", "wait", channel="tweezers", duration_ns=300),
     ])
     engine.call("save_visual", path="programs/direct_motion.pulse.json", program=graph)
-    run = compile_graph(engine, "direct_motion", "mlir", [0], options={
-        "clock_ghz": 1, "drive_frequencies_hz": [0], "level_counts": [2], "dt_ns": 1,
-    })
+    options = {"clock_ghz": 1, "drive_frequencies_hz": [0], "level_counts": [2], "t1_ns": [200], "dt_ns": 0.25}
+    run = compile_graph(engine, "direct_motion", "mlir", [0], options=options)
     schedule = run["schedule"]
     move, = schedule["motion_events"]
-    assert [move["start_ns"], move["duration_ns"], schedule["duration_ns"]] == [0, 40_000, 40_100], schedule
+    assert [move["start_ns"], move["duration_ns"], schedule["duration_ns"]] == [20, 40_000, 40_420], schedule
     assert move["moves"] == [{"carrier": 0, "from": 0, "to": 4}], move
-    assert timed_drives(run) == [(0, 40_000, 100)], schedule
+    assert timed_drives(run) == [(0, 40_020, 100)], schedule
+
+    def move_line_waits(point):
+        return [(event["start_ns"], event["duration_ns"]) for event in point["events"]
+                if event["operation"] == "wait" and event["channel"] == move["channel"]]
+
+    assert move_line_waits(schedule) == [(0, 20), (40_120, 300)], schedule
     assert "controller" not in run["artifacts"]
     assert engine.call("read_run_visual", id=run["id"])["source_map"]["park_atom"]
     refused = engine.call("submit", path=run["recipe_path"], action="run")
     failed = engine.service.runs.wait(refused["id"], 60)
     assert failed["status"] == "failed" and "cannot evolve qudit motion" in failed["error"], failed
+
+    graph["name"] = "stationary_motion_line"
+    graph["operations"].pop(1)
+    engine.call("save_visual", path="programs/stationary_motion_line.pulse.json", program=graph)
+    stationary = compile_graph(engine, "stationary_motion_line", "mlir", [0], options=options, action="run")
+    point = engine.point(stationary)
+    assert point["schedule"]["motion_events"] == []
+    assert point["schedule"]["duration_ns"] == 420
+    assert move_line_waits(point["schedule"]) == [(0, 20), (120, 300)]
+    assert math.isclose(point["metrics"]["population"], 0.04032698961911051, abs_tol=1e-12)
     return move
 
 

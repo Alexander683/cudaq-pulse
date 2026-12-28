@@ -29,6 +29,7 @@ function start() {
 
 let savedFile: ProjectFile;
 let finishSave: (file: ProjectFile) => void;
+let rejectSave: (error: Error) => void;
 let externalRecipe: typeof recipe | undefined;
 
 beforeEach(() => {
@@ -44,7 +45,7 @@ beforeEach(() => {
       case "read_recipe": return externalRecipe && params?.path === externalRecipe.path ? externalRecipe : recipe;
       case "read_file": return params?.path === source ? savedFile : { path: other, text: "fn pulse() {}", revision: "other1" };
       case "list_runs": return [];
-      case "write_file": return new Promise(resolve => { finishSave = resolve; });
+      case "write_file": return new Promise((resolve, reject) => { finishSave = resolve; rejectSave = reject; });
       default: throw new Error(`Unexpected RPC ${method}`);
     }
   });
@@ -97,4 +98,34 @@ it("keeps the user's restored text when an earlier save completes after a file s
   expect(result.current.revision).toBe("source2");
   expect(result.current.dirty).toBe(true);
   act(() => result.current.edit(changed));
+});
+
+it("refreshes a clean source editor when Builder saves the same file", async () => {
+  const { result } = start();
+  await waitFor(() => expect(result.current.canCompile).toBe(true));
+  savedFile = { path: source, text: changed, revision: "source2" };
+  act(() => result.current.refreshSavedGraph(savedFile));
+  await waitFor(() => expect(result.current.revision).toBe("source2"));
+  expect(result.current.text).toBe(changed);
+  expect(result.current.dirty).toBe(false);
+});
+
+it("keeps a draft and the conflict from a competing editor save when Builder writes first", async () => {
+  const { result } = start();
+  await waitFor(() => expect(result.current.canCompile).toBe(true));
+  act(() => result.current.edit("editor draft"));
+  let save: Promise<void>;
+  act(() => { save = result.current.save(); });
+  savedFile = { path: source, text: changed, revision: "source2" };
+  act(() => result.current.refreshSavedGraph(savedFile));
+  expect(result.current.notice).toContain("The working file changed");
+  await act(async () => {
+    rejectSave(new Error("Source revision conflict"));
+    await save;
+  });
+  expect(result.current.error).toBe("Source revision conflict");
+  expect(result.current.text).toBe("editor draft");
+  expect(result.current.revision).toBe("source1");
+  expect(result.current.dirty).toBe(true);
+  act(() => result.current.edit(original));
 });
