@@ -1874,6 +1874,9 @@ impl CompiledKernel {
         self.lower_placed_inner(arguments, carriers, false)
     }
 
+    // Keep validation and the newest-entry hit in the normal lowering path.
+    // The schedule-summary retry shares those checks but is a cold caller.
+    #[inline(always)]
     fn lower_placed_inner(
         &self,
         arguments: &[Argument],
