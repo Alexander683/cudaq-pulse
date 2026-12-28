@@ -13,6 +13,7 @@ from cudaq_pulse.quantum_systems import (
     DragPulse,
     FluxCZ,
     PhysicalQudit,
+    ReadoutPulse,
     ResidualZZ,
     TransmonModel,
 )
@@ -25,6 +26,8 @@ GOLDEN = Path(__file__).with_name("system_constructor_options.json")
 def constructor_fixture():
     drive = {"duration_ns": 32.0, "sigma_ns": 8.0, "amplitude": 0.08}
     drive_second = {"duration_ns": 42.0, "sigma_ns": 10.5, "amplitude": 0.12}
+    readout = {"duration_ns": 128.0, "amplitude": 0.04, "sigma_ns": 8.0, "integration_ns": 96.0}
+    readout_second = {"duration_ns": 96.0, "amplitude": 0.06, "sigma_ns": 0.0}
     cz = {"duration_ns": 112.0, "buffer_ns": 2.0, "interaction_frequency_hz": 4.5e9}
     source = {
         "name": "constructor-options",
@@ -60,6 +63,8 @@ def constructor_fixture():
             calibrations={
                 pulse.gates.X: DragPulse(**drive),
                 (pulse.gates.X, (1, 2)): DragPulse(**drive_second),
+                pulse.gates.READOUT: ReadoutPulse(**readout),
+                (pulse.gates.READOUT, (1, 2)): ReadoutPulse(**readout_second),
             },
         ),
         2: PhysicalQudit(**second),
@@ -88,6 +93,8 @@ def constructor_fixture():
     first["calibrations"] = [
         {"gate": "x", **drive},
         {"gate": "x", "transition": [1, 2], **drive_second},
+        {"gate": "readout", **readout},
+        {"gate": "readout", "transition": [1, 2], **readout_second},
     ]
     pair["calibrations"] = [{"gate": "cz", "transition": [1, 2], **cz}]
     found = custom.coupling(a=custom.qudits[1], b=custom.qudits[0])
@@ -113,6 +120,7 @@ def constructor_fixture():
             "system": system_data(custom, source),
             "coupling": list(found.qudits),
             "cz": {key: getattr(found_cz, key) for key in cz},
+            "handle_calibrations": handle_calibrations(custom),
             "drive": {
                 key: getattr(found_drive, key)
                 for key in ("duration_ns", "sigma_ns", "amplitude", "beta_ns", "phase_rad")
@@ -123,6 +131,33 @@ def constructor_fixture():
             "system": system_data(registered, registered_source),
         },
     }
+
+
+def handle_calibrations(system):
+    cases = []
+    for logical, gate, transition, kind in (
+        (1, pulse.gates.X, None, "drag"),
+        (1, pulse.gates.Y90, (1, 2), "drag"),
+        (1, pulse.gates.S, (1, 2), "virtual_z"),
+        (1, pulse.gates.READOUT, None, "readout"),
+        (1, pulse.gates.READOUT, (1, 2), "readout"),
+        (0, pulse.gates.READOUT, None, None),
+    ):
+        options = {"gate": gate}
+        if transition is not None:
+            options["transition"] = transition
+        try:
+            pulse_ = system.qudits[logical].get_calibration(**options)
+        except pulse.NotFoundError:
+            assert kind is None
+            fields = None
+        else:
+            assert kind is not None
+            fields = {"kind": kind, **{key: getattr(pulse_, key) for key in pulse_._fields}}
+        cases.append(
+            {"logical": logical, "gate": gate.value, "transition": transition, "pulse": fields}
+        )
+    return cases
 
 
 if __name__ == "__main__":

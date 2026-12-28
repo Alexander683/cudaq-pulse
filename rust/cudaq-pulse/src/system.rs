@@ -326,6 +326,7 @@ pub struct Amplifier {
 
 impl Amplifier {
     /// Describe amplifier gain and added noise.
+    #[doc = include_str!("python_links/system/Amplifier/new.md")]
     pub const fn new(gain_db: f64, noise_temperature_k: f64) -> Self {
         Self {
             gain_db,

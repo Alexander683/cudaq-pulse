@@ -16,6 +16,84 @@
       "phase_rad": 0.0,
       "sigma_ns": 10.5
     },
+    "handle_calibrations": [
+      {
+        "gate": "x",
+        "logical": 1,
+        "pulse": {
+          "amplitude": 0.08,
+          "area_rad": null,
+          "beta_ns": 0.0,
+          "duration_ns": 32.0,
+          "kind": "drag",
+          "phase_rad": 0.0,
+          "sigma_ns": 8.0
+        },
+        "transition": null
+      },
+      {
+        "gate": "y90",
+        "logical": 1,
+        "pulse": {
+          "amplitude": 0.06,
+          "area_rad": null,
+          "beta_ns": 0.0,
+          "duration_ns": 42.0,
+          "kind": "drag",
+          "phase_rad": 1.5707963267948966,
+          "sigma_ns": 10.5
+        },
+        "transition": [
+          1,
+          2
+        ]
+      },
+      {
+        "gate": "s",
+        "logical": 1,
+        "pulse": {
+          "kind": "virtual_z",
+          "phase_rad": 1.5707963267948966
+        },
+        "transition": [
+          1,
+          2
+        ]
+      },
+      {
+        "gate": "readout",
+        "logical": 1,
+        "pulse": {
+          "amplitude": 0.04,
+          "duration_ns": 128.0,
+          "integration_ns": 96.0,
+          "kind": "readout",
+          "sigma_ns": 8.0
+        },
+        "transition": null
+      },
+      {
+        "gate": "readout",
+        "logical": 1,
+        "pulse": {
+          "amplitude": 0.06,
+          "duration_ns": 96.0,
+          "integration_ns": null,
+          "kind": "readout",
+          "sigma_ns": 0.0
+        },
+        "transition": [
+          1,
+          2
+        ]
+      },
+      {
+        "gate": "readout",
+        "logical": 0,
+        "pulse": null,
+        "transition": null
+      }
+    ],
     "source": {
       "attribution": "Constructor parity fixture",
       "clock_ghz": 2.5,
@@ -77,6 +155,23 @@
               "duration_ns": 42.0,
               "gate": "x",
               "sigma_ns": 10.5,
+              "transition": [
+                1,
+                2
+              ]
+            },
+            {
+              "amplitude": 0.04,
+              "duration_ns": 128.0,
+              "gate": "readout",
+              "integration_ns": 96.0,
+              "sigma_ns": 8.0
+            },
+            {
+              "amplitude": 0.06,
+              "duration_ns": 96.0,
+              "gate": "readout",
+              "sigma_ns": 0.0,
               "transition": [
                 1,
                 2
@@ -203,6 +298,24 @@
               "gate": "x",
               "phase_rad": 0.0,
               "sigma_ns": 10.5,
+              "transition": [
+                1,
+                2
+              ]
+            },
+            {
+              "amplitude": 0.04,
+              "duration_ns": 128.0,
+              "gate": "readout",
+              "integration_ns": 96.0,
+              "sigma_ns": 8.0
+            },
+            {
+              "amplitude": 0.06,
+              "duration_ns": 96.0,
+              "gate": "readout",
+              "integration_ns": null,
+              "sigma_ns": 0.0,
               "transition": [
                 1,
                 2
