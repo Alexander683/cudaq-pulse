@@ -20,6 +20,7 @@ use super::{Problem, ProblemKind, QuantumSystem, SystemError};
 /// Both inputs are row-major matrices. The storage operator is square and
 /// the buffer operator has the same number of columns. The result is
 /// row-major, with one row per storage row and one column per buffer row.
+#[doc = include_str!("../python_links/system/two_photon_exchange.md")]
 pub fn two_photon_exchange(a: &[Complex64], b: &[Complex64]) -> Result<Vec<Complex64>, Error> {
     if a.is_empty() && b.is_empty() {
         return Ok(Vec::new());
@@ -262,6 +263,7 @@ mod fill {
     /// Give the returned callback to `IdleReplacement::fill` using `fill.as_ref()`.
     /// The callback drives the storage–buffer coupling at its pump tone and the
     /// buffer at the calibrated amplitude for the whole idle window.
+    #[doc = include_str!("../python_links/system/pump_fill.md")]
     pub fn pump_fill(
         system: &QuantumSystem,
         pump: f64,

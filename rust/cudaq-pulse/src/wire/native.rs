@@ -103,6 +103,7 @@ impl fmt::Debug for NativeHandler {
 /// Read only the request and write only the response, within those bounds.
 /// Both pointers and any data borrowed from them expire when the handler returns.
 /// The wire payload is tightly packed and can contain unaligned fields.
+#[doc = include_str!("../python_links/wire/native.md")]
 pub unsafe fn native(
     library: impl AsRef<Path>,
     symbol: &str,
