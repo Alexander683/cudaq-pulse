@@ -48,6 +48,7 @@ def display_fixture():
         "Wire with alternative endpoints": e.Wire(discriminator, output),
         "Cable": cable,
         "Attenuator": attenuator,
+        "Attenuator with band": e.Attenuator(3, band_hz=(1e9, 6e9)),
         "Amplifier": amplifier,
         "Stage": stage,
         "Stage with band": bounded_stage,
