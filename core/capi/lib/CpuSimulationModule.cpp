@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -182,7 +183,8 @@ void applyTwoPhotonCouplings(mlir::ModuleOp program,
       throw capi::AbiError("unsupported two-photon coupling input layout");
     const auto a = pair.storage;
     const auto b = pair.buffer;
-    if (!valid(a) || !valid(b) || a == b || levels[a] < 3 ||
+    if (!valid(a) || !valid(b) || a == b ||
+        (levels[a] < 3 && !program->hasAttr("qop.eliminated_cat_modes")) ||
         llvm::is_contained(used, a) || llvm::is_contained(used, b))
       throw InvalidValue("a two-photon coupling needs a distinct storage and "
                          "buffer with valid levels");
@@ -216,6 +218,69 @@ void applyTwoPhotonCouplings(mlir::ModuleOp program,
 using TuningPoint = cqp_flux_tuning_point;
 using TuningPoints = std::span<const TuningPoint>;
 using Tunings = std::map<int64_t, TuningPoints>;
+
+struct CatPumpTable {
+  std::span<const double> amplitudes;
+  std::span<const double> exchange;
+
+  double interpolate(double amplitude) const {
+    if (!(amplitude >= amplitudes.front() && amplitude <= amplitudes.back()))
+      throw InvalidValue("cat pump amplitude is outside the calibrated range");
+    auto upper = std::ranges::upper_bound(amplitudes, amplitude);
+    if (upper == amplitudes.end())
+      return exchange.back();
+    const auto index = static_cast<size_t>(upper - amplitudes.begin());
+    const double fraction = (amplitude - amplitudes[index - 1]) /
+                            (amplitudes[index] - amplitudes[index - 1]);
+    return std::lerp(exchange[index - 1], exchange[index], fraction);
+  }
+
+  simulation::Complex change(simulation::Complex amplitude, double idle) const {
+    if (amplitude.imag() == 0.0)
+      return interpolate(amplitude.real()) - idle;
+    const double magnitude = std::abs(amplitude);
+    return (interpolate(magnitude) / magnitude) * amplitude - idle;
+  }
+};
+using CatPumpTables = std::map<std::pair<int64_t, int64_t>, CatPumpTable>;
+
+CatPumpTables catPumpTables(mlir::DenseF64ArrayAttr attr) {
+  CatPumpTables tables;
+  if (!attr)
+    return tables;
+  std::span<const double> data(attr.asArrayRef().data(), attr.size());
+  while (!data.empty()) {
+    auto index = [&](size_t offset, double maximum) {
+      if (data.size() <= offset ||
+          !(data[offset] >= 0.0 && data[offset] <= maximum) ||
+          data[offset] != std::floor(data[offset]))
+        throw InvalidValue("cat pump calibration has an invalid table header");
+      return static_cast<int64_t>(data[offset]);
+    };
+    const auto a = index(0, 0x1p53);
+    const auto b = index(1, 0x1p53);
+    const size_t count = index(2, data.size());
+    if (count < 2 || count > (data.size() - 3) / 2)
+      throw InvalidValue("cat pump calibration table is incomplete");
+    const auto amplitudes = data.subspan(3, count);
+    const auto exchange = data.subspan(3 + count, count);
+    auto finite = [](double value) { return std::isfinite(value); };
+    if (!std::ranges::all_of(amplitudes, finite) ||
+        !std::ranges::all_of(exchange, finite) ||
+        std::ranges::adjacent_find(amplitudes, std::greater_equal{}) !=
+            amplitudes.end() ||
+        amplitudes.front() > 0.0 || amplitudes.back() < 0.0)
+      throw InvalidValue("cat pump calibration needs increasing finite "
+                         "amplitudes including zero");
+    if (!tables
+             .try_emplace({std::min(a, b), std::max(a, b)}, amplitudes,
+                          exchange)
+             .second)
+      throw InvalidValue("cat pump calibration contains the same pair twice");
+    data = data.subspan(3 + 2 * count);
+  }
+  return tables;
+}
 
 TuningPoint calibrated(TuningPoints points, double amplitude) {
   if (!std::isfinite(amplitude) || amplitude < points.front().amplitude ||
@@ -268,6 +333,7 @@ Tunings fluxTunings(const cqp_cpu_program_options &options) {
 void resolveCouplingDrives(simulation::OperatorProgram &program,
                            const Tunings &tunings,
                            std::span<const cqp_two_photon_coupling> pairs,
+                           mlir::DenseF64ArrayAttr catCalibration,
                            double clockGHz, bool chooseSteps) {
   // PulseToQOp emits the sampled waveform header followed by the observable,
   // sign, carrier count, carrier IDs, and the original envelope samples.
@@ -277,6 +343,7 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
   double fastest = 0.0;
   bool mapped = false;
   auto &terms = std::get<1>(program);
+  const auto catTables = catPumpTables(catCalibration);
   std::vector<simulation::Term> extra;
   for (auto &[real, imaginary, kind, parameters, factors] : terms) {
     if (kind != unmapped) {
@@ -297,9 +364,16 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
             "no two-photon pump calibration for this coupling line");
       const double rate = parameters[9];
       const double side = rate < 0.0 ? 1.0 : -1.0;
-      const double gain = rate == 0.0 ? 0.0
-                                      : 2.0 * radiansPerNs * parameters[h + 1] *
-                                            pair->pump_hz_per_amplitude;
+      const auto table = catTables.find({std::min(a, b), std::max(a, b)});
+      if (catCalibration && table == catTables.end())
+        throw InvalidValue(
+            "no two-photon pump calibration for this coupling line");
+      const double idle =
+          table == catTables.end() ? 0.0 : table->second.interpolate(0.0);
+      const double gain =
+          rate == 0.0 ? 0.0 : 2.0 * radiansPerNs * parameters[h + 1];
+      const double scale =
+          table == catTables.end() ? gain * pair->pump_hz_per_amplitude : gain;
       // Keep the sideband close to resonance. A term at a negative rate
       // uses the conjugate of the complex pump amplitude.
       std::fill(parameters.begin() + 2, parameters.begin() + 7, 0.0);
@@ -312,8 +386,12 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
       bool hasQuadrature = false;
       size_t at = h;
       for (size_t i = h + 7; i < parameters.size(); i += 2) {
-        const double x = gain * parameters[i];
-        const double y = -side * gain * parameters[i + 1];
+        const simulation::Complex input(parameters[i], parameters[i + 1]);
+        const auto change = table == catTables.end()
+                                ? input
+                                : table->second.change(input, idle);
+        const double x = scale * change.real();
+        const double y = -side * scale * change.imag();
         parameters[at++] = x;
         quadrature.push_back(y);
         hasQuadrature |= y != 0.0;
@@ -518,7 +596,11 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
           simulation::lowerOperatorProgram(*lowered, true), {});
       if (!tunings.empty() || !pairs.empty())
         resolveCouplingDrives(program, tunings, pairs,
-                              pulse::clockGHz(*lowered), !options->step_count);
+                              attributes.getAs<mlir::DenseF64ArrayAttr>(
+                                  "qop.cat_coupling_tables"),
+                              pulse::clockGHz(*lowered),
+                              !options->step_count &&
+                                  !attributes.get("qop.eliminated_cat_modes"));
       auto result = std::make_shared<const cqp_cached_cpu_program>(
           attributes, std::move(program));
       if (cacheable)
@@ -526,7 +608,20 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
       return result;
     }();
     const auto &program = prepared->program;
-    const size_t n = simulation::cpuDimension(program);
+    std::vector<simulation::CatEliminationPair> catPairs;
+    if (const auto pairs = prepared->attributes.getAs<mlir::DenseI64ArrayAttr>(
+            "qop.eliminated_cat_modes")) {
+      const auto modes = pairs.asArrayRef();
+      if (modes.size() % 2)
+        throw InvalidValue(
+            "cat elimination needs paired storage and buffer modes");
+      for (size_t index = 0; index < modes.size(); index += 2)
+        catPairs.emplace_back(modes[index], modes[index + 1]);
+    }
+    const size_t n =
+        catPairs.empty()
+            ? simulation::cpuDimension(program)
+            : simulation::cpuEliminatedCatDimension(program, catPairs);
     if (result_count < n * n)
       throw InvalidValue("CPU simulation result span is too small");
     simulation::CpuAccuracy accuracy;
@@ -547,7 +642,18 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
         accuracy = {tolerance.getValueAsDouble(), maximum.getValueAsDouble(),
                     cycle.getValueAsDouble()};
     }
-    const auto state = simulation::evolveCpu(program, initial, accuracy);
+    const auto state = [&] {
+      if (catPairs.empty())
+        return simulation::evolveCpu(program, initial, accuracy);
+      const auto cycle = prepared->attributes.getAs<mlir::FloatAttr>(
+          "qop.eliminated_cat_cycle_ns");
+      if (!cycle || !std::isfinite(cycle.getValueAsDouble()) ||
+          !(cycle.getValueAsDouble() > 0.0))
+        throw InvalidValue("cat elimination needs a positive clock cycle");
+      return simulation::evolveCpuEliminatedCat(program, initial, catPairs,
+                                                cycle.getValueAsDouble(),
+                                                options->step_count != 0);
+    }();
     for (size_t i = 0; i < state.size(); ++i)
       result[i] = {state[i].real(), state[i].imag()};
     *dimension = n;

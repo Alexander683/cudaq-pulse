@@ -261,6 +261,34 @@ def alternate_dynamics_oracle():
 
 
 @pulse.kernel
+def shape_cat_pump(storage, buffer, offset: float):
+    storage_line = get_drive_line(storage)
+    buffer_line = get_drive_line(buffer)
+    pump_line = get_coupling_line(storage, buffer)
+    sync(storage_line, buffer_line, pump_line)
+    shift_frequency(buffer_line.tone, offset)
+    drive(pump_line, gaussian(80, 0.8, 20), tone=pump_line.tone)
+    drive(buffer_line, gaussian(80, -0.16, 20))
+
+
+def eliminated_cat_oracle():
+    modeled = cat_chain(1).as_dict()
+    modeled["name"] = "simulation-shaped-cat"
+    modeled["frames"] = "bare"
+    modeled["model"]["levels"] = {"0": 4, "1": 3}
+    original = pulse.QuantumSystem.from_dict(modeled)
+    eliminated = original.as_dict()
+    eliminated["name"] = "simulation-shaped-cat-eliminated"
+    eliminated["model"]["buffer"] = "eliminated"
+    system = pulse.QuantumSystem.from_dict(eliminated)
+    cases = {}
+    for name, offset in (("eliminated_cat", 0.0), ("detuned_eliminated_cat", 1e6)):
+        program = shape_cat_pump.lower(original.qudits[0], original.qudits[1], offset)
+        cases[name] = pulse.simulate(program, quantum_system=system, dt_ns=0.025)
+    return {"shaped_cat": original, "eliminated_cat": system}, cases
+
+
+@pulse.kernel
 def readout_pair(first, second):
     readout(get_readout_line(first), square(32, 0.05))
     readout(get_readout_line(second), square(32, 0.05))
@@ -392,6 +420,7 @@ def target_dynamics_oracle():
     )
     transition_systems, transition_results = transition_dynamics_oracle()
     alternate_systems, alternate_results = alternate_dynamics_oracle()
+    eliminated_systems, eliminated_results = eliminated_cat_oracle()
     readout_systems, readout_results = modeled_readout_oracle()
     qubit_state = [math.sqrt(0.4), 1j * math.sqrt(0.6)]
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
@@ -445,6 +474,7 @@ def target_dynamics_oracle():
     )
     results.update(transition_results)
     results.update(alternate_results)
+    results.update(eliminated_results)
     results.update(readout_results)
     warning_messages = {}
     for name, program, state, step in (
@@ -491,6 +521,7 @@ def target_dynamics_oracle():
             "moved": moved.as_dict(),
             **{name: system.as_dict() for name, system in transition_systems.items()},
             **{name: system.as_dict() for name, system in alternate_systems.items()},
+            **{name: system.as_dict() for name, system in eliminated_systems.items()},
             **{name: system.as_dict() for name, system in readout_systems.items()},
         },
         "cases": {

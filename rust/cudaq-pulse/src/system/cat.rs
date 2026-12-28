@@ -29,6 +29,41 @@ pub struct CatModel {
     pub(super) buffer: CatBuffer,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CatSimulation {
+    pub(crate) model: CatModel,
+    pub(crate) pairs: Vec<CatSimulationPair>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CatSimulationPair {
+    pub(crate) storage: i64,
+    pub(crate) buffer: i64,
+    pub(crate) strength_hz: Option<f64>,
+    pub(crate) control: Option<super::tuning::CouplingControl>,
+}
+
+impl CatSimulation {
+    pub(crate) fn new(system: &QuantumSystem, model: &CatModel) -> Self {
+        let pairs = model
+            .cats()
+            .iter()
+            .map(|(&storage, &buffer)| CatSimulationPair {
+                storage,
+                buffer,
+                strength_hz: system
+                    .coupling(storage, buffer)
+                    .and_then(|pair| pair.strength_hz),
+                control: system.coupling_control(storage, buffer).cloned(),
+            })
+            .collect();
+        Self {
+            model: model.clone(),
+            pairs,
+        }
+    }
+}
+
 impl CatModel {
     /// Storage carrier IDs mapped to their buffer carrier IDs.
     #[doc = include_str!("../python_links/system/CatModel/cats.md")]

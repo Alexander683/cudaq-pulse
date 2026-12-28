@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{CpuProgramOptions, TwoPhotonCoupling, ensemble::invalid};
+use super::{CpuProgramOptions, ensemble::invalid};
 use crate::{
     Error, Target,
-    system::{CatBuffer, QuantumSystem, ResidualZZ},
+    system::{QuantumSystem, ResidualZZ},
 };
 
 pub(super) fn target(
@@ -44,8 +44,7 @@ pub(super) fn model_terms(
     levels: &[i64],
     explicit: &CpuProgramOptions<'_>,
     residual_zz: &mut Vec<ResidualZZ>,
-) -> Result<Vec<TwoPhotonCoupling>, Error> {
-    let mut two_photon = Vec::new();
+) -> Result<(), Error> {
     if system.model().kind.is_none() {
         return Err(invalid(
             "the alternate quantum system has no simulation model",
@@ -54,33 +53,7 @@ pub(super) fn model_terms(
     if explicit.residual_zz.is_empty() && system.model().neutral_atom().is_some() {
         residual_zz.extend(neutral_atom_interactions(system, modes, levels)?);
     }
-    if let Some(cat) = system.model().cat() {
-        if cat.buffer() == CatBuffer::Eliminated {
-            return Err(invalid("an alternate cat system requires a modeled buffer"));
-        }
-        if explicit.two_photon_couplings.is_empty() {
-            for (&storage, &buffer) in cat.cats() {
-                if !modes.contains(&storage) || !modes.contains(&buffer) {
-                    continue;
-                }
-                let strength_hz = system
-                    .coupling(storage, buffer)
-                    .and_then(|pair| pair.strength_hz)
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "qudits {storage} and {buffer} have no measured exchange strength"
-                        ))
-                    })?;
-                two_photon.push(TwoPhotonCoupling {
-                    storage,
-                    buffer,
-                    strength_hz,
-                    pump_hz_per_amplitude: 0.0,
-                });
-            }
-        }
-    }
-    Ok(two_photon)
+    Ok(())
 }
 
 fn neutral_atom_interactions(
