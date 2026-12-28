@@ -9,11 +9,13 @@ import { browserRuntime } from "./runtimeMode";
 import BrowserWorkspaceManager from "./browser/BrowserWorkspaceManager";
 import LocalWorkspaceImport from "./LocalWorkspaceImport";
 import WorkspaceDownload from "./WorkspaceDownload";
+import StarterArt from "./StarterArt";
+import "./hub.css";
 
 const input = "w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]";
 const action = "rounded-md border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--panel)] disabled:opacity-50";
 const primary = "min-h-9 w-fit rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-bold text-black hover:brightness-110 disabled:opacity-50";
-const simulatedBadge = "w-fit rounded-full border border-[var(--border)] px-2 py-0.5 text-xs font-medium text-[var(--muted)]";
+const simulatedBadge = "pl-badge";
 
 interface WorkspacePickerProps {
   entries: WorkspaceEntry[];
@@ -101,13 +103,14 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
         ) : (
           <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {starters.map(starter => (
-              <li key={starter.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-4 shadow-sm">
+              <li key={starter.id} className="pl-starter">
+                <StarterArt id={starter.id} />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="break-words text-base font-semibold">{starter.name}</h3>
                   {starter.simulated && <span className={simulatedBadge}>Simulated</span>}
                 </div>
                 <p className="break-words text-sm leading-relaxed text-[var(--muted)]">{starter.description}</p>
-                {starter.experiment && <p className="break-words text-xs font-medium text-[var(--text)]">{starter.experiment}</p>}
+                {starter.experiment && <p className="pl-starter__experiment">{starter.experiment}</p>}
                 <div className="mt-auto pt-2">
                   <button type="button" disabled={busy} className={primary}
                     aria-label={`${starter.opened ? "Resume" : "Open"} ${starter.name}`}
