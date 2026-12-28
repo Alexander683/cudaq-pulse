@@ -90,13 +90,36 @@ fn system_details(system: &QuantumSystem) -> Value {
 }
 
 fn system_error(error: SystemError) -> Value {
-    let problems: Vec<_> = error
-        .problems()
-        .iter()
-        .map(
-            |problem| json!({"path": problem.path, "message": problem.message, "fix": problem.fix}),
-        )
-        .collect();
+    let problems: Vec<_> = match &error {
+        SystemError::FileDefinition(report) => report
+            .locations()
+            .map(|located| {
+                let problem = located.problem;
+                let mut record = json!({
+                    "path": problem.path,
+                    "message": problem.message,
+                    "fix": problem.fix.as_deref().unwrap_or(""),
+                    "file": located.file.display().to_string(),
+                    "line": located.line,
+                    "column": located.column,
+                });
+                if let Some(value) = &problem.value {
+                    record["value"] = json!(value);
+                }
+                if !located.source.is_empty() {
+                    record["source"] = json!(located.source);
+                }
+                record
+            })
+            .collect(),
+        _ => error
+            .problems()
+            .iter()
+            .map(|problem| {
+                json!({"path": problem.path, "message": problem.message, "fix": problem.fix})
+            })
+            .collect(),
+    };
     json!({"ok": false, "error": error.to_string(), "problems": problems})
 }
 
