@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use crate::{Error, Event, EventKind, EventLayout, EventTable, Module, ReadOptions, Scheduled};
 
@@ -177,6 +177,7 @@ pub fn minimum_pulse_report(
                 controller: None,
             })
         },
+        None,
     )
     .map(PulseLengthReport::into_minimum_report)
 }
@@ -209,6 +210,7 @@ pub(crate) fn check_pulse_lengths<'a>(
     events: &EventTable,
     diagnostic_limit: impl FnOnce(u64) -> usize,
     limit: impl Fn(bool, i64) -> Option<PulseLengthLimits<'a>>,
+    index: Option<&mut Option<IndexedPulseLengths>>,
 ) -> Result<PulseLengthReport, Error> {
     let mut report = PulseLengthReport::default();
     let mut check = LengthCheck {
@@ -222,12 +224,12 @@ pub(crate) fn check_pulse_lengths<'a>(
         report.exceeded.push(violation);
     }
     let diagnostic_limit = diagnostic_limit(report.violation_count);
+    let line_order = report
+        .exceeded
+        .iter()
+        .any(|row| matches!(row.bound, PulseLengthBound::Maximum(_)));
     if diagnostic_limit != 0 {
-        let has_maximum = report
-            .exceeded
-            .iter()
-            .any(|row| matches!(row.bound, PulseLengthBound::Maximum(_)));
-        if has_maximum {
+        if line_order {
             let mut previous = None;
             for row in &report.exceeded {
                 if report.diagnostics.len() == diagnostic_limit {
@@ -254,6 +256,26 @@ pub(crate) fn check_pulse_lengths<'a>(
             )?;
         }
     }
+    if let Some(index) = index
+        && report.violation_count > report.diagnostics.len() as u64
+    {
+        let mut block = IndexedBlock::default();
+        if line_order {
+            let mut previous = None;
+            for row in &report.exceeded {
+                if previous != Some(row.line) {
+                    block.extend(&violations, Some(row.line))?;
+                    previous = Some(row.line);
+                }
+            }
+        } else {
+            block.extend(&violations, None)?;
+        }
+        *index = Some(IndexedPulseLengths {
+            samples: 0..report.diagnostics.len(),
+            block,
+        });
+    }
     Ok(report)
 }
 
@@ -263,8 +285,9 @@ struct LengthCheck<'a, 'controller> {
     exceeded: BTreeMap<(i64, PulseLengthBound), PulseLengthViolation>,
 }
 
-struct PulseViolation<'a> {
-    kind: &'a str,
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PulseViolation<S> {
+    kind: &'static str,
     line: i64,
     qudit: i64,
     cycle: i64,
@@ -272,15 +295,104 @@ struct PulseViolation<'a> {
     bound: PulseLengthBound,
     controller: Option<String>,
     clock_ratio: [i64; 2],
-    shifts: &'a [Option<i64>],
+    shifts: S,
 }
 
 enum Violations<'a> {
-    Pulse(PulseViolation<'a>),
+    Pulse(PulseViolation<&'a [Option<i64>]>),
     Loop {
         trips: i64,
         body: Vec<Violations<'a>>,
     },
+}
+
+/// Compact index into the complete list represented by a sample.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct IndexedPulseLengths {
+    pub samples: Range<usize>,
+    block: IndexedBlock,
+}
+
+impl IndexedPulseLengths {
+    pub(crate) fn count(&self) -> u64 {
+        self.block.count
+    }
+
+    pub(crate) fn get(&self, index: u64) -> Result<String, Error> {
+        self.block.get(index, &mut Vec::new())
+    }
+
+    pub(crate) fn prepend(&mut self, count: usize) {
+        self.samples.start += count;
+        self.samples.end += count;
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct IndexedBlock {
+    count: u64,
+    entries: Vec<(u64, IndexedViolation)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum IndexedViolation {
+    Pulse(PulseViolation<Vec<Option<i64>>>),
+    Loop(IndexedBlock),
+}
+
+impl IndexedBlock {
+    fn extend(&mut self, violations: &[Violations<'_>], line: Option<i64>) -> Result<(), Error> {
+        for violation in violations {
+            let (count, entry) = match violation {
+                Violations::Pulse(pulse) if line.is_none_or(|line| pulse.line == line) => {
+                    let entry = PulseViolation {
+                        kind: pulse.kind,
+                        line: pulse.line,
+                        qudit: pulse.qudit,
+                        cycle: pulse.cycle,
+                        length: pulse.length,
+                        bound: pulse.bound,
+                        controller: pulse.controller.clone(),
+                        clock_ratio: pulse.clock_ratio,
+                        shifts: pulse.shifts.to_vec(),
+                    };
+                    (1, IndexedViolation::Pulse(entry))
+                }
+                Violations::Pulse(_) => continue,
+                Violations::Loop { trips, body } => {
+                    let mut block = Self::default();
+                    block.extend(body, line)?;
+                    let count = block.count.checked_mul(*trips as u64).ok_or(
+                        Error::UnsupportedControllerReport(
+                            "violation count exceeds the supported range",
+                        ),
+                    )?;
+                    (count, IndexedViolation::Loop(block))
+                }
+            };
+            if count != 0 {
+                self.count = add_count(self.count, count)?;
+                self.entries.push((self.count, entry));
+            }
+        }
+        Ok(())
+    }
+
+    fn get(&self, index: u64, rounds: &mut Vec<i64>) -> Result<String, Error> {
+        let position = self.entries.partition_point(|(end, _)| *end <= index);
+        let (_, entry) = &self.entries[position];
+        match entry {
+            IndexedViolation::Pulse(pulse) => pulse.render(rounds),
+            IndexedViolation::Loop(body) => {
+                let start = position
+                    .checked_sub(1)
+                    .map_or(0, |previous| self.entries[previous].0);
+                let index = index - start;
+                rounds.push((index / body.count) as i64);
+                body.get(index % body.count, rounds)
+            }
+        }
+    }
 }
 
 impl Violations<'_> {
@@ -389,7 +501,11 @@ impl<'a> LengthCheck<'a, '_> {
                             };
                             row.first_cycle = row.first_cycle.min(first_cycle);
                             violations.push(Violations::Pulse(PulseViolation {
-                                kind,
+                                kind: if kind == "readout" {
+                                    "readout"
+                                } else {
+                                    "drive"
+                                },
                                 line: *line,
                                 qudit,
                                 cycle,
@@ -426,24 +542,7 @@ fn write_samples(
         }
         match violation {
             Violations::Pulse(pulse) => {
-                let at = pulse.at_rounds(rounds)?;
-                let PulseViolation {
-                    kind,
-                    line,
-                    qudit,
-                    length,
-                    bound,
-                    ..
-                } = pulse;
-                let prefix = pulse
-                    .controller
-                    .as_ref()
-                    .map_or_else(String::new, |controller| format!("{controller}: "));
-                output.push(format!(
-                    "{prefix}line {line} ({kind} of qudit {qudit}): the {kind} at {at} lasts {length} \
-                     cycles; the controller plays none {} than {} (Controller.{})",
-                    bound.comparison(), bound.cycles(), bound.limit_name(),
-                ));
+                output.push(pulse.render(rounds)?);
             }
             Violations::Loop { trips, body } => {
                 for round in 0..*trips {
@@ -460,16 +559,40 @@ fn write_samples(
     Ok(())
 }
 
-impl PulseViolation<'_> {
+impl<S: AsRef<[Option<i64>]>> PulseViolation<S> {
+    fn render(&self, rounds: &[i64]) -> Result<String, Error> {
+        let at = self.at_rounds(rounds)?;
+        let Self {
+            kind,
+            line,
+            qudit,
+            length,
+            bound,
+            ..
+        } = self;
+        let prefix = self
+            .controller
+            .as_ref()
+            .map_or_else(String::new, |controller| format!("{controller}: "));
+        Ok(format!(
+            "{prefix}line {line} ({kind} of qudit {qudit}): the {kind} at {at} lasts {length} \
+             cycles; the controller plays none {} than {} (Controller.{})",
+            bound.comparison(),
+            bound.cycles(),
+            bound.limit_name(),
+        ))
+    }
+
     fn at_rounds(&self, rounds: &[i64]) -> Result<i64, Error> {
-        if rounds.len() != self.shifts.len() {
+        let shifts = self.shifts.as_ref();
+        if rounds.len() != shifts.len() {
             return Err(Error::InvalidNativeOutput {
                 operation: "read minimum-pulse report",
                 reason: "invalid loop shift count",
             });
         }
         let mut at = self.cycle;
-        for (&round, &shift) in rounds.iter().zip(self.shifts) {
+        for (&round, &shift) in rounds.iter().zip(shifts) {
             if round == 0 {
                 continue;
             }

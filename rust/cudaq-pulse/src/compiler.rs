@@ -1129,15 +1129,18 @@ impl Scheduled {
         &self,
         limits: &crate::ControllerLimits<'_>,
     ) -> Result<crate::ControllerLimitReport, Error> {
-        self.check_limits_with_pulse_diagnostics(limits, |_| {
-            crate::controller::PULSE_LENGTH_SAMPLE_LIMIT
-        })
+        self.check_limits_with_pulse_diagnostics(
+            limits,
+            |_| crate::controller::PULSE_LENGTH_SAMPLE_LIMIT,
+            None,
+        )
     }
 
     pub(crate) fn check_limits_with_pulse_diagnostics(
         &self,
         limits: &crate::ControllerLimits<'_>,
         diagnostic_limit: fn(u64) -> usize,
+        mut index: Option<&mut Option<crate::controller::IndexedPulseLengths>>,
     ) -> Result<crate::ControllerLimitReport, Error> {
         let target = self.target();
         let timing = &target.acquisition_timing;
@@ -1157,6 +1160,7 @@ impl Scheduled {
                 ..*limits
             },
             diagnostic_limit,
+            index.as_deref_mut(),
         )?;
         if let Some(configuration) = limits.shared_output_lines {
             let mut shared = self.module.check_shared_output_capacity(
@@ -1164,6 +1168,9 @@ impl Scheduled {
                 self.clock_ghz,
                 target.has_own_carrier(),
             )?;
+            if let Some(index) = index.and_then(Option::as_mut) {
+                index.prepend(shared.violations.len());
+            }
             report.violation_count = report
                 .violation_count
                 .saturating_add(shared.violation_count);

@@ -48,12 +48,13 @@ pub use usage::{
 };
 mod pulse_length;
 mod shot_display;
+pub(crate) use pulse_length::{
+    IndexedPulseLengths, PULSE_LENGTH_SAMPLE_LIMIT, PulseLengthLimits, check_pulse_lengths,
+    pulse_length_events,
+};
 pub use pulse_length::{
     MinimumPulseReport, MinimumPulseViolation, PulseLengthBound, PulseLengthReport,
     PulseLengthViolation, minimum_pulse_report,
-};
-pub(crate) use pulse_length::{
-    PULSE_LENGTH_SAMPLE_LIMIT, PulseLengthLimits, check_pulse_lengths, pulse_length_events,
 };
 
 pub(crate) fn limit_error(violations: Vec<String>, system: bool) -> Error {
@@ -95,8 +96,9 @@ pub(crate) fn write_limit_error<'a>(
 /// the total instruction count when limited. For a split shot, each piece is
 /// checked at its existing placement and its diagnostics are prefixed with its
 /// program index. Pulse-length checks list every detected occurrence through
-/// 10,000 violations and keep a bounded sample above that count. Only violations
-/// known for the given placement are reported.
+/// 10,000 violations and keep a bounded sample above that count. Use
+/// [`ConfiguredControllerLimitReport::violation`] to read any occurrence.
+/// Only violations known for the given placement are reported.
 pub fn check(
     lowered: &Scheduled,
     limits: Option<&ControllerLimits<'_>>,
@@ -110,15 +112,15 @@ pub fn check(
     let programs = lowered.programs();
     let mut report = ConfiguredControllerLimitReport::default();
     for (index, program) in programs.iter().enumerate() {
+        let mut pulses = None;
         let diagnosed = program.check_limits_with_pulse_diagnostics(
             limits,
             pulse_length::eager_pulse_length_diagnostics,
+            Some(&mut pulses),
         )?;
-        report.add(
-            diagnosed.violations,
-            diagnosed.violation_count,
-            (programs.len() > 1).then_some(index),
-        );
+        let part = (programs.len() > 1).then_some(index);
+        report.index_pulse_lengths(pulses, part);
+        report.add(diagnosed.violations, diagnosed.violation_count, part);
     }
     Ok(report)
 }

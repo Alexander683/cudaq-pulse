@@ -312,6 +312,7 @@ fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
             let report = check(&placed, limit).unwrap();
             assert_eq!(json!(report.violation_count), boundary["count"]);
             assert_eq!(json!(report.violations[0]), boundary["first"]);
+            assert_indexed_pulse_lengths(&report, boundary);
             if boundary["eager"].as_bool().unwrap() {
                 assert_eq!(report.violations.len() as u64, report.violation_count);
                 assert_eq!(json!(report.violations.last()), boundary["last"]);
@@ -319,6 +320,64 @@ fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
                 assert_eq!(report.violations.len(), 64);
             }
         }
+    }
+}
+
+fn assert_indexed_pulse_lengths(
+    report: &cudaq_pulse::compiler::ConfiguredControllerLimitReport,
+    expected: &Value,
+) {
+    let count = expected["count"].as_u64().unwrap();
+    assert_eq!(report.violation_count, count);
+    for (index, field) in [(0, "first"), (count / 2, "middle"), (count - 1, "last")] {
+        let message = report.violation(index).unwrap().unwrap();
+        assert_eq!(message.as_ref(), expected[field].as_str().unwrap());
+    }
+    assert_eq!(report.violation(count).unwrap(), None);
+}
+
+#[test]
+fn controller_pulse_length_violations_index_nested_rounds() {
+    #[kernel]
+    fn nested_pulse_lengths() -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        repeat(0..1_000_000_000_000, LoopMode::Recorded, {
+            drive(&mut line, square(4, 0.1)?)?;
+            repeat(0..3, LoopMode::Recorded, {
+                wait(&mut line, 4)?;
+                drive(&mut line, square(16, 0.1)?)
+            })?;
+            wait(&mut line, 4)
+        })
+    }
+
+    let mut document: Value = serde_json::from_slice(CONTROLLER).unwrap();
+    document["control_system"]["max_concurrent_drives"] = Value::Null;
+    let controller = &mut document["control_system"]["controllers"][0]["limits"];
+    controller["min_pulse_cycles"] = json!(8);
+    controller["max_pulse_cycles"] = json!(12);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        check_program_limits: false,
+        ..Default::default()
+    };
+    let placed = compile(&nested_pulse_lengths(&target).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let limits = ControllerLimits {
+        min_pulse_cycles: 8,
+        max_pulse_cycles: Some(12),
+        ..ControllerLimits::default()
+    };
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let expected = &expected["pulse_length_check"]["nested"];
+    for limit in [None, Some(&limits)] {
+        let report = check(&placed, limit).unwrap();
+        assert_eq!(report.violations.len(), 64);
+        assert_indexed_pulse_lengths(&report, expected);
     }
 }
 

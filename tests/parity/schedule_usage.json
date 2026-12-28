@@ -818,14 +818,22 @@
         "count": 10000,
         "eager": true,
         "first": "line 0 (drive of qudit 0): the drive at 0 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
+        "middle": "line 0 (drive of qudit 0): the drive at 40000 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
         "last": "line 0 (drive of qudit 0): the drive at 79992 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)"
       },
       "10001": {
         "count": 10001,
         "eager": false,
         "first": "line 0 (drive of qudit 0): the drive at 0 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
+        "middle": "line 0 (drive of qudit 0): the drive at 40000 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
         "last": "line 0 (drive of qudit 0): the drive at 80000 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)"
       }
+    },
+    "nested": {
+      "count": 4000000000000,
+      "first": "line 0 (drive of qudit 0): the drive at 0 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
+      "middle": "line 0 (drive of qudit 0): the drive at 34000000000000 lasts 4 cycles; the controller plays none shorter than 8 (Controller.min_pulse_cycles)",
+      "last": "line 0 (drive of qudit 0): the drive at 67999999999980 lasts 16 cycles; the controller plays none longer than 12 (Controller.max_pulse_cycles)"
     }
   },
   "variable_sliding": {

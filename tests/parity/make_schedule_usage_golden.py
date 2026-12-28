@@ -43,6 +43,17 @@ def short_rounds(a, trips: int):
         wait(line, 4)
 
 
+@pulse.kernel(unroll_threshold=0)
+def nested_pulse_lengths(a):
+    line = get_drive_line(a)
+    for _ in range(10**12):
+        drive(line, square(4, 0.1))
+        for _ in range(3):
+            wait(line, 4)
+            drive(line, square(16, 0.1))
+        wait(line, 4)
+
+
 @pulse.kernel
 def probe_with_readout(a):
     line = get_readout_line(a)
@@ -137,11 +148,20 @@ def fixture():
             "count": len(violations),
             "eager": type(violations) is list,
             "first": violations[0],
+            "middle": violations[len(violations) // 2],
             "last": violations[-1],
         }
     rows["pulse_length_check"] = {
         "eager_violations": list(check(compiled.lower(Q[0], 100), controller)),
         "boundary": boundary,
+    }
+    mixed = pulse.compile(nested_pulse_lengths, quantum_system=QS, schedule="asap").lower(Q[0])
+    violations = check(mixed, pulse.Controller(min_pulse_cycles=8, max_pulse_cycles=12))
+    rows["pulse_length_check"]["nested"] = {
+        "count": len(violations),
+        "first": violations[0],
+        "middle": violations[len(violations) // 2],
+        "last": violations[-1],
     }
     for tied, label in [(False, "sliding"), (True, "tied")]:
         compiled = pulse.compile(variable_round(tied), quantum_system=QS, schedule="asap")
