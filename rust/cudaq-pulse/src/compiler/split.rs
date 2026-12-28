@@ -13,16 +13,16 @@ use super::backend_limits::{
     InstructionBudget, PhysicalLine, backend_budget, has_instruction_limits, physical_limit,
 };
 use crate::{
-    Error, LineRole, Scheduled,
+    Error, Scheduled,
     backends::{Backend, FlatProgram},
     controller::{ProgramCut, Shot, ShotTones},
-    export::{ControllerEvent, ControllerProgram, EventKind, ExportOptions},
+    export::{ControllerEvent, ControllerProgram, EventKind, ExportOptions, LineRole},
 };
 
 const END: i64 = 1 << 62;
 const MAX_BACKTRACK_WINDOWS: usize = 64;
 
-pub(super) fn has_limits(control: &Value) -> bool {
+pub(crate) fn has_limits(control: &Value) -> bool {
     control["controllers"]
         .as_array()
         .into_iter()
@@ -54,6 +54,7 @@ impl WindowCutter<'_> {
 
     fn piece(&mut self, starts: &[i64], end: i64) -> Result<Scheduled, Error> {
         let start = *starts.last().expect("program start includes cycle zero");
+        let gap_ns = self.gap_ns;
         let mut phases = BTreeMap::new();
         if start > 0 {
             let last = self.tones_at(start)?.clone();
@@ -64,7 +65,7 @@ impl WindowCutter<'_> {
                         .map_or(-1, |&(_, previous_phase)| previous_phase)
                         < cut
                     {
-                        *phases.entry(tone).or_default() += TAU * detuning * self.gap_ns * 1e-9;
+                        *phases.entry(tone).or_default() += TAU * detuning * gap_ns * 1e-9;
                     }
                 }
             }
@@ -169,7 +170,7 @@ impl Scheduled {
         if self.target.split_programs.is_some() {
             Arc::make_mut(&mut self.target).split_programs = None;
         }
-        if !self.target.has_instruction_limits {
+        if !self.target().has_instruction_limits() {
             return Ok(self);
         }
         let (program, limit) = instruction_budget(&self)?;
@@ -285,6 +286,7 @@ fn instruction_budget(
             let role = match line.role {
                 LineRole::Drive => "drive",
                 LineRole::Readout => "readout",
+                LineRole::Coupling => continue,
             };
             let Some(&carrier) = line.qudits.first() else {
                 continue;

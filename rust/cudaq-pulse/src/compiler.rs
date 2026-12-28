@@ -40,6 +40,7 @@ pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_usage::{FlatScheduleUsage, LaneUsage, LineUsage};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
+pub(crate) use split::has_limits as has_instruction_limits;
 pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
 
 /// The native scheduling policy used to place the program's operations.
@@ -934,7 +935,6 @@ struct ScheduleTarget {
     timing_break_sources: Vec<(&'static str, u32)>,
     program_qudits: ProgramQudits,
     split_programs: Option<Arc<split::ProgramSplit>>,
-    has_instruction_limits: bool,
 }
 
 impl ScheduleTarget {
@@ -957,7 +957,6 @@ impl ScheduleTarget {
             timing_break_sources,
             program_qudits,
             split_programs: None,
-            has_instruction_limits: split::has_limits(target.export_control_system()),
         })
     }
 }
@@ -1526,11 +1525,12 @@ impl CompiledKernel {
         arguments: &[Argument],
         carriers: &[i64],
     ) -> Result<Scheduled, CompileError> {
-        let scheduled = self.lower_placed_unchecked(arguments, carriers)?;
-        if self.state.check_program_limits && scheduled.target.has_instruction_limits {
-            return Ok(scheduled.apply_instruction_limits()?);
+        if self.state.check_program_limits && self.state.target.target.has_instruction_limits() {
+            return Ok(self
+                .lower_placed_unchecked(arguments, carriers)?
+                .apply_instruction_limits()?);
         }
-        Ok(scheduled)
+        self.lower_placed_unchecked(arguments, carriers)
     }
 
     fn lower_placed_unchecked(

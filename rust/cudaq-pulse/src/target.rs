@@ -254,6 +254,7 @@ struct TargetData {
     native_control: ControlAttributes,
     has_readout_choices: bool,
     has_drive_line_calibrations: bool,
+    has_instruction_limits: bool,
     first_transition_gates: Vec<[Option<GateCalibration>; GATE_COUNT]>,
     gate_calibrations: BTreeMap<(i64, Gate, [i64; 2]), GateCalibration>,
 }
@@ -266,6 +267,10 @@ impl Target {
 
     pub(crate) fn export_control_system(&self) -> &Value {
         &self.data.document["control_system"]
+    }
+
+    pub(crate) fn has_instruction_limits(&self) -> bool {
+        self.data.has_instruction_limits
     }
 
     pub(crate) fn export_coupling_lines(&self) -> &[Value] {
@@ -807,6 +812,8 @@ impl Target {
         let has_drive_line_calibrations =
             controller_lines(&document["control_system"], "drive_lines")
                 .any(|line| !line["calibrations"].is_null());
+        let has_instruction_limits =
+            crate::compiler::has_instruction_limits(&document["control_system"]);
         Ok(Self {
             calibration_definitions: Arc::new(wire.calibration_definitions),
             bare_unit_reference_hz: None,
@@ -837,6 +844,7 @@ impl Target {
                 native_control: native,
                 has_readout_choices,
                 has_drive_line_calibrations,
+                has_instruction_limits,
                 first_transition_gates,
                 gate_calibrations,
             }),
