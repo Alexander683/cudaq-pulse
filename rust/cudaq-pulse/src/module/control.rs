@@ -85,7 +85,10 @@ fn control_text(name: &str) -> sys::cqp_control_text {
     }
 }
 
-fn labeled_controller<'a>(label: &'a str, controllers: &'a [Value]) -> Option<(&'a str, &'a Value)> {
+fn labeled_controller<'a>(
+    label: &'a str,
+    controllers: &'a [Value],
+) -> Option<(&'a str, &'a Value)> {
     let index: usize = label
         .strip_prefix("controllers[")?
         .strip_suffix(']')?
@@ -134,7 +137,8 @@ impl Module {
                         target.export_control_system()["controllers"].as_array()
                     {
                         for violation in &mut violations {
-                            if let Some(labeled) = label_alignment_violation(violation, controllers) {
+                            if let Some(labeled) = label_alignment_violation(violation, controllers)
+                            {
                                 *violation = labeled;
                             }
                         }

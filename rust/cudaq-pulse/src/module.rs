@@ -100,9 +100,9 @@ impl NativeError {
     }
 
     fn program_limit_error(self) -> Error {
-        const ALIGNMENT_ADVICE: &str =
-            "; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to ";
-        if self.status != sys::CQP_ERR_CONTROLLER_LIMIT || self.code != sys::CQP_CODE_LIMIT_EXCEEDED {
+        const ALIGNMENT_ADVICE: &str = "; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to ";
+        if self.status != sys::CQP_ERR_CONTROLLER_LIMIT || self.code != sys::CQP_CODE_LIMIT_EXCEEDED
+        {
             return Error::Native(self);
         }
         let Some(message) = self.message.as_deref() else {

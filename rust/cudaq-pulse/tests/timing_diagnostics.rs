@@ -153,10 +153,9 @@ fn unclocked_alignment_reports_each_controller_like_python() {
     controllers[1]["limits"]["alignment_tolerance_cycles"] = 1.0.into();
     let mixed = Target::from_json(system.to_string()).unwrap();
     let Err(CompileError::Native {
-        error:
-            Error::UnclockedAlignment {
-                violations: mixed, ..
-            },
+        error: Error::UnclockedAlignment {
+            violations: mixed, ..
+        },
         ..
     }) = lower(&mixed)
     else {
