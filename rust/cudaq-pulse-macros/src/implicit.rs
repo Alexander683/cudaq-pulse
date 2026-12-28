@@ -354,6 +354,7 @@ impl VisitMut for Operations<'_> {
             | "broadcast_drive_line"
             | "broadcast_drive_line_named"
             | "call"
+            | "call_gate"
             | "compare_classical"
             | "cosine"
             | "coupling_line"

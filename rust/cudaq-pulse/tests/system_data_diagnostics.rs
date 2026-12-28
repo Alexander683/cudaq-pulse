@@ -164,11 +164,7 @@ fn unconfigured_process_system_diagnostic_matches_python() {
         .err()
         .expect("no environment setting");
     assert!(matches!(error, SystemError::NoProcessSystem));
-    assert!(
-        error
-            .to_string()
-            .contains(expected["message"].as_str().unwrap())
-    );
+    assert_eq!(error.to_string(), expected["message"].as_str().unwrap());
     assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert_eq!(
         error.problems().len(),
@@ -187,6 +183,12 @@ fn unknown_system_name_matches_python() {
         "UnknownQuantumSystemError"
     );
     assert!(matches!(&error, SystemError::UnknownSystem(name) if name == "transmon_17"));
+    let metadata = &expected["unknown_system_name"];
+    assert_eq!(error.location().is_none(), metadata["location"].is_null());
+    assert_eq!(
+        error.problems().len(),
+        metadata["problems"].as_array().unwrap().len()
+    );
     let text = error.to_string();
     assert!(text.starts_with(expected["unknown_system_name"]["message"].as_str().unwrap()));
     assert!(text.ends_with("atom_array, cat_chain, transmon_lattice, transmon_surface17"));

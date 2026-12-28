@@ -13,8 +13,8 @@ use cudaq_pulse::{
     CompileOptions, Error, ErrorKind, IrLevel, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
         CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
-        InProcess, LinkSelector, NumpyEmulationRandom, ServiceTime, Transport, emulate,
-        emulate_with,
+        InProcess, LinkSelector, NumpyEmulationRandom, RealtimeChannel, ServiceTime, Transport,
+        device_call_text, emulate, emulate_with,
     },
     classical::qec::DecoderEndpoint,
     compile,
@@ -197,6 +197,31 @@ fn bounded_wait(reference: &Oracle) -> Scheduled {
         .unwrap()
         .lower(&[])
         .unwrap()
+}
+
+#[test]
+fn unsupported_realtime_and_device_call_interoperation_matches_python() {
+    let scheduled = decoded_feed_forward(&oracle().decoder);
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &expected["emulation_interoperation"];
+    for (name, error) in [
+        (
+            "realtime_channel",
+            RealtimeChannel::new("libcudaq-realtime.so").unwrap_err(),
+        ),
+        (
+            "device_call_text",
+            device_call_text(&scheduled).unwrap_err(),
+        ),
+    ] {
+        assert_eq!(expected[name]["kind"], "UnsupportedError");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.error_code(), None);
+        assert_eq!(error.to_string(), expected[name]["exact_message"]);
+    }
 }
 
 fn check(
@@ -572,6 +597,54 @@ fn blocking_replies_and_discarded_answers_match_python() {
             assert_eq!(actual.latency_ns, expected.latency_ns);
             assert_eq!(actual.answer, [Value::U8(vec![1])]);
         }
+    }
+}
+
+#[test]
+fn failed_host_response_diagnostic_matches_python() {
+    struct FailingChannel(i32);
+
+    impl Channel for FailingChannel {
+        fn call(
+            &mut self,
+            function: &ManifestFunction,
+            _schema: &Schema,
+            request: &[u8],
+            _history: &[CallTrace],
+        ) -> Result<ChannelReply, Error> {
+            let packet = Request::decode(request, Some(function.dispatch_key))?;
+            Ok(ChannelReply {
+                bytes: Response {
+                    status: self.0,
+                    request_id: packet.request_id,
+                    timestamp: packet.timestamp,
+                    payload: &[],
+                }
+                .encode()?,
+                service_ns: 0.0,
+            })
+        }
+    }
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let program = decoded_feed_forward(&oracle().decoder);
+    for case in fixture["emulation_host_failures"].as_array().unwrap() {
+        assert_eq!(case["kind"], "ExecutionError");
+        let status = i32::try_from(case["status"].as_i64().unwrap()).unwrap();
+        let error = emulate_with(
+            &program,
+            &EmulationOptions::default(),
+            &mut FailingChannel(status),
+            &mut NumpyEmulationRandom::from_seed(1),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::ClassicalHostFailure { .. }));
+        assert_eq!(error.kind(), ErrorKind::Execution);
+        assert_eq!(error.error_code(), None);
+        assert_eq!(error.to_string(), case["exact_message"]);
     }
 }
 

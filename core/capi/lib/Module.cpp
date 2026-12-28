@@ -5,7 +5,9 @@
 #include "cudaq-pulse-c/export.h"
 #include "cudaq-pulse-c/schema.h"
 #include "cudaq-pulse-c/simulate.h"
+#include "cudaq-pulse-c/walk.h"
 
+#include "AbiSize.h"
 #include "CheckedArithmetic.h"
 #include "Contexts.h"
 #include "ControlSystemAttributes.h"
@@ -15,6 +17,7 @@
 #include "Handle.h"
 #include "Loader.h"
 #include "Lowering.h"
+#include "MainFunction.h"
 #include "Module.h"
 #include "Packed.h"
 #include "PassPipeline.h"
@@ -980,8 +983,6 @@ void placeIdleReset(mlir::func::FuncOp main, mlir::func::FuncOp donor,
 bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
                    const cqp_idle_fill &fill, bool authoredBranches,
                    bool &sends) {
-  if (fill.size != sizeof(fill))
-    throw capi::AbiError("unsupported idle fill input layout");
   if (!fill.bytecode || !fill.bytecode_size || fill.start_cycles < 0 ||
       fill.end_cycles <= fill.start_cycles)
     throw InvalidValue(
@@ -1216,7 +1217,7 @@ cqp_status cqp_module_build_packed(cqp_context context, const int64_t *words,
     result = nullptr;
     auto &lease = require(context, "context");
     auto &input = require(inputs, "inputs");
-    if (input.size < sizeof(input))
+    if (input.size < CQP_ABI_SIZE_THROUGH(cqp_build_inputs, lost_line_count))
       throw capi::AbiError(
           "cqp_build_inputs is smaller than this ABI requires");
     if (input.schema_major != CQP_PACKED_SCHEMA_MAJOR ||
@@ -1420,16 +1421,18 @@ static cqp_status scheduleModule(cqp_module module,
       require(placed, "placed") = nullptr;
     auto &handle = require(module, "module");
     auto &opts = require(options, "options");
-    if (opts.size < sizeof(opts))
+    if (opts.size < CQP_ABI_SIZE_THROUGH(cqp_schedule_options, switch_penalty))
       throw capi::AbiError(
           "cqp_schedule_options is smaller than this ABI requires");
     require(opts.policy, "policy");
     std::lock_guard guard(handle.mutex);
     handle.clearCachedModuleState();
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
-    if (handle.decoded.kernelCalls ||
-        (main && main->hasAttr("pulse.loaded_entry"))) {
+    auto hasLoadedEntry = [&] {
+      auto main = mainFunction(ir);
+      return main && main->hasAttr("pulse.loaded_entry");
+    };
+    if (handle.decoded.kernelCalls || hasLoadedEntry()) {
       scheduleDefinitions(handle, opts, placed);
       return;
     }
@@ -1583,7 +1586,7 @@ public:
       concreteGuard.lock();
       return;
     }
-    if (role->size < sizeof(*role))
+    if (role->size < CQP_ABI_SIZE_THROUGH(cqp_export_role, symbol_count))
       throw capi::AbiError("cqp_export_role is too small");
     auto &symbolic = require(role->symbolic_module, "symbolic module");
     if (&handle == &symbolic)
@@ -1660,7 +1663,8 @@ static cqp_status exportControllerV1(cqp_module module,
     result = {};
     auto &handle = require(module, "module");
     const auto &input = require(options, "options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_export_options, refused_tone_capabilities))
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     const auto *systemName = &require(input.quantum_system, "quantum_system");
@@ -1808,7 +1812,8 @@ cqp_status cqp_export_emulator(cqp_module module,
     result = {};
     auto &handle = require(module, "module");
     const auto &input = require(options, "options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_export_options, refused_tone_capabilities))
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     auto depletion =
@@ -1840,6 +1845,21 @@ cqp_status cqp_export_emulator(cqp_module module,
                        /*emulator=*/true);
     selectFlatController(ir, program, controller_index);
     giveBuffer(canonicalJson(emulatorArtifact(std::move(program))), result);
+  });
+}
+
+cqp_status cqp_module_controller_detail(cqp_module module,
+                                        int64_t controller_index,
+                                        cqp_buffer *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = {};
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    using namespace controller_export;
+    auto part = detailPartFromModule(*handle.decoded.module,
+                                     handle.decoded.runTime, controller_index);
+    giveBuffer(canonicalJson(part), result);
   });
 }
 
@@ -1879,7 +1899,8 @@ static cqp_status exportControllerV2(cqp_module module,
       *line_places = {};
     auto &handle = require(module, "module");
     const auto &input = require(options, "options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_export_options, refused_tone_capabilities))
       throw capi::AbiError(
           "cqp_export_options is smaller than this ABI requires");
     const auto *systemName = &require(input.quantum_system, "quantum_system");
@@ -2080,7 +2101,12 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
     auto &result = require(out, "out");
     result = nullptr;
     auto &handle = require(module, "module");
-    auto inputs = inputSpan(fills, fill_count, "idle fills");
+    llvm::SmallVector<const cqp_idle_fill *> ordered;
+    for (const auto &fill : inputSpan(fills, fill_count, "idle fills")) {
+      if (fill.size != sizeof(fill))
+        throw capi::AbiError("unsupported idle fill input layout");
+      ordered.push_back(&fill);
+    }
     std::lock_guard guard(handle.mutex);
     auto candidate =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
@@ -2096,9 +2122,6 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
     });
     // Place from the end first so a reset never has to trace linear values
     // across a conditional introduced by an earlier fill.
-    llvm::SmallVector<const cqp_idle_fill *> ordered;
-    for (const auto &fill : inputs)
-      ordered.push_back(&fill);
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](const auto *a, const auto *b) {
                        return a->start_cycles > b->start_cycles;
@@ -2229,7 +2252,8 @@ cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
 static RuntimeQuditPlacement
 quditPlacement(const cqp_qudit_placement *placement) {
   const auto &input = require(placement, "placement");
-  if (input.size < sizeof(input))
+  if (input.size <
+      CQP_ABI_SIZE_THROUGH(cqp_qudit_placement, readout_frequencies_hz))
     throw capi::AbiError(
         "cqp_qudit_placement is smaller than the ABI requires");
   const auto carriers =
@@ -2323,7 +2347,7 @@ cqp_status cqp_module_amplitude_argument(cqp_module module, int64_t *out_index,
     auto &handle = require(module, "module");
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(ir);
     if (!main || !main.getBody().hasOneBlock() ||
         !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
         pulse::saysCouplingLines(ir))
@@ -2361,7 +2385,7 @@ cqp_status cqp_module_rebind_amplitude(cqp_module module, double previous,
       return;
     std::lock_guard guard(handle.mutex);
     auto ir = *handle.decoded.module;
-    auto main = ir.lookupSymbol<mlir::func::FuncOp>("main");
+    auto main = mainFunction(ir);
     if (!handle.scheduledIrVerified || !main || !main.getBody().hasOneBlock() ||
         main.getNumArguments() ||
         !llvm::hasSingleElement(ir.getBody()->getOperations()) ||
@@ -2413,10 +2437,12 @@ cqp_definition_from_kernel(cqp_module module,
     result = {};
     auto &source = require(module, "module");
     const auto &input = require(options, "definition options");
-    if (input.size < sizeof(input))
+    if (input.size <
+        CQP_ABI_SIZE_THROUGH(cqp_kernel_definition_options, schedule))
       throw capi::AbiError("cqp_kernel_definition_options is too small");
     const auto &schedule = require(input.schedule, "schedule");
-    if (schedule.size < sizeof(schedule))
+    if (schedule.size <
+        CQP_ABI_SIZE_THROUGH(cqp_schedule_options, switch_penalty))
       throw capi::AbiError("cqp_schedule_options is too small");
     const auto *name = &require(input.name, "definition name");
     require(schedule.policy, "schedule policy");

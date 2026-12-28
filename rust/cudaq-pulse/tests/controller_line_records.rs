@@ -14,6 +14,66 @@ use cudaq_pulse::{
 use serde_json::{Value, json};
 
 #[test]
+fn missing_named_line_diagnostics_match_python() {
+    use cudaq_pulse::{BuildError, BuildResult, ErrorCode, kernel};
+
+    #[kernel]
+    fn missing_drive(carrier: i64, name: &str) -> BuildResult<()> {
+        let q = qudit(carrier)?;
+        let mut line = drive_line_named(&q, name)?;
+        drive(&mut line, square(40, 0.05)?)
+    }
+
+    #[kernel]
+    fn missing_readout(carrier: i64, name: &str) -> BuildResult<()> {
+        let q = qudit(carrier)?;
+        let mut line = readout_line_named(&q, name)?;
+        readout(&mut line, square(40, 0.05)?)?;
+        Ok(())
+    }
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))
+    .unwrap();
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))
+    .unwrap();
+    for case in fixture["missing_names"].as_array().unwrap() {
+        document["control_system"] = case["control"].clone();
+        let system = QuantumSystem::from_dict(&document).unwrap();
+        let target = system.target().unwrap();
+        let carrier = case["carrier"].as_i64().unwrap();
+        let name = case["name"].as_str().unwrap();
+        let role = case["role"].as_str().unwrap();
+        let error = match role {
+            "drive" => missing_drive(&target, carrier, name),
+            "readout" => missing_readout(&target, carrier, name),
+            role => panic!("unknown line role {role}"),
+        }
+        .err()
+        .expect("the named line is absent");
+        assert_eq!(case["kind"], "CompilationError");
+        assert_eq!(case["code"], "control_system");
+        assert!(matches!(error, BuildError::UnknownNamedLine(_)));
+        assert_eq!(
+            error.error_code().map(ErrorCode::as_str),
+            case["code"].as_str()
+        );
+        assert_eq!(error.to_string(), case["message"]);
+        if name == "absent" {
+            let binding = &fixture["unnamed_binding"][role];
+            assert_eq!(binding["kind"], "LineKeywordError");
+            assert_eq!(
+                error.error_code().map(ErrorCode::as_str),
+                binding["code"].as_str()
+            );
+        }
+    }
+}
+
+#[test]
 fn move_lines_expose_the_controller_rule_and_trajectory() {
     let rule = |positions: &[Vec<f64>], at: &BTreeMap<i64, i64>, moving: &BTreeMap<i64, i64>| {
         let source = &positions[at[&0] as usize];
@@ -44,6 +104,17 @@ fn move_lines_expose_the_controller_rule_and_trajectory() {
         "../../../examples/rust/targets/neutral_atom_control_electronics.json"
     ))
     .unwrap();
+    let exported = Target::from_json(data.to_string()).unwrap();
+    let outputs = exported.controller_move_lines(0).collect::<Vec<_>>();
+    let [output] = outputs.as_slice() else {
+        panic!("expected the Python example's move output");
+    };
+    let published = &data["move_lines"][0];
+    assert_eq!(Some(output.index), published["index"].as_i64());
+    assert_eq!(output.name, published["name"].as_str());
+    assert!(output.rule.is_none());
+    assert!(exported.controller_move_lines(1).next().is_none());
+
     data["move_lines"][0]["name"] = json!("tweezers");
     let mut target = Target::from_json(data.to_string()).unwrap();
     assert!(target.move_line_rule(Some("tweezers")).unwrap().is_none());
@@ -63,6 +134,9 @@ fn move_lines_expose_the_controller_rule_and_trajectory() {
         [1.5, 2.0]
     );
     assert!(target.move_line_rule(None).unwrap().is_some());
+    let output = target.controller_move_lines(0).next().unwrap();
+    assert_eq!(output.name, Some("tweezers"));
+    assert!(std::ptr::eq(output.rule.unwrap(), attached));
 }
 
 #[test]
@@ -200,6 +274,57 @@ fn drive_and_readout_records_match_python_system_files() {
     }
     assert!(system.controller_drive_line(0, 4).unwrap().is_none());
     assert!(system.controller_readout_line(1, 0).unwrap().is_none());
+}
+
+#[test]
+fn readout_line_role_defaults_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_line_records.json"
+    ))?;
+    let case = &reference["readout_role"];
+    let line = ReadoutLine::from_dict(&case["explicit"])?;
+    assert_eq!(line.as_dict(), case["record"]);
+    assert_eq!(
+        json!({
+            "broadcast": line.broadcast(),
+            "frequency_hz": line.frequency_hz(),
+            "amplitude_scale_rad_per_ns": line.amplitude_scale_rad_per_ns(),
+            "max_slew_per_ns": line.max_slew_per_ns(),
+            "max_frequency_offset_hz": line.max_frequency_offset_hz(),
+            "feedback_from": line.feedback_from(),
+            "reaches_moving": line.reaches_moving(),
+        }),
+        case["properties"]
+    );
+    let mut source: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/oscillator.system.json"
+    ))?;
+    let control = |record: &Value| json!({"controllers": [{"readout_lines": [record]}]});
+    source["control_system"] = control(&case["explicit"]);
+    let system = QuantumSystem::from_dict(&source)?;
+    assert_eq!(system.controller_readout_line(0, 0)?, Some(line));
+    assert_eq!(
+        system.as_dict()["control_system"]["controllers"][0]["readout_lines"][0],
+        case["record"]
+    );
+    source["control_system"] = control(&case["record"]);
+    let plain = QuantumSystem::from_dict(&source)?;
+    assert_eq!(
+        system.target()?.canonical_json(),
+        plain.target()?.canonical_json()
+    );
+
+    for rejected in case["rejected"].as_array().unwrap() {
+        let mut invalid = case["record"].clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(rejected.as_object().unwrap().clone());
+        assert!(ReadoutLine::from_dict(&invalid).is_err(), "{rejected}");
+        source["control_system"] = control(&invalid);
+        assert!(QuantumSystem::from_dict(&source).is_err(), "{rejected}");
+    }
+    Ok(())
 }
 
 #[test]
