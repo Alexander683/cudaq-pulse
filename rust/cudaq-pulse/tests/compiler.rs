@@ -65,6 +65,34 @@ fn duplicate_runtime_qudits_match_python() {
 }
 
 #[test]
+fn scheduled_qudits_follow_line_use_and_allocation_fallback() {
+    #[kernel]
+    fn membership(with_lines: bool) -> BuildResult<()> {
+        let _unused_slot = runtime_qudit(0)?;
+        let slot = runtime_qudit(1)?;
+        let _unused_qudit = qudit(8)?;
+        let fixed = qudit(2)?;
+        if with_lines {
+            let mut fixed_line = drive_line(&fixed)?;
+            let mut slot_line = drive_line(&slot)?;
+            let shape = square(40, 0.1)?;
+            drive(&mut fixed_line, shape)?;
+            drive(&mut slot_line, shape)?;
+        }
+        Ok(())
+    }
+
+    let target = Target::from_json(TARGET).unwrap();
+    for (with_lines, expected) in [(true, &[0, 2][..]), (false, &[0, 2, 3, 8][..])] {
+        let kernel = membership(&target, with_lines).unwrap();
+        let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+        let scheduled = compiled.lower_placed(&[], &[3, 0]).unwrap();
+        assert_eq!(scheduled.carriers(), &[3, 0]);
+        assert_eq!(scheduled.qudits(), expected);
+    }
+}
+
+#[test]
 fn compile_and_lower_reuses_a_concrete_schedule() {
     let target = Target::from_json(TARGET).unwrap();
     #[kernel]
@@ -652,4 +680,51 @@ fn timing_breaks_report_authored_wait_locations() {
         assert_eq!(point.source_file(&loaded), None);
         assert_eq!(point.source_line(&loaded), None);
     }
+}
+
+#[test]
+fn classical_report_keeps_long_unrelated_loops_rolled() {
+    use cudaq_pulse::export::ControllerCall;
+
+    #[kernel]
+    fn feedback(decide: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut drive_line = drive_line(&qudit)?;
+        let mut readout_line = readout_line(&qudit)?;
+        let waveform = square(40, 0.1)?;
+        for _ in 0..20_000 {
+            drive(&mut drive_line, waveform)?;
+        }
+        sync(&mut drive_line, &mut readout_line)?;
+        let measurement = readout(&mut readout_line, waveform)?;
+        let mut pending = submit_classical(
+            decide,
+            &[cudaq_pulse::ClassicalArgument::Measurements(&[measurement])],
+        )?;
+        let reply = wait_classical(&mut pending, None)?;
+        let [ClassicalAnswer::Number(amplitude)] = reply.answers.as_slice() else {
+            unreachable!("decide returns one numeric answer");
+        };
+        drive(&mut drive_line, square(40, amplitude.clone())?)
+    }
+    let target = Target::from_json(TARGET).unwrap();
+    let mut decide = ClassicalFunction::new("decide", 10.0);
+    decide.args = vec![ClassicalType::Bits(1)];
+    decide.results = vec![ClassicalType::F64];
+    let kernel = feedback(&target, &decide).unwrap();
+    let schedule = compile(&kernel, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    assert!(schedule.events(-1).unwrap().root_events().len() < 20);
+    let report = schedule.classical_report().unwrap();
+    let [entry] = report.as_slice() else {
+        panic!("expected one call outside the loop");
+    };
+    let export = ExportOptions::new("transmon_surface17", &target);
+    let artifact: serde_json::Value =
+        serde_json::from_slice(&schedule.export_emulator(&export, None).unwrap()).unwrap();
+    let expected: ControllerCall = serde_json::from_value(artifact["calls"][0].clone()).unwrap();
+    assert_eq!(entry.call, expected);
+    assert_eq!(entry.dispatch_key, decide.dispatch_key().unwrap());
 }

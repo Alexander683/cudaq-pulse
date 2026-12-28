@@ -69,7 +69,7 @@ pub use definitions::{Definition, DefinitionLines};
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
-pub use pulse::{AreaEnvelope, AreaLength, AreaShape};
+pub use pulse::{AreaEnvelope, AreaLength, AreaSelection, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{BranchEntry, Location, LoopState};
 pub use returns::{
@@ -1225,6 +1225,7 @@ pub struct Kernel<'a> {
     pub(crate) random_indices: BTreeMap<String, i64>,
     pub(crate) broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     pub(crate) shot_qudits: Vec<i64>,
+    pub(crate) program_qudits: ProgramQudits,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,
     pub(crate) op_count: usize,
@@ -1232,6 +1233,14 @@ pub struct Kernel<'a> {
     pub(crate) has_rolled_classical_calls: bool,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProgramQudits {
+    /// Physical or runtime qudits with an acquired drive or readout line.
+    Lines(Arc<[i64]>),
+    /// Physical allocations when no such lines were acquired.
+    Allocated(Arc<[i64]>),
 }
 
 impl<'a> Kernel<'a> {
@@ -1264,6 +1273,25 @@ impl<'a> Kernel<'a> {
             .filter(|hardware| hardware.has_relaxation())
             .map(|_| builder.physical_qudits().collect())
             .unwrap_or_default();
+        let line_qudits: Vec<_> = builder
+            .lines
+            .iter()
+            .filter_map(|line| match line.kind {
+                LineKind::Qudit(qudit, _, _) => Some(qudit),
+                _ => None,
+            })
+            .collect();
+        let program_qudits = if line_qudits.is_empty() {
+            ProgramQudits::Allocated(
+                builder
+                    .qudits
+                    .keys()
+                    .filter_map(|&(_, qudit)| (qudit >= 0).then_some(qudit))
+                    .collect(),
+            )
+        } else {
+            ProgramQudits::Lines(line_qudits.into())
+        };
         let has_selects = builder
             .sources
             .iter()
@@ -1301,6 +1329,7 @@ impl<'a> Kernel<'a> {
                 .collect(),
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
+            program_qudits,
             qudit_count: builder.qudit_count,
             slot_count,
             op_count: builder.op_count,

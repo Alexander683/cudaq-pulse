@@ -10,6 +10,7 @@ use cudaq_pulse_sys as sys;
 
 use crate::{Error, ErrorKind, Target, TimingProblem, check_abi};
 
+mod classical_report;
 mod control;
 mod detail;
 mod limits;

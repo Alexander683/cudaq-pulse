@@ -11,9 +11,11 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 // clang-format off
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
@@ -100,6 +102,13 @@ struct Schema {
   }
 };
 
+int64_t depletionCycles(int64_t qudit, double clock,
+                        std::span<const double> depletion) {
+  return qudit >= 0 && static_cast<size_t>(qudit) < depletion.size()
+             ? classical::ceilCycles(depletion[qudit], clock)
+             : 0;
+}
+
 /// Previous line completion and readout depletion at the start of each use.
 class Exposure {
 public:
@@ -115,9 +124,7 @@ public:
       endings[line].push_back(end);
       starting[*start].push_back(line);
       if (readout) {
-        auto hold = qudit >= 0 && static_cast<size_t>(qudit) < depletion.size()
-                        ? classical::ceilCycles(depletion[qudit], clock)
-                        : 0;
+        auto hold = depletionCycles(qudit, clock, depletion);
         readouts.emplace_back(end, checkedAdd(end, hold).value_or(INT64_MAX));
       }
     }
@@ -148,7 +155,207 @@ private:
   std::map<int64_t, std::vector<int64_t>> endings, starting;
   std::vector<std::pair<int64_t, int64_t>> readouts;
 };
+
+/// Exposure for an event table whose loops remain rolled.
+class LoopExposure {
+  using Wide = __int128;
+
+  struct Period {
+    int64_t trips;
+    Wide shift;
+  };
+
+  struct Operation {
+    int64_t line, duration, hold;
+    bool readout;
+    Wide first;
+    std::vector<Period> periods;
+    std::vector<Wide> remaining;
+
+    // Find the greatest start at or before the query. Entire runs before the
+    // query contribute their last start, without visiting their iterations.
+    std::optional<Wide> latest(size_t level, Wide start, Wide limit) const {
+      if (start > limit)
+        return std::nullopt;
+      if (start + remaining[level] <= limit)
+        return start + remaining[level];
+      const auto &[trips, shift] = periods[level];
+      std::optional<Wide> best;
+      for (Wide round = std::min<Wide>(trips - 1, (limit - start) / shift);
+           round >= 0; --round) {
+        const Wide next = start + round * shift;
+        if (best && next + remaining[level + 1] <= *best)
+          break;
+        const auto value = latest(level + 1, next, limit);
+        if (value && *value == limit)
+          return value;
+        if (value && (!best || *value > *best))
+          best = value;
+      }
+      return best;
+    }
+  };
+
+public:
+  LoopExposure(EventTable events, double clock,
+               std::span<const double> depletion) {
+    struct Loop {
+      size_t end;
+      int64_t trips;
+    };
+    std::vector<Loop> loops;
+    for (size_t index = 0; index < events.rootEnd; ++index) {
+      while (!loops.empty() && loops.back().end == index)
+        loops.pop_back();
+      if (events.nodes[index] == EventNode::Loop) {
+        if (events.trips[index] <= 0)
+          index = events.subtreeEnd[index] - 1;
+        else
+          loops.push_back({events.subtreeEnd[index], events.trips[index]});
+        continue;
+      }
+      if (events.nodes[index] != EventNode::Timed)
+        continue;
+      const auto start = events.starts[index],
+                 duration = events.durations[index];
+      const auto &name = events.strings[events.names[index]];
+      const bool readout = name == "readout" || name == "probe";
+      if (!start || !duration ||
+          (!readout && name != "drive" && !(name == "wait" && *duration)))
+        continue;
+      const auto begin = events.shiftOffsets[index];
+      if (events.shiftOffsets[index + 1] - begin != loops.size()) {
+        complete = false;
+        return;
+      }
+      const auto qudit = events.qudits[index].value_or(-1);
+      Operation op{events.lines[index],
+                   *duration,
+                   readout ? depletionCycles(qudit, clock, depletion) : 0,
+                   readout,
+                   *start,
+                   {},
+                   {}};
+      for (size_t level = 0; level < loops.size(); ++level) {
+        const auto shift = events.shifts[begin + level];
+        if (!shift) {
+          complete = false;
+          return;
+        }
+        const auto trips = loops[level].trips;
+        if (*shift && trips > 1) {
+          const Wide step = *shift;
+          if (step < 0)
+            op.first += step * (trips - 1);
+          op.periods.push_back({trips, step < 0 ? -step : step});
+        }
+      }
+      op.remaining.resize(op.periods.size() + 1);
+      for (size_t level = op.periods.size(); level > 0; --level) {
+        const auto &[trips, shift] = op.periods[level - 1];
+        op.remaining[level - 1] = op.remaining[level] + shift * (trips - 1);
+      }
+      operations.push_back(std::move(op));
+    }
+  }
+
+  bool hasShifts() const { return complete; }
+
+  std::optional<int64_t> at(int64_t submit, int64_t use) const {
+    std::set<int64_t> starting;
+    std::map<int64_t, Wide> endings;
+    std::optional<std::pair<Wide, Wide>> readout;
+    for (const auto &op : operations) {
+      if (op.latest(0, op.first, use) == use)
+        starting.insert(op.line);
+      if (auto start = op.latest(0, op.first, Wide(use) - op.duration)) {
+        const Wide end = *start + op.duration;
+        auto [at, inserted] = endings.try_emplace(op.line, end);
+        if (!inserted)
+          at->second = std::max(at->second, end);
+      }
+      if (op.readout) {
+        if (auto start = op.latest(0, op.first, Wide(submit) - op.duration)) {
+          const Wide end = *start + op.duration;
+          const std::pair candidate{end, end + op.hold};
+          if (!readout || candidate > *readout)
+            readout = candidate;
+        }
+      }
+    }
+    if (starting.empty())
+      return std::nullopt;
+    Wide free = std::max<int64_t>(0, submit);
+    for (auto line : starting)
+      if (auto end = endings.find(line); end != endings.end())
+        free = std::max(free, end->second);
+    if (readout)
+      free = std::max(free, readout->second);
+    return free >= use ? 0 : static_cast<int64_t>(use - free);
+  }
+
+private:
+  bool complete = true;
+  std::vector<Operation> operations;
+};
+
+template <bool Compact = false, typename Visitor>
+void visitCalls(mlir::ModuleOp module, std::span<const double> depletion,
+                bool includeExposure, Visitor visit) {
+  auto found = readClassicalCalls(module);
+  std::optional<Exposure> exposure;
+  std::optional<LoopExposure> compact;
+  if (includeExposure && found.hasFirstUse) {
+    if constexpr (Compact) {
+      EventWalkOptions options;
+      options.limit = std::max<int64_t>(
+          10'000,
+          checkedMul(static_cast<int64_t>(found.calls.size()), int64_t{1000})
+              .value_or(INT64_MAX));
+      if (eventLayout(module, options) == EventLayout::Loops) {
+        compact.emplace(buildEventTable(module, EventLayout::Loops, options),
+                        classical::moduleClockGHz(module), depletion);
+        if (!compact->hasShifts())
+          compact.reset();
+      }
+    }
+    if (!compact)
+      exposure.emplace(module, depletion);
+  }
+  for (auto &call : found.calls) {
+    const auto use = std::get<7>(call);
+    std::optional<int64_t> exposed;
+    if (use) {
+      const auto submit = std::get<3>(call);
+      if constexpr (Compact)
+        if (compact)
+          exposed = compact->at(submit, *use);
+      if (exposure)
+        exposed = exposure->at(submit, *use);
+    }
+    visit(call, exposed);
+  }
+}
 } // namespace
+
+std::vector<ReportedClassicalCall>
+readClassicalReport(mlir::ModuleOp module, std::span<const double> depletion) {
+  std::vector<ReportedClassicalCall> report;
+  mlir::SymbolTable symbols(module);
+  visitCalls<true>(
+      module, depletion, true,
+      [&](ClassicalCall &call, std::optional<int64_t> exposed) {
+        const auto &name = std::get<0>(call);
+        auto declaration = symbols.lookup<classical::CallableOp>(name);
+        if (!declaration)
+          throw InvalidValue("classical call has no declaration");
+        auto link = classical::linkModel(module, std::get<1>(call));
+        report.push_back({std::move(call),
+                          static_cast<uint32_t>(declaration.getDispatchKey()),
+                          llvm::StringRef(link.name).str(), exposed});
+      });
+  return report;
+}
 
 void addClassicalData(mlir::ModuleOp module, Value &program,
                       std::span<const double> depletion, bool includeExposure) {
@@ -201,35 +408,33 @@ void addClassicalData(mlir::ModuleOp module, Value &program,
     });
   }
 
-  auto found = readClassicalCalls(module);
-  std::optional<Exposure> exposure;
-  if (includeExposure && found.hasFirstUse)
-    exposure.emplace(module, depletion);
   Value::Array calls;
-  for (const auto &[name, link, iteration, start, duration, due, taken, use,
-                    deadline, segment, owner] : found.calls) {
-    Value::Array at;
-    for (auto round : iteration)
-      at.emplace_back(round);
-    Value row = Value::Object{
-        {"function", Value(name)},
-        {"link", Value(link)},
-        {"iteration", std::move(at)},
-        {"submit_cycles", Value(start)},
-        {"submit_duration_cycles", Value(duration)},
-        {"due_cycles", Value(due)},
-        {"taken_cycles", optional(taken)},
-        {"first_use_cycles", optional(use)},
-        {"deadline_cycles", optional(deadline)},
-        {"segment", Value(segment)},
-        {"link_name", optional(classical::linkModel(module, link).name)},
-        {"exposed_cycles",
-         use && exposure ? optional(exposure->at(start, *use)) : Value{}},
-    };
-    if (owner)
-      row.set("controller", Value(*owner));
-    calls.push_back(std::move(row));
-  }
+  visitCalls(
+      module, depletion, includeExposure,
+      [&](const ClassicalCall &call, std::optional<int64_t> exposed) {
+        const auto &[name, link, iteration, start, duration, due, taken, use,
+                     deadline, segment, owner] = call;
+        Value::Array at;
+        for (auto round : iteration)
+          at.emplace_back(round);
+        Value row = Value::Object{
+            {"function", Value(name)},
+            {"link", Value(link)},
+            {"iteration", std::move(at)},
+            {"submit_cycles", Value(start)},
+            {"submit_duration_cycles", Value(duration)},
+            {"due_cycles", Value(due)},
+            {"taken_cycles", optional(taken)},
+            {"first_use_cycles", optional(use)},
+            {"deadline_cycles", optional(deadline)},
+            {"segment", Value(segment)},
+            {"link_name", optional(classical::linkModel(module, link).name)},
+            {"exposed_cycles", optional(exposed)},
+        };
+        if (owner)
+          row.set("controller", Value(*owner));
+        calls.push_back(std::move(row));
+      });
   program.set("calls", std::move(calls));
   program.set("links", std::move(links));
   program.set("manifest",

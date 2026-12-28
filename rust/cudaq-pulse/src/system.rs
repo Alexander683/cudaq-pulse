@@ -4,6 +4,7 @@
 //! Inline quantum-system inputs and their compile-facing spectral data.
 
 mod cat;
+mod controls;
 mod crosstalk;
 mod description;
 mod display;
@@ -12,6 +13,7 @@ mod factories;
 mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
+mod pulses;
 mod register;
 mod registry;
 mod spectra;
@@ -28,6 +30,7 @@ mod target;
 pub(crate) use target::controller_ratio;
 
 pub use cat::{CatBuffer, CatModel};
+pub use controls::{ControlSystem, ControllerConfiguration};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
 use dressing::{BareQudit, Exchange, Spectrum};
 pub use dressing::{Frequency, ModelKind};
@@ -36,6 +39,7 @@ pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
+pub use pulses::{CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
 use serde_json::{Map, Value, json};
@@ -48,7 +52,10 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Error, formatting::PythonString};
+use crate::{
+    Error,
+    formatting::{PythonString, closest},
+};
 
 const SYSTEM_FORMAT: &str = "cudaq-pulse.system/1";
 const CALIBRATION_FORMAT: &str = "cudaq-pulse.system/2";
@@ -150,7 +157,7 @@ impl fmt::Display for SystemError {
                 let names = available_quantum_systems();
                 let candidates: Vec<_> = names.iter().map(String::as_str).collect();
                 let name = spec.split_once(':').map_or(spec.as_str(), |(name, _)| name);
-                let hint = reader::closest(name, &candidates).map_or(String::new(), |near| {
+                let hint = closest(name, &candidates).map_or(String::new(), |near| {
                     format!("did you mean {}? ", PythonString(near))
                 });
                 write!(
@@ -420,7 +427,8 @@ impl Calibration {
         &self.fields
     }
 
-    fn as_value(&self) -> Value {
+    /// Write the gate, transition, and pulse fields in system-file form.
+    pub fn as_value(&self) -> Value {
         let mut fields = self.fields.clone();
         fields.insert("gate".into(), json!(self.gate));
         if let Some(transition) = self.transition {
@@ -892,7 +900,7 @@ impl QuantumSystem {
             .iter()
             .copied()
             .find(|candidate| candidate.to_lowercase() == wanted)
-            .or_else(|| reader::closest(label, &labels))
+            .or_else(|| closest(label, &labels))
             .map_or(String::new(), |near| {
                 format!("did you mean {}? ", PythonString(near))
             });
@@ -995,6 +1003,26 @@ impl QuantumSystem {
     /// The validated controller configuration in its system-file form, if present.
     pub fn control_system(&self) -> Option<&Value> {
         self.control_system.as_ref()
+    }
+
+    /// Read the scalar settings of a controller by its zero-based index.
+    pub fn controller_settings(
+        &self,
+        index: usize,
+    ) -> Result<Option<crate::controller::ControllerSettings>, SystemError> {
+        self.control_configuration()
+            .and_then(|control| control.controller(index))
+            .map(|controller| controller.settings())
+            .transpose()
+    }
+
+    /// Read a named classical link from the configured control system.
+    pub fn classical_link(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::classical::Link>, crate::classical::LinkError> {
+        self.control_configuration()
+            .map_or(Ok(None), |control| control.link(name))
     }
 
     /// Select the backend this controller names from the supplied instances.

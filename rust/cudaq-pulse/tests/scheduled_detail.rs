@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, PulseKind, Target,
-    compile, kernel,
+    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event, EventKind,
+    EventLayout, PulseKind, Schedule, Target, compile, export::sample_waveform, kernel,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 fn target() -> Target {
     Target::from_json(include_str!(
@@ -142,4 +144,122 @@ fn waits_and_pulses_keep_both_python_branch_arms() {
     assert_eq!((wait.index, wait.start_cycles), (2, Some(32)));
     assert_eq!((positive.index, positive.start_cycles), (3, Some(40)));
     assert_eq!((negative.index, negative.start_cycles), (4, Some(32)));
+}
+
+#[derive(Deserialize)]
+struct PulseReference {
+    qudit: i64,
+    iteration: Vec<i64>,
+    frequency_hz: Option<f64>,
+    phase_rad: Option<f64>,
+    sample_count: usize,
+    first_sample: [f64; 2],
+    last_sample: [f64; 2],
+}
+
+#[derive(Deserialize)]
+struct ViewsReference {
+    schedule: Vec<Value>,
+    pulses: Vec<PulseReference>,
+    synthetic: Vec<Value>,
+}
+
+fn event_fields(event: &Event) -> Value {
+    json!({
+        "kind": event.operation(),
+        "line": event.line(),
+        "qudit": event.qudit().unwrap_or(-1),
+        "start_cycles": event.start_cycles,
+        "duration_cycles": event.duration_cycles(),
+        "start": event.start(),
+        "end": event.end(),
+        "link": event.link(),
+    })
+}
+
+fn check_optional_float(actual: Option<f64>, expected: Option<f64>, tolerance: f64) {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => assert!(
+            (actual - expected).abs() <= tolerance,
+            "expected {expected}, got {actual}, tolerance {tolerance}"
+        ),
+        _ => assert_eq!(actual, expected),
+    }
+}
+
+#[test]
+fn schedule_and_pulse_views_match_python() {
+    #[kernel]
+    fn timeline() {
+        let q = qudit(0)?;
+        let mut d = drive_line(&q)?;
+        let mut r = readout_line(&q)?;
+        for _ in 0..12 {
+            drive(&mut d, square(8, 0.3)?)?;
+            shift_phase(d.tone(), 0.125)?;
+        }
+        sync(&mut d, &mut r)?;
+        readout(&mut r, square(16, 0.05)?)?;
+    }
+
+    let expected: ViewsReference = serde_json::from_str(include_str!(
+        "../../../tests/parity/scheduled_event_views.json"
+    ))
+    .unwrap();
+    let program = compile(
+        &timeline(&target()).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let schedule = program.events(100).unwrap();
+    assert_eq!(schedule.layout, EventLayout::Flat);
+    assert_eq!(
+        schedule
+            .root_events()
+            .iter()
+            .map(event_fields)
+            .collect::<Vec<_>>(),
+        expected.schedule
+    );
+    let detail = program.detail().unwrap();
+    assert_eq!(detail.pulses.len(), expected.pulses.len());
+    for (pulse, reference) in detail.pulses.iter().zip(expected.pulses) {
+        assert_eq!(pulse.qudit, Some(reference.qudit));
+        assert_eq!(pulse.iteration, reference.iteration);
+        check_optional_float(pulse.frequency_hz, reference.frequency_hz, 1e-5);
+        check_optional_float(pulse.phase_rad, reference.phase_rad, 1e-12);
+        let waveform = pulse.waveform(&detail).unwrap();
+        let samples = sample_waveform(waveform, pulse.duration_cycles.unwrap(), 1, 1).unwrap();
+        assert_eq!(samples.re.len(), reference.sample_count);
+        assert_eq!(samples.im.len(), reference.sample_count);
+        let last = reference.sample_count - 1;
+        assert_eq!([samples.re[0], samples.im[0]], reference.first_sample);
+        assert_eq!([samples.re[last], samples.im[last]], reference.last_sample);
+    }
+    let events = [
+        ("submit", 3, None, Some(20), Some(4)),
+        ("answer", 3, None, Some(24), Some(0)),
+        ("wait", 5, Some(2), None, None),
+    ];
+    for ((kind, line, qudit, start_cycles, duration_cycles), fields) in
+        events.into_iter().zip(&expected.synthetic)
+    {
+        let event = Event {
+            kind: EventKind::Timed {
+                kind: kind.into(),
+                line,
+                qudit,
+                duration_cycles,
+            },
+            start_cycles,
+            shifts: vec![],
+            subtree_end: 1,
+        };
+        assert_eq!(event_fields(&event), *fields);
+    }
 }
