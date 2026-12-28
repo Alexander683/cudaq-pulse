@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Error, IdleBoundary, IdleOutcome, IdleReplacement, IdleReplacementError, IdleResult,
-    IdleWindow, IdleWindowStatus, Scheduled, SiteKind, SiteLineRole, SiteTree,
-    fixed_idle_intervals,
+    Error, Fill, IdleBoundary, IdleOutcome, IdleReplacement, IdleReplacementError, IdleResult,
+    IdleWindow, IdleWindowStatus, Scheduled, SiteKind, SiteLineRole, SiteTree, Target,
+    fixed_idle_intervals, record,
 };
 use crate::Site;
 
@@ -233,8 +233,9 @@ fn boundaries(sample: &SiteTree) -> IdleResult<(Boundaries, Boundaries)> {
     Ok((starts, ends))
 }
 
-pub(super) fn report<'a>(
+pub(super) fn replace<'a>(
     scheduled: &Scheduled,
+    target: &Target,
     original: &SiteTree,
     duration: i64,
     threshold: i64,
@@ -244,6 +245,7 @@ pub(super) fn report<'a>(
     let (starts, ends) = boundaries(&sample.tree)?;
     let syncs = super::line_syncs(&sample.tree, SiteLineRole::Drive)?;
     let mut windows = Vec::new();
+    let mut recorded = Vec::new();
     let mut grouped = BTreeMap::new();
     for gap in fixed_idle_intervals(&sample.tree, threshold, None, true)? {
         let Some(rule) = rule_for(gap.qudit) else {
@@ -277,6 +279,7 @@ pub(super) fn report<'a>(
                 .get(&(gap.qudit, end))
                 .map(|&index| sample.origins[index]);
             let mut rounds = 1;
+            let mut first_round = false;
             if let Some((left, right)) = left.zip(right)
                 && let Some(loop_site) = left
                     .loop_site
@@ -299,6 +302,7 @@ pub(super) fn report<'a>(
                 }
                 rounds = usize::try_from(sample.loops[&loop_site].trips - distance)
                     .map_err(|_| unsupported())?;
+                first_round = left.iteration == 0 && distance == 0;
             }
             let before: Option<IdleBoundary> =
                 right.map(|origin| scheduled.idle_boundary(&original.sites[origin.site]));
@@ -309,7 +313,7 @@ pub(super) fn report<'a>(
             } else {
                 IdleWindowStatus::NoFill
             };
-            windows.push(IdleWindow {
+            let mut window = IdleWindow {
                 interval,
                 status,
                 fill_start_cycles: None,
@@ -318,11 +322,36 @@ pub(super) fn report<'a>(
                 fill_name: None,
                 rounds,
                 refusal: None,
-            });
+            };
+            if status == IdleWindowStatus::NoFill
+                && let Some(fill) = rule.fill
+            {
+                if !first_round || !matches!(scheduled.schedule.policy, "asap" | "alap") {
+                    return Err(IdleReplacementError::InvalidFill(
+                        "a retained idle fill needs a same-round window under ASAP or ALAP",
+                    ));
+                }
+                if let Some(fill) =
+                    record(target, &mut window, rule.align, Fill::Ordinary(fill), None)?
+                {
+                    if fill.readout
+                        || fill.coupling_pair.is_some()
+                        || !fill.other_qudits.is_empty()
+                        || fill.pulses != 1
+                    {
+                        return Err(IdleReplacementError::InvalidFill(
+                            "a retained idle fill needs one ordinary drive on its selected carrier",
+                        ));
+                    }
+                    window.status = IdleWindowStatus::Filled;
+                    window.fill_start_cycles = Some(fill.start_cycles);
+                    recorded.push(fill);
+                }
+            }
+            windows.push(window);
         }
     }
-    Ok(IdleOutcome {
-        schedule: scheduled.clone(),
-        windows,
-    })
+    let fills = recorded.iter().collect::<Vec<_>>();
+    let schedule = scheduled.place_idle_fills(target, original, duration, &fills, false, true)?;
+    Ok(IdleOutcome { schedule, windows })
 }

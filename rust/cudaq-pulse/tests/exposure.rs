@@ -978,6 +978,17 @@ struct IdleFixture {
     shared_gap_cases: Vec<SharedGapCase>,
     sync_cases: Vec<IdleSyncCase>,
     drive_lane_cases: Vec<DriveLaneCase>,
+    retained_idle_fill_cases: Vec<RetainedIdleFillCase>,
+}
+
+#[derive(Deserialize)]
+struct RetainedIdleFillCase {
+    trips: i64,
+    period: i64,
+    window: (i64, i64, i64, usize, String),
+    plain_drives: Vec<(i64, i64, i64)>,
+    filled_drives: Vec<(i64, i64, i64)>,
+    duration_cycles: i64,
 }
 
 #[derive(Deserialize)]
@@ -1355,21 +1366,21 @@ fn idle_windows_report_the_rust_site_that_ends_them() {
     );
 }
 
+#[kernel]
+fn retained_plain_drives(trips: i64) {
+    let mut line = drive_line(&qudit(0)?)?;
+    let mut other = drive_line(&qudit(1)?)?;
+    repeat(0..trips, LoopMode::Recorded, {
+        drive(&mut line, square(40, 0.1)?)?;
+        sync(&mut line, &mut other)?;
+        drive(&mut other, square(80, 0.2)?)?;
+        sync(&mut line, &mut other)?;
+    })?;
+    drive(&mut line, square(40, 0.2)?)?;
+}
+
 #[test]
 fn retained_idle_windows_report_every_round_without_expansion() {
-    #[kernel]
-    fn handed(trips: i64) {
-        let mut line = drive_line(&qudit(0)?)?;
-        let mut other = drive_line(&qudit(1)?)?;
-        repeat(0..trips, LoopMode::Recorded, {
-            drive(&mut line, square(40, 0.1)?)?;
-            sync(&mut line, &mut other)?;
-            drive(&mut other, square(80, 0.2)?)?;
-            sync(&mut line, &mut other)?;
-        })?;
-        drive(&mut line, square(40, 0.2)?)?;
-    }
-
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
@@ -1381,7 +1392,8 @@ fn retained_idle_windows_report_every_round_without_expansion() {
         ..Default::default()
     };
     for trips in [3, 1_000, 1_000_000_000] {
-        let compiled = compile_for_idle(&handed(&target, trips).unwrap(), &policy).unwrap();
+        let compiled =
+            compile_for_idle(&retained_plain_drives(&target, trips).unwrap(), &policy).unwrap();
         let schedule = compiled.lower(&[]).unwrap();
         let report = schedule.replace_idle(&target, &rule).unwrap();
         let [window] = report.windows.as_slice() else {
@@ -1394,6 +1406,89 @@ fn retained_idle_windows_report_every_round_without_expansion() {
         assert!(window.before.unwrap().location.is_some());
         assert_eq!(window.result(), "not filled: the rule has no fill");
         assert_eq!(schedule.duration_cycles().unwrap(), 120 * trips + 40);
+    }
+}
+
+#[test]
+fn retained_idle_fills_keep_each_round_compact_and_match_python() {
+    use cudaq_pulse::EventKind;
+
+    #[kernel]
+    fn early(carrier: i64, _cycles: i64) -> BuildResult<()> {
+        let mut output = drive_line(&qudit(carrier)?)?;
+        drive(&mut output, square(40, 0.2)?)
+    }
+
+    let fixture: IdleFixture =
+        serde_json::from_str(include_str!("../../../tests/parity/idle_replacement.json")).unwrap();
+    let target = Target::from_json(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))
+    .unwrap();
+    let rule = IdleReplacement {
+        threshold_cycles: 80,
+        qudits: Some(&[0]),
+        align: IdleAlign::Center,
+        fill: Some(&early),
+        ..Default::default()
+    };
+    for expected in fixture.retained_idle_fill_cases {
+        let compiled = compile_for_idle(
+            &retained_plain_drives(&target, expected.trips).unwrap(),
+            &CompileOptions::default(),
+        )
+        .unwrap();
+        let before = compiled.lower(&[]).unwrap();
+        let outcome = before.replace_idle(&target, &rule).unwrap();
+        let [window] = outcome.windows.as_slice() else {
+            panic!("expected one repeated window: {:?}", outcome.windows);
+        };
+        assert_eq!(
+            (
+                window.interval.qudit,
+                window.interval.start_cycles,
+                window.interval.end_cycles,
+                window.rounds(),
+                window.result(),
+            ),
+            expected.window,
+        );
+        assert_eq!(window.fill_start_cycles, Some(60));
+        assert_eq!(window.status, IdleWindowStatus::Filled);
+        assert_eq!(before.duration_cycles().unwrap(), expected.duration_cycles);
+        assert_eq!(
+            outcome.schedule.duration_cycles().unwrap(),
+            expected.duration_cycles
+        );
+
+        let drive_times = |schedule: &Scheduled| {
+            let table = schedule.events(-1).unwrap();
+            let root = table.root_events();
+            assert_eq!(
+                root[0].kind,
+                EventKind::Loop {
+                    trips: expected.trips
+                }
+            );
+            assert_eq!(root.len(), root[0].subtree_end + 1);
+            let tail = &root[root[0].subtree_end];
+            assert_eq!(tail.start(), Some(expected.duration_cycles - 40));
+            assert_eq!(tail.duration_cycles(), Some(40));
+            root[1..root[0].subtree_end]
+                .iter()
+                .filter(|event| event.operation() == Some("drive"))
+                .map(|event| {
+                    assert_eq!(event.shifts, [Some(expected.period)]);
+                    (
+                        event.qudit().unwrap(),
+                        event.start().unwrap(),
+                        event.duration_cycles().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drive_times(&before), expected.plain_drives);
+        assert_eq!(drive_times(&outcome.schedule), expected.filled_drives);
     }
 }
 
