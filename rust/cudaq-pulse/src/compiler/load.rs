@@ -176,13 +176,15 @@ fn load_program(
     };
     let schedule_target = ScheduleTarget::new(target, random_indices);
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
-    let entry = match &parsed {
-        Some(parsed) => parsed.load_function(options),
-        None => Module::read_entry(bytes, &read, options),
-    }
-    .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+    let load_entry = || {
+        match &parsed {
+            Some(parsed) => parsed.load_function(options),
+            None => Module::read_entry(bytes, &read, options),
+        }
+        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))
+    };
     let (mut program, bindings) = lower_entry(
-        entry,
+        load_entry,
         schedule_target,
         carriers,
         options,
@@ -232,13 +234,14 @@ fn load_program(
 }
 
 fn lower_entry(
-    loaded: Module,
+    load_entry: impl Fn() -> Result<Module, Error>,
     schedule_target: Arc<ScheduleTarget>,
     carriers: &[i64],
     options: &LoadOptions<'_>,
     policy: Schedule,
     controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(Scheduled, ArgumentBindings), Error> {
+    let loaded = load_entry()?;
     let target = &schedule_target.target;
     let given = options.values.iter().copied().collect::<BTreeMap<_, _>>();
     let arguments = loaded.loaded_arguments()?;
@@ -266,31 +269,28 @@ fn lower_entry(
     };
     let drive = target.qudit_frequencies_hz();
     let readout = target.readout_frequencies_hz();
-    let scheduled = if arguments.is_empty() {
-        None
-    } else {
-        // Some retained values in a foreign call may still affect scheduling.
-        // Keep the concrete placement path for modules that need their values
-        // before the schedule passes can run.
-        loaded
-            .place_qudits(carriers, drive, readout)
-            .and_then(place_and_schedule)
-            .ok()
-    };
-    let (module, symbolic, placed) = if let Some((symbolic, placed)) = scheduled {
-        (
-            symbolic.bind_values(&floats)?,
-            Some(Arc::new(symbolic)),
-            placed,
-        )
-    } else {
-        let concrete = if arguments.is_empty() {
-            loaded.place_qudits_owned(carriers, drive, readout)?
-        } else {
-            loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
-        };
-        let (concrete, placed) = place_and_schedule(concrete)?;
+    let placed = loaded
+        .place_qudits_owned(carriers, drive, readout)
+        .and_then(place_and_schedule);
+    let (module, symbolic, placed) = if arguments.is_empty() {
+        let (concrete, placed) = placed?;
         (concrete, None, placed)
+    } else {
+        match placed {
+            Ok((symbolic, placed)) => (
+                symbolic.bind_values(&floats)?,
+                Some(Arc::new(symbolic)),
+                placed,
+            ),
+            Err(_) => {
+                // A retained value may affect scheduling through a foreign
+                // call. Read a fresh entry for concrete placement in that case.
+                let concrete =
+                    load_entry()?.specialize_placed(&floats, &[], carriers, drive, readout)?;
+                let (concrete, placed) = place_and_schedule(concrete)?;
+                (concrete, None, placed)
+            }
+        }
     };
     verify_bound(
         &module,
@@ -542,13 +542,14 @@ impl LoadedRequest {
                 source.carriers.len() as i64,
             )
         };
-        let entry = self
-            .parsed
-            .module
-            .load_function(&options)
-            .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+        let load_entry = || {
+            self.parsed
+                .module
+                .load_function(&options)
+                .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))
+        };
         let (mut program, bindings) = lower_entry(
-            entry,
+            load_entry,
             target,
             &source.carriers,
             &options,
