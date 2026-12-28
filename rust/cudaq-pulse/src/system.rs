@@ -12,6 +12,7 @@ mod factories;
 mod file_diagnostics;
 mod measurement;
 mod neutral_atom;
+mod pulses;
 mod register;
 mod registry;
 mod spectra;
@@ -36,6 +37,7 @@ pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
+pub use pulses::{CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
 use serde::Deserialize;
@@ -424,7 +426,8 @@ impl Calibration {
         &self.fields
     }
 
-    fn as_value(&self) -> Value {
+    /// Write the gate, transition, and pulse fields in system-file form.
+    pub fn as_value(&self) -> Value {
         let mut fields = self.fields.clone();
         fields.insert("gate".into(), json!(self.gate));
         if let Some(transition) = self.transition {

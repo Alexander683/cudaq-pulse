@@ -112,6 +112,19 @@ struct Reader {
     rejected_qudits: BTreeSet<i64>,
 }
 
+pub(super) fn read_calibration(value: Value, coupling: bool) -> Result<Calibration, SystemError> {
+    let mut reader = Reader::default();
+    let rows = reader.calibrations(Some(&Value::Array(vec![value])), "calibrations", coupling);
+    if reader.problems.is_empty() {
+        Ok(rows
+            .into_iter()
+            .next()
+            .expect("a validated input yields a calibration"))
+    } else {
+        Err(SystemError::Definition(reader.problems))
+    }
+}
+
 impl Reader {
     fn invalid(&mut self, path: &str, message: &str) {
         self.record(path, ProblemKind::Invalid, message, None);

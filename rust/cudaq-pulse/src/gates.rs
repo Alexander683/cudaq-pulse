@@ -3,9 +3,9 @@
 
 //! Calibrated gates and their published pulse data.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[doc = include_str!("python_links/gates/Gate.md")]
 pub enum Gate {
@@ -59,15 +59,20 @@ pub struct DragCalibration {
 
 /// Published waveform and integration settings for a calibrated readout.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[doc = include_str!("python_links/ReadoutCalibration.md")]
 pub struct ReadoutCalibration {
     /// Pulse duration in nanoseconds. Recording a calibrated readout requires this value.
+    #[doc = include_str!("python_links/ReadoutCalibration/duration_ns.md")]
     pub duration_ns: Option<f64>,
     /// Pulse amplitude. Recording uses an amplitude of one when this is absent.
+    #[doc = include_str!("python_links/ReadoutCalibration/amplitude.md")]
     pub amplitude: Option<f64>,
     /// Standard deviation of the Gaussian edges in nanoseconds.
     /// Zero or absence selects a square envelope.
+    #[doc = include_str!("python_links/ReadoutCalibration/sigma_ns.md")]
     pub sigma_ns: Option<f64>,
     /// Integration time in nanoseconds when supplied by the calibration.
+    #[doc = include_str!("python_links/ReadoutCalibration/integration_ns.md")]
     pub integration_ns: Option<f64>,
 }
 
