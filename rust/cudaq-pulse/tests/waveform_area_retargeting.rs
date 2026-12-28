@@ -107,7 +107,8 @@ fn explicit_readout_tone() {
     let mut line = readout_line(&carrier)?;
     readout(&mut line, square(100, 0.1)?)?;
     shift_frequency(line.tone(), 2e6)?;
-    let tone = transition_tone(&carrier, LineRole::Readout, [0, 1])?;
+    // Python's line.tones[(0, 1)] refers to this same frame.
+    let tone = line.tone();
     readout_with_tone(&mut line, square(100, 0.1)?, tone)?;
 }
 
