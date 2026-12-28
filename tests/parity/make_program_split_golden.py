@@ -55,6 +55,12 @@ def fixture():
         "checks": {
             "split": list(pulse.controller.check(split)),
             "whole": list(pulse.controller.check(whole, limits=control)),
+            "split_with_stricter_memory": list(
+                pulse.controller.check(split, limits=pulse.Controller(waveform_memory_samples=7))
+            ),
+            "split_with_looser_memory": list(
+                pulse.controller.check(split, limits=pulse.Controller(waveform_memory_samples=8))
+            ),
         },
         "starts": split.program_starts,
         "whole": drives(whole),

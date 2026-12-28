@@ -11,7 +11,7 @@ use crate::{
     controller::MinimumPulseViolation, export::shape_key, module::TargetControllerLimits,
 };
 
-/// Diagnostics from checking an already placed schedule against its configured hardware.
+/// Diagnostics from checking an already placed schedule against controller limits.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct ConfiguredControllerLimitReport {
@@ -29,7 +29,7 @@ pub(super) struct SampledMinimumPulses {
 }
 
 impl ConfiguredControllerLimitReport {
-    fn add(&mut self, violations: Vec<String>, count: u64, program: Option<usize>) {
+    pub(crate) fn add(&mut self, violations: Vec<String>, count: u64, program: Option<usize>) {
         self.violation_count = self.violation_count.saturating_add(count);
         if let Some(index) = program {
             self.violations.extend(

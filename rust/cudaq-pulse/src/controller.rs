@@ -21,6 +21,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::{ControllerLimits, Error, Scheduled, compiler::ConfiguredControllerLimitReport};
+
 pub use coupling::{CouplingLine, CouplingLineOptions};
 pub use function_cost::FunctionCost;
 pub(crate) use lines::readout_drive_field_default;
@@ -43,6 +45,48 @@ mod pulse_length;
 mod shot_display;
 pub(crate) use pulse_length::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events};
 pub use pulse_length::{MinimumPulseReport, MinimumPulseViolation, minimum_pulse_report};
+
+/// Check an already placed schedule against the target or explicit controller limits.
+///
+/// `None` uses the schedule's target configuration. Passing [`ControllerLimits`]
+/// instead checks its explicit native limits. For a split shot, each piece is
+/// checked at its existing placement and its diagnostics are prefixed with its
+/// program index. Only violations known for the given placement are reported.
+///
+/// A configured controller-wide `max_instructions` limit requires an aggregate
+/// instruction count and returns an unsupported controller report error.
+pub fn check(
+    lowered: &Scheduled,
+    limits: Option<&ControllerLimits<'_>>,
+) -> Result<ConfiguredControllerLimitReport, Error> {
+    let Some(limits) = limits else {
+        let control = lowered.target().export_control_system();
+        if control["controllers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|controller| controller["limits"]["max_instructions"].is_number())
+        {
+            return Err(Error::UnsupportedControllerReport(
+                "checking a controller-wide max_instructions limit is not supported",
+            ));
+        }
+        return lowered.check_configured_limits();
+    };
+
+    let programs = lowered.programs();
+    let mut report = ConfiguredControllerLimitReport::default();
+    for (index, program) in programs.iter().enumerate() {
+        let diagnosed = program.check_limits(limits)?;
+        let count = diagnosed.violations.len() as u64;
+        report.add(
+            diagnosed.violations,
+            count,
+            (programs.len() > 1).then_some(index),
+        );
+    }
+    Ok(report)
+}
 
 pub(crate) fn nonnegative_count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| {

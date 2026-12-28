@@ -4,7 +4,9 @@
 use cudaq_pulse::{
     Argument, BuildResult, CompileError, CompileOptions, ControllerLimits, Error, ErrorCode,
     ErrorKind, LoopMode, Param, Schedule, Scheduled, Target, compile,
-    controller::WaveformMemoryScope, kernel, system::QuantumSystem,
+    controller::{WaveformMemoryScope, check},
+    kernel,
+    system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +37,9 @@ fn explicit_waveform_memory_checks_match_python() {
         .lower(&[])
         .unwrap();
     assert_eq!(program.flat_usage().unwrap().violation_count(), 0);
+    let default = check(&program, None).unwrap();
+    assert!(default.violations.is_empty());
+    assert_eq!(default.violation_count, 0);
 
     for (name, case) in fixture["cases"].as_object().unwrap() {
         let scope = serde_json::from_value(case["scope"].clone()).unwrap();
@@ -47,6 +52,13 @@ fn explicit_waveform_memory_checks_match_python() {
         assert_eq!(json!(report.violations), case["violations"], "{name}");
         assert!(report.unresolved.is_empty(), "{name}");
         assert!(!report.needs_summary, "{name}");
+        let explicit = check(&program, Some(&limits)).unwrap();
+        assert_eq!(explicit.violations, report.violations, "{name}");
+        assert_eq!(
+            explicit.violation_count,
+            report.violations.len() as u64,
+            "{name}"
+        );
     }
 }
 

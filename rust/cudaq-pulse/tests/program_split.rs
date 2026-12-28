@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, LoadOptions, LoopMode, Param, Target,
+    Argument, BuildResult, CompileOptions, ControllerLimits, Error, LoadOptions, LoopMode, Param,
+    Target,
     backends::{Backend, BackendError, FlatProgram},
     compile,
     compiler::ShotTimingOptions,
-    controller::{Shot, ShotOptions, ShotTones},
+    controller::{Shot, ShotOptions, ShotTones, check},
     export::ExportOptions,
     kernel, load,
     system::QuantumSystem,
@@ -38,6 +39,8 @@ struct PythonSummaryProgram {
 struct PythonChecks {
     split: Vec<String>,
     whole: Vec<String>,
+    split_with_stricter_memory: Vec<String>,
+    split_with_looser_memory: Vec<String>,
 }
 
 fn python_reference() -> PythonSplit {
@@ -195,9 +198,24 @@ fn undersized_line_splits_on_legal_round_boundaries() {
         .lower(&[])
         .unwrap();
     assert_eq!(result.program_starts(), expected.starts);
-    let checked = result.check_configured_limits().unwrap();
+    let checked = check(&result, None).unwrap();
     assert_eq!(checked.violations, expected.checks.split);
     assert_eq!(checked.violation_count, 0);
+    for (samples, expected) in [
+        (7, expected.checks.split_with_stricter_memory),
+        (8, expected.checks.split_with_looser_memory),
+    ] {
+        let checked = check(
+            &result,
+            Some(&ControllerLimits {
+                waveform_samples: Some(samples),
+                ..ControllerLimits::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(checked.violation_count, expected.len() as u64);
+        assert_eq!(checked.violations, expected);
+    }
 
     let whole = compile(
         &kernel,
@@ -209,7 +227,7 @@ fn undersized_line_splits_on_legal_round_boundaries() {
     .unwrap()
     .lower(&[])
     .unwrap();
-    let checked = whole.check_configured_limits().unwrap();
+    let checked = check(&whole, None).unwrap();
     assert_eq!(checked.violations, expected.checks.whole);
     assert_eq!(checked.violation_count, 1);
     assert_eq!(whole.program_starts(), [0]);
@@ -220,6 +238,31 @@ fn undersized_line_splits_on_legal_round_boundaries() {
         .flat_map(|(piece, &start)| plays(piece, &target, start))
         .collect::<Vec<_>>();
     assert_eq!(stitched, plays(&result, &target, 0));
+}
+
+#[test]
+fn configured_check_refuses_unsupported_controller_wide_instruction_budget() {
+    let target = target_with_budget(4, 3, &["play", "wait", "sync"]);
+    let mut source: Value = serde_json::from_str(&target.canonical_json()).unwrap();
+    source["control_system"]["controllers"][0]["limits"]["max_instructions"] = json!(1);
+    let target = Target::from_json(source.to_string()).unwrap();
+    let program = compile(
+        &rounds(&target).unwrap(),
+        &CompileOptions {
+            check_program_limits: false,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let result = check(&program, None);
+    assert!(
+        matches!(result, Err(Error::UnsupportedControllerReport(message))
+        if message.contains("max_instructions"))
+    );
+    let overridden = check(&program, Some(&ControllerLimits::default())).unwrap();
+    assert_eq!(overridden.violation_count, 0);
 }
 
 #[test]
