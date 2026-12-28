@@ -106,6 +106,119 @@ fn named_moves_resolve_sites_and_check_duration_rules() {
 }
 
 #[test]
+fn measured_moves_join_sites_and_check_each_reachable_path() {
+    use cudaq_pulse::{Duration, SiteKind};
+
+    #[kernel]
+    fn refill(split: bool, cycles: Option<i64>) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let readout_atom = qudit(2)?;
+        let mut mover = get_move_line(None)?;
+        let mut camera = readout_line(&readout_atom)?;
+        let exposure = square(400, 0.1)?;
+        let result = readout(&mut camera, exposure)?;
+        sync(&mut camera, &mut mover)?;
+        if result {
+            move_to(&mut mover, &[atom], &[16], None)?;
+        }
+        if split {
+            if result {
+                move_to(&mut mover, &[atom], &[20], cycles.map(Duration::from))?;
+            } else {
+                let refill_site = 20;
+                move_to(
+                    &mut mover,
+                    &[atom],
+                    &[refill_site],
+                    cycles.map(Duration::from),
+                )?;
+            }
+        } else {
+            move_to(&mut mover, &[atom], &[20], cycles.map(Duration::from))?;
+        }
+        move_to(&mut mover, &[atom], &[16], None)
+    }
+
+    // Matches the sites and timing rule in Python's tests/test_moves.py.
+    let mut data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/rust/targets/neutral_atom_control_electronics.json"
+    ))
+    .unwrap();
+    let sites: Vec<_> = [0.0, 40.0]
+        .into_iter()
+        .flat_map(|y| (0..16).map(move |i| [6.0 * f64::from(i), y]))
+        .collect();
+    data["sites"] = serde_json::json!(sites);
+    let mut target = Target::from_json(data.to_string()).unwrap();
+    target
+        .set_move_sites((0..4).map(|index| (index, index)))
+        .unwrap();
+    target
+        .set_move_rule(None, |positions, at, moving| {
+            let source = &positions[at[&0] as usize];
+            let end = &positions[moving[&0] as usize];
+            Ok(1_000.0 * (source[0] - end[0]).hypot(source[1] - end[1]))
+        })
+        .unwrap();
+
+    assert!(matches!(
+        refill(&target, false, Some(30_000)),
+        Err(cudaq_pulse::BuildError::Native(
+            cudaq_pulse::Error::ControllerLimit { .. }
+        ))
+    ));
+    for (split, expected) in [
+        (
+            false,
+            vec![
+                (Some(0), 16, 40_000),
+                (None, 20, 46_648),
+                (Some(20), 16, 24_000),
+            ],
+        ),
+        (
+            true,
+            vec![
+                (Some(0), 16, 40_000),
+                (Some(16), 20, 24_000),
+                (Some(0), 20, 46_648),
+                (Some(20), 16, 24_000),
+            ],
+        ),
+    ] {
+        let kernel = refill(&target, split, None).unwrap();
+        let program = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        let moves: Vec<_> = program
+            .backend_tree()
+            .unwrap()
+            .sites
+            .sites
+            .into_iter()
+            .filter_map(|site| {
+                if let SiteKind::Move {
+                    from_sites,
+                    to_sites,
+                    ..
+                } = site.kind
+                {
+                    Some((
+                        from_sites[0],
+                        to_sites[0].unwrap(),
+                        site.duration_cycles.unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(moves, expected);
+    }
+}
+
+#[test]
 fn duplicate_runtime_qudits_match_python() {
     #[kernel]
     fn pair() -> BuildResult<()> {
