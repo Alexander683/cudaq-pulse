@@ -87,6 +87,7 @@ pub struct DetailWait {
     #[doc = include_str!("../python_links/DetailWait/duration_cycles.md")]
     pub duration_cycles: Option<i64>,
     /// Iterations of enclosing loops, in outermost-first order.
+    #[doc = include_str!("../python_links/DetailWait/iteration.md")]
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
     #[doc = include_str!("../python_links/DetailWait/conditions.md")]
@@ -118,6 +119,7 @@ pub struct ToneChange {
     #[doc = include_str!("../python_links/ToneChange/phase_rad.md")]
     pub phase_rad: Option<f64>,
     /// Iterations of enclosing loops, in outermost-first order.
+    #[doc = include_str!("../python_links/ToneChange/iteration.md")]
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
     pub conditions: Vec<DetailCondition>,

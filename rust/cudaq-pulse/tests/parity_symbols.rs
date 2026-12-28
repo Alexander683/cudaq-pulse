@@ -580,6 +580,9 @@ fn parity_public_fields() {
         let _ = &record.index;
     };
     let _ = |record: &cudaq_pulse::DetailWait| {
+        let _ = &record.iteration;
+    };
+    let _ = |record: &cudaq_pulse::DetailWait| {
         let _ = &record.line;
     };
     let _ = |record: &cudaq_pulse::DetailWait| {
@@ -719,6 +722,9 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::ToneChange| {
         let _ = &record.index;
+    };
+    let _ = |record: &cudaq_pulse::ToneChange| {
+        let _ = &record.iteration;
     };
     let _ = |record: &cudaq_pulse::ToneChange| {
         let _ = &record.line;
