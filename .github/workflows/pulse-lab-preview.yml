@@ -5,7 +5,7 @@ name: Pulse Lab branch preview
 
 on:
   push:
-    branches: [pulse-lab-preview]
+    branches: [pulse-lab, pulse-lab-preview]
     paths: [pulse-lab/**, .github/workflows/pulse-lab-preview.yml]
 
 permissions:
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   browser-lab:
-    if: github.ref == 'refs/heads/pulse-lab-preview'
+    if: github.ref == 'refs/heads/pulse-lab' || github.ref == 'refs/heads/pulse-lab-preview'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
@@ -121,7 +121,7 @@ jobs:
           if-no-files-found: error
 
   stock-qec:
-    if: github.ref == 'refs/heads/pulse-lab-preview'
+    if: github.ref == 'refs/heads/pulse-lab' || github.ref == 'refs/heads/pulse-lab-preview'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

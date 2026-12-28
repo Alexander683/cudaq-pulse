@@ -10,8 +10,9 @@ import { toast } from "./toast";
  */
 export interface HistoryEntry {
   label: string;
-  undo: () => void;
-  redo: () => void;
+  /** Returning false leaves an entry on its current stack. */
+  undo: () => boolean | void;
+  redo: () => boolean | void;
   /** Entries with the same key pushed within the merge window collapse into one step. */
   mergeKey?: string;
 }
@@ -47,20 +48,18 @@ export const history = {
   },
   undo() {
     const entry = past[past.length - 1];
-    if (!entry) return false;
+    if (!entry || entry.undo() === false) return false;
     past = past.slice(0, -1);
     future = [...future, entry];
-    entry.undo();
     publish();
     toast({ message: `Undid ${entry.label}`, action: { label: "Redo", run: () => history.redo() } });
     return true;
   },
   redo() {
     const entry = future[future.length - 1];
-    if (!entry) return false;
+    if (!entry || entry.redo() === false) return false;
     future = future.slice(0, -1);
     past = [...past, { ...entry, at: 0 }];
-    entry.redo();
     publish();
     toast({ message: `Redid ${entry.label}` });
     return true;
@@ -85,7 +84,7 @@ export function useHistory() {
  * Record a state transition and apply it. `apply` receives the value to install, so undo and redo
  * reuse the same setter the component already has.
  */
-export function recordChange<T>(label: string, before: T, after: T, apply: (value: T) => void, mergeKey?: string) {
+export function recordChange<T>(label: string, before: T, after: T, apply: (value: T) => boolean | void, mergeKey?: string) {
   history.push({ label, mergeKey, undo: () => apply(before), redo: () => apply(after) });
   apply(after);
 }

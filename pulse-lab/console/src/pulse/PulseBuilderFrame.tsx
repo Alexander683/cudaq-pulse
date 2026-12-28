@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { history, recordChange } from "../design/history";
 import { useExperimentStore } from "../stores/experimentStore";
 import { rpc, scopedUrl } from "./rpc";
 import { browserRuntime } from "./runtimeMode";
@@ -21,6 +22,9 @@ function builderUrl() {
 }
 
 type Draft = { path: string; text: string; language: string };
+type GraphDraft = { path: string; program: string; selected: string | null; scope: string };
+type GraphHistoryRequest = { session: string } & ({ action: "reset" | "undo" | "redo" } |
+  { action: "record"; before: GraphDraft; after: GraphDraft });
 type SavedGraph = { path: string; revision: string };
 export type SourceRegistration = {
   path: string;
@@ -43,6 +47,7 @@ interface PulseBuilderFrameProps {
 
 export default function PulseBuilderFrame({ contextReady, source, recipe, onDraft, onCompiled, onSaved, onRegister }: PulseBuilderFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const historyPrefix = `pulse-builder:${useId()}:`;
   const callbacks = useRef({ onDraft, onCompiled, onSaved, onRegister });
   callbacks.current = { onDraft, onCompiled, onSaved, onRegister };
   const navigate = useNavigate();
@@ -62,6 +67,46 @@ export default function PulseBuilderFrame({ contextReady, source, recipe, onDraf
   }
 
   useEffect(syncFrame, [contextReady, source, recipe, theme, fontScale, snapshot, operation, point, location.pathname]);
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    let session: string | undefined;
+    let sequence = 0;
+    function deliver(detail: object) {
+      return element?.contentWindow?.dispatchEvent(new CustomEvent("pulse-console-history", { detail, cancelable: true })) === false;
+    }
+    function publish() {
+      if (session) deliver({ action: "state", session, ...history.snapshot() });
+    }
+    function receive(event: Event) {
+      const request = (event as CustomEvent<GraphHistoryRequest>).detail;
+      if (typeof request?.session !== "string") return;
+      if (request.action === "reset") {
+        session = request.session;
+        history.clear(historyPrefix);
+      } else if (request.session === session) {
+        if (request.action === "record") {
+          if (typeof request.before?.program !== "string" || typeof request.after?.program !== "string" ||
+              typeof request.before.path !== "string" || typeof request.after.path !== "string") return;
+          let alreadyApplied = true;
+          recordChange("pulse graph edit", request.before, request.after, draft => {
+            if (alreadyApplied) { alreadyApplied = false; return; }
+            return request.session === session && !element?.inert && deliver({ action: "apply", session, draft });
+          }, `${historyPrefix}${++sequence}`);
+        } else if ((request.action === "undo" || request.action === "redo") && history[request.action]()) {
+          event.preventDefault();
+        }
+      }
+    }
+    element.addEventListener("pulse-builder-history", receive);
+    const unsubscribe = history.subscribe(publish);
+    return () => {
+      element.removeEventListener("pulse-builder-history", receive);
+      unsubscribe();
+      history.clear(historyPrefix);
+    };
+  }, [historyPrefix]);
+
   useEffect(() => {
     function receive(event: MessageEvent) {
       const target = frame.current?.contentWindow;

@@ -92,6 +92,15 @@ function status(message, error = false) {
 }
 
 const root = document.getElementById("visual-view");
+const historyHost = window.frameElement;
+
+// The frame shares the Console origin. Replay must finish before the global history moves the entry.
+function requestHistory(action, session, detail = {}) {
+  return historyHost?.dispatchEvent(new CustomEvent("pulse-builder-history", {
+    detail: {action, session, ...detail}, cancelable: true,
+  })) === false;
+}
+
 const builder = installVisualEditor(root, {
   rpc, status, refresh, files: () => files, recipes: () => recipes, activeProgram: () => active,
   languages: browserRuntime ? ["mlir"] : undefined,
@@ -114,6 +123,16 @@ const builder = installVisualEditor(root, {
   onUseSource: useDraft,
   onCompiled: run => tell("compiled", run.id),
   onSaved: saved => tell("graph-saved", saved),
+  graphHistory: historyHost ? {
+    reset: session => requestHistory("reset", session),
+    record: (session, before, after) => requestHistory("record", session, {before, after}),
+    move: (session, offset) => requestHistory(offset < 0 ? "undo" : "redo", session),
+  } : undefined,
+});
+window.addEventListener("pulse-console-history", event => {
+  const {action, session, draft, ...history} = event.detail;
+  if (action === "state") builder.setSharedHistory(session, history);
+  else if (action === "apply" && builder.restoreSharedDraft(session, draft)) event.preventDefault();
 });
 builder.setEmbedded(true);
 let sourceRequest = 0;

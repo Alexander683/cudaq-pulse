@@ -458,7 +458,7 @@ const AppShell = () => {
           </section>
           <section className="pl-setting text-xs">
             <h2 className="pl-setting__title">Pulse Lab workspace</h2>
-            <p className={statusColor}>{connectionLabel}</p>
+            <p style={{ color: `var(--pl-${statusTone}-fg)` }}>{connectionLabel}</p>
             {workspace && <><strong className="text-sm">{workspace.name}</strong><p className="break-all font-mono text-[var(--muted)]">{workspace.root}</p></>}
             {error && <p role="alert" className="text-rose-400">{error}</p>}
             {workspace && !browserRuntime && <a href={scopedUrl("/lab")} className="pl-link-row">Open advanced workbench <Icon name="chevronRight" size={14} /></a>}

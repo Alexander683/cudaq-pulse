@@ -239,7 +239,7 @@ function choose(options, value, fallback) {
 export function installVisualEditor(root, hooks) {
   const {
     rpc, files, refresh, openSource, registerRoutine, recipes, openRun, status, activeProgram,
-    onUseSource, onCompiled, onSaved, graphRoutines, visualContext,
+    onUseSource, onCompiled, onSaved, graphRoutines, visualContext, graphHistory,
   } = hooks;
   const languages = hooks.languages ? sourceLanguages.filter(item => hooks.languages.includes(item.value)) : sourceLanguages;
   let catalog;
@@ -257,6 +257,9 @@ export function installVisualEditor(root, hooks) {
   let clearDropMarker = () => {};
   const history = [];
   let historyIndex = -1;
+  let historySession;
+  let historyStatus;
+  let currentDraft = null;
   let savedDraft = null;
   const state = {
     program: null, saved: null, draftPath: "", dirty: false, language: languages[0].value, selected: null, scope: "root",
@@ -586,37 +589,57 @@ export function installVisualEditor(root, hooks) {
   }
 
   function resetHistory() {
-    savedDraft = draft();
-    history.splice(0, history.length, savedDraft);
-    historyIndex = 0;
+    savedDraft = currentDraft = draft();
     state.dirty = false;
+    if (graphHistory) {
+      historySession = id("history");
+      historyStatus = null;
+      graphHistory.reset(historySession);
+    } else {
+      history.splice(0, history.length, savedDraft);
+      historyIndex = 0;
+    }
   }
 
   function graphChanged() {
-    state.dirty = !sameDraft(history[historyIndex], savedDraft);
+    state.dirty = !sameDraft(currentDraft, savedDraft);
     if (state.run) state.run.stale = true;
   }
 
   function dirty(redraw = true) {
     const next = draft();
-    if (!sameDraft(history[historyIndex], next)) {
-      history.splice(historyIndex + 1, history.length, next);
-      while (history.length > 2 && (history.length > maxHistoryEntries ||
-        history.reduce((length, entry) => length + entry.program.length, 0) > maxHistoryCharacters)) history.shift();
-      historyIndex = history.length - 1;
+    if (!sameDraft(currentDraft, next)) {
+      const before = currentDraft;
+      currentDraft = next;
       graphChanged();
+      if (graphHistory) graphHistory.record(historySession, before, next);
+      else {
+        history.splice(historyIndex + 1, history.length, next);
+        while (history.length > 2 && (history.length > maxHistoryEntries ||
+          history.reduce((length, entry) => length + entry.program.length, 0) > maxHistoryCharacters)) history.shift();
+        historyIndex = history.length - 1;
+      }
     }
     if (redraw) render();
     else renderTop();
   }
 
   function restoreDraft(offset) {
+    if (state.snapshot || phase || dialog.open) return false;
+    if (graphHistory) return graphHistory.move(historySession, offset);
     const next = history[historyIndex + offset];
-    if (!next || state.snapshot || phase || dialog.open) return false;
+    if (!next) return false;
+    historyIndex += offset;
+    applyDraft(next);
+    report(offset < 0 ? "Undid graph edit." : "Redid graph edit.");
+    return true;
+  }
+
+  function applyDraft(next) {
     const focused = document.activeElement;
     const timing = focused?.dataset.timingControl;
-    history[historyIndex] = {...history[historyIndex], selected: state.selected, scope: state.gridScope};
-    historyIndex += offset;
+    Object.assign(currentDraft, {selected: state.selected, scope: state.gridScope});
+    currentDraft = next;
     state.program = JSON.parse(next.program);
     state.draftPath = next.path;
     const selected = selectedOperation() ?? enumerateOperations().find(item => item.op.id === next.selected);
@@ -625,7 +648,6 @@ export function installVisualEditor(root, hooks) {
     state.scope = scopeDetails(state.scope).key;
     state.placing = null;
     graphChanged();
-    report(offset < 0 ? "Undid graph edit." : "Redid graph edit.");
     render();
     if (focused === undo || focused === redo) {
       (focused.disabled ? (focused === undo ? redo : undo) : focused).focus({preventScroll: true});
@@ -638,6 +660,20 @@ export function installVisualEditor(root, hooks) {
       else lanes.querySelector(".visual-add-operation:not(:disabled)")?.focus({preventScroll: true});
     }
     return true;
+  }
+
+  function restoreSharedDraft(session, next) {
+    return Boolean(graphHistory && session === historySession && next && !state.snapshot && !phase && !dialog.open && applyDraft(next));
+  }
+
+  function setSharedHistory(session, next) {
+    if (session !== historySession) return;
+    const focused = document.activeElement;
+    historyStatus = next;
+    renderTop();
+    if ((focused === undo || focused === redo) && focused.disabled) {
+      (focused === undo ? redo : undo).focus({preventScroll: true});
+    }
   }
 
   function focusSelected() {
@@ -800,8 +836,12 @@ export function installVisualEditor(root, hooks) {
     create.disabled = Boolean(phase);
     preview.disabled = Boolean(phase);
     changeLanguage.disabled = Boolean(phase);
-    undo.disabled = Boolean(phase) || historyIndex <= 0;
-    redo.disabled = Boolean(phase) || historyIndex >= history.length - 1;
+    undo.disabled = Boolean(phase) || (graphHistory ? !historyStatus?.canUndo : historyIndex <= 0);
+    redo.disabled = Boolean(phase) || (graphHistory ? !historyStatus?.canRedo : historyIndex >= history.length - 1);
+    if (graphHistory) {
+      undo.title = historyStatus?.undoLabel ? `Undo ${historyStatus.undoLabel}` : "Undo";
+      redo.title = historyStatus?.redoLabel ? `Redo ${historyStatus.redoLabel}` : "Redo";
+    }
     actions.replaceChildren(create, changeLanguage, save, preview);
     if (!state.snapshot && graphRoutines?.() && state.saved) {
       const register = control("Register graph", () => registerRoutine(state.saved.path, {
@@ -2765,8 +2805,8 @@ export function installVisualEditor(root, hooks) {
     state.saved = saved;
     savedDraft = {...before, path: saved.path || path};
     if (state.draftPath === before.path) state.draftPath = savedDraft.path;
-    history[historyIndex] = draft();
-    state.dirty = !sameDraft(history[historyIndex], savedDraft);
+    Object.assign(currentDraft, draft());
+    state.dirty = !sameDraft(currentDraft, savedDraft);
     report("Saved " + path + ".");
     await refresh();
     renderTop();
@@ -3050,7 +3090,8 @@ export function installVisualEditor(root, hooks) {
     }
   }
 
-  return {present, open, detectChanges, setEmbedded, get path() { return state.saved?.path; }, get dirty() { return state.dirty; },
+  return {present, open, detectChanges, setEmbedded, setSharedHistory, restoreSharedDraft,
+    get path() { return state.saved?.path; }, get dirty() { return state.dirty; },
     get snapshot() { return state.snapshot; },
     save() { if (profiles && state.program && state.dirty) perform("Saving program…", saveProgram); }};
 }

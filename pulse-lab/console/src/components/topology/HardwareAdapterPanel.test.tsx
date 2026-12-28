@@ -30,13 +30,13 @@ it("captures a selected project's Python script in the saved adapter configurati
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <HardwareAdapterPanel workspace={workspace} experiment={experiment} />
   </MemoryRouter>);
-  fireEvent.click(screen.getByRole("button", { name: "+ Add adapter" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add adapter" }));
   const picker = await screen.findByRole("combobox", { name: "Workspace Python script" });
   expect(screen.queryByRole("option", { name: "kernels/rust.rs" })).not.toBeInTheDocument();
   fireEvent.change(picker, { target: { value: script } });
   fireEvent.change(screen.getByRole("textbox", { name: "Adapter name" }), { target: { value: "mock" } });
   fireEvent.change(screen.getByRole("textbox", { name: /Additional workspace files/ }), { target: { value: "instrument mock/helper.py" } });
-  fireEvent.click(screen.getByRole("button", { name: "+ Argument" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add argument" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Argument 1" }), { target: { value: "--offline" } });
   const useScript = screen.getByRole("button", { name: "Use script and capture file" });
   fireEvent.click(useScript);
@@ -72,7 +72,7 @@ it("creates an editable Python adapter before registering it", async () => {
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <HardwareAdapterPanel workspace={workspace} experiment={experiment} />
   </MemoryRouter>);
-  fireEvent.click(screen.getByRole("button", { name: "+ Add adapter" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add adapter" }));
   const name = await screen.findByRole("textbox", { name: "Adapter name" });
   const create = screen.getByRole("button", { name: "Create Python adapter script" });
   expect(create).toBeDisabled();
