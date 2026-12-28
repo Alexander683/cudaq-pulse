@@ -10,7 +10,7 @@ use std::{
 use super::{Frequency, Problem, QuantumSystem, Register, SystemError};
 use crate::{
     Argument, BuildError, BuildResult, CompileError, CompileOptions, CompiledKernel, Gate,
-    GateCalibration, Kernel, Scheduled, Target, compile,
+    GateCalibration, Kernel, Scheduled, Target, compile, formatting::PythonString,
 };
 
 /// A fixed physical carrier together with the quantum system that defines it.
@@ -177,11 +177,23 @@ impl RegisterCompileError {
 impl fmt::Display for RegisterCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoQudits => f.write_str("target inference needs at least one qudit handle"),
+            Self::NoQudits => f.write_str(
+                "Register::from_qudits() needs at least one qudit handle to infer a quantum \
+                 system: pass handles of a quantum system, or compile the kernel with an explicit target",
+            ),
+            Self::MixedSystems { expected, found } if expected == found => write!(
+                f,
+                "Register::from_qudits() got qudits of two different quantum systems, both named {}; \
+                 pass handles of one quantum system",
+                PythonString(expected)
+            ),
             Self::MixedSystems { expected, found } => {
                 write!(
                     f,
-                    "the selected qudits come from quantum systems {expected:?} and {found:?}"
+                    "Register::from_qudits() got qudits of two different quantum systems, named {} and {}; \
+                     pass handles of one quantum system",
+                    PythonString(expected),
+                    PythonString(found)
                 )
             }
             Self::Target(error) => {

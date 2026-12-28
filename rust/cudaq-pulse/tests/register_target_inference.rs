@@ -121,9 +121,12 @@ fn register_target_problem_metadata_matches_python() {
     assert!(matches!(error, RegisterCompileError::NoQudits));
     assert_eq!(expected["kind"], "NoQuantumSystemError");
     assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert!(error.problems().is_empty());
+    assert_eq!(expected["problems"], json!([]));
     assert_eq!(
-        error.problems().len(),
-        expected["problems"].as_array().unwrap().len()
+        error.to_string(),
+        "Register::from_qudits() needs at least one qudit handle to infer a quantum \
+         system: pass handles of a quantum system, or compile the kernel with an explicit target"
     );
 
     let system = QuantumSystem::from_spec("transmon_surface17").unwrap();
@@ -139,12 +142,83 @@ fn register_target_problem_metadata_matches_python() {
         panic!("a register must have one quantum system");
     };
     let expected = &oracle["inferred_system_mismatch"];
-    assert!(matches!(error, RegisterCompileError::MixedSystems { .. }));
+    let RegisterCompileError::MixedSystems {
+        expected: first,
+        found: second,
+    } = &error
+    else {
+        panic!("expected one mixed-system diagnostic");
+    };
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        (system.name(), other.name())
+    );
     assert_eq!(expected["kind"], "QuantumSystemMismatchError");
     assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert!(error.problems().is_empty());
+    assert_eq!(expected["problems"], json!([]));
     assert_eq!(
-        error.problems().len(),
-        expected["problems"].as_array().unwrap().len()
+        error.to_string(),
+        "Register::from_qudits() got qudits of two different quantum systems, both named \
+         'transmon_surface17'; pass handles of one quantum system"
+    );
+
+    #[kernel]
+    fn with_foreign_handle<'host>(handle: QuditHandle<'host>) -> BuildResult<()> {
+        let qudit = bound_qudit(handle)?;
+        let mut output = drive_line(&qudit)?;
+        drive(&mut output, square(40, 0.2)?)
+    }
+
+    let expected = &oracle["bound_system_mismatch"];
+    let register = Register::from_qudits([system.qudit_handle(0).unwrap()]).unwrap();
+    let handle = other.qudit_handle(0).unwrap();
+    let error = register
+        .compile(
+            |target| with_foreign_handle(target, handle),
+            &CompileOptions::default(),
+        )
+        .unwrap_err();
+    let RegisterCompileError::Record(build) = &error else {
+        panic!("expected an incompatible qudit handle during recording");
+    };
+    let BuildError::QuantumSystemMismatch {
+        system: name,
+        carrier,
+        ..
+    } = build
+    else {
+        panic!("expected a quantum system mismatch from the bound qudit");
+    };
+    assert_eq!(expected["kind"], "QuantumSystemMismatchError");
+    assert_eq!(name, handle.system().name());
+    assert_eq!(*carrier, handle.carrier());
+    assert!(
+        expected["exact_message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("qudit {carrier} of {name}"))
+    );
+    assert!(build.error_code().is_none());
+    assert!(expected["code"].is_null());
+    assert!(error.problems().is_empty());
+    assert_eq!(expected["problems"], json!([]));
+    assert_eq!(
+        build.to_string(),
+        "qudit 2 of transmon_surface17 differs from the kernel's compile target: \
+         take the handle from the quantum system the kernel was compiled for"
+    );
+    let location = error.location().unwrap();
+    assert!(expected["location"].is_object());
+    assert_eq!(build.location(), Some(location));
+    assert_eq!(location.file(), file!());
+    assert_eq!(
+        include_str!("register_target_inference.rs")
+            .lines()
+            .nth(usize::try_from(location.line() - 1).unwrap())
+            .unwrap()
+            .trim(),
+        "let qudit = bound_qudit(handle)?;"
     );
 
     let assertion_line = line!() + 3;
@@ -152,7 +226,6 @@ fn register_target_problem_metadata_matches_python() {
     fn asserted(rounds: i64) {
         assert!(rounds > 0, "need a positive round count");
     }
-    let register = Register::from_qudits([system.qudit_handle(0).unwrap()]).unwrap();
     let error = register
         .compile(|target| asserted(target, 0), &CompileOptions::default())
         .unwrap_err();

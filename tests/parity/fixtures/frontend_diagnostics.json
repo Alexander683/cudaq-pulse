@@ -223,14 +223,25 @@
   "inferred_system_missing": {
     "kind": "NoQuantumSystemError",
     "code": null,
-    "message": "was called without qudit handles and reads none from its globals or closures",
+    "exact_message": "with_no_handles() was called without qudit handles and reads none from its globals or closures, so it has no quantum system: pass handles of a quantum system (qs.qudits[i]), read them in the kernel from a global or closure, or compile it for one with cudaq_pulse.compile(k, quantum_system=qs)",
     "location": null,
     "problems": []
   },
   "inferred_system_mismatch": {
     "kind": "QuantumSystemMismatchError",
     "code": null,
+    "exact_message": "with_two_systems() got qudits of two different quantum systems, both named 'transmon_surface17': one with layout 0..16, the other with layout 0..2; pass handles of one quantum system",
     "location": null,
+    "problems": []
+  },
+  "bound_system_mismatch": {
+    "kind": "QuantumSystemMismatchError",
+    "code": null,
+    "exact_message": "get_drive_line(): argument 1 is qudit 2 of transmon_surface17, and the kernel compiles for transmon_surface17: take the handle from transmon_surface17, or pass handles of transmon_surface17 (or compile for it)",
+    "location": {
+      "path": "with_foreign_handle",
+      "source": "drive(get_drive_line(handle), square(40, 0.2))"
+    },
     "problems": []
   },
   "no_process_system": {

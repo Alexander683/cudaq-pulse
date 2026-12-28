@@ -270,6 +270,17 @@ def inferred_system_mismatch(system):
     with_two_systems.lower(system.qudits[0], other.qudits[0])
 
 
+def bound_system_mismatch(system):
+    other = pulse.quantum_system(system.name, layout=[2, 0, 1])
+    handle = other.qudits[0]
+
+    @pulse.kernel
+    def with_foreign_handle():
+        drive(get_drive_line(handle), square(40, 0.2))
+
+    pulse.compile(with_foreign_handle, quantum_system=system).lower()
+
+
 def unknown_system_name(system):
     pulse.quantum_system("transmon_17")
 
@@ -371,6 +382,7 @@ def test_dressed_layout_warning_matches_python():
         system_data_type,
         inferred_system_missing,
         inferred_system_mismatch,
+        bound_system_mismatch,
         unknown_system_name,
         record_negative_duration,
         record_empty_envelope,

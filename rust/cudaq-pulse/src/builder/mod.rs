@@ -136,6 +136,8 @@ pub enum BuildError {
         system: String,
         /// The fixed physical carrier.
         carrier: i64,
+        /// Source location of the handle binding.
+        location: &'static SourceLocation<'static>,
     },
     /// A handle belongs to a different kernel recording.
     WrongBuilder,
@@ -189,10 +191,13 @@ impl fmt::Display for BuildError {
                 expected.element_name(),
                 expected.descriptor(),
             ),
-            Self::QuantumSystemMismatch { system, carrier } => {
+            Self::QuantumSystemMismatch {
+                system, carrier, ..
+            } => {
                 write!(
                     f,
-                    "qudit {carrier} of {system} differs from the kernel's compile target"
+                    "qudit {carrier} of {system} differs from the kernel's compile target: \
+                     take the handle from the quantum system the kernel was compiled for"
                 )
             }
             Self::WrongBuilder => f.write_str("this value comes from another kernel builder"),
@@ -216,12 +221,12 @@ impl fmt::Display for BuildError {
 impl std::error::Error for BuildError {}
 
 impl BuildError {
-    /// Source location of an assertion or exceeded trace budget.
+    /// Source location of an assertion, incompatible handle binding, or exceeded trace budget.
     pub const fn location(&self) -> Option<&'static SourceLocation<'static>> {
         match self {
-            Self::AssertionFailed { location, .. } | Self::TraceLimitExceeded { location, .. } => {
-                Some(*location)
-            }
+            Self::AssertionFailed { location, .. }
+            | Self::QuantumSystemMismatch { location, .. }
+            | Self::TraceLimitExceeded { location, .. } => Some(*location),
             _ => None,
         }
     }
@@ -720,6 +725,7 @@ impl<'a> KernelBuilder<'a> {
             return Err(BuildError::QuantumSystemMismatch {
                 system: qudit.system().name().into(),
                 carrier: qudit.carrier(),
+                location: SourceLocation::caller(),
             });
         }
         self.qudit(qudit.carrier())
