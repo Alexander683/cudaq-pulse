@@ -163,6 +163,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol156;
 
 #[test]
 fn parity_value_symbols() {
+    let _ = cudaq_pulse::ClassicalType::Bits;
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::CompileError::location;
     let _ = cudaq_pulse::Detail::controller_lines;
@@ -1733,6 +1734,14 @@ fn parity_operation_23() {
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
 fn parity_operation_24() {
+    let function = cudaq_pulse::ClassicalFunction::new("oracle", 100.0);
+    submit_classical(&function, &[])?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_25() {
     let qubit = qudit(0)?;
     let mut control = drive_line(&qubit)?;
     let mut acquisition = readout_line(&qubit)?;
@@ -1742,14 +1751,14 @@ fn parity_operation_24() {
 #[cfg(feature = "macros")]
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
-fn parity_operation_25() {
+fn parity_operation_26() {
     tanh_ramp(40, 0.25, 8.0)?;
 }
 
 #[cfg(feature = "macros")]
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
-fn parity_operation_26() {
+fn parity_operation_27() {
     let mut line = drive_line(&qudit(0)?)?;
     wait(&mut line, 40)?;
 }
@@ -1757,34 +1766,44 @@ fn parity_operation_26() {
 #[cfg(feature = "macros")]
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
-fn parity_operation_27() {
-    wf_add(square(40, 0.25)?, square(40, 0.125)?)?;
-}
-
-#[cfg(feature = "macros")]
-#[cudaq_pulse::kernel]
-#[allow(dead_code)]
 fn parity_operation_28() {
-    wf_mul(square(40, 0.25)?, square(40, 0.125)?)?;
+    let mut function = cudaq_pulse::ClassicalFunction::new("oracle", 100.0);
+    function.results = vec![cudaq_pulse::ClassicalType::Bits(1)];
+    let mut call = submit_classical(&function, &[])?;
+    wait_classical(&mut call, Some(60.0))?;
 }
 
 #[cfg(feature = "macros")]
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
 fn parity_operation_29() {
-    wf_neg(square(40, 0.25)?)?;
+    wf_add(square(40, 0.25)?, square(40, 0.125)?)?;
 }
 
 #[cfg(feature = "macros")]
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
 fn parity_operation_30() {
-    wf_scale(square(40, 0.25)?, 0.5)?;
+    wf_mul(square(40, 0.25)?, square(40, 0.125)?)?;
 }
 
 #[cfg(feature = "macros")]
 #[cudaq_pulse::kernel]
 #[allow(dead_code)]
 fn parity_operation_31() {
+    wf_neg(square(40, 0.25)?)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_32() {
+    wf_scale(square(40, 0.25)?, 0.5)?;
+}
+
+#[cfg(feature = "macros")]
+#[cudaq_pulse::kernel]
+#[allow(dead_code)]
+fn parity_operation_33() {
     wf_sub(square(40, 0.25)?, square(40, 0.125)?)?;
 }

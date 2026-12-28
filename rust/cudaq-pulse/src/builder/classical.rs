@@ -14,6 +14,7 @@ use crate::packed_schema as packed;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClassicalType {
     /// Fixed number of bits, packed on the wire.
+    #[doc = include_str!("../python_links/ClassicalType/Bits.md")]
     Bits(usize),
     /// Fixed number of measured levels, with one unsigned byte per level.
     Levels(usize),
