@@ -249,6 +249,12 @@ counted_functions! {
         definition: *const cqp_load_definition,
         clock_ghz: f64,
     ) -> cqp_status;
+    pub fn cqp_calibration_definition_signature(
+        definition: *const cqp_load_definition,
+        lines: *const cqp_load_qudit_lines,
+        line_count: usize,
+        out: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_module_held_calls(source: cqp_module, out: *mut cqp_held_call_table) -> cqp_status;
     pub fn cqp_module_classical_declarations(
         source: cqp_module,

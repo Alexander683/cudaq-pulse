@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-# CQP_ABI_MINOR = 48
+# CQP_ABI_MINOR = 49
 cqp_abi_version
 cqp_buffer_free
 cqp_build_stamp
+cqp_calibration_definition_signature
 cqp_check_calibration_definition
 cqp_classical_schema_build
 cqp_context_acquire

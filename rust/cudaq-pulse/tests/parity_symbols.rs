@@ -494,6 +494,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::QuantumSystem::drive_amplitude_scale;
     let _ = cudaq_pulse::system::QuantumSystem::frequency_frame;
     let _ = cudaq_pulse::system::QuantumSystem::from_dict;
+    let _ = cudaq_pulse::system::QuantumSystem::gate;
     let _: fn(std::path::PathBuf) -> _ = cudaq_pulse::system::QuantumSystem::load;
     let _ = cudaq_pulse::system::QuantumSystem::mlir_definitions;
     let _ = cudaq_pulse::system::QuantumSystem::model;

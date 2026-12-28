@@ -13,6 +13,51 @@ use cudaq_pulse::{
 const TARGET: &str = include_str!("../../../tests/parity/targets/transmon_surface17.json");
 
 #[test]
+fn stored_calibration_gates_use_named_values_and_default_lengths()
+-> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{Expr, StoredGate, system::QuantumSystem};
+
+    #[kernel]
+    fn shot(gate: &StoredGate, values: &[(&str, Expr)]) -> BuildResult<()> {
+        let q = qudit(0)?;
+        call_gate(gate, &[q], values)?;
+        Ok(())
+    }
+
+    let mut system = QuantumSystem::from_spec("transmon_surface17")?;
+    let mut definitions = system.mlir_definitions().clone();
+    definitions.insert(
+        "x_wide".to_owned(),
+        include_str!("../../../docs/rust/targets/calibration_x_wide.mlir").to_owned(),
+    );
+    system.replace_mlir_definitions(definitions)?;
+    let target = system.target()?;
+    let gate = system.gate("x_wide")?;
+    assert_eq!(gate.to_string(), "StoredGate('x_wide')");
+    assert!(matches!(
+        system.gate("missing"),
+        Err(cudaq_pulse::Error::NotFound(_))
+    ));
+    assert!(shot(&target, &gate, &[("width", 24.into())]).is_err());
+
+    let options = CompileOptions::default();
+    for (values, expected_width) in [
+        (&[("amplitude", 0.2.into())][..], 40),
+        (&[("width", 24.into()), ("amplitude", 0.2.into())][..], 24),
+    ] {
+        let program = compile(&shot(&target, &gate, values)?, &options)?.lower(&[])?;
+        let drives = program
+            .schedule()?
+            .iter()
+            .filter(|event| matches!(&event.kind, EventKind::Timed { kind, .. } if kind == "drive"))
+            .map(|event| event.duration_cycles)
+            .collect::<Vec<_>>();
+        assert_eq!(drives, [Some(expected_width)]);
+    }
+    Ok(())
+}
+
+#[test]
 fn explicit_compiler_passes_control_pulse_fusion_like_python() {
     use cudaq_pulse::{DEFAULT_PASSES, Pass};
 

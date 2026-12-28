@@ -336,7 +336,7 @@ pub use builder::{
     Expectation, Expr, Kernel, KernelReturn, KernelRunError, LatencyMode, Line, LoopExit,
     Measurement, MoveLine, NumericType, Param, ParameterInfo, Probe, Qudit, ReadoutLine,
     ReturnSources, ReturnedSimulation, ReturningKernel, ShapeTime, ShotRecord, SiteMove,
-    SpecializationWarning, StandInCondition, Tone, UnitWarning, Waveform,
+    SpecializationWarning, StandInCondition, StoredGate, Tone, UnitWarning, Waveform,
 };
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompileReport,

@@ -3,6 +3,7 @@
 _cqp_abi_version
 _cqp_buffer_free
 _cqp_build_stamp
+_cqp_calibration_definition_signature
 _cqp_check_calibration_definition
 _cqp_classical_schema_build
 _cqp_context_acquire

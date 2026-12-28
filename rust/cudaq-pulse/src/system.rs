@@ -1302,6 +1302,12 @@ impl QuantumSystem {
         }
     }
 
+    /// Look up a calibration name to pass to the kernel's `call_gate` operation.
+    #[doc = include_str!("python_links/system/QuantumSystem/gate.md")]
+    pub fn gate(&self, name: &str) -> Result<crate::StoredGate, crate::Error> {
+        crate::StoredGate::find(name, self.name(), self.mlir_definitions())
+    }
+
     /// Replace the definitions after checking each callee.
     ///
     /// Use the compile target to serialize replacements on a registered system.

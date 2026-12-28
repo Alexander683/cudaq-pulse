@@ -7,6 +7,7 @@
     cqp_abi_version;
     cqp_buffer_free;
     cqp_build_stamp;
+    cqp_calibration_definition_signature;
     cqp_check_calibration_definition;
     cqp_classical_schema_build;
     cqp_context_acquire;
