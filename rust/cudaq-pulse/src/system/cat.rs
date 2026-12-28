@@ -5,7 +5,11 @@ use std::{collections::BTreeMap, fmt};
 
 use serde_json::{Value, json};
 
-use crate::{formatting::PythonFloat, simulation::TwoPhotonCoupling};
+use crate::{
+    Error,
+    formatting::PythonFloat,
+    simulation::{Complex64, TwoPhotonCoupling, coherent_code_vectors, fock_code_vectors},
+};
 
 use super::{Problem, ProblemKind, QuantumSystem, SystemError};
 
@@ -81,6 +85,25 @@ impl CatModel {
     #[doc = include_str!("../python_links/system/CatModel/alpha.md")]
     pub fn alpha(&self, storage: i64) -> Option<f64> {
         self.photons.get(&storage).map(|photons| photons.sqrt())
+    }
+
+    /// Return the two truncated coherent code vectors for a storage carrier.
+    /// Other carriers use the first two Fock levels.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a buffer, whose code is defined by its storage.
+    #[doc = include_str!("../python_links/system/CatModel/code_states.md")]
+    pub fn code_states(&self, qudit: i64, levels: usize) -> Result<[Vec<Complex64>; 2], Error> {
+        if let Some(&photons) = self.photons.get(&qudit) {
+            return Ok(coherent_code_vectors(levels, photons));
+        }
+        if let Some((&storage, _)) = self.cats.iter().find(|&(_, &buffer)| buffer == qudit) {
+            return Err(Error::InvalidSimulationInput(format!(
+                "qudit {qudit} is a buffer; the qubit of its cat is in the storage {storage}"
+            )));
+        }
+        Ok(fock_code_vectors(levels))
     }
 
     /// Largest register dimension simulated by a density matrix.

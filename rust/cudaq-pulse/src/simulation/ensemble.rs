@@ -711,6 +711,22 @@ pub struct SweepResult {
 }
 
 impl SweepResult {
+    /// Assemble simulation results into a sweep in row-major order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the shape is too large or its size differs from the member count.
+    pub fn from_members(members: Vec<SimulationResult>, shape: &[usize]) -> Result<Self, Error> {
+        let expected = sweep_size(shape)?;
+        if members.len() != expected {
+            return Err(invalid(format!("sweep shape requires {expected} members")));
+        }
+        Ok(Self {
+            shape: shape.to_vec(),
+            members,
+        })
+    }
+
     /// Extent of each sweep axis.
     #[doc = include_str!("../python_links/SweepResult/shape.md")]
     pub fn shape(&self) -> &[usize] {
@@ -786,14 +802,18 @@ pub(super) fn sweep_offset(shape: &[usize], index: &[usize]) -> Option<usize> {
         .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))
 }
 
+fn sweep_size(shape: &[usize]) -> Result<usize, Error> {
+    shape
+        .iter()
+        .try_fold(1usize, |size, dim| size.checked_mul(*dim))
+        .ok_or_else(|| invalid("sweep shape exceeds the supported range"))
+}
+
 pub(super) fn sweep_rows<A>(
     shape: &[usize],
     arguments: impl IntoIterator<Item = A>,
 ) -> Result<Vec<A>, Error> {
-    let expected = shape
-        .iter()
-        .try_fold(1usize, |size, dim| size.checked_mul(*dim))
-        .ok_or_else(|| invalid("sweep shape exceeds the supported range"))?;
+    let expected = sweep_size(shape)?;
     let rows: Vec<_> = arguments
         .into_iter()
         .take(expected.saturating_add(1))

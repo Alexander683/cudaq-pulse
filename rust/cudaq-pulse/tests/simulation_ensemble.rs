@@ -8,6 +8,7 @@ use cudaq_pulse::{
         BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
         SimOptions, SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
     },
+    system::QuantumSystem,
     wire::Value,
 };
 use serde::Deserialize;
@@ -684,6 +685,92 @@ fn simulation_call_records_match_python() -> Result<(), Box<dyn std::error::Erro
     let error = branch.answers_for("missing").unwrap_err();
     assert!(matches!(error, Error::NotFound(_)));
     assert_eq!(error.to_string(), case.missing);
+    Ok(())
+}
+
+#[test]
+fn code_state_qudits_and_cat_basis_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Deserialize)]
+    struct CodeStatesFixture {
+        system: serde_json::Value,
+        initial_state: Vec<[f64; 2]>,
+        projections: Vec<Projection>,
+        cat_vectors: Vec<CatVectors>,
+        cat_buffer_error: String,
+    }
+    #[derive(Deserialize)]
+    struct Projection {
+        qudit: i64,
+        density: [[f64; 2]; 4],
+        leakage: f64,
+    }
+    #[derive(Deserialize)]
+    struct CatVectors {
+        qudit: i64,
+        levels: usize,
+        vectors: [Vec<f64>; 2],
+    }
+
+    #[kernel]
+    fn wait_on_two_carriers() -> BuildResult<()> {
+        let mut first = drive_line(&qudit(0)?)?;
+        let mut second = drive_line(&qudit(2)?)?;
+        wait(&mut first, 32)?;
+        wait(&mut second, 32)
+    }
+
+    let fixture: CodeStatesFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_code_states.json"
+    ))?;
+    let system = QuantumSystem::from_dict(&fixture.system)?;
+    let target = system.target()?;
+    let program =
+        compile(&wait_on_two_carriers(&target)?, &CompileOptions::default())?.lower(&[])?;
+    let initial_state: Vec<_> = fixture
+        .initial_state
+        .into_iter()
+        .map(|[re, im]| Complex64::new(re, im))
+        .collect();
+    let result = simulate(
+        &program,
+        &SimOptions {
+            initial_state_vector: Some(&initial_state),
+            ..Default::default()
+        },
+    )?;
+    for expected in fixture.projections {
+        let actual = result.code_state(expected.qudit)?;
+        close(actual.leakage, expected.leakage);
+        for (actual, [re, im]) in actual
+            .density_matrix
+            .into_iter()
+            .flatten()
+            .zip(expected.density)
+        {
+            close(actual.real, re);
+            close(actual.imaginary, im);
+        }
+    }
+
+    let cat_system = QuantumSystem::from_dict(&serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/cat-model.json"
+    ))?)?;
+    let cat = cat_system.model().cat().unwrap();
+    for expected in fixture.cat_vectors {
+        let basis = cat.code_states(expected.qudit, expected.levels)?;
+        for (actual, expected) in basis.into_iter().zip(expected.vectors) {
+            assert_eq!(actual.len(), expected.len());
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!((actual.real - expected).abs() <= 1e-12);
+                assert_eq!(actual.imaginary, 0.0);
+            }
+        }
+    }
+    let error = cat.code_states(3, 4).unwrap_err();
+    let Error::InvalidSimulationInput(reason) = error else {
+        panic!("expected a buffer code-state error, got {error}")
+    };
+    assert_eq!(reason, fixture.cat_buffer_error);
     Ok(())
 }
 

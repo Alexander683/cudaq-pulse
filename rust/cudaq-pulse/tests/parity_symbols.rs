@@ -437,6 +437,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::CatModel::alpha;
     let _ = cudaq_pulse::system::CatModel::buffer;
     let _ = cudaq_pulse::system::CatModel::cats;
+    let _ = cudaq_pulse::system::CatModel::code_states;
     let _ = cudaq_pulse::system::CatModel::dense_up_to;
     let _ = cudaq_pulse::system::CatModel::photons;
     let _ = cudaq_pulse::system::ControlSystem::as_dict;
