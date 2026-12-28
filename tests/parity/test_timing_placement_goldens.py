@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+import cudaq_pulse as pulse
 import pytest
 
 from tests.parity import (
@@ -79,3 +80,23 @@ def test_timing_placement_fixture_matches_python(name, regenerate):
     expected = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
     actual = json.loads(json.dumps(regenerate(), allow_nan=False))
     _assert_reference(actual, expected)
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("duration", [100, 50 * pulse.ns], ids=["cycles", "time"])
+def test_round_period_accepts_cycles_and_physical_time(duration):
+    @pulse.kernel
+    def rounds(carrier):
+        line = get_drive_line(carrier)
+        for _ in range(100):
+            pulse.round_period(duration)
+            drive(line, square(40, 0.1))
+
+    expected = json.loads(Path(__file__).with_name("timing_fields.json").read_bytes())
+    system = pulse.quantum_system("transmon_surface17", layout=[0])
+    assert system.clock_ghz == 2.0
+    scheduled = pulse.compile(rounds, quantum_system=system, unroll_threshold=0).lower(
+        system.qudits[0]
+    )
+    actual = make_timing_fields_golden.timing_fields(scheduled)
+    _assert_reference(json.loads(json.dumps(actual)), expected["fixed loop"]["timing"])

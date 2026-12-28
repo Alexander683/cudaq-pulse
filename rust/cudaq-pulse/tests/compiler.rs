@@ -1041,6 +1041,50 @@ fn timing_preserves_loop_periods_and_the_initial_segment() {
 }
 
 #[test]
+fn round_period_accepts_cycles_and_physical_time() -> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::Duration;
+    use serde_json::{Value, json};
+
+    #[kernel]
+    fn rounds(period: &Duration) -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        repeat(0..100, LoopMode::Recorded, {
+            round_period((*period).clone())?;
+            drive(&mut line, square(40, 0.1)?)?;
+        })
+    }
+
+    let reference: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/timing_fields.json"))?;
+    let expected = &reference["fixed loop"]["timing"];
+    let target = Target::from_json(TARGET)?;
+    assert_eq!(target.clock_ghz(), 2.0);
+    for period in [
+        Duration::Cycles(100),
+        Duration::Time(NS.checked_scale(50.0)?),
+    ] {
+        let scheduled =
+            compile(&rounds(&target, &period)?, &CompileOptions::default())?.lower(&[])?;
+        let timing = scheduled.timing()?;
+        let loops = timing
+            .loops
+            .iter()
+            .map(|row| {
+                json!({
+                    "trips": row.trips,
+                    "period_cycles": row.period_cycles,
+                    "held_cycles": row.held_cycles,
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(json!(loops), expected["loops"]);
+        assert_eq!(json!([scheduled.duration_cycles()?]), expected["ends"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn duration_includes_rolled_motion_and_trailing_move_line_waits() {
     let target = Target::from_json(include_str!(
         "../../../tests/parity/targets/atom_array.json"
