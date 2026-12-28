@@ -50,6 +50,7 @@ pub(super) fn with_simulation_options<T>(
     let infer_model = infer_modes || system.is_some();
     let infer_thermal = infer_model && explicit.thermal_populations.is_empty();
     let model = target.simulation_interactions().filter(|_| infer_model);
+    let cat = model.and_then(|model| model.cat.as_ref());
     let infer_t1 = model.is_some() && explicit.t1_ns.is_empty();
     let infer_t2 = model.is_some() && explicit.t2_ns.is_empty();
     let mut levels = vec![0; carrier_slots];
@@ -60,9 +61,9 @@ pub(super) fn with_simulation_options<T>(
     };
     let mut t1 = infer_t1.then(|| vec![0.0; carrier_slots]);
     let mut t2 = infer_t2.then(|| vec![0.0; carrier_slots]);
-    let mut drive_scale = system
-        .filter(|_| explicit.drive_scale_rad_per_ns.is_empty())
-        .map(|_| vec![1.0; carrier_slots]);
+    let infer_drive_scale =
+        (system.is_some() || cat.is_some()) && explicit.drive_scale_rad_per_ns.is_empty();
+    let mut drive_scale = infer_drive_scale.then(|| vec![1.0; carrier_slots]);
     let mut transition_operators = Vec::new();
     for &carrier in modes {
         let defaults = target.simulation_defaults(carrier).ok_or_else(|| {
@@ -79,8 +80,13 @@ pub(super) fn with_simulation_options<T>(
         if infer_thermal {
             thermal[slot] = defaults.thermal_population;
         }
-        if let (Some(system), Some(scales)) = (system, drive_scale.as_mut()) {
-            scales[slot] = system.drive_amplitude_scale(carrier)?;
+        if let Some(scales) = &mut drive_scale {
+            scales[slot] = match system {
+                Some(system) => system.drive_amplitude_scale(carrier)?,
+                None => target
+                    .linear_drive(carrier)
+                    .map_or(1.0, |drive| drive.scale),
+            };
         }
         let has_collapse_override = explicit
             .collapse_operators
@@ -170,7 +176,6 @@ pub(super) fn with_simulation_options<T>(
         .map(|target| program.with_simulation_target(target))
         .transpose()?;
     let program = alternate_program.as_ref().unwrap_or(program);
-    let cat = model.and_then(|model| model.cat.as_ref());
     let (cat_program, two_photon) = cat
         .filter(|_| explicit.two_photon_couplings.is_empty())
         .map(|model| cat::model_couplings(program, model, modes))
