@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/gpu.h"
 
+#include "AbiSize.h"
 #include "GpuRuntime.h"
 #include "Status.h"
 
@@ -114,7 +115,8 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
                                            0};
     if (!options)
       options = &defaults;
-    if (options->size < sizeof(*options) ||
+    if (options->size < CQP_ABI_SIZE_THROUGH(cqp_gpu_runtime_options,
+                                             expected_cudensitymat_abi) ||
         options->version != CQP_GPU_RUNTIME_OPTIONS_VERSION)
       throw capi::AbiError("unsupported GPU runtime options layout");
 

@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/classical.h"
 
+#include "AbiSize.h"
 #include "ClassicalCost.h"
 #include "Status.h"
 #include "cudaq-pulse/Runtime/WireFormat.h"
@@ -154,7 +155,7 @@ void validateField(const cqp_wire_type &actual) {
 std::span<const cqp_wire_type> fieldsOf(const cqp_classical_schema *schema,
                                         uint8_t part) {
   const auto &input = require(schema, "schema");
-  if (input.size < sizeof(input) ||
+  if (input.size < CQP_ABI_SIZE_THROUGH(cqp_classical_schema, results) ||
       input.version != CQP_CLASSICAL_SCHEMA_VERSION)
     throw capi::AbiError("unsupported classical schema size or version");
   if (input.arg_count > wire::kMaxArgs ||
@@ -223,7 +224,7 @@ void borrowPayload(cqp_wire_packet &result, const void *slot, size_t slotSize,
 
 const cqp_wire_packet &packetOf(const cqp_wire_packet *packet) {
   const auto &input = require(packet, "packet");
-  if (input.size < sizeof(input))
+  if (input.size < CQP_ABI_SIZE_THROUGH(cqp_wire_packet, payload_size))
     throw capi::AbiError("cqp_wire_packet is too small");
   if (input.payload_size > UINT32_MAX)
     throw std::invalid_argument("wire payload is too large");
@@ -236,7 +237,8 @@ cqp_status cqp_evaluate_classical_cost(const cqp_classical_cost_input *input,
                                        cqp_classical_cost_metrics *out) {
   return capi::protect([&] {
     const auto &source = require(input, "input");
-    if (source.size < sizeof(source))
+    if (source.size <
+        CQP_ABI_SIZE_THROUGH(cqp_classical_cost_input, supports_loops))
       throw capi::AbiError("cqp_classical_cost_input is too small");
     if (source.has_loops > 1 || source.supports_loops > 1)
       throw std::invalid_argument("classical cost loop flags must be 0 or 1");

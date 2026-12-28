@@ -3,6 +3,7 @@
 
 #include "cudaq-pulse-c/load.h"
 
+#include "AbiSize.h"
 #include "CalibrationDefinitionsCore.h"
 #include "Contexts.h"
 #include "Handle.h"
@@ -57,8 +58,8 @@ std::string text(cqp_load_text value, const char *name) {
 }
 
 template <typename T>
-void validateOptions(const T &options, const char *name) {
-  if (options.size < sizeof(T))
+void validateOptions(const T &options, size_t minimum, const char *name) {
+  if (options.size < minimum)
     throw capi::AbiError(std::string(name) + " is too small");
   if (options.version != CQP_LOAD_OPTIONS_VERSION)
     throw capi::AbiError(std::string(name) + " has an unsupported version");
@@ -74,7 +75,8 @@ Reading readingOptions(const cqp_read_options *options) {
   Reading result;
   if (!options)
     return result;
-  validateOptions(*options, "cqp_read_options");
+  validateOptions(*options, CQP_ABI_SIZE_THROUGH(cqp_read_options, line_count),
+                  "cqp_read_options");
   result.entry = text(options->entry, "entry");
   for (const auto &definition :
        input(options->definitions, options->definition_count, "definitions"))
@@ -164,7 +166,9 @@ loader::GivenValue argument(const cqp_load_value &value) {
 }
 
 loader::LoadFunctionInputs functionOptions(const cqp_load_options &options) {
-  validateOptions(options, "cqp_load_options");
+  validateOptions(options,
+                  CQP_ABI_SIZE_THROUGH(cqp_load_options, link_id_count),
+                  "cqp_load_options");
   if (options.flags & ~CQP_LOAD_COPY_CALLED_FUNCTIONS)
     throw std::invalid_argument("load: unknown load flags");
   loader::LoadFunctionInputs result;

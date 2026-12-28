@@ -124,10 +124,22 @@ static void check_modules(void) {
   assert(first == NULL && cqp_last_error()->status == CQP_ERR_ABI);
   assert(cqp_last_error()->message != NULL);
 
+  size_t short_input = sizeof(short_input);
+  assert(cqp_module_build_packed(context, NULL, 0,
+                                 (const cqp_build_inputs *)&short_input,
+                                 &first) == CQP_ERR_ABI);
+  assert(first == NULL);
+
   inputs.schema_major = CQP_PACKED_SCHEMA_MAJOR;
   assert(cqp_module_build_packed(context, NULL, 0, &inputs, &first) == CQP_OK);
-  inputs.name = "second";
-  assert(cqp_module_build_packed(context, NULL, 0, &inputs, &second) == CQP_OK);
+  struct {
+    cqp_build_inputs inputs;
+    uint64_t extension;
+  } extended = {inputs, UINT64_MAX};
+  extended.inputs.size = sizeof(extended);
+  extended.inputs.name = "second";
+  assert(cqp_module_build_packed(context, NULL, 0, &extended.inputs, &second) ==
+         CQP_OK);
   cqp_context_release(context);
 
   struct reads left = {first, second};
