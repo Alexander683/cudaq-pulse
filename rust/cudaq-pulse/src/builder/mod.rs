@@ -65,7 +65,7 @@ pub use classical::{
 };
 use conditions::CompoundFact;
 pub use conditions::Cond;
-pub use definitions::{Definition, DefinitionLines};
+pub use definitions::{Definition, DefinitionLines, StoredGate};
 use motion::MotionState;
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
@@ -97,6 +97,9 @@ pub type BuildResult<T> = Result<T, BuildError>;
 pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// The requested named line does not reach the carrier.
+    #[doc = include_str!("../python_links/BuildError/UnknownNamedLine.md")]
+    UnknownNamedLine(String),
     /// A classical argument has a different element count than its declaration.
     ClassicalArgumentLength {
         /// Name of the compiled function.
@@ -114,6 +117,13 @@ pub enum BuildError {
     InvalidWaveform(&'static str),
     /// The kernel exceeds a supported recording or target limit.
     LimitExceeded(&'static str),
+    /// Recording attempted to write another operation after reaching its budget.
+    TraceLimitExceeded {
+        /// Maximum number of operations in the recording.
+        limit: usize,
+        /// Source location of the operation that would exceed the budget.
+        location: &'static SourceLocation<'static>,
+    },
     /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
     /// A fixed qudit's system differs from the kernel's compile target.
@@ -157,6 +167,11 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::TraceLimitExceeded { limit, .. } => write!(
+                f,
+                "the kernel traces more than {limit} operations. Increase max_traced_operations on #[kernel]"
+            ),
+            Self::UnknownNamedLine(diagnostic) => f.write_str(diagnostic),
             Self::ClassicalArgumentLength {
                 function,
                 argument,
@@ -196,10 +211,12 @@ impl fmt::Display for BuildError {
 impl std::error::Error for BuildError {}
 
 impl BuildError {
-    /// Location of the kernel assertion, when recording failed at one.
+    /// Source location of an assertion or exceeded trace budget.
     pub const fn location(&self) -> Option<&'static SourceLocation<'static>> {
         match self {
-            Self::AssertionFailed { location, .. } => Some(*location),
+            Self::AssertionFailed { location, .. } | Self::TraceLimitExceeded { location, .. } => {
+                Some(*location)
+            }
             _ => None,
         }
     }
@@ -209,7 +226,10 @@ impl BuildError {
         match self {
             Self::InvalidDuration(_) => Some(crate::ErrorCode::InvalidDuration),
             Self::InvalidWaveform(_) => Some(crate::ErrorCode::InvalidWaveform),
-            Self::LimitExceeded(_) => Some(crate::ErrorCode::LimitExceeded),
+            Self::UnknownNamedLine(_) => Some(crate::ErrorCode::ControlSystem),
+            Self::LimitExceeded(_) | Self::TraceLimitExceeded { .. } => {
+                Some(crate::ErrorCode::LimitExceeded)
+            }
             Self::Calibration(_) => Some(crate::ErrorCode::Calibration),
             Self::AssertionFailed { .. } => Some(crate::ErrorCode::KernelRaised),
             Self::Native(error) => error.error_code(),
@@ -485,6 +505,9 @@ pub struct KernelBuilder<'a> {
     next_id: i64,
     qudit_count: i64,
     op_count: usize,
+    pub(crate) max_traced_operations: usize,
+    #[cfg(feature = "macros")]
+    pub(crate) unroll_threshold: usize,
     expectation_count: usize,
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
@@ -545,6 +568,9 @@ impl<'a> KernelBuilder<'a> {
             next_id: 0,
             qudit_count: 0,
             op_count: 0,
+            max_traced_operations: 100_000_000,
+            #[cfg(feature = "macros")]
+            unroll_threshold: 8,
             expectation_count: 0,
             has_definition_calls: false,
             has_rolled_classical_calls: false,
@@ -812,7 +838,12 @@ impl<'a> KernelBuilder<'a> {
             }
             return self.record_broadcast_drive_line(members, placement, frequency_hz);
         }
-        Err(BuildError::InvalidInput(missing))
+        Err(target
+            .missing_named_line(qudit.index, LineRole::Drive, name)
+            .map_or(
+                BuildError::InvalidInput(missing),
+                BuildError::UnknownNamedLine,
+            ))
     }
 
     /// Acquire the named drive line's carrier handles in their declared order.
@@ -864,9 +895,18 @@ impl<'a> KernelBuilder<'a> {
                 target.readout_line_specification(qudit.index, Some(name))
             })
             .map_err(BuildError::InvalidInput)?
-            .ok_or(BuildError::InvalidInput(
-                "the target does not publish this named readout line for this carrier",
-            ))?;
+            .ok_or_else(|| {
+                self.target
+                    .and_then(|target| {
+                        target.missing_named_line(qudit.index, LineRole::Readout, name)
+                    })
+                    .map_or(
+                        BuildError::InvalidInput(
+                            "the target does not publish this named readout line for this carrier",
+                        ),
+                        BuildError::UnknownNamedLine,
+                    )
+            })?;
         let (key, tone) = self.allocate_line(qudit, LineRole::Readout, Some(specification))?;
         Ok(ReadoutLine(key, tone))
     }
@@ -1214,6 +1254,14 @@ impl<'a> KernelBuilder<'a> {
 
     #[track_caller]
     fn op(&mut self, write: Writer, payload: &[i64], mask: u16) -> BuildResult<()> {
+        if self.op_count >= self.max_traced_operations {
+            self.ready()?;
+            self.aborted = true;
+            return Err(BuildError::TraceLimitExceeded {
+                limit: self.max_traced_operations,
+                location: SourceLocation::caller(),
+            });
+        }
         self.emit(write, payload, mask)?;
         self.op_count += 1;
         Ok(())
@@ -1226,6 +1274,7 @@ impl<'a> KernelBuilder<'a> {
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
+    pub(crate) source_name: &'static str,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
@@ -1244,6 +1293,7 @@ pub struct Kernel<'a> {
     pub(crate) has_rolled_classical_calls: bool,
     pub(crate) uses_float_duration: bool,
     pub(crate) reused_trace_for_line_delays: bool,
+    pub(crate) trace_duration: std::time::Duration,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
 }
@@ -1259,13 +1309,15 @@ pub(crate) enum ProgramQudits {
 impl<'a> Kernel<'a> {
     /// Record a closure once using the target's carriers, calibrations, and clock.
     pub(crate) fn new(
-        name: impl Into<String>,
+        name: &'static str,
         target: &'a Target,
         record: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,
     ) -> BuildResult<Self> {
+        let recorded_at = std::time::Instant::now();
         let mut builder = KernelBuilder::for_target(target);
         record(&mut builder)?;
         builder.words()?;
+        let trace_duration = recorded_at.elapsed();
         let used_links = builder
             .classical_functions
             .iter()
@@ -1306,17 +1358,17 @@ impl<'a> Kernel<'a> {
         for (source, site) in builder.timing_break_sites {
             timing_break_sources[site] = source;
         }
-        let name = name.into();
         let (unit_warnings, warnings) =
             builder.diagnostics.map_or_else(Default::default, |state| {
                 (
                     state.unit.map_or_else(Vec::new, |unit| unit.warnings),
-                    specialization_warnings::warnings_for(&name, state.static_parameter_uses),
+                    specialization_warnings::warnings_for(name, state.static_parameter_uses),
                 )
             });
         Ok(Self {
             target,
             name: std::ffi::CString::new(name),
+            source_name: name,
             words: builder.words,
             parameters: builder
                 .parameters
@@ -1343,6 +1395,7 @@ impl<'a> Kernel<'a> {
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
             uses_float_duration: builder.uses_float_duration,
             reused_trace_for_line_delays: false,
+            trace_duration,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })
@@ -1382,6 +1435,18 @@ impl<'a> Kernel<'a> {
     /// Numeric parameters in declaration order.
     pub fn parameters(&self) -> &[ParameterInfo] {
         &self.parameters
+    }
+
+    /// Borrow the named runtime numeric arguments in declaration order.
+    pub fn runtime_parameter_names(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.parameters
+            .iter()
+            .map(|parameter| parameter.name.as_ref())
+    }
+
+    /// Number of physical carrier bindings required by the recorded runtime slots.
+    pub const fn runtime_qudit_count(&self) -> i64 {
+        self.slot_count
     }
 
     /// Unit warnings captured while recording the kernel.

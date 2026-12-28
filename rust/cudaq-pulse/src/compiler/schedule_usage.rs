@@ -11,6 +11,56 @@ use crate::{
     export::shape_key, module::TargetControllerLimits,
 };
 
+/// Diagnostics from checking an already placed schedule against its configured hardware.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ConfiguredControllerLimitReport {
+    /// Diagnostics in program order, with bounded samples for summarized checks.
+    pub violations: Vec<String>,
+    /// Total including violations omitted from a bounded sample.
+    pub violation_count: u64,
+}
+
+impl ConfiguredControllerLimitReport {
+    fn add(&mut self, violations: Vec<String>, count: u64, program: Option<usize>) {
+        self.violation_count = self.violation_count.saturating_add(count);
+        if let Some(index) = program {
+            self.violations.extend(
+                violations
+                    .into_iter()
+                    .map(|message| format!("program {index}: {message}")),
+            );
+        } else {
+            self.violations.extend(violations);
+        }
+    }
+
+    fn record(&mut self, result: Result<(), Error>, program: Option<usize>) -> Result<(), Error> {
+        let (violations, count) = match result {
+            Ok(()) => return Ok(()),
+            Err(Error::ControllerLimit { violations }) => {
+                let count = violations.len() as u64;
+                (violations, count)
+            }
+            Err(Error::SummarizedControllerLimit {
+                mut violations,
+                minimum_pulses,
+            }) => {
+                let count =
+                    (violations.len() as u64).saturating_add(minimum_pulses.violation_count);
+                violations.extend(minimum_pulses.diagnostics);
+                (violations, count)
+            }
+            Err(error) if error.kind() == ErrorKind::ControllerLimit => {
+                (vec![error.to_string()], 1)
+            }
+            Err(error) => return Err(error),
+        };
+        self.add(violations, count, program);
+        Ok(())
+    }
+}
+
 /// Resource usage on a concrete, fixed, flat drive and readout schedule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlatScheduleUsage {
@@ -82,6 +132,34 @@ const OVERFLOW: Error =
     Error::UnsupportedControllerReport("the flat schedule usage counts exceed the supported range");
 
 impl Scheduled {
+    /// Check a placed schedule against its configured hardware and per-line instruction limits.
+    /// This also works after lowering with `CompileOptions::check_program_limits` disabled.
+    /// Existing splits are checked in shot order at their current placement.
+    pub fn check_configured_limits(&self) -> Result<ConfiguredControllerLimitReport, Error> {
+        let target = self.target();
+        let configured = TargetControllerLimits::for_target(target);
+        let programs = self.programs();
+        let mut report = ConfiguredControllerLimitReport::default();
+        for (index, program) in programs.iter().enumerate() {
+            let part = (programs.len() > 1).then_some(index);
+            report.record(
+                program
+                    .module
+                    .check_program_limits(program.schedule.readout_latency),
+                part,
+            )?;
+            if let Some(limits) = &configured {
+                report.record(limits.check(&program.module), part)?;
+            }
+            if target.has_instruction_limits() {
+                let violations = super::split::instruction_violations(program)?;
+                let count = violations.len() as u64;
+                report.add(violations, count, part);
+            }
+        }
+        Ok(report)
+    }
+
     /// Measure the placed schedule and check its declared controller and lane limits.
     ///
     /// To inspect a placement that controller checks would refuse, compile with
@@ -166,26 +244,11 @@ impl Scheduled {
         }
         lines.sort_by_key(|row| (row.qudit, row.role));
         let limits = TargetControllerLimits::for_target(target);
-        let (controller_violations, controller_violation_count) =
-            match check_schedule(&self.module, self.schedule.readout_latency, limits.as_ref()) {
-                Ok(()) => (Vec::new(), 0),
-                Err(Error::ControllerLimit { violations }) => {
-                    let count = violations.len() as u64;
-                    (violations, count)
-                }
-                Err(Error::SummarizedControllerLimit {
-                    mut violations,
-                    minimum_pulses,
-                }) => {
-                    let count = violations.len() as u64 + minimum_pulses.violation_count;
-                    violations.extend(minimum_pulses.diagnostics);
-                    (violations, count)
-                }
-                Err(error) if error.kind() == ErrorKind::ControllerLimit => {
-                    (vec![error.to_string()], 1)
-                }
-                Err(error) => return Err(error),
-            };
+        let mut report = ConfiguredControllerLimitReport::default();
+        report.record(
+            check_schedule(&self.module, self.schedule.readout_latency, limits.as_ref()),
+            None,
+        )?;
         Ok(FlatScheduleUsage {
             duration_cycles,
             clock_ghz: detail.clock_ghz,
@@ -193,8 +256,8 @@ impl Scheduled {
             drive: lane_usage(drive_edges, control["max_concurrent_drives"].as_i64()),
             readout: lane_usage(readout_edges, control["max_concurrent_readouts"].as_i64()),
             lines,
-            controller_violations,
-            controller_violation_count,
+            controller_violations: report.violations,
+            controller_violation_count: report.violation_count,
         })
     }
 }

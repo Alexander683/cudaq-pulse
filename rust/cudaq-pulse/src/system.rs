@@ -18,6 +18,7 @@ mod register;
 mod registry;
 mod spectra;
 pub(crate) mod stagger;
+pub mod transmon;
 pub mod tuning;
 
 #[path = "dressing.rs"]
@@ -27,8 +28,14 @@ mod reader;
 #[path = "system_target.rs"]
 mod target;
 
+pub(crate) use dressing::{
+    dressed_second_level, noise_coordinates, project_layout_anharmonicities,
+    project_layout_frequencies,
+};
+pub(crate) use reader::pair_text;
 pub(crate) use target::controller_ratio;
 
+pub(crate) use cat::CatSimulation;
 pub use cat::{CatBuffer, CatModel};
 pub use controls::{BackendReference, ControlSystem, ControllerConfiguration};
 pub use crosstalk::{ReadoutChi, ReadoutCrosstalk};
@@ -39,7 +46,7 @@ pub use file_diagnostics::{FileDiagnostics, LocatedProblem};
 pub use measurement::MeasurementCalibration;
 use measurement::{RegisteredMeasurement, SourceCalibration};
 pub use neutral_atom::{FluorescenceReadout, NeutralAtomModel};
-pub use pulses::{CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
+pub use pulses::{CalibrationEdit, CalibrationPulse, DragPulse, FluxCZ, VirtualZ};
 pub use register::{QuditHandle, RegisterCompileError, RegisterKernel};
 pub use registry::{available_quantum_systems, register_quantum_system};
 use serde_json::{Map, Value, json};
@@ -146,7 +153,15 @@ impl fmt::Display for SystemError {
         match self {
             Self::NoProcessSystem => write!(
                 f,
-                "no process quantum system is configured; set {PROCESS_SYSTEM_ENV} to a system name or file"
+                concat!(
+                    "quantum_system() with no argument returns the process quantum system, and none is ",
+                    "configured: name one, as quantum_system(\"transmon_surface17\"), or set one of:\n",
+                    "    {env}=transmon_surface17 python script.py\n",
+                    "    python -m cudaq_pulse --quantum-system transmon_surface17 script.py\n",
+                    "Available quantum systems: {}",
+                ),
+                available_quantum_systems().join(", "),
+                env = PROCESS_SYSTEM_ENV,
             ),
             Self::Io(error) => write!(f, "could not read quantum system: {error}"),
             Self::Json(error) => write!(f, "invalid quantum system JSON: {error}"),
@@ -312,6 +327,7 @@ pub struct Amplifier {
 
 impl Amplifier {
     /// Describe amplifier gain and added noise.
+    #[doc = include_str!("python_links/system/Amplifier/new.md")]
     pub const fn new(gain_db: f64, noise_temperature_k: f64) -> Self {
         Self {
             gain_db,
@@ -439,6 +455,76 @@ impl DispersiveReadout {
     }
 }
 
+/// The readout modality configured for a physical qudit.
+#[doc = include_str!("python_links/system/Readout.md")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Readout<'a> {
+    /// A dispersive receiver with a readout resonator.
+    Dispersive(&'a DispersiveReadout),
+    /// Fluorescence imaging with assignment errors.
+    Fluorescence(&'a FluorescenceReadout),
+}
+
+/// An owned, file-backed readout component that can be applied to a qudit.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OwnedReadout {
+    /// A dispersive receiver with a readout resonator.
+    Dispersive(DispersiveReadout),
+    /// Fluorescence imaging with assignment errors.
+    Fluorescence(FluorescenceReadout),
+}
+
+impl OwnedReadout {
+    /// Borrow this component through the ordinary readout view.
+    pub fn as_readout(&self) -> Readout<'_> {
+        match self {
+            Self::Dispersive(readout) => Readout::Dispersive(readout),
+            Self::Fluorescence(readout) => Readout::Fluorescence(readout),
+        }
+    }
+
+    /// Write the component in the form accepted by [`PhysicalQudit::replace`].
+    pub fn as_value(&self) -> Value {
+        match self {
+            Self::Dispersive(readout) => Value::Object(readout.input_fields()),
+            Self::Fluorescence(readout) => readout.as_value(),
+        }
+    }
+}
+
+impl Readout<'_> {
+    /// Validate an owned copy with the given system-file fields replaced.
+    /// The result keeps the receiver's readout modality.
+    #[doc = include_str!("python_links/system/Readout/replace.md")]
+    pub fn replace(self, fields: &Map<String, Value>) -> Result<OwnedReadout, SystemError> {
+        match self {
+            Self::Dispersive(readout) => readout.replace(fields).map(OwnedReadout::Dispersive),
+            Self::Fluorescence(readout) => readout.replace(fields).map(OwnedReadout::Fluorescence),
+        }
+    }
+
+    /// The default readout frequency, preserving absolute and offset values.
+    /// An absent frequency lets the readout line use the qudit's frequency.
+    #[doc = include_str!("python_links/system/Readout/frequency.md")]
+    pub fn frequency(self) -> Option<Frequency> {
+        match self {
+            Self::Dispersive(readout) => readout.frequency,
+            Self::Fluorescence(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Readout<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dispersive(readout) => readout.fmt(f),
+            Self::Fluorescence(readout) => readout.fmt(f),
+        }
+    }
+}
+
 /// A calibrated pulse for a gate on a qudit or coupling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calibration {
@@ -511,6 +597,33 @@ pub struct PhysicalQudit {
 }
 
 impl PhysicalQudit {
+    /// Validate a copy with the given system-file fields and calibration edits.
+    /// Calibration edits address a single gate and transition, preserving the other entries.
+    #[doc = include_str!("python_links/system/PhysicalQudit/replace.md")]
+    pub fn replace(
+        &self,
+        fields: &Map<String, Value>,
+        edits: &[CalibrationEdit],
+    ) -> Result<Self, SystemError> {
+        let mut input = self.as_value();
+        if let Some(Readout::Dispersive(readout)) = self.readout() {
+            input["readout"] = Value::Object(readout.input_fields());
+        }
+        merge_record_fields(&mut input, fields);
+        let mut updated = reader::read_qudit_replacement(&input)?;
+        pulses::edit_calibrations(&mut updated.calibrations, edits, false)?;
+        Ok(updated)
+    }
+
+    /// Borrow the configured readout component, regardless of its modality.
+    #[doc = include_str!("python_links/system/PhysicalQudit/readout.md")]
+    pub fn readout(&self) -> Option<Readout<'_>> {
+        if let Some(readout) = &self.fluorescence_readout {
+            return Some(Readout::Fluorescence(readout));
+        }
+        self.readout.as_ref().map(Readout::Dispersive)
+    }
+
     /// Time to wait between readouts, in nanoseconds.
     /// When no delay is supplied, a resonator's linewidth determines the time
     /// for its photon population to fall to one percent.
@@ -551,7 +664,8 @@ impl PhysicalQudit {
         }))
     }
 
-    fn as_value(&self) -> Value {
+    /// Write this physical carrier in system-file form.
+    pub fn as_value(&self) -> Value {
         let drive = self.drive.as_ref().map(|drive| {
             json!({
                 "kind": if drive.microwave { "microwave" } else { "drive" },
@@ -606,7 +720,40 @@ pub struct Coupling {
 }
 
 impl Coupling {
-    fn as_value(&self) -> Value {
+    /// Validate a copy with the given system-file fields and calibration edits.
+    /// Calibration edits address a single gate and transition, preserving the other entries.
+    #[doc = include_str!("python_links/system/Coupling/replace.md")]
+    pub fn replace(
+        &self,
+        fields: &Map<String, Value>,
+        edits: &[CalibrationEdit],
+    ) -> Result<Self, SystemError> {
+        let mut input = self.as_value();
+        merge_record_fields(&mut input, fields);
+        let mut updated = reader::read_coupling_replacement(&input)?;
+        pulses::edit_calibrations(&mut updated.calibrations, edits, true)?;
+        Ok(updated)
+    }
+
+    /// Read the published controlled-Z pulse for the selected transition.
+    #[doc = include_str!("python_links/system/Coupling/get_calibration.md")]
+    pub fn get_calibration(&self, gate: crate::Gate, transition: [usize; 2]) -> Option<FluxCZ> {
+        if gate != crate::Gate::Cz {
+            return None;
+        }
+        let calibration = self
+            .calibrations
+            .iter()
+            .rev()
+            .find(|row| row.gate == "cz" && row.transition.unwrap_or([0, 1]) == transition)?;
+        match calibration.pulse()? {
+            CalibrationPulse::FluxCZ(pulse) => Some(pulse),
+            _ => None,
+        }
+    }
+
+    /// Write this coupling in system-file form.
+    pub fn as_value(&self) -> Value {
         let mut value = json!({"qudits": self.qudits, "strength_hz": self.strength_hz});
         if !self.calibrations.is_empty() {
             value["calibrations"] = Value::Array(
@@ -618,6 +765,17 @@ impl Coupling {
         }
         value
     }
+}
+
+fn merge_record_fields(input: &mut Value, fields: &Map<String, Value>) {
+    input
+        .as_object_mut()
+        .expect("system records are mappings")
+        .extend(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -718,7 +876,9 @@ pub struct QuantumSystem {
     factory_reference: bool,
     attribution: String,
     model: SystemModel,
-    qudits: BTreeMap<i64, PhysicalQudit>,
+    // Physical qudits are fully initialized by the reader. Copies used for
+    // calibration definition replacement can share this map.
+    qudits: Arc<BTreeMap<i64, PhysicalQudit>>,
     layout: Vec<i64>,
     geometry: SiteGeometry,
     couplings: Vec<Coupling>,
@@ -1015,6 +1175,7 @@ impl QuantumSystem {
     }
 
     /// Measured frequency curve for a physical qudit.
+    #[doc = include_str!("python_links/system/QuantumSystem/qudit_tuning.md")]
     pub fn qudit_tuning(&self, carrier: i64) -> Option<&tuning::Table> {
         match self.tuning_curves.qudits.get(&carrier)? {
             tuning::QuditTuning::Table(table) => Some(table),
@@ -1031,6 +1192,7 @@ impl QuantumSystem {
     }
 
     /// Measured exchange control for a pair, in either order.
+    #[doc = include_str!("python_links/system/QuantumSystem/coupling_control.md")]
     pub fn coupling_control(&self, a: i64, b: i64) -> Option<&tuning::CouplingControl> {
         self.tuning_curves.controls.get(&[a.min(b), a.max(b)])
     }
@@ -1038,6 +1200,37 @@ impl QuantumSystem {
     #[doc = include_str!("python_links/system/QuantumSystem/residual_zz.md")]
     pub fn residual_zz(&self) -> &[ResidualZZ] {
         &self.residual_zz
+    }
+
+    pub(crate) fn simulation_interactions(&self) -> crate::target::SimulationInteractions {
+        use crate::target::SimulationFrequencyFrame;
+
+        let exchange = match self.model.kind {
+            Some(ModelKind::Oscillator | ModelKind::Transmon) => self
+                .couplings
+                .iter()
+                .map(|coupling| Coupling {
+                    qudits: coupling.qudits,
+                    strength_hz: coupling.strength_hz,
+                    calibrations: Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        crate::target::SimulationInteractions {
+            exchange,
+            residual_zz: self.residual_zz.clone(),
+            cat: self
+                .model
+                .cat()
+                .map(|model| CatSimulation::new(self, model)),
+            dressed_frames: self.dress,
+            reference: match self.qudits.values().next().map(|qudit| qudit.frequency) {
+                Some(Frequency::Offset(_)) => SimulationFrequencyFrame::SharedReference,
+                Some(Frequency::OwnCarrier) => SimulationFrequencyFrame::OwnCarrier,
+                _ => SimulationFrequencyFrame::Absolute,
+            },
+        }
     }
 
     /// Directed resonator shifts in system-file order.
@@ -1215,6 +1408,22 @@ impl QuantumSystem {
         }
     }
 
+    /// Read the measured charge coupling in hertz for two coupled physical carriers.
+    /// Carrier order is independent of the auxiliary-first labels in the calibration.
+    pub fn measured_charge_coupling_hz(&self, a: i64, b: i64) -> Option<f64> {
+        self.coupling(a, b)?;
+        let calibration = self.measurement_calibration()?;
+        let a = &self.qudit(a)?.label;
+        let b = &self.qudit(b)?.label;
+        if !calibration.has_flux_qudit(a) || !calibration.has_flux_qudit(b) {
+            return None;
+        }
+        calibration
+            .charge_coupling(a, b)
+            .or_else(|_| calibration.charge_coupling(b, a))
+            .ok()
+    }
+
     /// Named calibration definitions published with the system.
     #[doc = include_str!("python_links/system/QuantumSystem/mlir_definitions.md")]
     pub fn mlir_definitions(&self) -> &BTreeMap<String, String> {
@@ -1222,6 +1431,12 @@ impl QuantumSystem {
             CompileData::Inline(_) => &self.definitions,
             CompileData::Registered { target, .. } => target.calibration_definitions(),
         }
+    }
+
+    /// Look up a calibration name to pass to the kernel's `call_gate` operation.
+    #[doc = include_str!("python_links/system/QuantumSystem/gate.md")]
+    pub fn gate(&self, name: &str) -> Result<crate::StoredGate, crate::Error> {
+        crate::StoredGate::find(name, self.name(), self.mlir_definitions())
     }
 
     /// Replace the definitions after checking each callee.
@@ -1339,6 +1554,7 @@ impl QuantumSystem {
             CompileData::Inline(spectrum) => spectrum,
             CompileData::Registered { target, .. } => {
                 let mut target = target.as_ref().clone();
+                target.set_system_name(&self.name);
                 target.set_shot_system(self);
                 target.set_linear_drives(linear_drives);
                 target.set_line_components(line_components);
@@ -1357,6 +1573,7 @@ impl QuantumSystem {
         let value = target::document(self, spectrum)?;
         let bytes = serde_json::to_vec(&value).map_err(SystemError::Json)?;
         let mut target = crate::Target::from_json(bytes).map_err(SystemError::Target)?;
+        target.set_system_name(&self.name);
         target.set_unit_warning_carriers(self.qudits.values().map(|q| q.frequency.compiler_hz()));
         target.set_system_readout_crosstalk(self.simulation_readout_crosstalk());
         target.set_shot_system(self);
@@ -1450,7 +1667,7 @@ impl QuantumSystem {
         let (qudits, couplings) = self
             .source_calibration
             .as_ref()
-            .map_or((&self.qudits, &self.couplings), |source| {
+            .map_or((self.qudits(), &self.couplings), |source| {
                 (&source.qudits, &source.couplings)
             });
         let mut fields = json!({
@@ -1626,7 +1843,7 @@ mod tests {
             assert_eq!(target.carrier_count(), count);
             let preset = super::target::registered(name).unwrap();
             assert_eq!(target.canonical_json(), preset.target);
-            assert_eq!(system.qudit_freq(), preset.frame_frequencies);
+            assert_eq!(system.qudit_freq(), preset.carrier_frequencies);
             assert_eq!(system.as_dict(), reference);
             for &id in target.carrier_ids() {
                 assert_eq!(
@@ -1689,7 +1906,8 @@ mod tests {
     #[test]
     fn checks_calibration_callees_and_replaces_definitions_atomically() {
         let mut input = calibration_input();
-        let mut system = QuantumSystem::from_dict(&input).unwrap();
+        let original = QuantumSystem::from_dict(&input).unwrap();
+        let mut system = original.clone();
         let definitions = system.mlir_definitions().clone();
         assert!(definitions.contains_key("gate"));
         let rejects = BTreeMap::from([
@@ -1711,6 +1929,9 @@ mod tests {
         );
         assert_eq!(system.mlir_definitions(), &definitions);
         system.replace_mlir_definitions(BTreeMap::new()).unwrap();
+        assert!(std::ptr::eq(system.qudits(), original.qudits()));
+        assert!(system.mlir_definitions().is_empty());
+        assert_eq!(original.mlir_definitions(), &definitions);
         assert_eq!(system.as_dict()["format"], SYSTEM_FORMAT);
 
         let wrong_clock = definitions["gate"].replacen(

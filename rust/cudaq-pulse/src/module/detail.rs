@@ -1,15 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem;
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 use cudaq_pulse_sys as sys;
+use serde::Deserialize;
 
-use super::{Buffer, Module, TableStrings, check_status};
+use super::{Buffer, Module, TableStrings, check_status, controller_selector};
 use crate::{
     Error,
-    export::{Expression, Scalar, Waveform},
+    export::{ExportOptions, Expression, Scalar, Waveform},
 };
+
+mod display;
 
 /// An owned snapshot of controller events and acquisitions in a scheduled program.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,9 +31,32 @@ pub struct Detail {
     waveforms: Vec<Option<Waveform>>,
     records: Vec<DetailRecord>,
     expressions: Vec<DetailExpression>,
+    waveform_operands: BTreeMap<usize, Vec<RuntimeWaveformOperand>>,
+    selected_lines: Option<Arc<BTreeMap<usize, Option<f64>>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RuntimeWaveformOperand {
+    node: usize,
+    parameter: usize,
+    expression: usize,
 }
 
 impl Detail {
+    /// Lines served by this detail's controller, with their global indices and
+    /// shot-start frequencies when known. A whole-program detail enumerates
+    /// every acquired line.
+    #[doc = include_str!("../python_links/Detail/controller_lines.md")]
+    pub fn controller_lines(&self) -> impl Iterator<Item = (usize, &DetailLine, Option<f64>)> {
+        self.lines.iter().enumerate().filter_map(|(index, line)| {
+            let frequency = match &self.selected_lines {
+                Some(lines) => *lines.get(&index)?,
+                None => None,
+            };
+            Some((index, line, frequency))
+        })
+    }
+
     /// Look up a pulse envelope or a set of acquisition weights by index.
     pub fn waveform(&self, index: usize) -> Option<&Waveform> {
         self.waveforms.get(index)?.as_ref()
@@ -50,6 +76,148 @@ impl Detail {
     pub fn expression(&self, index: usize) -> Option<&DetailExpression> {
         self.expressions.get(index)
     }
+
+    pub(crate) fn with_native_frequencies(mut self, options: &ExportOptions<'_>) -> Self {
+        self.selected_lines = Some(Arc::new(
+            self.lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    let frequencies = match line.role.as_str() {
+                        "drive" => options.drive_frequencies_hz,
+                        "readout" => options.readout_frequencies_hz,
+                        _ => &[],
+                    };
+                    let frequency = line
+                        .qudit
+                        .and_then(|qudit| usize::try_from(qudit).ok())
+                        .and_then(|qudit| frequencies.get(qudit))
+                        .copied()
+                        .filter(|frequency| frequency.is_finite());
+                    (index, frequency)
+                })
+                .collect(),
+        ));
+        self
+    }
+
+    pub(crate) fn select_controller(mut self, bytes: &[u8]) -> Result<Self, Error> {
+        let part: DetailPart = serde_json::from_slice(bytes)
+            .map_err(|_| Error::InvalidExport("invalid controller detail export"))?;
+        self.clock_ghz = part.clock_ghz;
+        let all_lines = self.selected_lines.take();
+        self.selected_lines = Some(Arc::new(
+            part.lines
+                .into_iter()
+                .map(|line| {
+                    let frequency = all_lines
+                        .as_ref()
+                        .and_then(|frequencies| frequencies.get(&line.line))
+                        .copied()
+                        .flatten();
+                    (line.line, frequency)
+                })
+                .collect(),
+        ));
+        let events: BTreeMap<_, _> = part
+            .events
+            .into_iter()
+            .map(|event| (event.index, event))
+            .collect();
+        let original_pulses = mem::take(&mut self.pulses);
+        let mut pulse_indices = vec![None; original_pulses.len()];
+        let mut records = Vec::new();
+        for record in mem::take(&mut self.records) {
+            let index = match &record {
+                DetailRecord::Pulse(pulse) => original_pulses[*pulse].index,
+                DetailRecord::Wait(wait) => wait.index,
+                DetailRecord::ToneChange(change) => change.index,
+            };
+            let Some(event) = events.get(&index) else {
+                continue;
+            };
+            records.push(match record {
+                DetailRecord::Pulse(old_index) => {
+                    let mut pulse = original_pulses[old_index].clone();
+                    pulse.start_cycles = event.start_cycles;
+                    pulse.duration_cycles = event.duration_cycles;
+                    pulse.waveform = event.waveform.clone().map(|waveform| {
+                        let index = self.waveforms.len();
+                        self.waveforms.push(Some(waveform));
+                        index
+                    });
+                    let index = self.pulses.len();
+                    pulse_indices[old_index] = Some(index);
+                    self.pulses.push(pulse);
+                    DetailRecord::Pulse(index)
+                }
+                DetailRecord::Wait(mut wait) => {
+                    wait.start_cycles = event.start_cycles;
+                    wait.duration_cycles = event.duration_cycles;
+                    DetailRecord::Wait(wait)
+                }
+                DetailRecord::ToneChange(mut change) => {
+                    change.start_cycles = event.start_cycles;
+                    DetailRecord::ToneChange(change)
+                }
+            });
+        }
+        self.records = records;
+        self.acquisitions.retain_mut(|acquisition| {
+            let Some(probe) = pulse_indices[acquisition.probe] else {
+                return false;
+            };
+            let event = &events[&self.pulses[probe].index];
+            let Some(window) = event
+                .acquisitions
+                .iter()
+                .find(|window| window.index == acquisition.index)
+            else {
+                return false;
+            };
+            acquisition.probe = probe;
+            acquisition.offset_cycles = window.offset_cycles;
+            acquisition.window_cycles = window.window_cycles;
+            acquisition.weights = self.waveforms.len();
+            self.waveforms.push(Some(window.weights.clone()));
+            acquisition.window_start_cycles = window
+                .offset_cycles
+                .zip(event.start_cycles)
+                .and_then(|(offset, start)| start.checked_add(offset));
+            true
+        });
+        Ok(self)
+    }
+}
+
+#[derive(Deserialize)]
+struct DetailPart {
+    clock_ghz: f64,
+    lines: Vec<DetailPartLine>,
+    events: Vec<DetailPartEvent>,
+}
+
+#[derive(Deserialize)]
+struct DetailPartLine {
+    line: usize,
+}
+
+#[derive(Deserialize)]
+struct DetailPartEvent {
+    index: usize,
+    start_cycles: Option<i64>,
+    duration_cycles: Option<i64>,
+    waveform: Option<Waveform>,
+    #[serde(default)]
+    acquisitions: Vec<DetailPartAcquisition>,
+}
+
+#[derive(Deserialize)]
+struct DetailPartAcquisition {
+    index: i64,
+    offset_cycles: Option<i64>,
+    window_cycles: Option<i64>,
+    weights: Waveform,
 }
 
 /// A record in the program's typed controller walk.
@@ -114,6 +282,7 @@ pub struct ToneChange {
     #[doc = include_str!("../python_links/ToneChange/value.md")]
     pub value: Option<usize>,
     /// Tone frequency after the change in hertz, when known.
+    #[doc = include_str!("../python_links/ToneChange/frequency_hz.md")]
     pub frequency_hz: Option<f64>,
     /// Tone phase after the change in radians, when known.
     #[doc = include_str!("../python_links/ToneChange/phase_rad.md")]
@@ -122,6 +291,7 @@ pub struct ToneChange {
     #[doc = include_str!("../python_links/ToneChange/iteration.md")]
     pub iteration: Vec<i64>,
     /// Branch arms enclosing this occurrence.
+    #[doc = include_str!("../python_links/ToneChange/conditions.md")]
     pub conditions: Vec<DetailCondition>,
 }
 
@@ -499,6 +669,20 @@ impl Module {
         copy_detail(&raw, &storage)
     }
 
+    pub(crate) fn controller_detail_part(&self, controller: usize) -> Result<Buffer, Error> {
+        let selector = controller_selector(Some(controller))?;
+        let mut storage = Buffer(sys::cqp_buffer {
+            data: std::ptr::null_mut(),
+            size: 0,
+        });
+        // SAFETY: The module is live and storage is a writable output buffer.
+        let status = unsafe {
+            sys::cqp_module_controller_detail(self.raw.as_ptr(), selector, &mut storage.0)
+        };
+        check_status(status)?;
+        Ok(storage)
+    }
+
     pub(crate) fn numbered_readouts(
         &self,
         rolled_loops: bool,
@@ -549,7 +733,7 @@ impl Module {
 
 fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, Error> {
     // SAFETY: A successful native call supplies typed columns in this live buffer.
-    let (strings, lines, waveforms, nodes, acquisitions, integers, numbers) = unsafe {
+    let (strings, lines, waveform_ranges, nodes, acquisitions, integers, numbers) = unsafe {
         (
             storage.table_strings(raw.strings, OPERATION)?,
             storage.column(raw.lines, raw.line_count, OPERATION)?,
@@ -570,7 +754,7 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let waveforms = waveforms
+    let waveforms = waveform_ranges
         .iter()
         .map(|&range| waveform_tree(section(nodes, range)?, &strings, integers, numbers))
         .collect::<Result<Vec<_>, Error>>()?;
@@ -588,8 +772,18 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
     };
     let expressions = expression_rows
         .iter()
-        .map(|row| copy_expression(row, &strings, expression_indices, expression_rows.len()))
+        .enumerate()
+        // Operands precede their parent in the table.
+        .map(|(index, row)| copy_expression(row, &strings, expression_indices, index))
         .collect::<Result<Vec<_>, Error>>()?;
+    // SAFETY: These columns are owned by the same successful native detail call.
+    let (runtime_indices, runtime_values, runtime_operands) = unsafe {
+        (
+            storage.column(raw.runtime_indices, raw.count, OPERATION)?,
+            storage.column(raw.runtime_values, raw.runtime_value_count, OPERATION)?,
+            storage.column(raw.waveform_operands, raw.waveform_operand_count, OPERATION)?,
+        )
+    };
 
     // SAFETY: Every event column has raw.count entries in the same buffer.
     let (
@@ -605,8 +799,8 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         phases,
         windows,
         event_conditions,
-        frame_changes,
-        frame_values,
+        tone_state_changes,
+        tone_state_values,
     ) = unsafe {
         (
             storage.column(raw.kinds, raw.count, OPERATION)?,
@@ -621,13 +815,14 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             storage.column(raw.phases, raw.count, OPERATION)?,
             storage.column(raw.acquisitions_by_event, raw.count, OPERATION)?,
             storage.column(raw.conditions, raw.count, OPERATION)?,
-            storage.column(raw.frame_changes, raw.count, OPERATION)?,
-            storage.column(raw.frame_values, raw.count, OPERATION)?,
+            storage.column(raw.tone_state_changes, raw.count, OPERATION)?,
+            storage.column(raw.tone_state_values, raw.count, OPERATION)?,
         )
     };
     let mut pulses = Vec::new();
     let mut found = Vec::new();
     let mut records = Vec::new();
+    let mut waveform_operands = BTreeMap::new();
     for index in 0..raw.count {
         let event_type = strings.get(kinds[index])?;
         let kind = match event_type {
@@ -665,8 +860,8 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
                     index,
                     line,
                     start_cycles: start,
-                    change: strings.get(frame_changes[index])?.to_owned(),
-                    value: expression_index(frame_values[index], expressions.len())?,
+                    change: strings.get(tone_state_changes[index])?.to_owned(),
+                    value: expression_index(tone_state_values[index], expressions.len())?,
                     frequency_hz,
                     phase_rad,
                     iteration,
@@ -676,6 +871,40 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             records.push(record);
             continue;
         };
+        let waveform = waveform_index(envelopes[index], waveforms.len())?;
+        if let Some(runtime) = expression_index(runtime_indices[index], runtime_values.len())? {
+            let operands = section(runtime_operands, runtime_values[runtime].waveform)?;
+            if !operands.is_empty() {
+                let waveform =
+                    waveform.ok_or_else(|| invalid("runtime operands need a waveform"))?;
+                let waveform_nodes = section(nodes, waveform_ranges[waveform])?;
+                let mut operands = operands
+                    .iter()
+                    .map(|operand| {
+                        let node = usize::try_from(operand.node)
+                            .ok()
+                            .filter(|&node| node < waveform_nodes.len())
+                            .ok_or_else(|| invalid("runtime waveform node outside its tree"))?;
+                        let parameter = usize::try_from(operand.operand)
+                            .ok()
+                            .filter(|&parameter| parameter < waveform_nodes[node].numbers.count)
+                            .ok_or_else(|| {
+                                invalid("runtime waveform parameter outside its node")
+                            })?;
+                        let expression =
+                            expression_index(operand.expression, expressions.len())?
+                                .ok_or_else(|| invalid("missing runtime waveform expression"))?;
+                        Ok(RuntimeWaveformOperand {
+                            node,
+                            parameter,
+                            expression,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                operands.sort_by_key(|operand| (operand.node, operand.parameter));
+                waveform_operands.insert(index, operands);
+            }
+        }
         for window in section(acquisitions, windows[index])? {
             found.push(acquisition(
                 window,
@@ -696,11 +925,12 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             duration_cycles: duration,
             frequency_hz,
             phase_rad,
-            waveform: waveform_index(envelopes[index], waveforms.len())?,
+            waveform,
             conditions,
         });
     }
     Ok(Detail {
+        selected_lines: None,
         clock_ghz: raw.clock_ghz,
         lines,
         pulses,
@@ -708,5 +938,6 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         waveforms,
         records,
         expressions,
+        waveform_operands,
     })
 }

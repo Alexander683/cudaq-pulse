@@ -115,6 +115,7 @@ pub struct Table {
 
 impl Table {
     /// Validate samples in increasing amplitude order, including the idle point.
+    #[doc = include_str!("../python_links/system/tuning/Table/new.md")]
     pub fn new(
         amplitudes: Vec<f64>,
         values: Vec<f64>,
@@ -234,6 +235,7 @@ pub struct ExchangeControl {
 
 impl ExchangeControl {
     /// Validate the exchange curve for amplitudes in `unit`.
+    #[doc = include_str!("../python_links/system/tuning/ExchangeControl/new.md")]
     pub fn new(
         unit: impl Into<String>,
         amplitudes: Vec<f64>,

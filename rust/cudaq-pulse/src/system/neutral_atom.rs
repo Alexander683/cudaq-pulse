@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Problem, ProblemKind, SystemError};
 use crate::formatting::PythonFloat;
@@ -93,6 +93,14 @@ impl FluorescenceReadout {
             error_1to0,
             error_0to1,
         })
+    }
+
+    /// Revalidate a copy with the given system-file fields replaced.
+    #[doc = include_str!("../python_links/system/FluorescenceReadout/replace.md")]
+    pub fn replace(&self, fields: &Map<String, Value>) -> Result<Self, SystemError> {
+        let mut input = self.as_value();
+        super::merge_record_fields(&mut input, fields);
+        super::reader::read_fluorescence(&input)
     }
 
     pub(super) fn as_value(self) -> Value {
