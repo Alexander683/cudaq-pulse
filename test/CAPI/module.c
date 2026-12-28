@@ -73,14 +73,13 @@ static void *build_and_schedule(void *data) {
                                          .max_readouts = 2};
   const int64_t words[] = {
       // Allocate qudit 0's drive line and tone.
-      (3 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_ALLOC_DRIVE,
-      0, 1, 2,
+      (3 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_ALLOC_DRIVE, 0, 1, 2,
       // Record a square with the worker's duration and amplitude 0.5.
-      (4 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_WF_SQUARE,
-      3, worker->cycles, INT64_C(0x3fe0000000000000), 0,
+      (4 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_WF_SQUARE, 3, worker->cycles,
+      INT64_C(0x3fe0000000000000), 0,
       // Drive the square on the allocated line and tone.
-      (7 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_DRIVE,
-      1, 3, 2, 4, 5, CQP_PACKED_UNSCHEDULED, CQP_PACKED_UNSCHEDULED};
+      (7 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_DRIVE, 1, 3, 2, 4, 5,
+      CQP_PACKED_UNSCHEDULED, CQP_PACKED_UNSCHEDULED};
   for (int i = 0; i < 8; ++i) {
     cqp_module module = NULL;
     assert(cqp_module_build_packed(context, words,
