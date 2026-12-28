@@ -148,15 +148,15 @@ impl Scheduled {
             .enumerate()
             .map(|(index, end)| cutter.piece(&starts[..=index], end))
             .collect::<Result<Box<[Scheduled]>, _>>()?;
-        Ok(base.with_program_split(starts, pieces, gap))
-    }
-
-    fn with_program_split(mut self, starts: Box<[i64]>, pieces: Box<[Self]>, gap_ns: f64) -> Self {
-        Arc::make_mut(&mut self.target).split_programs = Some(Arc::new(ProgramSplit {
+        Ok(base.with_program_split(ProgramSplit {
             starts,
             pieces,
-            gap_ns,
-        }));
+            gap_ns: gap,
+        }))
+    }
+
+    fn with_program_split(mut self, split: ProgramSplit) -> Self {
+        Arc::make_mut(&mut self.target).split_programs = Some(Arc::new(split));
         self
     }
 
@@ -230,7 +230,7 @@ impl Scheduled {
     ) -> Result<Self, Error> {
         let attempt = find_programs(&self, program, limit.least, check);
         match attempt {
-            Ok((starts, pieces, gap)) => Ok(self.with_program_split(starts, pieces, gap)),
+            Ok(split) => Ok(self.with_program_split(split)),
             Err(Error::InvalidShotTiming(reason)) => {
                 let mut violations = limit.violations;
                 violations.push(format!(
@@ -418,8 +418,6 @@ fn count_events(
     }
 }
 
-type Pieces = (Box<[i64]>, Box<[Scheduled]>, f64);
-
 fn refusal(reason: impl Into<String>) -> Error {
     Error::InvalidShotTiming(reason.into())
 }
@@ -429,7 +427,7 @@ fn find_programs(
     compact: &ControllerProgram,
     least: u64,
     check: &dyn Fn(&Scheduled) -> Result<bool, Error>,
-) -> Result<Pieces, Error> {
+) -> Result<ProgramSplit, Error> {
     let target = scheduled.target();
     let control = target.export_control_system();
     let rows = control["controllers"]
@@ -547,7 +545,7 @@ fn find_programs(
         restart,
         tones: BTreeMap::new(),
     };
-    let (starts, pieces) = CutSearch {
+    CutSearch {
         cutter,
         check,
         candidates,
@@ -556,8 +554,7 @@ fn find_programs(
         back_from: None,
         dead: BTreeMap::new(),
     }
-    .run()?;
-    Ok((starts, pieces, gap_ns))
+    .run()
 }
 
 fn legal_cuts(flat: &FlatProgram, tones_known: bool) -> (Vec<i64>, bool) {
@@ -706,7 +703,7 @@ impl CutSearch<'_> {
         Ok(best)
     }
 
-    fn run(mut self) -> Result<(Box<[i64]>, Box<[Scheduled]>), Error> {
+    fn run(mut self) -> Result<ProgramSplit, Error> {
         let mut starts = vec![0];
         let mut chosen = Vec::<(usize, Scheduled)>::new();
         loop {
@@ -717,7 +714,11 @@ impl CutSearch<'_> {
                         .map(|(_, piece)| piece)
                         .chain(std::iter::once(last))
                         .collect();
-                    return Ok((starts.into_boxed_slice(), pieces));
+                    return Ok(ProgramSplit {
+                        starts: starts.into_boxed_slice(),
+                        pieces,
+                        gap_ns: self.cutter.gap_ns,
+                    });
                 }
                 if (starts.len() as u64) < self.most
                     && let Some((index, piece)) = self.latest(&starts)?
