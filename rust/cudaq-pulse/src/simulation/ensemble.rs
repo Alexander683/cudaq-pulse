@@ -13,6 +13,7 @@ use super::{
     CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
     MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
+    coarse_step::default_timestep,
     defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
@@ -68,6 +69,33 @@ pub enum ReadoutMode {
     ModelWithDecay,
 }
 
+/// Integration method used by the selected simulation backend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimulationIntegrator {
+    /// First-order Runge–Kutta on GPU.
+    Rk1,
+    /// Second-order Runge–Kutta on GPU.
+    Rk2,
+    /// Fourth-order Runge–Kutta on CPU or GPU.
+    Rk4,
+    /// Magnus integration on GPU.
+    Magnus,
+    /// Crank–Nicolson integration on GPU.
+    CrankNicolson,
+}
+
+impl SimulationIntegrator {
+    fn native_name(self) -> &'static str {
+        match self {
+            Self::Rk1 => "rk1",
+            Self::Rk2 => "rk2",
+            Self::Rk4 => "rk4",
+            Self::Magnus => "magnus",
+            Self::CrankNicolson => "crank_nicolson",
+        }
+    }
+}
+
 /// A carrier's probability of reporting each outcome for a given true level.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadoutAssignment<'a> {
@@ -102,6 +130,8 @@ pub struct SimOptions<'a> {
     pub branches: BranchCoverage,
     /// Propagator to use for each interval.
     pub backend: SimulationBackend<'a>,
+    /// Integration method. Omit for the backend default of RK4.
+    pub integrator: Option<SimulationIntegrator>,
     /// Row-major operator matrices by the expectation number recorded by the builder.
     pub expectations: &'a [(i64, &'a [Complex64])],
     /// Assignment and IQ relaxation model for readout.
@@ -1485,6 +1515,16 @@ impl Sampler {
 /// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
+    if matches!(options.backend, SimulationBackend::Cpu)
+        && let Some(integrator) = options.integrator
+        && integrator != SimulationIntegrator::Rk4
+    {
+        return Err(invalid(format!(
+            "integrator='{}' is for backend='gpu': the CPU backend integrates with RK4; \
+             leave integrator out, or pass backend='gpu'",
+            integrator.native_name()
+        )));
+    }
     if options.shots_count == Some(0) {
         return Err(invalid("shots_count must be a positive int, got 0"));
     }
@@ -1540,6 +1580,15 @@ fn simulate_resolved(
             return Err(invalid("classical host callbacks require CPU simulation"));
         }
     }
+    let integrated = if matches!(options.backend, SimulationBackend::Gpu(_)) {
+        options
+            .integrator
+            .map(|integrator| program.with_gpu_integrator(integrator.native_name()))
+            .transpose()?
+    } else {
+        None
+    };
+    let program = integrated.as_ref().unwrap_or(program);
     let assignments = assignment_tables(options.readout_assignments)?;
     let thermal = options.program.thermal_populations;
     if thermal
@@ -1638,6 +1687,26 @@ fn simulate_resolved(
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
+    let explicit_timestep = options.dt_ns;
+    // Preserve native step selection for flux tuning and the larger CPU registers.
+    let automatic_timestep = (explicit_timestep.is_none()
+        && options.program.steps == 0
+        && options.program.flux_tunings.is_empty()
+        && options.program.two_photon_couplings.is_empty()
+        && (dimension <= 4 || matches!(options.backend, SimulationBackend::Gpu(_))))
+    .then(|| {
+        default_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            program.is_neutral_atom_model(),
+        )
+    });
+    let options_with_timestep = SimOptions {
+        dt_ns: explicit_timestep.or(automatic_timestep),
+        ..*options
+    };
+    let options = &options_with_timestep;
     let adaptive_waits = has_classical
         && program
             .simulation_module()
@@ -2096,17 +2165,23 @@ fn simulate_resolved(
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
-        coarse_step_warning: options
-            .dt_ns
-            .filter(|_| program.is_neutral_atom_model())
-            .and_then(|step| {
+        coarse_step_warning: explicit_timestep.and_then(|step| {
+            if program.is_neutral_atom_model() {
                 CoarseStepWarning::neutral_atom(
                     step,
                     clock,
                     options.program.modes,
                     options.program.residual_zz,
                 )
-            }),
+            } else {
+                CoarseStepWarning::oscillator(
+                    step,
+                    clock,
+                    &options.program,
+                    program.target().qudit_frequencies_hz(),
+                )
+            }
+        }),
     })
 }
 

@@ -5,6 +5,7 @@
 
 import json
 import math
+import warnings
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -86,7 +87,9 @@ def option_results():
     program = delayed_readout.lower(SYSTEM.qudits[0])
     state = [math.sqrt(0.25), 1j * math.sqrt(0.75)]
     mixed = [[0.25, 0, 0], [0, 0.5, 0], [0, 0, 0.25]]
-    common = dict(levels=2, initial_state=state, shots_count=1, seed=17, dt_ns=0.05)
+    common = dict(
+        levels=2, initial_state=state, shots_count=1, seed=17, dt_ns=0.05, integrator="rk4"
+    )
     return {
         "exact": pulse.simulate(program, branches="all", **common),
         "sampled": pulse.simulate(program, branches="sampled", **common),
@@ -162,6 +165,12 @@ def wait_one(q):
 @pulse.kernel
 def drive_one(q):
     drive(get_drive_line(q), square(32, 0.06))
+
+
+@pulse.kernel
+def drive_coupled_pair(high, low):
+    drive(get_drive_line(high), square(32, 0.02))
+    wait(get_drive_line(low), 32)
 
 
 @pulse.kernel
@@ -286,7 +295,7 @@ def modeled_readout_oracle():
 
 
 def target_dynamics_oracle():
-    def hardware(frames, override=False, spectator=True):
+    def hardware(frames, override=False, spectator=True, separated=False):
         t1 = [0.0, 0.12, 0.06] if override else [0.08, 0.052, 0.06]
         t2 = [0.09, 0.025, 0.11] if override else [0.043, 0.071, 0.11]
         return pulse.quantum_system(
@@ -306,7 +315,7 @@ def target_dynamics_oracle():
                 )
                 for carrier, frequency, population in (
                     (0, 4.0e9, 0.17),
-                    (1, 4.008e9, 0.09),
+                    (1, 6.1e9 if separated else 4.008e9, 0.09),
                     (2, 4.032e9, 0.3),
                 )
                 if spectator or carrier != 2
@@ -342,6 +351,7 @@ def target_dynamics_oracle():
         ],
     )
     bare = hardware("bare")
+    separated = hardware("bare", spectator=False, separated=True)
     dressed = hardware("dressed")
     dressed_complete = hardware("dressed", spectator=False)
     moved = pulse.quantum_system(
@@ -363,6 +373,7 @@ def target_dynamics_oracle():
         model=TransmonModel(levels={0: 2, 1: 3}),
     )
     pair = wait_on_two_carriers.lower(bare.qudits[1], bare.qudits[0])
+    separated_pair = drive_coupled_pair.lower(separated.qudits[1], separated.qudits[0])
     single = wait_one.lower(bare.qudits[0])
     dressed_single = drive_one.lower(dressed.qudits[1])
     dressed_pair = wait_on_two_carriers.lower(
@@ -384,6 +395,7 @@ def target_dynamics_oracle():
             single, initial_state=qubit_state, dt_ns=0.02, dephasing="t2_echo"
         ),
         "coupled": pulse.simulate(pair, initial_state=pair_state, dt_ns=0.02),
+        "default_timestep": pulse.simulate(separated_pair, initial_state=pair_state),
         "overrides": pulse.simulate(
             pair,
             quantum_system=hardware("bare", override=True),
@@ -414,6 +426,23 @@ def target_dynamics_oracle():
     results.update(transition_results)
     results.update(alternate_results)
     results.update(readout_results)
+    warning_messages = {}
+    for name, program, state, step in (
+        (
+            "coarse_ladder",
+            wait_one.lower(transition_systems["chain"].qudits[0]),
+            [0.5, 0.5j, -0.5, -0.5j],
+            0.25,
+        ),
+        ("coarse_exchange", pair, pair_state, 8.0),
+    ):
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always", pulse.PulseWarning)
+            results[name] = pulse.simulate(program, initial_state=state, dt_ns=step)
+        (message,) = [
+            str(item.message) for item in raised if isinstance(item.message, pulse.PulseWarning)
+        ]
+        warning_messages[name] = message
     missing_echo = {}
     for name, system in (
         ("dressed", dressed),
@@ -434,6 +463,7 @@ def target_dynamics_oracle():
     return {
         "systems": {
             "bare": bare.as_dict(),
+            "separated": separated.as_dict(),
             "dressed": dressed.as_dict(),
             "dressed_complete": dressed_complete.as_dict(),
             "mixed_layout": mixed_layout.as_dict(),
@@ -448,6 +478,7 @@ def target_dynamics_oracle():
         },
         "missing_echo": missing_echo,
         "missing_carrier": missing_carrier,
+        "coarse_step_warnings": warning_messages,
     }
 
 

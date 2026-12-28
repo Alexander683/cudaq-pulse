@@ -743,6 +743,13 @@ impl Scheduled {
         self.cpu_only_model == Some("NeutralAtomModel")
     }
 
+    pub(crate) fn with_gpu_integrator(&self, integrator: &str) -> Result<Self, Error> {
+        let attributes = format!("{{qop.integrator = \"{integrator}\"}}");
+        let mut copy = self.with_simulation_attributes(&attributes)?;
+        copy.system_readout_crosstalk = self.system_readout_crosstalk.clone();
+        Ok(copy)
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,
