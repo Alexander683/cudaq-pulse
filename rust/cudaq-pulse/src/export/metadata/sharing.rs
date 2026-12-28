@@ -90,6 +90,7 @@ pub(super) fn renumber(
     own: &Value,
     places: &[i64],
     options: &ExportOptions<'_>,
+    write_frequencies: bool,
 ) -> Result<(), Error> {
     let (positions, groups) = physical_lines(own)?;
     if groups.is_empty() {
@@ -123,17 +124,21 @@ pub(super) fn renumber(
                 } else {
                     options.readout_frequencies_hz
                 };
-                let frequencies = physical
-                    .qudits
-                    .iter()
-                    .map(|id| {
-                        source.get(*id as usize).ok_or(Error::InvalidExport(
-                            "native frequency table does not cover a shared line",
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                lines.push(json!({"line": line, "role": role, "qudits": physical.qudits,
-                                  "max_concurrent_tones": physical.tones, "native_frequencies_hz": frequencies}));
+                let mut shared = json!({"line": line, "role": role, "qudits": physical.qudits,
+                                        "max_concurrent_tones": physical.tones});
+                if write_frequencies {
+                    let frequencies = physical
+                        .qudits
+                        .iter()
+                        .map(|id| {
+                            source.get(*id as usize).ok_or(Error::InvalidExport(
+                                "native frequency table does not cover a shared line",
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    shared["native_frequencies_hz"] = json!(frequencies);
+                }
+                lines.push(shared);
                 line
             }
         } else {

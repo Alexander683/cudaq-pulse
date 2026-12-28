@@ -72,11 +72,17 @@ fn invalid(path: &str, message: &str) -> SystemError {
 #[doc = include_str!("../python_links/system/FluorescenceReadout.md")]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FluorescenceReadout {
+    /// Probability of reporting level zero when the atom is at level one.
+    #[doc = include_str!("../python_links/system/FluorescenceReadout/error_1to0.md")]
     pub error_1to0: f64,
+    /// Probability of reporting level one when the atom is at level zero.
+    #[doc = include_str!("../python_links/system/FluorescenceReadout/error_0to1.md")]
     pub error_0to1: f64,
 }
 
 impl FluorescenceReadout {
+    /// Construct the readout model from two assignment-error probabilities.
+    /// Both probabilities must be finite and in `[0, 1]`.
     pub fn new(error_1to0: f64, error_0to1: f64) -> Result<Self, SystemError> {
         for (path, probability) in [("error_1to0", error_1to0), ("error_0to1", error_0to1)] {
             if !(0.0..=1.0).contains(&probability) {

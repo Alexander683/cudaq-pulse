@@ -51,9 +51,29 @@ def test_language_waiver_requires_a_compiled_rust_alternative():
     entry = {"status": "waived", "category": "language", "test": "kernel::test_port"}
     approvals = {name: "Owner approval"}
     assert tools["check_language_waiver"](name, entry, approvals)
-    entry["alternative"] = "cudaq_pulse::builder::Kernel"
+    entry["alternative"] = "cudaq_pulse::Kernel"
     assert tools["check_language_waiver"](name, entry, approvals) == []
-    assert "pub use cudaq_pulse::builder::Kernel" in tools["render_rust_symbols"]({name: entry})
+    assert "pub use cudaq_pulse::Kernel" in tools["render_rust_symbols"]({name: entry})
+
+
+def test_completion_requires_resolving_symbols_and_keyword_options():
+    tools = checker()
+    symbols = {
+        "cudaq_pulse.Reader": {"status": "pending"},
+        "cudaq_pulse.Reader.run": {
+            "status": "done",
+            "options": {"shots": {"status": "pending"}, "timing": {"status": "done"}},
+        },
+    }
+    assert tools["check_pending_entries"](symbols) == [
+        f"{tools['PARITY']}: 1 pending API entries and 1 pending keyword options"
+    ]
+    symbols["cudaq_pulse.Reader"]["status"] = "done"
+    assert tools["check_pending_entries"](symbols) == [
+        f"{tools['PARITY']}: 0 pending API entries and 1 pending keyword options"
+    ]
+    symbols["cudaq_pulse.Reader.run"]["options"]["shots"]["status"] = "waived"
+    assert tools["check_pending_entries"](symbols) == []
 
 
 def test_public_field_parity_compiles_the_field_access():
@@ -76,6 +96,52 @@ def test_public_field_parity_compiles_the_field_access():
         "type path followed by a field" in error
         for error in tools["check_symbols"]({name}, {name: invalid})
     )
+
+
+def test_kernel_operation_parity_requires_compile_and_rustdoc_evidence(tmp_path):
+    tools = checker()
+    name = "cudaq_pulse.ops.drive"
+    entry = {
+        "status": "done",
+        "rust": "cudaq_pulse::kernel",
+        "rust_kind": "operation",
+        "rust_operation": "drive",
+        "rust_operation_args": "&mut line, square(40, 0.25)?",
+        "rust_operation_setup": "let mut line = drive_line(&qudit(0)?)?;",
+        "test": "kernel_macro_corpus::drive_matches_python",
+    }
+    symbols = {name: entry}
+    assert tools["check_symbols"]({name}, symbols) == []
+    for key, message in [
+        ("rust_operation", "needs a bare operation"),
+        ("rust_operation_args", "needs Rust operation arguments"),
+        ("test", "needs a parity test"),
+    ]:
+        invalid = {field: value for field, value in entry.items() if field != key}
+        errors = tools["check_symbols"]({name}, {name: invalid})
+        assert any(message in error for error in errors)
+
+    proof = tools["render_rust_symbols"](symbols)
+    assert "#[cudaq_pulse::kernel]" in proof
+    assert "    let mut line = drive_line(&qudit(0)?)?;" in proof
+    assert "    drive(&mut line, square(40, 0.25)?)?;" in proof
+
+    crate = tmp_path / "cudaq_pulse"
+    crate.mkdir()
+    page = crate / "attr.kernel.html"
+    page.write_text("<h1>kernel</h1>")
+    assert tools["check_rustdoc_pages"](tmp_path, symbols) == [
+        f"{name}: cudaq_pulse::kernel does not document the bare `drive` operation."
+    ]
+    symbols["cudaq_pulse.Kernel"] = {"status": "done", "rust": "cudaq_pulse::Kernel"}
+    symbols["cudaq_pulse.kernel"] = {"status": "done", "rust": "cudaq_pulse::kernel"}
+    fragments = tools["render_rustdoc_links"](tmp_path, symbols)
+    fragment = fragments[tools["KERNEL_MACRO_DOC"]]
+    assert f"[{name}]" in fragment
+    assert "[cudaq_pulse.kernel]" in fragment
+    assert "[cudaq_pulse.Kernel]" in fragments[tools["PYTHON_LINKS"] / "Kernel.md"]
+    page.write_text(fragment)
+    assert tools["check_rustdoc_pages"](tmp_path, {name: entry}) == []
 
 
 def test_strict_inventory_records_generated_dataclass_api(tmp_path):
@@ -119,3 +185,29 @@ def test_strict_inventory_records_generated_dataclass_api(tmp_path):
         "cudaq_pulse.Problem.message",
     }
     assert inventory["repr"] == {"cudaq_pulse.Options", "cudaq_pulse.Usage", "cudaq_pulse.Problem"}
+
+
+def test_rustdoc_check_resolves_reexports_and_rejects_missing_fields(tmp_path):
+    crate = tmp_path / "cudaq_pulse"
+    module = crate / "report"
+    module.mkdir(parents=True)
+    (crate / "index.html").write_text(
+        '<dt id="reexport.report"><code>pub use <a href="report/index.html">report</a>;</code></dt>'
+        '<dt><code>pub use <a class="mod" href="report/index.html">report</a>::*;</code></dt>'
+    )
+    (module / "index.html").write_text(
+        '<dt id="reexport.Summary"><code>pub use <a href="struct.Report.html">'
+        "Report</a> as Summary;</code></dt>"
+    )
+    (module / "struct.Report.html").write_text(
+        '<span id="structfield.shots">shots</span><section id="method.samples">samples</section>'
+    )
+    symbols = {
+        "Report.shots": {"status": "done", "rust": "cudaq_pulse::Report::shots"},
+        "Report.samples": {"status": "done", "rust": "cudaq_pulse::report::Summary::samples"},
+        "Report.hidden": {"status": "done", "rust": "cudaq_pulse::Report::hidden"},
+        "Report.extra": {"status": "pending"},
+    }
+    assert checker()["check_rustdoc_pages"](tmp_path, symbols) == [
+        "Report.hidden: cudaq_pulse::Report::hidden does not resolve in the Rust API documentation."
+    ]

@@ -123,6 +123,7 @@ struct ControllerDetailOptions {
   bool runtime = true;
   bool segments = false;
   bool sampleLoops = false;
+  bool rolledLoops = false;
 };
 
 /// Walk occurrences in program cycles. The caller holds the module's lock.

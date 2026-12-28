@@ -1,0 +1,100 @@
+{
+  "filled_window": {
+    "qudit": 0,
+    "start_cycles": 40,
+    "end_cycles": 2040,
+    "filled": true,
+    "result": "filled by reset()",
+    "diagnostic": "NotPlainError"
+  },
+  "short_window": {
+    "qudit": 0,
+    "start_cycles": 40,
+    "end_cycles": 160,
+    "filled": false,
+    "result": "left alone: reset() takes 240 cycles here, 120 more than the window",
+    "diagnostic": "LeftAloneError"
+  },
+  "busy_readout_window": {
+    "qudit": 0,
+    "start_cycles": 40,
+    "end_cycles": 2040,
+    "filled": false,
+    "result": "left alone: reset() uses the qudit's readout line, which is not free when the window begins (a sync of the kernel holds it, the qudit's own readout, or the time the controller takes to act on one)",
+    "diagnostic": "LeftAloneError"
+  },
+  "pulses": [
+    [
+      "drive",
+      0,
+      0,
+      40
+    ],
+    [
+      "drive",
+      0,
+      240,
+      280
+    ],
+    [
+      "drive",
+      0,
+      2040,
+      2080
+    ],
+    [
+      "drive",
+      1,
+      0,
+      40
+    ],
+    [
+      "drive",
+      1,
+      40,
+      2040
+    ],
+    [
+      "readout",
+      0,
+      40,
+      240
+    ],
+    [
+      "readout",
+      0,
+      2080,
+      2280
+    ]
+  ],
+  "branches": [
+    [
+      [
+        0,
+        0
+      ],
+      0.4267766952966369
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      0.0732233047033631
+    ],
+    [
+      [
+        1,
+        0
+      ],
+      0.4267766952966368
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      0.07322330470336301
+    ]
+  ]
+}

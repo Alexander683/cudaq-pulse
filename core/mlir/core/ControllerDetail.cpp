@@ -32,8 +32,10 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <queue>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -68,6 +70,7 @@
 #include "Errors.h"
 #include "EventReadout.h"
 #include "EventWalk.h"
+#include "MainFunction.h"
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
@@ -197,13 +200,17 @@ private:
 
 ControllerDetail readDetail(mlir::ModuleOp module,
                             const ControllerDetailOptions &options) {
-  ControllerWalk walk(module, options.sampleLoops
-                                  ? ControllerWalk::Walk::Sampled
-                                  : ControllerWalk::Walk::Every);
+  const auto mode = options.rolledLoops   ? ControllerWalk::Walk::Rolled
+                    : options.sampleLoops ? ControllerWalk::Walk::Sampled
+                                          : ControllerWalk::Walk::Every;
+  ControllerWalk walk(module, mode);
   walk.holdsProbe = holdsProbe(module);
   walk.runTime = options.runtime;
   walk.persistent = pulse::persistentFrames(module);
-  if (options.segments) {
+  walk.splitLoops = options.rolledLoops;
+  walk.boundWrittenOut = options.rolledLoops;
+  if (options.segments ||
+      (options.rolledLoops && classical::declaresClassicalCalls(module))) {
     walk.segments.emplace(module);
     walk.followSegments();
   }
@@ -501,10 +508,15 @@ void requireKnownTones(const controller_export::ExportedEvents &body,
               : "the controller cannot set tone phases at runtime");
 }
 
-controller_export::Value
-exportV2(mlir::ModuleOp module, bool runtime, controller_export::Value metadata,
-         std::optional<controller_export::SampleRatio> rate,
-         uint8_t refusedTones) {
+struct RolledExport {
+  controller_export::CompactProgram body;
+  std::vector<ControllerLine> lines;
+  std::vector<int64_t> slots;
+  std::unique_ptr<ControllerWalk> walk;
+};
+
+RolledExport buildV2(mlir::ModuleOp module, bool runtime, uint8_t refusedTones,
+                     bool includeSlots) {
   using namespace controller_export;
   auto makeWalk = [&] {
     auto walk =
@@ -527,8 +539,10 @@ exportV2(mlir::ModuleOp module, bool runtime, controller_export::Value metadata,
 
   std::vector<ControllerLine> lines;
   ControllerWaveforms waveforms;
+  std::vector<int64_t> slots;
   auto walk = makeWalk();
-  walkControllerRecords(module, *walk, lines, &waveforms);
+  walkControllerRecords(module, *walk, lines, &waveforms,
+                        includeSlots ? &slots : nullptr);
   if (!walk->readLoose.empty()) {
     // A second walk can resolve tones whose phase changes at run time.
     auto unknown = [](const ControllerWalk &result) {
@@ -549,8 +563,10 @@ exportV2(mlir::ModuleOp module, bool runtime, controller_export::Value metadata,
                                : walk->result.size() + maxGrowth;
       std::vector<ControllerLine> newLines;
       ControllerWaveforms newWaveforms;
+      std::vector<int64_t> newSlots;
       try {
-        walkControllerRecords(module, *again, newLines, &newWaveforms);
+        walkControllerRecords(module, *again, newLines, &newWaveforms,
+                              includeSlots ? &newSlots : nullptr);
         auto updated = unknown(*again);
         if (again->result.size() <= again->recordLimit &&
             updated.size() < first.size() &&
@@ -559,6 +575,7 @@ exportV2(mlir::ModuleOp module, bool runtime, controller_export::Value metadata,
           walk = std::move(again);
           lines = std::move(newLines);
           waveforms = std::move(newWaveforms);
+          slots = std::move(newSlots);
         }
       } catch (const ControllerWalk::TooLong &) {
       } catch (const std::overflow_error &) {
@@ -573,12 +590,21 @@ exportV2(mlir::ModuleOp module, bool runtime, controller_export::Value metadata,
             "format /2 cannot identify the carrier of this transition tone");
   }
 
+  auto body =
+      ExportEvents<ControllerWalk, ControllerWaveforms>(*walk, waveforms)
+          .build(lines, slots);
+  requireKnownTones(body, refusedTones);
+  return {std::move(body), std::move(lines), std::move(slots), std::move(walk)};
+}
+
+controller_export::Value
+exportV2(mlir::ModuleOp module, bool runtime, controller_export::Value metadata,
+         std::optional<controller_export::SampleRatio> rate,
+         uint8_t refusedTones) {
   try {
-    auto body =
-        ExportEvents<ControllerWalk, ControllerWaveforms>(*walk, waveforms)
-            .build(lines, {});
-    requireKnownTones(body, refusedTones);
-    return assemble(std::move(body), lines, std::move(metadata), rate);
+    auto exported = buildV2(module, runtime, refusedTones, false);
+    return assemble(std::move(exported.body), exported.lines,
+                    std::move(metadata), rate);
   } catch (const controller_export::Unsupported &error) {
     throw cudaq_pulse::Unsupported(error.what());
   }
@@ -659,14 +685,11 @@ bool referencesLine(std::string_view kind) {
          kind == "frame_update";
 }
 
-/// A specialization that changes the occurrence sequence still names each
-/// live carrier slot without guessing its numeric dependencies.
-void addFlatRole(controller_export::Value &program,
-                 controller_export::ExportedEvents &body,
-                 const ControllerWalk &concrete,
-                 const std::vector<ControllerLine> &lines,
-                 const std::vector<int64_t> &slots,
-                 const controller_export::FlatRole &role) {
+std::vector<std::string>
+addRoleSymbols(controller_export::Value &program,
+               const std::vector<ControllerLine> &lines,
+               const std::vector<int64_t> &slots,
+               const controller_export::FlatRole &role) {
   using namespace controller_export;
   std::set<std::pair<int64_t, std::string_view>> reached;
   for (size_t i = 0; i < lines.size(); ++i)
@@ -715,7 +738,47 @@ void addFlatRole(controller_export::Value &program,
       dependencies.push_back("s" + std::to_string(slot) + suffix);
   program.set("program_id", Value(std::string(role.programId)));
   program.set("symbols", std::move(entries));
+  return dependencies;
+}
 
+void addEventSymbols(controller_export::Value &event,
+                     const ControllerRecord &record,
+                     const std::vector<int64_t> &slots,
+                     const std::vector<std::string> &names,
+                     const ControllerWalk::Dependencies *dependencies) {
+  using namespace controller_export;
+  Value symbols = Value::Object{};
+  if (referencesLine(record.kind) && record.line >= 0 &&
+      static_cast<size_t>(record.line) < slots.size() &&
+      slots[record.line] >= 0)
+    symbols.set("qudit", Value("s" + std::to_string(slots[record.line])));
+  if (dependencies) {
+    constexpr std::array fields{"frequency_hz", "phase_rad", "waveform"};
+    for (size_t field = 0; field < fields.size(); ++field) {
+      Value::Array entries;
+      for (int64_t index : (*dependencies)[field]) {
+        if (static_cast<uint64_t>(index) >= names.size())
+          throw InvalidValue(
+              "symbolic module arguments do not match the export role");
+        entries.emplace_back(names[index]);
+      }
+      if (!entries.empty())
+        symbols.set(fields[field], std::move(entries));
+    }
+  }
+  if (!std::get<Value::Object>(symbols.data).empty())
+    event.set("symbols", std::move(symbols));
+}
+
+/// A specialization that changes the occurrence sequence still names each
+/// live carrier slot without guessing its numeric dependencies.
+void addFlatRole(controller_export::Value &program,
+                 controller_export::ExportedEvents &body,
+                 const ControllerWalk &concrete,
+                 const std::vector<ControllerLine> &lines,
+                 const std::vector<int64_t> &slots,
+                 const controller_export::FlatRole &role) {
+  const auto names = addRoleSymbols(program, lines, slots, role);
   auto symbolic = mlir::cast<mlir::ModuleOp>(role.symbolic);
   ControllerWalk generic(symbolic, ControllerWalk::Walk::Every);
   generic.track = true;
@@ -731,32 +794,180 @@ void addFlatRole(controller_export::Value &program,
         return sameKind(event.kind, token.kind) &&
                (!referencesLine(event.kind) || event.line == token.line);
       });
-  constexpr std::array fields{"frequency_hz", "phase_rad", "waveform"};
-  for (size_t i = 0; i < body.events.size(); ++i) {
-    const auto &record = concrete.result[i];
-    Value symbols = Value::Object{};
-    if (referencesLine(record.kind) && record.line >= 0 &&
-        slots[record.line] >= 0)
-      symbols.set("qudit", Value("s" + std::to_string(slots[record.line])));
-    if (aligned) {
-      for (size_t field = 0; field < fields.size(); ++field) {
-        Value::Array names;
-        for (int64_t index : generic.dependencies[i][field]) {
-          if (static_cast<uint64_t>(index) >= dependencies.size())
-            throw InvalidValue(
-                "symbolic module arguments do not match the export role");
-          names.emplace_back(dependencies[index]);
-        }
-        if (!names.empty())
-          symbols.set(fields[field], std::move(names));
-      }
-    }
-    if (!std::get<Value::Object>(symbols.data).empty())
-      body.events[i].set("symbols", std::move(symbols));
+  for (size_t i = 0; i < body.events.size(); ++i)
+    addEventSymbols(body.events[i], concrete.result[i], slots, names,
+                    aligned ? &generic.dependencies[i] : nullptr);
+}
+
+void copyPromotedTones(const ControllerWalk &source, ControllerWalk &target,
+                       mlir::ModuleOp concrete, mlir::ModuleOp symbolic) {
+  if (source.promoted.empty())
+    return;
+  using Place = std::pair<std::string, int64_t>;
+  const auto index = [](mlir::ModuleOp module, auto take) {
+    llvm::DenseMap<mlir::OperationName, int64_t> counts;
+    module.walk([&](mlir::Operation *op) {
+      auto name = op->getName();
+      take(op, Place{name.getStringRef().str(), counts[name]++});
+    });
+  };
+  llvm::DenseMap<mlir::Operation *, Place> concretePlaces;
+  std::map<Place, mlir::Operation *> symbolicPlaces;
+  index(concrete, [&](auto *op, Place place) {
+    concretePlaces.try_emplace(op, std::move(place));
+  });
+  index(symbolic, [&](auto *op, Place place) {
+    symbolicPlaces.emplace(std::move(place), op);
+  });
+  for (auto [loop, tone] : source.promoted) {
+    const auto genericLoop = symbolicPlaces.find(concretePlaces.lookup(loop));
+    const auto genericTone = symbolicPlaces.find(concretePlaces.lookup(tone));
+    if (genericLoop == symbolicPlaces.end() ||
+        genericTone == symbolicPlaces.end())
+      throw cudaq_pulse::Unsupported(
+          "format /2 cannot name symbols when the concrete walk promotes "
+          "a phase change missing from the symbolic module");
+    target.promoted.insert({genericLoop->second, genericTone->second});
   }
 }
 
+void addParameterValues(controller_export::Value &program,
+                        mlir::ModuleOp symbolic,
+                        const controller_export::FlatRole &role) {
+  using namespace controller_export;
+  const auto roles = parameterRoles(symbolic);
+  Value parameters = Value::Object{};
+  size_t index = 0;
+  for (const auto &symbol : role.symbols) {
+    if (symbol.kind == RoleSymbol::Kind::Slot)
+      continue;
+    if (index == roles.size())
+      throw InvalidValue(
+          "symbolic module arguments do not match the export role");
+    Value::Array reaches;
+    for (const auto &value : roles[index++])
+      reaches.emplace_back(value);
+    parameters.set(std::string(symbol.name),
+                   Value::Object{{"value", Value(symbol.value)},
+                                 {"reaches", std::move(reaches)}});
+  }
+  if (index != roles.size())
+    throw InvalidValue(
+        "symbolic module arguments do not match the export role");
+  if (index)
+    program.set("parameters", std::move(parameters));
+}
+
+void addRolledRole(controller_export::Value &program, RolledExport &exported,
+                   mlir::ModuleOp concrete,
+                   const controller_export::FlatRole &role) {
+  using namespace controller_export;
+  const auto symbolic = mlir::cast<mlir::ModuleOp>(role.symbolic);
+  const auto &walk = *exported.walk;
+  ControllerWalk generic(symbolic, ControllerWalk::Walk::Rolled);
+  generic.track = true;
+  generic.splitLoops = walk.splitLoops;
+  generic.runTime = role.runtime;
+  generic.persistent = pulse::persistentFrames(symbolic);
+  if (walk.segments) {
+    generic.segments.emplace(symbolic);
+    generic.followSegments();
+  }
+  copyPromotedTones(walk, generic, concrete, symbolic);
+  std::vector<ControllerLine> genericLines;
+  walkControllerRecords(symbolic, generic, genericLines, nullptr);
+  const auto matched = std::equal(
+      walk.result.begin(), walk.result.end(), generic.result.begin(),
+      generic.result.end(),
+      [](const ControllerRecord &a, const ControllerRecord &b) {
+        return sameKind(a.kind, b.kind) &&
+               (std::string_view(a.kind) != "loop" || a.trips == b.trips);
+      });
+  if (!matched)
+    throw cudaq_pulse::Unsupported(
+        "format /2 cannot name the symbols of this call: a loop repeats only "
+        "at its values; export version 1 for it");
+
+  const auto names =
+      addRoleSymbols(program, exported.lines, exported.slots, role);
+  addParameterValues(program, symbolic, role);
+  size_t index = 0;
+  const auto annotate = [&](const auto &self, Value::Array &events) -> void {
+    for (auto &event : events) {
+      const auto i = index++;
+      addEventSymbols(event, walk.result[i], exported.slots, names,
+                      &generic.dependencies[i]);
+      if (auto *children = event.find("body"))
+        self(self, std::get<Value::Array>(children->data));
+    }
+  };
+  annotate(annotate, exported.body.events);
+}
+
 } // namespace
+
+controller_export::Value
+controller_export::detailPartFromModule(mlir::ModuleOp module, bool runtime,
+                                        int64_t selector) {
+  ControllerDetailOptions options;
+  options.runtime = runtime;
+  const auto detail = readControllerDetail(module, options);
+  const auto cycles = [](std::optional<int64_t> time) {
+    return time ? Value(*time) : Value();
+  };
+
+  Value::Array lines, events;
+  lines.reserve(detail.lines.size());
+  for (const auto &[role, qudit] : detail.lines)
+    lines.emplace_back(Value::Object{
+        {"line", Value(static_cast<int64_t>(lines.size()))},
+        {"role", Value(role)},
+        {"qudit", Value(qudit)},
+    });
+
+  for (size_t index = 0; index < detail.events.size(); ++index) {
+    const auto &event = detail.events[index];
+    if (event.kind != "drive" && event.kind != "readout" &&
+        event.kind != "probe" && event.kind != "wait" &&
+        event.kind != "frame_update")
+      continue;
+    Value row = Value::Object{
+        {"index", Value(static_cast<int64_t>(index))},
+        {"line", event.line < 0 ? Value() : Value(event.line)},
+        {"start_cycles", cycles(event.start)},
+        {"duration_cycles", cycles(event.duration)},
+    };
+    if (event.waveform)
+      row.set("waveform", waveformTree(detail.waveforms[*event.waveform]));
+    if (event.acquisitionCount) {
+      Value::Array windows;
+      windows.reserve(event.acquisitionCount);
+      for (auto position = event.acquisitionBegin;
+           position < event.acquisitionBegin + event.acquisitionCount;
+           ++position) {
+        const auto &window = detail.acquisitions[position];
+        windows.emplace_back(Value::Object{
+            {"index", Value(window.measurement)},
+            {"offset_cycles", cycles(window.offset)},
+            {"window_cycles", cycles(window.duration)},
+            {"weights", waveformTree(detail.waveforms[window.weights])},
+        });
+      }
+      row.set("acquisitions", std::move(windows));
+    }
+    events.push_back(std::move(row));
+  }
+
+  Value program = Value::Object{
+      {"clock_ghz", Value(detail.clockGHz)},
+      {"lines", std::move(lines)},
+      {"events", std::move(events)},
+      {"segments", Value::Array{}},
+      {"calls", Value::Array{}},
+  };
+  selectControllerDetailPart(module, program, selector);
+  return program;
+}
 
 controller_export::Value
 controller_export::flatFromModule(mlir::ModuleOp module, bool runtime,
@@ -860,14 +1071,116 @@ controller_export::flatFromModule(mlir::ModuleOp module, bool runtime,
   }
 }
 
+std::vector<std::vector<std::string>>
+controller_export::parameterRoles(mlir::ModuleOp module) {
+  std::vector<std::vector<std::string>> out;
+  auto func = mainFunction(module);
+  if (!func || func.getBody().empty())
+    return out;
+  static const std::map<std::string, std::set<unsigned>> amplitudes = {
+      {"pulse.square", {1, 2}},       {"pulse.gaussian", {1}},
+      {"pulse.gaussian_square", {1}}, {"pulse.drag", {1}},
+      {"pulse.cosine", {1}},          {"pulse.tanh_ramp", {1}},
+      {"pulse.scale", {0}},
+  };
+  // Whether waveform `value` is an operand of a sum, whose operands'
+  // amplitudes are no overall factor of what plays.
+  // A waveform that only pulses take, as most are, is answered from its
+  // users alone: the ones seen are kept only for what is built from it.
+  auto summed = [](mlir::Value value) {
+    llvm::SmallVector<mlir::Value, 4> work{value};
+    llvm::SmallDenseSet<mlir::Value, 4> seen;
+    while (!work.empty()) {
+      mlir::Value waveform = work.pop_back_val();
+      for (mlir::Operation *user : waveform.getUsers()) {
+        if (mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp>(user))
+          return true;
+        if (user->getNumResults() == 1 &&
+            mlir::isa<pulse::WaveformType>(user->getResult(0).getType()) &&
+            seen.insert(user->getResult(0)).second)
+          work.push_back(user->getResult(0));
+      }
+    }
+    return false;
+  };
+  for (mlir::BlockArgument arg : func.getBody().front().getArguments()) {
+    if (!mlir::isa<mlir::FloatType>(arg.getType()))
+      continue;
+    std::set<std::string> roles;
+    llvm::SmallVector<mlir::Value> work{arg};
+    llvm::DenseSet<mlir::Value> seen;
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      for (mlir::OpOperand &use : value.getUses()) {
+        mlir::Operation *user = use.getOwner();
+        std::string name = user->getName().getStringRef().str();
+        if (user->getNumResults() == 1 &&
+            mlir::isa<pulse::WaveformType>(user->getResult(0).getType())) {
+          // The index among the operands that are numbers.
+          unsigned index = 0;
+          for (unsigned i = 0; i < use.getOperandNumber(); ++i)
+            if (!mlir::isa<pulse::WaveformType>(user->getOperand(i).getType()))
+              ++index;
+          auto found = amplitudes.find(name);
+          if (found != amplitudes.end() && found->second.count(index))
+            roles.insert(summed(user->getResult(0)) ? "shape" : "amplitude");
+          else
+            roles.insert(index == 0 ? "timing" : "shape");
+        } else if (name == "pulse.shift_phase" || name == "pulse.set_phase") {
+          roles.insert("phase");
+        } else if (name == "pulse.shift_frequency" ||
+                   name == "pulse.set_frequency") {
+          roles.insert("frequency");
+        } else if (name == "pulse.tone") {
+          roles.insert(use.getOperandNumber() == 0 ? "frequency" : "phase");
+        } else if (name == "pulse.wait" || name == "pulse.duration_from_int") {
+          roles.insert("timing");
+        } else if (user->getNumRegions() == 0 &&
+                   !user->hasTrait<mlir::OpTrait::IsTerminator>() &&
+                   user->getNumResults() > 0 &&
+                   llvm::all_of(user->getResultTypes(), [](mlir::Type t) {
+                     return t.isIntOrIndexOrFloat();
+                   })) {
+          for (mlir::Value result : user->getResults())
+            work.push_back(result);
+        } else {
+          roles.insert("other");
+        }
+      }
+    }
+    out.emplace_back(roles.begin(), roles.end());
+  }
+  return out;
+}
+
 controller_export::Value
 controller_export::fromModule(mlir::ModuleOp module, bool runtime,
                               Value metadata, std::optional<SampleRatio> rate,
-                              uint8_t refusedTones) {
-  if (pulse::holdsCouplingLine(module))
+                              uint8_t refusedTones, const FlatRole *role) {
+  if (pulse::holdsCouplingLine(module)) {
+    if (role)
+      throw cudaq_pulse::Unsupported(
+          "format /2 cannot add symbols to a program on coupling lines");
     return coupled_controller::exportControllerV2(
         module, runtime, std::move(metadata), rate, refusedTones);
-  return exportV2(module, runtime, std::move(metadata), rate, refusedTones);
+  }
+  if (!role)
+    return exportV2(module, runtime, std::move(metadata), rate, refusedTones);
+  try {
+    auto exported = buildV2(module, runtime, refusedTones, true);
+    if (llvm::any_of(exported.slots, [&](int64_t slot) {
+          return slot >= 0 &&
+                 static_cast<uint64_t>(slot) >= role->carriers.size();
+        }))
+      throw InvalidValue("a concrete line has no carrier in the export role");
+    addRolledRole(metadata, exported, module, *role);
+    return assemble(std::move(exported.body), exported.lines,
+                    std::move(metadata), rate);
+  } catch (const controller_export::Unsupported &error) {
+    throw cudaq_pulse::Unsupported(error.what());
+  }
 }
 
 ControllerDetail readControllerDetail(mlir::ModuleOp module,

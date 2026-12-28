@@ -6,8 +6,9 @@ use std::fmt::{self, Display};
 use serde_json::Value;
 
 use super::{
-    Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, Problem, QuantumSystem,
-    ReadoutChi, ReadoutCrosstalk, ResidualZZ,
+    Amplifier, Calibration, Coupling, DispersiveReadout, Drive, Frequency, MeasurementCalibration,
+    ModelKind, PhysicalQudit, Problem, QuantumSystem, QuditHandle, ReadoutChi, ReadoutCrosstalk,
+    Register, ResidualZZ, SystemModel,
 };
 use crate::formatting::{PythonFloat, PythonOption, PythonString, PythonTuple};
 
@@ -16,6 +17,157 @@ impl Display for QuantumSystem {
         let count = self.layout().len();
         let units = if count == 1 { "qudit" } else { "qudits" };
         write!(f, "<QuantumSystem {} ({count} {units})>", self.name())
+    }
+}
+
+impl Display for SystemModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match (self.kind, self.cat(), self.neutral_atom()) {
+            (None, _, _) => return f.write_str("None"),
+            (Some(ModelKind::Cat), Some(cat), _) => return Display::fmt(cat, f),
+            (Some(ModelKind::NeutralAtom), _, Some(atom)) => return Display::fmt(&atom, f),
+            (Some(ModelKind::Cat), _, _) => "CatModel",
+            (Some(ModelKind::Generic), _, _) => "SimulationModel",
+            (Some(ModelKind::NeutralAtom), _, _) => "NeutralAtomModel",
+            (Some(ModelKind::Oscillator), _, _) => "OscillatorModel",
+            (Some(ModelKind::Transmon), _, _) => "TransmonModel",
+        };
+        write!(f, "{name}(")?;
+        if !self.levels.is_empty() {
+            write!(f, "levels={:?}", self.levels)?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl Display for Register<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Register([")?;
+        for (index, carrier) in self.carriers().iter().enumerate() {
+            let logical = self
+                .system
+                .layout()
+                .iter()
+                .position(|candidate| candidate == carrier)
+                .ok_or(fmt::Error)?;
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{logical}")?;
+        }
+        f.write_str("])")
+    }
+}
+
+impl Display for QuditHandle<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "<Qudit {} -> {} {} of {}>",
+            self.logical(),
+            self.carrier_kind(),
+            self.carrier(),
+            self.system().name(),
+        )
+    }
+}
+
+impl Display for MeasurementCalibration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "<Calibration {} ({})>",
+            self.name(),
+            self.measurement_run()
+        )
+    }
+}
+
+impl Display for PhysicalQudit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "PhysicalQudit(index={}, frequency_hz={}, t1_us=",
+            self.index, self.frequency
+        )?;
+        write_decay(f, &self.t1_us)?;
+        f.write_str(", t2_star_us=")?;
+        write_decay(f, &self.t2_star_us)?;
+        write!(
+            f,
+            ", anharmonicity_hz={}, label={}, drive={}, readout=",
+            PythonOption(self.anharmonicity_hz.map(PythonFloat)),
+            PythonString(&self.label),
+            PythonOption(self.drive.as_ref()),
+        )?;
+        if let Some(readout) = &self.fluorescence_readout {
+            write!(f, "{readout}")?;
+        } else {
+            write!(f, "{}", PythonOption(self.readout.as_ref()))?;
+        }
+        f.write_str(", t2_echo_us=")?;
+        write_decay(f, &self.t2_echo_us)?;
+        write!(
+            f,
+            ", thermal_population={}, calibrations=",
+            PythonFloat(self.thermal_population)
+        )?;
+        write_calibrations(f, &self.calibrations)?;
+        f.write_str(", metadata=")?;
+        write_dictionary(f, &self.metadata, false)?;
+        if let Some(site) = self.site {
+            write!(f, ", site={site}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+fn write_decay(f: &mut fmt::Formatter<'_>, value: &Value) -> fmt::Result {
+    match value {
+        Value::Object(entries) => write_dictionary(f, entries, true),
+        value => write_json(f, value),
+    }
+}
+
+fn write_dictionary(
+    f: &mut fmt::Formatter<'_>,
+    entries: &serde_json::Map<String, Value>,
+    transition_keys: bool,
+) -> fmt::Result {
+    f.write_str("{")?;
+    for (index, (key, value)) in entries.iter().enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
+        }
+        if transition_keys {
+            f.write_str(key)?;
+        } else {
+            write!(f, "{}", PythonString(key))?;
+        }
+        f.write_str(": ")?;
+        write_json(f, value)?;
+    }
+    f.write_str("}")
+}
+
+fn write_json(f: &mut fmt::Formatter<'_>, value: &Value) -> fmt::Result {
+    match value {
+        Value::Null => f.write_str("None"),
+        Value::Bool(true) => f.write_str("True"),
+        Value::Bool(false) => f.write_str("False"),
+        Value::Number(_) => write_number(f, value),
+        Value::String(value) => write!(f, "{}", PythonString(value)),
+        Value::Array(values) => {
+            f.write_str("[")?;
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    f.write_str(", ")?;
+                }
+                write_json(f, value)?;
+            }
+            f.write_str("]")
+        }
+        Value::Object(entries) => write_dictionary(f, entries, false),
     }
 }
 
@@ -184,24 +336,30 @@ impl Display for Coupling {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Coupling(qudits={}, strength_hz={}, calibrations={{",
+            "Coupling(qudits={}, strength_hz={}, calibrations=",
             PythonTuple(&self.qudits),
             PythonOption(self.strength_hz.map(PythonFloat)),
         )?;
-        for (index, calibration) in self.calibrations.iter().enumerate() {
-            if index != 0 {
-                f.write_str(", ")?;
-            }
-            let gate = PythonString(&calibration.gate);
-            if let Some(transition) = calibration.transition.filter(|&pair| pair != [0, 1]) {
-                write!(f, "({gate}, {})", PythonTuple(&transition))?;
-            } else {
-                write!(f, "{gate}")?;
-            }
-            write!(f, ": {calibration}")?;
-        }
-        f.write_str("})")
+        write_calibrations(f, &self.calibrations)?;
+        f.write_str(")")
     }
+}
+
+fn write_calibrations(f: &mut fmt::Formatter<'_>, calibrations: &[Calibration]) -> fmt::Result {
+    f.write_str("{")?;
+    for (index, calibration) in calibrations.iter().enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
+        }
+        let gate = PythonString(&calibration.gate);
+        if let Some(transition) = calibration.transition.filter(|&pair| pair != [0, 1]) {
+            write!(f, "({gate}, {})", PythonTuple(&transition))?;
+        } else {
+            write!(f, "{gate}")?;
+        }
+        write!(f, ": {calibration}")?;
+    }
+    f.write_str("}")
 }
 
 impl Display for ResidualZZ {

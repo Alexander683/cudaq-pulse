@@ -1,0 +1,238 @@
+{
+  "cases": [
+    {
+      "callable": "classical.callable @bounded_choice {args = [\"f64\"], deadline_ns = 2.500000e+01 : f64, device = 0 : i64, dispatch_key = 3218147996 : i64, latency_max_ns = 1.000000e+01 : f64, latency_min_ns = 3.000000e+00 : f64, latency_nominal_ns = 5.000000e+00 : f64, mode = \"bounded\", reaction_deadline_ns = 3.000000e+01 : f64, results = [\"f64\"], submit = \"lazy\"}",
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "answer_bytes": 32,
+            "argument_types": [
+              "f64"
+            ],
+            "deadline_ns": 25.0,
+            "dispatch_key": 3218147996,
+            "latency_mode": "bounded",
+            "latency_ns": {
+              "max": 10.0,
+              "min": 3.0,
+              "nominal": 5.0
+            },
+            "link": 0,
+            "link_name": "control",
+            "name": "bounded_choice",
+            "random": null,
+            "request_bytes": 32,
+            "result_types": [
+              "f64"
+            ],
+            "schema": {
+              "args": [
+                {
+                  "num_elements": 1,
+                  "size_bytes": 8,
+                  "type_id": 20
+                }
+              ],
+              "results": [
+                {
+                  "num_elements": 1,
+                  "size_bytes": 8,
+                  "type_id": 20
+                }
+              ]
+            },
+            "slot_bytes": 128,
+            "slots": 3,
+            "submit": "lazy",
+            "timeout_ns": null
+          }
+        ]
+      },
+      "mode": "bounded"
+    },
+    {
+      "callable": "classical.callable @timeout_choice {args = [\"f64\"], deadline_ns = 2.500000e+01 : f64, device = 0 : i64, dispatch_key = 490770182 : i64, latency_max_ns = 1.000000e+01 : f64, latency_min_ns = 3.000000e+00 : f64, latency_nominal_ns = 5.000000e+00 : f64, mode = \"timeout\", reaction_deadline_ns = 3.000000e+01 : f64, results = [\"f64\"], submit = \"eager\", timeout_ns = 1.700000e+01 : f64}",
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "answer_bytes": 32,
+            "argument_types": [
+              "f64"
+            ],
+            "deadline_ns": 25.0,
+            "dispatch_key": 490770182,
+            "latency_mode": "timeout",
+            "latency_ns": {
+              "max": 10.0,
+              "min": 3.0,
+              "nominal": 5.0
+            },
+            "link": 0,
+            "link_name": "control",
+            "name": "timeout_choice",
+            "random": null,
+            "request_bytes": 32,
+            "result_types": [
+              "f64"
+            ],
+            "schema": {
+              "args": [
+                {
+                  "num_elements": 1,
+                  "size_bytes": 8,
+                  "type_id": 20
+                }
+              ],
+              "results": [
+                {
+                  "num_elements": 1,
+                  "size_bytes": 8,
+                  "type_id": 20
+                }
+              ]
+            },
+            "slot_bytes": 128,
+            "slots": 3,
+            "submit": "eager",
+            "timeout_ns": 17.0
+          }
+        ]
+      },
+      "mode": "timeout"
+    },
+    {
+      "callable": "classical.callable @blocking_choice {args = [\"f64\"], deadline_ns = 2.500000e+01 : f64, device = 0 : i64, dispatch_key = 3365883488 : i64, latency_max_ns = 1.000000e+01 : f64, latency_min_ns = 3.000000e+00 : f64, latency_nominal_ns = 5.000000e+00 : f64, mode = \"blocking\", reaction_deadline_ns = 3.000000e+01 : f64, results = [\"f64\"], submit = \"eager\"}",
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "answer_bytes": 32,
+            "argument_types": [
+              "f64"
+            ],
+            "deadline_ns": 25.0,
+            "dispatch_key": 3365883488,
+            "latency_mode": "blocking",
+            "latency_ns": {
+              "max": 10.0,
+              "min": 3.0,
+              "nominal": 5.0
+            },
+            "link": 0,
+            "link_name": "control",
+            "name": "blocking_choice",
+            "random": null,
+            "request_bytes": 32,
+            "result_types": [
+              "f64"
+            ],
+            "schema": {
+              "args": [
+                {
+                  "num_elements": 1,
+                  "size_bytes": 8,
+                  "type_id": 20
+                }
+              ],
+              "results": [
+                {
+                  "num_elements": 1,
+                  "size_bytes": 8,
+                  "type_id": 20
+                }
+              ]
+            },
+            "slot_bytes": 128,
+            "slots": 3,
+            "submit": "eager",
+            "timeout_ns": null
+          }
+        ]
+      },
+      "mode": "blocking"
+    }
+  ],
+  "random_index": {
+    "manifest": {
+      "format": "cudaq-pulse.call-manifest/1",
+      "functions": [
+        {
+          "answer_bytes": 32,
+          "argument_types": [],
+          "deadline_ns": null,
+          "dispatch_key": 1230423421,
+          "latency_mode": "bounded",
+          "latency_ns": {
+            "max": 20.0,
+            "min": 0.0,
+            "nominal": 20.0
+          },
+          "link": 1,
+          "link_name": "random",
+          "name": "gate_index",
+          "random": 4,
+          "request_bytes": 24,
+          "result_types": [
+            "i64"
+          ],
+          "schema": {
+            "args": [],
+            "results": [
+              {
+                "num_elements": 1,
+                "size_bytes": 8,
+                "type_id": 18
+              }
+            ]
+          },
+          "slot_bytes": 64,
+          "slots": 2,
+          "submit": "eager",
+          "timeout_ns": null
+        }
+      ]
+    },
+    "options": {
+      "link": "random",
+      "max_latency_ns": 20.0,
+      "name": "gate_index"
+    }
+  },
+  "system": {
+    "control_system": {
+      "controllers": [
+        {
+          "drive_lines": [
+            0
+          ],
+          "readout_lines": [
+            0
+          ]
+        }
+      ],
+      "links": {
+        "control": {
+          "fixed_ns": 5.0,
+          "slot_bytes": 128,
+          "slots": 3
+        },
+        "random": {
+          "slot_bytes": 64,
+          "slots": 2
+        }
+      }
+    },
+    "name": "classical declaration options",
+    "qudits": [
+      {
+        "anharmonicity_hz": -200000000.0,
+        "frequency_hz": 5000000000.0,
+        "index": 0,
+        "t1_us": 0,
+        "t2_star_us": 0
+      }
+    ]
+  }
+}

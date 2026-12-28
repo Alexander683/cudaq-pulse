@@ -595,16 +595,29 @@ With a CUDA-Q QEC decoder
 
    Import CUDA-Q QEC:
 
+.. lang-only:: rust
+
+   The Rust example sends real-time requests to the
+   `CUDA-Q QEC decoding server <https://github.com/NVIDIA/cudaq-qec/blob/3e2180bc13a0ccb4db1ccb06d345a554a2aa5c38/docs/sphinx/components/qec/decoding_server.rst>`_
+   over UDP. Run the server on Linux with an NVIDIA GPU and the
+   ``nv-qldpc-decoder`` plugin.
+
 .. code-block:: python
    :class: cudaq-qec
 
    import cudaq_qec
 
-.. rust-code:: pending
+.. rust-code:: tutorials/realtime_decoding.rs
+   :region: qec_udp_client
+   :example-source: 27_realtime_decoding.rs
 
 .. lang-only:: python
 
    Configure decoder 0, BP+OSD for the distance-3 repetition code:
+
+.. lang-only:: rust
+
+   Decoder 0 uses BP+OSD for the distance-3 repetition code.
 
 .. literalinclude:: ../../../../examples/27_realtime_decoding.py
    :language: python
@@ -612,7 +625,32 @@ With a CUDA-Q QEC decoder
    :start-after: # [start decoder]
    :end-before: # [end decoder]
 
-.. rust-code:: pending
+.. rust-code:: tutorials/realtime_decoding.rs
+   :region: qec_decoder_config
+   :example-source: 27_realtime_decoding.rs
+
+.. lang-only:: rust
+
+   From the CUDA-Q Pulse repository root, write the configuration and start
+   the server on the same machine as the Rust example.
+
+   .. code-block:: console
+
+      $ cargo run --manifest-path rust/Cargo.toml -p cudaq-pulse-examples \
+          --example 27_realtime_decoding -- --decoder-config > repetition-decoder.yaml
+      $ CUDAQ_LOG_LEVEL=info decoding_server --config=repetition-decoder.yaml \
+          --transport=udp --port=50000 --timeout=3600
+
+   Wait for ``QEC_DECODING_SERVER_READY``. In another terminal from the same
+   repository root, run the Rust example against the server.
+
+   .. code-block:: console
+
+      $ cargo run --manifest-path rust/Cargo.toml -p cudaq-pulse-examples \
+          --example 27_realtime_decoding -- --decoder 127.0.0.1:50000
+
+   The example queries the server for the four syndrome corrections. The
+   pulse simulations below use the CPU callbacks.
 
 .. lang-only:: rust
 

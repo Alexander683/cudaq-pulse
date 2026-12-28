@@ -170,6 +170,14 @@ system of the qudit handles it uses. It gets them in one of three ways:
 .. rust-code:: user_guide/kernels.rs
    :region: target
 
+.. lang-only:: rust
+
+   Use ``QuantumSystem::qudit_handle`` for a physical carrier that keeps
+   its owning system. ``Register::from_qudits`` takes the handles the
+   kernel uses and infers their shared target. In a bare kernel,
+   ``bound_qudit`` checks a captured or passed handle against the
+   compile target before recording its carrier.
+
 A global is read when the kernel is called, as Python reads it: bound to another
 quantum system (or a helper that reads another's handles), the next call runs
 there, compiled once for it, and bound back, the call finds the program compiled
@@ -539,6 +547,12 @@ is read and not run, is known to change nothing:
 
 .. rust-code:: user_guide/kernels.rs
    :region: host_math
+
+.. lang-only:: rust
+
+   Evaluate a fixed host calculation before a recorded loop. An ordinary
+   Rust loop calls a stateful helper on each iteration and records the pulses
+   from that invocation.
 
 Such a helper holds, through its arguments, defaults, closure and global
 names, only numbers, strings, bytes, ``None``, ranges, and tuples,
@@ -1224,3 +1238,18 @@ default, keyword-only, ``*args`` and ``**kwargs`` parameters. Any other
 Python call, such as ``math.sin`` or ``len``, is evaluated at trace time on
 concrete values; if one of them calls a ``cudaq_pulse`` op, say through
 ``map``, the error names the op and the call.
+
+.. lang-only:: rust
+
+   A recorded kernel keeps the host values it used when it was built.
+   Pass changing host inputs as a ``Static<T>`` key to ``StaticKernelCache`` to
+   record and compile a specialization for each distinct key. Include every
+   host value that affects the recording, and use float bits if signed zero
+   distinguishes two values. Runtime parameters still bind when you lower the
+   compiled kernel. ``cache_info()`` reports activity and ``cache_clear()``
+   releases the cached compilations while retaining the running totals.
+   Key an individual table lookup on the entry the kernel uses. If the
+   recording depends on a table's iteration order, include that order in its
+   key. Use ``Kernel::rebuild`` to record fresh captures for the same target,
+   and use a separate cache for each target when a captured qudit can come
+   from different systems.

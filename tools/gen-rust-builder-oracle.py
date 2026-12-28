@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import difflib
 import json
 import math
 import struct
@@ -18,7 +20,7 @@ from cudaq_pulse.classical import _unpickled_version
 from cudaq_pulse.controller import MoveLine
 from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
 from cudaq_pulse.kernel.ir_builder import Parameter, larger, rounded_up
-from cudaq_pulse.kernel.packed_ir_builder import _WF_CUSTOM, PackedIRBuilder
+from cudaq_pulse.kernel.packed_ir_builder import _ALLOC_TONE, _WF_CUSTOM, PackedIRBuilder, _header
 from cudaq_pulse.ops import expectation
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
@@ -81,6 +83,72 @@ def feedback_with_helpers(qudit):
     control = get_drive_line(qudit)
     if outcome:
         correct(control)
+
+
+def fixed_train_amplitude(scale):
+    return 0.125 * scale * math.cos(0.0)
+
+
+@pulse.kernel
+def train_with_pure_helper(qudit):
+    line = get_drive_line(qudit)
+    for _ in range(12):
+        drive(line, square(40, fixed_train_amplitude(2.0)))
+
+
+def train_with_stateful_helper():
+    calls = [0]
+
+    def next_amplitude():
+        calls[0] += 1
+        return calls[0] / 32.0
+
+    @pulse.kernel
+    def train(qudit):
+        line = get_drive_line(qudit)
+        for _ in range(12):
+            drive(line, square(40, next_amplitude()))
+
+    return train
+
+
+def captured_amplitude_oracles(target, qudit):
+    amplitude = 0.125
+
+    @pulse.kernel
+    def driven(q):
+        drive(get_drive_line(q), square(40, amplitude))
+
+    initial = oracle(driven, [qudit], target)
+    amplitude = 0.25
+    return {
+        "captured_amplitude_initial": initial,
+        "captured_amplitude_changed": oracle(driven, [qudit], target),
+    }
+
+
+def captured_sequence_oracles(target, qudit):
+    config = {"duration": 40, "amplitudes": [0.125, 0.0]}
+
+    @pulse.kernel
+    def captured_sequence(q, runtime_gain: float):
+        d = get_drive_line(q)
+        for amplitude in config["amplitudes"]:
+            drive(d, square(config["duration"], amplitude))
+        drive(d, square(config["duration"], runtime_gain))
+
+    arguments = [qudit, Parameter("runtime_gain", 0, "f64")]
+    initial = oracle(captured_sequence, arguments, target)
+    config["amplitudes"][1] = -0.0
+    signed_zero = oracle(captured_sequence, arguments, target)
+    config["duration"] = 48
+    config["amplitudes"][0] = 0.25
+    changed = oracle(captured_sequence, arguments, target)
+    return {
+        "captured_sequence_initial": initial,
+        "captured_sequence_signed_zero": signed_zero,
+        "captured_sequence_changed": changed,
+    }
 
 
 @pulse.kernel
@@ -175,6 +243,33 @@ def classical_answer(q):
     answer = call.result()
     if answer > 0.25:
         drive(d, square(20, 0.2))
+
+
+@pulse.classical(max_latency_ns=100.0)
+def flip(outcomes: pulse.Bits) -> pulse.Bits:
+    return [outcome ^ 1 for outcome in outcomes]
+
+
+@pulse.classical.external(max_latency_ns=80.0)
+def external_pair(
+    bits: pulse.Length[pulse.Bits, 1], counts: pulse.Length[list[int], 2]
+) -> tuple[float, pulse.Length[pulse.Bits, 1]]:
+    return float(), bits
+
+
+@pulse.kernel
+def classical_signatures(q, wrong_length):
+    r = get_readout_line(q)
+    probe = square(40, 0.05)
+    first = readout(r, probe)
+    second = readout(r, probe)
+    third = readout(r, probe)
+    flip.submit([first])
+    flip.submit([first, second, third]).result()
+    if wrong_length:
+        external_pair.submit([first, second], [7, 11]).result()
+    else:
+        external_pair.submit([first], [7, 11]).result()
 
 
 @pulse.kernel
@@ -509,6 +604,14 @@ def probe_block(q):
 
 
 @pulse.kernel
+def explicit_probe_tone(q0, q1):
+    line = get_readout_line(q0)
+    shared = get_readout_line(q1)
+    signal = probe(line, square(60, 0.03), tone=shared.tone)
+    acquire(signal, 8, square(40, 1.0), ((0.1, 0.2, 0.3), (0.4, 0.5, 0.6)))
+
+
+@pulse.kernel
 def alternate_transition(q):
     line = get_drive_line(q)
     drive(line, square(20, 0.2), tone=line.tones[(1, 2)])
@@ -611,7 +714,33 @@ def tutorial_oracles(target, one_clock_target):
     }
 
 
+def normalize_derived_tone_frequency(cases, reference):
+    # The named 1→2 tone uses a LAPACK-derived line frequency. Preserve the
+    # checked-in frequency word when Python agrees to the target fixture's
+    # tolerance. The packed opcode, operands and all other words stay exact.
+    actual = cases.get("alternate_transition", {}).get("packed_words", [])
+    expected = reference.get("alternate_transition", {}).get("packed_words", [])
+    tone_index = 9
+    frequency_word = tone_index + 2
+    tone_header = _header(_ALLOC_TONE, 3)
+    if (
+        len(actual) <= frequency_word
+        or len(expected) <= frequency_word
+        or actual[tone_index] != tone_header
+        or expected[tone_index] != tone_header
+    ):
+        return
+    actual_hz = struct.unpack("<d", struct.pack("<q", actual[frequency_word]))[0]
+    expected_hz = struct.unpack("<d", struct.pack("<q", expected[frequency_word]))[0]
+    if math.isclose(actual_hz, expected_hz, rel_tol=1e-12, abs_tol=0.0):
+        actual[frequency_word] = expected[frequency_word]
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare without rewriting the oracle")
+    args = parser.parse_args()
+
     rabi = from_tutorial("first_pulse_program-transmons.py", "rabi")
     hold = from_tutorial("coupling_lines-cat-qubits.py", "hold")
     decode = from_tutorial("classical_calls.py", "decode")
@@ -653,10 +782,14 @@ def timed_period(q0, q1):
         ),
         "expectation_paths": oracle(expectation_paths, list(target.qudits[:2]), target),
         "feedback_with_helpers": oracle(feedback_with_helpers, [head], target),
+        "train_with_pure_helper": oracle(train_with_pure_helper, [head], target),
+        "train_with_stateful_helper": oracle(train_with_stateful_helper(), [head], target),
         "numeric_parameter_math": oracle(
             numeric_parameter_math, [head, Parameter("amplitude", 0, "f64")], target
         ),
         "specialized_amplitude": oracle(specialized_amplitude, [head, -0.25], target),
+        **captured_amplitude_oracles(target, head),
+        **captured_sequence_oracles(target, head),
         "register_physical": oracle(register_placement, [head, register], target),
         "register_runtime": oracle(register_placement, [slot_head, slot_register], target),
         "waveform_shapes": oracle(waveform_shapes, [target.qudits[0]], target),
@@ -681,6 +814,8 @@ def timed_period(q0, q1):
         "complex_baseband": oracle(complex_baseband, [target.qudit("Z2")], target),
         "classical_calls_declaration": declaration_oracle(_unpickled_version(decode, 1), 0),
         "classical_answer": oracle(classical_answer, [target.qudits[0]], target),
+        "classical_signatures": oracle(classical_signatures, [head, False], target),
+        "classical_signature_wrong_length": oracle(classical_signatures, [head, True], target),
         "decoder_messages": oracle(decoder_messages, [target.qudits[0]], target),
         "selected_amplitude": oracle(selected_amplitude, [target.qudits[0]], target),
         "joined_amplitude": oracle(joined_amplitude, [target.qudits[0]], target),
@@ -701,11 +836,14 @@ def timed_period(q0, q1):
         "line_containers": oracle(line_containers, list(target.qudits[:2]), target),
         "time_arithmetic": oracle(time_arithmetic, [target.qudits[0]], target),
         "chosen_numeric_outcomes": oracle(chosen_numeric_outcomes, [target.qudits[0]], target),
-        "definition_call": oracle(
-            definition_call,
-            [target_with_definition.qudits[0], Parameter("amplitude", 0, "f64")],
-            target_with_definition,
-        ),
+        "definition_call": {
+            **oracle(
+                definition_call,
+                [target_with_definition.qudits[0], Parameter("amplitude", 0, "f64")],
+                target_with_definition,
+            ),
+            "calibration_definitions": dict(target_with_definition.mlir_definitions),
+        },
         "loop_leave": oracle(loop_leave, [target.qudits[0]], target, loop_exit=True),
         "aliased_condition": oracle(aliased_condition, [target.qudits[0]], target),
         "settled_arms": oracle(settled_arms, [target.qudits[0]], target),
@@ -722,13 +860,30 @@ def timed_period(q0, q1):
             target,
         ),
         "probe_block": oracle(probe_block, [target.qudits[0]], target),
+        "explicit_probe_tone": oracle(explicit_probe_tone, list(target.qudits[:2]), target),
         "alternate_transition": oracle(alternate_transition, [target.qudits[0]], target),
         "numbered_sites": oracle(numbered_sites, [target.qudits[0]], target, sites=True),
         "legacy_callback": legacy_callback_oracle(),
         **tutorial_oracles(target, move_target),
     }
     path = REPO / "rust/cudaq-pulse/tests/builder_oracle.json"
-    path.write_text(json.dumps(cases, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    expected = path.read_text(encoding="utf-8") if args.check else None
+    if expected is not None:
+        normalize_derived_tone_frequency(cases, json.loads(expected))
+    generated = json.dumps(cases, indent=2, sort_keys=True) + "\n"
+    if expected is None:
+        path.write_text(generated, encoding="utf-8")
+        return
+    if expected != generated:
+        sys.stderr.writelines(
+            difflib.unified_diff(
+                expected.splitlines(keepends=True),
+                generated.splitlines(keepends=True),
+                fromfile=str(path.relative_to(REPO)),
+                tofile="current Python frontend",
+            )
+        )
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

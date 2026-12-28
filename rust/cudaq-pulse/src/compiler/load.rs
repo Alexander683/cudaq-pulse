@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use super::{CompileMetrics, Schedule, Scheduled, link_names};
+use super::{
+    Argument, ArgumentKey, CompileError, CompileMetrics, CompiledKernel, ProgramQudits, Schedule,
+    ScheduleTarget, Scheduled, matches_call,
+};
 use crate::module::TargetControllerLimits;
 use crate::{
-    Error, ErrorCode, ErrorKind, LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind,
-    Module, ReadOptions, ScheduleOptions, Target,
+    ClassicalFunction, ClassicalType, Error, ErrorCode, ErrorKind, IrLevel, LatencyMode,
+    LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, Module, NumericType, ParameterInfo,
+    ReadOptions, ScheduleOptions, Target,
 };
 
 /// Load a Pulse MLIR entry on the target's physical carrier IDs, in qudit
@@ -27,6 +31,108 @@ pub fn load(
     target: &Target,
     carriers: &[i64],
     options: &LoadOptions<'_>,
+) -> Result<Scheduled, Error> {
+    load_program(bytes, target, carriers, options, &[], BTreeMap::new())
+}
+
+/// Load an MLIR entry with typed overrides for named classical declarations.
+///
+/// Each override must match the compiled name, wire signature, latency mode
+/// and submission policy. Its service latency replaces the MLIR's latency.
+/// Explicit load options still provide link and dispatch-key routing. A
+/// declaration made with [`classical::random_index`](crate::classical::random_index)
+/// also restores the range for simulation, emulation, and controller export.
+pub fn load_with_classical(
+    bytes: &[u8],
+    target: &Target,
+    carriers: &[i64],
+    options: &LoadOptions<'_>,
+    classical: &[ClassicalFunction],
+) -> Result<Scheduled, Error> {
+    if classical.is_empty() {
+        return load(bytes, target, carriers, options);
+    }
+    let mut latencies = options.latencies.to_vec();
+    let mut named: BTreeSet<_> = latencies.iter().map(|&(name, _)| name).collect();
+    let mut random_indices = BTreeMap::new();
+    for function in classical {
+        let name = function.name.as_str();
+        if !named.insert(name) {
+            return Err(Error::InvalidLoadInput(
+                "a classical override was given twice",
+            ));
+        }
+        let latency = [
+            function.minimum_ns,
+            function.nominal_ns,
+            function.maximum_ns,
+        ];
+        latencies.push((name, latency));
+        if let Some(count) = function.random_count {
+            if !function.args.is_empty() || function.results.as_slice() != [ClassicalType::I64] {
+                return Err(Error::InvalidLoadInput(
+                    "a random index takes no arguments and returns one i64",
+                ));
+            }
+            random_indices.insert(name.to_owned(), count);
+        }
+    }
+
+    let options = LoadOptions {
+        latencies: &latencies,
+        ..*options
+    };
+    load_program(bytes, target, carriers, &options, classical, random_indices)
+}
+
+fn validate_classical_overrides(
+    module: &Module,
+    classical: &[ClassicalFunction],
+) -> Result<(), Error> {
+    let declarations = module.classical_declarations()?;
+    let matches_signature = |stated: &[String], signature: &[ClassicalType]| {
+        stated.len() == signature.len()
+            && stated
+                .iter()
+                .zip(signature)
+                .all(|(field, ty)| *field == ty.descriptor())
+    };
+    for given in classical {
+        let stated = declarations
+            .iter()
+            .find(|entry| entry.name == given.name)
+            .ok_or(Error::InvalidLoadInput(
+                "the loaded program declares no classical function with this name",
+            ))?;
+        if !matches_signature(&stated.arguments, &given.args)
+            || !matches_signature(&stated.results, &given.results)
+        {
+            return Err(Error::InvalidLoadInput(
+                "the classical override has a different wire signature",
+            ));
+        }
+        let mode = match given.mode {
+            LatencyMode::Bounded => "bounded",
+            LatencyMode::Timeout(_) => "timeout",
+            LatencyMode::Blocking => "blocking",
+        };
+        let submit = if given.lazy_submit { "lazy" } else { "eager" };
+        if stated.latency_mode != mode || stated.submission_policy != submit {
+            return Err(Error::InvalidLoadInput(
+                "the classical override has a different latency mode or submission policy",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn load_program(
+    bytes: &[u8],
+    target: &Target,
+    carriers: &[i64],
+    options: &LoadOptions<'_>,
+    classical: &[ClassicalFunction],
+    random_indices: BTreeMap<String, i64>,
 ) -> Result<Scheduled, Error> {
     if carriers.is_empty() {
         return Err(Error::InvalidLoadInput("at least one carrier is required"));
@@ -61,10 +167,43 @@ pub fn load(
         definitions: Some(target.calibration_definitions()),
         lines: &lines,
     };
-    let parsed = Module::read(bytes, &read)
-        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
-    let (mut program, bindings) = load_entry(&parsed, target, carriers, options, policy)?;
-    if !options.values.is_empty() || !target.calibration_definitions().is_empty() {
+    let retain_source = !options.values.is_empty() || !target.calibration_definitions().is_empty();
+    let parsed = if retain_source || !classical.is_empty() {
+        let parsed = Module::read(bytes, &read)
+            .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+        if !classical.is_empty() {
+            validate_classical_overrides(&parsed, classical)?;
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+    let schedule_target = ScheduleTarget::new(
+        target,
+        random_indices,
+        Vec::new(),
+        ProgramQudits::Allocated(Arc::from(carriers)),
+        super::ScheduleProperties::default(),
+        None,
+        None,
+    );
+    let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
+    let load_entry = || {
+        match &parsed {
+            Some(parsed) => parsed.load_function(options),
+            None => Module::read_entry(bytes, &read, options),
+        }
+        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))
+    };
+    let (mut program, bindings) = lower_entry(
+        load_entry,
+        schedule_target,
+        carriers,
+        options,
+        policy,
+        controller_limits.as_deref(),
+    )?;
+    if let Some(parsed) = parsed.filter(|_| retain_source) {
         let config = LoadConfig {
             entry: options.entry.to_owned(),
             policy,
@@ -85,33 +224,37 @@ pub fn load(
         let source = ReadSource {
             target: target.clone(),
             carriers: carriers.to_vec(),
+            lines,
             config,
+            controller_limits,
         };
         program.loaded = Some(Arc::new(LoadedRequest {
             source: Arc::new(source),
-            parsed: Arc::new(parsed),
-            values: options
-                .values
-                .iter()
-                .map(|(name, value)| (name.to_string(), OwnedValue::from(*value)))
-                .collect(),
+            parsed: Arc::new(ParsedLoad::new(parsed)),
+            values: Arc::new(
+                options
+                    .values
+                    .iter()
+                    .map(|(name, value)| (Arc::from(*name), OwnedValue::from(*value)))
+                    .collect(),
+            ),
             definitions: BTreeMap::new(),
             bindings,
         }));
     }
-    Ok(program)
+    program.apply_instruction_limits()
 }
 
-fn load_entry(
-    parsed: &Module,
-    target: &Target,
+fn lower_entry(
+    load_entry: impl Fn() -> Result<Module, Error>,
+    schedule_target: Arc<ScheduleTarget>,
     carriers: &[i64],
     options: &LoadOptions<'_>,
     policy: Schedule,
+    controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(Scheduled, ArgumentBindings), Error> {
-    let loaded = parsed
-        .load_function(options)
-        .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
+    let loaded = load_entry()?;
+    let target = &schedule_target.target;
     let given = options.values.iter().copied().collect::<BTreeMap<_, _>>();
     let arguments = loaded.loaded_arguments()?;
     let floats = argument_values(&arguments, |name| given.get(name).copied())?;
@@ -128,83 +271,77 @@ fn load_entry(
     let keep_placed = !target.calibration_definitions().is_empty()
         && !options.copy_called_functions
         && !has_line_delays;
-    let place_and_schedule = |module: &Module| -> Result<Option<Module>, Error> {
+    let place_and_schedule = |module: Module| -> Result<(Module, Option<Module>), Error> {
         module.apply_target(target, None, &used_links)?;
         if options.schedule.is_some() {
-            if keep_placed {
-                return module.schedule_with_placed(&schedule);
-            }
-            module.schedule(&schedule)?;
+            module.schedule_owned(&schedule, keep_placed)
+        } else {
+            Ok((module, None))
         }
-        Ok(None)
     };
     let drive = target.qudit_frequencies_hz();
     let readout = target.readout_frequencies_hz();
-    let scheduled = if arguments.is_empty() {
-        None
-    } else {
-        // Some retained values in a foreign call may still affect scheduling.
-        // Keep the concrete placement path for modules that need their values
-        // before the schedule passes can run.
-        loaded
-            .place_qudits(carriers, drive, readout)
-            .and_then(|symbolic| {
-                let placed = place_and_schedule(&symbolic)?;
-                Ok((symbolic, placed))
-            })
-            .ok()
-    };
-    let (module, symbolic, placed) = if let Some((symbolic, placed)) = scheduled {
-        (
-            symbolic.bind_values(&floats)?,
-            Some(Arc::new(symbolic)),
-            placed,
-        )
-    } else {
-        let concrete = if arguments.is_empty() {
-            loaded.place_qudits(carriers, drive, readout)?
-        } else {
-            loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
-        };
-        let placed = place_and_schedule(&concrete)?;
+    let placed = loaded
+        .place_qudits_owned(carriers, drive, readout)
+        .and_then(place_and_schedule);
+    let (module, symbolic, placed) = if arguments.is_empty() {
+        let (concrete, placed) = placed?;
         (concrete, None, placed)
+    } else {
+        match placed {
+            Ok((symbolic, placed)) => (
+                symbolic.bind_values(&floats)?,
+                Some(Arc::new(symbolic)),
+                placed,
+            ),
+            Err(_) => {
+                // A retained value may affect scheduling through a foreign
+                // call. Read a fresh entry for concrete placement in that case.
+                let concrete =
+                    load_entry()?.specialize_placed(&floats, &[], carriers, drive, readout)?;
+                let (concrete, placed) = place_and_schedule(concrete)?;
+                (concrete, None, placed)
+            }
+        }
     };
     verify_bound(
         &module,
         &schedule,
         target,
         options.schedule.is_none().then_some(options.link_ids),
+        controller_limits,
     )?;
     let metrics = CompileMetrics {
-        op_count: module.events(-1)?.root_operation_count(),
+        op_count: module.root_operation_count()?,
         parameter_count: floats.len(),
     };
     Ok((
         Scheduled {
             module: Arc::new(module),
             callback_source: None,
+            carriers: None,
             metrics,
             schedule,
             clock_ghz: target.clock_ghz(),
             detectors: target.single_controller_detectors().map(Arc::new),
-            link_names: link_names(target),
             cpu_only_model: target.cpu_only_model(),
             system_readout_crosstalk: target.system_readout_crosstalk(),
-            acquisition_timing: target.acquisition_timing.clone(),
-            shot_hardware: target.shot_hardware.clone(),
             shot_qudits: target
                 .shot_hardware
                 .as_ref()
                 .filter(|hardware| hardware.has_relaxation())
                 .map(|_| Arc::from(carriers)),
             loaded: None,
+            binding_arguments: None,
+            target: schedule_target,
         },
         ArgumentBindings {
-            arguments,
+            arguments: arguments.into(),
             symbolic,
             placed: placed.map(|module| PlacedCalls {
                 module: Arc::new(module),
                 definitions: BTreeMap::new(),
+                op_count: metrics.op_count,
             }),
         },
     ))
@@ -237,6 +374,7 @@ fn verify_bound(
     schedule: &ScheduleOptions<'_>,
     target: &Target,
     as_written_links: Option<&[(i64, i64)]>,
+    controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
     if as_written_links.is_some() {
         // The limits check accounts for line delays on a timed entry. Apply
@@ -249,7 +387,7 @@ fn verify_bound(
         }
     }
     module
-        .run_passes(&["pulse-verify"])
+        .run_prepared_passes(&[c"pulse-verify"])
         .map_err(|error| load_compilation_error(error, ErrorCode::Other))?;
     match as_written_links {
         Some(links) if !links.is_empty() => module
@@ -258,7 +396,7 @@ fn verify_bound(
         None => module.check_program_limits(schedule.readout_latency)?,
         _ => {}
     }
-    if let Some(limits) = TargetControllerLimits::for_target(target) {
+    if let Some(limits) = controller_limits {
         limits.check(module)?;
     }
     Ok(())
@@ -320,39 +458,78 @@ struct LoadConfig {
 struct ReadSource {
     target: Target,
     carriers: Vec<i64>,
+    lines: Vec<(bool, bool)>,
     config: LoadConfig,
+    controller_limits: Option<Box<TargetControllerLimits>>,
 }
 
 #[derive(Clone, Debug)]
 struct PlacedCalls {
     module: Arc<Module>,
     definitions: BTreeMap<String, String>,
+    op_count: usize,
 }
 
 #[derive(Clone, Debug)]
 struct ArgumentBindings {
-    arguments: Vec<LoadedArgument>,
+    arguments: Arc<[LoadedArgument]>,
     symbolic: Option<Arc<Module>>,
     placed: Option<PlacedCalls>,
+}
+
+#[derive(Debug)]
+struct ParsedLoad {
+    module: Module,
+    calibrations: OnceLock<Vec<String>>,
+}
+
+impl ParsedLoad {
+    fn new(module: Module) -> Self {
+        Self {
+            module,
+            calibrations: OnceLock::new(),
+        }
+    }
+
+    fn held_calibrations(&self) -> Result<&[String], Error> {
+        if let Some(names) = self.calibrations.get() {
+            return Ok(names);
+        }
+        let mut names = self.module.held_calls()?;
+        names.retain_mut(|name| {
+            let Some((base, suffix)) = name.rsplit_once('.') else {
+                return false;
+            };
+            if suffix.len() != 8 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return false;
+            }
+            let base_len = base.len();
+            name.truncate(base_len);
+            true
+        });
+        names.sort_unstable();
+        names.dedup();
+        Ok(self.calibrations.get_or_init(|| names))
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
-    parsed: Arc<Module>,
-    values: BTreeMap<String, OwnedValue>,
+    parsed: Arc<ParsedLoad>,
+    values: Arc<BTreeMap<Arc<str>, OwnedValue>>,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
 }
 
 impl LoadedRequest {
-    fn reload(mut self) -> Result<Scheduled, Error> {
+    fn reload(mut self, target: Arc<ScheduleTarget>) -> Result<Scheduled, Error> {
         let source = &self.source;
         let config = &source.config;
         let values = self
             .values
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_load_value()))
+            .map(|(name, value)| (name.as_ref(), value.as_load_value()))
             .collect::<Vec<_>>();
         let latencies = config
             .latencies
@@ -377,41 +554,185 @@ impl LoadedRequest {
                 source.carriers.len() as i64,
             )
         };
-        let (mut program, bindings) = load_entry(
-            &self.parsed,
-            &source.target,
+        let load_entry = || {
+            self.parsed
+                .module
+                .load_function(&options)
+                .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))
+        };
+        let (mut program, bindings) = lower_entry(
+            load_entry,
+            target,
             &source.carriers,
             &options,
             config.policy,
+            source.controller_limits.as_deref(),
         )?;
         self.bindings = bindings;
         if let Some(placed) = &mut self.bindings.placed {
             placed.definitions.clone_from(&self.definitions);
         }
         program.loaded = Some(Arc::new(self));
-        Ok(program)
+        program.apply_instruction_limits()
     }
 }
 
+/// The reusable program from which a concrete scheduled call was made.
+#[derive(Clone, Copy, Debug)]
+pub struct GenericSchedule<'a> {
+    program: &'a Scheduled,
+}
+
+impl std::fmt::Display for GenericSchedule<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.program.write_display(f, &self.parameters())
+    }
+}
+
+impl GenericSchedule<'_> {
+    /// Names of the values accepted by [`Self::bind`], in argument order.
+    /// Values folded by the assembly loader are available through
+    /// [`Scheduled::rebind`] instead.
+    pub fn parameters(&self) -> Vec<&str> {
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.as_ref())
+                .collect()
+        } else if let Some(loaded) = &self.program.loaded {
+            loaded
+                .bindings
+                .arguments
+                .iter()
+                .map(|argument| argument.name.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Print the Pulse IR with the numeric arguments still symbolic.
+    pub fn mlir(&self) -> Result<String, Error> {
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel.source.print(IrLevel::Pulse)
+        } else if let Some(loaded) = &self.program.loaded
+            && !loaded.bindings.arguments.is_empty()
+        {
+            loaded
+                .bindings
+                .symbolic
+                .as_deref()
+                .unwrap_or(&loaded.parsed.module)
+                .print(IrLevel::Pulse)
+        } else {
+            self.program.mlir(IrLevel::Pulse)
+        }
+    }
+
+    /// Bind one value per parameter. Runtime qudit placements and loaded
+    /// fixed values are retained from the original call.
+    #[doc = include_str!("../python_links/GenericSchedule/bind.md")]
+    pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Scheduled, Error> {
+        let names = self.parameters();
+        if names.len() != values.len() {
+            return Err(bind_count_error(&names, values.len()));
+        }
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            let arguments = kernel
+                .parameters
+                .iter()
+                .zip(values)
+                .map(|(parameter, &value)| numeric_argument(parameter, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.program.bind_compiled(kernel, &arguments)
+        } else {
+            self.program.rebind(
+                &names
+                    .into_iter()
+                    .zip(values.iter().copied())
+                    .collect::<Vec<_>>(),
+            )
+        }
+    }
+}
+
+fn numeric_argument(parameter: &ParameterInfo, value: LoadValue<'_>) -> Result<Argument, Error> {
+    match (parameter.dtype, value) {
+        (_, LoadValue::Float(value)) if !value.is_finite() => Err(Error::InvalidRebindInput(
+            format!("the value of {:?} must be finite", parameter.name,),
+        )),
+        (NumericType::F64, LoadValue::Float(value)) => Ok(Argument::Float(value)),
+        (NumericType::F64, LoadValue::Integer(value)) => Ok(Argument::Float(value as f64)),
+        (NumericType::I64, LoadValue::Integer(value)) => Ok(Argument::Integer(value)),
+        _ => Err(Error::InvalidRebindType(format!(
+            "the value of {:?} must have type {}",
+            parameter.name,
+            parameter.dtype.name(),
+        ))),
+    }
+}
+
+fn bind_count_error(names: &[&str], found: usize) -> Error {
+    Error::InvalidRebindType(format!(
+        "bind got {found} values for {} parameters ({})",
+        names.len(),
+        names.join(", "),
+    ))
+}
+
 impl Scheduled {
-    /// Return a loaded program with new values for its named arguments.
+    fn generic_compiled_state(&self) -> Option<&Arc<super::CompiledState>> {
+        self.target.compiled_source.as_ref()
+    }
+
+    /// Return the program that shares this call's schedule and parameter names.
+    #[doc = include_str!("../python_links/Scheduled/generic.md")]
+    pub fn generic(&self) -> GenericSchedule<'_> {
+        GenericSchedule { program: self }
+    }
+
+    /// This call already has concrete values. Binding an empty list keeps it.
+    /// Use [`Self::generic`] to supply new values in parameter order.
+    pub fn bind(&self, values: &[LoadValue<'_>]) -> Result<Self, Error> {
+        if !values.is_empty() {
+            return Err(bind_count_error(&[], values.len()));
+        }
+        Ok(self.clone())
+    }
+
+    /// Return a program with new values for its named arguments.
     ///
-    /// A change to a value folded into the schedule requires a scheduling policy.
+    /// A compiled call can rebind scalar parameters without recording its kernel
+    /// again. A compiled call bound to runtime qudits, checked with a specific
+    /// backend or controller cost summary, or modified by idle replacement must
+    /// be lowered again through its original entry point.
+    /// A loaded program needs a scheduling policy to change a value that sets
+    /// the schedule.
+    #[doc = include_str!("../python_links/Scheduled/rebind.md")]
     pub fn rebind(&self, values: &[(&str, LoadValue<'_>)]) -> Result<Self, Error> {
         if values.is_empty() {
             return Ok(self.clone());
         }
+        if let Some((kernel, arguments)) = self
+            .generic_compiled_state()
+            .zip(self.binding_arguments.as_ref())
+        {
+            return self.rebind_compiled(kernel, &arguments.0, values);
+        }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
-            "rebind requires a program loaded with named values",
+            "rebind requires a loaded program or a compiled scalar call",
         ))?;
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
         let mut changes_schedule = false;
+        let mut changed_value = false;
+        let updated_values = Arc::make_mut(&mut updated.values);
         for &(name, value) in values {
-            if !seen.insert(name) {
+            if values.len() > 1 && !seen.insert(name) {
                 return Err(Error::InvalidLoadInput("a rebind value was given twice"));
             }
-            let old = updated.values.get_mut(name).ok_or(Error::InvalidLoadInput(
+            let old = updated_values.get_mut(name).ok_or(Error::InvalidLoadInput(
                 "rebind name is not an argument of the loaded program",
             ))?;
             let value = OwnedValue::from(value);
@@ -432,8 +753,9 @@ impl Scheduled {
                 }
             }
             *old = value;
+            changed_value = true;
         }
-        if original.values == updated.values {
+        if !changed_value && original.values == updated.values {
             return Ok(self.clone());
         }
         if !changes_schedule {
@@ -448,17 +770,80 @@ impl Scheduled {
                     &self.schedule,
                     &source.target,
                     (!source.config.schedule).then_some(source.config.link_ids.as_slice()),
+                    source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
-                return Ok(rebound);
+                return rebound.apply_instruction_limits();
             }
         }
-        updated.reload()
+        updated.reload(Arc::clone(&self.target))
+    }
+
+    fn rebind_compiled(
+        &self,
+        kernel: &Arc<super::CompiledState>,
+        stored: &[ArgumentKey],
+        values: &[(&str, LoadValue<'_>)],
+    ) -> Result<Self, Error> {
+        let mut arguments: Vec<_> = stored
+            .iter()
+            .map(|stored| match *stored {
+                ArgumentKey::Float(bits) => Argument::Float(f64::from_bits(bits)),
+                ArgumentKey::Integer(value) => Argument::Integer(value),
+                ArgumentKey::Carrier(_) => unreachable!("a scalar binding has no carriers"),
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        for &(name, value) in values {
+            if !seen.insert(name) {
+                return Err(Error::InvalidRebindInput(format!(
+                    "a value for {name:?} was given twice"
+                )));
+            }
+            let mut matches = kernel
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(_, parameter)| parameter.name.as_ref() == name);
+            let Some((index, parameter)) = matches.next() else {
+                return Err(Error::InvalidRebindInput(format!(
+                    "the program has no value named {name:?}"
+                )));
+            };
+            if matches.next().is_some() {
+                return Err(Error::InvalidRebindInput(format!(
+                    "the program has more than one value named {name:?}"
+                )));
+            }
+            arguments[index] = numeric_argument(parameter, value)?;
+        }
+        if matches_call(stored, &arguments, &[]) {
+            return Ok(self.clone());
+        }
+        self.bind_compiled(kernel, &arguments)
+    }
+
+    fn bind_compiled(
+        &self,
+        kernel: &Arc<super::CompiledState>,
+        arguments: &[Argument],
+    ) -> Result<Self, Error> {
+        CompiledKernel {
+            state: Arc::clone(kernel),
+            metrics: self.metrics,
+            call_target: Arc::clone(&self.target),
+        }
+        .lower_placed(arguments, self.carriers())
+        .map_err(|error| match error {
+            CompileError::Native { error, .. } => error,
+            _ => Error::InvalidRebindInput(error.to_string()),
+        })
     }
 
     /// Reload with replacements for definitions invoked by the loaded program.
+    #[doc = include_str!("../python_links/Scheduled/rebind_definitions.md")]
     pub fn rebind_definitions(&self, definitions: &[(&str, &str)]) -> Result<Self, Error> {
         if definitions.is_empty() {
             return Ok(self.clone());
@@ -474,7 +859,7 @@ impl Scheduled {
         }
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
-        let called = original.parsed.held_calls()?;
+        let called = original.parsed.held_calibrations()?;
         let mut changed = BTreeMap::new();
         let base = source.target.calibration_definitions();
         for &(name, definition) in definitions {
@@ -483,20 +868,17 @@ impl Scheduled {
                     "a replacement definition was given twice",
                 ));
             }
-            if !base.contains_key(name)
-                || !called.iter().any(|callee| {
-                    callee.rsplit_once('.').is_some_and(|(base, suffix)| {
-                        base == name
-                            && suffix.len() == 8
-                            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
+            let base_definition = base
+                .get(name)
+                .filter(|_| {
+                    called
+                        .binary_search_by(|callee| callee.as_str().cmp(name))
+                        .is_ok()
                 })
-            {
-                return Err(Error::InvalidLoadInput(
+                .ok_or(Error::InvalidLoadInput(
                     "the loaded program calls no calibration definition with this name",
-                ));
-            }
-            let current = original.definitions.get(name).unwrap_or(&base[name]);
+                ))?;
+            let current = original.definitions.get(name).unwrap_or(base_definition);
             if current != definition {
                 changed.insert(name.to_owned(), definition.to_owned());
                 updated
@@ -507,17 +889,17 @@ impl Scheduled {
         if changed.is_empty() {
             return Ok(self.clone());
         }
-        let lines = source.target.line_availability(&source.carriers);
         let read = ReadOptions {
             entry: Some(&source.config.entry),
             definitions: Some(&changed),
-            lines: &lines,
+            lines: &source.lines,
         };
         let swapped = original
             .parsed
+            .module
             .swap_definitions(&read, source.target.clock_ghz())
             .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
-        updated.parsed = Arc::new(swapped);
+        updated.parsed = Arc::new(ParsedLoad::new(swapped));
 
         if let Some(placed) = &original.bindings.placed {
             let names = updated
@@ -528,7 +910,7 @@ impl Scheduled {
                 })
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>();
-            if let Some(module) = placed.module.swap_placed(&updated.parsed, &names)? {
+            if let Some(module) = placed.module.swap_placed(&updated.parsed.module, &names)? {
                 let concrete = if original.bindings.symbolic.is_some() {
                     let floats = argument_values(&updated.bindings.arguments, |name| {
                         updated.values.get(name).map(OwnedValue::as_load_value)
@@ -539,15 +921,23 @@ impl Scheduled {
                 } else {
                     module
                 };
-                verify_bound(&concrete, &self.schedule, &source.target, None)?;
+                verify_bound(
+                    &concrete,
+                    &self.schedule,
+                    &source.target,
+                    None,
+                    source.controller_limits.as_deref(),
+                )?;
                 let mut rebound = self.clone();
-                rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
+                // The placed swap checks the ordered timed operations of
+                // each replacement callee before reusing the schedule.
+                rebound.metrics.op_count = placed.op_count;
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
-                return Ok(rebound);
+                return rebound.apply_instruction_limits();
             }
         }
-        updated.reload()
+        updated.reload(Arc::clone(&self.target))
     }
 }
 
@@ -618,6 +1008,10 @@ mod tests {
         let rebound = original.rebind_definitions(&[("cx", &same)]).unwrap();
         assert!(Arc::ptr_eq(placement(&original), placement(&rebound)));
         assert_eq!(original.events(100).unwrap(), rebound.events(100).unwrap());
+        assert_eq!(
+            rebound.metrics().op_count,
+            rebound.module.root_operation_count().unwrap()
+        );
 
         let export = crate::export::ExportOptions::new("perf-gate", &target);
         let reverted = rebound.rebind_definitions(&[("cx", definition)]).unwrap();
@@ -629,6 +1023,18 @@ mod tests {
             &original.loaded.as_ref().unwrap().parsed,
             &rebound.loaded.as_ref().unwrap().parsed,
         ));
+
+        let (before, drives) = definition.split_once("    %dc1, %tc1 = ").unwrap();
+        let (control, drive) = drives.split_once("    %du1, %tu1 = ").unwrap();
+        let (drive, after) = drive.split_once("    %e:2 = ").unwrap();
+        let reordered =
+            format!("{before}    %du1, %tu1 = {drive}    %dc1, %tc1 = {control}    %e:2 = {after}");
+        let rescheduled = original.rebind_definitions(&[("cx", &reordered)]).unwrap();
+        assert!(!Arc::ptr_eq(placement(&original), placement(&rescheduled)));
+        assert_eq!(
+            original.duration_cycles().unwrap(),
+            rescheduled.duration_cycles().unwrap()
+        );
 
         let longer = same.replace("96 : i64", "104 : i64");
         let rescheduled = rebound.rebind_definitions(&[("cx", &longer)]).unwrap();

@@ -100,6 +100,7 @@ def function_usage(function):
         key: getattr(function, key)
         for key in (
             "function",
+            "link",
             "op_count",
             "state_bytes",
             "request_bytes",
@@ -112,6 +113,29 @@ def function_usage(function):
         "operations": {kind: function.cost.ops[kind] for kind in _COUNTED},
         "iterations": function.cost.iteration_count,
     }
+
+
+def link_usage(chain, usage):
+    calls = chain.classical_report()
+    rows = []
+    for row in usage.links:
+        matching = [
+            call
+            for call in calls
+            if (call.link_name if call.link_name is not None else call.link) == row.link
+            and call.controller == row.controller
+        ]
+        rows.append(
+            dataclasses.asdict(row)
+            | {
+                "busy_cycles": sum(call.submit_duration_cycles for call in matching),
+                "min_slack_cycles": min(
+                    (call.slack_cycles for call in matching if call.slack_cycles is not None),
+                    default=None,
+                ),
+            }
+        )
+    return rows
 
 
 def fixture():
@@ -175,7 +199,11 @@ def fixture():
         "search": cases,
         "usage": {
             "clock_ghz": processor.clock_ghz,
+            "processor_calls_per_shot": processor.calls_per_shot,
+            "processor_bytes_per_shot": processor.bytes_per_shot,
+            "processor_peak_concurrent_calls": processor.peak_concurrent_calls,
             "functions": [function_usage(function) for function in processor.functions],
+            "links": link_usage(chain, usage),
             "cycles_per_op": {
                 kind: processor.processor.cycles_per_op[kind] for kind in (*_COUNTED, "loop")
             },

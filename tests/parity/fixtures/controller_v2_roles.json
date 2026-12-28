@@ -1,0 +1,81 @@
+{
+  "quantum_system": "transmon_surface17",
+  "drive_frequencies_hz": [
+    3884968867.2938495,
+    3993948484.9568615
+  ],
+  "readout_frequencies_hz": [
+    6769000000.0,
+    6979000000.0
+  ],
+  "cases": {
+    "scalar": {
+      "concrete": "module @symbolic_probe attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.param_names = [\"amplitude\", \"step\"], pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [3884968867.2938495, 3993948484.9568615]>, pulse.qudit_count = 2 : i64} {\n  func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {\n    %cst = arith.constant 1.250000e-01 : f64\n    %cst_0 = arith.constant -2.500000e-01 : f64\n    %c0 = arith.constant 0 : index\n    %c3 = arith.constant 3 : index\n    %c1 = arith.constant 1 : index\n    %c16_i64 = arith.constant 16 : i64\n    %cst_1 = arith.constant 0.000000e+00 : f64\n    %0 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit\n    %line, %tone = pulse.get_drive_line %0 {frequency_hz = 3993948484.9568615 : f64, pulse.slot = 0 : i64} : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)\n    %1:2 = scf.for %arg0 = %c0 to %c3 step %c1 iter_args(%arg1 = %line, %arg2 = %tone) -> (!pulse.drive_line, !pulse.tone) {\n      %2 = pulse.square %c16_i64, %cst, %cst_1 : i64, f64, f64 -> !pulse.waveform\n      %updated_line, %updated_tone = pulse.drive %arg1, %2, %arg2 <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone\n      %3 = pulse.shift_phase %updated_tone, %cst_0 <{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 16 : i64}> {pulse.carried = 0 : i64} : !pulse.tone, f64 -> !pulse.tone\n      scf.yield %updated_line, %3 : !pulse.drive_line, !pulse.tone\n    } {pulse.carried_in = array<i64: 0>, pulse.exit_updates = array<i64: 0>}\n    return\n  }\n}\n",
+      "symbolic": "module @symbolic_probe attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.param_names = [\"amplitude\", \"step\"], pulse.quantum_system = #pulse.quantum_system<>, pulse.qudit_count = 0 : i64} {\n  func.func @main(%arg0: f64, %arg1: f64, %arg2: !pulse.qudit {pulse.slot = 0 : i64}) attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {\n    %cst = arith.constant 0.000000e+00 : f64\n    %c16_i64 = arith.constant 16 : i64\n    %c1 = arith.constant 1 : index\n    %c3 = arith.constant 3 : index\n    %c0 = arith.constant 0 : index\n    %line, %tone = pulse.get_drive_line %arg2 : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)\n    %0:2 = scf.for %arg3 = %c0 to %c3 step %c1 iter_args(%arg4 = %line, %arg5 = %tone) -> (!pulse.drive_line, !pulse.tone) {\n      %1 = pulse.square %c16_i64, %arg0, %cst : i64, f64, f64 -> !pulse.waveform\n      %updated_line, %updated_tone = pulse.drive %arg4, %1, %arg5 <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone\n      %2 = pulse.shift_phase %updated_tone, %arg1 <{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 16 : i64}> {pulse.carried = 0 : i64} : !pulse.tone, f64 -> !pulse.tone\n      scf.yield %updated_line, %2 : !pulse.drive_line, !pulse.tone\n    } {pulse.carried_in = array<i64: 0>, pulse.exit_updates = array<i64: 0>}\n    return\n  }\n}\n",
+      "schedule": "alap",
+      "qudits": [
+        1
+      ],
+      "slot_carriers": [
+        1
+      ],
+      "program_id": "6bee93064260fad0d9c6f0a70a6da9ba",
+      "symbols": [
+        {
+          "symbol": "amplitude",
+          "kind": "float",
+          "parameter": "amplitude",
+          "value": 0.125
+        },
+        {
+          "symbol": "step",
+          "kind": "float",
+          "parameter": "step",
+          "value": -0.25
+        },
+        {
+          "symbol": "s0",
+          "kind": "slot",
+          "parameter": "qudit",
+          "value": 1
+        }
+      ],
+      "expected": "{\"bindings\":{},\"calls\":[],\"clock_ghz\":2.0,\"controller\":null,\"events\":[{\"body\":[{\"duration_cycles\":16,\"iteration\":[null],\"kind\":\"play\",\"line\":0,\"start_cycles\":0,\"symbols\":{\"frequency_hz\":[\"s0.f01\"],\"phase_rad\":[\"step\"],\"qudit\":\"s0\",\"waveform\":[\"amplitude\"]},\"tones\":[{\"frequency_hz\":3993948484.9568615,\"phase_rad\":0.0,\"phase_step_rad\":[-0.25]}],\"waveform\":0}],\"duration_cycles\":48,\"kind\":\"loop\",\"period_cycles\":16,\"start_cycles\":0,\"trips\":3},{\"duration_cycles\":0,\"kind\":\"frame_update\",\"line\":0,\"op\":\"shift_phase\",\"start_cycles\":48,\"symbols\":{\"frequency_hz\":[\"s0.f01\"],\"phase_rad\":[\"step\"],\"qudit\":\"s0\"},\"tones\":[{\"frequency_hz\":3993948484.9568615,\"phase_rad\":-0.75}],\"value\":-0.25}],\"format\":\"cudaq-pulse.controller/2\",\"lines\":[{\"line\":0,\"qudits\":[1],\"role\":\"drive\"}],\"links\":{},\"manifest\":{\"format\":\"cudaq-pulse.call-manifest/1\",\"functions\":[]},\"parameters\":{\"amplitude\":{\"reaches\":[\"amplitude\"],\"value\":0.125},\"step\":{\"reaches\":[\"phase\"],\"value\":-0.25}},\"program_id\":\"6bee93064260fad0d9c6f0a70a6da9ba\",\"programs\":{},\"quantum_system\":\"transmon_surface17\",\"qudits\":[1],\"sample_rate_ghz\":2.0,\"schedule\":\"alap\",\"segments\":[{\"index\":0,\"line\":-1,\"max_shift_cycles\":0,\"min_shift_cycles\":0,\"opened_by\":\"start\",\"start_cycles\":0}],\"symbols\":[{\"kind\":\"float\",\"parameter\":\"amplitude\",\"symbol\":\"amplitude\",\"value\":0.125},{\"kind\":\"float\",\"parameter\":\"step\",\"symbol\":\"step\",\"value\":-0.25},{\"kind\":\"slot\",\"parameter\":\"qudit\",\"symbol\":\"s0\",\"value\":1},{\"kind\":\"frequency\",\"slot\":\"s0\",\"symbol\":\"s0.f01\",\"value\":3993948484.9568615}],\"waveforms\":[{\"id\":\"fddb8dbd27e69a80\",\"params\":{\"amplitude\":0.125,\"amplitude_imag\":0.0,\"duration\":16.0},\"shape\":\"square\",\"shape_id\":\"066ef6ec4ef43f22\"}]}"
+    },
+    "vector": {
+      "concrete": "module @symbolic_vector_probe attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.param_names = [\"controls[0]\", \"controls[1]\"], pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [3884968867.2938495, 3993948484.9568615]>, pulse.qudit_count = 2 : i64} {\n  func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {\n    %cst = arith.constant 1.250000e-01 : f64\n    %cst_0 = arith.constant -2.500000e-01 : f64\n    %c0 = arith.constant 0 : index\n    %c3 = arith.constant 3 : index\n    %c1 = arith.constant 1 : index\n    %c16_i64 = arith.constant 16 : i64\n    %cst_1 = arith.constant 0.000000e+00 : f64\n    %0 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit\n    %line, %tone = pulse.get_drive_line %0 {frequency_hz = 3993948484.9568615 : f64, pulse.slot = 0 : i64} : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)\n    %1:2 = scf.for %arg0 = %c0 to %c3 step %c1 iter_args(%arg1 = %line, %arg2 = %tone) -> (!pulse.drive_line, !pulse.tone) {\n      %2 = pulse.square %c16_i64, %cst, %cst_1 : i64, f64, f64 -> !pulse.waveform\n      %updated_line, %updated_tone = pulse.drive %arg1, %2, %arg2 <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone\n      %3 = pulse.shift_phase %updated_tone, %cst_0 <{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 16 : i64}> {pulse.carried = 0 : i64} : !pulse.tone, f64 -> !pulse.tone\n      scf.yield %updated_line, %3 : !pulse.drive_line, !pulse.tone\n    } {pulse.carried_in = array<i64: 0>, pulse.exit_updates = array<i64: 0>}\n    return\n  }\n}\n",
+      "symbolic": "module @symbolic_vector_probe attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.param_names = [\"controls[0]\", \"controls[1]\"], pulse.quantum_system = #pulse.quantum_system<>, pulse.qudit_count = 0 : i64} {\n  func.func @main(%arg0: f64, %arg1: f64, %arg2: !pulse.qudit {pulse.slot = 0 : i64}) attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {\n    %cst = arith.constant 0.000000e+00 : f64\n    %c16_i64 = arith.constant 16 : i64\n    %c1 = arith.constant 1 : index\n    %c3 = arith.constant 3 : index\n    %c0 = arith.constant 0 : index\n    %line, %tone = pulse.get_drive_line %arg2 : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)\n    %0:2 = scf.for %arg3 = %c0 to %c3 step %c1 iter_args(%arg4 = %line, %arg5 = %tone) -> (!pulse.drive_line, !pulse.tone) {\n      %1 = pulse.square %c16_i64, %arg0, %cst : i64, f64, f64 -> !pulse.waveform\n      %updated_line, %updated_tone = pulse.drive %arg4, %1, %arg5 <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone\n      %2 = pulse.shift_phase %updated_tone, %arg1 <{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 16 : i64}> {pulse.carried = 0 : i64} : !pulse.tone, f64 -> !pulse.tone\n      scf.yield %updated_line, %2 : !pulse.drive_line, !pulse.tone\n    } {pulse.carried_in = array<i64: 0>, pulse.exit_updates = array<i64: 0>}\n    return\n  }\n}\n",
+      "schedule": "alap",
+      "qudits": [
+        1
+      ],
+      "slot_carriers": [
+        1
+      ],
+      "program_id": "29925da05e7a944080a35ebfda336861",
+      "symbols": [
+        {
+          "symbol": "controls[0]",
+          "kind": "vector",
+          "parameter": "controls",
+          "position": 0,
+          "value": 0.125
+        },
+        {
+          "symbol": "controls[1]",
+          "kind": "vector",
+          "parameter": "controls",
+          "position": 1,
+          "value": -0.25
+        },
+        {
+          "symbol": "s0",
+          "kind": "slot",
+          "parameter": "qudit",
+          "value": 1
+        }
+      ],
+      "expected": "{\"bindings\":{},\"calls\":[],\"clock_ghz\":2.0,\"controller\":null,\"events\":[{\"body\":[{\"duration_cycles\":16,\"iteration\":[null],\"kind\":\"play\",\"line\":0,\"start_cycles\":0,\"symbols\":{\"frequency_hz\":[\"s0.f01\"],\"phase_rad\":[\"controls[1]\"],\"qudit\":\"s0\",\"waveform\":[\"controls[0]\"]},\"tones\":[{\"frequency_hz\":3993948484.9568615,\"phase_rad\":0.0,\"phase_step_rad\":[-0.25]}],\"waveform\":0}],\"duration_cycles\":48,\"kind\":\"loop\",\"period_cycles\":16,\"start_cycles\":0,\"trips\":3},{\"duration_cycles\":0,\"kind\":\"frame_update\",\"line\":0,\"op\":\"shift_phase\",\"start_cycles\":48,\"symbols\":{\"frequency_hz\":[\"s0.f01\"],\"phase_rad\":[\"controls[1]\"],\"qudit\":\"s0\"},\"tones\":[{\"frequency_hz\":3993948484.9568615,\"phase_rad\":-0.75}],\"value\":-0.25}],\"format\":\"cudaq-pulse.controller/2\",\"lines\":[{\"line\":0,\"qudits\":[1],\"role\":\"drive\"}],\"links\":{},\"manifest\":{\"format\":\"cudaq-pulse.call-manifest/1\",\"functions\":[]},\"parameters\":{\"controls[0]\":{\"reaches\":[\"amplitude\"],\"value\":0.125},\"controls[1]\":{\"reaches\":[\"phase\"],\"value\":-0.25}},\"program_id\":\"29925da05e7a944080a35ebfda336861\",\"programs\":{},\"quantum_system\":\"transmon_surface17\",\"qudits\":[1],\"sample_rate_ghz\":2.0,\"schedule\":\"alap\",\"segments\":[{\"index\":0,\"line\":-1,\"max_shift_cycles\":0,\"min_shift_cycles\":0,\"opened_by\":\"start\",\"start_cycles\":0}],\"symbols\":[{\"kind\":\"vector\",\"parameter\":\"controls\",\"position\":0,\"symbol\":\"controls[0]\",\"value\":0.125},{\"kind\":\"vector\",\"parameter\":\"controls\",\"position\":1,\"symbol\":\"controls[1]\",\"value\":-0.25},{\"kind\":\"slot\",\"parameter\":\"qudit\",\"symbol\":\"s0\",\"value\":1},{\"kind\":\"frequency\",\"slot\":\"s0\",\"symbol\":\"s0.f01\",\"value\":3993948484.9568615}],\"waveforms\":[{\"id\":\"fddb8dbd27e69a80\",\"params\":{\"amplitude\":0.125,\"amplitude_imag\":0.0,\"duration\":16.0},\"shape\":\"square\",\"shape_id\":\"066ef6ec4ef43f22\"}]}"
+    }
+  }
+}

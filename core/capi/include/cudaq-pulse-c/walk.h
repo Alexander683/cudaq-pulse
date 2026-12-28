@@ -102,6 +102,24 @@ typedef struct {
 #define CQP_SITE_MOVE_LINE UINT8_C(3)
 
 typedef struct {
+  /* CQP_SITE_DRIVE_LINE, CQP_SITE_READOUT_LINE, or CQP_SITE_COUPLING_LINE. */
+  uint8_t role;
+  /* The acquisition's ordinal among named lines reaching the same carrier. */
+  int64_t place;
+  /* Range in the table's qudits column. An unbound carrier is -1. */
+  cqp_walk_range qudits;
+} cqp_program_line;
+
+typedef struct {
+  size_t size;
+  /* Free storage with cqp_buffer_free. All views point inside storage. */
+  cqp_buffer storage;
+  const cqp_program_line *lines;
+  size_t line_count;
+  cqp_span_i64 qudits;
+} cqp_program_line_table;
+
+typedef struct {
   uint8_t role;
   /* Qudit, or -1 for an unbound qudit. A move line holds its own index. */
   int64_t carrier;
@@ -203,6 +221,39 @@ typedef struct {
   cqp_span_i64 line_lists;
 } cqp_timing_table;
 
+#define CQP_CLASSICAL_REPORT_TAKEN 1U
+#define CQP_CLASSICAL_REPORT_FIRST_USE 2U
+#define CQP_CLASSICAL_REPORT_DEADLINE 4U
+#define CQP_CLASSICAL_REPORT_CONTROLLER 8U
+#define CQP_CLASSICAL_REPORT_EXPOSED 16U
+
+typedef struct {
+  size_t function;
+  size_t link_name;
+  uint32_t dispatch_key;
+  uint8_t present;
+  int64_t link;
+  int64_t segment;
+  int64_t submit;
+  int64_t submit_duration;
+  int64_t due;
+  int64_t taken;
+  int64_t first_use;
+  int64_t deadline;
+  int64_t controller;
+  int64_t exposed;
+  cqp_walk_range iteration;
+} cqp_classical_report_row;
+
+typedef struct {
+  size_t size;
+  cqp_buffer storage;
+  cqp_walk_strings strings;
+  const cqp_classical_report_row *calls;
+  size_t count;
+  cqp_span_i64 iterations;
+} cqp_classical_report;
+
 typedef struct {
   size_t kind;
   int64_t line_or_link;
@@ -266,12 +317,12 @@ typedef struct {
   cqp_walk_range operands;
 } cqp_detail_expression;
 
-#define CQP_EXPRESSION_NUMBER UINT8_C(0)
-#define CQP_EXPRESSION_CONSTANT UINT8_C(1)
-#define CQP_EXPRESSION_UNKNOWN UINT8_C(2)
-#define CQP_EXPRESSION_READOUT UINT8_C(3)
-#define CQP_EXPRESSION_ANSWER UINT8_C(4)
-#define CQP_EXPRESSION_OPERATION UINT8_C(5)
+#define CQP_EXPRESSION_NUMBER 0
+#define CQP_EXPRESSION_CONSTANT 1
+#define CQP_EXPRESSION_UNKNOWN 2
+#define CQP_EXPRESSION_READOUT 3
+#define CQP_EXPRESSION_ANSWER 4
+#define CQP_EXPRESSION_OPERATION 5
 
 typedef struct {
   uint64_t sequence;
@@ -280,7 +331,7 @@ typedef struct {
   int64_t start;
   int has_start;
   cqp_walk_range conditions;
-} cqp_detail_frame_update;
+} cqp_detail_tone_state_update;
 
 typedef struct {
   int64_t node;
@@ -340,8 +391,8 @@ typedef struct {
   const size_t *callees;
   const size_t *wait_modes;
   const double *timeouts;
-  const size_t *frame_changes;
-  const int32_t *frame_values;
+  const size_t *tone_state_changes;
+  const int32_t *tone_state_values;
   const int64_t *segments;
   const int32_t *runtime_indices;
   const cqp_walk_range *acquisitions_by_event;
@@ -361,12 +412,12 @@ typedef struct {
   size_t expression_count;
   const cqp_detail_runtime_value *runtime_values;
   size_t runtime_value_count;
-  const cqp_detail_frame_update *frame_updates;
-  size_t frame_update_count;
+  const cqp_detail_tone_state_update *tone_state_updates;
+  size_t tone_state_update_count;
   const cqp_detail_waveform_operand *waveform_operands;
   size_t waveform_operand_count;
-  const cqp_detail_tone *final_frames;
-  size_t final_frame_count;
+  const cqp_detail_tone *final_tone_states;
+  size_t final_tone_state_count;
   const cqp_detail_tone *runtime_tones;
   size_t runtime_tone_count;
 
@@ -379,6 +430,22 @@ typedef struct {
 } cqp_detail_table;
 
 #define CQP_DETAIL_SEGMENTS UINT32_C(1)
+/* Keep loops in the detail walk, matching format /2 iteration coordinates. */
+#define CQP_DETAIL_ROLLED_LOOPS 2U
+
+typedef struct {
+  int64_t tone;
+  double detuning_hz;
+  /* -1 if no absolute phase change precedes the cut. */
+  int64_t last_set_phase_cycles;
+} cqp_window_tone;
+
+typedef struct {
+  size_t size;
+  size_t count;
+  const cqp_window_tone *tones;
+  cqp_buffer storage;
+} cqp_window_tone_table;
 
 /* The latest end in a concrete schedule, measured in program cycles. */
 CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
@@ -388,10 +455,25 @@ CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
  * program cycles. String offsets point at NUL-terminated UTF-8 strings. */
 CQP_API cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                                      cqp_event_table *out);
+/* Count root event rows without allocating a table. Each timed row in a
+ * loop counts once per trip, with saturation at SIZE_MAX. For retained
+ * calls, sets *available to zero and leaves *out at zero. Otherwise
+ * sets *available to one. */
+CQP_API cqp_status cqp_module_root_event_count(cqp_module module, size_t *out,
+                                               uint8_t *available);
+/* Read allocation-order drive, readout, and coupling lines, including unused
+ * lines. */
+CQP_API cqp_status cqp_module_lines(cqp_module module,
+                                    cqp_program_line_table *out);
 /* Read each scheduled window once. Its end is in the first round of its
  * surrounding loops. The rounds are ordered from the outermost loop in. */
 CQP_API cqp_status cqp_module_acquisition_windows(
     cqp_module module, cqp_acquisition_window_table *out);
+/* Read tone detunings and their last set_phase before start_cycles. Initialize
+ * out->size and release the returned storage with cqp_buffer_free. */
+CQP_API cqp_status cqp_module_window_tones(cqp_module module,
+                                           int64_t start_cycles,
+                                           cqp_window_tone_table *out);
 /* Read source sites with loops retained and both arms of branches distinct. */
 CQP_API cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out);
 /* Read scheduled sites and the known phase or frequency change of each tone. */
@@ -399,7 +481,20 @@ CQP_API cqp_status cqp_module_site_tree_with_tones(cqp_module module,
                                                    cqp_site_tone_table *out);
 CQP_API cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
                                      cqp_detail_table *out);
+/* Read the detail projection in a controller's cycles. The JSON includes
+ * global line and event indices, pulse waveforms, and probe windows with
+ * integration weights. Free the returned storage with cqp_buffer_free. */
+CQP_API cqp_status cqp_module_controller_detail(cqp_module module,
+                                                int64_t controller_index,
+                                                cqp_buffer *out);
 CQP_API cqp_status cqp_module_timing(cqp_module module, cqp_timing_table *out);
+/* Read each scheduled classical submit, once per enclosing loop iteration.
+ * The depletion span is in ns indexed by physical qudit. A missing entry is
+ * zero. Row timing is in program cycles. Optional numeric fields are marked
+ * in present. An unnamed link uses CQP_INDEX_NONE. */
+CQP_API cqp_status cqp_module_classical_report(cqp_module module,
+                                               cqp_span_f64 depletion,
+                                               cqp_classical_report *out);
 CQP_API cqp_status cqp_module_segments(cqp_module module,
                                        cqp_segment_table *out);
 /* The returned buffer contains consecutive int64_t places. */

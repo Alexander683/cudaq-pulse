@@ -54,7 +54,7 @@ implementation: simulation and emulation run it in place of the service.
 
 .. lang-only:: rust
 
-   The Rust builder declares the wire types and link index directly. A
+   The Rust example declares the wire types and link index directly. A
    declaration gives the scheduler the service's latency and result shape.
 
 A parameter is one of:
@@ -130,6 +130,13 @@ fixed-size signature ``pulse.Bits`` takes measurement outcomes and
 ``list[int]`` plain numbers. A length is a positive whole number; a list
 result without one takes its length from the body, per version. Functions
 whose lengths come from their calls need none of this.
+
+.. lang-only:: rust
+
+   Declare a ``ClassicalFunction`` for each compiled signature. A
+   mismatched argument length reports the function, argument position,
+   declared wire type, and supplied count. A callback list with the wrong
+   length identifies the compiled function and result field.
 
 **Dispatch keys.** Each request carries the key its service is registered
 under: the 32-bit FNV-1a hash of the compiled name
@@ -521,6 +528,25 @@ the CUDA-Q host-call signature, ``void handler(const void *request, void
 *answer, size_t slot_bytes)``, so the same compiled handler serves
 simulation, emulation and a real dispatcher.
 
+Encode a request with the function's declared signature, then decode it
+with the same signature.
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.classical import wire
+
+   @pulse.classical(max_latency_ns=0)
+   def scale(value: float) -> float:
+       return 2 * value
+
+   packet = wire.encode_request(scale, [0.5], request_id=7)
+   request_id, timestamp, arguments = wire.decode_request(scale, packet)
+   assert (request_id, timestamp, arguments) == (7, 0, [0.5])
+
+.. rust-code:: user_guide/classical_calls.rs
+   :region: wire_request
+
 .. _cudaq-qec-decoders:
 
 CUDA-Q QEC decoders
@@ -651,6 +677,18 @@ or id; a name the control system has no link for is an ``InvalidValueError``.
 .. rust-code:: user_guide/classical_calls.rs
    :region: emulate_decoder
 
+.. lang-only:: rust
+
+   ``classical::emulation::serve_udp`` takes the exported manifest's functions
+   and named ``UdpHandler`` callbacks. Pass the returned server's
+   ``local_addr()`` to ``UdpChannel::connect``. The server's ``stop()`` joins
+   its worker after any active handler returns.
+
+   ``NumpyEmulationRandom::from_seed`` uses the same measurement and
+   exponential transport draws as Python. ``ServiceTime::None`` keeps the
+   virtual-time comparison independent of the time the host handler spends
+   executing.
+
 Calibrating while the QPU runs
 ------------------------------
 
@@ -732,12 +770,31 @@ call stays outside it:
 nested tests, which needs fewer comparisons for many arms. Every arm is
 scheduled to end together, after the longest.
 
-**Randomness.** ``cudaq_pulse.classical.random_index(n)`` is an on-device
-random source: an answer drawn uniformly from ``0 .. n - 1`` by the
-controller (the manifest marks it ``"random"``). Simulation without shots
-follows every value with probability 1/n; with shots each shot draws one.
-Answers can be passed to later calls, for example to compute a
-randomized-benchmarking sequence's recovery gate.
+**Randomness.** The controller can answer ``random_index(n)`` by drawing
+uniformly from ``0 .. n - 1``. The manifest records the range size in
+``"random"``. Simulation without shots follows every value with probability
+1/n. With shots, each shot draws one value. A later call can use that answer
+to compute a randomized-benchmarking sequence's recovery gate.
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.classical import random_index
+
+   coin = random_index(2)
+
+   @pulse.kernel
+   def maybe_flip(q):
+       if coin.submit().result() == 1:
+           drive(get_drive_line(q), square(20, 0.1))
+
+   q = pulse.quantum_system("transmon_surface17").qudits[0]
+   ensemble = pulse.simulate(maybe_flip, q, levels=2)
+   assert len(ensemble.branches) == 2
+   assert all(abs(branch.probability - 0.5) < 1e-12 for branch in ensemble.branches)
+
+.. rust-code:: user_guide/classical_calls.rs
+   :region: random_index
 
 **Between shots.** A loop compiles once and runs with the current parameters
 each iteration. Amplitudes, phases and frequencies can be float parameters of
@@ -815,11 +872,10 @@ the age as a name of its own:
 
 .. lang-only:: rust
 
-   ``DriftParameter`` identifies an independent history. Read each history
-   with ``at(calibrated, &age)``. The Rust example plays the same compiled
-   Ramsey program each batch with the drifted frame frequency of qudit 0.
-   The readout and coupling values are available to programs that use those
-   carriers.
+   ``DriftParameter`` identifies an independent history. ``Drift::at``
+   returns the true qudit and coupling values for the batch. The Rust example
+   passes the drifted frequency of qudit 0 to the same compiled Ramsey program
+   each time. Its snapshot also exposes the readout and coupling values.
 
 Laws are keyed as ``replace`` names the values: a qudit by its index, then
 its fields (``"frequency_hz"``, ``"t1_us"``, ``"t2_star_us"``,
@@ -921,14 +977,16 @@ grows with the rounds before it.
 What it costs the controller
 ----------------------------
 
-``scheduled.controller_usage`` reads the body of each classical function a
-processor runs once and reports how many operations it holds, its state in
-bytes, its compute time against its ``max_latency_ns`` and its calls per
-shot, with each link's calls, slots and bytes per shot. An expression of
-constants costs nothing, as it folds when the program compiles, and
-dividing by a constant counts as a multiply. The costs and limits come
-from the ``Processor`` of a controller that runs the functions on its
-``links``:
+.. lang-only:: python
+
+   ``scheduled.controller_usage`` reads the body of each classical function a
+   processor runs once and reports how many operations it holds, its state in
+   bytes, its compute time against its ``max_latency_ns`` and its calls per
+   shot, with each link's calls, slots and bytes per shot. An expression of
+   constants costs nothing, as it folds when the program compiles, and
+   dividing by a constant counts as a multiply. The costs and limits come
+   from the ``Processor`` of a controller that runs the functions on its
+   ``links``:
 
 .. :spellcheck-disable:
 
@@ -950,27 +1008,55 @@ from the ``Processor`` of a controller that runs the functions on its
    scheduled = pulse.compile(chain, quantum_system=qs, control_system=system).lower(q)
    print(scheduled.controller_usage)
 
-.. rust-code:: waived
-   :reason: This report uses Python’s controller-usage analysis.
+.. rust-code:: user_guide/classical_processor_usage.rs
+   :example-source: 21_calibration_protocol.rs
+   :region: measured_t1_usage
+
+.. rust-output::
+
+   50 calls, 65 request bytes and 48 answer bytes per call
+   Most expensive of 50 observed paths: 86 operations, 182 cycles, 728 ns at 0.25 GHz
+   Peak concurrent processor calls: 2
+   controller link: 57 calls, 2 of 4 slots, 6244 bytes per shot
 
 .. lang-only:: rust
 
-   Inline system files carry processor declarations and their link
-   assignments. The Rust builder uses a declared dispatch key when it
-   records a classical call on that link.
+   ``AdaptiveT1Step::measure`` counts operations on one input to the Rust
+   callback. Here the calibration example replays its 50 adaptive T1 inputs.
+   ``Scheduled::controller_usage`` applies the target processor's clock and
+   operation costs and reads the calls and wire sizes from the placed program.
+   The compute figure describes the most expensive observed path.
+   ``Scheduled::controller_usage_with_costs`` accepts a ``FunctionCost`` summary
+   from the language implementing each classical function. It reports stored
+   operations, state bytes, and the longest-path compute time on the configured
+   processor. The report's ``limits_exceeded`` method lists exceeded numeric
+   limits from those summaries, as well as the link and processor traffic.
+   ``violations`` includes those numeric diagnostics alongside unsupported
+   operations and fixed-cost diagnostics from the supplied summaries.
+   In Rust, ``#[classical_cost(estimate_cost)]`` generates an ``estimate_cost()``
+   summary for a callback with scalar arithmetic, branches, and literal-range
+   loops. Pass that summary to ``controller_usage_with_costs``.
+   Use ``CompiledKernel::lower_with_controller_costs`` to enforce those limits
+   as the kernel is lowered. With runtime qudits, use
+   ``lower_placed_with_controller_costs``. A limit error exposes the report
+   through ``CompileError::controller_usage``.
+   ``controllers`` groups processors by controller. A function assigned to a
+   processor can use code and state storage even when its calls per shot are zero.
 
 .. :spellcheck-enable:
 
-The report is a table: for the chain's adaptive T1 update, 96 operations,
-of which its longest path runs 91 (one ``exp``, two ``log``, nine divisions)
-in 0.7 us at these costs, called 50 times per shot. ``processor.usage(fn)`` is one function's cost on a
-processor on its own: its cycles always, its time only when the processor
-has a ``clock_ghz``, and no calls per shot, which come from a compiled
-program. A function that computes past its budget, holds too many
-operations or bytes, or (with ``fixed_cost_only=True``) uses a ``while``
-loop, a list or an exception fails to compile with ``ControllerLimitError``
-naming it, the limit and the line. Without processors, compiling does not
-read function bodies.
+.. lang-only:: python
+
+   The report is a table: for the chain's adaptive T1 update, 96 operations,
+   of which its longest path runs 91 (one ``exp``, two ``log``, nine divisions)
+   in 0.7 us at these costs, called 50 times per shot. ``processor.usage(fn)`` is one function's cost on a
+   processor on its own: its cycles always, its time only when the processor
+   has a ``clock_ghz``, and no calls per shot, which come from a compiled
+   program. A function that computes past its budget, holds too many
+   operations or bytes, or (with ``fixed_cost_only=True``) uses a ``while``
+   loop, a list or an exception fails to compile with ``ControllerLimitError``
+   naming it, the limit and the line. Without processors, compiling does not
+   read function bodies.
 
 Running on hardware
 -------------------

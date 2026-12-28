@@ -25,6 +25,10 @@
       "gpu": false,
       "output": "turned by 0.000: 9.0000 photons\nturned by 3.142: 0.0000 photons"
     },
+    "planned_gates": {
+      "gpu": false,
+      "print_comments": []
+    },
     "pump": {
       "abridged": false,
       "gpu": false,

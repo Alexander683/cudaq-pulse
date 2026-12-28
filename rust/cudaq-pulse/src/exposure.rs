@@ -17,7 +17,9 @@ use crate::{
 /// Coherence times in microseconds. Zero means the rate is unspecified.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoherenceTimes {
+    /// Energy relaxation time in microseconds.
     pub t1_us: f64,
+    /// Inhomogeneous coherence time in microseconds.
     pub t2_star_us: f64,
 }
 
@@ -99,8 +101,14 @@ fn scientific(value: f64) -> String {
 /// A concrete interval without drive, readout, or coupling activity on a carrier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdleInterval {
+    /// Physical carrier that is idle.
+    #[doc = include_str!("python_links/exposure/IdleInterval/qudit.md")]
     pub qudit: i64,
+    /// First idle cycle in the schedule.
+    #[doc = include_str!("python_links/exposure/IdleInterval/start_cycles.md")]
     pub start_cycles: i64,
+    /// End of the idle interval in schedule cycles, exclusive.
+    #[doc = include_str!("python_links/exposure/IdleInterval/end_cycles.md")]
     pub end_cycles: i64,
 }
 
@@ -109,21 +117,33 @@ pub(crate) fn flat_idle_intervals(
     min_cycles: i64,
     qudits: Option<&[i64]>,
 ) -> Result<Vec<IdleInterval>, Error> {
+    fixed_idle_intervals(tree, min_cycles, qudits, false)
+}
+
+pub(crate) fn fixed_idle_intervals(
+    tree: &SiteTree,
+    min_cycles: i64,
+    qudits: Option<&[i64]>,
+    for_replacement: bool,
+) -> Result<Vec<IdleInterval>, Error> {
     if min_cycles < 0 {
         return Err(Error::InvalidSimulationInput(
             "an idle threshold cannot be negative".into(),
         ));
     }
-    if tree
-        .sites
-        .iter()
-        .any(|site| site.variable || !matches!(site.kind, SiteKind::Timed | SiteKind::Sync(_)))
-    {
+    if tree.sites.iter().any(|site| {
+        site.variable
+            || match site.kind {
+                SiteKind::Timed | SiteKind::Sync(_) => false,
+                SiteKind::Branch { .. } => !for_replacement,
+                _ => true,
+            }
+    }) {
         return Err(Error::InvalidSimulationInput(
             "flat idle intervals need a fixed schedule without loops, branches, or moves".into(),
         ));
     }
-    let scan = Scan::read(tree)?;
+    let scan = Scan::read(tree, for_replacement)?;
     let mut intervals = Vec::new();
     let selected = tree
         .lines
@@ -137,6 +157,8 @@ pub(crate) fn flat_idle_intervals(
         .collect::<BTreeSet<_>>();
 
     for qudit in selected {
+        // Every arm can execute. A replacement in an authored conditional
+        // schedule needs a window outside the union of all possible activity.
         let mut spans = scan.busy[&qudit]
             .iter()
             .map(|busy| busy.span)
@@ -162,17 +184,38 @@ pub(crate) fn flat_idle_intervals(
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("python_links/exposure/QuditExposure.md")]
 pub struct QuditExposure {
+    /// Physical carrier represented by this row.
+    #[doc = include_str!("python_links/exposure/QuditExposure/qudit.md")]
     pub qudit: i64,
     /// Index of an outermost loop that contains a scheduled operation.
+    #[doc = include_str!("python_links/exposure/QuditExposure/loop_index.md")]
     pub loop_index: Option<usize>,
+    /// Number of times the interval represented by this row runs.
+    #[doc = include_str!("python_links/exposure/QuditExposure/rounds.md")]
     pub rounds: i64,
+    /// Total cycles outside loops, or cycles in one loop round.
+    #[doc = include_str!("python_links/exposure/QuditExposure/cycles.md")]
     pub cycles: i64,
+    /// Cycles occupied by drive operations in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/drive_cycles.md")]
     pub drive_cycles: i64,
+    /// Cycles occupied by readout operations in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/readout_cycles.md")]
     pub readout_cycles: i64,
+    /// Cycles with no drive, readout, or coupling activity in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/idle_cycles.md")]
     pub idle_cycles: i64,
+    /// Whether the timings determine an exact exposure for this row.
+    #[doc = include_str!("python_links/exposure/QuditExposure/exact.md")]
     pub exact: bool,
+    /// Estimated energy relaxation probability during the idle cycles.
+    #[doc = include_str!("python_links/exposure/QuditExposure/decay.md")]
     pub decay: f64,
+    /// Estimated phase-flip probability from pure dephasing during the idle cycles.
+    #[doc = include_str!("python_links/exposure/QuditExposure/dephasing.md")]
     pub dephasing: f64,
+    /// Cycles occupied by coupling operations in the interval.
+    #[doc = include_str!("python_links/exposure/QuditExposure/coupling_cycles.md")]
     pub coupling_cycles: i64,
 }
 
@@ -222,7 +265,7 @@ impl Exposure {
                 "exposure needs a positive finite program clock".into(),
             ));
         }
-        let scan = Scan::read(tree)?;
+        let scan = Scan::read(tree, false)?;
         let mut rows = Vec::new();
         for (&qudit, busy) in &scan.busy {
             let times = coherence.get(&qudit).copied().unwrap_or_default();
@@ -313,6 +356,7 @@ struct Busy {
 
 #[derive(Default)]
 struct Scan {
+    reserve_drive_waits: bool,
     busy: BTreeMap<i64, Vec<Busy>>,
     loops: BTreeMap<usize, i64>,
     loose: BTreeSet<Option<usize>>,
@@ -329,8 +373,11 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 impl Scan {
-    fn read(tree: &SiteTree) -> Result<Self, Error> {
-        let mut scan = Self::default();
+    fn read(tree: &SiteTree, reserve_drive_waits: bool) -> Result<Self, Error> {
+        let mut scan = Self {
+            reserve_drive_waits,
+            ..Self::default()
+        };
         for line in &tree.lines {
             if let Some(qudit) = line.carrier.filter(|_| line.role != SiteLineRole::Move) {
                 scan.busy.entry(qudit).or_default();
@@ -461,6 +508,14 @@ impl Scan {
             }) {
                 self.add_busy(line.carrier, line.role, (start, end), path, &shifts);
             }
+        } else if self.reserve_drive_waits
+            && site.operation == "wait"
+            && let Some(line) = site
+                .line
+                .and_then(|index| tree.lines.get(index))
+                .filter(|line| line.role == SiteLineRole::Drive)
+        {
+            self.add_busy(line.carrier, line.role, (start, end), path, &shifts);
         }
         Ok(())
     }

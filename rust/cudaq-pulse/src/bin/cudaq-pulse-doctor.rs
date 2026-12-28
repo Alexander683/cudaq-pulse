@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Check the Rust installation, native compiler, and simulation runtime.
+//!
+//! Run `cudaq-pulse-doctor --help` for system, GPU, and editor checks and
+//! the option to emit JSON.
+
 use std::{env, ffi::OsString, process::ExitCode};
 
 use cudaq_pulse::{
@@ -208,7 +213,9 @@ fn run() -> Result<ExitCode, String> {
             if as_json {
                 return Err("--json does not apply to --setup-editor".into());
             }
-            println!("Open the Cargo workspace in rust-analyzer. Run cargo clippy to check it.");
+            println!("Open the Cargo workspace in an editor with rust-analyzer.");
+            println!("Import common pulse types and macros with use cudaq_pulse::prelude::*;");
+            println!("Run cargo clippy to check the workspace.");
             return Ok(ExitCode::SUCCESS);
         }
         Mode::System(spec) => {

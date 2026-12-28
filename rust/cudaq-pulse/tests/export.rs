@@ -7,12 +7,92 @@ use cudaq_pulse::export::{
     ControllerProgram, ExportOptions, Expression, Scalar, evaluate_expression, sample_waveform,
     shape_key, shape_known,
 };
-use cudaq_pulse::{Module, ReadOptions, Target};
+use cudaq_pulse::{
+    BuildResult, CompileOptions, LoopMode, Module, ReadOptions, Target, compile, kernel,
+};
 use serde::Deserialize;
 
 #[test]
+fn controller_v2_with_role_matches_python_bound_exports() {
+    use cudaq_pulse::Schedule;
+    use cudaq_pulse::export::{ExportRole, ExportSymbol, ExportSymbolValue};
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        quantum_system: String,
+        drive_frequencies_hz: Vec<f64>,
+        readout_frequencies_hz: Vec<f64>,
+        cases: BTreeMap<String, Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        concrete: String,
+        symbolic: String,
+        schedule: String,
+        qudits: Vec<i64>,
+        slot_carriers: Vec<i64>,
+        program_id: String,
+        symbols: Vec<Symbol>,
+        expected: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Symbol {
+        symbol: String,
+        kind: String,
+        parameter: String,
+        position: Option<usize>,
+        value: serde_json::Value,
+    }
+
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/controller_v2_roles.json"
+    ))
+    .unwrap();
+    let read = |text: &str| Module::read(text.as_bytes(), &ReadOptions::default()).unwrap();
+    for (name, case) in fixture.cases {
+        let concrete = read(&case.concrete);
+        let symbolic = read(&case.symbolic);
+        let symbols: Vec<_> = case
+            .symbols
+            .iter()
+            .map(|entry| ExportSymbol {
+                name: &entry.symbol,
+                parameter: &entry.parameter,
+                position: entry.position,
+                value: match entry.kind.as_str() {
+                    "slot" => ExportSymbolValue::Slot(entry.symbol[1..].parse().unwrap()),
+                    "float" => ExportSymbolValue::Float(entry.value.as_f64().unwrap()),
+                    "vector" => ExportSymbolValue::VectorElement(entry.value.as_f64().unwrap()),
+                    _ => panic!("unexpected export symbol kind {}", entry.kind),
+                },
+            })
+            .collect();
+        let role = ExportRole {
+            symbolic_module: &symbolic,
+            program_id: &case.program_id,
+            slot_carriers: &case.slot_carriers,
+            symbols: &symbols,
+        };
+        assert_eq!(case.schedule, "alap");
+        let options = ExportOptions {
+            quantum_system: &fixture.quantum_system,
+            drive_frequencies_hz: &fixture.drive_frequencies_hz,
+            readout_frequencies_hz: &fixture.readout_frequencies_hz,
+            readout_depletion_ns: &[],
+            target: None,
+            qudits: &case.qudits,
+            sample_rate_ghz: None,
+            schedule: Schedule::Alap,
+        };
+        let actual = concrete.export_v2_with_role(&options, &role).unwrap();
+        assert_eq!(String::from_utf8(actual).unwrap(), case.expected, "{name}");
+    }
+}
+
+#[test]
 fn flat_export_preserves_broadcast_members_at_a_nonzero_line_placement() {
-    use cudaq_pulse::{CompileOptions, Kernel, compile};
     use serde_json::{Value, json};
 
     let mut fixture: Value = serde_json::from_str(include_str!(
@@ -24,21 +104,17 @@ fn flat_export_preserves_broadcast_members_at_a_nonzero_line_placement() {
         .unwrap()
         .swap(0, 1);
     let target = Target::from_json(fixture.to_string()).unwrap();
-    let kernel = Kernel::new("spot_then_broadcast", &target, |builder| {
-        let atoms = [
-            builder.qudit(0)?,
-            builder.qudit(1)?,
-            builder.qudit(2)?,
-            builder.qudit(3)?,
-        ];
-        let mut spot = builder.drive_line_named(&atoms[0], "steered0")?;
-        let mut laser = builder.broadcast_drive_line(&atoms)?;
-        let pulse = builder.square(40, 0.005)?;
-        builder.drive(&mut spot, pulse)?;
-        builder.sync(&mut [(&mut spot).into(), (&mut laser).into()])?;
-        builder.drive(&mut laser, pulse)
-    })
-    .unwrap();
+    #[kernel]
+    fn spot_then_broadcast() -> BuildResult<()> {
+        let atoms = [qudit(0)?, qudit(1)?, qudit(2)?, qudit(3)?];
+        let mut spot = drive_line_named(&atoms[0], "steered0")?;
+        let mut laser = broadcast_drive_line(&atoms)?;
+        let pulse = square(40, 0.005)?;
+        drive(&mut spot, pulse)?;
+        sync(&mut spot, &mut laser)?;
+        drive(&mut laser, pulse)
+    }
+    let kernel = spot_then_broadcast(&target).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -182,6 +258,52 @@ fn flat_parts_keep_global_indices_and_use_controller_clocks() {
             }
             assert_eq!(actual, expected, "{case}");
         }
+    }
+}
+
+#[test]
+fn scheduled_flat_exports_select_one_controller_at_its_clock() {
+    #[kernel]
+    fn two_drives() {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut first = drive_line(&a)?;
+        let mut second = drive_line(&b)?;
+        drive(&mut first, square(32, 0.1)?)?;
+        drive(&mut second, square(32, 0.1)?)?;
+    }
+
+    let index: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/parity/controller_v1_abi.json")).unwrap();
+    let source = &index["validation_programs"]["validation--mixed-clocks"];
+    let target = Target::from_json(source["target"].to_string()).unwrap();
+    let program = compile(&two_drives(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let options = ExportOptions::new("validation", &target);
+    assert!(
+        program
+            .export_v1(&options, None)
+            .unwrap_err()
+            .to_string()
+            .contains("pass controller=")
+    );
+    for (controller, clock, duration) in [(0, 1.0, 32), (1, 0.5, 16)] {
+        let part: serde_json::Value =
+            serde_json::from_slice(&program.export_v1(&options, Some(controller)).unwrap())
+                .unwrap();
+        assert_eq!(part["controller"], controller);
+        assert_eq!(part["clock_ghz"], clock);
+        let events = part["events"].as_array().unwrap();
+        let [event] = events.as_slice() else {
+            panic!("expected one drive in a controller part")
+        };
+        assert_eq!(event["kind"], "drive");
+        assert_eq!(event["index"], controller);
+        assert_eq!(event["line"], controller);
+        assert_eq!(event["qudit"], controller);
+        assert_eq!(event["duration_cycles"], duration);
     }
 }
 
@@ -372,27 +494,27 @@ fn emulator_artifacts_match_python_canonical_bytes() {
 
 #[test]
 fn scheduled_emulator_export_retains_each_rolled_event() {
-    use cudaq_pulse::{CompileOptions, Kernel, compile};
     use serde_json::Value;
 
     let reference: Value = serde_json::from_str(EMULATOR_ARTIFACTS).unwrap();
     let target = Target::from_json(reference["programs"]["rolled"]["target"].to_string()).unwrap();
-    let program = Kernel::new("rolled", &target, |kernel| {
-        let qudit = kernel.qudit(0)?;
-        let mut drive = kernel.drive_line(&qudit)?;
-        let mut readout = kernel.readout_line(&qudit)?;
-        kernel.repeat(0, 3, 1, |kernel| {
-            kernel.shift_phase(drive.tone(), 0.25)?;
-            let wave = kernel.square(20, 0.2)?;
-            kernel.drive(&mut drive, wave)?;
-            kernel.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-            kernel.wait(&mut readout, 4)
+    #[kernel]
+    fn rolled() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        repeat(0..3, LoopMode::Recorded, {
+            shift_phase(output.tone(), 0.25)?;
+            let wave = square(20, 0.2)?;
+            drive(&mut output, wave)?;
+            sync(&mut output, &mut input)?;
+            wait(&mut input, 4)?;
         })?;
-        let probe = kernel.square(40, 0.05)?;
-        kernel.readout(&mut readout, probe)?;
+        let probe = square(40, 0.05)?;
+        readout(&mut input, probe)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let program = rolled(&target).unwrap();
     let scheduled = compile(&program, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -400,6 +522,11 @@ fn scheduled_emulator_export_retains_each_rolled_event() {
     let bytes = scheduled
         .export_emulator(&ExportOptions::new("emulator_artifacts", &target), None)
         .unwrap();
+    let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        scheduled.classical_manifest().unwrap(),
+        artifact["manifest"]
+    );
     assert_eq!(
         std::str::from_utf8(&bytes).unwrap(),
         reference["cases"]["rolled"]["artifact"].as_str().unwrap()

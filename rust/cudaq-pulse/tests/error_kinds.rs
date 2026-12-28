@@ -4,8 +4,8 @@
 use std::error::Error as _;
 
 use cudaq_pulse::{
-    CompileOptions, ErrorCode, ErrorKind, Kernel, LoadOptions, LoadValue, NativeError, Param,
-    Target, compile, load,
+    BuildResult, CompileOptions, ErrorCode, ErrorKind, LoadOptions, LoadValue, NativeError, Param,
+    Target, compile, kernel, load,
 };
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ const TIMED: &str = include_str!("../../../tests/parity/fixtures/load_timed.mlir
 const WIDTH: &[u8] = include_bytes!("../../../tests/parity/fixtures/load_width.mlir");
 const ORACLE: &str = include_str!("../../../tests/parity/fixtures/frontend_diagnostics.json");
 
-fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>) {
+fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, message: &str) {
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle[case];
     let expected_kind = match expected["kind"].as_str().unwrap() {
@@ -29,22 +29,31 @@ fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>) {
         expected["code"].as_str(),
         "{case}"
     );
+    if let Some(expected) = expected["message"].as_str() {
+        assert!(message.contains(expected), "{case}: {message:?}");
+    }
 }
 
 #[test]
 fn compile_argument_kind_matches_python() {
     let target = Target::from_json(TARGET).unwrap();
-    let amplitude = Param::<f64>::new(0, "amplitude");
-    let kernel = Kernel::new("rabi", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let shape = builder.square(40, amplitude.expr())?;
-        builder.drive(&mut line, shape)
-    })
-    .unwrap();
+    #[kernel]
+    fn rabi() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let shape = square(40, amplitude.expr())?;
+        drive(&mut line, shape)
+    }
+    let kernel = rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let error = compiled.lower(&[]).unwrap_err();
-    assert_diagnostic("compile_missing_value", error.kind(), error.error_code());
+    assert_diagnostic(
+        "compile_missing_value",
+        error.kind(),
+        error.error_code(),
+        &error.to_string(),
+    );
 }
 
 #[test]
@@ -56,6 +65,7 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         "load_duplicate_carrier",
         duplicate.kind(),
         duplicate.error_code(),
+        &duplicate.to_string(),
     );
 
     let options = LoadOptions {
@@ -63,7 +73,12 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         ..options
     };
     let missing = load(TIMED.as_bytes(), &target, &[0, 1], &options).unwrap_err();
-    assert_diagnostic("load_missing_entry", missing.kind(), missing.error_code());
+    assert_diagnostic(
+        "load_missing_entry",
+        missing.kind(),
+        missing.error_code(),
+        &missing.to_string(),
+    );
     let raw = missing
         .source()
         .unwrap()
@@ -88,6 +103,7 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         "load_overlapping_events",
         overlap.kind(),
         overlap.error_code(),
+        &overlap.to_string(),
     );
 
     let values = [("width", LoadValue::Integer(16))];
@@ -101,6 +117,7 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         "load_unscheduled_entry",
         unscheduled.kind(),
         unscheduled.error_code(),
+        &unscheduled.to_string(),
     );
 }
 

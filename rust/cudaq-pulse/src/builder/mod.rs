@@ -24,20 +24,12 @@
 //! fn missing(line: DriveLine) { let _ = line.missing; }
 //! ```
 //!
-//! Pulse lengths take integer cycles or an explicit [`crate::Time`].
-//!
-//! ```compile_fail,E0277
-//! use cudaq_pulse::KernelBuilder;
-//! fn ambiguous_duration(builder: &mut KernelBuilder<'_>) {
-//!     let _ = builder.square(20.0_f64, 0.25);
-//! }
-//! ```
-//!
 //! The Python tracer refuses the corpus's `while_loop` case. A Rust host
 //! `while` loop may emit a fixed number of operations as its body runs.
 //! Use a builder region for recorded loops, and use `if_` to branch on a
 //! measurement or a classical answer bit.
 
+mod area_intent;
 mod chosen;
 mod classical;
 mod conditions;
@@ -47,13 +39,18 @@ mod motion;
 mod numeric;
 mod pulse;
 mod regions;
+mod returns;
+mod specialization_warnings;
 mod unit_warnings;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     panic::Location as SourceLocation,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -68,33 +65,76 @@ pub use classical::{
 };
 use conditions::CompoundFact;
 pub use conditions::Cond;
-pub use definitions::{Definition, DefinitionLines};
+pub use definitions::{Definition, DefinitionLines, StoredGate};
+use motion::MotionState;
 pub use motion::{CouplingLine, CouplingPlacement, CouplingPump, MoveLine, SiteMove};
 use numeric::NumericKey;
 pub use numeric::{Expr, NumericType, Param, ParameterInfo};
+pub use pulse::{AreaEnvelope, AreaLength, AreaSelection, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
-use regions::{Location, LoopState};
+use regions::{BranchEntry, Location, LoopState};
+pub use returns::{
+    EnsembleReturn, Expectation, KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation,
+    ReturningKernel, ShotRecord,
+};
+pub use specialization_warnings::SpecializationWarning;
+use specialization_warnings::StaticParameterUse;
 use unit_warnings::UnitDiagnostics;
 pub use unit_warnings::UnitWarning;
 
 const MAX_CYCLES: i64 = 1 << 53;
+const INITIAL_PACKED_WORD_CAPACITY: usize = 64;
+const BULK_QUDIT_BINDINGS: usize = 8;
 static NEXT_BUILDER: AtomicU64 = AtomicU64::new(1);
 
 type Writer = fn(&mut Vec<i64>, &[i64], u16) -> Result<(), packed::RecordError>;
+/// Result of recording a Rust kernel operation.
 pub type BuildResult<T> = Result<T, BuildError>;
 
+/// Failure while recording a Rust kernel.
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BuildError {
+    /// An operation received an invalid argument.
     InvalidInput(&'static str),
+    /// The requested named line does not reach the carrier.
+    UnknownNamedLine(String),
+    /// A classical argument has a different element count than its declaration.
+    ClassicalArgumentLength {
+        /// Name of the compiled function.
+        function: String,
+        /// One-based argument position.
+        argument: usize,
+        /// Declared wire type and size.
+        expected: ClassicalType,
+        /// Supplied element count.
+        actual: usize,
+    },
+    /// A pulse or wait duration cannot be recorded as requested.
     InvalidDuration(&'static str),
+    /// A waveform has invalid shape parameters or composition.
     InvalidWaveform(&'static str),
+    /// The kernel exceeds a supported recording or target limit.
     LimitExceeded(&'static str),
+    /// A requested calibration is unavailable or invalid.
     Calibration(&'static str),
+    /// A fixed qudit's system differs from the kernel's compile target.
+    #[doc = include_str!("../python_links/BuildError/QuantumSystemMismatch.md")]
+    QuantumSystemMismatch {
+        /// The qudit's system.
+        system: String,
+        /// The fixed physical carrier.
+        carrier: i64,
+    },
+    /// A handle belongs to a different kernel recording.
     WrongBuilder,
+    /// A recorded value is used outside its defining region.
     OutOfScope,
+    /// A value exceeds the range of a packed word.
     ValueOverflow,
+    /// The program still has an open region or an unresolved placeholder.
     UnfinishedRegion,
+    /// An earlier failure left the recording incomplete.
     Aborted,
     /// A check of a host value failed while recording a kernel.
     AssertionFailed {
@@ -103,8 +143,11 @@ pub enum BuildError {
         /// Source location of the check.
         location: &'static SourceLocation<'static>,
     },
+    /// The packed operation could not be encoded.
     Encoding(packed::RecordError),
+    /// A time value could not be converted to program units.
     Units(UnitError),
+    /// The native library reported a failure.
     Native(crate::Error),
 }
 
@@ -116,6 +159,25 @@ impl fmt::Display for BuildError {
             | Self::InvalidWaveform(reason)
             | Self::LimitExceeded(reason)
             | Self::Calibration(reason) => f.write_str(reason),
+            Self::UnknownNamedLine(diagnostic) => f.write_str(diagnostic),
+            Self::ClassicalArgumentLength {
+                function,
+                argument,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "{function} argument {argument} takes {} {} ({}), got {actual}",
+                expected.count(),
+                expected.element_name(),
+                expected.descriptor(),
+            ),
+            Self::QuantumSystemMismatch { system, carrier } => {
+                write!(
+                    f,
+                    "qudit {carrier} of {system} differs from the kernel's compile target"
+                )
+            }
             Self::WrongBuilder => f.write_str("this value comes from another kernel builder"),
             Self::OutOfScope => f.write_str("this value is outside its kernel region"),
             Self::ValueOverflow => f.write_str("a packed value exceeds the native word size"),
@@ -137,9 +199,21 @@ impl fmt::Display for BuildError {
 impl std::error::Error for BuildError {}
 
 impl BuildError {
+    /// Location of the kernel assertion, when recording failed at one.
+    pub const fn location(&self) -> Option<&'static SourceLocation<'static>> {
+        match self {
+            Self::AssertionFailed { location, .. } => Some(*location),
+            _ => None,
+        }
+    }
+
     /// Return the stable diagnostic code, when one was assigned.
     pub fn error_code(&self) -> Option<crate::ErrorCode> {
         match self {
+            Self::InvalidDuration(_) => Some(crate::ErrorCode::InvalidDuration),
+            Self::InvalidWaveform(_) => Some(crate::ErrorCode::InvalidWaveform),
+            Self::LimitExceeded(_) => Some(crate::ErrorCode::LimitExceeded),
+            Self::Calibration(_) => Some(crate::ErrorCode::Calibration),
             Self::AssertionFailed { .. } => Some(crate::ErrorCode::KernelRaised),
             Self::Native(error) => error.error_code(),
             _ => None,
@@ -159,6 +233,7 @@ impl From<crate::Error> for BuildError {
     }
 }
 
+/// Carrier handle scoped to the kernel that records it.
 #[derive(Clone, Copy, Debug)]
 pub struct Qudit {
     owner: u64,
@@ -166,6 +241,7 @@ pub struct Qudit {
     scope: usize,
 }
 
+/// Frequency and phase frame handle for pulse operations.
 #[derive(Clone, Copy, Debug)]
 pub struct Tone {
     owner: u64,
@@ -178,28 +254,37 @@ struct LineKey {
     index: usize,
 }
 
+/// Drive line and its default tone in a kernel.
 #[derive(Debug)]
 pub struct DriveLine(LineKey, Tone);
 
 impl DriveLine {
+    /// Return this line's default tone.
     pub fn tone(&self) -> Tone {
         self.1
     }
 }
 
+/// Readout line and its default tone in a kernel.
 #[derive(Debug)]
 pub struct ReadoutLine(LineKey, Tone);
 
 impl ReadoutLine {
+    /// Return this line's default tone.
     pub fn tone(&self) -> Tone {
         self.1
     }
 }
 
+/// Mutable borrow of a line for an operation that accepts multiple line roles.
 pub enum Line<'a> {
+    /// Carrier drive line.
     Drive(&'a mut DriveLine),
+    /// Carrier readout line.
     Readout(&'a mut ReadoutLine),
+    /// Line for a carrier coupling.
     Coupling(&'a mut CouplingLine),
+    /// Neutral-atom move line.
     Move(&'a mut MoveLine),
 }
 
@@ -233,6 +318,7 @@ struct Value {
     scope: usize,
 }
 
+/// Recorded waveform with a fixed or runtime-computed duration.
 #[derive(Clone, Copy, Debug)]
 pub struct Waveform {
     value: Value,
@@ -241,11 +327,13 @@ pub struct Waveform {
 }
 
 impl Waveform {
+    /// Return the duration in program cycles when it is fixed.
     pub fn duration_cycles(&self) -> Option<i64> {
         self.duration
     }
 }
 
+/// Handle to the measured level returned by a readout.
 #[derive(Clone, Copy, Debug)]
 pub struct Measurement(Value);
 
@@ -279,6 +367,7 @@ impl From<Measurement> for Condition {
     }
 }
 
+/// Handle to the signal returned by a probe.
 #[derive(Clone, Copy, Debug)]
 pub struct Probe(Value);
 
@@ -288,7 +377,7 @@ struct LineState {
     kind: LineKind,
     tone: Option<usize>,
     scope: usize,
-    custom_drive: bool,
+    custom_line: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -312,7 +401,16 @@ impl LineKind {
 struct ToneState {
     id: i64,
     scope: usize,
-    pump: Option<CouplingPump>,
+    origin: ToneOrigin,
+}
+
+#[derive(Clone, Copy)]
+enum ToneOrigin {
+    Explicit,
+    DriveLine(usize),
+    DriveTransition(i64, [i64; 2]),
+    Readout,
+    Coupling(CouplingPump),
 }
 
 struct CycleLimit {
@@ -320,10 +418,14 @@ struct CycleLimit {
     position: usize,
 }
 
+/// Duration of a pulse or wait in program cycles, physical time, or a runtime expression.
 #[derive(Clone, Debug)]
 pub enum Duration {
+    /// Fixed integer count of program cycles.
     Cycles(i64),
+    /// Physical time converted using the program clock.
     Time(Time),
+    /// Recorded expression evaluated to a count of program cycles.
     Expression(Expr),
 }
 
@@ -345,9 +447,12 @@ impl From<Expr> for Duration {
     }
 }
 
+/// Time-valued shape parameter such as a waveform width or rise time.
 #[derive(Clone, Debug)]
 pub enum ShapeTime {
+    /// Fixed or symbolic value in program cycles.
     Cycles(Expr),
+    /// Physical time converted using the program clock.
     Time(Time),
 }
 
@@ -363,14 +468,22 @@ impl From<Time> for ShapeTime {
     }
 }
 
-/// Rust authoring state for a single packed pulse kernel.
+#[derive(Default)]
+struct RecordingDiagnostics {
+    unit: Option<UnitDiagnostics>,
+    static_parameter_uses: Vec<StaticParameterUse>,
+    area_intents: BTreeMap<i64, area_intent::AreaIntent>,
+}
+
+/// Recording state shared by the kernel macro and internal parity tests.
 pub struct KernelBuilder<'a> {
     owner: u64,
     target: Option<&'a Target>,
     clock_ghz: f64,
     words: Vec<i64>,
     sources: Vec<(usize, &'static SourceLocation<'static>)>,
-    unit_diagnostics: Option<Box<UnitDiagnostics>>,
+    timing_break_sites: BTreeMap<(&'static str, u32), usize>,
+    diagnostics: Option<Box<RecordingDiagnostics>>,
     last_opcode: Option<i64>,
     next_id: i64,
     qudit_count: i64,
@@ -378,15 +491,20 @@ pub struct KernelBuilder<'a> {
     expectation_count: usize,
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
+    uses_float_duration: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
+    compact_root_qudits: u64,
     lines: Vec<LineState>,
-    broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    highest_line_carrier: i64,
+    broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     coupling_lines: BTreeMap<Vec<i64>, Vec<usize>>,
+    motion: MotionState,
     tones: Vec<ToneState>,
     carried_names: BTreeMap<Location, String>,
     classical_functions: Vec<ClassicalFunction>,
     stand_ins: BTreeSet<i64>,
     branch_facts: BTreeMap<i64, bool>,
+    branch_entries: Vec<BranchEntry>,
     compound_facts: Vec<CompoundFact>,
     parameters: BTreeMap<usize, (ParameterInfo, i64)>,
     numeric_values: HashMap<NumericKey, (Expr, i64)>,
@@ -398,14 +516,17 @@ pub struct KernelBuilder<'a> {
     aborted: bool,
 }
 
+#[cfg(test)]
 impl KernelBuilder<'static> {
-    pub fn new(clock_ghz: f64) -> BuildResult<Self> {
+    /// Start a recording with the given positive clock frequency in GHz.
+    pub(crate) fn new(clock_ghz: f64) -> BuildResult<Self> {
         Self::with_clock(clock_ghz, None)
     }
 }
 
 impl<'a> KernelBuilder<'a> {
-    pub fn for_target(target: &'a Target) -> Self {
+    /// Start a recording using the target's clock and physical line metadata.
+    pub(crate) fn for_target(target: &'a Target) -> Self {
         Self::with_clock(target.clock_ghz(), Some(target)).expect("validated target clock")
     }
 
@@ -421,7 +542,8 @@ impl<'a> KernelBuilder<'a> {
             clock_ghz,
             words: Vec::new(),
             sources: Vec::new(),
-            unit_diagnostics: None,
+            timing_break_sites: BTreeMap::new(),
+            diagnostics: None,
             last_opcode: None,
             next_id: 0,
             qudit_count: 0,
@@ -429,15 +551,20 @@ impl<'a> KernelBuilder<'a> {
             expectation_count: 0,
             has_definition_calls: false,
             has_rolled_classical_calls: false,
+            uses_float_duration: false,
             qudits: BTreeMap::new(),
+            compact_root_qudits: 0,
             lines: Vec::new(),
+            highest_line_carrier: i64::MIN,
             broadcast_drive_lines: BTreeMap::new(),
             coupling_lines: BTreeMap::new(),
+            motion: MotionState::default(),
             tones: Vec::new(),
             carried_names: BTreeMap::new(),
             classical_functions: Vec::new(),
             stand_ins: BTreeSet::new(),
             branch_facts: BTreeMap::new(),
+            branch_entries: Vec::new(),
             compound_facts: Vec::new(),
             parameters: BTreeMap::new(),
             numeric_values: HashMap::new(),
@@ -450,14 +577,17 @@ impl<'a> KernelBuilder<'a> {
         })
     }
 
+    /// Return the program clock frequency in GHz.
     pub fn clock_ghz(&self) -> f64 {
         self.clock_ghz
     }
 
+    /// Return the carrier count implied by the bound physical IDs.
     pub fn qudit_count(&self) -> i64 {
         self.qudit_count
     }
 
+    /// Return the number of operations recorded so far.
     pub fn op_count(&self) -> usize {
         self.op_count
     }
@@ -478,6 +608,7 @@ impl<'a> KernelBuilder<'a> {
         })
     }
 
+    /// Borrow the completed recording as a packed word stream.
     pub fn words(&self) -> BuildResult<&[i64]> {
         self.ready()?;
         if self.scopes.len() != 1 || !self.stand_ins.is_empty() {
@@ -486,6 +617,7 @@ impl<'a> KernelBuilder<'a> {
         Ok(&self.words)
     }
 
+    /// Finish the recording and return its packed words.
     pub fn into_words(self) -> BuildResult<Vec<i64>> {
         self.words()?;
         Ok(self.words)
@@ -536,16 +668,33 @@ impl<'a> KernelBuilder<'a> {
     /// beginning the kernel body, as the Python tracer does.
     #[track_caller]
     pub fn qudit(&mut self, index: i64) -> BuildResult<Qudit> {
-        if index < 0
-            || self
-                .target
-                .is_some_and(|target| target.carrier_ids().binary_search(&index).is_err())
-        {
+        let position = self
+            .target
+            .map(|target| target.carrier_ids().binary_search(&index));
+        if index < 0 || matches!(position, Some(Err(_))) {
             return Err(BuildError::InvalidInput(
                 "qudit index is not a physical carrier",
             ));
         }
-        self.bind_qudit(index)
+        self.bind_qudit(index, position.and_then(Result::ok))
+    }
+
+    /// Bind a captured or passed qudit after checking its system's target.
+    #[track_caller]
+    pub fn bound_qudit(&mut self, qudit: crate::system::QuditHandle<'_>) -> BuildResult<Qudit> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "binding a quantum-system handle needs a compile target",
+        ))?;
+        let owner = qudit.system().target().map_err(|_| {
+            BuildError::Calibration("the qudit's quantum system could not supply a compile target")
+        })?;
+        if !target.same_recording_document(&owner) {
+            return Err(BuildError::QuantumSystemMismatch {
+                system: qudit.system().name().into(),
+                carrier: qudit.carrier(),
+            });
+        }
+        self.qudit(qudit.carrier())
     }
 
     /// Bind a runtime qudit slot. Its packed carrier is `-1 - slot`.
@@ -554,16 +703,26 @@ impl<'a> KernelBuilder<'a> {
         if slot < 0 {
             return Err(BuildError::InvalidInput("runtime slot cannot be negative"));
         }
-        self.bind_qudit(-slot.checked_add(1).ok_or(BuildError::ValueOverflow)?)
+        self.bind_qudit(-slot.checked_add(1).ok_or(BuildError::ValueOverflow)?, None)
     }
 
     #[track_caller]
-    fn bind_qudit(&mut self, index: i64) -> BuildResult<Qudit> {
+    fn bind_qudit(&mut self, index: i64, position: Option<usize>) -> BuildResult<Qudit> {
         self.ready()?;
         for scope in self.scopes.iter().rev() {
             if let Some(qudit) = self.qudits.get(&(*scope, index)) {
                 return Ok(*qudit);
             }
+        }
+        if self.compact_root_qudits != 0
+            && let Some(position) = position
+            && self.compact_root_qudits & (1_u64 << position) != 0
+        {
+            return Ok(Qudit {
+                owner: self.owner,
+                index,
+                scope: 0,
+            });
         }
         let count = index.checked_add(1).ok_or(BuildError::ValueOverflow)?;
         self.reserve(1)?; // Qudit binding consumes a value ID without a record.
@@ -574,37 +733,178 @@ impl<'a> KernelBuilder<'a> {
             index,
             scope,
         };
+        if scope == 0
+            && let Some(position) = position
+        {
+            if self.compact_root_qudits == 0 && self.qudits.len() >= BULK_QUDIT_BINDINGS {
+                self.compact_root_bindings();
+            }
+            if self.compact_root_qudits != 0 {
+                self.compact_root_qudits |= 1_u64 << position;
+                return Ok(qudit);
+            }
+        }
         self.qudits.insert((scope, index), qudit);
         Ok(qudit)
     }
 
+    #[cold]
+    fn compact_root_bindings(&mut self) {
+        let Some(target) = self.target else { return };
+        let carriers = target.carrier_ids();
+        if carriers.len() > u64::BITS as usize {
+            return;
+        }
+        // Bound carriers use their position in the sorted target inventory, so
+        // sparse physical IDs also fit. Nested and runtime bindings keep their
+        // existing scope keys.
+        let bits = self
+            .qudits
+            .range((0, 0)..=(0, i64::MAX))
+            .fold(0, |bits, (&(_, carrier), _)| {
+                let position = carriers.binary_search(&carrier).expect("bound carrier");
+                bits | (1_u64 << position)
+            });
+        if (bits.count_ones() as usize) >= BULK_QUDIT_BINDINGS {
+            self.qudits
+                .retain(|&(scope, carrier), _| scope != 0 || carrier < 0);
+            self.compact_root_qudits = bits;
+        }
+    }
+
+    fn physical_qudits(&self) -> impl Iterator<Item = i64> + '_ {
+        let compact = self
+            .target
+            .filter(|_| self.compact_root_qudits != 0)
+            .map_or(&[][..], Target::carrier_ids);
+        compact
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &carrier)| {
+                (self.compact_root_qudits & (1_u64 << position) != 0).then_some(carrier)
+            })
+            .chain(
+                self.qudits
+                    .keys()
+                    .filter_map(|&(_, carrier)| (carrier >= 0).then_some(carrier)),
+            )
+    }
+
+    /// Acquire the default drive line for a carrier.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/drive_line.md")]
     pub fn drive_line(&mut self, qudit: &Qudit) -> BuildResult<DriveLine> {
         let (key, tone) = self.allocate_line(qudit, LineRole::Drive, None)?;
         Ok(DriveLine(key, tone))
     }
 
-    /// Acquire a named dedicated drive line from a single-controller target.
-    /// Bind the physical carrier before recording the acquisition.
+    /// Acquire the named drive line that reaches this carrier.
     #[track_caller]
     pub fn drive_line_named(&mut self, qudit: &Qudit, name: &str) -> BuildResult<DriveLine> {
         self.check_scope(qudit.owner, qudit.scope)?;
-        let line = self
-            .target
-            .and_then(|target| target.named_drive_line(qudit.index, name))
-            .ok_or(BuildError::InvalidInput(
-                "the target does not publish a supported named drive line for this carrier",
-            ))?;
-        let (key, tone) = self.allocate_line(qudit, LineRole::Drive, Some(line))?;
-        Ok(DriveLine(key, tone))
+        let missing = "the target does not publish a supported named drive line for this carrier";
+        let target = self.target.ok_or(BuildError::InvalidInput(missing))?;
+        if let Some(line) = target.named_drive_line(qudit.index, name) {
+            let (key, tone) = self.allocate_line(qudit, LineRole::Drive, Some(line))?;
+            return Ok(DriveLine(key, tone));
+        }
+        if let Some((members, placement, frequency_hz)) = target.named_broadcast_drive_line(name) {
+            if members.binary_search(&qudit.index).is_err() {
+                return Err(BuildError::InvalidInput(
+                    "the named broadcast drive line does not reach this carrier",
+                ));
+            }
+            return self.record_broadcast_drive_line(members, placement, frequency_hz);
+        }
+        Err(target
+            .missing_named_line(qudit.index, LineRole::Drive, name)
+            .map_or(
+                BuildError::InvalidInput(missing),
+                BuildError::UnknownNamedLine,
+            ))
     }
 
+    /// Acquire the named drive line's carrier handles in their declared order.
+    /// A broadcast line supplies one handle for the entire group.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/readout_line.md")]
+    pub fn drive_lines_named(&mut self, name: &str) -> BuildResult<Vec<DriveLine>> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "the target does not publish any named drive lines",
+        ))?;
+        if let Some((members, placement, frequency_hz)) = target.named_broadcast_drive_line(name) {
+            return self
+                .record_broadcast_drive_line(members, placement, frequency_hz)
+                .map(|line| vec![line]);
+        }
+        let members = target
+            .named_drive_members(name)
+            .map_err(BuildError::InvalidInput)?;
+        members
+            .into_iter()
+            .map(|(carrier, placement)| {
+                let qudit = self.qudit(carrier)?;
+                self.allocate_line(&qudit, LineRole::Drive, Some(placement))
+                    .map(|(key, tone)| DriveLine(key, tone))
+            })
+            .collect()
+    }
+
+    /// Acquire the default readout line for a carrier.
+    #[track_caller]
     pub fn readout_line(&mut self, qudit: &Qudit) -> BuildResult<ReadoutLine> {
-        let (key, tone) = self.allocate_line(qudit, LineRole::Readout, None)?;
+        self.check_scope(qudit.owner, qudit.scope)?;
+        let specification = self
+            .target
+            .map_or(Ok(None), |target| {
+                target.readout_line_specification(qudit.index, None)
+            })
+            .map_err(BuildError::InvalidInput)?;
+        let (key, tone) = self.allocate_line(qudit, LineRole::Readout, specification)?;
         Ok(ReadoutLine(key, tone))
+    }
+
+    /// Acquire the named readout line that reaches a carrier.
+    #[track_caller]
+    pub fn readout_line_named(&mut self, qudit: &Qudit, name: &str) -> BuildResult<ReadoutLine> {
+        self.check_scope(qudit.owner, qudit.scope)?;
+        let specification = self
+            .target
+            .map_or(Ok(None), |target| {
+                target.readout_line_specification(qudit.index, Some(name))
+            })
+            .map_err(BuildError::InvalidInput)?
+            .ok_or_else(|| {
+                self.target
+                    .and_then(|target| {
+                        target.missing_named_line(qudit.index, LineRole::Readout, name)
+                    })
+                    .map_or(
+                        BuildError::InvalidInput(
+                            "the target does not publish this named readout line for this carrier",
+                        ),
+                        BuildError::UnknownNamedLine,
+                    )
+            })?;
+        let (key, tone) = self.allocate_line(qudit, LineRole::Readout, Some(specification))?;
+        Ok(ReadoutLine(key, tone))
+    }
+
+    /// Acquire each carrier's readout handle on the named line, in its declared order.
+    #[track_caller]
+    pub fn readout_lines_named(&mut self, name: &str) -> BuildResult<Vec<ReadoutLine>> {
+        let target = self.target.ok_or(BuildError::InvalidInput(
+            "the target does not publish any named readout lines",
+        ))?;
+        let members = target
+            .readout_line_members(name)
+            .map_err(BuildError::InvalidInput)?;
+        members
+            .into_iter()
+            .map(|(carrier, specification)| {
+                let qudit = self.qudit(carrier)?;
+                self.allocate_line(&qudit, LineRole::Readout, Some(specification))
+                    .map(|(key, tone)| ReadoutLine(key, tone))
+            })
+            .collect()
     }
 
     #[track_caller]
@@ -612,7 +912,7 @@ impl<'a> KernelBuilder<'a> {
         &mut self,
         qudit: &Qudit,
         role: LineRole,
-        specification: Option<crate::target::NamedDriveLine>,
+        specification: Option<crate::target::LineSpecification>,
     ) -> BuildResult<(LineKey, Tone)> {
         self.check_scope(qudit.owner, qudit.scope)?;
         let number = specification.map_or(0, |line| line.number);
@@ -622,25 +922,31 @@ impl<'a> KernelBuilder<'a> {
                 || line.amplitude_scale_rad_per_ns.is_some()
                 || line.transition.is_some()
         });
-        let custom_drive = specification.is_some();
+        let custom_line = specification.is_some();
         let kind = LineKind::Qudit(qudit.index, role, number);
-        for (index, line) in self.lines.iter().enumerate() {
-            if line.kind == kind && self.scopes.contains(&line.scope) {
-                if line.custom_drive != custom_drive {
-                    return Err(BuildError::InvalidInput(
-                        "acquire this drive line consistently by name",
-                    ));
-                }
-                let key = LineKey {
-                    owner: self.owner,
-                    index,
-                };
-                let tone = Tone {
-                    owner: self.owner,
-                    index: line.tone.expect("qudit line tone"),
-                };
-                return Ok((key, tone));
+        // A carrier above this bound has never allocated a qudit line.
+        if qudit.index <= self.highest_line_carrier
+            && let Some((index, line)) = self
+                .lines
+                .iter()
+                .enumerate()
+                .find(|(_, line)| line.kind == kind && self.scopes.contains(&line.scope))
+        {
+            if line.custom_line != custom_line {
+                return Err(BuildError::InvalidInput(match role {
+                    LineRole::Drive => "acquire this drive line consistently by name",
+                    LineRole::Readout => "acquire this readout line consistently by name",
+                }));
             }
+            let key = LineKey {
+                owner: self.owner,
+                index,
+            };
+            let tone = Tone {
+                owner: self.owner,
+                index: line.tone.expect("qudit line tone"),
+            };
+            return Ok((key, tone));
         }
         let line = self.reserve(2)?;
         let tone = Tone {
@@ -676,26 +982,54 @@ impl<'a> KernelBuilder<'a> {
             self.op(write, &[qudit.index, line, line + 1], 0)?;
         }
         let scope = self.scope();
+        if scope == 0 && key.index >= 8 && key.index == self.lines.capacity() {
+            self.reserve_bound_lines(key.index);
+        }
         self.lines.push(LineState {
             id: line,
             kind,
             tone: Some(tone.index),
             scope,
-            custom_drive,
+            custom_line,
         });
+        self.highest_line_carrier = self.highest_line_carrier.max(qudit.index);
         self.tones.push(ToneState {
             id: line + 1,
             scope,
-            pump: None,
+            origin: match role {
+                LineRole::Drive => ToneOrigin::DriveLine(key.index),
+                LineRole::Readout => ToneOrigin::Readout,
+            },
         });
         self.update_cycle_limit();
         Ok((key, tone))
     }
 
+    #[cold]
+    fn reserve_bound_lines(&mut self, acquired: usize) {
+        // Each already bound physical qudit may acquire a line and its tone.
+        // Follow the usual geometric growth while skipping intermediate
+        // allocations. Limit the hint by how many lines are already in use.
+        let bound = if self.compact_root_qudits == 0 {
+            self.qudits.range((0, 0)..=(0, i64::MAX)).count()
+        } else {
+            self.compact_root_qudits.count_ones() as usize
+        };
+        let capacity = bound
+            .checked_next_power_of_two()
+            .unwrap_or(bound)
+            .min(acquired.saturating_mul(8));
+        if capacity > acquired.saturating_mul(2) {
+            self.lines.reserve(capacity - acquired);
+            self.tones
+                .reserve(capacity.saturating_sub(self.tones.len()));
+        }
+    }
+
     /// Allocate a separate, explicitly configured tone state.
     #[track_caller]
     pub fn tone(&mut self, frequency_hz: f64, phase_rad: f64) -> BuildResult<Tone> {
-        self.new_tone(frequency_hz, phase_rad, None)
+        self.new_tone(frequency_hz, phase_rad, None, ToneOrigin::Explicit)
     }
 
     /// Allocate a tone at a target's carrier for the given transition.
@@ -719,6 +1053,10 @@ impl<'a> KernelBuilder<'a> {
             frequency,
             0.0,
             target.has_own_carrier().then_some(transition),
+            match role {
+                LineRole::Drive => ToneOrigin::DriveTransition(qudit.index, transition),
+                LineRole::Readout => ToneOrigin::Readout,
+            },
         )
     }
 
@@ -728,6 +1066,7 @@ impl<'a> KernelBuilder<'a> {
         frequency: f64,
         phase: f64,
         transition: Option<[i64; 2]>,
+        origin: ToneOrigin,
     ) -> BuildResult<Tone> {
         let frequency = float_bits(frequency)?;
         let phase = float_bits(phase)?;
@@ -748,11 +1087,12 @@ impl<'a> KernelBuilder<'a> {
         self.tones.push(ToneState {
             id,
             scope: self.scope(),
-            pump: None,
+            origin,
         });
         Ok(tone)
     }
 
+    /// Round a fixed duration to the line's placement grid and return program cycles.
     pub fn round_duration(
         &self,
         line: Line<'_>,
@@ -777,7 +1117,11 @@ impl<'a> KernelBuilder<'a> {
                 ));
             }
         };
-        if let Some(checks) = &self.unit_diagnostics {
+        if let Some(checks) = self
+            .diagnostics
+            .as_ref()
+            .and_then(|state| state.unit.as_ref())
+        {
             checks.remember_rounded(cycles);
         }
         Ok(cycles)
@@ -872,6 +1216,9 @@ impl<'a> KernelBuilder<'a> {
     fn emit(&mut self, write: Writer, payload: &[i64], mask: u16) -> BuildResult<()> {
         self.ready()?;
         let start = self.words.len();
+        if start == 0 {
+            self.words.reserve(INITIAL_PACKED_WORD_CAPACITY);
+        }
         let result = write(&mut self.words, payload, mask).map_err(BuildError::Encoding);
         if result.is_err() {
             self.aborted = true;
@@ -890,37 +1237,56 @@ impl<'a> KernelBuilder<'a> {
     }
 }
 
-/// A Rust closure's recorded pulse program and its compile target.
-#[doc = include_str!("../python_links/builder/Kernel.md")]
+/// A recorded Rust pulse program and its compilation target.
+#[doc = include_str!("../python_links/Kernel.md")]
+#[derive(Clone)]
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
+    pub(crate) source_name: &'static str,
     pub(crate) words: Vec<i64>,
     pub(crate) parameters: Vec<ParameterInfo>,
     pub(crate) sources: Vec<(usize, &'static SourceLocation<'static>)>,
+    pub(crate) timing_break_sources: Vec<(&'static str, u32)>,
     unit_warnings: Vec<UnitWarning>,
+    pub(crate) warnings: Option<Arc<[SpecializationWarning]>>,
     pub(crate) used_links: Vec<i64>,
-    pub(crate) broadcast_drive_lines: BTreeMap<Vec<i64>, (i64, f64)>,
+    pub(crate) random_indices: BTreeMap<String, i64>,
+    pub(crate) broadcast_drive_lines: BTreeMap<(Vec<i64>, i64), f64>,
     pub(crate) shot_qudits: Vec<i64>,
+    pub(crate) program_qudits: ProgramQudits,
     pub(crate) qudit_count: i64,
     pub(crate) slot_count: i64,
     pub(crate) op_count: usize,
     pub(crate) has_definition_calls: bool,
     pub(crate) has_rolled_classical_calls: bool,
+    pub(crate) uses_float_duration: bool,
+    pub(crate) reused_trace_for_line_delays: bool,
+    pub(crate) trace_duration: std::time::Duration,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum ProgramQudits {
+    /// Physical or runtime qudits with an acquired drive or readout line.
+    Lines(Arc<[i64]>),
+    /// Physical allocations when no such lines were acquired.
+    Allocated(Arc<[i64]>),
+}
+
 impl<'a> Kernel<'a> {
     /// Record a closure once using the target's carriers, calibrations, and clock.
-    pub fn new(
-        name: impl Into<String>,
+    pub(crate) fn new(
+        name: &'static str,
         target: &'a Target,
         record: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,
     ) -> BuildResult<Self> {
+        let recorded_at = std::time::Instant::now();
         let mut builder = KernelBuilder::for_target(target);
         record(&mut builder)?;
         builder.words()?;
+        let trace_duration = recorded_at.elapsed();
         let used_links = builder
             .classical_functions
             .iter()
@@ -939,21 +1305,39 @@ impl<'a> Kernel<'a> {
             .shot_hardware
             .as_ref()
             .filter(|hardware| hardware.has_relaxation())
-            .map(|_| {
-                builder
-                    .qudits
-                    .keys()
-                    .filter_map(|&(_, qudit)| (qudit >= 0).then_some(qudit))
-                    .collect()
-            })
+            .map(|_| builder.physical_qudits().collect())
             .unwrap_or_default();
+        let line_qudits = builder.lines.iter().filter_map(|line| match line.kind {
+            LineKind::Qudit(qudit, _, _) => Some(qudit),
+            _ => None,
+        });
+        let count = line_qudits.clone().count();
+        let program_qudits = if count == 0 {
+            ProgramQudits::Allocated(builder.physical_qudits().collect())
+        } else {
+            let mut qudits = Vec::with_capacity(count);
+            qudits.extend(line_qudits);
+            ProgramQudits::Lines(qudits.into())
+        };
         let has_selects = builder
             .sources
             .iter()
             .any(|&(start, _)| builder.words[start] & packed::OPCODE_MASK == packed::OP_SELECT);
+        let mut timing_break_sources = vec![("", 0); builder.timing_break_sites.len()];
+        for (source, site) in builder.timing_break_sites {
+            timing_break_sources[site] = source;
+        }
+        let (unit_warnings, warnings) =
+            builder.diagnostics.map_or_else(Default::default, |state| {
+                (
+                    state.unit.map_or_else(Vec::new, |unit| unit.warnings),
+                    specialization_warnings::warnings_for(name, state.static_parameter_uses),
+                )
+            });
         Ok(Self {
             target,
-            name: std::ffi::CString::new(name.into()),
+            name: std::ffi::CString::new(name),
+            source_name: name,
             words: builder.words,
             parameters: builder
                 .parameters
@@ -961,20 +1345,50 @@ impl<'a> Kernel<'a> {
                 .map(|(info, _)| info)
                 .collect(),
             sources: builder.sources,
-            unit_warnings: builder
-                .unit_diagnostics
-                .map_or_else(Vec::new, |state| state.warnings),
+            timing_break_sources,
+            unit_warnings,
+            warnings,
             used_links,
+            random_indices: builder
+                .classical_functions
+                .into_iter()
+                .filter_map(|function| Some((function.name, function.random_count?)))
+                .collect(),
             broadcast_drive_lines: builder.broadcast_drive_lines,
             shot_qudits,
+            program_qudits,
             qudit_count: builder.qudit_count,
             slot_count,
             op_count: builder.op_count,
             has_definition_calls: builder.has_definition_calls,
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
+            uses_float_duration: builder.uses_float_duration,
+            reused_trace_for_line_delays: false,
+            trace_duration,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })
+    }
+
+    /// Record a replacement kernel for the same target with current host inputs.
+    ///
+    /// Pass a closure that calls a bare kernel with its new arguments. Existing
+    /// recordings keep the values they captured at construction time.
+    ///
+    /// # Errors
+    ///
+    /// Returns recording errors or rejects a replacement built for another target.
+    pub fn rebuild(
+        &self,
+        record: impl FnOnce(&'a Target) -> BuildResult<Self>,
+    ) -> BuildResult<Self> {
+        let replacement = record(self.target)?;
+        if !std::ptr::eq(self.target, replacement.target) {
+            return Err(BuildError::InvalidInput(
+                "replacement kernel uses a different target",
+            ));
+        }
+        Ok(replacement)
     }
 
     /// Packed words in the native compiler's shared record format.
@@ -995,6 +1409,11 @@ impl<'a> Kernel<'a> {
     /// Unit warnings captured while recording the kernel.
     pub fn unit_warnings(&self) -> &[UnitWarning] {
         &self.unit_warnings
+    }
+
+    /// Explicit specialization warnings, one per argument for this recording.
+    pub fn warnings(&self) -> &[SpecializationWarning] {
+        self.warnings.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn source_at(&self, word: u64) -> Option<&'static SourceLocation<'static>> {
@@ -1020,4 +1439,64 @@ fn float_bits(number: f64) -> BuildResult<i64> {
         return Err(BuildError::InvalidInput("numeric operands must be finite"));
     }
     Ok(bits(number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_without_lines_keeps_compact_root_allocations() -> BuildResult<()> {
+        let target = Target::from_json(include_str!(
+            "../../../../tests/parity/targets/transmon_surface17.json"
+        ))
+        .unwrap();
+        let carriers = &target.carrier_ids()[..BULK_QUDIT_BINDINGS + 1];
+        let kernel = Kernel::new("allocated_only", &target, |builder| {
+            for &carrier in carriers {
+                builder.qudit(carrier)?;
+            }
+            Ok(())
+        })?;
+        match kernel.program_qudits {
+            ProgramQudits::Allocated(qudits) => assert_eq!(qudits.as_ref(), carriers),
+            ProgramQudits::Lines(_) => panic!("the kernel does not acquire lines"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_root_qudits_keep_identity_and_scoped_order() -> BuildResult<()> {
+        let target = Target::from_json(include_str!(
+            "../../../../tests/parity/targets/transmon_surface17.json"
+        ))
+        .unwrap();
+        let carriers = target.carrier_ids();
+        let mut builder = KernelBuilder::for_target(&target);
+        let expired = builder.in_scope(|builder| {
+            builder.runtime_qudit(2)?;
+            builder.qudit(carriers[7])
+        })?;
+        let positions = [10, 1, 4, 7, 3, 8, 2, 5, 6];
+        for position in positions {
+            builder.qudit(carriers[position])?;
+        }
+        assert_ne!(builder.compact_root_qudits, 0);
+        assert_eq!(
+            builder.check_scope(expired.owner, expired.scope),
+            Err(BuildError::OutOfScope),
+        );
+
+        let before = builder.next_id;
+        let root = builder.in_scope(|builder| builder.qudit(carriers[7]))?;
+        assert_eq!(root.scope, 0);
+        assert_eq!(builder.next_id, before);
+        assert_eq!(builder.runtime_qudit(2)?.scope, 0);
+
+        let mut expected = positions.map(|position| carriers[position]).to_vec();
+        expected.sort_unstable();
+        expected.push(carriers[7]);
+        assert_eq!(builder.physical_qudits().collect::<Vec<_>>(), expected);
+        Ok(())
+    }
 }

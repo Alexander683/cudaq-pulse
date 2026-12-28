@@ -14,18 +14,25 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[2]
 RUST = ROOT / "rust"
 TARGET = RUST / "cudaq-pulse-bench/fixtures/target.json"
+PROGRAM = ROOT / "tests/parity/fixtures/load_width.mlir"
 CLEAN_LIMIT = 30
 EDIT_LIMIT = 2
 MACROS_LIMIT = 12
 
-BUILDER_KERNEL = """\
-fn pulse(target: &Target) -> cudaq_pulse::BuildResult<cudaq_pulse::Kernel<'_>> {
-    cudaq_pulse::Kernel::new("pulse", target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let waveform = builder.square(40, 0.05)?;
-        builder.drive(&mut line, waveform)
-    })
+LOADED_APPLICATION = """\
+use cudaq_pulse::{LoadOptions, LoadValue, Target, compiler::load};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let target = Target::from_json(include_str!("target.json"))?;
+    let values = [("width", LoadValue::Integer(@DURATION@))]; // remnant-ok: Rust loader value
+    let options = LoadOptions {
+        schedule: Some("asap"),
+        values: &values,
+        ..LoadOptions::new("shot", target.clock_ghz(), 2)
+    };
+    let scheduled = load(include_bytes!("pulse.mlir"), &target, &[0, 1], &options)?;
+    println!("{}", scheduled.duration_cycles()?);
+    Ok(())
 }
 """
 
@@ -34,13 +41,13 @@ MACRO_KERNEL = """\
 fn pulse() -> cudaq_pulse::BuildResult<()> {
     let qudit = qudit(0)?;
     let mut line = drive_line(&qudit)?;
-    let waveform = square(40, 0.05)?;
+    let waveform = square(@DURATION@, 0.05)?;
     drive(&mut line, waveform)?;
     Ok(())
 }
 """
 
-APPLICATION = """\
+MACRO_APPLICATION = """\
 use cudaq_pulse::{CompileOptions, Target, compile};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,6 +66,8 @@ def measure(application: Path, output: Path, mode: str, macros: bool) -> dict[st
     source = application / "src"
     source.mkdir()
     shutil.copyfile(TARGET, source / "target.json")
+    if not macros:
+        shutil.copyfile(PROGRAM, source / "pulse.mlir")
     shutil.copyfile(RUST / "Cargo.lock", application / "Cargo.lock")
     manifest = application / "Cargo.toml"
     package = json.dumps(str(RUST / "cudaq-pulse"))
@@ -68,8 +77,8 @@ def measure(application: Path, output: Path, mode: str, macros: bool) -> dict[st
         f"path = {package}\ndefault-features = {str(macros).lower()}\n"
     )
     main = source / "main.rs"
-    original = APPLICATION + (MACRO_KERNEL if macros else BUILDER_KERNEL)
-    main.write_text(original)
+    template = MACRO_APPLICATION + MACRO_KERNEL if macros else LOADED_APPLICATION
+    main.write_text(template.replace("@DURATION@", "40"))
 
     # Keep the workspace lockfile's dependency versions while resolving the
     # external application's package. Both builds run offline after this.
@@ -93,7 +102,7 @@ def measure(application: Path, output: Path, mode: str, macros: bool) -> dict[st
         return elapsed
 
     clean = timed_build("clean")
-    main.write_text(original.replace("40, 0.05", "42, 0.05"))
+    main.write_text(template.replace("@DURATION@", "42"))
     return {"clean": clean, "edit": timed_build("edit")}
 
 
@@ -106,12 +115,12 @@ def main() -> int:
     subprocess.run(["cargo", "fetch", "--locked"], cwd=RUST, check=True)
     with tempfile.TemporaryDirectory(prefix="cudaq-pulse-build-") as directory:
         workspace = Path(directory)
-        plain = measure(workspace / "builder", args.output, "builder", macros=False)
+        plain = measure(workspace / "loaded", args.output, "loaded", macros=False)
         macros = measure(workspace / "macros", args.output, "macros", macros=True)
 
     budgets = {
-        "Builder clean": (plain["clean"], CLEAN_LIMIT),
-        "Builder one-line edit": (plain["edit"], EDIT_LIMIT),
+        "Load-only clean": (plain["clean"], CLEAN_LIMIT),
+        "Load-only one-line edit": (plain["edit"], EDIT_LIMIT),
         "Macros clean": (macros["clean"], CLEAN_LIMIT),
         "Macros one-line edit": (macros["edit"], EDIT_LIMIT),
         "Macros added clean build time": (macros["clean"] - plain["clean"], MACROS_LIMIT),

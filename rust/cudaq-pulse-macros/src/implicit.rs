@@ -4,8 +4,10 @@
 use proc_macro2::Span;
 use quote::format_ident;
 use syn::{
-    Attribute, Block, Expr, ExprCall, FnArg, Ident, Item, ItemFn, Lifetime, Macro, ReturnType,
-    Stmt, parse_quote, parse_quote_spanned,
+    Attribute, Block, Expr, ExprCall, ExprPath, FnArg, GenericArgument, Ident, Item, ItemFn,
+    Lifetime, Lit, LitStr, Macro, PathArguments, ReturnType, Stmt, Type, UnOp,
+    ext::IdentExt,
+    parse_quote, parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -31,9 +33,19 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
         ),
         ReturnType::Type(_, ty) => (ty.as_ref().clone(), body.as_ref().clone()),
     };
+    let (record, kernel_type) = match returned_type(&function.sig.output) {
+        Some(value) => (
+            quote::quote!(::cudaq_pulse::__rt::record_returning),
+            quote::quote!(::cudaq_pulse::ReturningKernel<#lifetime, #value>),
+        ),
+        None => (
+            quote::quote!(::cudaq_pulse::__rt::record),
+            quote::quote!(::cudaq_pulse::Kernel<#lifetime>),
+        ),
+    };
     let span = name.span();
     function.block = parse_quote_spanned! {span=> {
-        ::cudaq_pulse::__rt::record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
+        #record(::core::stringify!(#name), #target, move |#builder| -> #output #recorded)
     }};
     function
         .sig
@@ -42,8 +54,39 @@ pub(super) fn wrap(function: &mut ItemFn, builder: &Ident) {
         .insert(0, parse_quote!(#lifetime));
     let target_argument: FnArg = parse_quote!(#target: &#lifetime ::cudaq_pulse::Target);
     function.sig.inputs.insert(0, target_argument);
-    function.sig.output =
-        parse_quote!(-> ::cudaq_pulse::BuildResult<::cudaq_pulse::Kernel<#lifetime>>);
+    function.sig.output = parse_quote!(-> ::cudaq_pulse::BuildResult<#kernel_type>);
+}
+
+fn returned_type(output: &ReturnType) -> Option<&Type> {
+    let ReturnType::Type(_, output) = output else {
+        return None;
+    };
+    let Type::Path(path) = output.as_ref() else {
+        return None;
+    };
+    let result = path.path.segments.last()?;
+    if result.ident != "BuildResult" && result.ident != "Result" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &result.arguments else {
+        return None;
+    };
+    let GenericArgument::Type(value) = arguments.args.first()? else {
+        return None;
+    };
+    (!matches!(value, Type::Tuple(tuple) if tuple.elems.is_empty())).then_some(value)
+}
+
+fn is_f64_literal(expression: &Expr) -> bool {
+    match expression {
+        Expr::Lit(literal) => {
+            matches!(&literal.lit, Lit::Float(float) if matches!(float.suffix(), "" | "f64"))
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => is_f64_literal(&unary.expr),
+        Expr::Paren(paren) => is_f64_literal(&paren.expr),
+        Expr::Group(group) => is_f64_literal(&group.expr),
+        _ => false,
+    }
 }
 
 pub(super) fn lower_calls(body: &mut Block, builder: &Ident) {
@@ -78,6 +121,57 @@ struct Operations<'a> {
 }
 
 impl Operations<'_> {
+    fn lower_static_value(&mut self, call: &ExprCall, path: &ExprPath) -> Option<Expr> {
+        let mut segments = path.path.segments.iter().rev();
+        let method = segments
+            .next()
+            .filter(|entry| entry.ident == "static_value")?;
+        segments.next().filter(|entry| entry.ident == "Param")?;
+
+        let mut args = call.args.iter();
+        let (value, operation) = match (args.next(), args.next(), args.next()) {
+            (Some(Expr::Path(value)), Some(operation), None) => (value, operation),
+            _ => {
+                let error = syn::Error::new_spanned(
+                    call,
+                    "Param::static_value needs a named float argument and an operation",
+                )
+                .into_compile_error();
+                return Some(parse_quote!({ #error }));
+            }
+        };
+        let Some(name) = value.path.get_ident().filter(|_| value.qself.is_none()) else {
+            let error = syn::Error::new_spanned(
+                value,
+                "Param::static_value expects the name of a host float argument",
+            )
+            .into_compile_error();
+            return Some(parse_quote!({ #error }));
+        };
+
+        self.lowered += 1;
+        // Use Rust name resolution to verify the authored Param type.
+        let mut owner = path.path.clone();
+        owner.segments.pop();
+        owner.segments.pop_punct();
+        let arguments = &mut owner
+            .segments
+            .last_mut()
+            .expect("the Param segment")
+            .arguments;
+        if matches!(arguments, PathArguments::None) {
+            *arguments = PathArguments::AngleBracketed(parse_quote!(<::core::primitive::f64>));
+        }
+        let parameter = LitStr::new(&name.unraw().to_string(), name.span());
+        let recorder = self.builder;
+        let attrs = &call.attrs;
+        Some(parse_quote_spanned! {method.ident.span()=> #(#attrs)* {
+            let _: ::core::marker::PhantomData<::cudaq_pulse::Param<::core::primitive::f64>> =
+                ::core::marker::PhantomData::<#owner>;
+            ::cudaq_pulse::__rt::static_value(#value, #parameter, #operation, #recorder)
+        }})
+    }
+
     fn lower_inline(&self, call: &ExprCall, before: usize) -> Expr {
         let builder = self.builder;
         let span = call.func.span();
@@ -165,6 +259,11 @@ impl VisitMut for Operations<'_> {
         }
         let before = self.lowered;
         visit_mut::visit_expr_mut(self, expression);
+        if matches!(expression, Expr::If(branch) if super::lowers_value_branch(branch)) {
+            // The control-flow pass will borrow the recorder to choose the value.
+            self.lowered += 1;
+            return;
+        }
         let Expr::Call(call) = expression else {
             return;
         };
@@ -172,6 +271,11 @@ impl VisitMut for Operations<'_> {
             return;
         };
         let Some(name) = path.path.get_ident().filter(|_| path.qself.is_none()) else {
+            if path.qself.is_none()
+                && let Some(static_value) = self.lower_static_value(call, path)
+            {
+                *expression = static_value;
+            }
             return;
         };
         let builder = self.builder;
@@ -193,7 +297,7 @@ impl VisitMut for Operations<'_> {
             | "qec_reset_decoder" => {
                 let function = Ident::new(operation.trim_start_matches("qec_"), span);
                 let call = parse_quote_spanned! {span=> #(#attrs)*
-                    inline(::cudaq_pulse::classical::qec::#function(#args))
+                    inline(::cudaq_pulse::__rt::qec::#function(#args))
                 };
                 *expression = self.lower_inline(&call, before);
                 self.lowered += 1;
@@ -208,6 +312,7 @@ impl VisitMut for Operations<'_> {
             "get_drive_line" => Ident::new("drive_line", span),
             "get_readout_line" => Ident::new("readout_line", span),
             "get_coupling_line" => Ident::new("coupling_line", span),
+            "drive_calibration" if args.len() == 2 => Ident::new("drive_calibration", span),
             "drive_calibration" | "readout_calibration" => {
                 let Some(receiver) = args.first() else { return };
                 let rest = args.iter().skip(1);
@@ -234,22 +339,41 @@ impl VisitMut for Operations<'_> {
                 self.lowered += 1;
                 return;
             }
+            "gaussian" if args.len() == 3 && args.iter().skip(1).all(is_f64_literal) => {
+                Ident::new("__literal_gaussian", span)
+            }
+            "drag" if args.len() == 4 && args.iter().skip(1).all(is_f64_literal) => {
+                Ident::new("__literal_drag", span)
+            }
             "acquire"
             | "acquire_with_level_expressions"
+            | "area_pulse"
+            | "area_pulse_for_qudit"
+            | "area_pulse_with_tone"
+            | "bound_qudit"
             | "broadcast_drive_line"
+            | "broadcast_drive_line_named"
             | "call"
+            | "call_gate"
             | "compare_classical"
             | "cosine"
             | "coupling_line"
             | "coupling_line_with_placement"
             | "coupling_tone"
             | "custom"
+            | "custom_area"
+            | "custom_area_on"
             | "custom_samples"
+            | "custom_samples_area"
+            | "custom_samples_area_on"
             | "custom_samples_at_rate"
             | "declare_classical"
             | "derivative"
             | "drag"
             | "drag_area_auto"
+            | "drag_area_auto_on"
+            | "drag_area_with_shape"
+            | "drag_area_with_shape_on"
             | "drive"
             | "drive_calibrated"
             | "drive_calibrated_with_tone"
@@ -259,25 +383,37 @@ impl VisitMut for Operations<'_> {
             | "drive_gaussian_area_with_ceiling"
             | "drive_line"
             | "drive_line_named"
+            | "drive_lines_named"
             | "drive_with_tone"
             | "enable_unit_warnings"
             | "expectation"
+            | "expectation_value"
             | "gaussian"
             | "gaussian_area_auto"
+            | "gaussian_area_with_sigma"
             | "gaussian_square"
+            | "gaussian_square_area"
+            | "gaussian_square_area_on"
+            | "gaussian_square_area_with_shape"
+            | "gaussian_square_area_with_shape_on"
+            | "get_move_line"
             | "is_set"
             | "leave_if"
             | "limit_cycles"
             | "move_line"
             | "move_qudits"
+            | "move_to"
             | "name_line"
             | "name_tone"
             | "named_custom"
             | "probe"
+            | "probe_with_tone"
             | "qudit"
             | "readout"
             | "readout_calibrated"
             | "readout_line"
+            | "readout_line_named"
+            | "readout_lines_named"
             | "readout_with_tone"
             | "record_site"
             | "round_duration"
@@ -287,6 +423,7 @@ impl VisitMut for Operations<'_> {
             | "select_waveform"
             | "set_frequency"
             | "set_phase"
+            | "shaped_area_pulse"
             | "shift_frequency"
             | "shift_phase"
             | "square"
@@ -294,6 +431,8 @@ impl VisitMut for Operations<'_> {
             | "submit_classical"
             | "sync"
             | "tanh_ramp"
+            | "tanh_ramp_area_with_sigma"
+            | "tanh_ramp_area_with_sigma_on"
             | "tone"
             | "transition_tone"
             | "variable_wait"

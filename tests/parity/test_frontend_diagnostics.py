@@ -1,18 +1,40 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Python oracle for diagnostic kinds and codes also checked by the Rust frontend."""
+"""Python oracle for diagnostic kinds, codes, and messages checked in Rust."""
 
 import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse.ops import drive, get_drive_line, square
+from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.classical import calibration
+from cudaq_pulse.ops import (
+    custom,
+    custom_samples,
+    drive,
+    gaussian,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    square,
+    wait,
+)
+from cudaq_pulse.quantum_systems import ReadoutPulse, _registry
 
+from tests.parity.make_idle_active_reset_golden import fixture as idle_active_reset_fixture
 from tests.test_load import MODULE
 
 FIXTURES = Path(__file__).with_name("fixtures")
 EXPECTED = json.loads((FIXTURES / "frontend_diagnostics.json").read_bytes())
+
+
+def calibration_gamma_prior(_system):
+    calibration.t1_update(-0.0, 10.0, True, 5.0)
+
+
+def calibration_gaussian_prior(_system):
+    calibration.frequency_update(0.0, -1e-5, 1, 5.0, 0.0)
 
 
 def compile_missing_value(system):
@@ -21,6 +43,84 @@ def compile_missing_value(system):
         drive(get_drive_line(qudit), square(40, amplitude))
 
     pulse.compile(rabi).lower(system.qudits[0])
+
+
+def compile_duplicate_qudit(system):
+    @pulse.kernel
+    def pair(first: pulse.Qudit, second: pulse.Qudit):
+        drive(get_drive_line(first), square(40, 0.1))
+        drive(get_drive_line(second), square(40, 0.1))
+
+    qudit = system.qudits[0]
+    pulse.compile(pair).lower(qudit, qudit)
+
+
+def compile_minimum_pulse(system):
+    @pulse.kernel
+    def short(qudit: pulse.Qudit):
+        line = get_drive_line(qudit)
+        drive(line, square(16, 0.1))
+        wait(line, 8)
+        drive(line, square(16, 0.1))
+
+    machine = ControlSystem(controllers=[Controller(clock_ghz=1.0, min_pulse_cycles=16)])
+    pulse.compile(short, control_system=machine).lower(system.qudits[0])
+
+
+def compile_duration_budget(system):
+    @pulse.kernel(max_duration_cycles=100)
+    def run(qudit: pulse.Qudit):
+        line = get_drive_line(qudit)
+        drive(line, square(80, 0.1))
+        drive(line, square(80, 0.1))
+
+    run.lower(system.qudits[0])
+
+
+def resource_constrained_schedule_block(system):
+    @pulse.kernel(schedule="asap")
+    def own_schedule(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), square(80, 0.1))
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        own_schedule(qudit)
+
+    pulse.compile(run, schedule="rcp").lower(system.qudits[0])
+
+
+def classical_link_slot_overflow(system):
+    @pulse.classical(max_latency_ns=1, name="f")
+    def f(a: float, b: float) -> None:
+        pass
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        f.submit(0.1, 0.2)
+
+    machine = ControlSystem(links={"host": pulse.Link(slot_bytes=32)})
+    pulse.compile(run, control_system=machine).lower(system.qudits[0])
+
+
+def record_assertion_location(system):
+    @pulse.kernel
+    def asserted_probe(q, rounds: int):
+        if rounds <= 0:
+            raise AssertionError("need a positive round count")
+        drive(get_drive_line(q), square(40, 0.1))
+
+    asserted_probe.lower(system.qudits[0], 0)
+
+
+def compile_waveform_location(system):
+    sigma = 0.0
+
+    @pulse.kernel
+    def gaussian_probe(q):
+        line = get_drive_line(q)
+        drive(line, gaussian(40, 0.1, sigma))
+
+    gaussian_probe.lower(system.qudits[0])
 
 
 def load_duplicate_carrier(system):
@@ -47,14 +147,110 @@ def load_unscheduled_entry(system):
     )
 
 
+def lookup_qudit_index(system):
+    pulse.quantum_system(system.name, layout=[4, 5]).qudits[2]
+
+
+def lookup_qudit_label(system):
+    pulse.quantum_system(system.name, layout=[4, 5]).qudit("d6")
+
+
+def lookup_omitted_qudit(system):
+    pulse.quantum_system(system.name, layout=[4, 5]).qudit("D1")
+
+
+def system_data_type(system):
+    pulse.QuantumSystem.from_dict([1])
+
+
+def inferred_system_missing(_system):
+    @pulse.kernel
+    def with_no_handles():
+        pass
+
+    with_no_handles.lower()
+
+
+def unknown_system_name(system):
+    pulse.quantum_system("transmon_17")
+
+
+def record_negative_duration(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        wait(get_drive_line(qudit), -1)
+
+    run.lower(system.qudits[0])
+
+
+def record_empty_envelope(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), custom_samples([]))
+
+    run.lower(system.qudits[0])
+
+
+def _flat_envelope(_):
+    return 0.1
+
+
+def record_oversized_envelope(system):
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        drive(get_drive_line(qudit), custom(256, _flat_envelope))
+
+    run.lower(system.qudits[0])
+
+
+def record_incomplete_calibration(system):
+    calibration = ReadoutPulse()
+
+    @pulse.kernel
+    def run(qudit: pulse.Qudit):
+        readout(get_readout_line(qudit), calibration)
+
+    run.lower(system.qudits[0])
+
+
+def simulate_cpu_only_model(_system):
+    system = pulse.quantum_system("atom_array:4:grid")
+
+    @pulse.kernel
+    def probe(q):
+        drive(get_drive_line(q), square(16, 0.1))
+
+    pulse.simulate(probe.lower(system.qudits[0]), backend="gpu")
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        calibration_gamma_prior,
+        calibration_gaussian_prior,
         compile_missing_value,
+        compile_duplicate_qudit,
+        compile_minimum_pulse,
+        compile_duration_budget,
+        resource_constrained_schedule_block,
+        classical_link_slot_overflow,
+        record_assertion_location,
+        compile_waveform_location,
         load_duplicate_carrier,
         load_missing_entry,
         load_overlapping_events,
         load_unscheduled_entry,
+        lookup_qudit_index,
+        lookup_qudit_label,
+        lookup_omitted_qudit,
+        system_data_type,
+        inferred_system_missing,
+        unknown_system_name,
+        record_negative_duration,
+        record_empty_envelope,
+        record_oversized_envelope,
+        record_incomplete_calibration,
+        simulate_cpu_only_model,
     ],
     ids=lambda case: case.__name__,
 )
@@ -63,6 +259,52 @@ def test_frontend_diagnostic_oracle(case):
     with pytest.raises((pulse.PulseError, TypeError)) as raised:
         case(system)
     error = raised.value
-    assert {"kind": type(error).__name__, "code": getattr(error, "code", None)} == EXPECTED[
-        case.__name__
-    ]
+    expected = EXPECTED[case.__name__]
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) == expected["code"]
+    if "message" in expected:
+        assert expected["message"] in str(error)
+    if "exact_message" in expected:
+        assert str(error) == expected["exact_message"]
+    if "problems" in expected:
+        assert [
+            {"message": problem.message, "fix": problem.fix} for problem in error.problems
+        ] == expected["problems"]
+    if "location" in expected:
+        location = error.location
+        if expected["location"] is None:
+            assert location is None
+        else:
+            assert Path(location.file).resolve() == Path(__file__).resolve()
+            assert location.path == expected["location"]["path"]
+            assert location.source == expected["location"]["source"]
+            source_lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+            assert source_lines[location.line - 1].strip() == location.source
+
+
+def test_unconfigured_process_system_diagnostic(monkeypatch):
+    monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
+    monkeypatch.setattr(_registry, "_factories", _registry._builtin_factories())
+    with pytest.raises(pulse.NoProcessQuantumSystemError) as caught:
+        pulse.quantum_system()
+
+    error = caught.value
+    expected = EXPECTED["no_process_system"]
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) == expected["code"]
+    assert str(error) == expected["message"]
+    assert error.location is expected["location"]
+    assert list(error.problems) == expected["problems"]
+
+
+@pytest.mark.level0
+def test_idle_active_reset_diagnostics_match_python():
+    fixture = Path(__file__).with_name("idle_active_reset.json")
+    expected = json.loads(fixture.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(idle_active_reset_fixture(), allow_nan=False))
+    for (actual_levels, actual_prob), (expected_levels, expected_prob) in zip(
+        actual.pop("branches"), expected.pop("branches"), strict=True
+    ):
+        assert actual_levels == expected_levels
+        assert actual_prob == pytest.approx(expected_prob, abs=1e-6)
+    assert actual == expected

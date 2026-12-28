@@ -6,7 +6,7 @@ use cudaq_pulse_sys as sys;
 use super::CallRecord;
 use crate::{
     ClassicalIqCall, Error,
-    wire::{FieldType, Part, Scalar, Schema, Value},
+    wire::{FieldType, Part, Scalar, Schema, Value, answer_length_message},
 };
 
 /// A host function for a bounded classical call, with values in wire order.
@@ -15,7 +15,9 @@ pub type CallHandler<'a> = dyn Fn(&[Value]) -> Result<Vec<Value>, Error> + 'a;
 /// Match a callback to the exact name declared by a scheduled program.
 #[derive(Clone, Copy)]
 pub struct ClassicalHandler<'a> {
+    /// Classical function name as declared in the scheduled program.
     pub function: &'a str,
+    /// Callback taking decoded arguments and returning values in wire order.
     pub handle: &'a CallHandler<'a>,
 }
 
@@ -26,7 +28,9 @@ pub type CallHandlerWithHistory<'a> =
 /// Match a branch-history callback to a declared classical function.
 #[derive(Clone, Copy)]
 pub struct ClassicalHandlerWithHistory<'a> {
+    /// Classical function name as declared in the scheduled program.
     pub function: &'a str,
+    /// Callback taking decoded arguments and previous calls on the current branch.
     pub handle: &'a CallHandlerWithHistory<'a>,
 }
 
@@ -157,14 +161,14 @@ impl ClassicalStop {
         })
     }
 
-    pub(crate) fn answer(&self, values: &[Value]) -> Result<Vec<f64>, Error> {
+    pub(crate) fn answer(&self, function: &str, values: &[Value]) -> Result<Vec<f64>, Error> {
         if values.len() != self.answer_types.len() {
             return Err(invalid(
                 "classical answer field count differs from the schema",
             ));
         }
         let mut output = Vec::new();
-        for (answer, field) in values.iter().zip(&self.answer_types) {
+        for (index, (answer, field)) in values.iter().zip(&self.answer_types).enumerate() {
             let start = output.len();
             match (answer, field.scalar) {
                 (Value::U8(values), Scalar::U8) => {
@@ -194,9 +198,12 @@ impl ClassicalStop {
                 }
             }
             if output.len() - start != field.num_elements as usize {
-                return Err(invalid(
-                    "classical answer field length differs from the schema",
-                ));
+                return Err(invalid(answer_length_message(
+                    function,
+                    index + 1,
+                    *field,
+                    output.len() - start,
+                )));
             }
         }
         Ok(output)

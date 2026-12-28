@@ -118,12 +118,40 @@ typedef struct {
   cqp_buffer storage;
 } cqp_loaded_argument_table;
 
+typedef struct {
+  const cqp_load_text *data;
+  size_t size;
+} cqp_load_text_span;
+
+typedef struct {
+  cqp_load_text name;
+  cqp_load_text_span arguments;
+  cqp_load_text_span results;
+  cqp_load_text latency_mode;
+  cqp_load_text submission_policy;
+} cqp_classical_declaration;
+
+typedef struct {
+  size_t size;
+  const cqp_classical_declaration *declarations;
+  size_t count;
+  cqp_buffer storage;
+} cqp_classical_declaration_table;
+
 /* Read verified MLIR assembly or bytecode of exactly byte_count bytes.
  * The library acquires a loader context and the returned handle owns it.
  * Options may be NULL. Set size and version on any input options. */
 CQP_API cqp_status cqp_module_read(const void *data, size_t byte_count,
                                    const cqp_read_options *options,
                                    cqp_module *out);
+
+/* Read verified MLIR and load the selected function in one owned module.
+ * read_options may be NULL. load_options and out are required. Release the
+ * result with cqp_module_free. */
+CQP_API cqp_status cqp_module_read_entry(const void *data, size_t byte_count,
+                                         const cqp_read_options *read_options,
+                                         const cqp_load_options *load_options,
+                                         cqp_module *out);
 
 /* Copy the definitions for a packed module's named calls. The scheduler
  * resolves them after the pre-schedule passes. The packed entry is main. */
@@ -156,10 +184,26 @@ CQP_API cqp_status cqp_module_loaded_arguments(cqp_module loaded,
 CQP_API cqp_status cqp_check_calibration_definition(
     const cqp_load_definition *definition, double clock_ghz);
 
+/* Describe arguments and line state for a named calibration call. Optional
+ * qudit line flags follow argument order. The UTF-8 JSON result records values
+ * as [name, type, length kind], qudit line flags, coupling positions, readout
+ * count, returned readout indices and named length defaults. Release the
+ * result with cqp_buffer_free. */
+CQP_API cqp_status cqp_calibration_definition_signature(
+    const cqp_load_definition *definition, const cqp_load_qudit_lines *lines,
+    size_t line_count, cqp_buffer *out);
+
 /* Initialize out->size. The distinct call names are in first occurrence
  * order. Release the storage with cqp_buffer_free. */
 CQP_API cqp_status cqp_module_held_calls(cqp_module source,
                                          cqp_held_call_table *out);
+
+/* Read the wire signatures and policies of classical callables in source
+ * declaration order. Source need not be scheduled or bound. Initialize
+ * out->size and release out->storage with cqp_buffer_free. Rows, spelling
+ * bytes, and descriptor spans are owned by that buffer. */
+CQP_API cqp_status cqp_module_classical_declarations(
+    cqp_module source, cqp_classical_declaration_table *out);
 
 /* Initialize out->size. Link names are sorted by id and point into storage.
  * Release the storage with cqp_buffer_free. */

@@ -9,18 +9,24 @@ use std::{
 };
 
 use super::{
-    ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, Complex64, CpuProgramOptions,
-    DensityResult, ExpectationStop, IqCallbackModel, IqTrace, MAX_PROGRAM_DIMENSION,
-    MeasurementStop,
+    ClassicalHandler, ClassicalHandlerWithHistory, ClassicalStop, CoarseStepWarning, Complex64,
+    CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
+    MAX_PROGRAM_DIMENSION, MAX_TRAJECTORY_DIMENSION, MeasurementStop,
     classical::Handler,
+    coarse_step::{coarsest_timestep, default_timestep},
+    defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
 use crate::{
     Argument, ClassicalCallTiming, ClassicalIqCall, CompileError, CompiledKernel, Detail, Error,
-    Module, Scheduled, gpu::GpuRuntime,
+    Module, Scheduled,
+    gpu::GpuRuntime,
+    system::{CatBuffer, CatModel, QuantumSystem},
+    wire::Value,
 };
 
 mod display;
+mod trajectory;
 
 const NEGLIGIBLE: f64 = 1e-14;
 
@@ -35,6 +41,16 @@ pub enum BranchCoverage {
     Sampled,
 }
 
+/// Calibration used to infer dephasing times from the target's quantum system.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Dephasing {
+    /// Use each qudit's Ramsey T2*.
+    #[default]
+    Ramsey,
+    /// Use each qudit's Hahn-echo T2.
+    HahnEcho,
+}
+
 /// The engine used to evolve between measurement or expectation stops.
 #[derive(Clone, Copy, Default)]
 pub enum SimulationBackend<'a> {
@@ -43,6 +59,45 @@ pub enum SimulationBackend<'a> {
     Cpu,
     /// Evolve through the CUDA-Q Pulse GPU runtime.
     Gpu(&'a GpuRuntime),
+}
+
+/// Assignment and in-window IQ relaxation used for simulated readouts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReadoutMode {
+    /// Report the measured level.
+    #[default]
+    Ideal,
+    /// Apply the target's assignment errors.
+    Model,
+    /// Apply assignment errors and include level changes during IQ integration.
+    ModelWithDecay,
+}
+
+/// Integration method used by the selected simulation backend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimulationIntegrator {
+    /// First-order Runge–Kutta on GPU.
+    Rk1,
+    /// Second-order Runge–Kutta on GPU.
+    Rk2,
+    /// Fourth-order Runge–Kutta on CPU or GPU.
+    Rk4,
+    /// Magnus integration on GPU.
+    Magnus,
+    /// Crank–Nicolson integration on GPU.
+    CrankNicolson,
+}
+
+impl SimulationIntegrator {
+    fn native_name(self) -> &'static str {
+        match self {
+            Self::Rk1 => "rk1",
+            Self::Rk2 => "rk2",
+            Self::Rk4 => "rk4",
+            Self::Magnus => "magnus",
+            Self::CrankNicolson => "crank_nicolson",
+        }
+    }
 }
 
 /// A carrier's probability of reporting each outcome for a given true level.
@@ -68,15 +123,26 @@ pub struct SimOptions<'a> {
     pub shots_count: Option<usize>,
     /// Optional maximum integration step in nanoseconds.
     pub dt_ns: Option<f64>,
+    /// Optional error budget for adaptive fixed-grid steps on small CPU registers.
+    pub accuracy: Option<f64>,
+    /// Select the target's Ramsey or Hahn-echo coherence calibration.
+    /// Explicit transverse coherence times take precedence.
+    pub dephasing: Dephasing,
+    /// Simulate with this system's physical parameters while retaining the compiled pulses.
+    pub quantum_system: Option<&'a QuantumSystem>,
     /// Seed for the Rust shot sampler.
     pub seed: Option<u64>,
     /// Select the exact ensemble or the paths drawn by the sampler.
     pub branches: BranchCoverage,
     /// Propagator to use for each interval.
     pub backend: SimulationBackend<'a>,
+    /// Integration method. Omit for the backend default of RK4.
+    pub integrator: Option<SimulationIntegrator>,
     /// Row-major operator matrices by the expectation number recorded by the builder.
     pub expectations: &'a [(i64, &'a [Complex64])],
-    /// Assignment errors applied after projection, by physical carrier.
+    /// Assignment and IQ relaxation model for readout.
+    pub readout: ReadoutMode,
+    /// Explicit assignment errors by physical carrier, applied after projection.
     pub readout_assignments: &'a [ReadoutAssignment<'a>],
     /// Callbacks for bounded classical calls at distinct submit sites on CPU.
     /// A bounded reply-driven wait can move pulses that have yet to start.
@@ -100,32 +166,51 @@ pub struct SimOptions<'a> {
 #[doc = include_str!("../python_links/simulation/Measurement.md")]
 pub struct Measurement {
     /// Readout number in the kernel.
+    #[doc = include_str!("../python_links/simulation/Measurement/readout.md")]
     pub readout: i64,
     /// Loop rounds from outermost to innermost.
+    #[doc = include_str!("../python_links/simulation/Measurement/iteration.md")]
     pub iteration: Vec<i64>,
     /// Physical carrier on which the readout occurred.
+    #[doc = include_str!("../python_links/simulation/Measurement/qudit.md")]
     pub qudit: i64,
     /// Readout start in nanoseconds.
+    #[doc = include_str!("../python_links/simulation/Measurement/start_ns.md")]
     pub start_ns: f64,
     /// Readout end in nanoseconds.
+    #[doc = include_str!("../python_links/simulation/Measurement/end_ns.md")]
     pub end_ns: f64,
 }
 
 /// A classical call executed on one simulation path.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/simulation/CallRecord.md")]
 pub struct CallRecord {
-    /// Name of the called function.
+    /// Compiled name of the called function, including any specialization suffix.
+    #[doc = include_str!("../python_links/simulation/CallRecord/function.md")]
     pub function: String,
     /// Time at which this path submitted the call, in nanoseconds.
+    #[doc = include_str!("../python_links/simulation/CallRecord/start_ns.md")]
     pub start_ns: f64,
     /// Service latency bounds and scheduled answer timing.
     pub timing: ClassicalCallTiming,
     /// Whether the answer met the wait's timeout.
+    #[doc = include_str!("../python_links/simulation/CallRecord/in_time.md")]
     pub in_time: bool,
     /// Decoded request values.
+    #[doc = include_str!("../python_links/simulation/CallRecord/arguments.md")]
     pub arguments: Vec<crate::wire::Value>,
     /// Decoded response values, empty for a late answer.
+    #[doc = include_str!("../python_links/simulation/CallRecord/answer.md")]
     pub answer: Vec<crate::wire::Value>,
+}
+
+impl CallRecord {
+    /// Name under which the classical function was declared.
+    #[doc = include_str!("../python_links/simulation/CallRecord/declared_name.md")]
+    pub fn declared_name(&self) -> &str {
+        crate::classical::base_name(&self.function)
+    }
 }
 
 /// One wire-precision IQ pair supplied to a classical callback.
@@ -155,12 +240,16 @@ pub struct CallbackIqShot {
 #[doc = include_str!("../python_links/simulation/Branch.md")]
 pub struct Branch {
     /// One reported outcome per result measurement. A skipped readout is `-1`.
+    #[doc = include_str!("../python_links/simulation/Branch/levels.md")]
     pub levels: Vec<i64>,
     /// Exact probability, or shot fraction when sampling the ensemble.
+    #[doc = include_str!("../python_links/simulation/Branch/probability.md")]
     pub probability: f64,
     /// Classical calls in execution order.
+    #[doc = include_str!("../python_links/simulation/Branch/calls.md")]
     pub calls: Vec<CallRecord>,
     /// The operator values evaluated on this path, by expectation number.
+    #[doc = include_str!("../python_links/simulation/Branch/values.md")]
     pub values: BTreeMap<i64, Complex64>,
     true_levels: Vec<i64>,
     state: Arc<DensityResult>,
@@ -172,7 +261,7 @@ impl Branch {
         &self.true_levels
     }
 
-    /// Answers recorded for the given callable, in execution order.
+    /// Answers recorded for the compiled callable name, in execution order.
     pub fn answers<'a>(
         &'a self,
         function: &'a str,
@@ -181,6 +270,39 @@ impl Branch {
             .iter()
             .filter(move |call| call.function == function)
             .map(|call| call.answer.as_slice())
+    }
+
+    /// Answers in call order for a declared function name, across its specializations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when this branch made no call to `function`.
+    #[doc = include_str!("../python_links/simulation/Branch/answers_for.md")]
+    pub fn answers_for(&self, function: &str) -> Result<Vec<&[Value]>, Error> {
+        let answers: Vec<_> = self
+            .calls
+            .iter()
+            .filter(|call| call.declared_name() == function)
+            .map(|call| call.answer.as_slice())
+            .collect();
+        if !answers.is_empty() {
+            return Ok(answers);
+        }
+        let mut seen = BTreeSet::new();
+        let called: Vec<_> = self
+            .calls
+            .iter()
+            .map(CallRecord::declared_name)
+            .filter(|name| seen.insert(*name))
+            .collect();
+        let called = if called.is_empty() {
+            "no classical function".into()
+        } else {
+            format!("'{}'", called.join("', '"))
+        };
+        Err(Error::NotFound(format!(
+            "this branch made no call to '{function}'; it called {called}"
+        )))
     }
 }
 
@@ -206,40 +328,111 @@ impl PartialEq for Branch {
     }
 }
 
+/// The contribution to a mean of the branches that reached an expectation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExpectationWeight {
+    /// Probability of reaching the statement when no shots were requested.
+    Probability(f64),
+    /// Number of sampled shots that reached the statement.
+    Shots(usize),
+    /// Number of trajectories that reached the statement.
+    Trajectories(usize),
+}
+
+/// Statistics for a recorded expectation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExpectationStatistics {
+    /// Probability-weighted expectation among branches that reached it.
+    pub value: Complex64,
+    /// Statistical error, zero for the density-matrix solver.
+    #[doc = include_str!("../python_links/simulation/ExpectationStatistics/error.md")]
+    pub error: f64,
+    /// Reaching weight in this result, including any postselection.
+    #[doc = include_str!("../python_links/simulation/ExpectationStatistics/weight.md")]
+    pub weight: ExpectationWeight,
+}
+
 /// The density matrix, branches, and optional shot records of an evolution.
 #[derive(Clone, Debug, PartialEq)]
 #[doc = include_str!("../python_links/SimulationResult.md")]
 pub struct SimulationResult {
     /// Final ensemble density in row-major order.
+    #[doc = include_str!("../python_links/SimulationResult/density.md")]
     pub density: DensityResult,
     /// Levels per qudit, in least-to-most significant basis order.
+    #[doc = include_str!("../python_links/SimulationResult/dims.md")]
     pub dims: Vec<usize>,
     /// Physical carrier IDs in basis order.
+    #[doc = include_str!("../python_links/SimulationResult/qudits.md")]
     pub qudits: Vec<i64>,
     /// Distinct readouts in order of their earliest ends across the simulated paths.
+    #[doc = include_str!("../python_links/SimulationResult/measurements.md")]
     pub measurements: Vec<Measurement>,
     /// Paths included in the ensemble.
+    #[doc = include_str!("../python_links/SimulationResult/branches.md")]
     pub branches: Vec<Branch>,
     /// Shot outcomes, one row per shot in measurement column order.
+    #[doc = include_str!("../python_links/SimulationResult/records.md")]
     pub records: Option<Vec<Vec<i64>>>,
     /// Start and latest branch end of evolution in nanoseconds.
+    #[doc = include_str!("../python_links/SimulationResult/times_ns.md")]
     pub times_ns: [f64; 2],
     /// Cumulative probability of the branches retained by postselection.
+    #[doc = include_str!("../python_links/SimulationResult/acceptance.md")]
     pub acceptance: f64,
+    expectation_shots: Option<Vec<usize>>,
+    trajectory: Option<trajectory::Summary>,
     true_records: Option<Vec<Vec<i64>>>,
     callback_iq: Option<Vec<CallbackIqShot>>,
     iq: Option<IqResult>,
+    coarse_step_warning: Option<CoarseStepWarning>,
 }
 
 impl SimulationResult {
+    /// Number of quantum trajectories used, when the model selected that solver.
+    pub fn trajectory_count(&self) -> Option<usize> {
+        self.trajectory.as_ref().map(|result| result.count)
+    }
+
+    /// See whether an explicit step was too coarse for the neutral-atom pair terms.
+    pub fn coarse_step_warning(&self) -> Option<&CoarseStepWarning> {
+        self.coarse_step_warning.as_ref()
+    }
+
     /// Keep the branches accepted by a predicate, normalizing their probabilities
     /// and final density. The resulting acceptance is relative to the original
     /// ensemble, and each kept measurement record retains its original columns.
     ///
     /// This returns an error if the selected branches have no probability.
-    /// Without IQ retention, records are omitted when their levels cannot
-    /// identify which branches were kept.
+    /// Records and their IQ data are omitted when a reported outcome occurs
+    /// in both kept and rejected branches.
+    #[doc = include_str!("../python_links/SimulationResult/postselect.md")]
     pub fn postselect(&self, keep: impl FnMut(&Branch) -> bool) -> Result<Self, Error> {
+        self.postselect_impl(keep, false)
+    }
+
+    /// Postselect while using stored branch identities or true outcomes to
+    /// recover shots whose reported outcomes are ambiguous.
+    ///
+    /// Records are omitted when the additional data still cannot identify
+    /// which branches were kept.
+    pub fn postselect_with_shot_identity(
+        &self,
+        keep: impl FnMut(&Branch) -> bool,
+    ) -> Result<Self, Error> {
+        self.postselect_impl(keep, true)
+    }
+
+    fn postselect_impl(
+        &self,
+        keep: impl FnMut(&Branch) -> bool,
+        use_shot_identity: bool,
+    ) -> Result<Self, Error> {
+        if self.trajectory.is_some() {
+            return Err(invalid(
+                "a trajectory result has no branches to post-select",
+            ));
+        }
         let kept = self.branches.iter().map(keep).collect::<Vec<_>>();
         let selected = self
             .branches
@@ -248,9 +441,7 @@ impl SimulationResult {
             .filter_map(|(branch, &keep)| keep.then_some(branch));
         let accepted: f64 = selected.clone().map(|branch| branch.probability).sum();
         if !accepted.is_finite() || accepted <= 0.0 {
-            return Err(invalid(
-                "postselection keeps no positive branch probability",
-            ));
+            return Err(Error::EmptyPostselection(self.branches.len()));
         }
 
         let dimension = self.density.dimension;
@@ -289,6 +480,17 @@ impl SimulationResult {
                 .as_ref()
                 .zip(self.true_records())
                 .and_then(|(records, true_records)| {
+                    if !use_shot_identity {
+                        let outcomes: BTreeSet<_> = branches
+                            .iter()
+                            .map(|branch| branch.levels.as_slice())
+                            .collect();
+                        if self.branches.iter().zip(&kept).any(|(branch, &keep)| {
+                            !keep && outcomes.contains(branch.levels.as_slice())
+                        }) {
+                            return None;
+                        }
+                    }
                     let rows = records.iter().zip(true_records);
                     if self.callback_iq.is_some() || self.iq.is_some() {
                         let mut indices = (0..branches.len()).peekable();
@@ -334,6 +536,7 @@ impl SimulationResult {
                     })
                 });
         let (records, true_records) = selected_shots.unzip();
+        let has_records = records.is_some();
         Ok(Self {
             density: DensityResult { dimension, density },
             dims: self.dims.clone(),
@@ -341,20 +544,30 @@ impl SimulationResult {
             measurements: self.measurements.clone(),
             branches,
             records,
+            expectation_shots: self.expectation_shots.as_ref().map(|shots| {
+                shots
+                    .iter()
+                    .zip(&kept)
+                    .filter_map(|(&count, &keep)| keep.then_some(count))
+                    .collect()
+            }),
+            trajectory: None,
             true_records: true_records.filter(|_| self.true_records.is_some()),
-            callback_iq: callback_iq.filter(|_| self.records.is_some()),
+            callback_iq: callback_iq.filter(|_| has_records),
             iq: self
                 .iq
                 .as_ref()
                 .zip(iq_selection.as_ref())
-                .filter(|_| self.records.is_some())
+                .filter(|_| has_records)
                 .map(|(iq, rows)| iq.select(rows)),
             times_ns: self.times_ns,
             acceptance: self.acceptance * accepted,
+            coarse_step_warning: self.coarse_step_warning.clone(),
         })
     }
 
     /// Shot outcomes before assignment errors, in the same order as the reported records.
+    #[doc = include_str!("../python_links/SimulationResult/true_records.md")]
     pub fn true_records(&self) -> Option<&[Vec<i64>]> {
         self.true_records.as_deref().or(self.records.as_deref())
     }
@@ -369,6 +582,7 @@ impl SimulationResult {
     /// Lazily draw the IQ point of each measurement, in shot record order.
     /// A skipped measurement has no point. IQ arguments already used by a callback
     /// keep the pair delivered to its handler, using the last pair for a repeated source.
+    #[doc = include_str!("../python_links/SimulationResult/iq.md")]
     pub fn iq(&self) -> Result<&[Vec<Option<Complex64>>], Error> {
         self.iq
             .as_ref()
@@ -378,6 +592,7 @@ impl SimulationResult {
 
     /// Stream the shot traces of a measurement in record order.
     /// A skipped measurement has no trace. Each trace integrates to that shot's IQ point.
+    #[doc = include_str!("../python_links/SimulationResult/iq_trace.md")]
     pub fn iq_trace(
         &self,
         measurement: usize,
@@ -389,9 +604,17 @@ impl SimulationResult {
     }
 
     /// Populations of one physical carrier, ordered by level.
+    #[doc = include_str!("../python_links/SimulationResult/level_populations.md")]
     pub fn level_populations(&self, qudit: i64) -> Option<Vec<f64>> {
         let mode = self.qudits.iter().position(|&id| id == qudit)?;
         let levels = *self.dims.get(mode)?;
+        if let Some(populations) = self
+            .trajectory
+            .as_ref()
+            .and_then(|result| result.populations.as_ref())
+        {
+            return populations.get(mode).cloned();
+        }
         let stride = self.dims[..mode]
             .iter()
             .try_fold(1usize, |step, dim| step.checked_mul(*dim))?;
@@ -407,23 +630,68 @@ impl SimulationResult {
     }
 
     /// Population of one level of a physical carrier.
+    #[doc = include_str!("../python_links/SimulationResult/level_population.md")]
     pub fn level_population(&self, qudit: i64, level: usize) -> Option<f64> {
         self.level_populations(qudit)?.get(level).copied()
     }
 
     /// The probability-weighted mean of this expectation over paths that reached it.
     pub fn expectation(&self, number: i64) -> Option<Complex64> {
+        self.expectation_statistics(number)
+            .map(|statistics| statistics.value)
+    }
+
+    /// Read the uncertainty in both components of an expectation.
+    ///
+    /// The real component agrees with [ExpectationStatistics::error]. For
+    /// a non-Hermitian trajectory expectation, the imaginary component
+    /// gives the uncertainty in the imaginary part of the mean.
+    pub fn expectation_error(&self, number: i64) -> Option<Complex64> {
+        if let Some(trajectory) = &self.trajectory {
+            let &(statistics, imaginary) = trajectory.expectations.get(&number)?;
+            return Some(Complex64::new(statistics.error, imaginary));
+        }
+        self.expectation_statistics(number)
+            .map(|statistics| Complex64::new(statistics.error, 0.0))
+    }
+
+    /// Return the value, real statistical error, and reaching weight for an expectation.
+    ///
+    /// The density-matrix solver uses branch probabilities for the mean, even with shots.
+    /// An expectation beyond the simulation's time window has no statistics.
+    pub fn expectation_statistics(&self, number: i64) -> Option<ExpectationStatistics> {
+        if let Some(trajectory) = &self.trajectory {
+            return trajectory
+                .expectations
+                .get(&number)
+                .map(|(statistics, _)| *statistics);
+        }
         let mut mean = Complex64::default();
         let mut probability = 0.0;
-        for branch in &self.branches {
+        let mut shots = 0;
+        for (index, branch) in self.branches.iter().enumerate() {
             if let Some(value) = branch.values.get(&number) {
                 mean.real += value.real * branch.probability;
                 mean.imaginary += value.imaginary * branch.probability;
                 probability += branch.probability;
+                if let Some(count) = self
+                    .expectation_shots
+                    .as_ref()
+                    .and_then(|counts| counts.get(index))
+                {
+                    shots += count;
+                }
             }
         }
-        (probability > 0.0)
-            .then(|| Complex64::new(mean.real / probability, mean.imaginary / probability))
+        (probability > 0.0).then(|| ExpectationStatistics {
+            value: Complex64::new(mean.real / probability, mean.imaginary / probability),
+            error: 0.0,
+            weight: if self.expectation_shots.is_some() {
+                ExpectationWeight::Shots(shots)
+            } else {
+                ExpectationWeight::Probability(probability)
+            },
+        })
     }
 }
 
@@ -443,9 +711,50 @@ pub struct SweepResult {
 }
 
 impl SweepResult {
+    /// Assemble simulation results into a sweep in row-major order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the shape is too large or its size differs from the member count.
+    pub fn from_members(members: Vec<SimulationResult>, shape: &[usize]) -> Result<Self, Error> {
+        let expected = sweep_size(shape)?;
+        if members.len() != expected {
+            return Err(invalid(format!("sweep shape requires {expected} members")));
+        }
+        Ok(Self {
+            shape: shape.to_vec(),
+            members,
+        })
+    }
+
     /// Extent of each sweep axis.
+    #[doc = include_str!("../python_links/SweepResult/shape.md")]
     pub fn shape(&self) -> &[usize] {
         &self.shape
+    }
+
+    /// Total number of simulation results in the sweep.
+    #[doc = include_str!("../python_links/SweepResult/size.md")]
+    pub fn size(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Number of axes in the sweep.
+    #[doc = include_str!("../python_links/SweepResult/ndim.md")]
+    pub fn ndim(&self) -> usize {
+        self.shape.len()
+    }
+
+    /// Carriers simulated at each sweep point, or `None` for an empty sweep.
+    #[doc = include_str!("../python_links/SweepResult/qudits.md")]
+    pub fn qudits(&self) -> Option<&[i64]> {
+        self.members.first().map(|member| member.qudits.as_slice())
+    }
+
+    /// Dimensions of the simulated carriers, or `None` for an empty sweep.
+    #[doc = include_str!("../python_links/SweepResult/dims.md")]
+    pub fn dims(&self) -> Option<&[usize]> {
+        self.members.first().map(|member| member.dims.as_slice())
     }
 
     /// Results in the order arguments were supplied.
@@ -453,25 +762,68 @@ impl SweepResult {
         &self.members
     }
 
+    /// Borrow each density matrix in row-major sweep order.
+    #[doc = include_str!("../python_links/SweepResult/density_matrices.md")]
+    pub fn density_matrices(&self) -> impl ExactSizeIterator<Item = &DensityResult> {
+        self.members.iter().map(|member| &member.density)
+    }
+
     /// One member by its index on each axis.
     pub fn get(&self, index: &[usize]) -> Option<&SimulationResult> {
-        if index.len() != self.shape.len() {
-            return None;
-        }
-        let flat = index
-            .iter()
-            .zip(&self.shape)
-            .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))?;
-        self.members.get(flat)
+        self.members.get(sweep_offset(&self.shape, index)?)
     }
 
     /// Population of the selected carrier and level for all sweep points.
+    #[doc = include_str!("../python_links/SweepResult/level_population.md")]
     pub fn level_population(&self, qudit: i64, level: usize) -> Option<Vec<f64>> {
         self.members
             .iter()
             .map(|member| member.level_population(qudit, level))
             .collect()
     }
+
+    /// Populations of all levels of the selected carrier, in row-major sweep order.
+    #[doc = include_str!("../python_links/SweepResult/level_populations.md")]
+    pub fn level_populations(&self, qudit: i64) -> Option<Vec<Vec<f64>>> {
+        self.members
+            .iter()
+            .map(|member| member.level_populations(qudit))
+            .collect()
+    }
+}
+
+pub(super) fn sweep_offset(shape: &[usize], index: &[usize]) -> Option<usize> {
+    if index.len() != shape.len() {
+        return None;
+    }
+    index
+        .iter()
+        .zip(shape)
+        .try_fold(0, |flat, (&i, &dim)| (i < dim).then(|| flat * dim + i))
+}
+
+fn sweep_size(shape: &[usize]) -> Result<usize, Error> {
+    shape
+        .iter()
+        .try_fold(1usize, |size, dim| size.checked_mul(*dim))
+        .ok_or_else(|| invalid("sweep shape exceeds the supported range"))
+}
+
+pub(super) fn sweep_rows<A>(
+    shape: &[usize],
+    arguments: impl IntoIterator<Item = A>,
+) -> Result<Vec<A>, Error> {
+    let expected = sweep_size(shape)?;
+    let rows: Vec<_> = arguments
+        .into_iter()
+        .take(expected.saturating_add(1))
+        .collect();
+    if rows.len() != expected {
+        return Err(invalid(format!(
+            "sweep shape requires {expected} argument rows"
+        )));
+    }
+    Ok(rows)
 }
 
 /// Specialize and simulate each argument row using one compiled kernel.
@@ -481,22 +833,17 @@ pub fn simulate_sweep<A: AsRef<[Argument]>>(
     arguments: impl IntoIterator<Item = A>,
     options: &SimOptions<'_>,
 ) -> Result<SweepResult, CompileError> {
-    let expected = shape
-        .iter()
-        .try_fold(1usize, |size, dim| size.checked_mul(*dim))
-        .ok_or_else(|| invalid("sweep shape exceeds the supported range"))?;
-    let rows: Vec<_> = arguments
-        .into_iter()
-        .take(expected.saturating_add(1))
-        .collect();
-    if rows.len() != expected {
-        return Err(invalid(format!("sweep shape requires {expected} argument rows")).into());
-    }
+    validate_accuracy(options)?;
+    let options = SimOptions {
+        accuracy: None,
+        ..*options
+    };
+    let rows = sweep_rows(shape, arguments)?;
     let members = rows
         .into_iter()
         .map(|args| {
             let scheduled = program.lower(args.as_ref())?;
-            Ok(simulate(&scheduled, options)?)
+            Ok(simulate(&scheduled, &options)?)
         })
         .collect::<Result<_, CompileError>>()?;
     Ok(SweepResult {
@@ -534,15 +881,11 @@ struct Operator<'a> {
     matrix: &'a [Complex64],
 }
 
-fn invalid(reason: impl Into<String>) -> Error {
+pub(super) fn invalid(reason: impl Into<String>) -> Error {
     Error::InvalidSimulationInput(reason.into())
 }
 
-fn initial_vector(
-    values: &[Complex64],
-    dimension: usize,
-    density: &mut Vec<Complex64>,
-) -> Result<(), Error> {
+fn check_initial_vector(values: &[Complex64], dimension: usize) -> Result<(), Error> {
     if values.len() != dimension
         || values
             .iter()
@@ -560,6 +903,15 @@ fn initial_vector(
     if (norm - 1.0).abs() > 1e-9 {
         return Err(invalid("initial state vector must have norm 1"));
     }
+    Ok(())
+}
+
+fn initial_vector(
+    values: &[Complex64],
+    dimension: usize,
+    density: &mut Vec<Complex64>,
+) -> Result<(), Error> {
+    check_initial_vector(values, dimension)?;
     for row in values {
         density.extend(values.iter().map(|column| {
             Complex64::new(
@@ -568,6 +920,101 @@ fn initial_vector(
             )
         }));
     }
+    Ok(())
+}
+
+fn check_initial_density(initial: &[Complex64], dimension: usize) -> Result<(), Error> {
+    if dimension.checked_mul(dimension) != Some(initial.len())
+        || initial
+            .iter()
+            .any(|x| !x.real.is_finite() || !x.imaginary.is_finite())
+    {
+        return Err(invalid(
+            "initial density must be finite and match the register",
+        ));
+    }
+    let trace = initial
+        .iter()
+        .step_by(dimension + 1)
+        .fold(Complex64::default(), |trace, entry| {
+            Complex64::new(trace.real + entry.real, trace.imaginary + entry.imaginary)
+        });
+    if (trace.real - 1.0).hypot(trace.imaginary) > 1e-9 {
+        return Err(invalid("initial density must have unit trace"));
+    }
+    for (row, entries) in initial.chunks_exact(dimension).enumerate() {
+        for (column, value) in entries.iter().take(row).enumerate() {
+            let other = initial[column * dimension + row];
+            if (value.real - other.real).hypot(value.imaginary + other.imaginary) > 1e-9 {
+                return Err(invalid("initial density must be Hermitian"));
+            }
+        }
+        if entries[row].imaginary.abs() > 0.5e-9 {
+            return Err(invalid("initial density must be Hermitian"));
+        }
+    }
+    Ok(())
+}
+
+const DENSITY_EIGENVALUE_TOLERANCE: f64 = 1e-3;
+
+// Test whether the Hermitian density shifted by the allowed negative
+// eigenvalue tolerance admits a Cholesky factorization. The factor is needed
+// only for validation and can overwrite the density's reserved output storage.
+fn check_density_eigenvalues(
+    initial: &[Complex64],
+    dimension: usize,
+    workspace: &mut Vec<Complex64>,
+) -> Result<(), Error> {
+    let negative_eigenvalue = || invalid("initial density must have no eigenvalue below -0.001");
+
+    // The eigenvalues of a diagonal density are already available.
+    if initial
+        .chunks_exact(dimension)
+        .enumerate()
+        .all(|(row, entries)| {
+            entries
+                .iter()
+                .enumerate()
+                .all(|(column, value)| row == column || *value == Complex64::default())
+        })
+    {
+        if initial
+            .iter()
+            .step_by(dimension + 1)
+            .any(|entry| entry.real < -DENSITY_EIGENVALUE_TOLERANCE)
+        {
+            return Err(negative_eigenvalue());
+        }
+        return Ok(());
+    }
+
+    workspace.extend_from_slice(initial);
+    // Include a roundoff allowance so that a matrix whose lowest eigenvalue
+    // equals the bound can be factored with positive pivots.
+    let shift = DENSITY_EIGENVALUE_TOLERANCE + f64::EPSILON * dimension as f64;
+    for column in 0..dimension {
+        let pivot = workspace[column * dimension + column].real + shift;
+        if pivot <= 0.0 || !pivot.is_finite() {
+            return Err(negative_eigenvalue());
+        }
+        let scale = pivot.sqrt().recip();
+        for row in column + 1..dimension {
+            let entry = &mut workspace[row * dimension + column];
+            entry.real *= scale;
+            entry.imaginary *= scale;
+        }
+        for row in column + 1..dimension {
+            let left = workspace[row * dimension + column];
+            for other in column + 1..=row {
+                let right = workspace[other * dimension + column];
+                let entry = &mut workspace[row * dimension + other];
+                entry.real -= left.real * right.real + left.imaginary * right.imaginary;
+                entry.imaginary -= left.imaginary * right.real - left.real * right.imaginary;
+            }
+        }
+    }
+    workspace.clear();
     Ok(())
 }
 
@@ -589,10 +1036,10 @@ pub(super) fn dimensions(program: &CpuProgramOptions<'_>) -> Result<Vec<usize>, 
             .ok()
             .and_then(|id| program.level_counts.get(id))
             .and_then(|count| usize::try_from(*count).ok())
-            .filter(|count| *count != 0)
+            .filter(|count| *count >= 2)
             .ok_or_else(|| {
                 invalid(format!(
-                    "no positive level count for physical carrier {qudit}"
+                    "physical carrier {qudit} needs at least two levels"
                 ))
             })?;
         dims.push(count);
@@ -820,7 +1267,9 @@ fn evolve(
                 .unwrap_or_else(|| program.simulation_module())
                 .propagate_cpu_window(
                     &settings,
-                    !options.handlers.is_empty() || !options.handlers_with_history.is_empty(),
+                    !options.handlers.is_empty()
+                        || !options.handlers_with_history.is_empty()
+                        || !program.random_indices().is_empty(),
                 )?,
             SimulationBackend::Gpu(runtime) => program.propagate_gpu(runtime, &settings)?,
         };
@@ -938,6 +1387,7 @@ struct CallbackReply {
 
 struct ReplyGroup {
     reply: CallbackReply,
+    probability: f64,
     draws: usize,
     shot_ids: Vec<usize>,
 }
@@ -991,7 +1441,7 @@ fn call_answers(
         }
         let decoded = ClassicalStop::decode(&schema, &input)?;
         let answer = handler.call(&decoded.arguments, &path.calls)?;
-        let values = decoded.answer(&answer)?;
+        let values = decoded.answer(&call.function, &answer)?;
         let value_key: Vec<_> = values
             .iter()
             .map(|value| if *value == 0.0 { 0 } else { value.to_bits() })
@@ -1022,6 +1472,7 @@ fn call_answers(
                         answer,
                     },
                 },
+                probability: 1.0,
                 draws: 0,
                 shot_ids: Vec::new(),
             });
@@ -1036,13 +1487,60 @@ fn call_answers(
     Ok(replies)
 }
 
+fn random_replies(
+    call: &ClassicalIqCall,
+    count: i64,
+    path: &Path,
+    sampled: bool,
+    random: &mut Sampler,
+) -> Result<Vec<ReplyGroup>, Error> {
+    let reply = |value, draws, shot_ids| ReplyGroup {
+        reply: CallbackReply {
+            values: vec![value as f64],
+            record: CallRecord {
+                function: call.function.clone(),
+                start_ns: call.start_ns,
+                timing: call.timing,
+                in_time: true,
+                arguments: Vec::new(),
+                answer: vec![Value::I64(vec![value])],
+            },
+        },
+        probability: 1.0 / count as f64,
+        draws,
+        shot_ids,
+    };
+    if sampled {
+        let mut drawn = BTreeMap::<i64, (usize, Vec<usize>)>::new();
+        for shot in 0..path.shots {
+            let (draws, ids) = drawn.entry(random.index(count)).or_default();
+            *draws += 1;
+            if let Some(shot_ids) = &path.shot_ids {
+                ids.push(shot_ids[shot]);
+            }
+        }
+        return Ok(drawn
+            .into_iter()
+            .map(|(v, (n, ids))| reply(v, n, ids))
+            .collect());
+    }
+    let limit = usize::try_from(count)
+        .map_err(|_| invalid("the random source has too many exact branches"))?;
+    let mut replies = Vec::new();
+    replies
+        .try_reserve_exact(limit)
+        .map_err(|_| invalid("the random source has too many exact branches"))?;
+    replies.extend((0..count).map(|value| reply(value, 0, Vec::new())));
+    Ok(replies)
+}
+
 fn reply_paths(
     path: &Path,
     call: &ClassicalIqCall,
     replies: Vec<ReplyGroup>,
     options: &SimOptions<'_>,
     sampled: bool,
-    iq: bool,
+    split_shots: bool,
     random: &mut Sampler,
 ) -> Vec<Path> {
     let timeout = call.timing.timeout_ns;
@@ -1055,9 +1553,9 @@ fn reply_paths(
     };
     let mut paths = Vec::new();
     for group in replies.into_iter().rev() {
-        let draws = if iq { group.draws } else { path.shots };
+        let draws = if split_shots { group.draws } else { path.shots };
         let mut ids = path.shot_ids.as_ref().map(|ids| {
-            if iq {
+            if split_shots {
                 group.shot_ids.into()
             } else {
                 Arc::clone(ids)
@@ -1085,7 +1583,7 @@ fn reply_paths(
             let weight = if sampled {
                 count as f64 / total_shots as f64
             } else {
-                path.probability * probability
+                path.probability * group.probability * probability
             };
             if weight <= NEGLIGIBLE {
                 continue;
@@ -1118,12 +1616,27 @@ fn reply_paths(
 pub(crate) struct Sampler(pub(crate) u64);
 
 impl Sampler {
-    pub(crate) fn unit(&mut self) -> f64 {
+    fn word(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut value = self.0;
         value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((value ^ (value >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        value ^ (value >> 31)
+    }
+
+    pub(crate) fn unit(&mut self) -> f64 {
+        (self.word() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    pub(crate) fn index(&mut self, count: i64) -> i64 {
+        let count = count as u64;
+        let limit = u64::MAX - u64::MAX % count;
+        loop {
+            let draw = self.word();
+            if draw < limit {
+                return (draw % count) as i64;
+            }
+        }
     }
 
     fn draw(&mut self, weights: &[f64]) -> usize {
@@ -1147,8 +1660,70 @@ impl Sampler {
 /// Rust-recorded loops with host callbacks use a separate schedule with a
 /// submit site for each iteration. Imported schedules and schedules edited
 /// with idle fills require a distinct submit site per callback execution.
+///
+/// Leave the modes empty to use the program's physical carriers in increasing
+/// order. With inferred modes, missing or zero level counts use the target's
+/// model, and an unspecified initial state uses its thermal populations.
+/// Typed targets also supply scalar T1 and Ramsey T2*, measured exchange
+/// couplings and static ZZ terms when the corresponding options are empty.
+/// Transition-resolved decay and dephasing use local collapse operators.
+/// Targets loaded from compiler-only JSON supply two levels and zero thermal
+/// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
+    simulate_with_grid(program, options, true)
+}
+
+pub(super) fn simulate_with_grid(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+    adapt_large: bool,
+) -> Result<SimulationResult, Error> {
+    validate_accuracy(options)?;
+    if matches!(options.backend, SimulationBackend::Cpu)
+        && let Some(integrator) = options.integrator
+        && integrator != SimulationIntegrator::Rk4
+    {
+        return Err(invalid(format!(
+            "integrator='{}' is for backend='gpu': the CPU backend integrates with RK4; \
+             leave integrator out, or pass backend='gpu'",
+            integrator.native_name()
+        )));
+    }
+    if options.shots_count == Some(0) {
+        return Err(invalid("shots_count must be a positive int, got 0"));
+    }
+    let infer_timestep = options.program.modes.is_empty() || options.quantum_system.is_some();
+    with_simulation_options(program, options, |program, options, cat| {
+        simulate_resolved(program, options, infer_timestep, adapt_large, cat)
+    })
+}
+
+pub(super) fn validate_accuracy(options: &SimOptions<'_>) -> Result<(), Error> {
+    if let Some(accuracy) = options.accuracy {
+        if !accuracy.is_finite() || accuracy <= 0.0 {
+            return Err(invalid("accuracy must be a positive finite number"));
+        }
+        if options.dt_ns.is_some() {
+            return Err(invalid(
+                "simulate() got both dt_ns and accuracy: a step passed as dt_ns is the step; \
+                 pass one of them",
+            ));
+        }
+        if options.program.steps != 0 {
+            return Err(invalid("choose accuracy or a fixed step count"));
+        }
+    }
+    Ok(())
+}
+
+fn simulate_resolved(
+    program: &Scheduled,
+    options: &SimOptions<'_>,
+    infer_timestep: bool,
+    adapt_large: bool,
+    cat: Option<&CatModel>,
+) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
             "the ensemble determines measurement paths from the schedule",
@@ -1187,12 +1762,22 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             ));
         }
     }
+    let has_classical = !handlers.is_empty() || !program.random_indices().is_empty();
     if matches!(options.backend, SimulationBackend::Gpu(_)) {
         program.check_gpu_support()?;
-        if !handlers.is_empty() {
+        if has_classical {
             return Err(invalid("classical host callbacks require CPU simulation"));
         }
     }
+    let integrated = if matches!(options.backend, SimulationBackend::Gpu(_)) {
+        options
+            .integrator
+            .map(|integrator| program.with_gpu_integrator(integrator.native_name()))
+            .transpose()?
+    } else {
+        None
+    };
+    let program = integrated.as_ref().unwrap_or(program);
     let assignments = assignment_tables(options.readout_assignments)?;
     let thermal = options.program.thermal_populations;
     if thermal
@@ -1201,11 +1786,70 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     {
         return Err(invalid("thermal populations must be in [0, 1]"));
     }
-    let dims = dimensions(&options.program)?;
-    let prepared = if handlers.is_empty() {
-        None
-    } else {
+    let all_modes = options.program.modes;
+    let eliminated_cat = cat.filter(|cat| cat.buffer() == CatBuffer::Eliminated);
+    let mut cat_modes = Vec::new();
+    let mut reduced_modes = Vec::new();
+    if let Some(cat) = eliminated_cat {
+        let refuse = |reason: &str| {
+            invalid(format!(
+                "CatModel(buffer=\"eliminated\") does not simulate {reason}; simulate it with the buffer modeled"
+            ))
+        };
+        if !matches!(options.backend, SimulationBackend::Cpu) {
+            return Err(refuse("on the GPU backend"));
+        }
+        if options.shots_count.is_some() {
+            return Err(refuse("shots"));
+        }
+        if options.readout != ReadoutMode::Ideal || !options.readout_assignments.is_empty() {
+            return Err(refuse("readout errors"));
+        }
+        if has_classical
+            || program
+                .simulation_module()
+                .next_classical_call_with_iq(&[])?
+                .is_some()
+        {
+            return Err(refuse("a program with classical calls"));
+        }
+        if program.simulation_module().next_measurement(&[])?.is_some() {
+            return Err(refuse("a program that measures"));
+        }
+        if !program
+            .simulation_module()
+            .expectation_stops()?
+            .1
+            .is_empty()
+        {
+            return Err(refuse("a program that records expectations"));
+        }
+        for (&storage, &buffer) in cat.cats() {
+            if let Some(buffer_index) = all_modes.iter().position(|&qudit| qudit == buffer) {
+                let storage_index = all_modes.iter().position(|&qudit| qudit == storage).ok_or_else(|| {
+                    invalid(format!(
+                        "the program drives buffer {buffer} without its storage {storage}, so nothing is left of it once the buffer is left out"
+                    ))
+                })?;
+                cat_modes.extend([storage_index.to_string(), buffer_index.to_string()]);
+            }
+        }
+        reduced_modes.extend(
+            all_modes
+                .iter()
+                .copied()
+                .filter(|mode| !cat.cats().values().any(|buffer| buffer == mode)),
+        );
+    }
+    let output_modes = eliminated_cat.map_or(all_modes, |_| reduced_modes.as_slice());
+    let dims = dimensions(&CpuProgramOptions {
+        modes: output_modes,
+        ..options.program
+    })?;
+    let prepared = if has_classical {
         program.prepare_classical_loops()?
+    } else {
+        None
     };
     let program = prepared.as_ref().unwrap_or(program);
     let modeled = program.simulation_with_system_crosstalk(options.program.modes)?;
@@ -1214,83 +1858,115 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         .iter()
         .try_fold(1usize, |n, dim| n.checked_mul(*dim))
         .ok_or_else(|| invalid("register dimension exceeds the supported range"))?;
-    if matches!(options.backend, SimulationBackend::Cpu) && dimension > MAX_PROGRAM_DIMENSION {
+    if let Some(cat) = eliminated_cat
+        && dimension > cat.dense_up_to()
+    {
+        return Err(invalid(format!(
+            "CatModel(buffer=\"eliminated\") simulates at most dense_up_to={} levels without the buffers, got {dimension}",
+            cat.dense_up_to()
+        )));
+    }
+    let takes_trajectories =
+        cat.is_some_and(|cat| cat.buffer() == CatBuffer::Modeled && dimension > cat.dense_up_to());
+    if takes_trajectories && dimension > MAX_TRAJECTORY_DIMENSION {
+        return Err(invalid(format!(
+            "this CPU trajectory solver supports at most {MAX_TRAJECTORY_DIMENSION} register levels"
+        )));
+    }
+    if !takes_trajectories
+        && matches!(options.backend, SimulationBackend::Cpu)
+        && dimension > MAX_PROGRAM_DIMENSION
+    {
         return Err(invalid(format!(
             "the CPU propagator supports at most {MAX_PROGRAM_DIMENSION} register levels",
         )));
     }
-    let cells = dimension
-        .checked_mul(dimension)
-        .ok_or_else(|| invalid("density matrix size exceeds the supported range"))?;
-    let mut density = Vec::new();
-    density
-        .try_reserve_exact(cells)
-        .map_err(|_| invalid("density matrix exceeds the available storage"))?;
-    let initial = options.program.initial_density;
-    if let Some(vector) = options.initial_state_vector {
-        if !initial.is_empty() {
-            return Err(invalid(
-                "specify an initial state vector or a density matrix",
-            ));
-        }
-        initial_vector(vector, dimension, &mut density)?;
-    } else if initial.is_empty() {
-        density.resize(cells, Complex64::default());
-        if thermal.is_empty() {
-            density[0].real = 1.0;
-        } else {
-            let mode_weights: Vec<_> = dims
-                .iter()
-                .zip(options.program.modes)
-                .map(|(&levels, &qudit)| {
-                    thermal_weights(levels, thermal.get(qudit as usize).copied().unwrap_or(0.0))
-                })
-                .collect();
-            for (basis, entry) in density.iter_mut().step_by(dimension + 1).enumerate() {
-                let mut index = basis;
-                let mut weight = 1.0;
-                for weights in &mode_weights {
-                    weight *= weights[index % weights.len()];
-                    index /= weights.len();
-                }
-                entry.real = weight;
-            }
-        }
+    let cells = if takes_trajectories {
+        0
     } else {
-        if initial.len() != cells
-            || initial
-                .iter()
-                .any(|x| !x.real.is_finite() || !x.imaginary.is_finite())
-        {
-            return Err(invalid(
-                "initial density must be finite and match the register",
-            ));
-        }
-        let trace =
-            initial
-                .iter()
-                .step_by(dimension + 1)
-                .fold(Complex64::default(), |trace, entry| {
-                    Complex64::new(trace.real + entry.real, trace.imaginary + entry.imaginary)
-                });
-        if (trace.real - 1.0).hypot(trace.imaginary) > 1e-9 {
-            return Err(invalid("initial density must have unit trace"));
-        }
-        for (row, entries) in initial.chunks_exact(dimension).enumerate() {
-            for (column, value) in entries.iter().take(row).enumerate() {
-                let other = initial[column * dimension + row];
-                if (value.real - other.real).hypot(value.imaginary + other.imaginary) > 1e-9 {
-                    return Err(invalid("initial density must be Hermitian"));
+        dimension
+            .checked_mul(dimension)
+            .ok_or_else(|| invalid("density matrix size exceeds the supported range"))?
+    };
+    let mut density = Vec::new();
+    if !takes_trajectories {
+        density
+            .try_reserve_exact(cells)
+            .map_err(|_| invalid("density matrix exceeds the available storage"))?;
+        let initial = options.program.initial_density;
+        if let Some(vector) = options.initial_state_vector {
+            if !initial.is_empty() {
+                return Err(invalid(
+                    "specify an initial state vector or a density matrix",
+                ));
+            }
+            initial_vector(vector, dimension, &mut density)?;
+        } else if initial.is_empty() {
+            density.resize(cells, Complex64::default());
+            if thermal.is_empty() {
+                density[0].real = 1.0;
+            } else {
+                let mode_weights: Vec<_> = dims
+                    .iter()
+                    .zip(output_modes)
+                    .map(|(&levels, &qudit)| {
+                        thermal_weights(levels, thermal.get(qudit as usize).copied().unwrap_or(0.0))
+                    })
+                    .collect();
+                for (basis, entry) in density.iter_mut().step_by(dimension + 1).enumerate() {
+                    let mut index = basis;
+                    let mut weight = 1.0;
+                    for weights in &mode_weights {
+                        weight *= weights[index % weights.len()];
+                        index /= weights.len();
+                    }
+                    entry.real = weight;
                 }
             }
-            if entries[row].imaginary.abs() > 0.5e-9 {
-                return Err(invalid("initial density must be Hermitian"));
-            }
+        } else {
+            check_initial_density(initial, dimension)?;
+            check_density_eigenvalues(initial, dimension, &mut density)?;
+            density.extend_from_slice(initial);
         }
-        density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
-    let adaptive_waits = !handlers.is_empty()
+    let reduced = if cat_modes.is_empty() {
+        None
+    } else {
+        Some(program.with_simulation_physics(&format!(
+            "{{qop.eliminated_cat_modes = array<i64: {}>, qop.eliminated_cat_cycle_ns = {:.17e} : f64}}",
+            cat_modes.join(", "),
+            clock.recip()
+        ))?)
+    };
+    let program = reduced.as_ref().unwrap_or(program);
+    let explicit_timestep = options.dt_ns;
+    // Explicit accuracy also uses a schedule grid on small CPU registers.
+    // Callers with explicit modes or coupling drives can let the native
+    // interval choose its own grid.
+    let cpu_accuracy = dimension <= 4
+        && options.accuracy.is_some()
+        && matches!(options.backend, SimulationBackend::Cpu);
+    let automatic_timestep = ((infer_timestep || cpu_accuracy)
+        && eliminated_cat.is_none()
+        && explicit_timestep.is_none()
+        && options.program.steps == 0
+        && options.program.flux_tunings.is_empty()
+        && options.program.two_photon_couplings.is_empty())
+    .then(|| {
+        default_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            program.is_neutral_atom_model(),
+        )
+    });
+    let options_with_timestep = SimOptions {
+        dt_ns: explicit_timestep.or(automatic_timestep),
+        ..*options
+    };
+    let options = &options_with_timestep;
+    let adaptive_waits = has_classical
         && program
             .simulation_module()
             .timing()?
@@ -1304,6 +1980,34 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     if times.iter().any(|time| !time.is_finite()) || times[1] < times[0] {
         return Err(invalid("the simulation window must be finite and ordered"));
     }
+    let proportional_accuracy = options
+        .accuracy
+        .filter(|_| times[1] > times[0])
+        .map(|accuracy| accuracy / (times[1] - times[0]))
+        .filter(|accuracy| *accuracy > 0.0 && accuracy.is_finite());
+    let adapted = if takes_trajectories || !matches!(options.backend, SimulationBackend::Cpu) {
+        None
+    } else if dimension > 4 {
+        if adapt_large && automatic_timestep.is_some() {
+            Some(program.with_cpu_adaptive_grid(clock.recip())?)
+        } else {
+            None
+        }
+    } else if cpu_accuracy
+        && let Some(schedule_step) = automatic_timestep
+        && let Some(tolerance_per_ns) = proportional_accuracy
+    {
+        let maximum_step = coarsest_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            schedule_step,
+        );
+        Some(program.with_cpu_accuracy(tolerance_per_ns, maximum_step, clock.recip())?)
+    } else {
+        None
+    };
+    let program = adapted.as_ref().unwrap_or(program);
     let mut operators = stops
         .into_iter()
         .map(|stop| operator(stop, clock, &dims, options))
@@ -1314,12 +2018,15 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             .then_with(|| (a.readouts_before, a.number).cmp(&(b.readouts_before, b.number)))
     });
     let has_expectations = !operators.is_empty();
-    if has_expectations && !handlers.is_empty() {
+    if has_expectations && has_classical {
         return Err(invalid(
             "classical host callbacks cannot be combined with expectations",
         ));
     }
     operators.retain(|op| op.time <= times[1]);
+    if takes_trajectories {
+        return trajectory::simulate(program, options, dims, operators, times);
+    }
     let sampled = options.branches == BranchCoverage::Sampled;
     let shots = options.shots_count.unwrap_or_default();
     if options.iq && (shots == 0 || has_expectations) {
@@ -1349,6 +2056,7 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     let result_iq_seed = sampler.0;
     let mut iq_random = Sampler(sampler.0 ^ 0x7c50_4598_4531_d3b5);
     let mut latency_random = Sampler(sampler.0 ^ 0xca24_621d_54a8_ea61);
+    let mut index_random = Sampler(sampler.0 ^ 0x81b2_3d6c_088b_6c21);
     let mut seen = BTreeMap::new();
     let mut leaves = Vec::new();
     let mut retained = (options.retain_callback_iq
@@ -1397,10 +2105,10 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
         let measurement = module
             .next_measurement(&entries)?
             .filter(|stop| stop.measurement.end_ns <= path.end);
-        let next_call = if handlers.is_empty() {
-            None
-        } else {
+        let next_call = if has_classical {
             module.next_classical_call_with_iq(&entries)?
+        } else {
+            None
         };
         if let Some(call) = next_call.filter(|call| {
             call.start_ns <= path.end
@@ -1412,6 +2120,20 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
                 return Err(invalid(
                     "classical call starts before its simulation interval",
                 ));
+            }
+            if let Some(&count) = program.random_indices().get(call.function.as_str()) {
+                evolve(program, options, &mut path, call.start_ns)?;
+                let replies = random_replies(&call, count, &path, sampled, &mut index_random)?;
+                pending.extend(reply_paths(
+                    &path,
+                    &call,
+                    replies,
+                    options,
+                    sampled,
+                    true,
+                    &mut latency_random,
+                ));
+                continue;
             }
             let handler = handlers.get(call.function.as_str()).ok_or_else(|| {
                 invalid(format!(
@@ -1697,6 +2419,16 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
             .map(|&index| branches[index].levels.clone())
             .collect()
     });
+    let expectation_shots = shot_outcomes
+        .as_ref()
+        .filter(|_| !options.expectations.is_empty())
+        .map(|outcomes| {
+            let mut counts = vec![0; branches.len()];
+            for &index in outcomes {
+                counts[index] += 1;
+            }
+            counts
+        });
     let iq = iq_paths
         .zip(shot_outcomes.as_deref())
         .map(|(paths, outcomes)| {
@@ -1713,15 +2445,34 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     Ok(SimulationResult {
         density: DensityResult { dimension, density },
         dims,
-        qudits: options.program.modes.to_vec(),
+        qudits: output_modes.to_vec(),
         measurements,
         branches,
         records,
+        expectation_shots,
+        trajectory: None,
         true_records,
         callback_iq,
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
+        coarse_step_warning: explicit_timestep.and_then(|step| {
+            if program.is_neutral_atom_model() {
+                CoarseStepWarning::neutral_atom(
+                    step,
+                    clock,
+                    options.program.modes,
+                    options.program.residual_zz,
+                )
+            } else {
+                CoarseStepWarning::oscillator(
+                    step,
+                    clock,
+                    &options.program,
+                    program.target().qudit_frequencies_hz(),
+                )
+            }
+        }),
     })
 }
 

@@ -15,6 +15,7 @@ use cudaq_pulse_examples::ExampleResult;
 use serde::Deserialize;
 
 mod stabilized_cat_fill;
+mod stabilized_cat_simulation;
 
 const STORAGE: i64 = 0;
 const BUFFER: i64 = 1;

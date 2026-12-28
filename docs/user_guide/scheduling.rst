@@ -155,8 +155,8 @@ One kernel under each policy
 The kernel plays one calibrated π pulse on D1, two on D2 and one long
 Gaussian pulse on D3. A ``sync`` then lines the three up, D3 is read out,
 and a π pulse flips it back if it read 1. The long pulse's values are
-kernel arguments in Python. The Rust builder takes the long pulse's width
-and sigma when it records the kernel, and binds the amplitude at lowering.
+kernel arguments in Python. The Rust kernel records the long pulse's width
+and sigma and binds the amplitude at lowering.
 
 .. lang-only:: rust
 
@@ -717,6 +717,12 @@ dicts. Two schedules of a kernel then compare with ``==``, a comprehension
 or a loop; nothing else is needed. The function is in its own module,
 loaded when it is first imported:
 
+.. lang-only:: rust
+
+   ``Scheduled::flat_usage`` reports drive and readout usage for fixed,
+   straight-line schedules. It includes each declared lane limit and the
+   controller diagnostics for the placed program.
+
 .. code-block:: python
    :class: fragment
 
@@ -745,10 +751,11 @@ loaded when it is first imported:
    }
    pprint.pprint(rows["rcp"], sort_dicts=False, width=88)
 
-.. rust-code:: waived
-   :reason: Schedule usage reports are a Python feature in v1.
+.. rust-code:: user_guide/scheduling.rs
+   :region: schedule_usage
 
 .. code-block:: text
+   :class: output
 
    {'duration_cycles': 240,
     'clock_ghz': 2.0,
@@ -788,6 +795,15 @@ loaded when it is first imported:
     'loops': (),
     'exceeded': (),
     'violation_count': 0}
+
+.. rust-output::
+
+   240 cycles at 2 GHz, 4 pulses
+   drive peak 2 of 2, readout peak 0
+   line qudit pulses busy_cycles idle_cycles tones waveform_samples
+   0 0 1 80 160 1 80
+   1 1 1 80 160 1 80
+   2 2 2 160 80 1 80
 
 Times are clock cycles of the program (keys that end in ``_cycles``);
 ``clock_ghz`` is there once, so ``cycles / clock_ghz`` is nanoseconds.
@@ -846,16 +862,27 @@ The rows of the four policies, side by side, and the lines of two of them:
    x, y = rows["asap"], rows["rcp"]
    print([{k: (p[k], q[k]) for k in p if p[k] != q[k]} for p, q in zip(x["lines"], y["lines"])])
 
-.. rust-code:: waived
-   :reason: Schedule usage reports are a Python feature in v1.
+.. rust-code:: user_guide/scheduling.rs
+   :region: schedule_usage_compare
 
 .. code-block:: text
+   :class: output
 
    asap 160 3 []
    alap 160 3 []
    rcp 240 2 []
    alap_rcp 240 2 []
    [{'idle_cycles': (80, 160)}, {'idle_cycles': (80, 160)}, {'idle_cycles': (0, 80)}]
+
+.. rust-output::
+
+   asap 160 3 (0 violations)
+   alap 160 3 (0 violations)
+   rcp 240 2 (0 violations)
+   alap_rcp 240 2 (0 violations)
+   line 0 idle cycles 80 -> 160
+   line 1 idle cycles 80 -> 160
+   line 2 idle cycles 0 -> 80
 
 With no lanes to keep to, ``"asap"`` and ``"alap"`` end 80 cycles sooner
 and drive three lines at once, one more than the two lanes ``"rcp"`` and
@@ -896,6 +923,12 @@ arguments of the call and gives the summary of the schedule that was
 refused, with every limit it is past; for a schedule within its limits it
 is ``summary(compiled.lower(*args))``.
 
+.. lang-only:: rust
+
+   Lower with ``check_program_limits: false`` to inspect the placement.
+   ``flat_usage`` runs the controller checks and gives the first cycle
+   at which each lane limit is exceeded.
+
 .. code-block:: python
    :class: fragment
 
@@ -905,10 +938,11 @@ is ``summary(compiled.lower(*args))``.
    print(row["duration_cycles"], row["violation_count"])
    pprint.pprint(row["exceeded"], sort_dicts=False, width=88)
 
-.. rust-code:: waived
-   :reason: Schedule usage reports are a Python feature in v1.
+.. rust-code:: user_guide/scheduling.rs
+   :region: schedule_usage_refused
 
 .. code-block:: text
+   :class: output
 
    160 2
    ({'where': 'controllers[0]',
@@ -927,6 +961,12 @@ is ``summary(compiled.lower(*args))``.
      'bound': 2,
      'unit': 'drives',
      'cycle': 0})
+
+.. rust-output::
+
+   160 2
+   controllers[0]: 4 drives and readouts, a rolled loop's body counted once; the controller holds at most 3
+   control system: 3 drives at once, limit 2, first exceeded at cycle 0
 
 A violation inside a rolled loop is one in every round, and
 ``ControllerLimitError.violations`` lists each; its entry counts them, so

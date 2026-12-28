@@ -1,0 +1,2240 @@
+{
+  "frame": {
+    "structured": {
+      "format": "cudaq-pulse.controller/2",
+      "quantum_system": "transmon_surface17",
+      "clock_ghz": 2.0,
+      "sample_rate_ghz": 2.0,
+      "schedule": "alap",
+      "qudits": [
+        0,
+        1
+      ],
+      "lines": [
+        {
+          "line": 0,
+          "role": "drive",
+          "qudits": [
+            0,
+            1
+          ],
+          "max_concurrent_tones": 2,
+          "native_frequencies_hz": [
+            3884968867.2938495,
+            3993948484.9568615
+          ]
+        },
+        {
+          "line": 1,
+          "role": "readout",
+          "qudits": [
+            0
+          ],
+          "native_frequencies_hz": [
+            6769000000.0
+          ]
+        }
+      ],
+      "waveforms": [
+        {
+          "id": "cb274ecd37c3ac32",
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.25,
+            "amplitude_imag": 0.0
+          },
+          "shape_id": "066ef6ec4ef43f22"
+        },
+        {
+          "id": "fddb8dbd27e69a80",
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.125,
+            "amplitude_imag": 0.0
+          },
+          "shape_id": "066ef6ec4ef43f22"
+        },
+        {
+          "id": "176e8677fef1e83f",
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": {
+              "answer": 3,
+              "result": 0
+            },
+            "amplitude_imag": 0.0
+          },
+          "shape_id": "066ef6ec4ef43f22"
+        }
+      ],
+      "events": [
+        {
+          "kind": "play",
+          "line": 0,
+          "tone_slot": 1,
+          "qudits": [
+            0
+          ],
+          "start_cycles": 43,
+          "duration_cycles": 16,
+          "waveform": 0,
+          "tones": [
+            {
+              "frequency_hz": 3884968867.2938495,
+              "phase_rad": 0.0
+            }
+          ]
+        },
+        {
+          "kind": "readout",
+          "line": 1,
+          "start_cycles": 0,
+          "duration_cycles": 16,
+          "waveform": 1,
+          "tones": [
+            {
+              "frequency_hz": 6769000000.0,
+              "phase_rad": 0.0
+            }
+          ]
+        },
+        {
+          "kind": "call",
+          "start_cycles": 16,
+          "duration_cycles": 1,
+          "link": 0,
+          "function": "frame_values__1",
+          "measurements": [
+            1
+          ],
+          "operands": [
+            {
+              "readout": 1
+            }
+          ]
+        },
+        {
+          "kind": "answer",
+          "start_cycles": 27,
+          "duration_cycles": 0,
+          "link": 0,
+          "function": "frame_values__1",
+          "wait": "bounded"
+        },
+        {
+          "kind": "play",
+          "line": 0,
+          "tone_slot": 0,
+          "qudits": [
+            1
+          ],
+          "start_cycles": 27,
+          "duration_cycles": 16,
+          "waveform": 2,
+          "tones": [
+            {
+              "frequency_hz": 3993948484.9568615,
+              "phase_rad": 0.0
+            }
+          ],
+          "tone": 0,
+          "frame_updates": []
+        },
+        {
+          "kind": "play",
+          "line": 0,
+          "tone_slot": 0,
+          "qudits": [
+            1
+          ],
+          "start_cycles": 43,
+          "duration_cycles": 16,
+          "waveform": 0,
+          "tones": [
+            {
+              "frequency_hz": 3993948484.9568615,
+              "phase_rad": null
+            }
+          ],
+          "tone": 0,
+          "frame_updates": [
+            {
+              "id": 0,
+              "op": "shift_phase",
+              "start_cycles": 43,
+              "value": {
+                "answer": 3,
+                "result": 1
+              }
+            }
+          ]
+        }
+      ],
+      "frame_state": [
+        {
+          "line": 0,
+          "tone_slot": 1,
+          "qudits": [
+            0
+          ],
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "line": 0,
+          "tone_slot": 0,
+          "qudits": [
+            1
+          ],
+          "tone": 0,
+          "frame_updates": [
+            {
+              "id": 1,
+              "op": "shift_phase",
+              "start_cycles": 59,
+              "value": {
+                "op": "mul",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 3,
+                    "result": 1
+                  },
+                  {
+                    "const": 2
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "line": 1,
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        }
+      ],
+      "runtime_tones": {
+        "0": {
+          "line": 0,
+          "tone_slot": 0,
+          "qudits": [
+            1
+          ],
+          "reset_frequency_hz": 3993948484.9568615,
+          "reset_phase": 0.0
+        }
+      },
+      "segments": [
+        {
+          "index": 0,
+          "opened_by": "start",
+          "line": -1,
+          "start_cycles": 0,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 0
+        }
+      ],
+      "calls": [
+        {
+          "function": "frame_values__1",
+          "link": 0,
+          "iteration": [],
+          "submit_cycles": 16,
+          "submit_duration_cycles": 1,
+          "due_cycles": 27,
+          "taken_cycles": 27,
+          "first_use_cycles": 27,
+          "deadline_cycles": null,
+          "segment": 0,
+          "link_name": null,
+          "exposed_cycles": 0
+        }
+      ],
+      "links": {
+        "0": {
+          "send_ns": 0.0,
+          "bandwidth_bytes_per_ns": 0.0,
+          "answer_delay_ns": 0.0,
+          "slots": 64,
+          "slot_bytes": 1024,
+          "name": null
+        }
+      },
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "name": "frame_values__1",
+            "dispatch_key": 3168739898,
+            "random": null,
+            "link": 0,
+            "link_name": null,
+            "schema": {
+              "args": [
+                {
+                  "type_id": 48,
+                  "size_bytes": 1,
+                  "num_elements": 1
+                }
+              ],
+              "results": [
+                {
+                  "type_id": 20,
+                  "size_bytes": 8,
+                  "num_elements": 1
+                },
+                {
+                  "type_id": 20,
+                  "size_bytes": 8,
+                  "num_elements": 1
+                }
+              ]
+            },
+            "argument_types": [
+              "bits:1"
+            ],
+            "result_types": [
+              "f64",
+              "f64"
+            ],
+            "latency_ns": {
+              "min": 0.0,
+              "nominal": 5.0,
+              "max": 5.0
+            },
+            "latency_mode": "bounded",
+            "timeout_ns": null,
+            "deadline_ns": null,
+            "submit": "eager",
+            "request_bytes": 25,
+            "answer_bytes": 40,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ]
+      },
+      "controller": {
+        "clock_ghz": null,
+        "cycles_per_timestep": 1,
+        "instruction_cycles": 1,
+        "min_idle_cycles": 0,
+        "sample_rate_ghz": null,
+        "waveform_memory_samples": null,
+        "max_frequencies_per_line": null,
+        "detectors": {},
+        "detector_recovery_cycles": 0,
+        "feedback_latency_cycles": 0,
+        "max_pulses": null,
+        "max_fine_delay_ns": 0.0,
+        "alignment_tolerance_cycles": 0,
+        "supports_timeouts": true,
+        "persistent_frames": true,
+        "drive_lines": [
+          {
+            "qudits": [
+              0,
+              1
+            ],
+            "max_concurrent_tones": 2
+          }
+        ],
+        "readout_lines": [
+          0
+        ],
+        "peer_latency_cycles": 0,
+        "clock_skew_cycles": 0,
+        "supports": null,
+        "backend": null,
+        "model": null,
+        "version": null,
+        "processors": []
+      },
+      "programs": {},
+      "bindings": {}
+    },
+    "flat": {
+      "format": "cudaq-pulse.controller/1",
+      "quantum_system": "transmon_surface17",
+      "clock_ghz": 2.0,
+      "schedule": "alap",
+      "sample_rate_ghz": null,
+      "qudits": [
+        0,
+        1
+      ],
+      "lines": [
+        {
+          "line": 0,
+          "role": "drive",
+          "qudit": 0,
+          "qudits": [
+            0,
+            1
+          ],
+          "max_concurrent_tones": 2,
+          "native_frequency_hz": 3884968867.2938495
+        },
+        {
+          "line": 1,
+          "role": "drive",
+          "qudit": 1,
+          "qudits": [
+            0,
+            1
+          ],
+          "max_concurrent_tones": 2,
+          "native_frequency_hz": 3993948484.9568615
+        },
+        {
+          "line": 2,
+          "role": "readout",
+          "qudit": 0,
+          "native_frequency_hz": 6769000000.0
+        }
+      ],
+      "events": [
+        {
+          "index": 0,
+          "kind": "drive",
+          "line": 0,
+          "qudit": 0,
+          "tone_slot": 1,
+          "start_cycles": 43,
+          "duration_cycles": 16,
+          "end_cycles": 59,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 1,
+          "kind": "readout",
+          "line": 2,
+          "qudit": 0,
+          "start_cycles": 0,
+          "duration_cycles": 16,
+          "end_cycles": 16,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.125,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.125,
+            "im": 0.0
+          },
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 2,
+          "kind": "submit",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 16,
+          "duration_cycles": 1,
+          "end_cycles": 17,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "link": 0,
+          "function": "frame_values__1",
+          "measurements": [
+            1
+          ],
+          "operands": [
+            {
+              "readout": 1
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "kind": "answer",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 27,
+          "duration_cycles": 0,
+          "end_cycles": 27,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "link": 0,
+          "function": "frame_values__1",
+          "wait": "bounded",
+          "timeout_ns": null
+        },
+        {
+          "index": 4,
+          "kind": "drive",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 0,
+          "start_cycles": 27,
+          "duration_cycles": 16,
+          "end_cycles": 43,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": null,
+              "amplitude_imag": 0.0
+            },
+            "runtime": {
+              "amplitude": {
+                "answer": 3,
+                "result": 0
+              }
+            }
+          },
+          "amplitude": null,
+          "frequency_hz": 3993948484.9568615,
+          "phase_rad": 0.0,
+          "tone": 0,
+          "frame_updates": []
+        },
+        {
+          "index": 5,
+          "kind": "drive",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 0,
+          "start_cycles": 43,
+          "duration_cycles": 16,
+          "end_cycles": 59,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3993948484.9568615,
+          "phase_rad": null,
+          "tone": 0,
+          "frame_updates": [
+            {
+              "conditions": [],
+              "id": 0,
+              "op": "shift_phase",
+              "start_cycles": 43,
+              "value": {
+                "answer": 3,
+                "result": 1
+              }
+            }
+          ]
+        }
+      ],
+      "frame_state": [
+        {
+          "line": 0,
+          "tone_slot": 1,
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "line": 1,
+          "tone_slot": 0,
+          "tone": 0,
+          "frame_updates": [
+            {
+              "conditions": [],
+              "id": 1,
+              "op": "shift_phase",
+              "start_cycles": 59,
+              "value": {
+                "op": "mul",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 3,
+                    "result": 1
+                  },
+                  {
+                    "const": 2
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "line": 2,
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        }
+      ],
+      "runtime_tones": {
+        "0": {
+          "line": 1,
+          "tone_slot": 0,
+          "reset_frequency_hz": 3993948484.9568615,
+          "reset_phase": 0.0
+        }
+      },
+      "segments": [
+        {
+          "index": 0,
+          "opened_by": "start",
+          "line": -1,
+          "start_cycles": 0,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 0
+        }
+      ],
+      "calls": [
+        {
+          "function": "frame_values__1",
+          "link": 0,
+          "iteration": [],
+          "submit_cycles": 16,
+          "submit_duration_cycles": 1,
+          "due_cycles": 27,
+          "taken_cycles": 27,
+          "first_use_cycles": 27,
+          "deadline_cycles": null,
+          "segment": 0,
+          "link_name": null,
+          "exposed_cycles": 0
+        }
+      ],
+      "links": {
+        "0": {
+          "fixed_ns": 0.0,
+          "bytes_per_ns": 0.0,
+          "feedback_ns": 0.0,
+          "slots": 64,
+          "slot_bytes": 1024,
+          "name": null
+        }
+      },
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "name": "frame_values__1",
+            "dispatch_key": 3168739898,
+            "random": null,
+            "link": 0,
+            "link_name": null,
+            "schema": {
+              "args": [
+                {
+                  "type_id": 48,
+                  "size_bytes": 1,
+                  "num_elements": 1
+                }
+              ],
+              "results": [
+                {
+                  "type_id": 20,
+                  "size_bytes": 8,
+                  "num_elements": 1
+                },
+                {
+                  "type_id": 20,
+                  "size_bytes": 8,
+                  "num_elements": 1
+                }
+              ]
+            },
+            "argument_types": [
+              "bits:1"
+            ],
+            "result_types": [
+              "f64",
+              "f64"
+            ],
+            "latency_ns": {
+              "min": 0.0,
+              "nominal": 5.0,
+              "max": 5.0
+            },
+            "latency_mode": "bounded",
+            "timeout_ns": null,
+            "deadline_ns": null,
+            "submit": "eager",
+            "request_bytes": 25,
+            "answer_bytes": 40,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ]
+      },
+      "limits": {
+        "clock_ghz": null,
+        "cycles_per_timestep": 1,
+        "instruction_cycles": 1,
+        "min_idle_cycles": 0,
+        "sample_rate_ghz": null,
+        "waveform_memory_samples": null,
+        "max_frequencies_per_line": null,
+        "detectors": {},
+        "detector_recovery_cycles": 0,
+        "feedback_latency_cycles": 0,
+        "max_pulses": null,
+        "max_fine_delay_ns": 0.0,
+        "alignment_tolerance_cycles": 0,
+        "supports_timeouts": true,
+        "persistent_frames": true,
+        "drive_lines": [
+          {
+            "qudits": [
+              0,
+              1
+            ],
+            "max_concurrent_tones": 2
+          }
+        ],
+        "readout_lines": [
+          0
+        ],
+        "peer_latency_cycles": 0,
+        "clock_skew_cycles": 0,
+        "supports": null,
+        "backend": null,
+        "model": null,
+        "version": null
+      }
+    }
+  },
+  "segment": {
+    "structured": {
+      "format": "cudaq-pulse.controller/2",
+      "quantum_system": "transmon_surface17",
+      "clock_ghz": 2.0,
+      "sample_rate_ghz": 2.0,
+      "schedule": "alap",
+      "qudits": [
+        0,
+        1
+      ],
+      "lines": [
+        {
+          "line": 0,
+          "role": "drive",
+          "qudits": [
+            0,
+            1
+          ],
+          "max_concurrent_tones": 2,
+          "native_frequencies_hz": [
+            3884968867.2938495,
+            3993948484.9568615
+          ]
+        },
+        {
+          "line": 1,
+          "role": "readout",
+          "qudits": [
+            0
+          ],
+          "native_frequencies_hz": [
+            6769000000.0
+          ]
+        }
+      ],
+      "waveforms": [
+        {
+          "id": "cb274ecd37c3ac32",
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.25,
+            "amplitude_imag": 0.0
+          },
+          "shape_id": "066ef6ec4ef43f22"
+        },
+        {
+          "id": "fddb8dbd27e69a80",
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.125,
+            "amplitude_imag": 0.0
+          },
+          "shape_id": "066ef6ec4ef43f22"
+        }
+      ],
+      "events": [
+        {
+          "kind": "play",
+          "line": 0,
+          "tone_slot": 0,
+          "qudits": [
+            0
+          ],
+          "start_cycles": 11,
+          "duration_cycles": 16,
+          "waveform": 0,
+          "tones": [
+            {
+              "frequency_hz": 3884968867.2938495,
+              "phase_rad": 0.0
+            }
+          ]
+        },
+        {
+          "kind": "readout",
+          "line": 1,
+          "start_cycles": 0,
+          "duration_cycles": 16,
+          "waveform": 1,
+          "tones": [
+            {
+              "frequency_hz": 6769000000.0,
+              "phase_rad": 0.0
+            }
+          ]
+        },
+        {
+          "kind": "call",
+          "start_cycles": 16,
+          "duration_cycles": 1,
+          "link": 0,
+          "function": "wait_cycles__1",
+          "measurements": [
+            1
+          ],
+          "operands": [
+            {
+              "readout": 1
+            }
+          ]
+        },
+        {
+          "kind": "answer",
+          "start_cycles": 27,
+          "duration_cycles": 0,
+          "link": 0,
+          "function": "wait_cycles__1",
+          "wait": "bounded"
+        },
+        {
+          "kind": "wait",
+          "line": 0,
+          "tone_slot": 1,
+          "qudits": [
+            1
+          ],
+          "start_cycles": 27,
+          "duration_cycles": 4,
+          "length": {
+            "op": "to_int",
+            "type": "float",
+            "of": [
+              {
+                "op": "add",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 3,
+                    "result": 0
+                  },
+                  {
+                    "const": 0.5
+                  }
+                ]
+              }
+            ]
+          },
+          "min_cycles": 4,
+          "max_cycles": 40
+        },
+        {
+          "kind": "play",
+          "line": 0,
+          "tone_slot": 1,
+          "qudits": [
+            1
+          ],
+          "start_cycles": 31,
+          "duration_cycles": 16,
+          "segment": 1,
+          "waveform": 0,
+          "tones": [
+            {
+              "frequency_hz": 3993948484.9568615,
+              "phase_rad": 0.0
+            }
+          ]
+        },
+        {
+          "kind": "sync",
+          "start_cycles": 47,
+          "duration_cycles": 0,
+          "segment": 1,
+          "lines": [
+            0
+          ]
+        },
+        {
+          "kind": "loop",
+          "start_cycles": 31,
+          "duration_cycles": 124,
+          "trips": 3,
+          "period_cycles": 36,
+          "body": [
+            {
+              "kind": "play",
+              "line": 0,
+              "tone_slot": 0,
+              "qudits": [
+                0
+              ],
+              "start_cycles": 47,
+              "duration_cycles": 16,
+              "iteration": [
+                null
+              ],
+              "segment": 1,
+              "segment_step": [
+                1
+              ],
+              "waveform": 0,
+              "tones": [
+                {
+                  "frequency_hz": 3884968867.2938495,
+                  "phase_rad": 0.0,
+                  "phase_step_rad": [
+                    0.0
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "readout",
+              "line": 1,
+              "start_cycles": 31,
+              "duration_cycles": 16,
+              "iteration": [
+                null
+              ],
+              "segment": 1,
+              "segment_step": [
+                1
+              ],
+              "waveform": 1,
+              "tones": [
+                {
+                  "frequency_hz": 6769000000.0,
+                  "phase_rad": 0.0,
+                  "phase_step_rad": [
+                    0.0
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "call",
+              "start_cycles": 47,
+              "duration_cycles": 1,
+              "iteration": [
+                null
+              ],
+              "segment": 1,
+              "segment_step": [
+                1
+              ],
+              "link": 0,
+              "function": "wait_cycles__1",
+              "measurements": [
+                9
+              ],
+              "operands": [
+                {
+                  "readout": 9
+                }
+              ]
+            },
+            {
+              "kind": "answer",
+              "start_cycles": 58,
+              "duration_cycles": 0,
+              "iteration": [
+                null
+              ],
+              "segment": 1,
+              "segment_step": [
+                1
+              ],
+              "link": 0,
+              "function": "wait_cycles__1",
+              "wait": "bounded"
+            },
+            {
+              "kind": "wait",
+              "line": 0,
+              "tone_slot": 1,
+              "qudits": [
+                1
+              ],
+              "start_cycles": 63,
+              "duration_cycles": 4,
+              "iteration": [
+                null
+              ],
+              "segment": 1,
+              "segment_step": [
+                1
+              ],
+              "length": {
+                "op": "to_int",
+                "type": "float",
+                "of": [
+                  {
+                    "op": "add",
+                    "type": "float",
+                    "of": [
+                      {
+                        "answer": 11,
+                        "result": 0
+                      },
+                      {
+                        "const": 0.5
+                      }
+                    ]
+                  }
+                ]
+              },
+              "min_cycles": 4,
+              "max_cycles": 40
+            },
+            {
+              "kind": "play",
+              "line": 0,
+              "tone_slot": 1,
+              "qudits": [
+                1
+              ],
+              "start_cycles": 67,
+              "duration_cycles": 16,
+              "iteration": [
+                null
+              ],
+              "segment": 2,
+              "segment_step": [
+                1
+              ],
+              "waveform": 0,
+              "tones": [
+                {
+                  "frequency_hz": 3993948484.9568615,
+                  "phase_rad": 0.0,
+                  "phase_step_rad": [
+                    0.0
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "sync",
+              "start_cycles": 83,
+              "duration_cycles": 0,
+              "iteration": [
+                null
+              ],
+              "segment": 2,
+              "segment_step": [
+                1
+              ],
+              "lines": [
+                0
+              ]
+            }
+          ]
+        }
+      ],
+      "segments": [
+        {
+          "index": 0,
+          "opened_by": "start",
+          "line": -1,
+          "start_cycles": 0,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 0
+        },
+        {
+          "index": 1,
+          "opened_by": "wait",
+          "line": 0,
+          "start_cycles": 31,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 36
+        },
+        {
+          "index": 2,
+          "opened_by": "wait",
+          "line": 0,
+          "start_cycles": 67,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 72
+        },
+        {
+          "index": 3,
+          "opened_by": "wait",
+          "line": 0,
+          "start_cycles": 103,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 108
+        },
+        {
+          "index": 4,
+          "opened_by": "wait",
+          "line": 0,
+          "start_cycles": 139,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 144
+        }
+      ],
+      "calls": [
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [],
+          "submit_cycles": 16,
+          "submit_duration_cycles": 1,
+          "due_cycles": 27,
+          "taken_cycles": 27,
+          "first_use_cycles": 27,
+          "deadline_cycles": null,
+          "segment": 0,
+          "link_name": null,
+          "exposed_cycles": 0
+        },
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [
+            0
+          ],
+          "submit_cycles": 47,
+          "submit_duration_cycles": 1,
+          "due_cycles": 58,
+          "taken_cycles": 58,
+          "first_use_cycles": 63,
+          "deadline_cycles": null,
+          "segment": 1,
+          "link_name": null,
+          "exposed_cycles": 0
+        },
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [
+            1
+          ],
+          "submit_cycles": 83,
+          "submit_duration_cycles": 1,
+          "due_cycles": 94,
+          "taken_cycles": 94,
+          "first_use_cycles": 99,
+          "deadline_cycles": null,
+          "segment": 2,
+          "link_name": null,
+          "exposed_cycles": 0
+        },
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [
+            2
+          ],
+          "submit_cycles": 119,
+          "submit_duration_cycles": 1,
+          "due_cycles": 130,
+          "taken_cycles": 130,
+          "first_use_cycles": 135,
+          "deadline_cycles": null,
+          "segment": 3,
+          "link_name": null,
+          "exposed_cycles": 0
+        }
+      ],
+      "links": {
+        "0": {
+          "send_ns": 0.0,
+          "bandwidth_bytes_per_ns": 0.0,
+          "answer_delay_ns": 0.0,
+          "slots": 64,
+          "slot_bytes": 1024,
+          "name": null
+        }
+      },
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "name": "wait_cycles__1",
+            "dispatch_key": 1213377823,
+            "random": null,
+            "link": 0,
+            "link_name": null,
+            "schema": {
+              "args": [
+                {
+                  "type_id": 48,
+                  "size_bytes": 1,
+                  "num_elements": 1
+                }
+              ],
+              "results": [
+                {
+                  "type_id": 20,
+                  "size_bytes": 8,
+                  "num_elements": 1
+                }
+              ]
+            },
+            "argument_types": [
+              "bits:1"
+            ],
+            "result_types": [
+              "f64"
+            ],
+            "latency_ns": {
+              "min": 0.0,
+              "nominal": 5.0,
+              "max": 5.0
+            },
+            "latency_mode": "bounded",
+            "timeout_ns": null,
+            "deadline_ns": null,
+            "submit": "eager",
+            "request_bytes": 25,
+            "answer_bytes": 32,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ]
+      },
+      "controller": {
+        "clock_ghz": null,
+        "cycles_per_timestep": 1,
+        "instruction_cycles": 1,
+        "min_idle_cycles": 0,
+        "sample_rate_ghz": null,
+        "waveform_memory_samples": null,
+        "max_frequencies_per_line": null,
+        "detectors": {},
+        "detector_recovery_cycles": 0,
+        "feedback_latency_cycles": 0,
+        "max_pulses": null,
+        "max_fine_delay_ns": 0.0,
+        "alignment_tolerance_cycles": 0,
+        "supports_timeouts": true,
+        "drive_lines": [
+          {
+            "qudits": [
+              0,
+              1
+            ],
+            "max_concurrent_tones": 2
+          }
+        ],
+        "readout_lines": [
+          0
+        ],
+        "peer_latency_cycles": 0,
+        "clock_skew_cycles": 0,
+        "supports": null,
+        "backend": null,
+        "model": null,
+        "version": null,
+        "processors": []
+      },
+      "programs": {},
+      "bindings": {}
+    },
+    "flat": {
+      "format": "cudaq-pulse.controller/1",
+      "quantum_system": "transmon_surface17",
+      "clock_ghz": 2.0,
+      "schedule": "alap",
+      "sample_rate_ghz": null,
+      "qudits": [
+        0,
+        1
+      ],
+      "lines": [
+        {
+          "line": 0,
+          "role": "drive",
+          "qudit": 0,
+          "qudits": [
+            0,
+            1
+          ],
+          "max_concurrent_tones": 2,
+          "native_frequency_hz": 3884968867.2938495
+        },
+        {
+          "line": 1,
+          "role": "drive",
+          "qudit": 1,
+          "qudits": [
+            0,
+            1
+          ],
+          "max_concurrent_tones": 2,
+          "native_frequency_hz": 3993948484.9568615
+        },
+        {
+          "line": 2,
+          "role": "readout",
+          "qudit": 0,
+          "native_frequency_hz": 6769000000.0
+        }
+      ],
+      "events": [
+        {
+          "index": 0,
+          "kind": "drive",
+          "line": 0,
+          "qudit": 0,
+          "tone_slot": 0,
+          "start_cycles": 11,
+          "duration_cycles": 16,
+          "end_cycles": 27,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 1,
+          "kind": "readout",
+          "line": 2,
+          "qudit": 0,
+          "start_cycles": 0,
+          "duration_cycles": 16,
+          "end_cycles": 16,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.125,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.125,
+            "im": 0.0
+          },
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 2,
+          "kind": "submit",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 16,
+          "duration_cycles": 1,
+          "end_cycles": 17,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "measurements": [
+            1
+          ],
+          "operands": [
+            {
+              "readout": 1
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "kind": "answer",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 27,
+          "duration_cycles": 0,
+          "end_cycles": 27,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "wait": "bounded",
+          "timeout_ns": null
+        },
+        {
+          "index": 4,
+          "kind": "wait",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 27,
+          "duration_cycles": 4,
+          "end_cycles": 31,
+          "iteration": [],
+          "segment": 0,
+          "conditions": [],
+          "length": {
+            "op": "to_int",
+            "type": "float",
+            "of": [
+              {
+                "op": "add",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 3,
+                    "result": 0
+                  },
+                  {
+                    "const": 0.5
+                  }
+                ]
+              }
+            ]
+          },
+          "min_cycles": 4,
+          "max_cycles": 40
+        },
+        {
+          "index": 5,
+          "kind": "drive",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 31,
+          "duration_cycles": 16,
+          "end_cycles": 47,
+          "iteration": [],
+          "segment": 1,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3993948484.9568615,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 6,
+          "kind": "sync",
+          "line": null,
+          "qudit": null,
+          "start_cycles": 47,
+          "duration_cycles": 0,
+          "end_cycles": 47,
+          "iteration": [],
+          "segment": 1,
+          "conditions": [],
+          "lines": [
+            0,
+            1
+          ]
+        },
+        {
+          "index": 7,
+          "kind": "drive",
+          "line": 0,
+          "qudit": 0,
+          "tone_slot": 0,
+          "start_cycles": 47,
+          "duration_cycles": 16,
+          "end_cycles": 63,
+          "iteration": [
+            0
+          ],
+          "segment": 1,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 8,
+          "kind": "readout",
+          "line": 2,
+          "qudit": 0,
+          "start_cycles": 31,
+          "duration_cycles": 16,
+          "end_cycles": 47,
+          "iteration": [
+            0
+          ],
+          "segment": 1,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.125,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.125,
+            "im": 0.0
+          },
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 9,
+          "kind": "submit",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 47,
+          "duration_cycles": 1,
+          "end_cycles": 48,
+          "iteration": [
+            0
+          ],
+          "segment": 1,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "measurements": [
+            8
+          ],
+          "operands": [
+            {
+              "readout": 8
+            }
+          ]
+        },
+        {
+          "index": 10,
+          "kind": "answer",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 58,
+          "duration_cycles": 0,
+          "end_cycles": 58,
+          "iteration": [
+            0
+          ],
+          "segment": 1,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "wait": "bounded",
+          "timeout_ns": null
+        },
+        {
+          "index": 11,
+          "kind": "wait",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 63,
+          "duration_cycles": 4,
+          "end_cycles": 67,
+          "iteration": [
+            0
+          ],
+          "segment": 1,
+          "conditions": [],
+          "length": {
+            "op": "to_int",
+            "type": "float",
+            "of": [
+              {
+                "op": "add",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 10,
+                    "result": 0
+                  },
+                  {
+                    "const": 0.5
+                  }
+                ]
+              }
+            ]
+          },
+          "min_cycles": 4,
+          "max_cycles": 40
+        },
+        {
+          "index": 12,
+          "kind": "drive",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 67,
+          "duration_cycles": 16,
+          "end_cycles": 83,
+          "iteration": [
+            0
+          ],
+          "segment": 2,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3993948484.9568615,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 13,
+          "kind": "sync",
+          "line": null,
+          "qudit": null,
+          "start_cycles": 83,
+          "duration_cycles": 0,
+          "end_cycles": 83,
+          "iteration": [
+            0
+          ],
+          "segment": 2,
+          "conditions": [],
+          "lines": [
+            0,
+            1
+          ]
+        },
+        {
+          "index": 14,
+          "kind": "drive",
+          "line": 0,
+          "qudit": 0,
+          "tone_slot": 0,
+          "start_cycles": 83,
+          "duration_cycles": 16,
+          "end_cycles": 99,
+          "iteration": [
+            1
+          ],
+          "segment": 2,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 15,
+          "kind": "readout",
+          "line": 2,
+          "qudit": 0,
+          "start_cycles": 67,
+          "duration_cycles": 16,
+          "end_cycles": 83,
+          "iteration": [
+            1
+          ],
+          "segment": 2,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.125,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.125,
+            "im": 0.0
+          },
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 16,
+          "kind": "submit",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 83,
+          "duration_cycles": 1,
+          "end_cycles": 84,
+          "iteration": [
+            1
+          ],
+          "segment": 2,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "measurements": [
+            15
+          ],
+          "operands": [
+            {
+              "readout": 15
+            }
+          ]
+        },
+        {
+          "index": 17,
+          "kind": "answer",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 94,
+          "duration_cycles": 0,
+          "end_cycles": 94,
+          "iteration": [
+            1
+          ],
+          "segment": 2,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "wait": "bounded",
+          "timeout_ns": null
+        },
+        {
+          "index": 18,
+          "kind": "wait",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 99,
+          "duration_cycles": 4,
+          "end_cycles": 103,
+          "iteration": [
+            1
+          ],
+          "segment": 2,
+          "conditions": [],
+          "length": {
+            "op": "to_int",
+            "type": "float",
+            "of": [
+              {
+                "op": "add",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 17,
+                    "result": 0
+                  },
+                  {
+                    "const": 0.5
+                  }
+                ]
+              }
+            ]
+          },
+          "min_cycles": 4,
+          "max_cycles": 40
+        },
+        {
+          "index": 19,
+          "kind": "drive",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 103,
+          "duration_cycles": 16,
+          "end_cycles": 119,
+          "iteration": [
+            1
+          ],
+          "segment": 3,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3993948484.9568615,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 20,
+          "kind": "sync",
+          "line": null,
+          "qudit": null,
+          "start_cycles": 119,
+          "duration_cycles": 0,
+          "end_cycles": 119,
+          "iteration": [
+            1
+          ],
+          "segment": 3,
+          "conditions": [],
+          "lines": [
+            0,
+            1
+          ]
+        },
+        {
+          "index": 21,
+          "kind": "drive",
+          "line": 0,
+          "qudit": 0,
+          "tone_slot": 0,
+          "start_cycles": 119,
+          "duration_cycles": 16,
+          "end_cycles": 135,
+          "iteration": [
+            2
+          ],
+          "segment": 3,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3884968867.2938495,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 22,
+          "kind": "readout",
+          "line": 2,
+          "qudit": 0,
+          "start_cycles": 103,
+          "duration_cycles": 16,
+          "end_cycles": 119,
+          "iteration": [
+            2
+          ],
+          "segment": 3,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.125,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.125,
+            "im": 0.0
+          },
+          "frequency_hz": 6769000000.0,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 23,
+          "kind": "submit",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 119,
+          "duration_cycles": 1,
+          "end_cycles": 120,
+          "iteration": [
+            2
+          ],
+          "segment": 3,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "measurements": [
+            22
+          ],
+          "operands": [
+            {
+              "readout": 22
+            }
+          ]
+        },
+        {
+          "index": 24,
+          "kind": "answer",
+          "line": 0,
+          "qudit": -1,
+          "start_cycles": 130,
+          "duration_cycles": 0,
+          "end_cycles": 130,
+          "iteration": [
+            2
+          ],
+          "segment": 3,
+          "conditions": [],
+          "link": 0,
+          "function": "wait_cycles__1",
+          "wait": "bounded",
+          "timeout_ns": null
+        },
+        {
+          "index": 25,
+          "kind": "wait",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 135,
+          "duration_cycles": 4,
+          "end_cycles": 139,
+          "iteration": [
+            2
+          ],
+          "segment": 3,
+          "conditions": [],
+          "length": {
+            "op": "to_int",
+            "type": "float",
+            "of": [
+              {
+                "op": "add",
+                "type": "float",
+                "of": [
+                  {
+                    "answer": 24,
+                    "result": 0
+                  },
+                  {
+                    "const": 0.5
+                  }
+                ]
+              }
+            ]
+          },
+          "min_cycles": 4,
+          "max_cycles": 40
+        },
+        {
+          "index": 26,
+          "kind": "drive",
+          "line": 1,
+          "qudit": 1,
+          "tone_slot": 1,
+          "start_cycles": 139,
+          "duration_cycles": 16,
+          "end_cycles": 155,
+          "iteration": [
+            2
+          ],
+          "segment": 4,
+          "conditions": [],
+          "waveform": {
+            "shape": "square",
+            "params": {
+              "duration": 16.0,
+              "amplitude": 0.25,
+              "amplitude_imag": 0.0
+            }
+          },
+          "amplitude": {
+            "re": 0.25,
+            "im": 0.0
+          },
+          "frequency_hz": 3993948484.9568615,
+          "phase_rad": 0.0
+        },
+        {
+          "index": 27,
+          "kind": "sync",
+          "line": null,
+          "qudit": null,
+          "start_cycles": 155,
+          "duration_cycles": 0,
+          "end_cycles": 155,
+          "iteration": [
+            2
+          ],
+          "segment": 4,
+          "conditions": [],
+          "lines": [
+            0,
+            1
+          ]
+        }
+      ],
+      "segments": [
+        {
+          "index": 0,
+          "opened_by": "start",
+          "line": -1,
+          "start_cycles": 0,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 0
+        },
+        {
+          "index": 1,
+          "opened_by": "wait",
+          "line": 1,
+          "start_cycles": 31,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 36
+        },
+        {
+          "index": 2,
+          "opened_by": "wait",
+          "line": 1,
+          "start_cycles": 67,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 72
+        },
+        {
+          "index": 3,
+          "opened_by": "wait",
+          "line": 1,
+          "start_cycles": 103,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 108
+        },
+        {
+          "index": 4,
+          "opened_by": "wait",
+          "line": 1,
+          "start_cycles": 139,
+          "min_shift_cycles": 0,
+          "max_shift_cycles": 144
+        }
+      ],
+      "calls": [
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [],
+          "submit_cycles": 16,
+          "submit_duration_cycles": 1,
+          "due_cycles": 27,
+          "taken_cycles": 27,
+          "first_use_cycles": 27,
+          "deadline_cycles": null,
+          "segment": 0,
+          "link_name": null,
+          "exposed_cycles": 0
+        },
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [
+            0
+          ],
+          "submit_cycles": 47,
+          "submit_duration_cycles": 1,
+          "due_cycles": 58,
+          "taken_cycles": 58,
+          "first_use_cycles": 63,
+          "deadline_cycles": null,
+          "segment": 1,
+          "link_name": null,
+          "exposed_cycles": 0
+        },
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [
+            1
+          ],
+          "submit_cycles": 83,
+          "submit_duration_cycles": 1,
+          "due_cycles": 94,
+          "taken_cycles": 94,
+          "first_use_cycles": 99,
+          "deadline_cycles": null,
+          "segment": 2,
+          "link_name": null,
+          "exposed_cycles": 0
+        },
+        {
+          "function": "wait_cycles__1",
+          "link": 0,
+          "iteration": [
+            2
+          ],
+          "submit_cycles": 119,
+          "submit_duration_cycles": 1,
+          "due_cycles": 130,
+          "taken_cycles": 130,
+          "first_use_cycles": 135,
+          "deadline_cycles": null,
+          "segment": 3,
+          "link_name": null,
+          "exposed_cycles": 0
+        }
+      ],
+      "links": {
+        "0": {
+          "fixed_ns": 0.0,
+          "bytes_per_ns": 0.0,
+          "feedback_ns": 0.0,
+          "slots": 64,
+          "slot_bytes": 1024,
+          "name": null
+        }
+      },
+      "manifest": {
+        "format": "cudaq-pulse.call-manifest/1",
+        "functions": [
+          {
+            "name": "wait_cycles__1",
+            "dispatch_key": 1213377823,
+            "random": null,
+            "link": 0,
+            "link_name": null,
+            "schema": {
+              "args": [
+                {
+                  "type_id": 48,
+                  "size_bytes": 1,
+                  "num_elements": 1
+                }
+              ],
+              "results": [
+                {
+                  "type_id": 20,
+                  "size_bytes": 8,
+                  "num_elements": 1
+                }
+              ]
+            },
+            "argument_types": [
+              "bits:1"
+            ],
+            "result_types": [
+              "f64"
+            ],
+            "latency_ns": {
+              "min": 0.0,
+              "nominal": 5.0,
+              "max": 5.0
+            },
+            "latency_mode": "bounded",
+            "timeout_ns": null,
+            "deadline_ns": null,
+            "submit": "eager",
+            "request_bytes": 25,
+            "answer_bytes": 32,
+            "slot_bytes": 1024,
+            "slots": 64
+          }
+        ]
+      },
+      "limits": {
+        "clock_ghz": null,
+        "cycles_per_timestep": 1,
+        "instruction_cycles": 1,
+        "min_idle_cycles": 0,
+        "sample_rate_ghz": null,
+        "waveform_memory_samples": null,
+        "max_frequencies_per_line": null,
+        "detectors": {},
+        "detector_recovery_cycles": 0,
+        "feedback_latency_cycles": 0,
+        "max_pulses": null,
+        "max_fine_delay_ns": 0.0,
+        "alignment_tolerance_cycles": 0,
+        "supports_timeouts": true,
+        "drive_lines": [
+          {
+            "qudits": [
+              0,
+              1
+            ],
+            "max_concurrent_tones": 2
+          }
+        ],
+        "readout_lines": [
+          0
+        ],
+        "peer_latency_cycles": 0,
+        "clock_skew_cycles": 0,
+        "supports": null,
+        "backend": null,
+        "model": null,
+        "version": null
+      }
+    }
+  }
+}

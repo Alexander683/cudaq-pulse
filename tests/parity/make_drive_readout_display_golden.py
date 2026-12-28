@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.quantum_systems import Amplifier
+from cudaq_pulse.quantum_systems import Amplifier, Offset
 
 
 def fixture(name, frequency, drive, readout):
@@ -26,8 +26,14 @@ def fixture(name, frequency, drive, readout):
         ],
     }
     qudit = pulse.QuantumSystem.from_dict(data).physical_qudits[0]
+    receiver = qudit.readout
+    frequency = readout.get("frequency_hz")
+    if isinstance(frequency, dict):
+        assert receiver.frequency_hz == Offset(frequency["offset_hz"])
+    else:
+        assert receiver.frequency_hz == frequency
     amplifiers = []
-    for amplifier in qudit.readout.amplifiers:
+    for amplifier in receiver.amplifiers:
         gain_db = float(amplifier.gain_db)
         noise_temperature_k = float(amplifier.noise_temperature_k)
         amplifiers.append(
@@ -37,16 +43,36 @@ def fixture(name, frequency, drive, readout):
                 "text": str(Amplifier(gain_db=gain_db, noise_temperature_k=noise_temperature_k)),
             }
         )
+    properties = {}
+    for field in (
+        "dispersive_shift_hz",
+        "linewidth_hz",
+        "efficiency",
+        "depletion_ns",
+        "delay_ns",
+        "phase_rad",
+        "loss_db",
+        "photons_at_unit_amplitude",
+    ):
+        value = getattr(receiver, field)
+        properties[field] = None if value is None else float(value)
+    properties["confusion"] = receiver.confusion
     return {
         "case": name,
         "system": data,
         "drive": str(qudit.drive),
-        "readout": str(qudit.readout),
+        "readout": str(receiver),
+        "properties": properties,
+        "replacement": str(
+            receiver.replace(delay_ns=42.5, confusion=[[0.9, 0.1], [0.2, 0.8], [0.3, 0.7]])
+        ),
         "amplifiers": amplifiers,
     }
 
 
-def run():
+def display_fixture():
+    system = pulse.QuantumSystem.load(Path(__file__).with_name("systems") / "neutral-atom.json")
+    assert system.physical_qudits[0].readout.frequency_hz is None
     cases = [
         fixture("defaults", 5e9, {"kind": "drive"}, {}),
         fixture(
@@ -88,8 +114,12 @@ def run():
             },
         ),
     ]
+    return cases
+
+
+def run():
     Path(__file__).with_name("drive_readout_display.json").write_text(
-        json.dumps(cases, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 

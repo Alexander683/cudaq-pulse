@@ -9,8 +9,8 @@ use super::{Buffer, Module, c_string, check_status, string_pointers};
 use crate::{
     Error, Target,
     controller::{
-        MinimumPulseLimit, acquisition::AcquisitionTiming, check_pulse_lengths,
-        minimum_pulse_events,
+        MinimumPulseLimit, WaveformMemoryScope, acquisition::AcquisitionTiming,
+        check_pulse_lengths, minimum_pulse_events,
     },
 };
 
@@ -22,21 +22,34 @@ use drive::{ControllerFrequencyOffset, ControllerSlew, diagnostic_line};
 /// Limits of a controller, in program cycles unless otherwise specified.
 #[derive(Clone, Copy, Debug)]
 pub struct ControllerLimits<'a> {
+    /// The permitted start-to-start distance for consecutive pulses on a line
+    /// when their separation is below `gap_cycles`.
     pub issue_cycles: i64,
+    /// Minimum start-to-start distance outside the exact `issue_cycles` case.
     pub gap_cycles: i64,
     /// Ratio of controller waveform samples to program cycles.
     pub samples_per_cycle: [i64; 2],
+    /// Waveform memory allocation unit in samples.
     pub sample_granule: i64,
+    /// Maximum stored waveform samples per memory bank. `None` leaves it unbounded.
     pub waveform_samples: Option<i64>,
+    /// Maximum distinct tone frequencies on each line, if limited.
     pub max_frequencies_per_line: Option<i64>,
+    /// Maximum scheduled pulse occurrences, counting loop repetitions, if limited.
     pub max_events: Option<i64>,
     /// Maximum envelope magnitude on a drive or readout line.
     pub max_amplitude: Option<f64>,
+    /// Minimum recovery time between acquisition windows on the same detector.
     pub detector_recovery_cycles: i64,
+    /// Delay from the end of a readout or acquisition window to a dependent pulse.
     pub feedback_latency_cycles: i64,
+    /// Whether all lines draw from a single waveform memory bank.
     pub shared_waveform_memory: bool,
+    /// Whether one stored waveform shape can be reused at different amplitudes.
     pub supports_scaling: bool,
+    /// Whether the controller synthesizes constant holds without waveform memory.
     pub synthesizes_hold: bool,
+    /// Whether the controller can stop waiting for a classical answer at a timeout.
     pub supports_answer_timeouts: bool,
     /// Resolve mixed loop periods before reporting results.
     pub resolve: bool,
@@ -44,7 +57,9 @@ pub struct ControllerLimits<'a> {
     pub detectors: &'a [(i64, i64)],
     /// Physical carrier and extra detector latency pairs.
     pub detector_delays: &'a [(i64, i64)],
+    /// Names of waveform shapes that the controller can synthesize without storage.
     pub synthesized_shapes: &'a [&'a str],
+    /// Functions whose answer waits are treated as having timeouts.
     pub timeout_functions: &'a [&'a str],
 }
 
@@ -74,11 +89,31 @@ impl Default for ControllerLimits<'_> {
     }
 }
 
+impl ControllerLimits<'_> {
+    /// Which lines share the configured waveform memory limit.
+    pub const fn waveform_memory_scope(&self) -> WaveformMemoryScope {
+        if self.shared_waveform_memory {
+            WaveformMemoryScope::Shared
+        } else {
+            WaveformMemoryScope::PerLine
+        }
+    }
+
+    /// Apply a typed waveform memory scope to these controller limits.
+    pub fn with_waveform_memory_scope(mut self, scope: WaveformMemoryScope) -> Self {
+        self.shared_waveform_memory = scope == WaveformMemoryScope::Shared;
+        self
+    }
+}
+
 /// Diagnostics from checking a scheduled program against a controller.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ControllerLimitReport {
+    /// Limits that the schedule is known to exceed.
     pub violations: Vec<String>,
+    /// Limits whose outcome depends on unresolved schedule values.
     pub unresolved: Vec<String>,
+    /// Whether a loop with different line periods requires a summarizing walk.
     pub needs_summary: bool,
 }
 
@@ -142,13 +177,17 @@ impl TargetControllerLimits {
                     || max_frequencies_per_line.is_some()
                     || max_amplitude.is_some()
                 {
-                    ratio(&row["sample_rate"]).map(|samples_per_cycle| ControllerLimits {
-                        samples_per_cycle,
-                        waveform_samples,
-                        max_frequencies_per_line,
-                        max_amplitude,
-                        shared_waveform_memory: limits["waveform_memory"] == "shared",
-                        ..ControllerLimits::default()
+                    ratio(&row["sample_rate"]).map(|samples_per_cycle| {
+                        let scope = WaveformMemoryScope::from_value(&limits["waveform_memory"])
+                            .unwrap_or_default();
+                        ControllerLimits {
+                            samples_per_cycle,
+                            waveform_samples,
+                            max_frequencies_per_line,
+                            max_amplitude,
+                            ..ControllerLimits::default()
+                        }
+                        .with_waveform_memory_scope(scope)
                     })
                 } else {
                     None
@@ -412,7 +451,8 @@ impl Module {
             .collect::<Result<Vec<_>, _>>()?;
         let shapes = string_pointers(&shapes);
         let timeouts = string_pointers(&timeouts);
-        let shared = u32::from(limits.shared_waveform_memory) * sys::CQP_LIMIT_SHARED_MEMORY;
+        let shared = u32::from(limits.waveform_memory_scope() == WaveformMemoryScope::Shared)
+            * sys::CQP_LIMIT_SHARED_MEMORY;
         let scaling = u32::from(!limits.supports_scaling) * sys::CQP_LIMIT_NO_SCALING;
         let hold = u32::from(limits.synthesizes_hold) * sys::CQP_LIMIT_SYNTHESIZES_HOLD;
         let timeout =

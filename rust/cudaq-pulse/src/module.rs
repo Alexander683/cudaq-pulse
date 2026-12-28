@@ -8,24 +8,34 @@ use std::{
 
 use cudaq_pulse_sys as sys;
 
-use crate::{Error, ErrorKind, Target, check_abi};
+use crate::{Error, ErrorKind, Target, TimingProblem, check_abi};
 
+mod classical_report;
 mod control;
 mod detail;
 mod limits;
+mod lines;
 mod load;
 mod readout;
 mod schedule;
 mod sites;
 mod timing;
+mod window;
 
 pub(crate) use control::ControlAttributes;
-pub use detail::{Acquisition, Detail, DetailLine, Pulse, PulseKind};
+pub use detail::{
+    Acquisition, Detail, DetailCondition, DetailEvent, DetailExpression, DetailLine, DetailWait,
+    Pulse, PulseKind, ToneChange,
+};
 pub(crate) use limits::TargetControllerLimits;
 pub use limits::{ControllerLimitReport, ControllerLimits};
+pub(crate) use lines::AllocatedLine;
 pub use load::{LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, ReadOptions};
 pub use readout::{ClassicalCallTiming, ClassicalIqCall, IqInputSource, ReadoutSignal};
-pub use schedule::{Event, EventDefinition, EventKind, EventLayout, EventTable, ScheduleOptions};
+pub use schedule::{
+    Event, EventDefinition, EventKind, EventLayout, EventTable, ReadoutResultWait, ResultWaitLine,
+    ScheduleOptions,
+};
 pub use sites::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use timing::{
     AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,
@@ -82,6 +92,66 @@ impl NativeError {
     /// The versioned native diagnostic code, when the library recognizes it.
     pub fn error_code(&self) -> Option<crate::ErrorCode> {
         crate::ErrorCode::try_from(self.code).ok()
+    }
+
+    pub(crate) fn declared_duration_diagnostic(&self) -> Option<(&str, TimingProblem<'_>)> {
+        Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
+    }
+
+    fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
+        let (message, fix) = diagnostic.split_once("; ")?;
+        let (kernel, reason) = message.strip_prefix("kernel '")?.split_once("' ")?;
+        // Controller max_program_duration uses a different diagnostic and code.
+        let declared_budget = reason.starts_with("has max_duration_cycles=")
+            || (reason.starts_with("takes ") && reason.contains("max_duration_cycles="));
+        declared_budget.then_some((kernel, TimingProblem { message, fix }))
+    }
+
+    pub(crate) fn scheduling_error_code(&self) -> Option<crate::ErrorCode> {
+        const RESOURCE_CONSTRAINED_BLOCK: &str = "resource-constrained scheduling (rcp, alap_rcp) does not support kernels with \
+             their own schedule yet; drop schedule= from the called kernels, or flatten them \
+             with flatten_schedules=True";
+        let diagnostic = self.single_diagnostic("pulse scheduling failed")?;
+        if Self::declared_duration_details(diagnostic).is_some() {
+            Some(crate::ErrorCode::Timing)
+        } else if diagnostic == RESOURCE_CONSTRAINED_BLOCK {
+            Some(crate::ErrorCode::ScheduleBlock)
+        } else if Self::is_link_slot_refusal(diagnostic) {
+            Some(crate::ErrorCode::ControlSystem)
+        } else {
+            None
+        }
+    }
+
+    fn classical_check_exceeds_link_slot(&self) -> bool {
+        self.single_diagnostic("MLIR pass pipeline failed")
+            .is_some_and(Self::is_link_slot_refusal)
+    }
+
+    fn is_link_slot_refusal(diagnostic: &str) -> bool {
+        let Some((bytes, limit)) = diagnostic
+            .strip_prefix("a request of '")
+            .or_else(|| diagnostic.strip_prefix("an answer of '"))
+            .and_then(|call| call.split_once("' takes "))
+            .and_then(|(_, detail)| detail.split_once(" bytes, but a slot of link "))
+        else {
+            return false;
+        };
+        let Some((link, capacity)) = limit.split_once(" holds ") else {
+            return false;
+        };
+        [bytes, link, capacity]
+            .iter()
+            .all(|value| value.parse::<i64>().is_ok())
+    }
+
+    fn single_diagnostic(&self, heading: &str) -> Option<&str> {
+        let mut lines = self.message.as_deref()?.lines();
+        if lines.next()? != heading {
+            return None;
+        }
+        let (_, diagnostic) = lines.next()?.strip_prefix("  loc(")?.split_once("): ")?;
+        (!lines.any(|line| line.starts_with("  loc("))).then_some(diagnostic)
     }
 }
 
@@ -145,6 +215,7 @@ fn string_pointers(strings: &[CString]) -> Vec<*const c_char> {
 /// One argument of a packed program.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PackedParameter<'a> {
+    /// Argument name in the packed program.
     pub name: &'a str,
     /// The native type spelling, such as `f64` or `i64`.
     pub ty: &'a str,
@@ -153,19 +224,27 @@ pub struct PackedParameter<'a> {
 /// Inputs carried alongside the packed stream.
 #[derive(Clone, Copy, Debug)]
 pub struct BuildInputs<'a> {
+    /// Major version of the packed instruction schema.
     pub schema_major: u32,
+    /// Minor version of the packed instruction schema.
     pub schema_minor: u32,
+    /// Program clock rate in gigahertz.
     pub clock_ghz: f64,
+    /// Span of physical carrier IDs required by the program.
     pub qudit_count: i64,
     /// Qudit transition frequencies in Hz, indexed by physical carrier ID.
     pub qudit_frequencies_hz: &'a [f64],
     /// Optional readout frequencies in Hz, indexed by physical carrier ID.
     pub readout_frequencies_hz: Option<&'a [f64]>,
+    /// The program's declared value arguments, in packed argument order.
     pub parameters: &'a [PackedParameter<'a>],
     /// An absent name uses the native default `main`.
     pub name: Option<&'a str>,
+    /// Number of runtime carrier slots declared by the packed program.
     pub slot_count: i64,
+    /// Whether packed operations may call named calibration definitions.
     pub allow_definition_calls: bool,
+    /// Packed IDs of lines and tones passed to the operation where tracing failed.
     pub lost_lines: &'a [i64],
 }
 
@@ -312,10 +391,25 @@ impl Drop for Context {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[doc = include_str!("python_links/IrLevel.md")]
 pub enum IrLevel {
+    /// The Pulse dialect, with schedule timing when available.
     Pulse,
+    /// Quantum operators for the Hamiltonian and dissipators.
     Qop,
+    /// cuDensityMat operators and time evolution.
     Cudm,
+    /// The LLVM dialect for native code generation.
     Llvm,
+}
+
+impl fmt::Display for IrLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pulse => "pulse",
+            Self::Qop => "qop",
+            Self::Cudm => "cudm",
+            Self::Llvm => "llvm",
+        })
+    }
 }
 
 impl IrLevel {
@@ -432,13 +526,23 @@ impl Module {
 
     /// Write the scheduled module as canonical controller /2 bytes.
     pub fn export_v2(&self, options: &crate::export::ExportOptions<'_>) -> Result<Vec<u8>, Error> {
-        self.export_with_schedule(options, options.schedule.as_str())
+        self.export_with_schedule(options, options.schedule.as_str(), None)
+    }
+
+    /// Write controller /2 with the symbolic provenance of a specialization.
+    pub fn export_v2_with_role(
+        &self,
+        options: &crate::export::ExportOptions<'_>,
+        role: &crate::export::ExportRole<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        self.export_with_schedule(options, options.schedule.as_str(), Some(role))
     }
 
     pub(crate) fn export_with_schedule(
         &self,
         options: &crate::export::ExportOptions<'_>,
         schedule: &str,
+        role: Option<&crate::export::ExportRole<'_>>,
     ) -> Result<Vec<u8>, Error> {
         use crate::export::metadata;
         metadata::qualify(options)?;
@@ -458,17 +562,34 @@ impl Module {
         } else {
             ptr::null_mut()
         };
-        // SAFETY: The borrowed module and all the input slices and strings
-        // outlive the call. The native function initializes the output guard.
-        check_status(unsafe {
-            sys::cqp_export_controller_v2(self.raw.as_ptr(), &native, &mut out.0, place_out)
-        })?;
+        if let Some(role) = role {
+            Self::with_export_role(role, |role| {
+                // SAFETY: Both modules, role inputs and output buffers
+                // remain live through the native call.
+                check_status(unsafe {
+                    sys::cqp_export_controller_v2_with_role(
+                        self.raw.as_ptr(),
+                        &native,
+                        role,
+                        &mut out.0,
+                        place_out,
+                    )
+                })
+            })?;
+        } else {
+            // SAFETY: The borrowed module and all the input slices and strings
+            // outlive the call. The native function initializes the output guard.
+            check_status(unsafe {
+                sys::cqp_export_controller_v2(self.raw.as_ptr(), &native, &mut out.0, place_out)
+            })?;
+        }
         let places = places
             .bytes()?
             .chunks_exact(8)
             .map(|value| i64::from_ne_bytes(value.try_into().expect("native line place width")))
             .collect::<Vec<_>>();
-        metadata::finish(options, out.bytes()?, &places)
+        let write_frequencies = role.is_none_or(|role| role.slot_carriers.is_empty());
+        metadata::finish(options, out.bytes()?, &places, write_frequencies)
     }
 
     /// Write every event occurrence as canonical controller /1 bytes.
@@ -499,6 +620,16 @@ impl Module {
         crate::export::metadata::finish_emulator(options, out.bytes()?)
     }
 
+    pub(crate) fn classical_metadata(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Buffer(sys::cqp_buffer {
+            data: ptr::null_mut(),
+            size: 0,
+        });
+        // SAFETY: The module is live and the output buffer is initialized by the call.
+        check_status(unsafe { sys::cqp_module_classical_metadata(self.raw.as_ptr(), &mut out.0) })?;
+        Ok(out.bytes()?.to_vec())
+    }
+
     /// Write controller /1 with the symbolic provenance of a specialization.
     pub fn export_v1_with_role(
         &self,
@@ -526,7 +657,19 @@ impl Module {
             size: 0,
         });
         if let Some(role) = role {
-            self.export_with_role(&native, selector, role, &mut out.0)?;
+            Self::with_export_role(role, |role| {
+                // SAFETY: Both modules, role inputs and the output buffer
+                // remain live through the native call.
+                check_status(unsafe {
+                    sys::cqp_export_controller_v1_with_role(
+                        self.raw.as_ptr(),
+                        &native,
+                        selector,
+                        role,
+                        &mut out.0,
+                    )
+                })
+            })?;
         } else {
             // SAFETY: The module and the inputs remain live through the call.
             check_status(unsafe {
@@ -536,12 +679,9 @@ impl Module {
         metadata::finish_flat(options, out.bytes()?)
     }
 
-    fn export_with_role(
-        &self,
-        options: &sys::cqp_export_options,
-        selector: i64,
+    fn with_export_role(
         role: &crate::export::ExportRole<'_>,
-        out: &mut sys::cqp_buffer,
+        export: impl FnOnce(&sys::cqp_export_role) -> Result<(), Error>,
     ) -> Result<(), Error> {
         use crate::export::ExportSymbolValue;
         let program_id = c_string(role.program_id, "program ID")?;
@@ -593,17 +733,7 @@ impl Module {
             symbols: symbols.as_ptr(),
             symbol_count: symbols.len(),
         };
-        // SAFETY: Both modules, the strings and the input arrays remain
-        // alive through the native call, which initializes `out`.
-        check_status(unsafe {
-            sys::cqp_export_controller_v1_with_role(
-                self.raw.as_ptr(),
-                options,
-                selector,
-                &input,
-                out,
-            )
-        })
+        export(&input)
     }
 
     /// Acquire a context and build a module from the supplied packed words.
@@ -699,6 +829,63 @@ impl Module {
         unsafe { crate::simulation::expectation_stops(self.raw.as_ptr()) }
     }
 
+    pub(crate) fn evolve_cpu_trajectory(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &mut [crate::simulation::Complex64],
+        threshold: &mut f64,
+        random: &mut u64,
+    ) -> Result<(), Error> {
+        // SAFETY: Borrowing the module keeps the native handle live.
+        unsafe {
+            crate::simulation::evolve_cpu_trajectory(
+                self.raw.as_ptr(),
+                options,
+                state,
+                threshold,
+                random,
+            )
+        }
+    }
+
+    pub(crate) fn cpu_trajectory_first_jumps(
+        &self,
+        options: &crate::simulation::CpuProgramOptions<'_>,
+        state: &[crate::simulation::Complex64],
+    ) -> Result<Vec<sys::cqp_cpu_first_jump>, Error> {
+        let values: Vec<_> = state.iter().copied().map(Into::into).collect();
+        let input = sys::cqp_span_complex_f64 {
+            data: values.as_ptr(),
+            size: values.len(),
+        };
+        let mut raw = sys::cqp_cpu_first_jumps {
+            size: mem::size_of::<sys::cqp_cpu_first_jumps>(),
+            storage: sys::cqp_buffer {
+                data: std::ptr::null(),
+                size: 0,
+            },
+            channels: std::ptr::null(),
+            count: 0,
+        };
+        let status = crate::simulation::with_program_options(options, false, |settings| {
+            // SAFETY: The module, settings, input and output live through the call.
+            unsafe {
+                sys::cqp_module_cpu_trajectory_first_jumps(
+                    self.raw.as_ptr(),
+                    settings,
+                    input,
+                    &mut raw,
+                )
+            }
+        });
+        check_status(status)?;
+        let storage = Buffer(raw.storage);
+        // SAFETY: The checked native result contains initialized records in storage.
+        let channels =
+            unsafe { storage.column(raw.channels, raw.count, "read CPU trajectory first jumps") }?;
+        Ok(channels.to_vec())
+    }
+
     /// Evolve the density through one interval using the loaded GPU runtime.
     pub fn propagate_gpu(
         &self,
@@ -720,15 +907,30 @@ impl Module {
 
     /// Run the named native passes in order.
     pub fn run_passes(&self, passes: &[&str]) -> Result<(), Error> {
-        let passes = passes
+        let prepared = passes
             .iter()
             .map(|pass| c_string(pass, "pass name"))
             .collect::<Result<Vec<_>, _>>()?;
-        let pointers = string_pointers(&passes);
+        let pointers = string_pointers(&prepared);
         self.run_pass_pointers(&pointers)
+            .map_err(|error| match error {
+                Error::Native(error)
+                    if passes == ["pulse-classical-check"]
+                        && error.classical_check_exceeds_link_slot() =>
+                {
+                    Error::Compilation {
+                        error,
+                        code: crate::ErrorCode::ControlSystem,
+                    }
+                }
+                error => error,
+            })
     }
 
     pub(crate) fn run_prepared_passes(&self, passes: &[&CStr]) -> Result<(), Error> {
+        if let [pass] = passes {
+            return self.run_pass_pointers(&[pass.as_ptr()]);
+        }
         let pointers: Vec<_> = passes.iter().map(|name| name.as_ptr()).collect();
         self.run_pass_pointers(&pointers)
     }

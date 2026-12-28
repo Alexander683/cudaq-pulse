@@ -6,6 +6,7 @@
 import argparse
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -37,6 +38,21 @@ def early(qudit, window):
 @pulse.kernel
 def late(qudit, window):
     drive(get_drive_line(qudit), square(80, 0.3))
+
+
+@pulse.kernel
+def shared_gap(first, second, spectator, busy_neighbour: bool):
+    a, b, c = get_drive_line(first), get_drive_line(second), get_drive_line(spectator)
+    drive(a, square(40, 0.1))
+    drive(b, square(40, 0.1))
+    drive(c, square(40, 0.1))
+    sync(a, b, c)
+    if busy_neighbour:
+        drive(b, square(80, 0.1))
+    drive(c, square(160, 0.1))
+    sync(a, b, c)
+    drive(a, square(40, 0.1))
+    drive(b, square(40, 0.1))
 
 
 @pulse.kernel
@@ -90,6 +106,36 @@ def rule_batches(system):
     return batches
 
 
+def shared_gap_cases(system):
+    first, second, spectator = (system.qudits[index] for index in range(3))
+
+    @pulse.kernel
+    def hold(carrier, window):
+        drive(get_drive_line(carrier), square(window, 0.05))
+        drive(get_drive_line(second), square(window, 0.2))
+
+    compiled = pulse.compile(shared_gap, quantum_system=system)
+    cases = []
+    anchor = pulse.IdleReplacement(hold, threshold=160, qudits=[first])
+    neighbour = pulse.IdleReplacement(late, threshold=160, qudits=[second])
+    for busy, competing in ((False, False), (True, False), (False, True)):
+        rules = (anchor, neighbour) if competing else (anchor,)
+        program = compiled.replace_idle(*rules).lower(first, second, spectator, busy)
+        cases.append(
+            {
+                "busy_neighbour": busy,
+                "competing_fill": competing,
+                "windows": [
+                    [window.qudit, window.start, window.end, window.filled]
+                    for window in program.idle_windows
+                ],
+                "pulses": drive_times(program),
+                "duration_cycles": round(float(program.duration) * system.clock_ghz),
+            }
+        )
+    return cases
+
+
 def sync_cases(system):
     first, second = system.qudits[0], system.qudits[1]
     compiled = pulse.compile(idle_at_syncs, quantum_system=system)
@@ -124,10 +170,19 @@ def sync_cases(system):
                 "windows": [
                     [window.start, window.end, window.result] for window in program.idle_windows
                 ],
+                "display": [window_display(window) for window in program.idle_windows],
                 "pulses": drive_times(program),
             }
         )
     return cases
+
+
+def window_display(window):
+    # The Rust twin uses compile() without retaining source locations.
+    before = window.before
+    if before is not None:
+        before = before.partition(" at line ")[0]
+    return str(replace(window, before=before))
 
 
 def fixture():
@@ -202,6 +257,7 @@ def fixture():
         "chi_hz": system.readout_crosstalk[0].chi_hz,
         "counts": counts,
         "rule_batches": rule_batches(system),
+        "shared_gap_cases": shared_gap_cases(system),
         "sync_cases": sync_cases(system),
     }
 

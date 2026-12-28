@@ -3,12 +3,15 @@
 
 #include "cudaq-pulse-c/load.h"
 
+#include "AbiSize.h"
 #include "CalibrationDefinitionsCore.h"
 #include "Contexts.h"
 #include "Handle.h"
 #include "Loader.h"
 #include "Module.h"
 #include "Status.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/JSON.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 
 #include <array>
@@ -56,8 +59,8 @@ std::string text(cqp_load_text value, const char *name) {
 }
 
 template <typename T>
-void validateOptions(const T &options, const char *name) {
-  if (options.size < sizeof(T))
+void validateOptions(const T &options, size_t minimum, const char *name) {
+  if (options.size < minimum)
     throw capi::AbiError(std::string(name) + " is too small");
   if (options.version != CQP_LOAD_OPTIONS_VERSION)
     throw capi::AbiError(std::string(name) + " has an unsupported version");
@@ -73,7 +76,8 @@ Reading readingOptions(const cqp_read_options *options) {
   Reading result;
   if (!options)
     return result;
-  validateOptions(*options, "cqp_read_options");
+  validateOptions(*options, CQP_ABI_SIZE_THROUGH(cqp_read_options, line_count),
+                  "cqp_read_options");
   result.entry = text(options->entry, "entry");
   for (const auto &definition :
        input(options->definitions, options->definition_count, "definitions"))
@@ -97,7 +101,7 @@ struct ForeignModule {
 };
 
 ForeignModule readWithContext(std::shared_ptr<mlir::MLIRContext> context,
-                              const std::string &data, bool verify) {
+                              llvm::StringRef data, bool verify) {
   auto parse = [&] {
     auto program = loader::read(context.get(), data, verify);
     return ForeignModule{context, std::move(program)};
@@ -117,15 +121,16 @@ ForeignModule readWithContext(std::shared_ptr<mlir::MLIRContext> context,
   return parse();
 }
 
-ForeignModule readForeign(const std::string &data, const Reading &options) {
+ForeignModule readForeign(llvm::StringRef data, const Reading &options) {
   const bool resolve = !options.definitions.empty();
-  const bool coupled = data.find("coupling_line") != std::string::npos ||
-                       data.find("move_line") != std::string::npos;
+  const bool coupled =
+      data.contains("coupling_line") || data.contains("move_line");
   auto load = [&](bool requireCoupled) {
     auto program = readWithContext(
         SharedContextPool::acquireForLoad(requireCoupled), data, !resolve);
     if (resolve && !resolveDefinitionsIn(*program.module, options.definitions,
-                                         options.entry, options.lines))
+                                         options.entry, options.lines,
+                                         /*keepParsed=*/true))
       loader::verify(*program.module);
     return program;
   };
@@ -135,6 +140,18 @@ ForeignModule readForeign(const std::string &data, const Reading &options) {
     // A resolved definition can require dialects absent from the source.
     return load(true);
   }
+}
+
+ForeignModule readInput(const void *data, size_t byteCount,
+                        const cqp_read_options *options) {
+  const auto bytes =
+      input(static_cast<const char *>(data), byteCount, "module");
+  if (bytes.size() > std::string{}.max_size())
+    throw std::invalid_argument("load: module is too large");
+  auto reading = readingOptions(options);
+  registerContextForkHandlers();
+  return readForeign({bytes.empty() ? "" : bytes.data(), bytes.size()},
+                     reading);
 }
 
 loader::GivenValue argument(const cqp_load_value &value) {
@@ -163,7 +180,9 @@ loader::GivenValue argument(const cqp_load_value &value) {
 }
 
 loader::LoadFunctionInputs functionOptions(const cqp_load_options &options) {
-  validateOptions(options, "cqp_load_options");
+  validateOptions(options,
+                  CQP_ABI_SIZE_THROUGH(cqp_load_options, link_id_count),
+                  "cqp_load_options");
   if (options.flags & ~CQP_LOAD_COPY_CALLED_FUNCTIONS)
     throw std::invalid_argument("load: unknown load flags");
   loader::LoadFunctionInputs result;
@@ -225,15 +244,16 @@ std::unique_ptr<char[]> ownedBytes(const std::string &bytes) {
   return owner;
 }
 
-template <typename Table>
+template <size_t Minimum, typename Table>
 void prepareNames(Table *out) {
   if (!out)
     throw std::invalid_argument("load: out must be provided");
   const size_t size = out->size;
-  if (size < sizeof(*out))
+  if (size < Minimum)
     throw capi::AbiError("load: name result table is too small");
-  *out = {};
-  out->size = size;
+  Table empty{};
+  empty.size = size;
+  capi::storeSizedOutput<Minimum>(out, empty, size);
 }
 
 template <typename Table, typename Source, typename Name, typename Entry>
@@ -263,6 +283,76 @@ void packNames(Table &out, const Source &source, Name name, Entry entry) {
     nextName += spelling.size() + 1;
   }
   out.names = reinterpret_cast<const Row *>(storage.get());
+  out.count = source.size();
+  out.storage = {storage.release(), totalBytes};
+}
+
+size_t addTableSize(size_t used, size_t added) {
+  if (added > SIZE_MAX - used)
+    throw std::length_error("load: classical declaration table is too large");
+  return used + added;
+}
+
+void packClassicalDeclarations(
+    cqp_classical_declaration_table &out,
+    const std::vector<loader::LoadedCallable> &source) {
+  if (source.empty())
+    return;
+  if (source.size() > SIZE_MAX / sizeof(cqp_classical_declaration))
+    throw std::length_error("load: classical declaration table is too large");
+  const size_t rowBytes = source.size() * sizeof(cqp_classical_declaration);
+  size_t descriptorCount = 0;
+  size_t textBytes = 0;
+  auto countText = [&](const std::string &spelling) {
+    textBytes = addTableSize(addTableSize(textBytes, spelling.size()), 1);
+  };
+  for (const auto &item : source) {
+    countText(item.name);
+    countText(item.mode);
+    countText(item.submit);
+    for (const auto *fields : {&item.arguments, &item.results}) {
+      descriptorCount = addTableSize(descriptorCount, fields->size());
+      for (const auto &field : *fields)
+        countText(field);
+    }
+  }
+  if (descriptorCount > SIZE_MAX / sizeof(cqp_load_text))
+    throw std::length_error("load: classical declaration table is too large");
+  const size_t descriptorBytes = descriptorCount * sizeof(cqp_load_text);
+  const size_t totalBytes =
+      addTableSize(addTableSize(rowBytes, descriptorBytes), textBytes);
+  auto storage = std::make_unique<char[]>(totalBytes);
+  char *nextRow = storage.get();
+  char *nextDescriptor = nextRow + rowBytes;
+  char *nextText = nextDescriptor + descriptorBytes;
+  auto writeText = [&](const std::string &spelling) -> cqp_load_text {
+    const cqp_load_text view{nextText, spelling.size()};
+    std::memcpy(nextText, spelling.c_str(), spelling.size() + 1);
+    nextText += spelling.size() + 1;
+    return view;
+  };
+  auto writeDescriptors =
+      [&](const std::vector<std::string> &fields) -> cqp_load_text_span {
+    if (fields.empty())
+      return {};
+    const auto view = reinterpret_cast<const cqp_load_text *>(nextDescriptor);
+    for (const auto &field : fields) {
+      const auto spelling = writeText(field);
+      std::memcpy(nextDescriptor, &spelling, sizeof(spelling));
+      nextDescriptor += sizeof(spelling);
+    }
+    return {view, fields.size()};
+  };
+  for (const auto &item : source) {
+    const cqp_classical_declaration row{
+        writeText(item.name), writeDescriptors(item.arguments),
+        writeDescriptors(item.results), writeText(item.mode),
+        writeText(item.submit)};
+    std::memcpy(nextRow, &row, sizeof(row));
+    nextRow += sizeof(row);
+  }
+  out.declarations =
+      reinterpret_cast<const cqp_classical_declaration *>(storage.get());
   out.count = source.size();
   out.storage = {storage.release(), totalBytes};
 }
@@ -308,12 +398,27 @@ cqp_status cqp_module_read(const void *data, size_t byte_count,
     if (!out)
       throw std::invalid_argument("load: out must be provided");
     *out = nullptr;
-    auto dataBytes =
-        text(static_cast<const char *>(data), byte_count, "module");
-    auto reading = readingOptions(options);
-    registerContextForkHandlers();
-    auto held = moduleHandle(readForeign(dataBytes, reading), byte_count);
-    *out = held.release();
+    *out = moduleHandle(readInput(data, byte_count, options), byte_count)
+               .release();
+  });
+}
+
+cqp_status cqp_module_read_entry(const void *data, size_t byte_count,
+                                 const cqp_read_options *read_options,
+                                 const cqp_load_options *load_options,
+                                 cqp_module *out) {
+  return capi::protect([&] {
+    if (!out)
+      throw std::invalid_argument("load: out must be provided");
+    *out = nullptr;
+    auto held = readInput(data, byte_count, read_options);
+    if (!load_options)
+      throw std::invalid_argument("load: function options must be provided");
+    auto request = functionOptions(*load_options);
+    SharedContextPool::charge(held.context.get(),
+                              static_cast<int64_t>(byte_count / 8));
+    held.module = loader::function(std::move(held.module), request);
+    *out = moduleHandle(std::move(held), byte_count).release();
   });
 }
 
@@ -382,14 +487,14 @@ cqp_status cqp_module_load_function(cqp_module source,
       throw std::invalid_argument("load: function options must be provided");
     auto request = functionOptions(*options);
     auto &handle = getSource(source);
+    auto context = handle.context;
+    SharedContextPool::charge(context.get(),
+                              static_cast<int64_t>(handle.readBytes / 8));
     auto held = [&] {
       std::lock_guard guard(handle.mutex);
-      return ForeignModule{handle.context, mlir::OwningOpRef<mlir::ModuleOp>(
-                                               handle.decoded.module->clone())};
+      auto loaded = loader::function(*handle.decoded.module, request);
+      return ForeignModule{std::move(context), std::move(loaded)};
     }();
-    SharedContextPool::charge(held.context.get(),
-                              static_cast<int64_t>(handle.readBytes / 8));
-    held.module = loader::function(std::move(held.module), request);
 
     std::string bytes;
     if (bytecode) {
@@ -411,7 +516,7 @@ cqp_status cqp_module_load_function(cqp_module source,
 cqp_status cqp_module_loaded_arguments(cqp_module loaded,
                                        cqp_loaded_argument_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_loaded_argument_table, storage)>(out);
     auto &handle = getSource(loaded);
     auto arguments = [&] {
       std::lock_guard guard(handle.mutex);
@@ -447,9 +552,62 @@ cqp_check_calibration_definition(const cqp_load_definition *definition,
   });
 }
 
+cqp_status
+cqp_calibration_definition_signature(const cqp_load_definition *definition,
+                                     const cqp_load_qudit_lines *lines,
+                                     size_t line_count, cqp_buffer *out) {
+  return capi::protect([&] {
+    if (!out)
+      throw std::invalid_argument(
+          "definition signature output must be provided");
+    *out = {};
+    if (!definition)
+      throw std::invalid_argument("calibration definition must be provided");
+    auto given = input(lines, line_count, "qudit lines");
+    std::vector<std::pair<bool, bool>> flags;
+    flags.reserve(given.size());
+    for (const auto &[drive, readout] : given) {
+      if (drive > 1 || readout > 1)
+        throw std::invalid_argument("qudit line flags must be 0 or 1");
+      flags.emplace_back(drive != 0, readout != 0);
+    }
+    const auto signature = definitions::signature(
+        text(definition->name, "definition name"),
+        text(definition->module, "definition module"), flags);
+    llvm::json::Array values, qudits, coupling, returned;
+    for (const auto &[name, type, length] : signature.values)
+      values.emplace_back(llvm::json::Array{name, type, length});
+    for (const auto &[drive, readout] : signature.qudits)
+      qudits.emplace_back(llvm::json::Array{drive, readout});
+    for (const auto &line : signature.coupling) {
+      llvm::json::Array positions;
+      for (int64_t qudit : line)
+        positions.emplace_back(qudit);
+      coupling.emplace_back(std::move(positions));
+    }
+    for (int64_t index : signature.returned)
+      returned.emplace_back(index);
+    llvm::json::Object defaults;
+    for (const auto &[name, cycles] : signature.lengthDefaults)
+      defaults[name] = cycles;
+    const auto json = llvm::json::Value(
+        llvm::json::Object{{"values", std::move(values)},
+                           {"qudits", std::move(qudits)},
+                           {"coupling", std::move(coupling)},
+                           {"readouts", signature.readouts},
+                           {"returned", std::move(returned)},
+                           {"defaults", std::move(defaults)}});
+    std::string bytes;
+    llvm::raw_string_ostream stream(bytes);
+    stream << json;
+    auto owned = ownedBytes(bytes);
+    *out = {owned.release(), bytes.size()};
+  });
+}
+
 cqp_status cqp_module_held_calls(cqp_module source, cqp_held_call_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_held_call_table, storage)>(out);
     auto &handle = getSource(source);
     auto names = [&] {
       std::lock_guard guard(handle.mutex);
@@ -462,9 +620,24 @@ cqp_status cqp_module_held_calls(cqp_module source, cqp_held_call_table *out) {
   });
 }
 
+cqp_status
+cqp_module_classical_declarations(cqp_module source,
+                                  cqp_classical_declaration_table *out) {
+  return capi::protect([&] {
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_classical_declaration_table,
+                                      storage)>(out);
+    auto &handle = getSource(source);
+    auto declarations = [&] {
+      std::lock_guard guard(handle.mutex);
+      return loader::callableData(*handle.decoded.module);
+    }();
+    packClassicalDeclarations(*out, declarations);
+  });
+}
+
 cqp_status cqp_module_link_names(cqp_module source, cqp_link_name_table *out) {
   return capi::protect([&] {
-    prepareNames(out);
+    prepareNames<CQP_ABI_SIZE_THROUGH(cqp_link_name_table, storage)>(out);
     auto &handle = getSource(source);
     auto names = [&] {
       std::lock_guard guard(handle.mutex);

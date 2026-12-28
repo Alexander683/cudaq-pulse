@@ -3,27 +3,37 @@
 
 use std::collections::BTreeSet;
 
+use super::motion::MotionSnapshot;
 use super::{
     BuildError, BuildResult, Condition, ConditionKind, Duration, KernelBuilder, Line, LineKind,
-    Measurement, Tone, word,
+    LineState, Measurement, Tone, ToneState, word,
 };
 use crate::packed_schema as packed;
 
+/// Scheduling policy for the body of a recorded block.
 #[derive(Clone, Copy, Debug)]
 pub enum BlockPolicy {
+    /// Place each operation at its earliest allowed cycle.
     Asap,
+    /// Place each operation as late as dependencies and the block duration allow.
     Alap,
 }
 
+/// The value of a condition that triggers a recorded loop exit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExitWhen {
+    /// Leave when the condition is true.
     True,
+    /// Leave when the condition is false.
     False,
 }
 
+/// How a counted loop handles its remaining time when an exit triggers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoopExit {
+    /// Finish the loop at the exit point.
     Leave,
+    /// Idle through the remaining scheduled budget of the loop.
     RunOut,
 }
 
@@ -34,6 +44,7 @@ pub struct StandInCondition {
 }
 
 impl StandInCondition {
+    /// Return the condition under its temporary name for use at the loop boundary.
     pub fn condition(&self) -> Condition {
         self.alias
     }
@@ -56,6 +67,12 @@ struct Snapshot {
     tones: Vec<i64>,
 }
 
+pub(super) struct BranchEntry {
+    line_count: usize,
+    tone_count: usize,
+    initial: Option<Snapshot>,
+}
+
 #[derive(Clone, Copy)]
 struct LoopCarry {
     before: i64,
@@ -65,6 +82,26 @@ struct LoopCarry {
 }
 
 impl Snapshot {
+    fn capture(lines: &[LineState], tones: &[ToneState]) -> Self {
+        Self {
+            lines: lines.iter().map(|line| line.id).collect(),
+            tones: tones.iter().map(|tone| tone.id).collect(),
+        }
+    }
+
+    fn capture_same_handles(&self, lines: &[LineState], tones: &[ToneState]) -> Self {
+        Self::capture(&lines[..self.lines.len()], &tones[..self.tones.len()])
+    }
+
+    fn restore(&self, lines: &mut [LineState], tones: &mut [ToneState]) {
+        for (line, id) in lines.iter_mut().zip(&self.lines) {
+            line.id = *id;
+        }
+        for (tone, id) in tones.iter_mut().zip(&self.tones) {
+            tone.id = *id;
+        }
+    }
+
     fn id(&self, location: Location) -> i64 {
         match location {
             Location::Line(index) => self.lines[index],
@@ -145,7 +182,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Record a counted loop whose body has a fixed packed shape.
-    /// Use a Rust `for` loop when each round should be emitted separately.
+    /// In `#[kernel]`, select `LoopMode::Expanded` to emit each round separately.
     #[track_caller]
     pub fn repeat(
         &mut self,
@@ -236,6 +273,14 @@ impl KernelBuilder<'_> {
             return Ok(entering);
         }
         let initial = self.snapshot();
+        let original_motion = self.motion.current.clone();
+        if let Some(before) = before {
+            self.motion.current.keep_outcomes(|id| id != before)?;
+        }
+        let initial_motion = self.motion.current.clone();
+        let initial_moves = self.motion.recorded;
+        let initial_checked_moves = self.motion.checked;
+        let first_in_round = self.next_id;
         self.op(packed::write_for_begin, &range, 0)?;
         self.loops.push(LoopState {
             scope: self.next_scope,
@@ -261,6 +306,35 @@ impl KernelBuilder<'_> {
         self.branch_facts.extend(fact);
         let frame = self.loops.pop().expect("recorded loop");
         let retained = outcome?;
+        if self.motion.recorded != initial_moves {
+            self.motion
+                .current
+                .keep_outcomes(|id| id < first_in_round)
+                .inspect_err(|_| self.aborted = true)?;
+            let initial_sites = &self
+                .target
+                .and_then(|target| target.motion.as_deref())
+                .expect("recorded motion has target sites")
+                .initial_sites;
+            let repeated = i128::from(upper) - i128::from(lower) > i128::from(step);
+            let uncertain = frame.leave.is_some()
+                || repeated
+                    && !self
+                        .motion
+                        .current
+                        .still_starts_at(&initial_motion, initial_sites);
+            if uncertain && self.motion.checked != initial_checked_moves {
+                self.aborted = true;
+                return Err(BuildError::InvalidInput(
+                    "a counted loop with checked moves must restore its starting sites and have no runtime exit",
+                ));
+            }
+            if uncertain {
+                self.motion.current.mark_unknown();
+            }
+        } else {
+            self.motion.current = original_motion;
+        }
         let leave_value = match frame.leave.as_ref().zip(retained) {
             Some(((next_id, _), (id, _))) if id < *next_id => Some(id),
             Some(_) if before.is_none() => {
@@ -357,7 +431,6 @@ impl KernelBuilder<'_> {
 
     /// State the current counted loop's period at the Rust caller's location.
     #[track_caller]
-    #[doc = include_str!("../python_links/builder/KernelBuilder/round_period.md")]
     pub fn round_period(&mut self, duration: impl Into<Duration>) -> BuildResult<()> {
         let caller = std::panic::Location::caller();
         self.round_period_at(duration, caller.file(), caller.line())
@@ -415,17 +488,61 @@ impl KernelBuilder<'_> {
         if let Some(known) = self.known_branch(condition) {
             return self.in_scope(|builder| arm(builder, known));
         }
-        let initial = self.snapshot();
         self.op(packed::write_if_begin, &[condition], 0)?;
+        self.branch_entries.push(BranchEntry {
+            line_count: self.lines.len(),
+            tone_count: self.tones.len(),
+            initial: None,
+        });
+        let then_values = self.record_branch_arms(condition, arm);
+        let entry = self.branch_entries.pop().expect("active branch entry");
+        let then_values = then_values?;
+        let Some(initial) = entry.initial else {
+            return self.op(packed::write_if_end, &[0], 0);
+        };
+        let then_values = then_values.as_ref().unwrap_or(&initial);
+        let else_values = initial.capture_same_handles(&self.lines, &self.tones);
+        let changed = self.changed(&initial, then_values, &else_values);
+        let (payload, _) = self.rejoin(&changed, then_values, &else_values, None)?;
+        self.op(packed::write_if_end, &payload, 0)
+    }
+
+    #[track_caller]
+    fn record_branch_arms(
+        &mut self,
+        condition: i64,
+        mut arm: impl FnMut(&mut Self, bool) -> BuildResult<()>,
+    ) -> BuildResult<Option<Snapshot>> {
+        let initial_motion = self.motion.current.clone();
+        let initial_moves = self.motion.recorded;
+        self.motion.current = initial_motion.in_arm(condition, true);
         self.in_branch_arm(condition, true, &mut arm)?;
-        let then_values = self.snapshot();
-        self.restore(&initial);
+        let then_motion = std::mem::replace(
+            &mut self.motion.current,
+            initial_motion.in_arm(condition, false),
+        );
+        let entry = self.branch_entries.last().expect("active branch entry");
+        let then_values = entry.initial.as_ref().map(|initial| {
+            let then_values = initial.capture_same_handles(&self.lines, &self.tones);
+            initial.restore(&mut self.lines, &mut self.tones);
+            then_values
+        });
         self.op(packed::write_else, &[], 0)?;
         self.in_branch_arm(condition, false, &mut arm)?;
-        let else_values = self.snapshot();
-        let changed = self.changed(&initial, &then_values, &else_values);
-        let (payload, _) = self.rejoin(&changed, &then_values, &else_values, None)?;
-        self.op(packed::write_if_end, &payload, 0)
+        if self.motion.recorded != initial_moves {
+            let initial_sites = &self
+                .target
+                .and_then(|target| target.motion.as_deref())
+                .expect("recorded motion has target sites")
+                .initial_sites;
+            let else_motion = std::mem::take(&mut self.motion.current);
+            self.motion.current =
+                MotionSnapshot::after_branch(then_motion, else_motion, condition, initial_sites)
+                    .inspect_err(|_| self.aborted = true)?;
+        } else {
+            self.motion.current = initial_motion;
+        }
+        Ok(then_values)
     }
 
     #[track_caller]
@@ -487,19 +604,63 @@ impl KernelBuilder<'_> {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            lines: self.lines.iter().map(|line| line.id).collect(),
-            tones: self.tones.iter().map(|tone| tone.id).collect(),
-        }
+        Snapshot::capture(&self.lines, &self.tones)
     }
 
-    #[track_caller]
-    fn restore(&mut self, snapshot: &Snapshot) {
-        for (line, id) in self.lines.iter_mut().zip(&snapshot.lines) {
-            line.id = *id;
+    #[inline]
+    pub(super) fn set_line_id(&mut self, index: usize, id: i64) {
+        if !self.branch_entries.is_empty() {
+            self.preserve_branch_entry(Location::Line(index));
         }
-        for (tone, id) in self.tones.iter_mut().zip(&snapshot.tones) {
-            tone.id = *id;
+        self.lines[index].id = id;
+    }
+
+    #[inline]
+    pub(super) fn set_tone_id(&mut self, index: usize, id: i64) {
+        if !self.branch_entries.is_empty() {
+            self.preserve_branch_entry(Location::Tone(index));
+        }
+        self.tones[index].id = id;
+    }
+
+    #[inline]
+    pub(super) fn set_line_and_tone_ids(&mut self, line: usize, tone: usize, first_id: i64) {
+        if !self.branch_entries.is_empty() {
+            self.preserve_branch_entry(Location::Line(line));
+            self.preserve_branch_entry(Location::Tone(tone));
+        }
+        self.lines[line].id = first_id;
+        self.tones[tone].id = first_id + 1;
+    }
+
+    #[inline]
+    pub(super) fn set_line_pair_ids(&mut self, first: usize, second: usize, first_id: i64) {
+        if !self.branch_entries.is_empty() {
+            self.preserve_branch_entry(Location::Line(first));
+            self.preserve_branch_entry(Location::Line(second));
+        }
+        self.lines[first].id = first_id;
+        self.lines[second].id = first_id + 1;
+    }
+
+    fn preserve_branch_entry(&mut self, location: Location) {
+        // Handles acquired in an arm cannot be carried out of that branch.
+        // Capture the entry of each enclosing branch before its first write
+        // to a handle that existed on entry.
+        for entry in self.branch_entries.iter_mut().rev() {
+            let existed = match location {
+                Location::Line(index) => index < entry.line_count,
+                Location::Tone(index) => index < entry.tone_count,
+            };
+            if !existed {
+                break;
+            }
+            if entry.initial.is_none() {
+                entry.initial = Some(Snapshot::capture(
+                    &self.lines[..entry.line_count],
+                    &self.tones[..entry.tone_count],
+                ));
+            }
         }
     }
 
@@ -586,8 +747,8 @@ impl KernelBuilder<'_> {
             let offset = usize::from(condition.is_some_and(|carry| carry.position <= position));
             let result = start + word(position + offset)?;
             match *location {
-                Location::Line(index) => self.lines[index].id = result,
-                Location::Tone(index) => self.tones[index].id = result,
+                Location::Line(index) => self.set_line_id(index, result),
+                Location::Tone(index) => self.set_tone_id(index, result),
             }
         }
         Ok((payload, condition_result))
@@ -600,4 +761,42 @@ pub(super) fn text_words(text: &str) -> impl Iterator<Item = i64> + '_ {
         data[..chunk.len()].copy_from_slice(chunk);
         i64::from_ne_bytes(data)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_outer_write_in_nested_else_is_restored_for_the_other_outer_arm() -> BuildResult<()> {
+        let mut builder = KernelBuilder::new(2.0)?;
+        let qudit = builder.qudit(0)?;
+        let other_qudit = builder.qudit(1)?;
+        let mut drive = builder.drive_line(&qudit)?;
+        let mut readout = builder.readout_line(&qudit)?;
+        let envelope = builder.square(40, 0.05)?;
+        let outer = builder.readout(&mut readout, envelope)?;
+        let inner = builder.readout(&mut readout, envelope)?;
+        let line = drive.0.index;
+        let before = builder.lines[line].id;
+
+        builder.if_(outer, |builder, then| {
+            if then {
+                builder.if_(inner, |builder, then| {
+                    if then {
+                        let mut local = builder.drive_line(&other_qudit)?;
+                        builder.wait(&mut local, 10)
+                    } else {
+                        builder.wait(&mut drive, 20)
+                    }
+                })?;
+                assert_ne!(builder.lines[line].id, before);
+            } else {
+                assert_eq!(builder.lines[line].id, before);
+            }
+            Ok(())
+        })?;
+        assert_ne!(builder.lines[line].id, before);
+        Ok(())
+    }
 }

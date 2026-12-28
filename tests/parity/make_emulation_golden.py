@@ -6,12 +6,13 @@
 import json
 import math
 import runpy
+import time
 from dataclasses import asdict
 from pathlib import Path
 
 import cudaq_pulse as pulse
 from cudaq_pulse._target import export as export_target
-from cudaq_pulse.classical import emulation
+from cudaq_pulse.classical import emulation, wire
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 from tests.parity.make_emulator_artifacts_golden import bounded_wait
@@ -111,6 +112,61 @@ def trace(program, transport, shots_count, seed):
     }
 
 
+def service_traces(program):
+    """Record the virtual result of a channel with a fixed reported service time."""
+    transport = {"fixed_ns": 2.0, "bytes_per_ns": 8.0}
+    shots_count, seed = 3, 17
+    answer, service_ns = 12.0, 15.375
+
+    class TimedChannel:
+        def __init__(self):
+            self.exchanges = []
+            self.wall_s = 0.0
+
+        def call(self, function, request):
+            request_id, stamp, _ = wire.decode_request(function, request)
+            started = time.perf_counter()
+            time.sleep(0.002)
+            response = wire.encode_answer(function, answer, request_id, stamp)
+            self.wall_s += time.perf_counter() - started
+            self.exchanges.append(
+                {
+                    "request_id": request_id,
+                    "request_bytes": len(request),
+                    "reply_bytes": len(response),
+                }
+            )
+            return response, service_ns
+
+    result = {
+        "answer": answer,
+        "service_ns": service_ns,
+        "shots_count": shots_count,
+        "seed": seed,
+        "transport": transport,
+    }
+    for name, options in (("measured", {}), ("none", {"service_time": "none"})):
+        channel = TimedChannel()
+        started = time.perf_counter()
+        run = emulation.emulate(
+            program,
+            channel=channel,
+            transport=emulation.Transport(**transport),
+            shots_count=shots_count,
+            seed=seed,
+            **options,
+        )
+        assert 0.0 < channel.wall_s <= run.wall_s <= time.perf_counter() - started
+        result[name] = {
+            "calls": [[asdict(call) for call in shot] for shot in run.calls],
+            "ends_ns": run.ends_ns,
+            "exchanges": channel.exchanges,
+            "late_fraction": run.late_fraction,
+            "outcomes": run.outcomes,
+        }
+    return result
+
+
 def fixture():
     example = runpy.run_path(str(ROOT / "examples/19_classical_calls.py"))
     system = pulse.quantum_system(
@@ -149,7 +205,12 @@ def fixture():
     # 25 bytes of request and 32 bytes of answer each move at 10 bytes/ns.
     wait = trace(waiting, {"fixed_ns": 2, "bytes_per_ns": 10}, 4, 17)
     wait["target"] = export_target(system, controls)
-    return {"blocking": blocking, "decoder": decoder, "wait": wait}
+    return {
+        "blocking": blocking,
+        "decoder": decoder,
+        "service": service_traces(waiting),
+        "wait": wait,
+    }
 
 
 if __name__ == "__main__":

@@ -1,0 +1,243 @@
+{
+  "layout": {
+    "filename": "lab.json",
+    "text": "{\"name\":\"transmon_surface17\",\"written_by\":\"Ω\",\n  \"layout\": [4, 4, 99]\n}\n",
+    "problems": [
+      {
+        "path": "layout[1]",
+        "line": 2,
+        "column": 17
+      },
+      {
+        "path": "layout[2]",
+        "line": 2,
+        "column": 20
+      }
+    ]
+  },
+  "character columns": {
+    "filename": "lab.json",
+    "text": "{\"name\":\"transmon_surface17\",\"written_by\":\"Ω\",\"layout\":[99]}\n",
+    "problems": [
+      {
+        "path": "layout[0]",
+        "line": 1,
+        "column": 57
+      }
+    ]
+  },
+  "missing value": {
+    "filename": "lab.json",
+    "text": "\n  {}\n",
+    "problems": [
+      {
+        "path": "name",
+        "line": 2,
+        "column": 3
+      }
+    ]
+  },
+  "syntax": {
+    "filename": "lab.json",
+    "text": "{\"name\": \"transmon_surface17\",\n  , }",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 3,
+        "message": "not valid JSON: Expecting property name enclosed in double quotes"
+      }
+    ]
+  },
+  "non-object": {
+    "filename": "lab.json",
+    "text": "[1, 2]",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 1,
+        "message": "the file must hold a JSON object, got list"
+      }
+    ]
+  },
+  "empty": {
+    "filename": "empty.json",
+    "text": "",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 1,
+        "message": "the file is empty; a quantum system file is a JSON object, as {\"name\": \"transmon_surface17\"}"
+      }
+    ]
+  },
+  "spaces": {
+    "filename": "spaces.json",
+    "text": "  \n",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 1,
+        "message": "the file is empty; a quantum system file is a JSON object, as {\"name\": \"transmon_surface17\"}"
+      }
+    ]
+  },
+  "toml": {
+    "filename": "system.toml",
+    "text": "name = \"transmon_surface17\"\n",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 1,
+        "message": "not valid JSON: Expecting value; a quantum system file is JSON, whatever its extension"
+      }
+    ]
+  },
+  "yaml": {
+    "filename": "system.yaml",
+    "text": "name: transmon_surface17\n",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 1,
+        "message": "not valid JSON: Expecting value; a quantum system file is JSON, whatever its extension"
+      }
+    ]
+  },
+  "missing nested fields": {
+    "filename": "nested.json",
+    "text": " {\"name\":\"chip\",\"qudits\":[{\"index\":0, \"frequency_hz\":5000000000}] }",
+    "problems": [
+      {
+        "path": "qudits[0].t1_us",
+        "line": 1,
+        "column": 27
+      },
+      {
+        "path": "qudits[0].t2_star_us",
+        "line": 1,
+        "column": 27
+      }
+    ]
+  },
+  "escaped key and CRLF": {
+    "filename": "escaped.json",
+    "text": "{\r\n  \"name\": \"transmon_surface17\",\r\n  \"lay\\u006fut\": [4, 99]\r\n}\r\n",
+    "problems": [
+      {
+        "path": "layout[1]",
+        "line": 3,
+        "column": 22
+      }
+    ]
+  },
+  "trailing object comma": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\n \"calibration\":\"measured\", }",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 28,
+        "message": "not valid JSON: Expecting property name enclosed in double quotes",
+        "python_3_13_or_later": {
+          "column": 26,
+          "message": "not valid JSON: Illegal trailing comma before end of object"
+        }
+      }
+    ]
+  },
+  "trailing array comma": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\n \"layout\":[0, 1, ]}",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 18,
+        "message": "not valid JSON: Expecting value",
+        "python_3_13_or_later": {
+          "column": 16,
+          "message": "not valid JSON: Illegal trailing comma before end of array"
+        }
+      }
+    ]
+  },
+  "unterminated string": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\n \"calibration\":\"Ω \\\" quoted",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 16,
+        "message": "not valid JSON: Unterminated string starting at"
+      }
+    ]
+  },
+  "invalid short escape": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"chip Ω\",\"calibration\":\"path\\\\root\\q\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 43,
+        "message": "not valid JSON: Invalid \\escape"
+      }
+    ]
+  },
+  "invalid Unicode escape": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\"calibration\":\"Ω\\u02z1\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 47,
+        "message": "not valid JSON: Invalid \\uXXXX escape"
+      }
+    ]
+  },
+  "truncated Unicode escape": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\"calibration\":\"Ω\\u02",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 47,
+        "message": "not valid JSON: Invalid \\uXXXX escape"
+      }
+    ]
+  },
+  "literal newline in string": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\r\n \"calibration\":\"Ω\r\nquoted\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 2,
+        "column": 18,
+        "message": "not valid JSON: Invalid control character at"
+      }
+    ]
+  },
+  "invalid escape in key": {
+    "filename": "syntax.json",
+    "text": "{\"name\":\"transmon_surface17\",\"calib\\q\":\"lab\"}",
+    "problems": [
+      {
+        "path": "",
+        "line": 1,
+        "column": 36,
+        "message": "not valid JSON: Invalid \\escape"
+      }
+    ]
+  }
+}

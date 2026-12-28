@@ -219,4 +219,30 @@ std::vector<int64_t> readLinePlaces(mlir::ModuleOp module) {
   return found;
 }
 
+std::vector<ProgramLine> readProgramLines(mlir::ModuleOp module) {
+  std::vector<ProgramLine> found;
+  module.walk([&](mlir::Operation *op) {
+    ProgramLineRole role;
+    if (mlir::isa<pulse::GetDriveLineOp>(op))
+      role = ProgramLineRole::Drive;
+    else if (mlir::isa<pulse::GetReadoutLineOp>(op))
+      role = ProgramLineRole::Readout;
+    else if (mlir::isa<pulse::GetCouplingLineOp>(op))
+      role = ProgramLineRole::Coupling;
+    else
+      return;
+    auto place = op->getAttrOfType<mlir::IntegerAttr>("line");
+    ProgramLine row{role, place ? place.getInt() : 0, {}};
+    const auto count =
+        role == ProgramLineRole::Coupling ? op->getNumOperands() : 1;
+    row.qudits.reserve(count);
+    for (unsigned index = 0; index < count; ++index) {
+      auto qudit = op->getOperand(index).getDefiningOp<pulse::QuditAllocOp>();
+      row.qudits.push_back(qudit ? qudit.getQuditAttr().getInt() : -1);
+    }
+    found.push_back(std::move(row));
+  });
+  return found;
+}
+
 } // namespace cudaq_pulse

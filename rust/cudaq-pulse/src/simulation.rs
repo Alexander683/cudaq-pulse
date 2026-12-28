@@ -13,44 +13,66 @@ use crate::{
     system::{Coupling, ResidualZZ},
 };
 
+mod alternate_system;
 mod cat;
 mod classical;
+mod coarse_step;
 mod code_state;
 mod crosstalk;
+mod defaults;
 mod ensemble;
+mod gate_frames;
+mod gate_result;
 mod iq;
 mod qubit_gate;
+mod readout_model;
+mod transition_decay;
+mod two_qubit_gate;
 
 pub use cat::{TwoPhotonCoupling, eliminated_cat_jump};
 pub(crate) use classical::ClassicalStop;
 pub use classical::{
     CallHandler, CallHandlerWithHistory, ClassicalHandler, ClassicalHandlerWithHistory,
 };
+pub use coarse_step::CoarseStepWarning;
 pub use code_state::CodeState;
+pub(crate) use code_state::{coherent_code_vectors, fock_code_vectors};
 pub use crosstalk::ReadoutCrosstalk;
 pub(crate) use crosstalk::SystemReadoutCrosstalk;
 pub(crate) use crosstalk::readout_crosstalk_attributes;
 pub(crate) use ensemble::Sampler;
 
 pub use ensemble::{
-    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Measurement,
-    ReadoutAssignment, SimOptions, SimulationBackend, SimulationResult, SweepResult, simulate,
+    Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Dephasing,
+    ExpectationStatistics, ExpectationWeight, Measurement, ReadoutAssignment, ReadoutMode,
+    SimOptions, SimulationBackend, SimulationIntegrator, SimulationResult, SweepResult, simulate,
     simulate_sweep,
 };
+pub use gate_frames::gate_reference_turns;
+pub use gate_result::{
+    GateMetricsResult, GateMetricsSweep, GateUnitary, simulate_for_gate_metrics,
+    simulate_sweep_for_gate_metrics,
+};
+pub(crate) use iq::SystemReceiver;
 pub use iq::{
     IqAmplifier, IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTrace, IqTransition,
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,
 };
 pub use qubit_gate::{QubitGateMetrics, qubit_gate_metrics};
+pub(crate) use readout_model::SystemReadout;
+pub use two_qubit_gate::{TwoQubitGateMetrics, two_qubit_gate_metrics};
 
 /// A complex-valued element of a density matrix or operator.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Complex64 {
+    /// Real component.
     pub real: f64,
+    /// Imaginary component.
     pub imaginary: f64,
 }
 
 impl Complex64 {
+    /// Construct a complex value from its two components.
     pub const fn new(real: f64, imaginary: f64) -> Self {
         Self { real, imaginary }
     }
@@ -76,13 +98,16 @@ impl From<sys::cqp_complex_f64> for Complex64 {
 pub enum CpuInterval<'a> {
     /// Exact integration of the constant Lindbladian using its matrix exponential.
     Constant {
+        /// Interval length in nanoseconds.
         duration_ns: f64,
         /// One coefficient per drive operator. Empty uses the static Hamiltonian.
         amplitudes: &'a [f64],
     },
     /// Runge-Kutta integration using samples at the start, middle and end of each step.
     Sampled {
+        /// Duration of each integration step in nanoseconds.
         step_ns: f64,
+        /// Number of steps in the interval.
         steps: usize,
         /// Coefficients in drive-operator, step and sample order.
         amplitudes: &'a [f64],
@@ -125,14 +150,18 @@ pub struct CpuSimulation<'a> {
     pub collapse_operators: &'a [Complex64],
     /// Consecutive drive Hamiltonians in radians per nanosecond.
     pub drive_operators: &'a [Complex64],
+    /// Density matrix at the start of the first interval, in row-major order.
     pub initial_density: &'a [Complex64],
+    /// Intervals to propagate in order, carrying the density between them.
     pub intervals: &'a [CpuInterval<'a>],
 }
 
 /// One real entry of a sparse Lindblad collapse matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapseEntry {
+    /// Zero-based row in the carrier's local collapse matrix.
     pub row: i64,
+    /// Zero-based column in the carrier's local collapse matrix.
     pub column: i64,
     /// Matrix coefficient in reciprocal square-root nanoseconds.
     pub amplitude: f64,
@@ -141,7 +170,9 @@ pub struct CollapseEntry {
 /// A collapse operator acting on one physical carrier.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapseOperator<'a> {
+    /// Physical carrier ID on which this operator acts.
     pub carrier: i64,
+    /// Sparse matrix entries on that carrier.
     pub entries: &'a [CollapseEntry],
 }
 
@@ -150,7 +181,9 @@ pub struct CollapseOperator<'a> {
 pub struct FluxTuningPoint {
     /// Flux drive amplitude, in the units of its coupling line.
     pub amplitude: f64,
+    /// Qudit transition frequency in hertz at this amplitude.
     pub frequency_hz: f64,
+    /// Qudit anharmonicity in hertz at this amplitude.
     pub anharmonicity_hz: f64,
 }
 
@@ -158,6 +191,7 @@ pub struct FluxTuningPoint {
 /// coupling line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampledFluxTuning<'a> {
+    /// Physical carrier ID for this calibration.
     pub carrier: i64,
     /// Strictly increasing amplitude samples covering zero and every played
     /// amplitude. The simulator interpolates between samples and subtracts the
@@ -174,8 +208,11 @@ pub struct CpuProgramOptions<'a> {
     pub level_counts: &'a [i64],
     /// Optional per-carrier anharmonicities indexed by physical ID.
     pub anharmonicity_hz: &'a [f64],
-    /// Optional T1 and T2 values in nanoseconds, indexed by physical ID.
+    /// Optional energy relaxation times in nanoseconds, indexed by physical ID.
+    /// Specify zero to disable a carrier's target relaxation.
     pub t1_ns: &'a [f64],
+    /// Optional transverse coherence times in nanoseconds, indexed by physical ID.
+    /// Specify zero to disable a carrier's target pure dephasing.
     pub t2_ns: &'a [f64],
     /// Optional equilibrium excited-state probabilities indexed by physical ID.
     pub thermal_populations: &'a [f64],
@@ -188,6 +225,9 @@ pub struct CpuProgramOptions<'a> {
     /// Number of integration steps. Zero uses the lowering's choice.
     pub steps: usize,
     /// Row-major density. Empty starts in the register's ground state.
+    ///
+    /// Ensemble simulation checks the density has unit trace and is Hermitian,
+    /// with no eigenvalue below `-0.001`.
     pub initial_density: &'a [Complex64],
     /// Explicit local Lindblad operators. These replace the program's explicit
     /// operators when provided and act alongside any scalar T1 and T2 decay.
@@ -217,16 +257,34 @@ pub struct DensityResult {
 pub type CpuSimulationResult = DensityResult;
 
 impl DensityResult {
+    /// Number of basis states in the propagated register.
     pub fn dimension(&self) -> usize {
         self.dimension
     }
 
+    /// Borrow the matrix in row-major order. A population-only trajectory
+    /// result has an empty slice.
     pub fn density(&self) -> &[Complex64] {
         &self.density
     }
 
+    /// Borrow the matrix or report a population-only trajectory result.
+    pub fn try_density(&self) -> Result<&[Complex64], Error> {
+        if self.density.is_empty() {
+            return Err(Error::InvalidSimulationInput(format!(
+                "this {0}-level trajectory result holds level populations without a density matrix",
+                self.dimension
+            )));
+        }
+        Ok(&self.density)
+    }
+
+    /// Return the diagonal probability when the matrix contains that basis state.
     pub fn probability(&self, level: usize) -> Option<f64> {
-        (level < self.dimension).then(|| self.density[level * (self.dimension + 1)].real)
+        if self.density.is_empty() || level >= self.dimension {
+            return None;
+        }
+        Some(self.density[level * (self.dimension + 1)].real)
     }
 }
 
@@ -239,6 +297,36 @@ fn matrix(values: &[sys::cqp_complex_f64]) -> sys::cqp_span_complex_f64 {
 
 const MAX_MATRIX_SIZE: usize = (sys::CQP_CPU_MAX_DIMENSION as usize).pow(2);
 const MAX_PROGRAM_DIMENSION: usize = sys::CQP_CPU_PROGRAM_MAX_DIMENSION as usize;
+const MAX_TRAJECTORY_DIMENSION: usize = sys::CQP_CPU_TRAJECTORY_MAX_DIMENSION as usize;
+
+pub(crate) unsafe fn evolve_cpu_trajectory(
+    module: sys::cqp_module,
+    options: &CpuProgramOptions<'_>,
+    state: &mut [Complex64],
+    threshold: &mut f64,
+    random: &mut u64,
+) -> Result<(), Error> {
+    let mut input: Vec<_> = state.iter().copied().map(Into::into).collect();
+    let status = with_program_options(options, false, |inputs| {
+        // SAFETY: The caller keeps the module alive. The remaining pointers
+        // borrow live, writable values through the call.
+        unsafe {
+            sys::cqp_module_evolve_cpu_trajectory(
+                module,
+                inputs,
+                input.as_mut_ptr(),
+                input.len(),
+                threshold,
+                random,
+            )
+        }
+    });
+    check_status(status)?;
+    for (entry, value) in state.iter_mut().zip(input) {
+        *entry = value.into();
+    }
+    Ok(())
+}
 
 fn density_result(
     dimension: usize,

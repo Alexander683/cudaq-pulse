@@ -50,7 +50,7 @@ typedef struct {
 
 typedef struct {
   size_t size;
-  /* Bytecode of a fixed schedule of drives and waits on this qudit. */
+  /* Bytecode of a fixed drive fill or a synchronized reading fill. */
   const char *bytecode;
   size_t bytecode_size;
   int64_t qudit;
@@ -92,6 +92,37 @@ CQP_API cqp_status cqp_module_schedule(cqp_module module,
  * for same-timing definition swaps. The caller owns a non-NULL snapshot. */
 CQP_API cqp_status cqp_module_schedule_with_placed(
     cqp_module module, const cqp_schedule_options *options, cqp_module *placed);
+/* Schedule an exclusively owned module. On success *module retains ownership
+ * of the scheduled module. On failure it is freed and *module is NULL.
+ * If placed is provided, it must be a separate slot. The caller owns any
+ * non-NULL placed snapshot. */
+CQP_API cqp_status cqp_module_schedule_owned(
+    cqp_module *module, const cqp_schedule_options *options,
+    cqp_module *placed);
+
+typedef enum {
+  CQP_RESULT_WAIT_DRIVE = 0,
+  CQP_RESULT_WAIT_READOUT = 1,
+  CQP_RESULT_WAIT_OTHER = 2
+} cqp_result_wait_line_kind;
+
+typedef struct {
+  int64_t readout_operation;
+  /* One cqp_result_wait_line_kind, validated even for foreign callers. */
+  uint32_t line_kind;
+  int64_t qudit;
+  int64_t cycles;
+} cqp_result_wait;
+
+/* Clone an unscheduled module, assign transport operation IDs and replace
+ * its per-line result waits. A wait's cycles are relative to readout end,
+ * in program cycles. The qudit is -1 for other lines without a carrier.
+ * Pass zero waits to assign IDs for the first scheduled export.
+ * The caller owns the returned unscheduled module. */
+CQP_API cqp_status cqp_module_with_result_waits(cqp_module module,
+                                                const cqp_result_wait *waits,
+                                                size_t wait_count,
+                                                cqp_module *out);
 
 /* Apply named replacements to a placed snapshot with unchanged timing.
  * Success with *out == NULL means the replacement needs rescheduling.
@@ -103,13 +134,15 @@ CQP_API cqp_status cqp_module_swap_placed(cqp_module placed,
 
 CQP_API cqp_status cqp_module_check_program_limits(cqp_module module,
                                                    int64_t readout_latency);
-/* Apply attached line delays to a timed loaded entry and place its frame
+/* Apply attached line delays to a timed loaded entry and place its tone-state
  * changes again. An entry already placed is left as is. On failure the
  * module is unchanged. Readout latency is in program cycles. */
 CQP_API cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
                                                        int64_t readout_latency);
-/* Clone a fixed, flat schedule and place the recorded fills at their absolute
- * times. The returned handle belongs to the caller. */
+/* Clone a fixed schedule and place the recorded fills at their absolute
+ * times. Reading fills require the base to hold their synchronized lines.
+ * A reading fill can submit classical requests without taking the answers.
+ * The caller owns the result. */
 CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,
                                                 const cqp_idle_fill *fills,
                                                 size_t fill_count,
@@ -117,6 +150,12 @@ CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,
 CQP_API cqp_status cqp_module_serialize(cqp_module module, cqp_buffer *out);
 CQP_API cqp_status cqp_module_bind(cqp_module module, const double *values,
                                    size_t count, cqp_module *out);
+/* Bind floating-point arguments in a copy of an unscheduled packed module
+ * with its runtime qudits already placed. Fold and schedule the bound copy
+ * as a single pipeline. The caller owns the returned module. */
+CQP_API cqp_status cqp_module_bind_and_schedule(
+    cqp_module module, cqp_span_f64 values, const cqp_schedule_options *options,
+    cqp_module *out);
 /* Bind and fold a copy before scheduling its now-concrete durations. */
 CQP_API cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
                                          cqp_span_i64 integers,
@@ -136,11 +175,53 @@ CQP_API cqp_status cqp_module_place_qudits(cqp_module module,
                                            const cqp_qudit_placement *placement,
                                            cqp_module *out);
 
+/* Place runtime qudits in an exclusively owned module, retaining its numeric
+ * arguments. A successful call leaves the placed module in *module. On
+ * failure the input module is freed and *module is NULL. */
+CQP_API cqp_status cqp_module_place_qudits_owned(
+    cqp_module *module, const cqp_qudit_placement *placement);
+
 /* Bind runtime qudits and numeric arguments on a copy before scheduling.
  * The input module and all spans are borrowed for the call. */
 CQP_API cqp_status cqp_module_specialize_placed(
     cqp_module module, cqp_span_f64 floats, cqp_span_i64 integers,
     const cqp_qudit_placement *placement, cqp_module *out);
+
+/* Find the single f64 main argument used only as a real amplitude of square
+ * or Gaussian pulses in a flat function. The index counts all main arguments
+ * and is -1 when no such candidate exists. The use count gives the number
+ * of drives and readouts using a waveform with that amplitude. */
+CQP_API cqp_status cqp_module_amplitude_argument(cqp_module module,
+                                                 int64_t *out_index,
+                                                 size_t *out_uses);
+
+/* Clone a verified concrete schedule and replace the unique f64 constant
+ * whose value matches previous and whose real-amplitude uses reach the
+ * expected count of drives and readouts. The schedule is retained. Return
+ * a null handle on a successful call when substitution is inapplicable.
+ * A non-null result is independently owned. Run any hardware-specific
+ * amplitude checks on the returned module. */
+CQP_API cqp_status cqp_module_rebind_amplitude(cqp_module module,
+                                               double previous,
+                                               double replacement,
+                                               size_t expected_uses,
+                                               cqp_module *out);
+
+typedef struct {
+  int64_t tone;
+  double phase_rad;
+} cqp_window_phase;
+
+/* Cut a scheduled module to [start_cycles, end_cycles) and move its origin
+ * to cycle zero. Each gap phase is applied to the named tone. A NaN
+ * restart_ns preserves oscillators between programs; otherwise their phase
+ * restarts after this much time from the shot's beginning. The independently
+ * owned result is released with cqp_module_free. */
+CQP_API cqp_status cqp_module_program_window(
+    cqp_module module, int64_t start_cycles, int64_t end_cycles,
+    const cqp_window_phase *gap_phases, size_t gap_phase_count,
+    double restart_ns, cqp_module *out);
+
 typedef struct {
   const char *name;
   int64_t cycles;

@@ -95,8 +95,14 @@ impl PreparedDefinitionKernels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cudaq_pulse::{LoadOptions, export::ExportOptions, load};
+    use cudaq_pulse::{LoadOptions, ScheduleOptions, export::ExportOptions, load};
+    use cudaq_pulse_sys as sys;
     use serde_json::Value;
+    use std::{
+        ffi::{CStr, CString},
+        mem::size_of,
+        ptr, slice, str,
+    };
 
     const CALLS: &[u8] = br#"module {
       func.func @shot(%q: !pulse.qudit) {
@@ -114,6 +120,139 @@ mod tests {
         return
       }
     }"#;
+
+    fn assert_native_ok(status: sys::cqp_status, operation: &str) {
+        if status != sys::CQP_OK {
+            // SAFETY: A failed C API call sets a thread-local error with a
+            // NUL-terminated message that lives until the next C API call.
+            let message = unsafe { CStr::from_ptr((*sys::cqp_last_error()).message) };
+            panic!("{operation}: {}", message.to_string_lossy());
+        }
+    }
+
+    fn definition_from_printed_kernel(
+        mlir: &str,
+        name: &str,
+        readouts: &[i64],
+        defaults: &[(&str, i64)],
+        schedule: &ScheduleOptions<'_>,
+    ) -> String {
+        struct NativeModule(sys::cqp_module);
+
+        impl Drop for NativeModule {
+            fn drop(&mut self) {
+                // SAFETY: This test owns the module handle.
+                unsafe { sys::cqp_module_free(self.0) };
+            }
+        }
+
+        let mut module = ptr::null_mut();
+        // SAFETY: The byte slice and writable output slot live through the call.
+        let status = unsafe {
+            sys::cqp_module_read(mlir.as_ptr().cast(), mlir.len(), ptr::null(), &mut module)
+        };
+        assert_native_ok(status, "read the printed calibration kernel");
+        let module = NativeModule(module);
+
+        let name = CString::new(name).unwrap();
+        let policy = CString::new(schedule.policy).unwrap();
+        let default_names: Vec<_> = defaults
+            .iter()
+            .map(|&(name, _)| CString::new(name).unwrap())
+            .collect();
+        let length_defaults: Vec<_> = defaults
+            .iter()
+            .zip(&default_names)
+            .map(|(&(_, cycles), name)| sys::cqp_calibration_length {
+                name: name.as_ptr(),
+                cycles,
+            })
+            .collect();
+        let schedule = sys::cqp_schedule_options {
+            size: size_of::<sys::cqp_schedule_options>(),
+            policy: policy.as_ptr(),
+            max_drives: schedule.max_drives,
+            max_readouts: schedule.max_readouts,
+            readout_latency: schedule.readout_latency,
+            switch_penalty: schedule.switch_penalty,
+        };
+        let options = sys::cqp_kernel_definition_options {
+            size: size_of::<sys::cqp_kernel_definition_options>(),
+            name: name.as_ptr(),
+            returned_readouts: sys::cqp_span_i64 {
+                data: readouts.as_ptr(),
+                size: readouts.len(),
+            },
+            length_defaults: length_defaults.as_ptr(),
+            length_default_count: length_defaults.len(),
+            schedule: &schedule,
+        };
+        let mut output = sys::cqp_buffer {
+            data: ptr::null(),
+            size: 0,
+        };
+        // SAFETY: The module, options and their data are live and output is writable.
+        let status = unsafe { sys::cqp_definition_from_kernel(module.0, &options, &mut output) };
+        assert_native_ok(status, "write the definition from the printed kernel");
+        // SAFETY: The successful call owns a buffer of output.size bytes.
+        let text = unsafe {
+            str::from_utf8(slice::from_raw_parts(output.data.cast(), output.size))
+                .map(str::to_owned)
+        };
+        // SAFETY: The returned buffer is no longer borrowed.
+        unsafe { sys::cqp_buffer_free(output) };
+        text.unwrap()
+    }
+
+    #[test]
+    fn rebuilt_definition_text_matches_the_textual_path() {
+        let system = QuantumSystem::from_dict(&json!({"name": "transmon_surface17"})).unwrap();
+        let target = system.target().unwrap();
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let width = Param::<i64>::new(1, "width");
+        let options = CompileOptions::default();
+        let schedule = ScheduleOptions {
+            policy: options.schedule.as_str(),
+            ..ScheduleOptions::for_target(&target)
+        };
+        for (name, kernel, readouts, defaults) in [
+            (
+                "x",
+                square_x(&target, &amplitude).unwrap(),
+                &[][..],
+                &[][..],
+            ),
+            (
+                "mz",
+                square_mz(&target, &amplitude).unwrap(),
+                &[0][..],
+                &[][..],
+            ),
+            (
+                "x_wide",
+                square_wide(&target, &width, &amplitude).unwrap(),
+                &[][..],
+                &[("width", 40)][..],
+            ),
+        ] {
+            let compiled = compile(&kernel, &options).unwrap();
+            let mlir = compiled.mlir().unwrap();
+            if readouts.is_empty() && defaults.is_empty() {
+                let error = compiled
+                    .calibration_definition(name, &[0], defaults)
+                    .unwrap_err();
+                assert!(error.to_string().contains("the kernel returns readout 0"));
+            }
+            let native = compiled
+                .calibration_definition(name, readouts, defaults)
+                .unwrap();
+            assert_eq!(compiled.mlir().unwrap(), mlir, "source kernel for {name}");
+            // Reopening the generic source MLIR selects the textual C API path.
+            let textual =
+                definition_from_printed_kernel(&mlir, name, readouts, defaults, &schedule);
+            assert_eq!(native, textual, "calibration definition for {name}");
+        }
+    }
 
     #[test]
     fn rebuilt_definitions_schedule_the_same_program_as_the_python_kernels() {

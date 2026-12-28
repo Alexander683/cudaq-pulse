@@ -48,6 +48,21 @@
       "gpu": false,
       "output": "flatten=false: D1's pulse starts at cycle 0\nflatten=true: D1's pulse starts at cycle 80"
     },
+    "schedule_usage": {
+      "abridged": false,
+      "gpu": false,
+      "output": "240 cycles at 2 GHz, 4 pulses\ndrive peak 2 of 2, readout peak 0\nline qudit pulses busy_cycles idle_cycles tones waveform_samples\n0 0 1 80 160 1 80\n1 1 1 80 160 1 80\n2 2 2 160 80 1 80"
+    },
+    "schedule_usage_compare": {
+      "abridged": false,
+      "gpu": false,
+      "output": "asap 160 3 (0 violations)\nalap 160 3 (0 violations)\nrcp 240 2 (0 violations)\nalap_rcp 240 2 (0 violations)\nline 0 idle cycles 80 -> 160\nline 1 idle cycles 80 -> 160\nline 2 idle cycles 0 -> 80"
+    },
+    "schedule_usage_refused": {
+      "abridged": false,
+      "gpu": false,
+      "output": "160 2\ncontrollers[0]: 4 drives and readouts, a rolled loop's body counted once; the controller holds at most 3\ncontrol system: 3 drives at once, limit 2, first exceeded at cycle 0"
+    },
     "short_pulse_rounds": {
       "abridged": false,
       "gpu": false,

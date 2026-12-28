@@ -19,7 +19,9 @@ Compile and Inspect a Program
 .. lang-only:: rust
 
    Define a ``#[kernel]`` function and call it with a ``Target``. Compile the
-   returned kernel, then call ``lower`` with concrete arguments to get a schedule. The
+   returned kernel, then call ``lower`` with concrete arguments to get a schedule.
+   Call ``schedule()`` to inspect the timed events and index into large loops
+   without expanding them into a list. The
    :download:`complete Rust example <../rust/user_guide/compilation.rs>` uses
    the :download:`transmon target <../rust/targets/transmon_surface17.json>`.
 
@@ -162,6 +164,12 @@ in place of each number:
    first four shots: [[0, 1], [0, 0], [1, 1], [1, 0]]
    ones in the first eight shots: [1, 0, 2, 1, 1, 0, 1, 1]
    counts for zero, one, and two ones: [535, 998, 467]
+
+.. lang-only:: rust
+
+   The return type describes the value of one shot. ``run_shot`` returns that
+   value directly. ``simulate_returned`` collects one value per sampled shot
+   alongside the simulation records.
 
 .. lang-only:: rust
 
@@ -447,8 +455,21 @@ answer of a classical call in a fill is a ``CompilationError``.
        if outcome:
            drive(line, line.get_calibration(pulse.gates.X))
 
-.. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_active_reset
+
+.. rust-output::
+
+   idle reset starts at cycle 40
+   2 readouts after filling the window
+
+.. lang-only:: rust
+
+   The Rust example places one readout and its conditional reset on the
+   selected carrier in a fixed, flat window. The original program holds
+   both lines and keeps its authored readout at the same time. Rust
+   reports a window left idle if the reset is too long, the readout
+   line is unavailable, or placement would exceed a controller limit.
 
 Such a fill's length is where its last operation ends on any line it plays
 on, which only the schedule knows, so the program is compiled once more to
@@ -523,8 +544,19 @@ qudit's window, the anchor's, and names the others as a kernel does:
        pulse.IdleReplacement(rounds, threshold=ROUND, qudits=[qs.qudits[0]], align="start")
    )
 
-.. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_patch_rounds
+
+.. rust-output::
+
+   Surface-17 idle from cycle 1824 to 6472
+   extraction requests at cycles [3648, 5472]
+
+.. lang-only:: rust
+
+   The fixture uses the Surface-17 extraction layers with reserved CZ slots.
+   The neighbouring carrier leaves room for two rounds. Each round submits
+   its eight syndrome bits on the decoder link.
 
 It plays on another qudit's line only after a ``sync`` of its own drive line
 with that line, and ends with a sync of its own drive line with every such
@@ -549,8 +581,14 @@ is idle over the whole window:
        pulse.IdleReplacement(hold, threshold=40, qudits=[qs.qudits[0]])
    )
 
-.. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_other_carrier
+
+.. lang-only:: rust
+
+   This Rust example uses two ordinary drive lines already present in the
+   flat schedule. The fill runs when both carriers are idle over the anchor's
+   entire window.
 
 Every line the fill plays on starts the window where the qudit's own line
 does, and ends it there too (the lines meet in a ``sync`` at both ends). The
@@ -674,8 +712,14 @@ on the qudits of a state that waits and another fill on its neighbours:
        pulse.IdleReplacement(cpmg4, threshold=512, qudits=neighbours),
    )
 
-.. rust-code:: waived
-   :reason: Idle-window replacement is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: idle_rules
+
+.. lang-only:: rust
+
+   Apply the rules to the same concrete schedule with
+   ``Scheduled::replace_idle_rules``. Each fill uses its selected carrier's
+   drive line.
 
 The windows are found once, on the program without fills; each qudit's
 windows take its own rule's threshold, fill, alignment and ``leading`` or
@@ -844,6 +888,19 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    ``ffi_ms``, ``passes_ms``, ``schedule_ms``, ``total_ms``), ``op_count``
    and the quantum system name.
 
+.. lang-only:: rust
+
+   Use ``metrics()`` for operation and parameter counts and
+   ``compile_timings()`` for the stage timings in milliseconds. A lowered
+   call keeps the measurements from its compilation. Read the originating
+   system's name with ``quantum_system_name()`` or print ``compile_report()``
+   to read the counts, name, and timings together.
+
+   For a multi-controller schedule, use ``detail_for_controller(index)``
+   to inspect one controller's events in its own clock cycles.
+   ``controller_lines()`` lists the selected controller's lines by their
+   original schedule index.
+
 ``.arguments`` and ``.generic``
    The call's float values, and the module without them, in which the float
    parameters are function arguments: ``generic.bind(values)`` makes a call
@@ -890,8 +947,9 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
 
 .. lang-only:: rust
 
-   Lower the same compiled kernel with the new amplitude. The two concrete
-   schedules have the same event windows.
+   Use ``rebind`` to update the named amplitude or ``generic().bind`` to
+   supply every value in parameter order. Both calls preserve the event
+   windows of the original program.
 
 ``.rescheduled``
    Whether a call's float values set a length (a wait's or a waveform's)
@@ -1304,8 +1362,17 @@ and implementation replace the module's:
    qudits = [system.qudits[0], system.qudits[2]]
    program = pulse.load(text, entry="main", qudits=qudits, classical=[decide])
 
-.. rust-code:: waived
-   :reason: Loading a host callback from a function is a Python feature in v1.
+.. rust-code:: user_guide/compilation.rs
+   :region: loaded_callback
+
+.. lang-only:: rust
+
+   Pass each callable declaration to ``load_with_classical`` using its
+   compiled name. Register an external implementation in
+   ``SimOptions::handlers``. A declaration made by ``classical::random_index``
+   carries its range through loading and rebinding. The MLIR fixture has a
+   separate submit in each of its two rounds. The readout assignments make
+   both calls receive one and return it.
 
 A function that is not scheduled is refused. ``schedule=`` names the policy
 to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,

@@ -84,7 +84,10 @@ pub enum TimelineError {
     /// A retained node needs expansion before it can be drawn.
     StructuredSchedule,
     /// Expanding this schedule exceeds the requested limit.
-    ExpansionLimit { limit: usize },
+    ExpansionLimit {
+        /// Maximum number of expanded events allowed by the caller.
+        limit: usize,
+    },
     /// An event is missing its concrete time.
     UnscheduledEvent,
     /// An event has a negative duration or its end overflows.
@@ -141,6 +144,7 @@ impl Timeline {
     ///
     /// `max_events` bounds loop expansion, including loops without timed
     /// events. Retained calls require an already expanded schedule.
+    #[doc = include_str!("python_links/viz/Timeline/from_schedule.md")]
     pub fn from_schedule(schedule: &Scheduled, max_events: usize) -> Result<Self, TimelineError> {
         let retained = schedule.events(-1).map_err(TimelineError::Schedule)?;
         let root = retained.root_events();

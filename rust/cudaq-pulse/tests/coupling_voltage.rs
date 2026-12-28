@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::{Argument, CompileError, CompileOptions, Error, Kernel, Param, Target, compile};
+use cudaq_pulse::{
+    Argument, BuildResult, CompileError, CompileOptions, Error, Param, Target, compile, kernel,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -25,18 +27,19 @@ fn a_coupling_voltage_limit_uses_every_carrier_of_the_output() {
         },
     ]);
     let target = Target::from_json(document.to_string()).unwrap();
-    let kernel = Kernel::new("two_coupling_outputs", &target, |builder| {
-        let q14 = builder.qudit(14)?;
-        let q15 = builder.qudit(15)?;
-        let mut flux = builder.coupling_line(&[q14])?;
-        let mut exchange = builder.coupling_line(&[q15, q14])?;
-        let drive = builder.square(40, 0.31)?;
-        builder.drive_coupling(&mut flux, drive)?;
+    #[kernel]
+    fn two_coupling_outputs() -> BuildResult<()> {
+        let q14 = qudit(14)?;
+        let q15 = qudit(15)?;
+        let mut flux = coupling_line(&[q14])?;
+        let mut exchange = coupling_line(&[q15, q14])?;
+        let drive = square(40, 0.31)?;
+        drive_coupling(&mut flux, drive)?;
         let amplitude = Param::<f64>::new(0, "amplitude");
-        let drive = builder.square(40, &amplitude)?;
-        builder.drive_coupling(&mut exchange, drive)
-    })
-    .unwrap();
+        let drive = square(40, &amplitude)?;
+        drive_coupling(&mut exchange, drive)
+    }
+    let kernel = two_coupling_outputs(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     compiled.lower(&[Argument::Float(0.2)]).unwrap();
     let error = compiled.lower(&[Argument::Float(0.31)]).unwrap_err();

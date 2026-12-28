@@ -29,6 +29,14 @@ backend states what its controller can run is in :doc:`control_systems`.
    :example:`text backend <rust/controller_backend/text_backend.rs>` and
    :example:`sequencer backend <rust/controller_backend/sequencer_backend.rs>`.
 
+   Enable the Cargo feature ``linked-backends`` to register factory
+   declarations from crates linked into the application. A backend crate
+   exports a ``LinkedBackend`` constant, and the application passes those
+   declarations to ``BackendRegistry::from_linked``. The registry lists the
+   names immediately and constructs each backend on its first lookup.
+   Calling ``register`` for the same name takes precedence until
+   ``unregister`` removes that runtime registration.
+
 .. contents:: On this page
    :local:
    :depth: 1
@@ -159,6 +167,14 @@ A readout of qudit 9 and, on its result, a drive of qudits 9 and 10 then
 has the drive on 9 start 100 cycles after the readout ends and the one on 10
 300 cycles after, where a controller with a feedback latency of 40 cycles
 and no such backend starts both 40 cycles after.
+
+.. lang-only:: rust
+
+   Implement ``Backend::result_ready_cycles`` to return a
+   ``ResultReadyCycles`` map. Set ``CompileOptions::backend_result_ready`` and
+   call ``CompiledKernel::lower_placed_with_backend`` with the controller
+   index and backend. The compiler asks that backend about the selected
+   controller's export and reschedules before checking instruction counts.
 
 A late schedule (``alap``) ends readouts together, so a short readout read
 with a longer one starts inside the longer one's acquisition; an instrument
@@ -361,9 +377,11 @@ corpus is as written.
 
 .. lang-only:: rust
 
-   The Rust example tests the flat programs captured by the Python
-   validation corpus. The sequencer example also checks the timing
-   decoded from the emitted artifact.
+   Rust's ``backends::validate`` generates the corpus for the selected
+   controller. A backend can return timing through ``validation_events``
+   and measurement outcomes through ``emulate``. Use
+   ``validate_with_options`` to set the emulator shot count and
+   probability tolerance.
 
 A backend that accepted the unknown event would instead report ``FAIL
 unsupported_event: emit() accepted 'forward_outcome'; it should raise

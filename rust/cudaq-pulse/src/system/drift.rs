@@ -9,11 +9,14 @@ use blake2::{Blake2b, Digest, digest::consts::U16};
 
 use crate::Time;
 
+mod display;
 mod numpy_rng;
+mod snapshot;
 mod walk;
 mod ziggurat;
 
 use numpy_rng::Generator;
+pub use snapshot::{Drift, DriftLaw, DriftedSystem, ParameterDrift};
 pub use walk::{ConstantRate, LogWalk, RandomWalk};
 
 const GRID: u64 = 1;
@@ -29,7 +32,7 @@ const LEVELS: u32 = 3;
 const TOP_WINDOWS: u64 = WINDOWS.pow(LEVELS);
 
 /// The qudit field that names a drift history in the Python seed convention.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum QuditParameter {
     /// Qudit frequency in Hz.
     FrequencyHz,
@@ -45,8 +48,21 @@ pub enum QuditParameter {
     ThermalPopulation,
 }
 
+impl QuditParameter {
+    fn field(self) -> &'static str {
+        match self {
+            Self::FrequencyHz => "frequency_hz",
+            Self::T1Us => "t1_us",
+            Self::T2StarUs => "t2_star_us",
+            Self::T2EchoUs => "t2_echo_us",
+            Self::AnharmonicityHz => "anharmonicity_hz",
+            Self::ThermalPopulation => "thermal_population",
+        }
+    }
+}
+
 /// The field of a dispersive readout that names a drift history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ReadoutParameter {
     /// Resonator frequency in Hz.
     FrequencyHz,
@@ -68,8 +84,24 @@ pub enum ReadoutParameter {
     DepletionNs,
 }
 
+impl ReadoutParameter {
+    fn field(self) -> &'static str {
+        match self {
+            Self::FrequencyHz => "frequency_hz",
+            Self::DispersiveShiftHz => "dispersive_shift_hz",
+            Self::LinewidthHz => "linewidth_hz",
+            Self::Efficiency => "efficiency",
+            Self::DelayNs => "delay_ns",
+            Self::PhaseRad => "phase_rad",
+            Self::LossDb => "loss_db",
+            Self::PhotonsAtUnitAmplitude => "photons_at_unit_amplitude",
+            Self::DepletionNs => "depletion_ns",
+        }
+    }
+}
+
 /// A calibrated parameter that names an independent, reproducible drift history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DriftParameter {
     /// A qudit field.
     Qudit(i64, QuditParameter),
@@ -101,31 +133,14 @@ fn key(seed: u128, parameter: DriftParameter) -> [u64; 2] {
     // Match Python's repr of the argument pair that identifies each history.
     let named = match parameter {
         DriftParameter::Qudit(qudit, field) => {
-            let field = match field {
-                QuditParameter::FrequencyHz => "frequency_hz",
-                QuditParameter::T1Us => "t1_us",
-                QuditParameter::T2StarUs => "t2_star_us",
-                QuditParameter::T2EchoUs => "t2_echo_us",
-                QuditParameter::AnharmonicityHz => "anharmonicity_hz",
-                QuditParameter::ThermalPopulation => "thermal_population",
-            };
+            let field = field.field();
             format!("({seed}, ({qudit}, '{field}'))")
         }
         DriftParameter::DriveAmplitudeScale(qudit) => {
             format!("({seed}, ({qudit}, 'drive', 'amplitude_scale_rad_per_ns'))")
         }
         DriftParameter::Readout(qudit, field) => {
-            let field = match field {
-                ReadoutParameter::FrequencyHz => "frequency_hz",
-                ReadoutParameter::DispersiveShiftHz => "dispersive_shift_hz",
-                ReadoutParameter::LinewidthHz => "linewidth_hz",
-                ReadoutParameter::Efficiency => "efficiency",
-                ReadoutParameter::DelayNs => "delay_ns",
-                ReadoutParameter::PhaseRad => "phase_rad",
-                ReadoutParameter::LossDb => "loss_db",
-                ReadoutParameter::PhotonsAtUnitAmplitude => "photons_at_unit_amplitude",
-                ReadoutParameter::DepletionNs => "depletion_ns",
-            };
+            let field = field.field();
             format!("({seed}, ({qudit}, 'readout', '{field}'))")
         }
         DriftParameter::AmplifierGain(qudit, stage) => {
@@ -145,7 +160,7 @@ fn key(seed: u128, parameter: DriftParameter) -> [u64; 2] {
     ]
 }
 
-fn positive_seconds(time: Time) -> Result<f64, DriftError> {
+fn positive_seconds(time: &Time) -> Result<f64, DriftError> {
     let seconds = time.as_nanoseconds() / 1e9;
     if seconds.is_finite() && seconds > 0.0 {
         Ok(seconds)
@@ -190,10 +205,11 @@ fn interval(seconds: f64, step: f64) -> Result<u64, DriftError> {
 
 /// A history that alternates between the calibrated value and a fraction of it.
 #[doc = include_str!("../python_links/system/drift/Telegraph.md")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Telegraph {
     key: [u64; 2],
     dwell: f64,
+    dwell_time: Time,
     low_fraction: f64,
 }
 
@@ -226,9 +242,22 @@ impl Telegraph {
         }
         Ok(Self {
             key: key(seed, parameter),
-            dwell: positive_seconds(dwell)?,
+            dwell: positive_seconds(&dwell)?,
+            dwell_time: dwell,
             low_fraction,
         })
+    }
+
+    /// Fraction of the calibrated value in the low state.
+    #[doc = include_str!("../python_links/system/drift/Telegraph/low_fraction.md")]
+    pub fn low_fraction(&self) -> f64 {
+        self.low_fraction
+    }
+
+    /// Mean time spent in either state.
+    #[doc = include_str!("../python_links/system/drift/Telegraph/dwell_time.md")]
+    pub fn dwell_time(&self) -> &Time {
+        &self.dwell_time
     }
 
     /// Read the parameter at an age. Queries can arrive in any order.
@@ -287,9 +316,11 @@ impl Telegraph {
 
 /// A mean-reverting Gaussian offset that starts at zero at calibration.
 #[doc = include_str!("../python_links/system/drift/OrnsteinUhlenbeck.md")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct OrnsteinUhlenbeck {
     key: [u64; 2],
+    sigma: f64,
+    correlation_time: Time,
     scale: f64,
     theta: f64,
     step: f64,
@@ -320,7 +351,7 @@ impl OrnsteinUhlenbeck {
         correlation_time: Time,
     ) -> Result<Self, DriftError> {
         validate_sigma(sigma)?;
-        let tau = positive_seconds(correlation_time)?;
+        let tau = positive_seconds(&correlation_time)?;
         let theta = 1.0 / tau;
         let step = (tau / 64.0) * 2.0_f64.powi(COARSE);
         let scale = sigma * (2.0 / tau).sqrt();
@@ -331,10 +362,24 @@ impl OrnsteinUhlenbeck {
         }
         Ok(Self {
             key: key(seed, parameter),
+            sigma,
+            correlation_time,
             scale,
             theta,
             step,
         })
+    }
+
+    /// Standard deviation reached after a long time.
+    #[doc = include_str!("../python_links/system/drift/OrnsteinUhlenbeck/sigma.md")]
+    pub fn sigma(&self) -> f64 {
+        self.sigma
+    }
+
+    /// Correlation time of the mean-reverting process.
+    #[doc = include_str!("../python_links/system/drift/OrnsteinUhlenbeck/correlation_time.md")]
+    pub fn correlation_time(&self) -> &Time {
+        &self.correlation_time
     }
 
     /// Read the parameter at an age. Queries can arrive in any order.

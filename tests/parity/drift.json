@@ -1,4 +1,13 @@
 {
+  "law_display": [
+    "Telegraph(low_fraction=0.25, dwell_time=1.230001 us)",
+    "OrnsteinUhlenbeck(sigma=20000.0, correlation_time=1.230001 us)",
+    "RandomWalk(sigma=12.5, per=1.230001 us)",
+    "LogWalk(sigma=0.15, per=1.230001 us)",
+    "ConstantRate(sigma=3e-05, per=1.230001 us)",
+    "ParameterDrift(frequency=OrnsteinUhlenbeck(sigma=20000.0, correlation_time=3600 s), t1=Telegraph(low_fraction=0.5, dwell_time=600 s), amplitude=OrnsteinUhlenbeck(sigma=0.002, correlation_time=3600 s))",
+    "ParameterDrift(frequency=None, t1=Telegraph(low_fraction=0.25, dwell_time=1.230001 us), amplitude=None)"
+  ],
   "ou": [
     {
       "calibrated": 0.0,
@@ -87,6 +96,48 @@
       "sigma": 0.75
     }
   ],
+  "parameter_defaults": {
+    "points": [
+      [
+        3600.0,
+        5000017027.191963,
+        30.0,
+        1.247038343624137
+      ],
+      [
+        0.0,
+        5000000000.0,
+        30.0,
+        1.25
+      ],
+      [
+        7200.0,
+        5000025433.604126,
+        30.0,
+        1.249779669109211
+      ],
+      [
+        600.0,
+        5000008451.865755,
+        15.0,
+        1.2487370041550607
+      ],
+      [
+        3600.0,
+        5000017027.191963,
+        30.0,
+        1.247038343624137
+      ],
+      [
+        0.5,
+        4999999776.477161,
+        30.0,
+        1.2499597612269262
+      ]
+    ],
+    "seed": 401,
+    "snapshot": "<QuantumSystem parameter-drift-reference (1 qudit) at drift age 1.25 s>"
+  },
   "telegraphs": [
     {
       "calibrated": 29.1,

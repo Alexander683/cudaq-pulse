@@ -43,10 +43,12 @@ impl fmt::Display for LoopError {
         match self {
             Self::MissingParameter(name) => write!(f, "no parameter {name:?}"),
             Self::NonFiniteParameter { name, value } => {
-                write!(f, "{name} must be finite, got {value}")
+                write!(f, "{name} must be finite, got {}", PythonFloat(*value))
             }
             Self::InvalidBounds => f.write_str("bounds must be (low, high) with low <= high"),
-            Self::MissingTruth(name) => write!(f, "no estimates of {name:?} with a truth"),
+            Self::MissingTruth(name) => {
+                write!(f, "no estimates of {} with a truth", PythonString(name))
+            }
             Self::NonFiniteEstimate => f.write_str("an estimate is not finite"),
             Self::Json(error) => error.fmt(f),
         }
@@ -141,6 +143,7 @@ impl ParameterStore {
     }
 
     /// Set a finite value, incrementing the version and recording the change.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/set.md")]
     pub fn set(
         &mut self,
         name: impl Into<String>,
@@ -162,6 +165,7 @@ impl ParameterStore {
     }
 
     /// Apply successive updates. If an entry fails, earlier changes are retained.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/update.md")]
     pub fn update<S: Into<String>>(
         &mut self,
         values: impl IntoIterator<Item = (S, f64)>,
@@ -174,11 +178,13 @@ impl ParameterStore {
     }
 
     /// The number of committed changes, including initial values.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/version.md")]
     pub fn version(&self) -> usize {
         self.history.len()
     }
 
     /// Changes in the order applied.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/history.md")]
     pub fn history(&self) -> &[Update] {
         &self.history
     }
@@ -190,6 +196,8 @@ impl ParameterStore {
     }
 
     /// Declare a no-argument classical call reading the latest parameter.
+    /// Use [`crate::system::ControlSystem::link_index`] for a named link.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/reader.md")]
     pub fn reader(
         &self,
         name: &str,
@@ -246,7 +254,7 @@ pub struct ParameterReader {
 }
 
 impl ParameterReader {
-    /// Declaration passed to the Rust kernel builder.
+    /// Declaration passed to `submit_classical` in a Rust kernel.
     pub fn function(&self) -> &ClassicalFunction {
         &self.function
     }
@@ -315,11 +323,13 @@ impl EstimateLog {
     }
 
     /// Append one estimate.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/record.md")]
     pub fn record(&mut self, entry: Estimate) {
         self.entries.push(entry);
     }
 
     /// All entries in recording order.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/entries.md")]
     pub fn entries(&self) -> &[Estimate] {
         &self.entries
     }
@@ -335,11 +345,13 @@ impl EstimateLog {
     }
 
     /// Estimates of one quantity, in recording order.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/series.md")]
     pub fn series<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Estimate> + 'a {
         self.entries.iter().filter(move |entry| entry.name == name)
     }
 
     /// Root-mean-square of estimate minus truth over matching entries.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/tracking_error.md")]
     pub fn tracking_error(&self, name: &str) -> Result<f64, LoopError> {
         let (sum, count) = self
             .series(name)
@@ -354,6 +366,7 @@ impl EstimateLog {
     }
 
     /// Serialize finite entries as a JSON array readable by either frontend.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/to_json.md")]
     pub fn to_json(&self) -> Result<String, LoopError> {
         if self.entries.iter().any(|entry| {
             [
@@ -372,6 +385,7 @@ impl EstimateLog {
     }
 
     /// Read the JSON estimate format used by calibration loops.
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/from_json.md")]
     pub fn from_json(text: &str) -> Result<Self, LoopError> {
         let entries = serde_json::from_str(text).map_err(LoopError::Json)?;
         Ok(Self { entries })
@@ -379,6 +393,7 @@ impl EstimateLog {
 }
 
 impl Extend<Estimate> for EstimateLog {
+    #[doc = include_str!("../python_links/classical/calibration_loop/EstimateLog/extend.md")]
     fn extend<T: IntoIterator<Item = Estimate>>(&mut self, iter: T) {
         self.entries.extend(iter);
     }

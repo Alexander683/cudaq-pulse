@@ -69,7 +69,7 @@ fn native_cpu_matches_numpy() {
 #[test]
 fn propagates_a_concrete_rabi_schedule() {
     use cudaq_pulse::{
-        CompileOptions, Error, ErrorKind, Kernel, NS, Target, compile,
+        BuildResult, CompileOptions, Error, ErrorKind, NS, Target, compile, kernel,
         simulation::{CpuProgramOptions, SimOptions, simulate},
     };
 
@@ -78,13 +78,14 @@ fn propagates_a_concrete_rabi_schedule() {
     ))
     .unwrap();
     let amplitude = std::f64::consts::FRAC_PI_2 / 20.0;
-    let kernel = Kernel::new("cpu_rabi", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let wave = builder.square(NS.checked_scale(20.0)?, amplitude)?;
-        builder.drive(&mut line, wave)
-    })
-    .unwrap();
+    #[kernel]
+    fn cpu_rabi(amplitude: f64) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let wave = square(NS.checked_scale(20.0)?, amplitude)?;
+        drive(&mut line, wave)
+    }
+    let kernel = cpu_rabi(&target, amplitude).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])

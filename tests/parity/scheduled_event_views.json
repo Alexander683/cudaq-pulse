@@ -1,0 +1,387 @@
+{
+  "pulses": [
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        0
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.0,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        1
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.125,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        2
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.25,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        3
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.375,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        4
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.5,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        5
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.625,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        6
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.75,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        7
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 0.875,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        8
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 1.0,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        9
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 1.125,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        10
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 1.25,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.3,
+        0.0
+      ],
+      "frequency_hz": 3884968867.2938495,
+      "iteration": [
+        11
+      ],
+      "last_sample": [
+        0.3,
+        0.0
+      ],
+      "phase_rad": 1.375,
+      "qudit": 0,
+      "sample_count": 8
+    },
+    {
+      "first_sample": [
+        0.05,
+        0.0
+      ],
+      "frequency_hz": 6769000000.0,
+      "iteration": [],
+      "last_sample": [
+        0.05,
+        0.0
+      ],
+      "phase_rad": 0.0,
+      "qudit": 0,
+      "sample_count": 16
+    }
+  ],
+  "schedule": [
+    {
+      "duration_cycles": 8,
+      "end": 8,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 0,
+      "start_cycles": 0
+    },
+    {
+      "duration_cycles": 8,
+      "end": 16,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 8,
+      "start_cycles": 8
+    },
+    {
+      "duration_cycles": 8,
+      "end": 24,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 16,
+      "start_cycles": 16
+    },
+    {
+      "duration_cycles": 8,
+      "end": 32,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 24,
+      "start_cycles": 24
+    },
+    {
+      "duration_cycles": 8,
+      "end": 40,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 32,
+      "start_cycles": 32
+    },
+    {
+      "duration_cycles": 8,
+      "end": 48,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 40,
+      "start_cycles": 40
+    },
+    {
+      "duration_cycles": 8,
+      "end": 56,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 48,
+      "start_cycles": 48
+    },
+    {
+      "duration_cycles": 8,
+      "end": 64,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 56,
+      "start_cycles": 56
+    },
+    {
+      "duration_cycles": 8,
+      "end": 72,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 64,
+      "start_cycles": 64
+    },
+    {
+      "duration_cycles": 8,
+      "end": 80,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 72,
+      "start_cycles": 72
+    },
+    {
+      "duration_cycles": 8,
+      "end": 88,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 80,
+      "start_cycles": 80
+    },
+    {
+      "duration_cycles": 8,
+      "end": 96,
+      "kind": "drive",
+      "line": 0,
+      "link": null,
+      "qudit": 0,
+      "start": 88,
+      "start_cycles": 88
+    },
+    {
+      "duration_cycles": 16,
+      "end": 112,
+      "kind": "readout",
+      "line": 1,
+      "link": null,
+      "qudit": 0,
+      "start": 96,
+      "start_cycles": 96
+    }
+  ],
+  "synthetic": [
+    {
+      "duration_cycles": 4,
+      "end": 24,
+      "kind": "submit",
+      "line": 3,
+      "link": 3,
+      "qudit": -1,
+      "start": 20,
+      "start_cycles": 20
+    },
+    {
+      "duration_cycles": 0,
+      "end": 24,
+      "kind": "answer",
+      "line": 3,
+      "link": 3,
+      "qudit": -1,
+      "start": 24,
+      "start_cycles": 24
+    },
+    {
+      "duration_cycles": null,
+      "end": null,
+      "kind": "wait",
+      "line": 5,
+      "link": null,
+      "qudit": 2,
+      "start": null,
+      "start_cycles": null
+    }
+  ]
+}

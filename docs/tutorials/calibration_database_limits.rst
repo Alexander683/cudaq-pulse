@@ -38,8 +38,8 @@ under a Python name of its own.
 .. lang-only:: rust
 
    Rust loads a compile target exported from the Python device and describes
-   each gate signature with ``Definition``. ``KernelBuilder::call`` records the
-   call, and ``CompiledKernel::lower`` supplies the numeric arguments.
+   each gate signature with ``Definition``. Use ``call`` inside ``#[kernel]``
+   to record the gate, then supply numeric arguments with ``CompiledKernel::lower``.
 
 .. code-block:: python
 

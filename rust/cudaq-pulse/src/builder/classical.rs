@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt};
 
 use super::{
     BuildError, BuildResult, Condition, ConditionKind, Expr, KernelBuilder, Measurement,
@@ -13,22 +13,35 @@ use crate::packed_schema as packed;
 /// A fixed classical wire descriptor used by the native compiler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClassicalType {
+    /// Fixed number of bits, packed on the wire.
+    #[doc = include_str!("../python_links/ClassicalType/Bits.md")]
     Bits(usize),
+    /// Fixed number of measured levels, with one unsigned byte per level.
     Levels(usize),
+    /// Fixed number of readout IQ points, with two 32-bit floats per point.
     Iq(usize),
+    /// Unsigned 8-bit integer.
     U8,
+    /// Signed 32-bit integer.
     I32,
+    /// Signed 64-bit integer.
     I64,
+    /// 32-bit floating-point number.
     F32,
+    /// 64-bit floating-point number.
     F64,
+    /// Fixed-length array of unsigned 8-bit integers.
     U8Array(usize),
+    /// Fixed-length array of signed 32-bit integers.
     I32Array(usize),
+    /// Fixed-length array of 32-bit floating-point numbers.
     F32Array(usize),
+    /// Fixed-length array of 64-bit floating-point numbers.
     F64Array(usize),
 }
 
 impl ClassicalType {
-    fn descriptor(self) -> String {
+    pub(crate) fn descriptor(self) -> String {
         match self {
             Self::Bits(count) => format!("bits:{count}"),
             Self::Levels(count) => format!("levels:{count}"),
@@ -45,7 +58,7 @@ impl ClassicalType {
         }
     }
 
-    fn count(self) -> usize {
+    pub(super) fn count(self) -> usize {
         match self {
             Self::Bits(count)
             | Self::Levels(count)
@@ -55,6 +68,19 @@ impl ClassicalType {
             | Self::F32Array(count)
             | Self::F64Array(count) => count,
             _ => 1,
+        }
+    }
+
+    pub(super) fn element_name(self) -> &'static str {
+        match self {
+            Self::Bits(1) => "bit",
+            Self::Bits(_) => "bits",
+            Self::Levels(1) => "level",
+            Self::Levels(_) => "levels",
+            Self::Iq(1) => "IQ point",
+            Self::Iq(_) => "IQ points",
+            other if other.count() == 1 => "element",
+            _ => "elements",
         }
     }
 
@@ -76,33 +102,74 @@ impl ClassicalType {
     }
 }
 
+/// How the schedule waits for a classical answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LatencyMode {
+    /// Schedule the answer using the declared maximum latency.
     #[default]
     Bounded,
+    /// Give up after the specified number of nanoseconds.
     Timeout(f64),
+    /// Suspend the waiting lines until the answer arrives.
     Blocking,
 }
 
 /// A declaration with a resolved wire signature and link index.
 #[derive(Clone, Debug, PartialEq)]
-#[doc = include_str!("../python_links/builder/ClassicalFunction.md")]
+#[doc = include_str!("../python_links/ClassicalFunction.md")]
 pub struct ClassicalFunction {
+    /// Compiled function identifier.
     pub name: String,
+    /// Wire descriptors in argument order.
     pub args: Vec<ClassicalType>,
+    /// Wire descriptors in result order.
     pub results: Vec<ClassicalType>,
+    /// ID of the classical link that carries calls.
     pub link: u32,
+    /// Lower bound of the declared service latency, in nanoseconds.
     pub minimum_ns: f64,
+    /// Typical service latency and mode of the simulated latency distribution.
     pub nominal_ns: f64,
+    /// Upper bound of the declared service latency, in nanoseconds.
     pub maximum_ns: f64,
+    /// Strategy for waiting for the answer.
     pub mode: LatencyMode,
+    /// Schedule submission as late as the answer budget allows.
     pub lazy_submit: bool,
+    /// Maximum time in nanoseconds from submission until the answer is due.
     pub deadline_ns: Option<f64>,
+    /// Maximum time in nanoseconds from the source measurement to the usable answer.
+    /// A call carrying no measurements uses its submission time.
+    #[doc = include_str!("../python_links/ClassicalFunction/reaction_deadline_ns.md")]
     pub reaction_deadline_ns: Option<f64>,
+    /// Dispatch key assigned explicitly by the service, when supplied.
     pub fixed_dispatch_key: Option<u32>,
+    pub(crate) random_count: Option<i64>,
+}
+
+impl fmt::Display for ClassicalFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let descriptors = |types: &[ClassicalType]| {
+            types
+                .iter()
+                .map(|ty| ty.descriptor())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        write!(
+            f,
+            "<classical function {}({}) -> ({}) on link {}>",
+            self.name,
+            descriptors(&self.args),
+            descriptors(&self.results),
+            self.link,
+        )
+    }
 }
 
 impl ClassicalFunction {
+    /// Create a bounded declaration on link zero with an empty wire signature.
+    /// The nominal latency equals the given maximum and the minimum is zero.
     pub fn new(name: impl Into<String>, maximum_ns: f64) -> Self {
         Self {
             name: name.into(),
@@ -117,9 +184,11 @@ impl ClassicalFunction {
             deadline_ns: None,
             reaction_deadline_ns: None,
             fixed_dispatch_key: None,
+            random_count: None,
         }
     }
 
+    /// Return the fixed dispatch key or calculate it from the function name.
     pub fn dispatch_key(&self) -> Result<u32, crate::Error> {
         self.fixed_dispatch_key
             .map_or_else(|| crate::wire::dispatch_key(&self.name), Ok)
@@ -138,6 +207,13 @@ impl ClassicalFunction {
         {
             return Err(BuildError::InvalidInput(
                 "a classical function needs an identifier",
+            ));
+        }
+        if self.random_count.is_some()
+            && (!self.args.is_empty() || self.results.as_slice() != [ClassicalType::I64])
+        {
+            return Err(BuildError::InvalidInput(
+                "a random index takes no arguments and returns one i64",
             ));
         }
         if self
@@ -225,20 +301,24 @@ impl ClassicalFunction {
     }
 }
 
+/// Values supplying one declared argument field of a classical call.
 pub enum ClassicalArgument<'a> {
+    /// Readouts passed as bits, levels, or IQ points according to the signature.
     Measurements(&'a [Measurement]),
+    /// Scalar or array elements passed as numeric expressions.
     Numbers(&'a [Expr]),
 }
 
 /// An unresolved submission. Wait for it in the loop iteration that submitted it.
-#[doc = include_str!("../python_links/builder/ClassicalCall.md")]
+#[doc = include_str!("../python_links/ClassicalCall.md")]
 pub struct ClassicalCall {
     value: Value,
     index: usize,
     loop_scope: Option<usize>,
-    reply: Option<(Option<f64>, ClassicalReply)>,
+    reply: Option<(Option<f64>, CachedReply)>,
 }
 
+/// Boolean value recorded from a measurement, comparison, or classical answer.
 #[derive(Clone, Copy, Debug)]
 pub struct ClassicalBit(Value);
 
@@ -248,26 +328,55 @@ impl From<ClassicalBit> for Condition {
     }
 }
 
+/// One scalar from the flattened reply of a classical call.
 #[derive(Clone, Debug)]
 pub enum ClassicalAnswer {
+    /// A bit that can be used as a branch condition.
     Bit(ClassicalBit),
+    /// A numeric value that can be used in a recorded expression.
     Number(Expr),
 }
 
+/// Values produced by waiting for a classical call.
 #[derive(Clone, Debug)]
 pub struct ClassicalReply {
+    /// Whether the answer arrived in time, available for calls with a timeout.
     pub in_time: Option<ClassicalBit>,
     /// The flattened answer values. Each IQ point is two numbers in I, Q order.
     pub answers: Vec<ClassicalAnswer>,
 }
 
+enum CachedReply {
+    Scalar(Option<ClassicalBit>, Expr),
+    General(ClassicalReply),
+}
+
+impl CachedReply {
+    fn reply(&self) -> ClassicalReply {
+        match self {
+            Self::Scalar(in_time, answer) => ClassicalReply {
+                in_time: *in_time,
+                answers: vec![ClassicalAnswer::Number(answer.clone())],
+            },
+            Self::General(reply) => reply.clone(),
+        }
+    }
+}
+
+/// Predicate to record when comparing two classical numeric expressions.
 #[derive(Clone, Copy, Debug)]
 pub enum Comparison {
+    /// Left operand equals the right operand.
     Equal = packed::COMPARE_EQ as isize,
+    /// Left operand differs from the right operand.
     NotEqual = packed::COMPARE_NE as isize,
+    /// Left operand is strictly smaller.
     Less = packed::COMPARE_LT as isize,
+    /// Left operand is smaller or equal.
     LessEqual = packed::COMPARE_LE as isize,
+    /// Left operand is strictly larger.
     Greater = packed::COMPARE_GT as isize,
+    /// Left operand is larger or equal.
     GreaterEqual = packed::COMPARE_GE as isize,
 }
 
@@ -281,6 +390,7 @@ impl KernelBuilder<'_> {
         Ok(ClassicalBit(self.value(result)))
     }
 
+    /// Record the classical function's route and signature without scheduling a call.
     #[track_caller]
     pub fn declare_classical(&mut self, function: &ClassicalFunction) -> BuildResult<()> {
         let function = self.resolve_classical_function(function)?;
@@ -289,15 +399,34 @@ impl KernelBuilder<'_> {
         self.record_classical_function(function, payload)
     }
 
+    /// Record a submission with one argument group per declared wire field.
     #[track_caller]
     pub fn submit_classical(
         &mut self,
         function: &ClassicalFunction,
         arguments: &[ClassicalArgument<'_>],
     ) -> BuildResult<ClassicalCall> {
-        let function = self.resolve_classical_function(function)?;
+        let scalar = match (arguments, function.args.as_slice()) {
+            ([ClassicalArgument::Numbers([value])], [field]) if field.count() == 1 => {
+                field.input_type().map(|dtype| (value, dtype))
+            }
+            _ => None,
+        };
+        let cached = scalar.and_then(|_| {
+            self.classical_functions
+                .iter()
+                .position(|other| other.name == function.name && other == function)
+        });
+        let (function, (index, declaration)) = if let Some(index) = cached {
+            // An identical declaration already resolved its immutable target route.
+            self.ready()?;
+            (Cow::Borrowed(function), (index, None))
+        } else {
+            let resolved = self.resolve_classical_function(function)?;
+            let declaration = self.classical_declaration(resolved.as_ref())?;
+            (resolved, declaration)
+        };
         let function = function.as_ref();
-        let (index, declaration) = self.classical_declaration(function)?;
         if arguments.len() != function.args.len() {
             return Err(BuildError::InvalidInput(
                 "classical call has the wrong number of arguments",
@@ -306,22 +435,66 @@ impl KernelBuilder<'_> {
         if function.fixed_dispatch_key.is_some() {
             qec::verify_arguments(function, arguments)?;
         }
+        let scalar = scalar
+            .map(|(value, dtype)| self.numeric(value, dtype))
+            .transpose()?;
+        let operands = if scalar.is_none() {
+            self.call_operands(function, arguments)?
+        } else {
+            Vec::new()
+        };
+        self.record_classical_function(function, declaration)?;
+        let id = self.reserve(1)?;
+        if let Some(operand) = scalar {
+            self.op(
+                packed::write_classical_submit,
+                &[word(index)?, id, 1, operand],
+                0,
+            )?;
+        } else {
+            let mut payload = vec![word(index)?, id, word(operands.len())?];
+            payload.extend(operands);
+            self.op(packed::write_classical_submit, &payload, 0)?;
+        }
+        let loop_scope = self.loops.last().map(|entry| entry.scope);
+        self.has_rolled_classical_calls |= loop_scope.is_some();
+        Ok(ClassicalCall {
+            value: self.value(id),
+            index,
+            loop_scope,
+            reply: None,
+        })
+    }
+
+    #[track_caller]
+    fn call_operands(
+        &mut self,
+        function: &ClassicalFunction,
+        arguments: &[ClassicalArgument<'_>],
+    ) -> BuildResult<Vec<i64>> {
         let mut operands = Vec::new();
-        for (argument, descriptor) in arguments.iter().zip(&function.args) {
-            let valid = match (argument, descriptor.input_type()) {
+        for (position, (argument, descriptor)) in arguments.iter().zip(&function.args).enumerate() {
+            let count = match (argument, descriptor.input_type()) {
                 (ClassicalArgument::Measurements(items), None) => {
                     for item in *items {
                         self.value_id(item.0)?;
                     }
-                    items.len() == descriptor.count()
+                    items.len()
                 }
-                (ClassicalArgument::Numbers(items), Some(_)) => items.len() == descriptor.count(),
-                _ => false,
+                (ClassicalArgument::Numbers(items), Some(_)) => items.len(),
+                _ => {
+                    return Err(BuildError::InvalidInput(
+                        "classical argument does not match its declaration",
+                    ));
+                }
             };
-            if !valid {
-                return Err(BuildError::InvalidInput(
-                    "classical argument does not match its declaration",
-                ));
+            if count != descriptor.count() {
+                return Err(BuildError::ClassicalArgumentLength {
+                    function: function.name.clone(),
+                    argument: position + 1,
+                    expected: *descriptor,
+                    actual: count,
+                });
             }
         }
         for (argument, descriptor) in arguments.iter().zip(&function.args) {
@@ -337,21 +510,12 @@ impl KernelBuilder<'_> {
                 }
             }
         }
-        self.record_classical_function(function, declaration)?;
-        let id = self.reserve(1)?;
-        let mut payload = vec![word(index)?, id, word(operands.len())?];
-        payload.extend(operands);
-        self.op(packed::write_classical_submit, &payload, 0)?;
-        let loop_scope = self.loops.last().map(|entry| entry.scope);
-        self.has_rolled_classical_calls |= loop_scope.is_some();
-        Ok(ClassicalCall {
-            value: self.value(id),
-            index,
-            loop_scope,
-            reply: None,
-        })
+        Ok(operands)
     }
 
+    /// Record the wait in the loop iteration that submitted the call,
+    /// optionally overriding the timeout.
+    /// Repeated waits with the same timeout reuse the reply.
     #[track_caller]
     pub fn wait_classical(
         &mut self,
@@ -382,9 +546,17 @@ impl KernelBuilder<'_> {
                     "a classical call is waited on with one timeout",
                 ));
             }
-            return Ok(reply.clone());
+            return Ok(reply.reply());
         }
         let has_time = timeout_ns.is_some() || matches!(function.mode, LatencyMode::Timeout(_));
+        if let ([input], [result]) = (function.args.as_slice(), function.results.as_slice())
+            && input.count() == 1
+            && input.input_type().is_some()
+            && result.count() == 1
+            && let Some(dtype) = result.input_type()
+        {
+            return self.wait_for_scalar(call, call_id, timeout_ns, has_time, dtype);
+        }
         let mut answer_count = usize::from(has_time);
         for ty in &function.results {
             let copies = if matches!(ty, ClassicalType::Iq(_)) {
@@ -429,10 +601,43 @@ impl KernelBuilder<'_> {
         payload.extend(start..start + word(answer_count)?);
         self.op(packed::write_classical_wait, &payload, 0)?;
         let reply = ClassicalReply { in_time, answers };
-        call.reply = Some((timeout_ns, reply.clone()));
+        call.reply = Some((timeout_ns, CachedReply::General(reply.clone())));
         Ok(reply)
     }
 
+    #[track_caller]
+    fn wait_for_scalar(
+        &mut self,
+        call: &mut ClassicalCall,
+        call_id: i64,
+        timeout_ns: Option<f64>,
+        has_time: bool,
+        dtype: NumericType,
+    ) -> BuildResult<ClassicalReply> {
+        let count = 1 + usize::from(has_time);
+        let start = self.reserve(count)?;
+        let answer_id = start + i64::from(has_time);
+        let in_time = has_time.then(|| ClassicalBit(self.value(start)));
+        let answer = Expr::answer(self.value(answer_id), dtype);
+        let payload = [
+            word(call.index)?,
+            call_id,
+            i64::from(timeout_ns.is_some()),
+            bits(timeout_ns.unwrap_or(0.0)),
+            word(count)?,
+            start,
+            answer_id,
+        ];
+        self.op(packed::write_classical_wait, &payload[..5 + count], 0)?;
+        let reply = ClassicalReply {
+            in_time,
+            answers: vec![ClassicalAnswer::Number(answer.clone())],
+        };
+        call.reply = Some((timeout_ns, CachedReply::Scalar(in_time, answer)));
+        Ok(reply)
+    }
+
+    /// Record a comparison after lowering both operands to the requested numeric type.
     #[track_caller]
     pub fn compare_classical(
         &mut self,

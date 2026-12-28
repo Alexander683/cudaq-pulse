@@ -12,6 +12,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -294,9 +295,13 @@ std::optional<std::pair<double, double>> amplitude(const Value &node) {
   const auto *info = findShape(shape);
   if (!info || info->envelope == 0)
     return std::nullopt;
-  auto re = parameter(node, "amplitude");
-  auto im = shape == "square" ? parameter(node, "amplitude_imag")
-                              : std::optional(0.0);
+  const auto *params = node.find("params");
+  if (!params)
+    return std::nullopt;
+  const auto *real = params->find("amplitude");
+  const auto *imaginary = params->find("amplitude_imag");
+  const auto re = real ? number(*real) : std::nullopt;
+  const auto im = imaginary ? number(*imaginary) : std::optional(0.0);
   if (!re || !im)
     return std::nullopt;
   return std::pair(*re, *im);
@@ -480,6 +485,31 @@ std::string waveformParameterName(std::string_view name, size_t count,
   return std::to_string(operand);
 }
 
+std::optional<SampleRatio> controllerSampleRatio(double sample, double clock) {
+  if (!(sample > 0 && clock > 0) || !std::isfinite(sample) ||
+      !std::isfinite(clock))
+    return std::nullopt;
+  const double ratio = sample / clock;
+  double error = std::numeric_limits<double>::infinity();
+  SampleRatio best{};
+  for (int64_t den = 1; den <= 10000; ++den) {
+    const double num = std::round(ratio * static_cast<double>(den));
+    if (!(num > 0 && num < 0x1p63))
+      continue;
+    const double difference =
+        std::abs((num / static_cast<double>(den)) * clock - sample);
+    if (difference < error) {
+      error = difference;
+      best = {static_cast<int64_t>(num), den};
+      if (difference == 0)
+        break;
+    }
+  }
+  if (error > 1e-9 * sample)
+    return std::nullopt;
+  return best;
+}
+
 static std::pair<int64_t, double> sampleGrid(int64_t duration,
                                              SampleRatio ratio) {
   if (duration < 0 || ratio.numerator < 1 || ratio.denominator < 1)
@@ -506,7 +536,11 @@ Value sampleWaveform(const Value &waveform, int64_t duration,
                      SampleRatio ratio) {
   const auto [count, rate] = sampleGrid(duration, ratio);
   const auto [re, im] = Sampler(duration, count, rate).evaluate(waveform);
-  return Value::Object{{"re", numbers(re)}, {"im", numbers(im)}};
+  Value::Object samples;
+  samples.reserve(2);
+  samples.emplace_back("re", numbers(re));
+  samples.emplace_back("im", numbers(im));
+  return samples;
 }
 
 std::optional<SlewEnvelope> waveformSlew(const Value &waveform,
@@ -684,7 +718,7 @@ Value::Array WaveformTable::identified() const {
 
 Value::Array WaveformTable::samples(const Value::Array &events,
                                     SampleRatio ratio) const {
-  std::vector<const Value *> latest(entries.size(), nullptr);
+  std::vector<Value *> latest(entries.size(), nullptr);
   std::map<std::pair<int64_t, int64_t>, Value> sampled;
   auto visit = [&](const Value &event) {
     const auto id = std::get<int64_t>(event.find("waveform")->data);
@@ -710,8 +744,9 @@ Value::Array WaveformTable::samples(const Value::Array &events,
   played(events, visit);
   Value::Array out;
   out.reserve(latest.size());
-  for (const auto *value : latest)
-    out.push_back(value ? *value : Value());
+  // Each output row consumes one waveform ID's selected sample value.
+  for (auto *value : latest)
+    out.push_back(value ? std::move(*value) : Value());
   return out;
 }
 

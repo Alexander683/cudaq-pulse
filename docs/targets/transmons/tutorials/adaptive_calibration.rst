@@ -144,7 +144,7 @@ next wait, and resets the qubit:
 
 .. lang-only:: rust
 
-   The Rust builder emits one copy of the body per shot. Each linked
+   The Rust kernel records one copy of the body per shot. Each linked
    request carries the previous answer's shape, rate, and wait. The
    compiled program keeps the bounded wait expressions.
 

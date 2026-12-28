@@ -24,7 +24,7 @@ _PYTHON = {"python", "python3", "py"}
 _MARKER = "pulse_code_lang_marker"
 _SLOT = "components/pulse-code-lang-slot.html"
 _FOCUS_THEME = "0.0.9.post1"
-_HIDE = re.compile(r"// docs:hide\s*$")
+_HIDE = re.compile(r"// docs:hide\s*$|^\s*// \[/?docs:[\w-]+\]\s*$")
 
 # Runs in the head. Only explicit choices are persisted or preferred for print.
 _BOOTSTRAP = (

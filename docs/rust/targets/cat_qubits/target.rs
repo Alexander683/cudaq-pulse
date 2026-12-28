@@ -4,10 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileError, CompileOptions, Error, EventKind, LoopMode, NS, Param,
-    Scheduled, Target,
-    builder::{CouplingPlacement, CouplingPump},
-    compile, kernel,
+    Argument, BuildResult, CompileError, CompileOptions, CouplingPlacement, CouplingPump, Error,
+    EventKind, LoopMode, NS, Param, Scheduled, Target, Time, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, SimOptions, TwoPhotonCoupling, simulate},
 };
 use cudaq_pulse_examples::ExampleResult;
@@ -30,6 +28,57 @@ fn print_schedule(program: &Scheduled) -> ExampleResult {
     }
     Ok(())
 }
+
+// [docs:planned_gates]
+struct CatGatePulses {
+    duration: Time,
+    pump_amplitude: f64,
+    buffer_amplitude: f64,
+    z_amplitude_per_rad: f64,
+    pump_frequency_hz: f64,
+    pump_placement: CouplingPlacement,
+}
+
+#[kernel]
+fn rz(storage: i64, buffer: i64, pulses: &CatGatePulses) -> BuildResult<()> {
+    let s = qudit(storage)?;
+    let b = qudit(buffer)?;
+    let mut ds = drive_line(&s)?;
+    let mut db = drive_line(&b)?;
+    let mut pump = coupling_line_with_placement(&[s, b], pulses.pump_placement)?;
+    let pump_tone = coupling_tone(
+        &pump,
+        CouplingPump {
+            frequency_hz: pulses.pump_frequency_hz,
+            followers: [(storage, 2), (buffer, -1)],
+        },
+    )?;
+    let theta = Param::<f64>::new(0, "theta");
+    sync(&mut ds, &mut db, &mut pump)?;
+    drive_coupling_with_tone(
+        &mut pump,
+        square(pulses.duration.clone(), pulses.pump_amplitude)?,
+        pump_tone,
+    )?;
+    drive(
+        &mut db,
+        square(pulses.duration.clone(), pulses.buffer_amplitude)?,
+    )?;
+    drive(
+        &mut ds,
+        square(
+            pulses.duration.clone(),
+            theta.expr() * pulses.z_amplitude_per_rad,
+        )?,
+    )
+}
+
+#[kernel(helper)]
+fn x(storage: i64) -> BuildResult<()> {
+    let storage = qudit(storage)?;
+    shift_phase(drive_line(&storage)?.tone(), PI)
+}
+// [/docs:planned_gates]
 
 fn main() -> ExampleResult {
     // [docs:system]
@@ -165,6 +214,50 @@ fn main() -> ExampleResult {
     print_schedule(&program)?;
     // [/docs:pump]
     assert_eq!(program.duration_cycles()?, 800);
+
+    docs_snippets::region("planned_gates");
+    let gate = rz(
+        &pumped,
+        0,
+        1,
+        &CatGatePulses {
+            duration: NS.checked_scale(200.0)?,
+            pump_amplitude: 0.4,
+            buffer_amplitude: 0.1,
+            z_amplitude_per_rad: 0.025,
+            pump_frequency_hz: frequency_hz,
+            pump_placement: placement,
+        },
+    )?;
+    let rotation = compile(&gate, &CompileOptions::default())?.lower(&[Argument::Float(0.8)])?;
+    let events = rotation.events(100)?;
+    let drives: Vec<_> = events
+        .root_events()
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Timed {
+                kind,
+                duration_cycles,
+                ..
+            } if kind == "drive" => Some((event.start_cycles, *duration_cycles)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drives, [(Some(0), Some(400)); 3]);
+
+    #[kernel]
+    fn probe_x() -> BuildResult<()> {
+        inline(x(0))?;
+        let mut storage = drive_line(&qudit(0)?)?;
+        drive(&mut storage, square(40, 0.1)?)
+    }
+    let probe = compile(&probe_x(&pumped)?, &CompileOptions::default())?.lower(&[])?;
+    let detail = probe.detail()?;
+    assert_eq!(detail.pulses.len(), 1);
+    let phase = detail.pulses[0]
+        .phase_rad
+        .ok_or("missing logical X phase")?;
+    assert!((phase.abs() - PI).abs() < 1e-12);
 
     // [docs:pump_voltage_limit]
     docs_snippets::region("pump_voltage_limit"); // docs:hide

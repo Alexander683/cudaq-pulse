@@ -21,10 +21,15 @@ pub struct MinimumPulseReport {
 pub struct MinimumPulseViolation {
     /// The controller for an automatic check with more than one controller.
     pub controller: Option<String>,
+    /// Line index in the schedule.
     pub line: i64,
+    /// Number of violating pulse executions on this line.
     pub count: u64,
+    /// Shortest violating pulse duration in the clock used by the check.
     pub shortest_cycles: u64,
+    /// Required minimum duration in the clock used by the check.
     pub minimum_cycles: u64,
+    /// Earliest violation start in the clock used by the check.
     pub first_cycle: i64,
 }
 

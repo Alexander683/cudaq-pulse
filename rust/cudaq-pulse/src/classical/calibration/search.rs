@@ -3,6 +3,8 @@
 
 use std::{cmp::Ordering, fmt};
 
+use crate::formatting::{PythonFloat, write_python_tuple};
+
 const INVERSE_PHI: f64 = 0.618_033_988_749_894_9;
 
 /// Invalid bounds, dimensions, tolerance or packed state for a calibration search.
@@ -19,6 +21,7 @@ impl std::error::Error for SearchError {}
 
 /// State of a golden-section search over a finite interval.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[doc = include_str!("../../python_links/classical/calibration/GoldenSection.md")]
 pub struct GoldenSection {
     lo: f64,
     hi: f64,
@@ -29,8 +32,48 @@ pub struct GoldenSection {
     tolerance: f64,
 }
 
+impl fmt::Display for GoldenSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "GoldenSection(lo={}, hi={}, c={}, d={}, fc={}, fd={}, tolerance={})",
+            PythonFloat(self.lo),
+            PythonFloat(self.hi),
+            PythonFloat(self.c),
+            PythonFloat(self.d),
+            PythonFloat(self.fc),
+            PythonFloat(self.fd),
+            PythonFloat(self.tolerance),
+        )
+    }
+}
+
 impl GoldenSection {
+    /// Restore an interval, its two interior points, and their measured costs.
+    pub fn new(
+        lo: f64,
+        hi: f64,
+        c: f64,
+        d: f64,
+        fc: f64,
+        fd: f64,
+        tolerance: f64,
+    ) -> Result<Self, SearchError> {
+        let mut state = Self::start(lo, hi, tolerance)?;
+        if !(lo <= c && c <= d && d <= hi) {
+            return Err(SearchError(
+                "the packed golden-section points must lie inside the interval",
+            ));
+        }
+        state.c = c;
+        state.d = d;
+        state.fc = fc;
+        state.fd = fd;
+        Ok(state)
+    }
+
     /// Start a search for a minimum in `[lo, hi]` with a positive tolerance.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/start.md")]
     pub fn start(lo: f64, hi: f64, tolerance: f64) -> Result<Self, SearchError> {
         let width = hi - lo;
         if !width.is_finite() || width < 0.0 {
@@ -54,23 +97,69 @@ impl GoldenSection {
         })
     }
 
+    /// Lower bound of the remaining interval.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/lo.md")]
+    pub const fn lo(&self) -> f64 {
+        self.lo
+    }
+
+    /// Upper bound of the remaining interval.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/hi.md")]
+    pub const fn hi(&self) -> f64 {
+        self.hi
+    }
+
+    /// Lower interior point.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/c.md")]
+    pub const fn c(&self) -> f64 {
+        self.c
+    }
+
+    /// Upper interior point.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/d.md")]
+    pub const fn d(&self) -> f64 {
+        self.d
+    }
+
+    /// Cost at the lower interior point, or NaN if it has yet to be measured.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/fc.md")]
+    pub const fn fc(&self) -> f64 {
+        self.fc
+    }
+
+    /// Cost at the upper interior point, or NaN if it has yet to be measured.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/fd.md")]
+    pub const fn fd(&self) -> f64 {
+        self.fd
+    }
+
+    /// Maximum interval width considered converged.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/tolerance.md")]
+    pub const fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
     /// The point that needs a cost next.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/next_point.md")]
     pub fn next_point(&self) -> f64 {
         if self.fc.is_nan() { self.c } else { self.d }
     }
 
     /// Whether the remaining interval is within tolerance.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/converged.md")]
     pub fn converged(&self) -> bool {
         self.hi - self.lo <= self.tolerance
     }
 
     /// The midpoint of the current interval.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/best.md")]
     pub fn best(&self) -> f64 {
         (self.lo + self.hi) / 2.0
     }
 
     /// The wire state in the order `lo, hi, c, d, fc, fd, tolerance`.
     /// An unmeasured cost is represented by NaN.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/as_floats.md")]
     pub fn as_floats(&self) -> [f64; 7] {
         [
             self.lo,
@@ -84,30 +173,18 @@ impl GoldenSection {
     }
 
     /// Restore a state from the first seven entries of a packed state.
+    #[doc = include_str!("../../python_links/classical/calibration/GoldenSection/from_floats.md")]
     pub fn from_floats(values: &[f64]) -> Result<Self, SearchError> {
         let [lo, hi, c, d, fc, fd, tolerance, ..] = *values else {
             return Err(SearchError("the golden-section state needs seven floats"));
         };
-        Self::start(lo, hi, tolerance)?;
-        if !(lo <= c && c <= d && d <= hi) {
-            return Err(SearchError(
-                "the packed golden-section points must lie inside the interval",
-            ));
-        }
-        Ok(Self {
-            lo,
-            hi,
-            c,
-            d,
-            fc,
-            fd,
-            tolerance,
-        })
+        Self::new(lo, hi, c, d, fc, fd, tolerance)
     }
 }
 
 /// Supply a cost at the last requested point and return the updated state,
 /// the next point (or the best estimate) and whether the search converged.
+#[doc = include_str!("../../python_links/classical/calibration/golden_section_step.md")]
 pub fn golden_section_step(mut state: GoldenSection, cost: f64) -> (GoldenSection, f64, bool) {
     if state.converged() {
         return (state, state.best(), true);
@@ -175,6 +252,7 @@ struct Vertex {
 
 /// State of an ask-and-tell Nelder–Mead simplex search.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../../python_links/classical/calibration/NelderMead.md")]
 pub struct NelderMead {
     simplex: Vec<Vertex>,
     stage: Stage,
@@ -184,8 +262,90 @@ pub struct NelderMead {
     tolerance: f64,
 }
 
+struct FloatTuple<'a>(&'a [f64]);
+
+impl fmt::Display for FloatTuple<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_python_tuple(f, self.0.iter().copied().map(PythonFloat))
+    }
+}
+
+impl fmt::Display for NelderMead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NelderMead(simplex=")?;
+        write_python_tuple(
+            f,
+            self.simplex.iter().map(|vertex| FloatTuple(&vertex.point)),
+        )?;
+        f.write_str(", costs=")?;
+        write_python_tuple(
+            f,
+            self.simplex.iter().map(|vertex| PythonFloat(vertex.cost)),
+        )?;
+        write!(
+            f,
+            ", stage={}, index={}, trial={}, trial_cost={}, tolerance={})",
+            self.stage as u8,
+            self.index,
+            FloatTuple(&self.trial),
+            PythonFloat(self.trial_cost),
+            PythonFloat(self.tolerance),
+        )
+    }
+}
+
 impl NelderMead {
+    /// Restore vertices, measurements, and the trial point of a simplex search.
+    pub fn new(
+        simplex: Vec<Vec<f64>>,
+        costs: Vec<f64>,
+        stage: u8,
+        index: usize,
+        trial: Vec<f64>,
+        trial_cost: f64,
+        tolerance: f64,
+    ) -> Result<Self, SearchError> {
+        let dim = trial.len();
+        if dim == 0
+            || simplex.len().checked_sub(1) != Some(dim)
+            || costs.len() != simplex.len()
+            || simplex.iter().any(|point| point.len() != dim)
+        {
+            return Err(SearchError(
+                "the Nelder–Mead state does not match its dimension",
+            ));
+        }
+        let stage = Stage::unpack(f64::from(stage))?;
+        if index > dim
+            || !tolerance.is_finite()
+            || tolerance < 0.0
+            || !simplex
+                .iter()
+                .flatten()
+                .chain(&trial)
+                .all(|value| value.is_finite())
+        {
+            return Err(SearchError(
+                "the packed Nelder–Mead state has invalid coordinates, index or tolerance",
+            ));
+        }
+        let simplex = simplex
+            .into_iter()
+            .zip(costs)
+            .map(|(point, cost)| Vertex { point, cost })
+            .collect();
+        Ok(Self {
+            simplex,
+            stage,
+            index,
+            trial,
+            trial_cost,
+            tolerance,
+        })
+    }
+
     /// Start with `x0` and vertices moved by `step` in one coordinate each.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/start.md")]
     pub fn start(x0: &[f64], step: f64, tolerance: f64) -> Result<Self, SearchError> {
         if x0.is_empty() || !x0.iter().all(|x| x.is_finite() && (x + step).is_finite()) {
             return Err(SearchError(
@@ -219,12 +379,56 @@ impl NelderMead {
         })
     }
 
+    /// Current simplex vertices in their search order.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/simplex.md")]
+    pub fn simplex(&self) -> impl ExactSizeIterator<Item = &[f64]> {
+        self.simplex.iter().map(|vertex| vertex.point.as_slice())
+    }
+
+    /// Costs in vertex order, with NaN for a cost not yet measured.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/costs.md")]
+    pub fn costs(&self) -> impl ExactSizeIterator<Item = f64> + '_ {
+        self.simplex.iter().map(|vertex| vertex.cost)
+    }
+
+    /// Wire stage code for initialization, reflection, expansion, contraction or shrink.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/stage.md")]
+    pub const fn stage(&self) -> u8 {
+        self.stage as u8
+    }
+
+    /// Vertex index used while initializing or shrinking the simplex.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/index.md")]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Trial point retained by the current search stage.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/trial.md")]
+    pub fn trial(&self) -> &[f64] {
+        &self.trial
+    }
+
+    /// Retained trial cost, or NaN if it has yet to be measured.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/trial_cost.md")]
+    pub const fn trial_cost(&self) -> f64 {
+        self.trial_cost
+    }
+
+    /// Maximum difference from the best vertex along any axis at convergence.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/tolerance.md")]
+    pub const fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
     /// Number of coordinates of each point.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/dim.md")]
     pub fn dim(&self) -> usize {
         self.simplex.len() - 1
     }
 
     /// Number of values in the wire state for the given dimension.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/size.md")]
     pub fn size(dim: usize) -> Option<usize> {
         let vertices = dim.checked_add(1)?;
         vertices
@@ -234,6 +438,7 @@ impl NelderMead {
     }
 
     /// The point that needs a cost next.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/next_point.md")]
     pub fn next_point(&self) -> &[f64] {
         if matches!(self.stage, Stage::Initial | Stage::Shrink) {
             &self.simplex[self.index].point
@@ -243,6 +448,7 @@ impl NelderMead {
     }
 
     /// The lowest-cost vertex. A measured vertex takes precedence over unmeasured vertices.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/best.md")]
     pub fn best(&self) -> &[f64] {
         &self
             .simplex
@@ -253,6 +459,7 @@ impl NelderMead {
     }
 
     /// Whether all costs are known and every vertex is within tolerance of the best.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/converged.md")]
     pub fn converged(&self) -> bool {
         if self.simplex.iter().any(|vertex| vertex.cost.is_nan()) {
             return false;
@@ -268,6 +475,7 @@ impl NelderMead {
     }
 
     /// Pack vertices, their costs, stage, vertex index, tolerance, trial and trial cost.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/as_floats.md")]
     pub fn as_floats(&self) -> Vec<f64> {
         let mut values = Vec::with_capacity(Self::size(self.dim()).unwrap());
         values.extend(self.simplex.iter().flat_map(|vertex| &vertex.point));
@@ -283,6 +491,7 @@ impl NelderMead {
     }
 
     /// Restore a packed state with the dimension used when it was written.
+    #[doc = include_str!("../../python_links/classical/calibration/NelderMead/from_floats.md")]
     pub fn from_floats(values: &[f64], dim: usize) -> Result<Self, SearchError> {
         let size = Self::size(dim).ok_or(SearchError("the Nelder–Mead dimension is too large"))?;
         let values = values.get(..size).filter(|_| dim > 0).ok_or(SearchError(
@@ -379,6 +588,7 @@ fn along(a: &[f64], b: &[f64], t: f64) -> Vec<f64> {
 
 /// Supply a cost at the last requested point and return the updated simplex,
 /// the next point (or the best measured vertex) and whether the search converged.
+#[doc = include_str!("../../python_links/classical/calibration/nelder_mead_step.md")]
 pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f64>, bool) {
     match state.stage {
         Stage::Initial | Stage::Shrink => {
@@ -395,6 +605,7 @@ pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f6
             if cost < state.simplex[0].cost {
                 state.trial = along(&worst.point, &state.centroid(), 3.0);
                 state.stage = Stage::Expand;
+                state.index = 0;
                 state.trial_cost = cost;
                 return state.answer(false);
             }
@@ -409,6 +620,7 @@ pub fn nelder_mead_step(mut state: NelderMead, cost: f64) -> (NelderMead, Vec<f6
                 };
                 state.trial = along(&state.centroid(), other, 0.5);
                 state.stage = Stage::Contract;
+                state.index = 0;
                 state.trial_cost = if worst.cost < cost { worst.cost } else { cost };
                 return state.answer(false);
             }

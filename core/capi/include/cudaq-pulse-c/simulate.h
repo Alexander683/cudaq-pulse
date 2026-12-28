@@ -12,7 +12,8 @@ extern "C" {
 
 #define CQP_CPU_SIMULATION_VERSION 1U
 #define CQP_CPU_MAX_DIMENSION 4U
-#define CQP_CPU_PROGRAM_MAX_DIMENSION 81U
+#define CQP_CPU_PROGRAM_MAX_DIMENSION 512U
+#define CQP_CPU_TRAJECTORY_MAX_DIMENSION 2147483647U
 
 typedef struct {
   double real;
@@ -180,6 +181,47 @@ CQP_API cqp_status cqp_module_simulate_cpu(
     cqp_module module, const cqp_cpu_program_options *options,
     cqp_complex_f64 *result, size_t result_count, size_t *dimension);
 
+/* Evolve one CPU trajectory through a concrete schedule interval of up to
+ * CQP_CPU_TRAJECTORY_MAX_DIMENSION register levels. State is a caller-owned
+ * ket with one element per register level. Its squared norm
+ * evolves without normalization between jumps. Start with a unit vector,
+ * a threshold in (0, 1), and an independent random state. On success all
+ * three inputs are updated for the next interval. Leave initial_density
+ * empty, since the initial state is the supplied ket. */
+CQP_API cqp_status cqp_module_evolve_cpu_trajectory(
+    cqp_module module, const cqp_cpu_program_options *options,
+    cqp_complex_f64 *state, size_t state_count, double *threshold,
+    uint64_t *random_state);
+
+typedef enum {
+  CQP_CPU_JUMP_OTHER = 0,
+  CQP_CPU_JUMP_DECAY,
+  CQP_CPU_JUMP_EXCITATION,
+  CQP_CPU_JUMP_DEPHASING
+} cqp_cpu_jump_kind;
+
+typedef struct {
+  double probability;
+  /* Index in the simulation's mode order, or -1 for a multi-mode jump. */
+  int64_t mode;
+  cqp_cpu_jump_kind kind;
+} cqp_cpu_first_jump;
+
+typedef struct {
+  size_t size;
+  /* The channel records borrow storage. Free it with cqp_buffer_free. */
+  cqp_buffer storage;
+  const cqp_cpu_first_jump *channels;
+  size_t count;
+} cqp_cpu_first_jumps;
+
+/* Integrate the probability of the first jump by each channel from the
+ * supplied initial ket. Use the same schedule interval and options as
+ * cqp_module_evolve_cpu_trajectory. Initialize result->size before calling. */
+CQP_API cqp_status cqp_module_cpu_trajectory_first_jumps(
+    cqp_module module, const cqp_cpu_program_options *options,
+    cqp_span_complex_f64 state, cqp_cpu_first_jumps *result);
+
 typedef struct {
   size_t size;
   /* Both iteration spans point into storage. Free it with cqp_buffer_free. */
@@ -327,6 +369,30 @@ CQP_API cqp_status cqp_module_readout_signals(cqp_module module,
                                               const cqp_span_i64 *path,
                                               size_t path_count,
                                               cqp_readout_signal_table *out);
+
+typedef struct {
+  int64_t qudit;
+  double frequency_hz;
+  double phase_rad;
+  double at_ns;
+} cqp_final_drive_tone;
+
+typedef struct {
+  size_t size;
+  /* All views point into storage. Free it with cqp_buffer_free. */
+  cqp_buffer storage;
+  const cqp_final_drive_tone *tones;
+  size_t count;
+  /* Set on an empty path when a branch may change the final tone. */
+  uint8_t tones_on_branches;
+} cqp_final_drive_tone_table;
+
+/* Read the last tone of each drive line on the scheduled path. A missing
+ * readout outcome is zero. Runtime-only tone values are NaN. Initialize
+ * out->size before calling. */
+CQP_API cqp_status cqp_module_final_drive_tones(
+    cqp_module module, const cqp_span_i64 *path, size_t path_count,
+    cqp_final_drive_tone_table *out);
 
 typedef struct {
   int64_t number;

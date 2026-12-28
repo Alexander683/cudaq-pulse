@@ -1,0 +1,366 @@
+{
+  "structured": {
+    "format": "cudaq-pulse.controller/2",
+    "quantum_system": "transmon_surface17",
+    "clock_ghz": 2.0,
+    "sample_rate_ghz": 2.0,
+    "schedule": "alap",
+    "qudits": [
+      1
+    ],
+    "lines": [
+      {
+        "line": 0,
+        "role": "drive",
+        "qudits": [
+          1
+        ]
+      }
+    ],
+    "waveforms": [
+      {
+        "id": "fddb8dbd27e69a80",
+        "shape": "square",
+        "params": {
+          "duration": 16.0,
+          "amplitude": 0.125,
+          "amplitude_imag": 0.0
+        },
+        "shape_id": "066ef6ec4ef43f22"
+      }
+    ],
+    "parameters": {
+      "amplitude": {
+        "value": 0.125,
+        "reaches": [
+          "amplitude"
+        ]
+      },
+      "step": {
+        "value": -0.25,
+        "reaches": [
+          "phase"
+        ]
+      }
+    },
+    "events": [
+      {
+        "kind": "loop",
+        "start_cycles": 0,
+        "duration_cycles": 48,
+        "trips": 3,
+        "period_cycles": 16,
+        "body": [
+          {
+            "kind": "play",
+            "line": 0,
+            "start_cycles": 0,
+            "duration_cycles": 16,
+            "iteration": [
+              null
+            ],
+            "waveform": 0,
+            "tones": [
+              {
+                "frequency_hz": 3993948484.9568615,
+                "phase_rad": 0.0,
+                "phase_step_rad": [
+                  -0.25
+                ]
+              }
+            ],
+            "symbols": {
+              "qudit": "s0",
+              "frequency_hz": [
+                "s0.f01"
+              ],
+              "phase_rad": [
+                "step"
+              ],
+              "waveform": [
+                "amplitude"
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "kind": "frame_update",
+        "line": 0,
+        "start_cycles": 48,
+        "duration_cycles": 0,
+        "op": "shift_phase",
+        "value": -0.25,
+        "tones": [
+          {
+            "frequency_hz": 3993948484.9568615,
+            "phase_rad": -0.75
+          }
+        ],
+        "symbols": {
+          "qudit": "s0",
+          "frequency_hz": [
+            "s0.f01"
+          ],
+          "phase_rad": [
+            "step"
+          ]
+        }
+      }
+    ],
+    "segments": [
+      {
+        "index": 0,
+        "opened_by": "start",
+        "line": -1,
+        "start_cycles": 0,
+        "min_shift_cycles": 0,
+        "max_shift_cycles": 0
+      }
+    ],
+    "calls": [],
+    "links": {},
+    "manifest": {
+      "format": "cudaq-pulse.call-manifest/1",
+      "functions": []
+    },
+    "controller": null,
+    "program_id": "6bee93064260fad0d9c6f0a70a6da9ba",
+    "symbols": [
+      {
+        "symbol": "amplitude",
+        "kind": "float",
+        "parameter": "amplitude",
+        "value": 0.125
+      },
+      {
+        "symbol": "step",
+        "kind": "float",
+        "parameter": "step",
+        "value": -0.25
+      },
+      {
+        "symbol": "s0",
+        "kind": "slot",
+        "parameter": "qudit",
+        "value": 1
+      },
+      {
+        "symbol": "s0.f01",
+        "kind": "frequency",
+        "slot": "s0",
+        "value": 3993948484.9568615
+      }
+    ],
+    "programs": {},
+    "bindings": {}
+  },
+  "flat": {
+    "format": "cudaq-pulse.controller/1",
+    "quantum_system": "transmon_surface17",
+    "clock_ghz": 2.0,
+    "schedule": "alap",
+    "sample_rate_ghz": null,
+    "qudits": [
+      1
+    ],
+    "lines": [
+      {
+        "line": 0,
+        "role": "drive",
+        "qudit": 1
+      }
+    ],
+    "events": [
+      {
+        "index": 0,
+        "kind": "drive",
+        "line": 0,
+        "qudit": 1,
+        "start_cycles": 0,
+        "duration_cycles": 16,
+        "end_cycles": 16,
+        "iteration": [
+          0
+        ],
+        "segment": 0,
+        "conditions": [],
+        "waveform": {
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.125,
+            "amplitude_imag": 0.0
+          }
+        },
+        "amplitude": {
+          "re": 0.125,
+          "im": 0.0
+        },
+        "frequency_hz": 3993948484.9568615,
+        "phase_rad": 0.0,
+        "symbols": {
+          "qudit": "s0",
+          "frequency_hz": [
+            "s0.f01"
+          ],
+          "phase_rad": [
+            "step"
+          ],
+          "waveform": [
+            "amplitude"
+          ]
+        }
+      },
+      {
+        "index": 1,
+        "kind": "drive",
+        "line": 0,
+        "qudit": 1,
+        "start_cycles": 16,
+        "duration_cycles": 16,
+        "end_cycles": 32,
+        "iteration": [
+          1
+        ],
+        "segment": 0,
+        "conditions": [],
+        "waveform": {
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.125,
+            "amplitude_imag": 0.0
+          }
+        },
+        "amplitude": {
+          "re": 0.125,
+          "im": 0.0
+        },
+        "frequency_hz": 3993948484.9568615,
+        "phase_rad": -0.25,
+        "symbols": {
+          "qudit": "s0",
+          "frequency_hz": [
+            "s0.f01"
+          ],
+          "phase_rad": [
+            "step"
+          ],
+          "waveform": [
+            "amplitude"
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "drive",
+        "line": 0,
+        "qudit": 1,
+        "start_cycles": 32,
+        "duration_cycles": 16,
+        "end_cycles": 48,
+        "iteration": [
+          2
+        ],
+        "segment": 0,
+        "conditions": [],
+        "waveform": {
+          "shape": "square",
+          "params": {
+            "duration": 16.0,
+            "amplitude": 0.125,
+            "amplitude_imag": 0.0
+          }
+        },
+        "amplitude": {
+          "re": 0.125,
+          "im": 0.0
+        },
+        "frequency_hz": 3993948484.9568615,
+        "phase_rad": -0.5,
+        "symbols": {
+          "qudit": "s0",
+          "frequency_hz": [
+            "s0.f01"
+          ],
+          "phase_rad": [
+            "step"
+          ],
+          "waveform": [
+            "amplitude"
+          ]
+        }
+      },
+      {
+        "index": 3,
+        "kind": "frame_update",
+        "line": 0,
+        "qudit": 1,
+        "start_cycles": 48,
+        "duration_cycles": 0,
+        "end_cycles": 48,
+        "iteration": [],
+        "segment": 0,
+        "conditions": [],
+        "op": "shift_phase",
+        "value": -0.25,
+        "frequency_hz": 3993948484.9568615,
+        "phase_rad": -0.75,
+        "symbols": {
+          "qudit": "s0",
+          "frequency_hz": [
+            "s0.f01"
+          ],
+          "phase_rad": [
+            "step"
+          ]
+        }
+      }
+    ],
+    "segments": [
+      {
+        "index": 0,
+        "opened_by": "start",
+        "line": -1,
+        "start_cycles": 0,
+        "min_shift_cycles": 0,
+        "max_shift_cycles": 0
+      }
+    ],
+    "calls": [],
+    "links": {},
+    "manifest": {
+      "format": "cudaq-pulse.call-manifest/1",
+      "functions": []
+    },
+    "limits": null,
+    "program_id": "6bee93064260fad0d9c6f0a70a6da9ba",
+    "symbols": [
+      {
+        "symbol": "amplitude",
+        "kind": "float",
+        "parameter": "amplitude",
+        "value": 0.125
+      },
+      {
+        "symbol": "step",
+        "kind": "float",
+        "parameter": "step",
+        "value": -0.25
+      },
+      {
+        "symbol": "s0",
+        "kind": "slot",
+        "parameter": "qudit",
+        "value": 1
+      },
+      {
+        "symbol": "s0.f01",
+        "kind": "frequency",
+        "slot": "s0",
+        "value": 3993948484.9568615
+      }
+    ]
+  }
+}

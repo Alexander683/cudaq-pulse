@@ -24,6 +24,7 @@ struct LoadedDefinitionSignature {
   std::vector<std::vector<int64_t>> coupling;
   int64_t readouts;
   std::vector<int64_t> returned;
+  std::map<std::string, int64_t> lengthDefaults;
 };
 
 /// Resolves, in place and in `module`'s context, each pulse.call of
@@ -32,13 +33,15 @@ struct LoadedDefinitionSignature {
 /// the lines of its qudits, is put in the module and the call runs it.
 /// `lines` gives, for each qudit argument of `entry` in order, whether its
 /// controller has a drive line and a readout line for it (empty: both).
+/// With `keepParsed`, the load context can retain unchanged definitions.
 /// Whether a call was resolved; the module is then verified.
 /// Throws std::invalid_argument with the reasons for a call or a definition
 /// it cannot resolve, and for a module that does not verify with them.
 bool resolveDefinitionsIn(mlir::ModuleOp module,
                           const DefinitionTexts &definitions,
                           const std::string &entry,
-                          const std::vector<std::pair<bool, bool>> &lines);
+                          const std::vector<std::pair<bool, bool>> &lines,
+                          bool keepParsed = false);
 
 /// Gives the calls of each definition of `changed` (by name: its new text)
 /// in `module`, a module resolveDefinitionsIn resolved, the callee of its
@@ -67,6 +70,16 @@ std::map<std::string, std::string> check(const DefinitionTexts &given,
 std::string ofKernel(const std::string &text, const std::string &name,
                      const std::vector<int64_t> &returned,
                      const std::string &timed,
+                     const std::vector<int64_t> &lengths,
+                     const std::map<std::string, int64_t> &defaults);
+
+/// Turn kernel modules in the same context into a definition in place. For
+/// length arguments, `module` is symbolic and `timed` was verified at the
+/// default lengths. Otherwise `module` was scheduled and verified and
+/// `timed` is empty.
+std::string ofKernel(mlir::ModuleOp module, mlir::ModuleOp timed,
+                     const std::string &name,
+                     const std::vector<int64_t> &returned,
                      const std::vector<int64_t> &lengths,
                      const std::map<std::string, int64_t> &defaults);
 

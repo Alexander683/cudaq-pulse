@@ -4,31 +4,60 @@
 use std::ops::Range;
 
 use crate::{
-    BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Kernel, KernelBuilder,
-    LoopMode, Measurement, Target,
+    BlockPolicy, BuildError, BuildResult, Chosen, ClassicalBit, Cond, Kernel, KernelReturn,
+    LoopMode, Measurement, ReturningKernel, Target,
 };
 
 pub use crate::builder::KernelBuilder as Recorder;
+
+/// Decoder messages recorded by the kernel macro.
+pub mod qec {
+    pub use crate::classical::qec::recording::{
+        enqueue_syndromes, enqueue_syndromes_mapped, get_corrections, get_corrections_with_latency,
+        get_logical_measurements, reset_decoder,
+    };
+}
 
 const DEFAULT_UNROLL_THRESHOLD: usize = 8;
 
 /// Record the body produced by the kernel attribute.
 #[inline]
 pub fn record<'a>(
-    name: &str,
+    name: &'static str,
     target: &'a Target,
     body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
 ) -> BuildResult<Kernel<'a>> {
     Kernel::new(name, target, body)
 }
 
+/// Record a kernel with a return value projected from later shots.
+pub fn record_returning<'a, R: KernelReturn>(
+    name: &'static str,
+    target: &'a Target,
+    body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<R>,
+) -> BuildResult<ReturningKernel<'a, R>> {
+    ReturningKernel::record(name, target, body)
+}
+
+/// Return a host value and record why this kernel specializes on it.
+#[track_caller]
+pub fn static_value(
+    value: f64,
+    parameter: &'static str,
+    operation: &'static str,
+    recorder: &mut Recorder<'_>,
+) -> f64 {
+    recorder.warn_specialization(parameter, operation);
+    value
+}
+
 /// Use the default tracing threshold to record or unroll a fixed-shape range.
 #[track_caller]
 pub fn repeat<'a>(
-    builder: &mut KernelBuilder<'a>,
+    builder: &mut Recorder<'a>,
     range: Range<impl TryInto<i64>>,
     calls: usize,
-    mut body: impl FnMut(&mut KernelBuilder<'a>) -> BuildResult<()>,
+    mut body: impl FnMut(&mut Recorder<'a>) -> BuildResult<()>,
 ) -> BuildResult<()> {
     let out_of_range = |_| BuildError::LimitExceeded("a pulse loop bound must fit in i64");
     let start = range.start.try_into().map_err(out_of_range)?;
@@ -53,8 +82,8 @@ pub fn repeat<'a>(
 pub fn repeat_with_mode<'a>(
     range: Range<impl TryInto<i64>>,
     mode: LoopMode,
-    mut body: impl FnMut(&mut KernelBuilder<'a>) -> BuildResult<()>,
-    builder: &mut KernelBuilder<'a>,
+    mut body: impl FnMut(&mut Recorder<'a>) -> BuildResult<()>,
+    builder: &mut Recorder<'a>,
 ) -> BuildResult<()> {
     let out_of_range = |_| BuildError::LimitExceeded("a pulse loop bound must fit in i64");
     let start = range.start.try_into().map_err(out_of_range)?;
@@ -73,10 +102,10 @@ pub fn repeat_with_mode<'a>(
 /// Record a fixed-shape range whose body can exit on a measurement.
 #[track_caller]
 pub fn repeat_measurement<'a>(
-    builder: &mut KernelBuilder<'a>,
+    builder: &mut Recorder<'a>,
     range: Range<impl TryInto<i64>>,
     name: &str,
-    body: impl FnMut(&mut KernelBuilder<'a>) -> BuildResult<Measurement>,
+    body: impl FnMut(&mut Recorder<'a>) -> BuildResult<Measurement>,
 ) -> BuildResult<()> {
     repeat_measurement_with_result(range, name, body, builder).map(|_| ())
 }
@@ -86,8 +115,8 @@ pub fn repeat_measurement<'a>(
 pub fn repeat_measurement_with_result<'a>(
     range: Range<impl TryInto<i64>>,
     name: &str,
-    body: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<Measurement>,
-    builder: &mut KernelBuilder<'a>,
+    body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<Measurement>,
+    builder: &mut Recorder<'a>,
 ) -> BuildResult<Option<Measurement>> {
     let out_of_range = |_| BuildError::LimitExceeded("a pulse loop bound must fit in i64");
     let start = range.start.try_into().map_err(out_of_range)?;
@@ -141,8 +170,8 @@ pub fn timing_block<'a>(
     policy: BlockPolicy,
     name: &str,
     max_duration_cycles: Option<i64>,
-    body: impl FnOnce(&mut KernelBuilder<'a>) -> BuildResult<()>,
-    builder: &mut KernelBuilder<'a>,
+    body: impl FnOnce(&mut Recorder<'a>) -> BuildResult<()>,
+    builder: &mut Recorder<'a>,
 ) -> BuildResult<()> {
     builder.block(policy, name, max_duration_cycles, body)
 }
@@ -155,17 +184,17 @@ pub trait Condition {
     /// Run a host arm or record every reachable runtime arm.
     fn branch<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+        builder: &mut Recorder<'a>,
+        arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
     ) -> BuildResult<()>;
 }
 
 /// Lower a statement branch using the condition's kernel semantics.
 #[track_caller]
 pub fn if_<'a>(
-    builder: &mut KernelBuilder<'a>,
+    builder: &mut Recorder<'a>,
     condition: impl Condition,
-    arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+    arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
 ) -> BuildResult<()> {
     condition.branch(builder, arm)
 }
@@ -175,18 +204,18 @@ pub trait MatchSubject<T> {
     /// Run the first matching arm, or record the match over reachable outcomes.
     fn match_<'a>(
         &self,
-        builder: &mut KernelBuilder<'a>,
+        builder: &mut Recorder<'a>,
         patterns: &[&[T]],
-        arm: impl FnMut(&mut KernelBuilder<'a>, usize) -> BuildResult<()>,
+        arm: impl FnMut(&mut Recorder<'a>, usize) -> BuildResult<()>,
     ) -> BuildResult<()>;
 }
 
 impl<T: PartialEq> MatchSubject<T> for T {
     fn match_<'a>(
         &self,
-        builder: &mut KernelBuilder<'a>,
+        builder: &mut Recorder<'a>,
         patterns: &[&[T]],
-        mut arm: impl FnMut(&mut KernelBuilder<'a>, usize) -> BuildResult<()>,
+        mut arm: impl FnMut(&mut Recorder<'a>, usize) -> BuildResult<()>,
     ) -> BuildResult<()> {
         let index = patterns
             .iter()
@@ -200,9 +229,9 @@ impl<T: PartialEq> MatchSubject<T> for Chosen<T> {
     #[track_caller]
     fn match_<'a>(
         &self,
-        builder: &mut KernelBuilder<'a>,
+        builder: &mut Recorder<'a>,
         patterns: &[&[T]],
-        arm: impl FnMut(&mut KernelBuilder<'a>, usize) -> BuildResult<()>,
+        arm: impl FnMut(&mut Recorder<'a>, usize) -> BuildResult<()>,
     ) -> BuildResult<()> {
         builder.match_(self, patterns, arm)
     }
@@ -219,17 +248,17 @@ pub trait ValueCondition<T> {
     /// Run the selected host arm or record the possible runtime values.
     fn choose<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<T>,
+        builder: &mut Recorder<'a>,
+        arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<T>,
     ) -> BuildResult<Self::Output>;
 }
 
 /// Lower a value branch using the condition's kernel semantics.
 #[track_caller]
 pub fn choose<'a, C, T>(
-    builder: &mut KernelBuilder<'a>,
+    builder: &mut Recorder<'a>,
     condition: C,
-    arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<T>,
+    arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<T>,
 ) -> BuildResult<C::Output>
 where
     C: ValueCondition<T>,
@@ -243,8 +272,8 @@ impl<T> ValueCondition<T> for bool {
     #[track_caller]
     fn choose<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        mut arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<T>,
+        builder: &mut Recorder<'a>,
+        mut arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<T>,
     ) -> BuildResult<T> {
         arm(builder, self)
     }
@@ -254,8 +283,8 @@ impl Condition for bool {
     #[track_caller]
     fn branch<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        mut arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+        builder: &mut Recorder<'a>,
+        mut arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
     ) -> BuildResult<()> {
         arm(builder, self)
     }
@@ -267,8 +296,8 @@ macro_rules! direct_condition {
             #[track_caller]
             fn branch<'a>(
                 self,
-                builder: &mut KernelBuilder<'a>,
-                arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+                builder: &mut Recorder<'a>,
+                arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
             ) -> BuildResult<()> {
                 builder.if_(self, arm)
             }
@@ -280,8 +309,8 @@ macro_rules! direct_condition {
             #[track_caller]
             fn choose<'a>(
                 self,
-                builder: &mut KernelBuilder<'a>,
-                mut arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<T>,
+                builder: &mut Recorder<'a>,
+                mut arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<T>,
             ) -> BuildResult<Self::Output> {
                 let (mut yes, mut no) = (None, None);
                 let condition = crate::Condition::from(self);
@@ -310,8 +339,8 @@ impl Condition for &Cond {
     #[track_caller]
     fn branch<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+        builder: &mut Recorder<'a>,
+        arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
     ) -> BuildResult<()> {
         builder.if_cond(self, arm)
     }
@@ -321,8 +350,8 @@ impl Condition for Cond {
     #[track_caller]
     fn branch<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+        builder: &mut Recorder<'a>,
+        arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
     ) -> BuildResult<()> {
         (&self).branch(builder, arm)
     }
@@ -332,8 +361,8 @@ impl Condition for Chosen<bool> {
     #[track_caller]
     fn branch<'a>(
         self,
-        builder: &mut KernelBuilder<'a>,
-        arm: impl FnMut(&mut KernelBuilder<'a>, bool) -> BuildResult<()>,
+        builder: &mut Recorder<'a>,
+        arm: impl FnMut(&mut Recorder<'a>, bool) -> BuildResult<()>,
     ) -> BuildResult<()> {
         builder.if_short_circuit(&Cond::from(&self), arm)
     }

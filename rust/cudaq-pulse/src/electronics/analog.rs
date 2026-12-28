@@ -7,8 +7,11 @@ use super::{finite_nonnegative, numeric};
 #[derive(Clone, Copy, Debug)]
 #[doc = include_str!("../python_links/electronics/Cable.md")]
 pub struct Cable {
+    /// End-to-end propagation delay, in nanoseconds.
     pub delay_ns: f64,
+    /// Nonnegative insertion loss, in decibels.
     pub loss_db: f64,
+    /// Optional lower and upper passband frequencies, in Hz.
     pub band_hz: Option<[f64; 2]>,
 }
 
@@ -16,7 +19,9 @@ pub struct Cable {
 #[derive(Clone, Copy, Debug)]
 #[doc = include_str!("../python_links/electronics/Attenuator.md")]
 pub struct Attenuator {
+    /// Nonnegative attenuation, in decibels.
     pub db: f64,
+    /// Optional lower and upper passband frequencies, in Hz.
     pub band_hz: Option<[f64; 2]>,
 }
 
@@ -24,8 +29,11 @@ pub struct Attenuator {
 #[derive(Clone, Copy, Debug)]
 #[doc = include_str!("../python_links/electronics/Amplifier.md")]
 pub struct Amplifier {
+    /// Signed gain, in decibels.
     pub gain_db: f64,
+    /// Delay through the amplifier, in nanoseconds.
     pub delay_ns: f64,
+    /// Optional lower and upper passband frequencies, in Hz.
     pub band_hz: Option<[f64; 2]>,
 }
 
@@ -33,17 +41,25 @@ pub struct Amplifier {
 #[derive(Clone, Copy, Debug)]
 #[doc = include_str!("../python_links/electronics/Stage.md")]
 pub enum Stage {
+    /// A cable that contributes delay and insertion loss.
     Cable(Cable),
+    /// An attenuator that contributes insertion loss.
     Attenuator(Attenuator),
+    /// An amplifier that contributes signed gain and delay.
     Amplifier(Amplifier),
+    /// A stage described directly by its delay, gain, and passband.
     Custom {
+        /// Delay through this stage, in nanoseconds.
         delay_ns: f64,
+        /// Signed gain, in decibels.
         gain_db: f64,
+        /// Optional lower and upper passband frequencies, in Hz.
         band_hz: Option<[f64; 2]>,
     },
 }
 
 impl Stage {
+    /// Create a cable with a delay in nanoseconds and insertion loss in decibels.
     pub const fn cable(delay_ns: f64, loss_db: f64) -> Self {
         Self::Cable(Cable {
             delay_ns,
@@ -52,10 +68,12 @@ impl Stage {
         })
     }
 
+    /// Create an attenuator with the given insertion loss in decibels.
     pub const fn attenuator(db: f64) -> Self {
         Self::Attenuator(Attenuator { db, band_hz: None })
     }
 
+    /// Create a zero-delay amplifier with the given signed gain in decibels.
     pub const fn amplifier(gain_db: f64) -> Self {
         Self::Amplifier(Amplifier {
             gain_db,

@@ -4,7 +4,7 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Scheduled, Target, compile,
+    BuildResult, CompileOptions, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, CollapseEntry, CollapseOperator, Complex64, CpuProgramOptions, IqAmplifier,
         IqCallbackModel, IqReceiver, IqRelaxation, IqResonator, IqTransition,
@@ -105,17 +105,18 @@ fn shaped_weighted_acquisition_matches_python() {
         "../../../docs/rust/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("shaped_acquisition", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.readout_line(&qudit)?;
-        builder.set_frequency(line.tone(), 6.701e9)?;
-        let shaped = builder.gaussian_square(240, 0.08, 16, 48)?;
-        let signal = builder.probe(&mut line, shaped)?;
-        let weights = builder.square_complex(256, 0.6, 0.8)?;
-        builder.acquire(signal, weights, 40, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])?;
-        builder.wait(&mut line, 80)
-    })
-    .unwrap();
+    #[kernel]
+    fn shaped_acquisition() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = readout_line(&qudit)?;
+        set_frequency(line.tone(), 6.701e9)?;
+        let shaped = gaussian_square(240, 0.08, 16, 48)?;
+        let signal = probe(&mut line, shaped)?;
+        let weights = square_complex(256, 0.6, 0.8)?;
+        acquire(signal, weights, 40, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])?;
+        wait(&mut line, 80)
+    }
+    let kernel = shaped_acquisition(&target).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -240,20 +241,35 @@ struct ByLevel {
 
 #[test]
 fn two_level_relaxation_matches_python_readout_models() {
+    use cudaq_pulse::{ReadoutMode, system::QuantumSystem};
+
     let reference: RelaxationReference =
         serde_json::from_str(include_str!("../../../tests/parity/relaxing_iq.json")).unwrap();
-    let target = Target::from_json(include_bytes!(
-        "../../../docs/rust/targets/transmon_surface17.json"
-    ))
+    let target = QuantumSystem::from_dict(&serde_json::json!({
+        "name": "relaxing-iq-demo",
+        "clock_ghz": 2.0,
+        "model": {"kind": "transmon"},
+        "qudits": [{
+            "index": 0, "frequency_hz": 5e9, "anharmonicity_hz": -200e6,
+            "t1_us": 0.15, "t2_star_us": 0.0,
+            "readout": {
+                "kind": "dispersive", "dispersive_shift_hz": -2e6,
+                "linewidth_hz": 6.3e6, "photons_at_unit_amplitude": 1600.0
+            }
+        }]
+    }))
+    .unwrap()
+    .target()
     .unwrap();
-    let kernel = Kernel::new("relaxing_readout", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.readout_line(&qudit)?;
-        let envelope = builder.square(400, 0.12)?;
-        builder.readout(&mut line, envelope)?;
+    #[kernel]
+    fn relaxing_readout() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = readout_line(&qudit)?;
+        let envelope = square(400, 0.12)?;
+        readout(&mut line, envelope)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = relaxing_readout(&target).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -278,15 +294,15 @@ fn two_level_relaxation_matches_python_readout_models() {
         efficiency: 0.5,
     };
     for case in reference.cases {
-        let during_window = match case.readout_model.as_str() {
-            "model" => false,
-            "model_with_decay" => true,
+        let readout = match case.readout_model.as_str() {
+            "model" => ReadoutMode::Model,
+            "model_with_decay" => ReadoutMode::ModelWithDecay,
             other => panic!("unexpected Python model {other}"),
         };
         let relaxation = Some(IqRelaxation {
             t1_ns: 150.0,
             thermal_population: 0.0,
-            during_window,
+            during_window: readout == ReadoutMode::ModelWithDecay,
         });
         let iq = resonator
             .sample_window(
@@ -304,14 +320,7 @@ fn two_level_relaxation_matches_python_readout_models() {
             &program,
             &SimOptions {
                 iq: true,
-                iq_callbacks: &[IqCallbackModel {
-                    qudit: 0,
-                    resonator,
-                    receiver: IqReceiver {
-                        relaxation,
-                        ..Default::default()
-                    },
-                }],
+                readout,
                 ..options
             },
         )
@@ -369,14 +378,15 @@ fn qutrit_readout() -> (Scheduled, IqResonator) {
         "../../../docs/rust/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("relaxing_qutrit_readout", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut receiver = builder.readout_line(&qudit)?;
-        let envelope = builder.square(400, 0.12)?;
-        builder.readout(&mut receiver, envelope)?;
+    #[kernel]
+    fn relaxing_qutrit_readout() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut receiver = readout_line(&qudit)?;
+        let envelope = square(400, 0.12)?;
+        readout(&mut receiver, envelope)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = relaxing_qutrit_readout(&target).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -594,20 +604,19 @@ fn result_iq_keeps_skipped_windows_and_postselected_rows() {
         "../../../docs/rust/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("conditional_readout", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut receiver = builder.readout_line(&qudit)?;
-        let envelope = builder.square(80, 0.08)?;
-        let first = builder.readout(&mut receiver, envelope)?;
-        builder.if_(first, |builder, excited| {
-            if excited {
-                let envelope = builder.square(120, 0.08)?;
-                builder.readout(&mut receiver, envelope)?;
-            }
-            Ok(())
-        })
-    })
-    .unwrap();
+    #[kernel]
+    fn conditional_readout() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut receiver = readout_line(&qudit)?;
+        let envelope = square(80, 0.08)?;
+        let first = readout(&mut receiver, envelope)?;
+        if first {
+            let envelope = square(120, 0.08)?;
+            readout(&mut receiver, envelope)?;
+        }
+        Ok(())
+    }
+    let kernel = conditional_readout(&target).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -694,15 +703,16 @@ fn receiver_loss_and_amplifiers_match_python_points_and_traces() {
         "../../../docs/rust/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("amplified_readout", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.readout_line(&qudit)?;
-        builder.set_frequency(line.tone(), reference.frequency_hz)?;
-        let envelope = builder.square(400, 0.05)?;
-        builder.readout(&mut line, envelope)?;
+    #[kernel]
+    fn amplified_readout(frequency_hz: f64) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = readout_line(&qudit)?;
+        set_frequency(line.tone(), frequency_hz)?;
+        let envelope = square(400, 0.05)?;
+        readout(&mut line, envelope)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = amplified_readout(&target, reference.frequency_hz).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])

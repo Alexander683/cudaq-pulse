@@ -15,11 +15,7 @@ pub(super) struct MeasurementExit {
     pub on_false: bool,
 }
 
-pub(super) fn measurement_exit(
-    loop_: &ExprForLoop,
-    builder: &Ident,
-    implicit: bool,
-) -> Option<MeasurementExit> {
+pub(super) fn measurement_exit(loop_: &ExprForLoop, builder: &Ident) -> Option<MeasurementExit> {
     let mut exits = loop_.body.stmts.iter().enumerate().filter_map(|(index, stmt)| {
         let Stmt::Expr(Expr::If(branch), _) = stmt else {
             return None;
@@ -50,7 +46,7 @@ pub(super) fn measurement_exit(
         let method = match record.expr.as_ref() {
             Expr::MethodCall(call)
                 if matches!(call.receiver.as_ref(), Expr::Path(path) if path.path.is_ident(builder)) => &call.method,
-            Expr::Call(call) if implicit => nested_method(call, builder)?,
+            Expr::Call(call) => nested_method(call, builder)?,
             _ => return None,
         };
         if method != "readout" && method != "readout_calibrated" {
@@ -82,7 +78,7 @@ pub(crate) fn has_loop_control(branch: &ExprIf) -> bool {
     found.0
 }
 
-pub(crate) fn builder_calls(loop_: &ExprForLoop, builder: &Ident, implicit: bool) -> Option<usize> {
+pub(crate) fn builder_calls(loop_: &ExprForLoop, builder: &Ident) -> Option<usize> {
     let Expr::Range(range) = loop_.expr.as_ref() else {
         return None;
     };
@@ -100,7 +96,6 @@ pub(crate) fn builder_calls(loop_: &ExprForLoop, builder: &Ident, implicit: bool
     };
     let mut body = Body {
         builder,
-        implicit,
         index,
         calls: 0,
         plain_rust: false,
@@ -111,7 +106,6 @@ pub(crate) fn builder_calls(loop_: &ExprForLoop, builder: &Ident, implicit: bool
 
 struct Body<'a> {
     builder: &'a Ident,
-    implicit: bool,
     index: Option<&'a Ident>,
     calls: usize,
     plain_rust: bool,
@@ -123,7 +117,7 @@ impl<'ast> Visit<'ast> for Body<'_> {
             return;
         }
         match expression {
-            Expr::Call(call) if self.implicit && nested_method(call, self.builder).is_some() => {
+            Expr::Call(call) if nested_method(call, self.builder).is_some() => {
                 self.calls += 1;
                 for argument in &call.args {
                     self.visit_expr(argument);

@@ -14,12 +14,30 @@ impl DriveLine {
         gate: Gate,
         transition: [i64; 2],
     ) -> BuildResult<DriveCalibration> {
-        let LineKind::Qudit(carrier, ..) = builder.line_state(self.0)?.kind else {
+        let state = builder.line_state(self.0)?;
+        let LineKind::Qudit(carrier, _, number) = state.kind else {
             unreachable!("drive line carrier");
         };
-        let calibration = builder
-            .target
-            .and_then(|target| target.gate_calibration(carrier, gate, transition));
+        let calibration = if let Some(target) = builder.target {
+            let local = target
+                .drive_line_gate_calibration(carrier, number, gate, transition)
+                .map_err(BuildError::Calibration)?;
+            let calibration = local.or_else(|| target.gate_calibration(carrier, gate, transition));
+            if local.is_none()
+                && let Some(members) = builder.area_broadcast_members(state)
+                && (calibration.is_none()
+                    || members.iter().any(|&member| {
+                        target.gate_calibration(member, gate, transition) != calibration
+                    }))
+            {
+                return Err(BuildError::Calibration(
+                    "the broadcast line's carriers do not publish the same drive calibration",
+                ));
+            }
+            calibration
+        } else {
+            None
+        };
         match calibration {
             Some(GateCalibration::Drag(pulse)) => Ok(DriveCalibration::Drag(pulse)),
             Some(GateCalibration::VirtualZ { phase_rad }) => {
@@ -55,6 +73,21 @@ impl ReadoutLine {
 }
 
 impl KernelBuilder<'_> {
+    /// Look up a gate on this drive line's configured transition.
+    #[track_caller]
+    pub fn drive_calibration(&self, line: &DriveLine, gate: Gate) -> BuildResult<DriveCalibration> {
+        let state = self.line_state(line.0)?;
+        let LineKind::Qudit(carrier, _, number) = state.kind else {
+            unreachable!("drive line carrier");
+        };
+        let transition = self
+            .target
+            .and_then(|target| target.configured_drive_transition(carrier, number))
+            .unwrap_or([0, 1]);
+        line.calibration(self, gate, transition)
+    }
+
+    /// Apply the drive calibration using the line's default tone.
     #[track_caller]
     pub fn drive_calibrated(
         &mut self,
@@ -65,6 +98,7 @@ impl KernelBuilder<'_> {
         self.drive_calibrated_with_tone(line, calibration, tone)
     }
 
+    /// Play the calibrated DRAG waveform or apply the calibrated phase shift on the supplied tone.
     #[track_caller]
     pub fn drive_calibrated_with_tone(
         &mut self,
@@ -90,6 +124,11 @@ impl KernelBuilder<'_> {
         }
     }
 
+    /// Play the calibrated readout pulse on the line's default tone and return its measurement.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the calibration has no pulse duration or its waveform is invalid.
     #[track_caller]
     pub fn readout_calibrated(
         &mut self,

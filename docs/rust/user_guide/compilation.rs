@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    Argument, BlockPolicy, CompileOptions, EventKind, Gate, IrLevel, LoadOptions, LoadValue,
-    LoopMode, Module, NS, Param, ReadOptions, Schedule, Scheduled, Target, compile,
+    Argument, BlockPolicy, BuildResult, CompileOptions, EventKind, Gate, IrLevel, LoadOptions,
+    LoadValue, LoopMode, Module, NS, Param, ReadOptions, Schedule, Scheduled, Target, compile,
     export::{ControllerProgram, ExportOptions},
     kernel, load,
     simulation::{CpuProgramOptions, SimOptions, simulate, simulate_sweep},
@@ -25,7 +25,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let rabi = rabi(&target)?;
     let compiled = compile(&rabi, &CompileOptions::default())?;
+    let timeline = compiled.schedule()?;
     let scheduled = compiled.lower(&[Argument::Float(0.3)])?;
+    assert_eq!(timeline.get(0), scheduled.schedule()?.get(0));
     print!("{}", scheduled.mlir(IrLevel::Pulse)?);
     // [/docs:lower]
     assert_eq!(scheduled.duration_cycles()?, 40);
@@ -88,24 +90,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:shot_records]
     docs_snippets::region("shot_records"); // docs:hide
+    type ReadoutResult = ([cudaq_pulse::Measurement; 2], cudaq_pulse::Chosen<i64>);
+
     #[kernel]
-    fn two_readouts() {
+    fn two_readouts() -> BuildResult<ReadoutResult> {
         let qudit = qudit(0)?;
         let mut control = drive_line(&qudit)?;
         let mut acquisition = readout_line(&qudit)?;
         let half = drive_calibration(&control, Gate::X90, [0, 1])?;
         let ro = readout_calibration(&acquisition, [0, 1])?;
-        for _ in 0..2 {
-            drive_calibrated(&mut control, half)?;
-            sync(&mut control, &mut acquisition)?;
-            readout_calibrated(&mut acquisition, ro)?;
-            sync(&mut control, &mut acquisition)?;
-        }
+        drive_calibrated(&mut control, half)?;
+        sync(&mut control, &mut acquisition)?;
+        let first = readout_calibrated(&mut acquisition, ro)?;
+        sync(&mut control, &mut acquisition)?;
+        drive_calibrated(&mut control, half)?;
+        sync(&mut control, &mut acquisition)?;
+        let second = readout_calibrated(&mut acquisition, ro)?;
+        sync(&mut control, &mut acquisition)?;
+        let ones = ((if first { 1_i64 } else { 0 }) + (if second { 1_i64 } else { 0 }))?;
+        Ok(([first, second], ones))
     }
     let two_readouts = two_readouts(&target)?;
-    let program = compile(&two_readouts, &CompileOptions::default())?.lower(&[])?;
-    let shots = simulate(
-        &program,
+    let result = two_readouts.simulate_returned(
+        &CompileOptions::default(),
+        &[],
+        &[],
         &SimOptions {
             program: CpuProgramOptions {
                 modes: &[0],
@@ -122,24 +131,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     )?;
-    let records = shots
-        .records
-        .as_deref()
-        .ok_or("the simulation needs shot records")?;
+    let records: Vec<_> = result.returned.iter().map(|(levels, _)| *levels).collect();
     let mut counts = [0; 3];
-    let mut ones = Vec::with_capacity(records.len());
-    for row in records {
-        let [first, second] = row.as_slice() else {
-            return Err("a shot should hold two readouts".into());
-        };
-        let count = usize::from(*first == 1) + usize::from(*second == 1);
-        ones.push(count);
-        counts[count] += 1;
+    let ones: Vec<_> = result.returned.iter().map(|(_, ones)| *ones).collect();
+    for &count in &ones {
+        counts[usize::try_from(count)?] += 1;
     }
     println!(
         "{} shots, {} readouts per shot",
         records.len(),
-        shots.measurements.len()
+        result.simulation.measurements.len()
     );
     println!("first four shots: {:?}", &records[..4]);
     println!("ones in the first eight shots: {:?}", &ones[..8]);
@@ -172,7 +173,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect())
     }
 
-    let stronger = compiled.lower(&[Argument::Float(0.35)])?;
+    let stronger = scheduled.rebind(&[("amplitude", LoadValue::Float(0.35))])?;
+    let generic = scheduled.generic();
+    assert_eq!(generic.parameters(), ["amplitude"]);
+    let positional = generic.bind(&[LoadValue::Float(0.35)])?;
+    assert_eq!(
+        stronger.mlir(IrLevel::Pulse)?,
+        positional.mlir(IrLevel::Pulse)?
+    );
     assert_eq!(event_windows(&stronger)?, event_windows(&scheduled)?);
     // [/docs:rebind]
 
@@ -245,6 +253,236 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(data_drives, [(0, 80), (240, 80), (480, 80)]);
 
+    // [docs:idle_active_reset]
+    docs_snippets::region("idle_active_reset"); // docs:hide
+    #[kernel]
+    fn reset(carrier: i64, _window_cycles: i64) {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let mut probe = readout_line(&qudit)?;
+        let acquisition = readout_calibration(&probe, [0, 1])?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+        sync(&mut line, &mut probe)?;
+        let outcome = readout_calibrated(&mut probe, acquisition)?;
+        sync(&mut line, &mut probe)?;
+        if outcome {
+            drive_calibrated(&mut line, flip)?;
+        }
+    }
+
+    #[kernel]
+    fn gap_before_readout() {
+        let data = qudit(0)?;
+        let mut line = drive_line(&data)?;
+        let mut probe = readout_line(&data)?;
+        let mut busy = drive_line(&qudit(1)?)?;
+        let acquisition = readout_calibration(&probe, [0, 1])?;
+        drive(&mut line, square(40, 0.1)?)?;
+        sync(&mut line, &mut probe, &mut busy)?;
+        drive(&mut busy, square(2_000, 0.01)?)?;
+        sync(&mut line, &mut probe, &mut busy)?;
+        readout_calibrated(&mut probe, acquisition)?;
+    }
+
+    let base = compile(&gap_before_readout(&target)?, &pinned)?.lower(&[])?;
+    let filled = base.replace_idle(
+        &target,
+        &IdleReplacement {
+            threshold_cycles: 100,
+            qudits: Some(&[0]),
+            align: cudaq_pulse::IdleAlign::Start,
+            fill: Some(&reset),
+            ..Default::default()
+        },
+    )?;
+    let [window] = filled.windows.as_slice() else {
+        return Err("expected one active reset window".into());
+    };
+    let start = window
+        .fill_start_cycles
+        .ok_or("the active reset did not fit")?;
+    let detail = filled.schedule.detail()?;
+    let readouts = detail
+        .pulses
+        .iter()
+        .filter(|pulse| pulse.kind == cudaq_pulse::PulseKind::Readout)
+        .count();
+    println!("idle reset starts at cycle {start}");
+    println!("{readouts} readouts after filling the window");
+    // [/docs:idle_active_reset]
+    assert_eq!(start, 40);
+    assert_eq!(readouts, 2);
+    assert_eq!(filled.schedule.duration_cycles()?, base.duration_cycles()?);
+
+    // [docs:idle_patch_rounds]
+    docs_snippets::region("idle_patch_rounds"); // docs:hide
+    use cudaq_pulse::IdleFill;
+    use cudaq_pulse_examples::idle_patch;
+
+    #[kernel]
+    fn rounds(window: i64, enqueue: &cudaq_pulse::ClassicalFunction) -> BuildResult<()> {
+        let (mut drives, mut readouts) = inline(idle_patch::patch_lines())?;
+        inline(idle_patch::patch_barrier(&mut drives, &mut readouts))?;
+        for _ in 0..window / idle_patch::ROUND {
+            inline(idle_patch::enqueue_round(
+                &mut drives,
+                &mut readouts,
+                enqueue,
+            ))?;
+        }
+        Ok(())
+    }
+
+    let patch_target = idle_patch::target()?;
+    let enqueue = idle_patch::enqueue_function();
+    let wait = idle_patch::held_by_neighbour(&patch_target, &enqueue, 0)?;
+    let base = compile(&wait, &pinned)?.lower(&[])?;
+    let fill: &IdleFill<'_> = &|target, _, window| rounds(target, window, &enqueue);
+    let filled = base.replace_idle(
+        &patch_target,
+        &IdleReplacement {
+            threshold_cycles: idle_patch::ROUND,
+            qudits: Some(&[0]),
+            align: cudaq_pulse::IdleAlign::Start,
+            fill: Some(fill),
+            ..Default::default()
+        },
+    )?;
+    let [window] = filled.windows.as_slice() else {
+        return Err("expected one Surface-17 idle window".into());
+    };
+    assert_eq!(window.status, IdleWindowStatus::Filled);
+    let gap = window.interval;
+    let mut export = ExportOptions::new("ladder:18", &patch_target);
+    export.schedule = Schedule::Asap;
+    let controller = ControllerProgram::from_bytes(&filled.schedule.export_v2(&export)?)?;
+    let requests: Vec<_> = controller
+        .calls
+        .iter()
+        .filter_map(|call| call.submit_cycles)
+        .filter(|&cycle| gap.start_cycles < cycle && cycle <= gap.end_cycles)
+        .collect();
+    println!(
+        "Surface-17 idle from cycle {} to {}",
+        gap.start_cycles, gap.end_cycles
+    );
+    println!("extraction requests at cycles {requests:?}");
+    // [/docs:idle_patch_rounds]
+    assert_eq!(requests, [3648, 5472]);
+    assert_eq!(filled.schedule.duration_cycles()?, base.duration_cycles()?);
+
+    #[kernel]
+    fn idle_pair() {
+        let [a, b, marker] = [qudit(0)?, qudit(1)?, qudit(2)?];
+        let mut a = drive_line(&a)?;
+        let mut b = drive_line(&b)?;
+        let mut marker = drive_line(&marker)?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+        sync(&mut a, &mut b, &mut marker)?;
+        drive(&mut marker, square(640, 0.1)?)?;
+        sync(&mut a, &mut b, &mut marker)?;
+        drive(&mut a, pulse)?;
+        drive(&mut b, pulse)?;
+    }
+
+    let pair = compile(&idle_pair(&target)?, &CompileOptions::default())?.lower(&[])?;
+
+    // [docs:idle_other_carrier]
+    docs_snippets::region("idle_other_carrier"); // docs:hide
+    #[kernel]
+    fn hold(carrier: i64, window_cycles: i64) {
+        let mut anchor = drive_line(&qudit(carrier)?)?;
+        let mut neighbour = drive_line(&qudit(1)?)?;
+        drive(&mut anchor, square(window_cycles, 0.05)?)?;
+        drive(&mut neighbour, square(window_cycles, 0.2)?)?;
+    }
+
+    let held_pair = pair.replace_idle(
+        &target,
+        &IdleReplacement {
+            threshold_cycles: 40,
+            qudits: Some(&[0]),
+            fill: Some(&hold),
+            ..Default::default()
+        },
+    )?;
+    // [/docs:idle_other_carrier]
+    assert_eq!(held_pair.windows.len(), 1);
+    assert_eq!(held_pair.windows[0].status, IdleWindowStatus::Filled);
+    assert_eq!(
+        held_pair.schedule.duration_cycles()?,
+        pair.duration_cycles()?
+    );
+    let detail = held_pair.schedule.detail()?;
+    for carrier in [0, 1] {
+        assert!(detail.pulses.iter().any(|pulse| {
+            pulse.qudit == Some(carrier)
+                && pulse.start_cycles == Some(40)
+                && pulse.duration_cycles == Some(640)
+        }));
+    }
+
+    // [docs:idle_rules]
+    docs_snippets::region("idle_rules"); // docs:hide
+    #[kernel]
+    fn four_echoes(carrier: i64, _window_cycles: i64) {
+        let qudit = qudit(carrier)?;
+        let mut line = drive_line(&qudit)?;
+        let flip = drive_calibration(&line, Gate::X, [0, 1])?;
+        repeat(0..4, LoopMode::Expanded, {
+            wait(&mut line, 40)?;
+            drive_calibrated(&mut line, flip)?;
+            wait(&mut line, 40)?;
+        })?;
+    }
+
+    let held = [0];
+    let neighbours = [1];
+    let outcome = pair.replace_idle_rules(
+        &target,
+        &[
+            IdleReplacement {
+                threshold_cycles: 256,
+                qudits: Some(&held),
+                fill: Some(&echo),
+                ..Default::default()
+            },
+            IdleReplacement {
+                threshold_cycles: 512,
+                qudits: Some(&neighbours),
+                fill: Some(&four_echoes),
+                ..Default::default()
+            },
+        ],
+    )?;
+    // [/docs:idle_rules]
+    let windows: Vec<_> = outcome
+        .windows
+        .iter()
+        .map(|window| (window.interval.qudit, window.status))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            (held[0], IdleWindowStatus::Filled),
+            (neighbours[0], IdleWindowStatus::Filled)
+        ]
+    );
+    assert_eq!(outcome.schedule.duration_cycles()?, pair.duration_cycles()?);
+    let detail = outcome.schedule.detail()?;
+    for (carrier, expected) in [(held[0], 3), (neighbours[0], 6)] {
+        assert_eq!(
+            detail
+                .pulses
+                .iter()
+                .filter(|pulse| pulse.qudit == Some(carrier))
+                .count(),
+            expected
+        );
+    }
+
     // [docs:exposure]
     docs_snippets::region("exposure"); // docs:hide
     use cudaq_pulse::exposure::CoherenceTimes;
@@ -316,6 +554,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     // [/docs:loaded_calls]
+
+    // [docs:loaded_callback]
+    docs_snippets::region("loaded_callback"); // docs:hide
+    use cudaq_pulse::{
+        ClassicalFunction, ClassicalType, Error, load_with_classical,
+        simulation::{ClassicalHandler, ReadoutAssignment},
+        wire::Value,
+    };
+
+    let text = include_bytes!("compilation/decide.mlir");
+    let options = LoadOptions {
+        link_ids: &[(0, 0)],
+        ..LoadOptions::new("main", linked_target.clock_ghz(), 2)
+    };
+    let mut declaration = ClassicalFunction::new("decide__1", 400.0);
+    declaration.args = vec![ClassicalType::Bits(1)];
+    declaration.results = vec![ClassicalType::Bits(1)];
+    let program = load_with_classical(text, &linked_target, &[0, 2], &options, &[declaration])?;
+    let decide = |inputs: &[Value]| match inputs {
+        [Value::U8(bits)] if bits.len() == 1 => Ok(inputs.to_vec()),
+        _ => Err(Error::InvalidWireInput("decide expects one bit")),
+    };
+    let result = simulate(
+        &program,
+        &SimOptions {
+            program: CpuProgramOptions {
+                modes: &[0, 2],
+                level_counts: &[2, 0, 2], // Indexed by physical carrier.
+                ..Default::default()
+            },
+            handlers: &[ClassicalHandler {
+                function: "decide__1",
+                handle: &decide,
+            }],
+            readout_assignments: &[ReadoutAssignment {
+                qudit: 0,
+                probabilities: &[&[0.0, 1.0], &[0.0, 1.0]],
+            }],
+            ..Default::default()
+        },
+    )?;
+    // [/docs:loaded_callback]
+    assert!(!result.branches.is_empty());
+    for branch in result.branches {
+        assert_eq!(branch.levels, [1, 1]);
+        assert_eq!(branch.calls.len(), 2);
+        for (call, start_ns) in branch.calls.iter().zip([58.0, 108.0]) {
+            assert_eq!(call.function, "decide__1");
+            assert_eq!(call.start_ns, start_ns);
+            assert_eq!(call.timing.maximum_ns, 400.0);
+            assert_eq!(call.arguments, [Value::U8(vec![1])]);
+            assert_eq!(call.answer, call.arguments);
+            assert!(call.in_time);
+        }
+    }
 
     // [docs:loaded_values]
     docs_snippets::region("loaded_values"); // docs:hide

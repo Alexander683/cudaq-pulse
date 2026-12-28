@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, ErrorKind, Kernel, Scheduled, Target, compile,
+    BuildResult, CompileOptions, ErrorKind, Scheduled, Target, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, FluxTuningPoint, SampledFluxTuning},
 };
 use serde::Deserialize;
@@ -23,16 +23,17 @@ struct Probe {
 
 fn program(probe: &Probe) -> Scheduled {
     let target = Target::from_json(probe.target.to_string()).unwrap();
-    let kernel = Kernel::new("flux_probe", &target, |builder| {
-        let q = builder.qudit(0)?;
-        let mut flux = builder.coupling_line(&[q])?;
-        for &(cycles, amplitude) in &probe.drives {
-            let pulse = builder.square(cycles, amplitude)?;
-            builder.drive_coupling(&mut flux, pulse)?;
+    #[kernel]
+    fn flux_probe(drives: &[(i64, f64)]) -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut flux = coupling_line(&[q])?;
+        for &(cycles, amplitude) in drives {
+            let pulse = square(cycles, amplitude)?;
+            drive_coupling(&mut flux, pulse)?;
         }
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = flux_probe(&target, &probe.drives).unwrap();
     compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])

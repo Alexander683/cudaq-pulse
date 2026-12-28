@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileError, CompileOptions, Definition, DefinitionLines, Error, ErrorCode, ErrorKind, Kernel,
-    Schedule, Target, compile,
+    BuildResult, CompileError, CompileOptions, Definition, DefinitionLines, Error, ErrorCode,
+    ErrorKind, LoopMode, Schedule, Target, compile,
     controller::{MinimumPulseViolation, minimum_pulse_report},
+    kernel,
     system::QuantumSystem,
 };
 
@@ -14,19 +15,22 @@ fn minimum_pulse_report_keeps_nested_counts_and_caps_diagnostics() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let kernel = Kernel::new("short_rounds", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut line = builder.drive_line(&qudit)?;
-        let fitting = builder.square(64, 0.1)?;
-        let short = builder.square(16, 0.1)?;
-        let longer = builder.square(32, 0.1)?;
-        builder.drive(&mut line, fitting)?;
-        builder.repeat(0, 1200, 1, |builder| {
-            builder.repeat(0, 1000, 1, |builder| builder.drive(&mut line, short))?;
-            builder.drive(&mut line, longer)
+    #[kernel]
+    fn short_rounds() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let fitting = square(64, 0.1)?;
+        let short = square(16, 0.1)?;
+        let longer = square(32, 0.1)?;
+        drive(&mut line, fitting)?;
+        repeat(0..1200, LoopMode::Recorded, {
+            repeat(0..1000, LoopMode::Recorded, {
+                drive(&mut line, short)?;
+            })?;
+            drive(&mut line, longer)?;
         })
-    })
-    .unwrap();
+    }
+    let kernel = short_rounds(&target).unwrap();
     let scheduled = compile(
         &kernel,
         &CompileOptions {
@@ -89,19 +93,33 @@ fn controller_target(controller_clock: f64, minimum: u64) -> Target {
 #[test]
 fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
     let target = controller_target(1.0, 16);
-    let kernel = Kernel::new("short", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let short = builder.square(16, 0.1)?;
-        builder.drive(&mut drive, short)?;
-        builder.wait(&mut drive, 8)?;
-        builder.drive(&mut drive, short)
-    })
-    .unwrap();
+    #[kernel]
+    fn short() -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let short = square(16, 0.1)?;
+        drive(&mut line, short)?;
+        wait(&mut line, 8)?;
+        drive(&mut line, short)
+    }
+    let kernel = short(&target).unwrap();
     let error = compile(&kernel, &CompileOptions::default())
         .expect_err("the controller should refuse the short pulses");
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &oracle["compile_minimum_pulse"];
+    assert_eq!(
+        error.error_code().map(ErrorCode::as_str),
+        expected["code"].as_str()
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains(expected["message"].as_str().unwrap()),
+        "{message}"
+    );
     let CompileError::Native {
         error: Error::ControllerLimit { violations },
         ..
@@ -121,17 +139,20 @@ fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
 #[test]
 fn lowering_large_placed_loops_returns_the_bounded_summary() {
     let target = controller_target(2.0, 64);
-    let kernel = Kernel::new("short", &target, |builder| {
-        let qudit = builder.runtime_qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let short = builder.square(16, 0.1)?;
-        builder.repeat(0, 100_000, 1, |builder| builder.drive(&mut drive, short))
-    })
-    .unwrap();
+    #[kernel]
+    fn short() -> BuildResult<()> {
+        let qudit = runtime_qudit(0)?;
+        let mut line = drive_line(&qudit)?;
+        let short = square(16, 0.1)?;
+        repeat(0..100_000, LoopMode::Recorded, {
+            drive(&mut line, short)?;
+        })
+    }
+    let kernel = short(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let error = compiled.lower_placed(&[], &[0]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
-    assert_eq!(error.error_code(), Some(ErrorCode::LimitExceeded));
+    assert_eq!(error.error_code(), Some(ErrorCode::ControllerLimit));
     let CompileError::Native {
         error: Error::SummarizedControllerLimit { minimum_pulses, .. },
         ..
@@ -166,16 +187,17 @@ fn minimum_length_uses_the_bound_of_each_lines_controller() {
     controllers[0]["limits"]["min_pulse_cycles"] = serde_json::json!(8);
     controllers[1]["limits"]["min_pulse_cycles"] = serde_json::json!(16);
     let target = Target::from_json(document.to_string()).unwrap();
-    let kernel = Kernel::new("two_controllers", &target, |builder| {
-        let a = builder.qudit(0)?;
-        let b = builder.qudit(2)?;
-        let mut left = builder.drive_line(&a)?;
-        let mut right = builder.drive_line(&b)?;
-        let pulse = builder.square(8, 0.1)?;
-        builder.drive(&mut left, pulse)?;
-        builder.drive(&mut right, pulse)
-    })
-    .unwrap();
+    #[kernel]
+    fn two_controllers() -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(2)?;
+        let mut left = drive_line(&a)?;
+        let mut right = drive_line(&b)?;
+        let pulse = square(8, 0.1)?;
+        drive(&mut left, pulse)?;
+        drive(&mut right, pulse)
+    }
+    let kernel = two_controllers(&target).unwrap();
     let Err(CompileError::Native {
         error: Error::ControllerLimit { violations },
         ..
@@ -209,12 +231,13 @@ fn minimum_length_checks_pulses_from_calibration_definitions() {
         measurements: 0,
         readouts: 0,
     };
-    let kernel = Kernel::new("short_gate", &target, |builder| {
-        let carrier = builder.qudit(0)?;
-        builder.call(&definition, &[carrier], &[])?;
+    #[kernel]
+    fn short_gate(definition: &Definition<'_>) -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        call(definition, &[carrier], &[])?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = short_gate(&target, &definition).unwrap();
     let error = compile(&kernel, &CompileOptions::default())
         .expect_err("the controller should refuse the calibrated pulse");
     assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{error}");

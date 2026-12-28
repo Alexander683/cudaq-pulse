@@ -12,23 +12,33 @@ use crate::module::{Buffer, c_string, check_status};
 /// A decoded format /2 waveform tree.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Waveform {
+    /// Shape or composition operator in the controller format.
     pub shape: String,
+    /// Optional waveform name.
     pub name: Option<String>,
+    /// Named shape parameters, each with an optional expression value.
     pub params: Option<BTreeMap<String, Option<Expression>>>,
+    /// Child waveforms in operand order.
     #[serde(default)]
     pub of: Vec<Self>,
+    /// Literal samples for a custom sampled shape.
     #[serde(default)]
     pub samples: Vec<f64>,
+    /// Extra positional expression values for the composition operator.
     #[serde(default)]
     pub values: Vec<Option<Expression>>,
+    /// Optional waveform identifier.
     pub id: Option<String>,
+    /// Optional identifier for the shape shared by waveforms.
     pub shape_id: Option<String>,
 }
 
 /// The sampled real and imaginary envelopes of a waveform.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct WaveformSamples {
+    /// Real envelope samples in time order.
     pub re: Vec<f64>,
+    /// Imaginary envelope samples in time order.
     pub im: Vec<f64>,
 }
 
@@ -60,6 +70,37 @@ fn literal(value: Option<&Expression>) -> Option<f64> {
         Some(value.real())
     } else {
         None
+    }
+}
+
+/// Overall real and imaginary gain in a controller export.
+pub(super) fn export_gain(node: &Waveform) -> Option<[f64; 2]> {
+    match node.shape.as_str() {
+        "scale" => {
+            let gain = export_gain(node.of.first()?)?;
+            let factor = literal(node.params.as_ref()?.get("factor")?.as_ref())?;
+            Some(gain.map(|part| part * factor))
+        }
+        "neg" => Some(export_gain(node.of.first()?)?.map(|part| -part)),
+        "custom_samples" => {
+            let peak = node.samples.iter().copied().reduce(|first, next| {
+                if next.abs() > first.abs() {
+                    next
+                } else {
+                    first
+                }
+            })?;
+            Some([peak, 0.0])
+        }
+        shape if is_amplitude(shape, "amplitude") => {
+            let params = node.params.as_ref()?;
+            let real = literal(params.get("amplitude")?.as_ref())?;
+            let imag = params
+                .get("amplitude_imag")
+                .map_or(Some(0.0), |value| literal(value.as_ref()))?;
+            Some([real, imag])
+        }
+        _ => None,
     }
 }
 
@@ -129,9 +170,12 @@ fn is_amplitude(shape: &str, name: &str) -> bool {
     )
 }
 
+/// Failure to prepare or sample an exported waveform.
 #[derive(Debug)]
 pub enum WaveformError {
+    /// The native sampler or ABI check returned an error.
     Native(crate::Error),
+    /// A required parameter or operand is only known at runtime.
     RuntimeValue,
 }
 

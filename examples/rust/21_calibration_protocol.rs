@@ -10,11 +10,14 @@ use cudaq_pulse::{
     CompileOptions, DriveLine, Error, EventKind, Expr, Measurement, NumericType, ReadoutLine,
     RoundDirection, Scheduled, Target,
     classical::calibration::{
-        adaptive_t1_update, adaptive_t1_wait, binary_search_phase, binary_search_update,
+        AdaptiveT1Step, adaptive_t1_wait, binary_search_phase, binary_search_update,
         binary_search_wait, count_ones, decay_time, pi_train_amplitude, ramsey_detuning,
         sparse_phase,
     },
-    compile, kernel,
+    classical::emulation::LinkSelector,
+    compile,
+    controller::{ControllerUsage, OpCounts, OperationObservations},
+    kernel,
     simulation::{
         Branch, BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
         SimOptions, SimulationResult, simulate,
@@ -35,6 +38,8 @@ const TRAIN: i64 = 21;
 const RAMSEY_GAP: i64 = 4000 - PULSE;
 const FIRST_DELAY: i64 = 32;
 const MAX_WAIT: i64 = 2_000_000;
+const T1_WAIT_SCALE: f64 = 0.51;
+const T1_WAIT_BOUNDS: [f64; 2] = [FIRST_DELAY as f64, MAX_WAIT as f64];
 const SETTLE: i64 = 200_000;
 const TRACKER_SHOTS: usize = 50;
 const SEARCH_ROUNDS: usize = 15;
@@ -97,14 +102,33 @@ enum ReferenceInput {
 #[derive(Deserialize)]
 struct UsageReference {
     clock_ghz: f64,
+    processor_calls_per_shot: usize,
+    processor_bytes_per_shot: usize,
+    processor_peak_concurrent_calls: i64,
     cycles_per_op: BTreeMap<String, usize>,
     functions: Vec<FunctionUsage>,
+    links: Vec<LinkReference>,
     slow_violations: Vec<UsageViolation>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+struct LinkReference {
+    link: String,
+    controller: Option<usize>,
+    calls_per_shot: usize,
+    busy_cycles: i64,
+    peak_slots_used: i64,
+    slots: usize,
+    largest_message_bytes: usize,
+    slot_bytes: usize,
+    bytes_per_shot: usize,
+    min_slack_cycles: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct FunctionUsage {
     function: String,
+    link: Json,
     operations: BTreeMap<String, usize>,
     iterations: usize,
     op_count: usize,
@@ -199,7 +223,24 @@ fn reply(values: impl IntoIterator<Item = f64>) -> Vec<Value> {
 }
 
 fn next_wait(shape: f64, rate: f64) -> f64 {
-    adaptive_t1_wait(shape, rate, 0.51).clamp(FIRST_DELAY as f64, MAX_WAIT as f64)
+    adaptive_t1_wait(shape, rate, T1_WAIT_SCALE).clamp(T1_WAIT_BOUNDS[0], T1_WAIT_BOUNDS[1])
+}
+
+fn t1_step(arguments: &[Value]) -> Result<AdaptiveT1Step, Error> {
+    let [outcome, shape, rate, wait, err10, err01] = arguments else {
+        return Err(invalid("expected the adaptive T1 inputs"));
+    };
+    let [outcome] = bits(outcome)? else {
+        return Err(invalid("expected one T1 outcome"));
+    };
+    Ok(AdaptiveT1Step {
+        shape: number(shape)?,
+        rate: number(rate)?,
+        excited: *outcome != 0,
+        wait_ns: number(wait)?,
+        error_1to0: number(err10)?,
+        error_0to1: number(err01)?,
+    })
 }
 
 fn search_setting(mean: f64, sigma: f64, step: f64) -> (f64, f64) {
@@ -254,19 +295,8 @@ fn estimate(name: &str, arguments: &[Value]) -> Result<Vec<Value>, Error> {
             reply(if valid { [t1, sigma] } else { [prior, prior] })
         }
         ("first_wait", [shape, rate]) => reply([next_wait(number(shape)?, number(rate)?)]),
-        ("adaptive_t1", [outcome, shape, rate, wait, err10, err01]) => {
-            let [outcome] = bits(outcome)? else {
-                return Err(invalid("expected one T1 outcome"));
-            };
-            let (shape, rate) = adaptive_t1_update(
-                number(shape)?,
-                number(rate)?,
-                *outcome != 0,
-                number(wait)?,
-                number(err10)?,
-                number(err01)?,
-            );
-            reply([shape, rate, next_wait(shape, rate)])
+        ("adaptive_t1", arguments) => {
+            reply(t1_step(arguments)?.evaluate(T1_WAIT_SCALE, T1_WAIT_BOUNDS))
         }
         ("search_step", [pair, mean, sigma, wait, timestep]) => {
             let [latest, previous] = bits(pair)? else {
@@ -763,12 +793,170 @@ fn show_usage(usage: &UsageReference, branch: &Branch) {
     }
 }
 
-fn main() -> ExampleResult {
+fn verify_measured_usage(report: &ControllerUsage, oracle: &UsageReference) -> ExampleResult {
+    let [processor] = report.processors.as_slice() else {
+        return Err(invalid("expected one calibration processor").into());
+    };
+    assert_eq!(processor.clock_ghz, oracle.clock_ghz);
+    assert_eq!((processor.controller, processor.processor), (0, 0));
+    assert_eq!(processor.calls_per_shot()?, oracle.processor_calls_per_shot);
+    assert_eq!(processor.bytes_per_shot()?, oracle.processor_bytes_per_shot);
+    assert_eq!(
+        processor.peak_concurrent_calls,
+        oracle.processor_peak_concurrent_calls
+    );
+    assert!(report.off_board.is_empty());
+    for row in &processor.functions {
+        let expected = oracle
+            .functions
+            .iter()
+            .find(|expected| expected.function.split("__").next() == Some(row.function.as_str()))
+            .ok_or_else(|| invalid("missing classical function reference"))?;
+        match row.link_selector() {
+            LinkSelector::Id(id) => assert_eq!(expected.link.as_i64(), Some(id)),
+            LinkSelector::Name(name) => assert_eq!(expected.link.as_str(), Some(name)),
+        }
+        assert_eq!(
+            (
+                row.calls_per_shot,
+                row.request_bytes,
+                row.answer_bytes,
+                row.max_latency_ns
+            ),
+            (
+                expected.calls_per_shot,
+                expected.request_bytes,
+                expected.answer_bytes,
+                Some(expected.max_latency_ns)
+            ),
+        );
+        if row.function == "adaptive_t1" {
+            let measured = row
+                .observed
+                .as_ref()
+                .ok_or_else(|| invalid("missing adaptive T1 observations"))?;
+            assert_eq!(measured.paths, expected.calls_per_shot);
+            // Counts are measured from the Rust callback on the matched reference trace.
+            assert_eq!(
+                (measured.operations.total(), measured.compute_cycles),
+                (86, 182)
+            );
+            assert_eq!(measured.compute_ns, 728.0);
+        }
+    }
+    assert_eq!(processor.functions.len(), oracle.functions.len());
+    let links: Vec<_> = report
+        .links
+        .iter()
+        .map(|row| LinkReference {
+            link: row.name.clone().unwrap_or_else(|| row.link.to_string()),
+            controller: row.controller,
+            calls_per_shot: row.calls_per_shot,
+            busy_cycles: row.busy_cycles,
+            peak_slots_used: row.peak_slots_used,
+            slots: row.slots,
+            largest_message_bytes: row.largest_message_bytes,
+            slot_bytes: row.slot_bytes,
+            bytes_per_shot: row.bytes_per_shot,
+            min_slack_cycles: row.min_slack_cycles,
+        })
+        .collect();
+    assert_eq!(links, oracle.links);
+    Ok(())
+}
+
+// [docs:measured_t1_usage]
+fn show_measured_t1_usage(
+    chain: &Scheduled,
+    paths: &[OpCounts],
+    python_usage: &UsageReference, // docs:hide
+) -> ExampleResult {
+    let report = chain.controller_usage(&[OperationObservations {
+        function: "adaptive_t1",
+        paths,
+    }])?;
+    verify_measured_usage(&report, python_usage)?; // docs:hide
+    let [processor] = report.processors.as_slice() else {
+        return Err(invalid("expected one calibration processor").into());
+    };
+    let step = processor
+        .functions
+        .iter()
+        .find(|row| row.function == "adaptive_t1")
+        .ok_or_else(|| invalid("missing adaptive T1 usage"))?;
+    let measured = step
+        .observed
+        .as_ref()
+        .ok_or_else(|| invalid("missing adaptive T1 observations"))?;
+    let [link] = report.links.as_slice() else {
+        return Err(invalid("expected one calibration link").into());
+    };
+    println!(
+        "{} calls, {} request bytes and {} answer bytes per call",
+        step.calls_per_shot, step.request_bytes, step.answer_bytes
+    );
+    println!(
+        "Most expensive of {} observed paths: {} operations, {} cycles, {:.0} ns at {} GHz",
+        measured.paths,
+        measured.operations.total(),
+        measured.compute_cycles,
+        measured.compute_ns,
+        processor.clock_ghz
+    );
+    println!(
+        "Peak concurrent processor calls: {}",
+        processor.peak_concurrent_calls
+    );
+    println!(
+        "{} link: {} calls, {} of {} slots, {} bytes per shot",
+        link.name.as_deref().unwrap_or("unnamed"),
+        link.calls_per_shot,
+        link.peak_slots_used,
+        link.slots,
+        link.bytes_per_shot
+    );
+    Ok(())
+}
+// [/docs:measured_t1_usage]
+
+fn calibration_reference() -> ExampleResult<(Reference, Target)> {
     let reference: Reference =
         serde_json::from_str(include_str!("../../tests/parity/calibration_protocol.json"))?;
     let mut input: Json = serde_json::from_str(&transmon_target()?.canonical_json())?;
-    input["control_system"] = reference.control_system;
-    let target = Target::from_json(input.to_string())?;
+    input["control_system"] = reference.control_system.clone();
+    Ok((reference, Target::from_json(input.to_string())?))
+}
+
+pub fn measured_usage_example() -> ExampleResult {
+    let (reference, target) = calibration_reference()?;
+    let chain = schedule_calibration_chain(&target)?;
+    let mut paths = Vec::new();
+    for call in reference
+        .chain
+        .calls
+        .iter()
+        .filter(|call| call.name == "adaptive_t1")
+    {
+        let arguments: Vec<_> = call
+            .args
+            .iter()
+            .map(|value| match value {
+                ReferenceInput::Bits(bits) => Value::U8(bits.clone()),
+                ReferenceInput::Number(value) => Value::F64(vec![*value]),
+            })
+            .collect();
+        let (answer, operations) = t1_step(&arguments)?.measure(T1_WAIT_SCALE, T1_WAIT_BOUNDS);
+        assert_eq!(answer.len(), call.answer.len());
+        for (value, &expected) in answer.into_iter().zip(&call.answer) {
+            close(value, expected);
+        }
+        paths.push(operations);
+    }
+    show_measured_t1_usage(&chain, &paths, &reference.usage)
+}
+
+fn main() -> ExampleResult {
+    let (reference, target) = calibration_reference()?;
 
     println!("=== The calibration chain, on the controller ===");
     let chain = schedule_calibration_chain(&target)?;
@@ -807,6 +995,18 @@ fn main() -> ExampleResult {
     assert_eq!(result.measurements.len(), readouts);
     check_calls(branch, &reference.chain.calls)?;
     show_chain(branch)?;
+    let mut paths = Vec::new();
+    for call in branch
+        .calls
+        .iter()
+        .filter(|call| call.function == "adaptive_t1")
+    {
+        let (answer, operations) = t1_step(&call.arguments)?.measure(T1_WAIT_SCALE, T1_WAIT_BOUNDS);
+        assert_eq!(reply(answer), call.answer);
+        paths.push(operations);
+    }
+    println!("\n=== Observed Rust adaptive T1 compute ===");
+    show_measured_t1_usage(&chain, &paths, &reference.usage)?;
 
     println!("\n=== Frequency binary search, 15 shots, no reset ===");
     let search = schedule_binary_search(&target)?;

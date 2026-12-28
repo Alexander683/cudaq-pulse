@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    fmt,
+    io::ErrorKind,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
@@ -10,15 +12,23 @@ use super::{CallTrace, Channel, ChannelReply};
 use crate::{
     Error,
     export::ManifestFunction,
+    formatting::{PythonFloat, PythonString},
     wire::{HEADER_BYTES, Response, Schema},
 };
 
 const TIMING_TAG: u32 = 0x4355_5154;
+const TIMING_BYTES: usize = 12;
+
+mod server;
+
+pub use server::{UdpHandler, UdpServer, serve_udp};
 
 /// Reach an already configured CUDA-Q Realtime service, one UDP packet per request.
+#[doc = include_str!("../../python_links/classical/emulation/UdpChannel.md")]
 pub struct UdpChannel {
     socket: UdpSocket,
     address: SocketAddr,
+    timeout: Duration,
     slot: Vec<u8>,
 }
 
@@ -54,8 +64,23 @@ impl UdpChannel {
         Ok(Self {
             socket,
             address,
+            timeout,
             slot: vec![0; slot_bytes],
         })
+    }
+}
+
+impl fmt::Display for UdpChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let host = self.address.ip().to_string();
+        write!(
+            f,
+            "UdpChannel(({}, {}), slot_bytes={}, timeout_s={})",
+            PythonString(&host),
+            self.address.port(),
+            self.slot.len(),
+            PythonFloat(self.timeout.as_secs_f64()),
+        )
     }
 }
 
@@ -75,7 +100,17 @@ impl Channel for UdpChannel {
         };
         let start = Instant::now();
         self.socket.send(request).map_err(problem)?;
-        let count = self.socket.recv(&mut self.slot).map_err(problem)?;
+        let count = self.socket.recv(&mut self.slot).map_err(|error| {
+            if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                Error::ClassicalCallTimeout {
+                    function: function.name.clone(),
+                    address: self.address,
+                    timeout: self.timeout,
+                }
+            } else {
+                problem(error)
+            }
+        })?;
         let round_trip_ns = start.elapsed().as_secs_f64() * 1e9;
         packet_reply(&self.slot[..count], round_trip_ns)
     }
@@ -86,7 +121,7 @@ fn packet_reply(data: &[u8], round_trip_ns: f64) -> Result<ChannelReply, Error> 
     let end = HEADER_BYTES + response.payload.len();
     // The Python UDP service appends a timing record. Hardware services
     // can pad the answer to a whole wire slot and report no server time.
-    let service_ns = match data.get(end..end + 12) {
+    let service_ns = match data.get(end..end + TIMING_BYTES) {
         Some(timing) if timing[..4] == TIMING_TAG.to_le_bytes() => u64::from_le_bytes(
             timing[4..]
                 .try_into()

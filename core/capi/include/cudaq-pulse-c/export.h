@@ -73,6 +73,13 @@ CQP_API cqp_status cqp_export_controller_v2(cqp_module module,
                                             cqp_buffer *out,
                                             cqp_buffer *line_places);
 
+/* Write /2 with the bindings of a distinct symbolic module. Both modules
+ * and role inputs are borrowed for the call. The output rules are the same
+ * as for cqp_export_controller_v2. */
+CQP_API cqp_status cqp_export_controller_v2_with_role(
+    cqp_module module, const cqp_export_options *options,
+    const cqp_export_role *role, cqp_buffer *out, cqp_buffer *line_places);
+
 typedef struct {
   const char *name;
   double value;
@@ -86,6 +93,13 @@ CQP_API cqp_status cqp_export_emulator(cqp_module module,
                                        const cqp_export_options *options,
                                        int64_t controller_index,
                                        cqp_buffer *out);
+
+/* Write the calls, link metadata, and dispatcher manifest of the whole
+ * concrete schedule as canonical JSON. Call timing includes the assigned
+ * controller when known. Exposed wait time is left null. Free the output
+ * with cqp_buffer_free. */
+CQP_API cqp_status cqp_module_classical_metadata(cqp_module module,
+                                                 cqp_buffer *out);
 
 typedef struct {
   const char *shape;

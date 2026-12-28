@@ -187,39 +187,22 @@ pub(crate) fn processors(
     let entries = input
         .as_array()
         .ok_or_else(|| invalid(path, "must be a list of processors"))?;
-    let defaults = json!({
-        "links": ["controller"], "clock_ghz": null, "cycles_per_op": {}, "unsupported": [],
-        "max_concurrent_calls": 1, "max_ops_per_function": null, "max_ops_total": null,
-        "max_state_bytes_per_function": null, "max_state_bytes_total": null,
-        "max_calls_per_shot": null, "max_bytes_per_shot": null, "fixed_cost_only": false,
-        "dispatch_keys": {},
-    });
-    let defaults = defaults.as_object().expect("processor defaults");
     let names: Vec<_> = links.into_iter().flat_map(|links| links.keys()).collect();
     let mut claimed = BTreeSet::new();
     let mut processors = Vec::new();
     for (index, item) in entries.iter().enumerate() {
         let item_path = format!("{path}[{index}]");
-        let mut processor = defaults.clone();
-        processor.extend(as_record(item, defaults, &item_path)?.clone());
-        check_processor(&mut processor)?;
-        let links = processor["links"]
-            .as_array()
-            .ok_or_else(|| invalid(path, "links must be a list of names or IDs"))?;
-        for (position, link) in links.iter().enumerate() {
-            if links[..position].contains(link) {
-                return Err(invalid(path, "the processor lists the same link twice"));
-            }
+        let processor = processor_record(item, &item_path)?;
+        for (position, link) in processor["links"].as_array().unwrap().iter().enumerate() {
             let link_path = format!("{item_path}.links[{position}]");
-            let id = if let Some(name) = link.as_str().filter(|name| identifier(name)) {
+            let id = if let Some(name) = link.as_str() {
                 names
                     .iter()
                     .position(|given| given.as_str() == name)
                     .map(|id| id as u64)
                     .ok_or_else(|| invalid(&link_path, "is not a link of the control system"))?
             } else {
-                link.as_u64()
-                    .ok_or_else(|| invalid(path, "links must be names or nonnegative IDs"))?
+                link.as_u64().expect("validated processor link")
             };
             if !claimed.insert(id) {
                 return Err(invalid(
@@ -228,7 +211,39 @@ pub(crate) fn processors(
                 ));
             }
         }
-        processors.push(Value::Object(processor));
+        processors.push(processor);
     }
     Ok(Value::Array(processors))
+}
+
+pub(super) fn processor_record(input: &Value, path: &str) -> Result<Value, InvalidField> {
+    let defaults = json!({
+        "links": ["controller"], "clock_ghz": null, "cycles_per_op": {}, "unsupported": [],
+        "max_concurrent_calls": 1, "max_ops_per_function": null, "max_ops_total": null,
+        "max_state_bytes_per_function": null, "max_state_bytes_total": null,
+        "max_calls_per_shot": null, "max_bytes_per_shot": null, "fixed_cost_only": false,
+        "dispatch_keys": {},
+    });
+    let defaults = defaults.as_object().expect("processor defaults");
+    let mut processor = defaults.clone();
+    processor.extend(as_record(input, defaults, path)?.clone());
+    check_processor(&mut processor)?;
+    let links = processor["links"]
+        .as_array()
+        .ok_or_else(|| invalid("processors", "links must be a list of names or IDs"))?;
+    for (position, link) in links.iter().enumerate() {
+        if !link.as_str().is_some_and(identifier) && link.as_u64().is_none() {
+            return Err(invalid(
+                "processors",
+                "links must be names or nonnegative IDs",
+            ));
+        }
+        if links[..position].contains(link) {
+            return Err(invalid(
+                "processors",
+                "the processor lists the same link twice",
+            ));
+        }
+    }
+    Ok(Value::Object(processor))
 }

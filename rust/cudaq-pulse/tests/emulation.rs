@@ -1,19 +1,28 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{f64::consts::PI, slice::Iter};
+use std::{
+    f64::consts::PI,
+    slice::Iter,
+    thread,
+    time::{Duration, Instant},
+};
 
 use cudaq_pulse::{
-    BuildError, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, Condition, Error, ErrorKind, Kernel, LatencyMode, NS, Scheduled, Target,
+    BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
+    CompileOptions, Error, ErrorKind, IrLevel, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
-        EmulationOptions, EmulationRandom, InProcess, LinkSelector, ServiceTime, Transport,
-        emulate, emulate_with,
+        CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
+        InProcess, LinkSelector, NumpyEmulationRandom, ServiceTime, Transport, emulate,
+        emulate_with,
     },
-    classical::qec::{self, DecoderEndpoint},
+    classical::qec::DecoderEndpoint,
     compile,
+    export::ManifestFunction,
+    kernel,
     simulation::{ClassicalHandler, Measurement},
-    wire::Value,
+    system::QuantumSystem,
+    wire::{Field, Part, Request, Response, Schema, Value},
 };
 use serde::Deserialize;
 
@@ -21,6 +30,7 @@ use serde::Deserialize;
 struct Reference {
     blocking: Vec<BlockingOracle>,
     decoder: Oracle,
+    service: ServiceOracle,
     wait: Oracle,
 }
 
@@ -31,6 +41,39 @@ struct BlockingOracle {
     calls: Vec<Trace>,
     end_ns: f64,
     late_fraction: f64,
+}
+
+#[derive(Deserialize)]
+struct ServiceOracle {
+    answer: f64,
+    service_ns: f64,
+    shots_count: usize,
+    seed: u128,
+    transport: ServiceTransport,
+    measured: ServiceRun,
+    none: ServiceRun,
+}
+
+#[derive(Deserialize)]
+struct ServiceTransport {
+    fixed_ns: f64,
+    bytes_per_ns: f64,
+}
+
+#[derive(Deserialize)]
+struct ServiceRun {
+    calls: Vec<Vec<Trace>>,
+    ends_ns: Vec<f64>,
+    exchanges: Vec<Exchange>,
+    late_fraction: f64,
+    outcomes: Vec<Vec<i64>>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct Exchange {
+    request_id: u32,
+    request_bytes: usize,
+    reply_bytes: usize,
 }
 
 #[derive(Deserialize)]
@@ -89,15 +132,16 @@ fn decoded_feed_forward(reference: &Oracle) -> Scheduled {
         .unwrap() as u32;
     decode.args = vec![ClassicalType::Bits(1)];
     decode.results = vec![ClassicalType::Bits(1)];
-    let program = Kernel::new("decoded_feed_forward", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(NS.checked_scale(500.0)?, 0.05)?;
-        let measurement = builder.readout(&mut readout, probe)?;
-        let mut submitted = builder
-            .submit_classical(&decode, &[ClassicalArgument::Measurements(&[measurement])])?;
-        let reply = builder.wait_classical(&mut submitted, Some(4000.0))?;
+    #[kernel]
+    fn decoded_feed_forward(decode: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let probe = square(NS.checked_scale(500.0)?, 0.05)?;
+        let measurement = readout(&mut input, probe)?;
+        let mut submitted =
+            submit_classical(decode, &[ClassicalArgument::Measurements(&[measurement])])?;
+        let reply = wait_classical(&mut submitted, Some(4000.0))?;
         let (Some(in_time), [ClassicalAnswer::Bit(correction)]) =
             (reply.in_time, reply.answers.as_slice())
         else {
@@ -105,23 +149,18 @@ fn decoded_feed_forward(reference: &Oracle) -> Scheduled {
                 "expected a correction and a timeout flag",
             ));
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let flip = builder.square(NS.checked_scale(20.0)?, PI / 20.0)?;
-        builder.if_(in_time, |builder, arrived| {
-            let condition: Condition = if arrived {
-                (*correction).into()
-            } else {
-                measurement.into()
-            };
-            builder.if_(condition, |builder, correct| {
-                if correct {
-                    builder.drive(&mut drive, flip)?;
-                }
-                Ok(())
-            })
-        })
-    })
-    .unwrap();
+        sync(&mut output, &mut input)?;
+        let flip = square(NS.checked_scale(20.0)?, PI / 20.0)?;
+        if in_time {
+            if *correction {
+                drive(&mut output, flip)?;
+            }
+        } else if measurement {
+            drive(&mut output, flip)?;
+        }
+        Ok(())
+    }
+    let program = decoded_feed_forward(&target, &decode).unwrap();
     compile(&program, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -133,26 +172,27 @@ fn bounded_wait(reference: &Oracle) -> Scheduled {
     let mut gap = ClassicalFunction::new("gap__1", 20.0);
     gap.args = vec![ClassicalType::Bits(1)];
     gap.results = vec![ClassicalType::F64];
-    let program = Kernel::new("bounded_wait", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let readout_pulse = builder.square(40, 0.05)?;
-        let measurement = builder.readout(&mut readout, readout_pulse)?;
+    #[kernel]
+    fn bounded_wait(gap: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let readout_pulse = square(40, 0.05)?;
+        let measurement = readout(&mut input, readout_pulse)?;
         let mut submitted =
-            builder.submit_classical(&gap, &[ClassicalArgument::Measurements(&[measurement])])?;
-        let reply = builder.wait_classical(&mut submitted, None)?;
+            submit_classical(gap, &[ClassicalArgument::Measurements(&[measurement])])?;
+        let reply = wait_classical(&mut submitted, None)?;
         let [ClassicalAnswer::Number(cycles)] = reply.answers.as_slice() else {
             return Err(BuildError::InvalidInput("expected a wait length"));
         };
-        let wave = builder.square(20, 0.2)?;
-        builder.drive(&mut drive, wave)?;
-        builder.variable_wait(&mut drive, cycles.clone(), 0, Some(200))?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        builder.readout(&mut readout, readout_pulse)?;
+        let wave = square(20, 0.2)?;
+        drive(&mut output, wave)?;
+        variable_wait(&mut output, cycles.clone(), 0, Some(200))?;
+        sync(&mut output, &mut input)?;
+        readout(&mut input, readout_pulse)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let program = bounded_wait(&target, &gap).unwrap();
     compile(&program, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -163,6 +203,7 @@ fn check(
     reference: &Oracle,
     program: &Scheduled,
     options: &EmulationOptions<'_>,
+    python_seed: u128,
     answer: impl Fn(f64) -> Value,
 ) {
     let mut replay = Replay {
@@ -173,12 +214,25 @@ fn check(
     let result = emulate_with(program, options, &mut channel, &mut replay).unwrap();
     assert_eq!(replay.levels.len(), 0);
     assert_eq!(replay.jitters.len(), 0);
+    check_result(&result, reference, &answer);
+
+    let mut channel = InProcess::new(options.handlers).unwrap();
+    let mut seeded = NumpyEmulationRandom::from_seed(python_seed);
+    let result = emulate_with(program, options, &mut channel, &mut seeded).unwrap();
+    check_result(&result, reference, &answer);
+}
+
+fn check_result(result: &EmulationResult, reference: &Oracle, answer: impl Fn(f64) -> Value) {
     assert_eq!(result.outcomes, reference.outcomes);
     assert_eq!(result.ends_ns, reference.ends_ns);
     assert_eq!(result.late_fraction(), reference.late_fraction);
-    assert_eq!(result.calls.len(), reference.calls.len());
     assert!(result.calls_per_second().is_finite());
-    for (actual, expected) in result.calls.iter().zip(&reference.calls) {
+    check_calls(&result.calls, &reference.calls, answer);
+}
+
+fn check_calls(actual: &[Vec<CallTrace>], expected: &[Vec<Trace>], answer: impl Fn(f64) -> Value) {
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(expected) {
         assert_eq!(actual.len(), expected.len());
         for (actual, expected) in actual.iter().zip(expected) {
             assert_eq!(actual.function, expected.function);
@@ -202,6 +256,163 @@ fn check(
 }
 
 #[test]
+fn classical_manifest_matches_python() {
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/emulator_artifacts.json"
+    ))
+    .unwrap();
+    let artifact: serde_json::Value = serde_json::from_str(
+        reference["cases"]["bounded_wait"]["artifact"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let program = bounded_wait(&oracle().wait);
+    assert_eq!(program.classical_manifest().unwrap(), artifact["manifest"]);
+}
+
+#[test]
+fn declared_classical_options_match_python_manifest_and_mlir() {
+    #[kernel]
+    fn scheduled(function: &ClassicalFunction) -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        submit_classical(function, &[ClassicalArgument::Numbers(&[0.25.into()])])?;
+        drive(&mut line, square(20, 0.25)?)
+    }
+
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/classical_declaration_options.json"
+    ))
+    .unwrap();
+    let system = QuantumSystem::from_dict(&reference["system"]).unwrap();
+    let target = system.target().unwrap();
+    let controls = system.control_configuration().unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let mode = case["mode"].as_str().unwrap();
+        let mut function = ClassicalFunction::new(format!("{mode}_choice"), 10.0);
+        function.minimum_ns = 3.0;
+        function.nominal_ns = 5.0;
+        function.link = controls.link_index("control").unwrap();
+        function.args = vec![ClassicalType::F64];
+        function.results = vec![ClassicalType::F64];
+        function.deadline_ns = Some(25.0);
+        function.reaction_deadline_ns = Some(30.0);
+        function.mode = match mode {
+            "bounded" => LatencyMode::Bounded,
+            "timeout" => LatencyMode::Timeout(17.0),
+            "blocking" => LatencyMode::Blocking,
+            _ => panic!("unknown latency mode {mode}"),
+        };
+        function.lazy_submit = mode == "bounded";
+        let kernel = scheduled(&target, &function).unwrap();
+        let lowered = compile(&kernel, &CompileOptions::default())
+            .unwrap()
+            .lower(&[])
+            .unwrap();
+        assert_eq!(
+            lowered.classical_manifest().unwrap(),
+            case["manifest"],
+            "{mode}"
+        );
+        let mlir = lowered.mlir(IrLevel::Pulse).unwrap();
+        let declaration = mlir
+            .lines()
+            .find(|line| line.contains("classical.callable"))
+            .unwrap()
+            .trim();
+        assert_eq!(declaration, case["callable"].as_str().unwrap(), "{mode}");
+    }
+}
+
+#[test]
+fn custom_channel_applies_service_time_and_measures_wall_time_like_python() {
+    struct TimedChannel {
+        answer: f64,
+        service_ns: f64,
+        elapsed: Duration,
+        exchanges: Vec<Exchange>,
+    }
+
+    impl Channel for TimedChannel {
+        fn call(
+            &mut self,
+            function: &ManifestFunction,
+            schema: &Schema,
+            request: &[u8],
+            _history: &[CallTrace],
+        ) -> Result<ChannelReply, Error> {
+            let packet = Request::decode(request, Some(function.dispatch_key))?;
+            let started = Instant::now();
+            thread::sleep(Duration::from_millis(2));
+            let payload = schema.pack(Part::Results, &[Field::F64(&[self.answer])])?;
+            let bytes = Response {
+                status: 0,
+                request_id: packet.request_id,
+                timestamp: packet.timestamp,
+                payload: &payload,
+            }
+            .encode()?;
+            self.elapsed += started.elapsed();
+            self.exchanges.push(Exchange {
+                request_id: packet.request_id,
+                request_bytes: request.len(),
+                reply_bytes: bytes.len(),
+            });
+            Ok(ChannelReply {
+                bytes,
+                service_ns: self.service_ns,
+            })
+        }
+    }
+
+    let reference = oracle();
+    let program = bounded_wait(&reference.wait);
+    let service = reference.service;
+    let options = EmulationOptions {
+        shots_count: service.shots_count,
+        transport: Transport {
+            fixed_ns: service.transport.fixed_ns,
+            bytes_per_ns: service.transport.bytes_per_ns,
+            ..Transport::default()
+        },
+        ..EmulationOptions::default()
+    };
+    let ignored_service_time = EmulationOptions {
+        service_time: ServiceTime::None,
+        ..options
+    };
+    for (options, expected) in [
+        (&options, &service.measured),
+        (&ignored_service_time, &service.none),
+    ] {
+        let mut channel = TimedChannel {
+            answer: service.answer,
+            service_ns: service.service_ns,
+            elapsed: Duration::ZERO,
+            exchanges: Vec::new(),
+        };
+        let mut random = NumpyEmulationRandom::from_seed(service.seed);
+        let started = Instant::now();
+        let result = emulate_with(&program, options, &mut channel, &mut random).unwrap();
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(channel.exchanges, expected.exchanges);
+        assert_eq!(result.outcomes, expected.outcomes);
+        assert_eq!(result.ends_ns, expected.ends_ns);
+        assert_eq!(result.late_fraction(), expected.late_fraction);
+        check_calls(&result.calls, &expected.calls, |answer| {
+            Value::F64(vec![answer])
+        });
+        assert!(channel.elapsed > Duration::ZERO);
+        assert!(channel.elapsed.as_secs_f64() <= result.wall_s && result.wall_s <= elapsed);
+        assert_eq!(
+            result.calls_per_second(),
+            expected.exchanges.len() as f64 / result.wall_s
+        );
+    }
+}
+
+#[test]
 fn decoder_emulation_matches_two_hundred_python_shots() {
     let reference = &oracle().decoder;
     let program = decoded_feed_forward(reference);
@@ -220,7 +431,7 @@ fn decoder_emulation_matches_two_hundred_python_shots() {
         service_time: ServiceTime::None,
         ..EmulationOptions::default()
     };
-    check(reference, &program, &options, |answer| {
+    check(reference, &program, &options, 1, |answer| {
         Value::U8(vec![answer as u8])
     });
     let options = EmulationOptions {
@@ -267,7 +478,7 @@ fn bounded_reply_moves_the_rest_of_the_shot_as_in_python() {
         service_time: ServiceTime::None,
         ..EmulationOptions::default()
     };
-    check(reference, &program, &options, |answer| {
+    check(reference, &program, &options, 17, |answer| {
         Value::F64(vec![answer])
     });
 }
@@ -284,35 +495,32 @@ fn blocking_replies_and_discarded_answers_match_python() {
     log.link = 1;
     log.args.clone_from(&decide.args);
     log.results.clone_from(&decide.results);
-    let kernel = Kernel::new("blocking_reply", &target, |builder| {
-        let qudit = builder.qudit(0)?;
-        let mut drive = builder.drive_line(&qudit)?;
-        let mut readout = builder.readout_line(&qudit)?;
-        let probe = builder.square(300, 0.05)?;
-        let measured = builder.readout(&mut readout, probe)?;
+    #[kernel]
+    fn blocking_reply(decide: &ClassicalFunction, log: &ClassicalFunction) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut output = drive_line(&qudit)?;
+        let mut input = readout_line(&qudit)?;
+        let probe = square(300, 0.05)?;
+        let measured = readout(&mut input, probe)?;
         let args = [ClassicalArgument::Measurements(&[measured])];
-        builder.submit_classical(&log, &args)?;
-        let mut pending = builder.submit_classical(&decide, &args)?;
-        let reply = builder.wait_classical(&mut pending, None)?;
+        submit_classical(log, &args)?;
+        let mut pending = submit_classical(decide, &args)?;
+        let reply = wait_classical(&mut pending, None)?;
         let [ClassicalAnswer::Bit(flip)] = reply.answers.as_slice() else {
             return Err(BuildError::InvalidInput("expected one answer bit"));
         };
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let pulse = builder.square(40, 0.1)?;
-        builder.if_(*flip, |builder, apply| {
-            if apply {
-                builder.drive(&mut drive, pulse)?;
-            }
-            Ok(())
-        })?;
-        builder.sync(&mut [(&mut drive).into(), (&mut readout).into()])?;
-        let measured = builder.readout(&mut readout, probe)?;
-        let mut pending =
-            builder.submit_classical(&log, &[ClassicalArgument::Measurements(&[measured])])?;
-        builder.wait_classical(&mut pending, None)?;
+        sync(&mut output, &mut input)?;
+        let pulse = square(40, 0.1)?;
+        if *flip {
+            drive(&mut output, pulse)?;
+        }
+        sync(&mut output, &mut input)?;
+        let measured = readout(&mut input, probe)?;
+        let mut pending = submit_classical(log, &[ClassicalArgument::Measurements(&[measured])])?;
+        wait_classical(&mut pending, None)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = blocking_reply(&target, &decide, &log).unwrap();
     let program = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -370,35 +578,34 @@ fn blocking_replies_and_discarded_answers_match_python() {
 #[test]
 fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
     let target = Target::from_json(oracle().wait.target.to_string()).unwrap();
-    let not_ready = |_: &[Value]| Err(Error::ClassicalNotReady);
+    let return_not_ready = |_: &[Value]| Err(Error::ClassicalNotReady);
     let options = EmulationOptions {
         handlers: &[ClassicalHandler {
             function: "get_corrections__0_1",
-            handle: &not_ready,
+            handle: &return_not_ready,
         }],
         service_time: ServiceTime::None,
         seed: Some(1),
         ..EmulationOptions::default()
     };
+    #[kernel]
+    fn not_ready(timeout: Option<f64>) -> BuildResult<()> {
+        let qudit = qudit(0)?;
+        let mut input = readout_line(&qudit)?;
+        let pulse = square(40, 0.05)?;
+        let endpoint = DecoderEndpoint::new(0, 0)?;
+        let mut call = qec_get_corrections(endpoint, 1, false, 100.0)?;
+        let reply = wait_classical(&mut call, timeout)?;
+        let Some(in_time) = reply.in_time else {
+            return Ok(());
+        };
+        if in_time {
+            readout(&mut input, pulse)?;
+        }
+        Ok(())
+    }
     for timeout in [Some(20.0), None] {
-        let kernel = Kernel::new("not_ready", &target, |builder| {
-            let qudit = builder.qudit(0)?;
-            let mut readout = builder.readout_line(&qudit)?;
-            let pulse = builder.square(40, 0.05)?;
-            let endpoint = DecoderEndpoint::new(0, 0)?;
-            let mut call = qec::get_corrections(builder, endpoint, 1, false, 100.0)?;
-            let reply = builder.wait_classical(&mut call, timeout)?;
-            if let Some(in_time) = reply.in_time {
-                builder.if_(in_time, |builder, ready| {
-                    if ready {
-                        builder.readout(&mut readout, pulse)?;
-                    }
-                    Ok(())
-                })?;
-            }
-            Ok(())
-        })
-        .unwrap();
+        let kernel = not_ready(&target, timeout).unwrap();
         let program = compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])

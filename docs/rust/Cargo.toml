@@ -44,6 +44,10 @@ name = "targets--cat_qubits--cat_chain"
 path = "targets/cat_qubits/cat_chain.rs"
 
 [[example]]
+name = "targets--cat_qubits--memory_round"
+path = "targets/cat_qubits/memory_round.rs"
+
+[[example]]
 name = "targets--cat_qubits--target"
 path = "targets/cat_qubits/target.rs"
 
@@ -230,6 +234,10 @@ path = "user_guide/calibrations.rs"
 [[example]]
 name = "user_guide--classical_calls"
 path = "user_guide/classical_calls.rs"
+
+[[example]]
+name = "user_guide--classical_processor_usage"
+path = "user_guide/classical_processor_usage.rs"
 
 [[example]]
 name = "user_guide--compilation"

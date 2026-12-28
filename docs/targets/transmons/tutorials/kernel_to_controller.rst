@@ -262,8 +262,9 @@ It needs the controller interface and the export format's name:
    :start-after: # [start imports]
    :end-before: # [end imports]
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: imports
+   :example-source: src/backend_examples/text.rs
 
 Each drive and readout becomes one line of text:
 
@@ -272,10 +273,11 @@ Each drive and readout becomes one line of text:
    :start-after: # [start describe]
    :end-before: # [end describe]
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: describe
+   :example-source: src/backend_examples/text.rs
 
-The class states the controller's limits:
+:lang-py:`The class` :lang-rs:`The implementation` states what the controller can play.
 
 .. literalinclude:: ../../../../examples/controller_backend/text_backend.py
    :language: python
@@ -283,8 +285,9 @@ The class states the controller's limits:
    :start-after: # [start class]
    :end-before: # [end class]
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: backend_limits
+   :example-source: src/backend_examples/text.rs
 
 Those limits are a 1 GHz clock, one instruction every 2 cycles, and idle
 gaps of at least 2 cycles. Compiling against them checks a program before
@@ -299,8 +302,9 @@ what it can't play:
    :start-after: # [start emit]
    :end-before: # [end emit]
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: emit
+   :example-source: src/backend_examples/text.rs
 
 What to notice: a pulse inside a branch is refused with
 ``IncompatibleBackendError``, instead of being played as something else.
@@ -312,16 +316,25 @@ What to notice: a pulse inside a branch is refused with
    :start-after: # [start run]
    :end-before: # [end run]
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: run
+   :example-source: src/backend_examples/text.rs
 
 .. _kernel-to-controller-register:
 
 Register it and run a program
 -----------------------------
 
-An installed backend is found by its entry point. ``register`` adds one to
-the running process instead:
+.. lang-only:: python
+
+   An installed backend is found by its entry point. ``register`` adds one to
+   the running process instead:
+
+.. lang-only:: rust
+
+   ``BackendRegistry`` registers a typed factory under a name. The first
+   ``get`` constructs the backend and the registry shares that instance on
+   later calls.
 
 .. code-block:: python
 
@@ -339,8 +352,8 @@ the running process instead:
    for line in backend.run(artifact)[0]:
        print(line)
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: register
 
 .. code-block:: text
    :class: output
@@ -361,8 +374,16 @@ Step through what ``emit`` and ``run`` do with the program:
 Validate it
 -----------
 
-``backends.validate`` runs a corpus of test programs through a backend, one
-for each kind of event. Each must be either emitted or refused cleanly:
+.. lang-only:: python
+
+   ``backends.validate`` runs a corpus of test programs through a backend, one
+   for each kind of event. Each must be either emitted or refused cleanly:
+
+.. lang-only:: rust
+
+   ``BackendRegistry::validate`` resolves the named backend and compiles the
+   corpus for its controller. The report records which programs the backend
+   emitted or refused and whether the validation succeeded.
 
 .. code-block:: python
 
@@ -374,13 +395,18 @@ for each kind of event. Each must be either emitted or refused cleanly:
    print(str(report).splitlines()[-1])
    backends.unregister("text")
 
-.. rust-code:: waived
-   :reason: Backend plugins and their registration and validation use the Python backend interface.
+.. rust-code:: tutorials/kernel_to_controller.rs
+   :region: validate
 
 .. code-block:: text
    :class: output
 
    ok: True
+   backend 'text': 12 passed, 8 refused
+
+.. rust-output::
+
+   ok: true
    backend 'text': 12 passed, 8 refused
 
 What the text backend does with the corpus:

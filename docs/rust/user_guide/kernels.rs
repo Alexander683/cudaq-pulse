@@ -122,14 +122,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // [docs:target]
     docs_snippets::region("target"); // docs:hide
+    use cudaq_pulse::system::{QuantumSystem, QuditHandle, Register};
+
+    let system = QuantumSystem::from_spec("transmon_surface17")?;
+    let first = system.qudit_handle(0)?;
+
     #[kernel]
-    fn rabi() {
-        let qudit = qudit(0)?;
+    fn rabi(first: QuditHandle<'_>) {
+        let qudit = bound_qudit(first)?;
         let mut control = drive_line(&qudit)?;
         drive(&mut control, square(NS.checked_scale(40.0)?, 0.3)?)?;
     }
-    let rabi = rabi(&target)?;
-    let program = compile(&rabi, &options)?.lower(&[])?;
+
+    let register = Register::from_qudits([first])?;
+    let program = register
+        .compile(|target| rabi(target, first), &options)?
+        .lower(&[])?;
     assert_eq!(program.duration_cycles()?, 80);
     // [/docs:target]
 

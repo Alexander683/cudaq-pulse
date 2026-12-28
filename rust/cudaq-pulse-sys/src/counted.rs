@@ -10,6 +10,10 @@ counted_functions! {
     pub fn cqp_abi_version() -> u32;
     pub fn cqp_build_stamp() -> *const ::std::os::raw::c_char;
     pub fn cqp_last_error() -> *const cqp_error;
+    pub fn cqp_evaluate_classical_cost(
+        input: *const cqp_classical_cost_input,
+        out: *mut cqp_classical_cost_metrics,
+    ) -> cqp_status;
     pub fn cqp_dispatch_key(
         name: *const ::std::os::raw::c_char,
         name_size: usize,
@@ -75,12 +79,20 @@ counted_functions! {
         out: *mut cqp_buffer,
         line_places: *mut cqp_buffer,
     ) -> cqp_status;
+    pub fn cqp_export_controller_v2_with_role(
+        module: cqp_module,
+        options: *const cqp_export_options,
+        role: *const cqp_export_role,
+        out: *mut cqp_buffer,
+        line_places: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_export_emulator(
         module: cqp_module,
         options: *const cqp_export_options,
         controller_index: i64,
         out: *mut cqp_buffer,
     ) -> cqp_status;
+    pub fn cqp_module_classical_metadata(module: cqp_module, out: *mut cqp_buffer) -> cqp_status;
     pub fn cqp_sample_waveform(
         nodes: *const cqp_waveform_input_node,
         node_count: usize,
@@ -100,6 +112,20 @@ counted_functions! {
         result: *mut cqp_complex_f64,
         result_count: usize,
         dimension: *mut usize,
+    ) -> cqp_status;
+    pub fn cqp_module_evolve_cpu_trajectory(
+        module: cqp_module,
+        options: *const cqp_cpu_program_options,
+        state: *mut cqp_complex_f64,
+        state_count: usize,
+        threshold: *mut f64,
+        random_state: *mut u64,
+    ) -> cqp_status;
+    pub fn cqp_module_cpu_trajectory_first_jumps(
+        module: cqp_module,
+        options: *const cqp_cpu_program_options,
+        state: cqp_span_complex_f64,
+        result: *mut cqp_cpu_first_jumps,
     ) -> cqp_status;
     pub fn cqp_module_next_measurement(
         module: cqp_module,
@@ -143,6 +169,12 @@ counted_functions! {
         path: *const cqp_span_i64,
         path_count: usize,
         out: *mut cqp_readout_signal_table,
+    ) -> cqp_status;
+    pub fn cqp_module_final_drive_tones(
+        module: cqp_module,
+        path: *const cqp_span_i64,
+        path_count: usize,
+        out: *mut cqp_final_drive_tone_table,
     ) -> cqp_status;
     pub fn cqp_module_expectation_stops(
         module: cqp_module,
@@ -193,6 +225,13 @@ counted_functions! {
         options: *const cqp_read_options,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_read_entry(
+        data: *const ::std::os::raw::c_void,
+        byte_count: usize,
+        read_options: *const cqp_read_options,
+        load_options: *const cqp_load_options,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_resolve_definitions(
         module: cqp_module,
         options: *const cqp_read_options,
@@ -217,7 +256,17 @@ counted_functions! {
         definition: *const cqp_load_definition,
         clock_ghz: f64,
     ) -> cqp_status;
+    pub fn cqp_calibration_definition_signature(
+        definition: *const cqp_load_definition,
+        lines: *const cqp_load_qudit_lines,
+        line_count: usize,
+        out: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_module_held_calls(source: cqp_module, out: *mut cqp_held_call_table) -> cqp_status;
+    pub fn cqp_module_classical_declarations(
+        source: cqp_module,
+        out: *mut cqp_classical_declaration_table,
+    ) -> cqp_status;
     pub fn cqp_module_link_names(source: cqp_module, out: *mut cqp_link_name_table) -> cqp_status;
     pub fn cqp_context_acquire(out: *mut cqp_context) -> cqp_status;
     pub fn cqp_context_release(context: cqp_context);
@@ -261,6 +310,17 @@ counted_functions! {
         options: *const cqp_schedule_options,
         placed: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_schedule_owned(
+        module: *mut cqp_module,
+        options: *const cqp_schedule_options,
+        placed: *mut cqp_module,
+    ) -> cqp_status;
+    pub fn cqp_module_with_result_waits(
+        module: cqp_module,
+        waits: *const cqp_result_wait,
+        wait_count: usize,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_swap_placed(
         placed: cqp_module,
         replacement: cqp_module,
@@ -285,6 +345,12 @@ counted_functions! {
         count: usize,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_bind_and_schedule(
+        module: cqp_module,
+        values: cqp_span_f64,
+        options: *const cqp_schedule_options,
+        out: *mut cqp_module,
+    ) -> cqp_status;
     pub fn cqp_module_specialize(
         module: cqp_module,
         floats: cqp_span_f64,
@@ -296,11 +362,36 @@ counted_functions! {
         placement: *const cqp_qudit_placement,
         out: *mut cqp_module,
     ) -> cqp_status;
+    pub fn cqp_module_place_qudits_owned(
+        module: *mut cqp_module,
+        placement: *const cqp_qudit_placement,
+    ) -> cqp_status;
     pub fn cqp_module_specialize_placed(
         module: cqp_module,
         floats: cqp_span_f64,
         integers: cqp_span_i64,
         placement: *const cqp_qudit_placement,
+        out: *mut cqp_module,
+    ) -> cqp_status;
+    pub fn cqp_module_amplitude_argument(
+        module: cqp_module,
+        out_index: *mut i64,
+        out_uses: *mut usize,
+    ) -> cqp_status;
+    pub fn cqp_module_rebind_amplitude(
+        module: cqp_module,
+        previous: f64,
+        replacement: f64,
+        expected_uses: usize,
+        out: *mut cqp_module,
+    ) -> cqp_status;
+    pub fn cqp_module_program_window(
+        module: cqp_module,
+        start_cycles: i64,
+        end_cycles: i64,
+        gap_phases: *const cqp_window_phase,
+        gap_phase_count: usize,
+        restart_ns: f64,
         out: *mut cqp_module,
     ) -> cqp_status;
     pub fn cqp_definition_from_kernel(
@@ -320,9 +411,20 @@ counted_functions! {
         inline_limit: i64,
         out: *mut cqp_event_table,
     ) -> cqp_status;
+    pub fn cqp_module_root_event_count(
+        module: cqp_module,
+        out: *mut usize,
+        available: *mut u8,
+    ) -> cqp_status;
+    pub fn cqp_module_lines(module: cqp_module, out: *mut cqp_program_line_table) -> cqp_status;
     pub fn cqp_module_acquisition_windows(
         module: cqp_module,
         out: *mut cqp_acquisition_window_table,
+    ) -> cqp_status;
+    pub fn cqp_module_window_tones(
+        module: cqp_module,
+        start_cycles: i64,
+        out: *mut cqp_window_tone_table,
     ) -> cqp_status;
     pub fn cqp_module_site_tree(module: cqp_module, out: *mut cqp_site_table) -> cqp_status;
     pub fn cqp_module_site_tree_with_tones(
@@ -334,7 +436,17 @@ counted_functions! {
         flags: u32,
         out: *mut cqp_detail_table,
     ) -> cqp_status;
+    pub fn cqp_module_controller_detail(
+        module: cqp_module,
+        controller_index: i64,
+        out: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_module_timing(module: cqp_module, out: *mut cqp_timing_table) -> cqp_status;
+    pub fn cqp_module_classical_report(
+        module: cqp_module,
+        depletion: cqp_span_f64,
+        out: *mut cqp_classical_report,
+    ) -> cqp_status;
     pub fn cqp_module_segments(module: cqp_module, out: *mut cqp_segment_table) -> cqp_status;
     pub fn cqp_module_line_places(module: cqp_module, out: *mut cqp_buffer) -> cqp_status;
     pub fn cqp_control_system_attributes_with_capabilities(

@@ -264,10 +264,10 @@ A kernel reaches the device through the lines of
      - The parity measurement
      - Built
 
-.. admonition:: Planned: this code does not run today
+.. admonition:: Planned logical gates
    :class: note
 
-   The gate kernels, as they will read:
+   The pulse sequences for the planned logical gates:
 
    .. code-block:: python
       :class: fragment
@@ -284,8 +284,8 @@ A kernel reaches the device through the lines of
       def x(s, b):
           shift_phase(get_drive_line(s).tone, math.pi)
 
-   .. rust-code:: waived
-      :reason: The planned gate sketch requires a stabilized cat gate library.
+   .. rust-code:: targets/cat_qubits/target.rs
+      :region: planned_gates
 
 Built today
 -----------
@@ -717,10 +717,10 @@ check reads the joint parity of two neighbouring cats through the ancilla
 between them, which both cats shift. A round holds every cat, checks the
 pairs, and resets each ancilla that read 1.
 
-.. admonition:: Planned: this code does not run today
+.. admonition:: Planned: a stabilized cat memory round
    :class: note
 
-   The round, as it will read:
+   The full round, as it will read:
 
    .. code-block:: python
       :class: fragment
@@ -741,8 +741,38 @@ pairs, and resets each ancilla that read 1.
                   X(a12)
           return {"photons": n}
 
-   .. rust-code:: waived
-      :reason: The planned repetition-code sketch describes high-level cat operations.
+   .. rust-code:: targets/cat_qubits/memory_round.rs
+      :region: memory_checks
+
+   .. rust-output::
+
+      3 recorded rounds with two conditional ancilla resets each
+
+   .. lang-only:: rust
+
+      The Rust example runs the syndrome pulse sequence with bare kernels.
+      Stabilized logical preparation, the holds and photon observations inside
+      rolled rounds are still planned. The expanded CPU check below supplies
+      the initial states and records the middle storage's photon number once.
+
+.. lang-only:: rust
+
+   With the published shifts, a noiseless CPU check uses the lowest two
+   levels of each storage and ancilla and ideal readout. The three digits
+   are the initial storage photon numbers. The two output bits report the
+   parity of each neighboring pair.
+
+.. rust-code:: targets/cat_qubits/memory_round.rs
+   :region: memory_cpu
+   :standalone:
+
+.. code-block:: text
+   :class: output
+
+   000 -> 00 (p=1.000000), C1 photons 0.0
+   100 -> 10 (p=0.999704), C1 photons 0.0
+   010 -> 11 (p=0.999409), C1 photons 1.0
+   001 -> 01 (p=0.999704), C1 photons 0.0
 
 How it is simulated
 -------------------

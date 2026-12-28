@@ -7,17 +7,42 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::{
-    Error, Expr, ExprForLoop, ExprMatch, FnArg, Ident, ItemFn, Pat, ReturnType, Stmt, Type,
+    Error, Expr, ExprForLoop, ExprIf, ExprMatch, Ident, ItemFn, ReturnType, Stmt,
     parse_macro_input, parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
 
+mod classical_cost;
 mod component;
 mod counted;
 mod implicit;
 mod joined;
+mod operation_profile;
 mod patterns;
+
+/// Derive a static controller cost summary from a classical function's body.
+#[proc_macro_attribute]
+pub fn classical_cost(attribute: TokenStream, input: TokenStream) -> TokenStream {
+    let summary = parse_macro_input!(attribute as Ident);
+    let function = parse_macro_input!(input as ItemFn);
+    match classical_cost::expand(summary, function) {
+        Ok(output) => output.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
+
+/// Generate a measured variant of a fixed arithmetic callback for the frontend.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn operation_profile(attribute: TokenStream, input: TokenStream) -> TokenStream {
+    let name = parse_macro_input!(attribute as Ident);
+    let function = parse_macro_input!(input as ItemFn);
+    match operation_profile::expand(name, function) {
+        Ok(output) => output.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
 
 /// Collect the named parts of a control-electronics instrument.
 #[proc_macro_derive(Component)]
@@ -57,62 +82,21 @@ fn expand(function: &mut ItemFn, option: &str) -> syn::Result<()> {
             "only a pulse kernel helper can take a self receiver",
         ));
     }
-    let takes_builder = function
-        .sig
-        .inputs
-        .first()
-        .is_some_and(legacy_builder_argument);
-    if !option.is_empty() || !takes_builder {
-        let builder = Ident::new("__pulse_builder", Span::mixed_site());
-        implicit::lower_calls(&mut function.block, &builder);
-        let unit_body = matches!(function.sig.output, ReturnType::Default);
-        lower_body(&mut function.block, &builder, true, unit_body)?;
-        if option == "helper" {
-            implicit::wrap_helper(function, &builder);
-        } else {
-            implicit::wrap(function, &builder);
-        }
-        return Ok(());
+    let builder = Ident::new("__pulse_builder", Span::mixed_site());
+    implicit::lower_calls(&mut function.block, &builder);
+    let unit_body = matches!(function.sig.output, ReturnType::Default);
+    lower_body(&mut function.block, &builder, unit_body)?;
+    if option == "helper" {
+        implicit::wrap_helper(function, &builder);
+    } else {
+        implicit::wrap(function, &builder);
     }
-    let builder_error = || {
-        Error::new_spanned(
-            &function.sig,
-            "the first pulse kernel argument must be a named &mut KernelBuilder",
-        )
-    };
-    let Some(FnArg::Typed(first)) = function.sig.inputs.first() else {
-        return Err(builder_error());
-    };
-    let Pat::Ident(builder) = first.pat.as_ref() else {
-        return Err(builder_error());
-    };
-    if builder.by_ref.is_some() || builder.subpat.is_some() {
-        return Err(builder_error());
-    }
-    lower_body(&mut function.block, &builder.ident, false, false)
+    Ok(())
 }
 
-fn legacy_builder_argument(argument: &FnArg) -> bool {
-    let FnArg::Typed(argument) = argument else {
-        return false;
-    };
-    let Type::Reference(reference) = argument.ty.as_ref() else {
-        return false;
-    };
-    reference.mutability.is_some()
-        && matches!(reference.elem.as_ref(), Type::Path(path) if path.path.segments.last()
-            .is_some_and(|segment| segment.ident == "KernelBuilder"))
-}
-
-fn lower_body(
-    body: &mut syn::Block,
-    builder: &Ident,
-    implicit: bool,
-    unit_body: bool,
-) -> syn::Result<()> {
+fn lower_body(body: &mut syn::Block, builder: &Ident, unit_body: bool) -> syn::Result<()> {
     let mut lower = Lower {
         builder,
-        implicit,
         recorded_arm: false,
         error: None,
     };
@@ -127,7 +111,6 @@ fn lower_body(
 
 struct Lower<'a> {
     builder: &'a Ident,
-    implicit: bool,
     recorded_arm: bool,
     error: Option<Error>,
 }
@@ -261,7 +244,7 @@ impl Lower<'_> {
     }
 
     fn counted_loop(&mut self, loop_: &mut ExprForLoop) -> Option<Stmt> {
-        let calls = counted::builder_calls(loop_, self.builder, self.implicit)?;
+        let calls = counted::builder_calls(loop_, self.builder)?;
         let builder = self.builder;
         let range = &loop_.expr;
         let body = &loop_.body;
@@ -279,7 +262,7 @@ impl Lower<'_> {
     }
 
     fn measurement_exit_loop(&self, loop_: &ExprForLoop) -> Option<Stmt> {
-        let exit = counted::measurement_exit(loop_, self.builder, self.implicit)?;
+        let exit = counted::measurement_exit(loop_, self.builder)?;
         let builder = self.builder;
         let measurement = &exit.measurement;
         let name = measurement.to_string();
@@ -300,7 +283,7 @@ impl Lower<'_> {
                 let #saved = #measurement;
             },
         );
-        counted::builder_calls(&recorded, builder, self.implicit)?;
+        counted::builder_calls(&recorded, builder)?;
         let statements = &recorded.body.stmts;
         let range = &recorded.expr;
         let temp = Ident::new("__pulse_range", Span::mixed_site());
@@ -383,6 +366,10 @@ impl Lower<'_> {
             }
         })
     }
+}
+
+fn lowers_value_branch(branch: &ExprIf) -> bool {
+    branch.else_branch.is_some() && !has_let(&branch.cond) && !counted::has_loop_control(branch)
 }
 
 fn has_let(expression: &Expr) -> bool {
@@ -470,46 +457,36 @@ impl VisitMut for Lower<'_> {
     fn visit_expr_mut(&mut self, expression: &mut Expr) {
         match expression {
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("block")) =>
             {
                 self.timing_block(expression);
             }
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat")) =>
             {
                 self.repeat_block(expression, false);
             }
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat_measurement")) =>
             {
                 self.repeat_block(expression, true);
             }
             Expr::Call(call)
-                if self.implicit
-                    && matches!(call.func.as_ref(), Expr::Path(path)
+                if matches!(call.func.as_ref(), Expr::Path(path)
                         if path.qself.is_none() && path.path.is_ident("repeat_condition")) =>
             {
                 self.repeat_condition(expression);
             }
-            Expr::ForLoop(loop_) if self.implicit => {
+            Expr::ForLoop(loop_) => {
                 self.visit_expr_mut(&mut loop_.expr);
                 joined::join_local_bindings(&mut loop_.body.stmts);
                 self.visit_arm(&mut loop_.body);
             }
 
-            Expr::If(branch)
-                if branch.else_branch.is_some()
-                    && !has_let(&branch.cond)
-                    && !counted::has_loop_control(branch) =>
-            {
-                self.visit_value_branch(expression)
-            }
+            Expr::If(branch) if lowers_value_branch(branch) => self.visit_value_branch(expression),
             Expr::While(_) => self.refuse(expression, "pulse kernels do not support while loops"),
             Expr::Loop(_) => {
                 self.refuse(expression, "pulse kernels do not support loop expressions")

@@ -11,8 +11,10 @@ import numpy as np
 from cudaq_pulse import SimulationResult, SweepResult
 from cudaq_pulse.runtime.simulate import Branch, Measurement
 
+GOLDEN = Path(__file__).with_name("simulation_display.json")
 
-def run():
+
+def display_fixture():
     root = Measurement(0, (), 7, 1.0, 4.0)
     repeated = Measurement(1, (2,), 7, 4.0, 5.0)
     nested = Measurement(2, (3, 4), 7, 5.0, 9.0)
@@ -34,6 +36,9 @@ def run():
         acceptance=0.333333333,
     )
     tiny = replace(exact, acceptance=1.23e-8, records=np.array([[0], [0]]))
+    coherent = replace(tiny, density_matrix=np.array([[0.75, 0.25j], [-0.25j, 0.25]]))
+    grid = SweepResult([exact, coherent], (1, 2))
+    scalar = SweepResult([exact], ())
     cases = {
         "Measurement at root": root,
         "Measurement in a retained loop": repeated,
@@ -44,14 +49,43 @@ def run():
         "Acceptance at notation boundary": replace(exact, acceptance=0.000099999999),
         "Acceptance rounded to one": replace(exact, acceptance=0.999999999),
         "Sweep with one member": SweepResult([exact], (1,)),
-        "Scalar sweep": SweepResult([exact], ()),
-        "Sweep with multiple axes": SweepResult([exact, tiny], (1, 2)),
+        "Scalar sweep": scalar,
+        "Sweep with multiple axes": grid,
     }
-    values = {name: str(value) for name, value in cases.items()}
-    Path(__file__).with_name("simulation_display.json").write_text(
-        json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    return {
+        "display": {name: str(value) for name, value in cases.items()},
+        "sweep accessors": {
+            "grid": sweep_accessors(grid),
+            "scalar": sweep_accessors(scalar),
+            "empty": sweep_accessors(SweepResult([], (0, 2))),
+        },
+    }
+
+
+def sweep_accessors(sweep):
+    if sweep.size:
+        dims, qudits = sweep.dims, sweep.qudits
+        matrix = sweep.density_matrix.reshape(sweep.size, -1)
+        matrices = [[[float(z.real), float(z.imag)] for z in member] for member in matrix]
+        level = sweep.level_population(1, qudit=7).reshape(sweep.size).tolist()
+        populations = sweep.level_populations(qudit=7).reshape(sweep.size, -1).tolist()
+    else:
+        # Python's array readers require a member. Rust's iterators are empty.
+        dims = qudits = None
+        matrices = level = populations = []
+    return {
+        "size": sweep.size,
+        "ndim": sweep.ndim,
+        "shape": sweep.shape,
+        "dims": dims,
+        "qudits": qudits,
+        "matrices": matrices,
+        "level_population": level,
+        "level_populations": populations,
+    }
 
 
 if __name__ == "__main__":
-    run()
+    GOLDEN.write_text(
+        json.dumps(display_fixture(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )

@@ -1,13 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::path::Path;
+use std::{f64::consts::TAU, path::Path};
 
 use cudaq_pulse::{
     CompileOptions, DriveCalibration, EventKind, Gate, GateCalibration, LineRole, compile, kernel,
+    simulation::{
+        Complex64, CpuInterval, CpuProgramOptions, CpuSimulation, FluxTuningPoint,
+        SampledFluxTuning, simulate_cpu,
+    },
     system::QuantumSystem,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // [docs:layout]
@@ -31,8 +35,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(some.carriers(), [4, 6]);
 
     let start = chip.qudit_freq()[0];
+    let (transitions, [_, levels, _]) = chip.transition_frequencies_hz()?;
+    let first_12_hz = transitions[levels + 2]; // qudit 0, levels 1 and 2
     let next = chip.line_tones(q.index)?[&[1, 2]];
     assert_eq!(start, 3.895e9);
+    assert_eq!(first_12_hz, 3.709e9);
     assert_eq!(next, 3.709e9);
     // [/docs:layout]
 
@@ -208,6 +215,95 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!((x.amplitude - 0.1313).abs() < 0.0001);
     // [/docs:retune]
 
+    // [docs:tuning_tables]
+    docs_snippets::region("tuning_tables"); // docs:hide
+    let calibration_samples: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/transmon_surface17_flux_cz.json"
+    ))?;
+    let d4_points: Vec<_> = calibration_samples["tuning"][0]
+        .as_array()
+        .ok_or("missing D4 tuning samples")?
+        .iter()
+        .map(|row| FluxTuningPoint {
+            amplitude: row[0].as_f64().unwrap(),
+            frequency_hz: row[1].as_f64().unwrap(),
+            anharmonicity_hz: row[2].as_f64().unwrap(),
+        })
+        .collect();
+    let tunings = [SampledFluxTuning {
+        carrier: 3, // D4
+        points: &d4_points,
+    }];
+    let flux_options = CpuProgramOptions {
+        flux_tunings: &tunings,
+        ..CpuProgramOptions::default()
+    };
+    assert_eq!(flux_options.flux_tunings[0].carrier, 3);
+
+    use cudaq_pulse::system::tuning::{FluxTuning, Table};
+
+    let flux = FluxTuning::new(1.65e8, 2.6e10, 0.47, 0.5, "")?;
+    let (frequency_hz, _anharmonicity_hz) = flux.at(-0.1)?;
+    assert!((flux.amplitude_for(frequency_hz)? + 0.1).abs() < 1e-9);
+
+    let exchange_tuning = Table::new(vec![0.0, 0.2], vec![4.0e6, 2.4e7], "")?;
+    assert_eq!(exchange_tuning.at(0.1)?, 1.4e7);
+    // [/docs:tuning_tables]
+
+    // [docs:exchange_control]
+    docs_snippets::region("exchange_control"); // docs:hide
+    // In the resonant |01>, |10> sector, the exchange operator swaps the basis states.
+    let zero = Complex64::default();
+    let one = Complex64::new(1.0, 0.0);
+    let exchange = [zero, one, one, zero];
+    let initial = [one, zero, zero, zero]; // |01><01|
+    let step_ns = 5.0;
+    let frequencies_hz = [
+        exchange_tuning.at(0.0)?,
+        exchange_tuning.at(0.1)?,
+        exchange_tuning.at(0.2)?,
+    ];
+    let coefficients = frequencies_hz.map(|frequency| [TAU * frequency / 1e9]);
+    let intervals = coefficients
+        .each_ref()
+        .map(|amplitudes| CpuInterval::Constant {
+            duration_ns: step_ns,
+            amplitudes,
+        });
+    let result = simulate_cpu(&CpuSimulation {
+        dimension: 2,
+        hamiltonian: &[zero; 4],
+        collapse_operators: &[],
+        drive_operators: &exchange,
+        initial_density: &initial,
+        intervals: &intervals,
+    })?;
+    let angle = step_ns * coefficients.iter().map(|row| row[0]).sum::<f64>();
+    assert!((result.probability(1).unwrap() - angle.sin().powi(2)).abs() < 1e-12);
+    // [/docs:exchange_control]
+
+    // [docs:flux_operating_point]
+    docs_snippets::region("flux_operating_point"); // docs:hide
+    let calibrated = QuantumSystem::from_dict(&json!({
+        "name": "transmon_surface17",
+        "calibration": "transmon_surface17",
+    }))?;
+    let calibration = calibrated
+        .measurement_calibration()
+        .ok_or("missing calibration")?;
+    let idle = d4_points
+        .iter()
+        .find(|point| point.amplitude == 0.0)
+        .ok_or("missing D4 idle point")?;
+    assert!((idle.frequency_hz - 3.878e9).abs() < 1.0);
+    let idle_flux = 0.5; // D4 idles at its lower sweet spot.
+    let below = calibration.detuning_for_flux("D4", idle_flux - 0.3)?;
+    let above = calibration.detuning_for_flux("D4", idle_flux + 0.3)?;
+    assert!((below - above).abs() < 1.0);
+    let at = calibration.flux_for_detuning("D4", 5.276e9 - idle.frequency_hz)? - idle_flux;
+    assert!((at - calibration_samples["values"]["amplitude"].as_f64().unwrap()).abs() < 1e-6);
+    // [/docs:flux_operating_point]
+
     // [docs:embedded]
     docs_snippets::region("embedded"); // docs:hide
     for name in [
@@ -220,6 +316,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let target = system.target()?;
         println!("{} {}", system.name(), target.carrier_count());
     }
+
+    use cudaq_pulse::system::{available_quantum_systems, register_quantum_system};
+
+    register_quantum_system("lab-surface", |_| {
+        QuantumSystem::from_spec("transmon_surface17")
+    })?;
+    let lab = QuantumSystem::from_spec("lab-surface")?;
+    assert_eq!(lab.name(), "lab-surface");
+    assert!(
+        available_quantum_systems()
+            .iter()
+            .any(|name| name == "lab-surface")
+    );
     // [/docs:embedded]
 
     // [docs:measurement_calibration]

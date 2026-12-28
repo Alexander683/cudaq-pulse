@@ -17,12 +17,25 @@ macro_rules! parts {
         #[derive(Clone, Debug)]
         #[doc = include_str!("../python_links/electronics/Part.md")]
         pub enum Part {
-            $($kind(Rc<$kind>)),+
+            $(
+                #[doc = concat!("A handle to a shared [`", stringify!($kind), "`](crate::electronics::", stringify!($kind), ").")]
+                $kind(Rc<$kind>)
+            ),+
         }
 
         impl Part {
             fn address(&self) -> usize {
                 match self { $(Self::$kind(part) => Rc::as_ptr(part) as usize),+ }
+            }
+
+            fn kind(&self) -> &'static str {
+                match self {
+                    $(Self::$kind(_) => match stringify!($kind) {
+                        "Dac" => "DAC",
+                        "Adc" => "ADC",
+                        name => name,
+                    }),+
+                }
             }
         }
 
@@ -62,6 +75,60 @@ parts!(
     Wire
 );
 
+impl Part {
+    fn children(&self, mut visit: impl FnMut(&str, Part, bool)) {
+        match self {
+            Self::Output(output) => {
+                visit("sequencer", output.sequencer.clone().into(), true);
+                for (index, dac) in output.dacs.iter().enumerate() {
+                    visit(&format!("dacs[{index}]"), dac.clone().into(), true);
+                }
+                visit("tones", output.tones.clone().into(), true);
+                visit("memory", output.memory.clone().into(), true);
+                if let Some(delay) = &output.fine_delay {
+                    visit("fine_delay", delay.clone().into(), true);
+                }
+            }
+            Self::Input(input) => {
+                visit("sequencer", input.sequencer.clone().into(), true);
+                visit("adc", input.adc.clone().into(), true);
+                visit("discriminator", input.discriminator.clone().into(), true);
+                visit("tones", input.tones.clone().into(), true);
+            }
+            Self::Sequencer(sequencer) => {
+                if let Some(reference) = &sequencer.reference {
+                    visit("reference", reference.clone().into(), false);
+                }
+            }
+            Self::Wire(wire) => {
+                let source = match &wire.source {
+                    WireSource::Input(input) => input.clone().into(),
+                    WireSource::Discriminator(discriminator) => discriminator.clone().into(),
+                };
+                let target = match &wire.target {
+                    WireTarget::Sequencer(sequencer) => sequencer.clone().into(),
+                    WireTarget::Output(output) => output.clone().into(),
+                };
+                visit("source", source, false);
+                visit("target", target, false);
+                if let Some(link) = &wire.via {
+                    visit("via", link.clone().into(), true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn owned_paths(&self, path: &str, found: &mut BTreeMap<String, Part>) {
+        found.insert(path.to_owned(), self.clone());
+        self.children(|name, part, owned| {
+            if owned {
+                part.owned_paths(&format!("{path}.{name}"), found);
+            }
+        });
+    }
+}
+
 /// Named instrument parts in declaration order.
 #[derive(Clone, Debug, Default)]
 pub struct Parts {
@@ -76,6 +143,7 @@ enum PartDeclaration {
 }
 
 impl Parts {
+    /// Store a named part, replacing an earlier entry under the same name in place.
     pub fn insert(&mut self, name: impl Into<String>, part: impl Into<Part>) {
         let index = self.store(name.into(), part.into());
         if !self.declared_names().any(|name| name == self.flat[index].0) {
@@ -108,6 +176,7 @@ impl Parts {
             })
     }
 
+    /// Look up a part by its declared name or a path to a constituent part.
     pub fn get(&self, name: &str) -> Option<Part> {
         self.flat
             .iter()
@@ -119,16 +188,19 @@ impl Parts {
             })
     }
 
+    /// Return the first declared or discovered path to this instance of a part.
     pub fn name_of(&self, part: &Part) -> Option<String> {
         self.walk()
             .into_iter()
             .find_map(|(path, item)| (item.address() == part.address()).then_some(path))
     }
 
+    /// Iterate over stored names and parts in declaration order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Part)> {
         self.flat.iter().map(|(name, part)| (name.as_str(), part))
     }
 
+    /// Store the component's parts under paths prefixed by the component name.
     pub fn add_component(&mut self, name: &str, component: &impl Component) {
         self.declare_group(name);
         for (field, part) in component.parts().flat {
@@ -154,33 +226,11 @@ impl Parts {
                 return;
             }
             parts.push((path.clone(), item.clone()));
-            let mut child =
-                |name: &str, part: Part| visit(format!("{path}.{name}"), &part, seen, parts);
-            match item {
-                Part::Output(output) => {
-                    child("sequencer", output.sequencer.clone().into());
-                    for (index, dac) in output.dacs.iter().enumerate() {
-                        child(&format!("dacs[{index}]"), dac.clone().into());
-                    }
-                    child("tones", output.tones.clone().into());
-                    child("memory", output.memory.clone().into());
-                    if let Some(delay) = &output.fine_delay {
-                        child("fine_delay", delay.clone().into());
-                    }
+            item.children(|name, part, owned| {
+                if owned {
+                    visit(format!("{path}.{name}"), &part, seen, parts);
                 }
-                Part::Input(input) => {
-                    child("sequencer", input.sequencer.clone().into());
-                    child("adc", input.adc.clone().into());
-                    child("discriminator", input.discriminator.clone().into());
-                    child("tones", input.tones.clone().into());
-                }
-                Part::Wire(wire) => {
-                    if let Some(link) = &wire.via {
-                        child("via", link.clone().into());
-                    }
-                }
-                _ => {}
-            }
+            });
         }
 
         let mut parts = Vec::new();
@@ -194,6 +244,7 @@ impl Parts {
 
 /// An instrument made of named parts. Use `#[derive(Component)]` on a struct of parts.
 pub trait Component {
+    /// Return the named parts declared by this component.
     fn parts(&self) -> Parts;
 }
 
@@ -250,6 +301,8 @@ struct CopyParts {
     replacements: BTreeMap<usize, Part>,
     aliases: BTreeMap<usize, usize>,
     made: BTreeMap<usize, Part>,
+    dropped: BTreeMap<usize, String>,
+    missing: BTreeMap<usize, String>,
 }
 
 impl CopyParts {
@@ -263,6 +316,8 @@ impl CopyParts {
             replacements: BTreeMap::new(),
             aliases: BTreeMap::new(),
             made: BTreeMap::new(),
+            dropped: BTreeMap::new(),
+            missing: BTreeMap::new(),
         }
     }
 
@@ -404,24 +459,77 @@ impl CopyParts {
         }
         let mut before = Parts::default();
         before.insert(selected_name.clone(), selected.clone());
-        let mut after = Parts::default();
-        after.insert(selected_name, replacement);
-        let after: BTreeMap<_, _> = after.walk().into_iter().collect();
+        // Every replacement address matters. A new part can occupy more
+        // than one address when, for example, two DAC slots share a device.
+        let mut after = BTreeMap::new();
+        replacement.owned_paths(&selected_name, &mut after);
         for (path, old) in before.walk() {
             if self.names.get(&old.address()) != Some(&path) {
                 continue;
             }
+            if let Some(prior) = self.dropped.insert(old.address(), selected_name.clone()) {
+                if prior == selected_name {
+                    return Err(
+                        format!("the selector picked {path} twice; pick each part once").into(),
+                    );
+                }
+                let (outer, inner) = if old.address() == selected.address() {
+                    (&prior, &selected_name)
+                } else {
+                    (&selected_name, &prior)
+                };
+                return Err(format!(
+                    "the selector picked {outer} and {inner}, a part inside it; replace the one, or the other inside the part given for the one"
+                ).into());
+            }
             if let Some(new) = after.get(&path)
                 && std::mem::discriminant(&old) == std::mem::discriminant(new)
             {
-                if self.replacements.contains_key(&old.address()) {
-                    return Err(format!("{path} was selected more than once").into());
-                }
                 if new.address() != old.address() {
                     let key = *self.aliases.entry(new.address()).or_insert(old.address());
                     self.aliases.insert(old.address(), key);
                 }
                 self.replacements.insert(old.address(), new.clone());
+            } else {
+                self.missing.insert(old.address(), path);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_references(&self, parts: &Parts) -> Result {
+        if self.missing.is_empty() {
+            return Ok(());
+        }
+        let mut visit: Vec<_> = parts.iter().map(|(_, part)| part.clone()).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(user) = visit.pop() {
+            let address = user.address();
+            if !seen.insert(address) {
+                continue;
+            }
+            let mut dangling = None;
+            user.children(|field, item, _| {
+                if dangling.is_none()
+                    && !self.dropped.contains_key(&address)
+                    && let Some(path) = self.missing.get(&item.address())
+                {
+                    let swap = &self.dropped[&item.address()];
+                    let relative = path.strip_prefix(swap).unwrap_or(path).trim_start_matches('.');
+                    let field = field.split('[').next().unwrap_or(field);
+                    let user = self.names.get(&address).map_or_else(
+                        || user.kind().to_owned(),
+                        |name| format!("{name}.{field}"),
+                    );
+                    dangling = Some(format!(
+                        "replace: {user} uses {path}, which the swap of {swap} takes away: the new part has no {} at {relative}; swap that use too, or keep the part it uses",
+                        item.kind(),
+                    ));
+                }
+                visit.push(item);
+            });
+            if let Some(detail) = dangling {
+                return Err(detail.into());
             }
         }
         Ok(())
@@ -443,6 +551,7 @@ pub fn replace_many(
     for (selected, replacement) in replacements {
         copy.swap(&selected, replacement)?;
     }
+    copy.check_references(parts)?;
     Ok(Parts {
         flat: parts
             .iter()

@@ -19,7 +19,7 @@ pub fn __doctor_probe(target: &Target) -> BuildResult<Kernel<'_>> {
     })
 }
 
-/// Expansion support for the kernel attribute.
+/// Implementation details for `#[kernel]` from the matching macros crate release.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub mod __rt;
@@ -30,8 +30,7 @@ pub mod __rt;
 /// Call the resulting function with a [`Target`] followed by its declared
 /// arguments. It returns a [`Kernel`] for [`compile`]. Bare operation
 /// names such as `qudit`, `drive_line`, `square`, `drive` and `readout`
-/// are reserved inside this form. A qualified call remains an ordinary
-/// Rust call.
+/// are reserved inside this form. Use qualified calls for ordinary Rust functions.
 ///
 /// ```
 /// use cudaq_pulse::{BuildResult, kernel};
@@ -67,8 +66,8 @@ pub mod __rt;
 /// on the caller's lines and can return a measurement or other Rust value.
 /// Call a helper method with `inline(value.helper(arguments))?`.
 ///
-/// A function whose first argument is a mutable [KernelBuilder] keeps
-/// the explicit builder form. Other mutable references are host arguments.
+/// A mutable reference in a kernel's argument list is an ordinary Rust
+/// host argument.
 ///
 /// A statement branch records the reachable arms for a measured condition.
 /// An expression such
@@ -76,6 +75,66 @@ pub mod __rt;
 /// [Chosen] value. A `bool` condition uses the selected host branch.
 /// An unqualified `assert!` checks a host value during recording and returns
 /// an error with the assertion's source location if it fails.
+/// Returning `BuildResult<T>` records a [`ReturningKernel`] when `T` is a
+/// [`KernelReturn`] value. Its shot methods resolve root measurements and
+/// measured choices within the returned Rust value.
+///
+/// A host float argument can use `Param::<f64>::static_value(amplitude, "abs()")`
+/// to record why the kernel specializes on its value. The operation returns
+/// the supplied float for recording-time computation. Read the resulting
+/// diagnostic from [`Kernel::warnings`] or [`CompiledKernel::warnings`].
+///
+/// ```compile_fail,E0308
+/// use cudaq_pulse::{Param, kernel};
+///
+/// #[kernel]
+/// fn invalid_static_value(amplitude: f64) {
+///     let _ = Param::<i64>::static_value(amplitude, "abs()");
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use cudaq_pulse::kernel;
+///
+/// mod unrelated {
+///     pub struct Param<T>(T);
+///
+///     impl Param<f64> {
+///         pub fn static_value(value: f64, _operation: &str) -> f64 { value }
+///     }
+/// }
+///
+/// #[kernel]
+/// fn unrelated_static_value(amplitude: f64) {
+///     let _ = unrelated::Param::<f64>::static_value(amplitude, "abs()");
+/// }
+/// ```
+///
+/// Native packed-operation diagnostics point to the Rust source of the operation.
+/// Rust name resolution catches a misspelled operation before recording.
+///
+/// ```compile_fail
+/// use cudaq_pulse::kernel;
+///
+/// #[kernel]
+/// fn misspelled_drive() {
+///     let mut control = drive_line(&qudit(0)?)?;
+///     drvie(&mut control, square(40, 0.1)?)?;
+/// }
+/// ```
+///
+/// Pulse lengths take integer cycles or an explicit [`Time`]. A bare floating-point
+/// duration is rejected during type checking.
+///
+/// ```compile_fail,E0277
+/// use cudaq_pulse::{BuildResult, kernel};
+///
+/// #[kernel]
+/// fn ambiguous_duration() -> BuildResult<()> {
+///     square(20.0_f64, 0.25)?;
+///     Ok(())
+/// }
+/// ```
 ///
 /// ```compile_fail
 /// use cudaq_pulse::kernel;
@@ -124,7 +183,63 @@ pub mod __rt;
 ///     Ok(())
 /// }
 /// ```
+///
+/// ```compile_fail
+/// use cudaq_pulse::{BuildResult, Expr, Param, kernel};
+///
+/// #[kernel]
+/// fn rejected() -> BuildResult<Expr> {
+///     Ok(Param::<f64>::new(0, "amplitude").expr())
+/// }
+/// ```
+#[doc = include_str!("python_links/kernel_macro.md")]
 pub use cudaq_pulse_macros::kernel;
+
+/// Derive a [`controller::FunctionCost`] from a scalar Rust classical function.
+///
+/// The argument names a companion function returning the summary. The original
+/// function remains callable with its usual Rust signature. The summary uses
+/// that function's name to identify it in a scheduled call manifest.
+///
+/// Use primitive integer, float, or boolean values with scalar assignments,
+/// arithmetic, comparisons, casts, literal-range `for` loops, and `if` arms.
+/// A branch stores both arms and uses the arm with more operations for the path
+/// count. The first arm wins ties. Each loop charges its counter and jump per
+/// iteration and stores its body once. The summary also counts scalar local
+/// bindings and loop counters. Division and remainder count as division.
+/// Arithmetic on literal sums, differences, and products is folded in the cost
+/// model. The supported subset uses scalar tail returns or a final `return`.
+///
+/// ```
+/// use cudaq_pulse::classical_cost;
+///
+/// #[classical_cost(estimate_cost)]
+/// fn estimate(input: i64) -> i64 {
+///     let mut result = input;
+///     for step in 0..3 {
+///         result += step;
+///     }
+///     result
+/// }
+///
+/// assert_eq!(estimate(5), 8);
+/// assert_eq!(estimate_cost().iteration_count, 3);
+/// ```
+///
+/// ```compile_fail
+/// use cudaq_pulse::classical_cost;
+///
+/// #[classical_cost(count_cost)]
+/// fn count(bound: i64) -> i64 {
+///     let mut total = 0;
+///     for step in 0..bound {
+///         total += step;
+///     }
+///     total
+/// }
+/// ```
+#[cfg(feature = "macros")]
+pub use cudaq_pulse_macros::classical_cost;
 
 /// Check a host condition while recording a kernel.
 ///
@@ -181,11 +296,18 @@ pub enum LoopMode {
     Expanded,
 }
 
+#[doc = include_str!("python_links/backends.md")]
 pub mod backends;
-pub mod builder;
+mod builder;
+#[cfg(all(doctest, feature = "macros"))]
+mod builder_api_refusals;
+#[cfg(test)]
+mod builder_corpus;
 pub mod classical;
+/// Kernel compilation, scheduling, and inspection.
 pub mod compiler;
 pub mod controller;
+#[doc = include_str!("python_links/electronics.md")]
 pub mod electronics;
 pub mod export;
 pub mod exposure;
@@ -193,30 +315,52 @@ mod formatting;
 #[doc = include_str!("python_links/gates.md")]
 pub mod gates;
 pub mod gpu;
+#[cfg(all(test, feature = "macros"))]
+mod kernel_macro_corpus;
+#[cfg(test)]
+#[path = "../tests/support/packed_opcodes.rs"]
+mod packed_opcodes;
+pub mod prelude;
 pub mod simulation;
 pub mod system;
 mod target;
 pub mod units;
 pub mod viz;
+#[doc = include_str!("python_links/wire.md")]
 pub mod wire;
 
-pub use builder::*;
+pub use builder::{
+    AreaEnvelope, AreaLength, AreaSelection, AreaShape, BlockPolicy, BuildError, BuildResult,
+    Chosen, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
+    ClassicalReply, ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement,
+    CouplingPump, Definition, DefinitionLines, DriveLine, Duration, EnsembleReturn, ExitWhen,
+    Expectation, Expr, Kernel, KernelReturn, KernelRunError, LatencyMode, Line, LoopExit,
+    Measurement, MoveLine, NumericType, Param, ParameterInfo, Probe, Qudit, ReadoutLine,
+    ReturnSources, ReturnedSimulation, ReturningKernel, ShapeTime, ShotRecord, SiteMove,
+    SpecializationWarning, StandInCondition, StoredGate, Tone, UnitWarning, Waveform,
+};
 pub use compiler::{
-    Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
-    DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled, ShotReset,
-    ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
+    Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompileReport,
+    CompileTimings, CompiledKernel, DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleBoundary,
+    IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError, IdleWindow,
+    IdleWindowStatus, IdleWindows, Pass, Schedule, ScheduleEvents, Scheduled, ScheduledLine,
+    ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions, StaggeredIdleFill,
+    StaggeredIdleReplacement, compile, compile_for_idle, load, load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
-pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};
+pub use simulation::{
+    Dephasing, ReadoutMode, SimOptions, SimulationIntegrator, SimulationResult, SweepResult,
+    simulate, simulate_sweep,
+};
 pub use target::{LineGrid, LineRole, LineTones, ScheduleSettings, Target, TargetError};
 pub use units::{MS, NS, RoundDirection, S, Time, US, UnitError};
 
 mod module;
 
 pub use module::{
-    Acquisition, ClassicalCallTiming, ClassicalIqCall, Detail, DetailLine, IqInputSource, Pulse,
-    PulseKind, ReadoutSignal,
+    Acquisition, ClassicalCallTiming, ClassicalIqCall, Detail, DetailCondition, DetailEvent,
+    DetailExpression, DetailLine, DetailWait, IqInputSource, Pulse, PulseKind, ReadoutSignal,
+    ToneChange,
 };
 pub use module::{
     AcquisitionRound, AcquisitionWindow, LoopTiming, ReservedAnswer, Segment, Timing, TimingBreak,
@@ -226,11 +370,11 @@ pub use module::{BackendTree, Site, SiteKind, SiteLine, SiteLineRole, SiteTree};
 pub use module::{
     BuildInputs, Context, Event, EventDefinition, EventKind, EventLayout, EventTable, IrLevel,
     LoadOptions, LoadValue, LoadedArgument, LoadedArgumentKind, Module, NativeError,
-    PackedParameter, ReadOptions, ScheduleOptions,
+    PackedParameter, ReadOptions, ReadoutResultWait, ResultWaitLine, ScheduleOptions,
 };
 pub use module::{ControllerLimitReport, ControllerLimits};
 
-use std::{ffi::CStr, fmt};
+use std::{ffi::CStr, fmt, net::SocketAddr};
 
 use cudaq_pulse_sys as sys;
 #[doc = include_str!("python_links/ErrorCode.md")]
@@ -240,7 +384,9 @@ use sys::packed_schema;
 /// Major and minor version of the C ABI.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AbiVersion {
+    /// Major version, which must match the bindings.
     pub major: u32,
+    /// Minor version, which identifies compatible additions after ABI 1.0.
     pub minor: u32,
 }
 
@@ -273,18 +419,35 @@ pub const EXPECTED_ABI: AbiVersion = AbiVersion {
 pub enum ErrorKind {
     #[doc = include_str!("python_links/ErrorKind/InvalidValue.md")]
     InvalidValue,
+    /// An argument has the wrong type.
     InvalidType,
+    /// The requested item could not be found.
+    #[doc = include_str!("python_links/ErrorKind/NotFound.md")]
     NotFound,
+    /// An index is outside the supported range.
+    #[doc = include_str!("python_links/ErrorKind/IndexOutOfRange.md")]
     IndexOutOfRange,
     #[doc = include_str!("python_links/ErrorKind/Compilation.md")]
     Compilation,
+    /// A timing operation could not produce a valid schedule.
+    #[doc = include_str!("python_links/ErrorKind/Timing.md")]
     Timing,
+    /// A program exceeds a limit declared by the controller.
+    #[doc = include_str!("python_links/ErrorKind/ControllerLimit.md")]
     ControllerLimit,
+    /// The requested operation does not support this configuration.
+    #[doc = include_str!("python_links/ErrorKind/Unsupported.md")]
     Unsupported,
+    /// A scheduled operation or associated service failed during execution.
+    #[doc = include_str!("python_links/ErrorKind/Execution.md")]
     Execution,
+    /// An internal error or invalid native-library output.
     Internal,
+    /// The native library has an incompatible ABI version.
     AbiMismatch,
+    /// An input or output operation failed.
     Io,
+    /// The native library returned an unrecognized status value.
     UnknownNativeStatus,
 }
 
@@ -295,14 +458,39 @@ pub enum ErrorKind {
 pub enum Error {
     /// Failure reported by the native C library.
     Native(NativeError),
+    /// No item matched the requested name or key.
+    NotFound(String),
+    /// A requested index is outside the collection.
+    IndexOutOfRange(String),
     /// A native diagnostic reported at a frontend compilation boundary.
-    Compilation { error: NativeError, code: ErrorCode },
+    Compilation {
+        /// Native error at the compilation boundary.
+        error: NativeError,
+        /// Stable compilation diagnostic code.
+        code: ErrorCode,
+    },
     /// Limit violations reported while checking a scheduled program.
-    ControllerLimit { violations: Vec<String> },
+    ControllerLimit {
+        /// Diagnostics for the controller limits that were exceeded.
+        violations: Vec<String>,
+    },
     /// Other controller violations and a bounded report for a large minimum-pulse failure.
     SummarizedControllerLimit {
+        /// Controller violations other than the summarized minimum-pulse failures.
         violations: Vec<String>,
+        /// Counts and bounded diagnostics for minimum-pulse violations.
         minimum_pulses: controller::MinimumPulseReport,
+    },
+    /// The backend supplied invalid native instruction counts.
+    InvalidBackendInstructionCounts(String),
+    /// The backend supplied invalid readout result timing.
+    InvalidBackendResultTiming(String),
+    /// Readout result timing could not be applied during scheduling.
+    BackendResultTiming {
+        /// Diagnostic describing the backend failure or unresolved constraint.
+        message: String,
+        /// Stable compilation diagnostic code.
+        code: ErrorCode,
     },
     /// The schedule or requested policy cannot describe a bounded shot.
     InvalidShotTiming(String),
@@ -310,29 +498,60 @@ pub enum Error {
     UnsupportedControllerReport(&'static str),
     /// A string passed to the C API contains an interior NUL byte.
     InteriorNul {
+        /// Name of the C API argument containing the NUL byte.
         argument: &'static str,
+        /// Byte offset of the first interior NUL.
         position: usize,
     },
     /// The native library returned an output outside its ABI contract.
     InvalidNativeOutput {
+        /// Operation that produced the invalid value.
         operation: &'static str,
+        /// Reason the returned value is invalid.
         reason: &'static str,
     },
     /// A classical wire value does not match its schema.
     InvalidWireInput(&'static str),
     /// Invalid options for loading an MLIR entry.
     InvalidLoadInput(&'static str),
+    /// A named replacement is ambiguous, missing, or outside its valid range.
+    InvalidRebindInput(String),
+    /// A named replacement has the wrong type for the parameter.
+    InvalidRebindType(String),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
+    /// The simulation window ended before a measurement the kernel returns.
+    MissingReturnMeasurement(i64),
+    /// The simulation window ended before an expectation the kernel returns.
+    MissingReturnExpectation(i64),
+    /// A classical UDP service did not answer before the channel timed out.
+    #[doc = include_str!("python_links/Error/ClassicalCallTimeout.md")]
+    ClassicalCallTimeout {
+        /// Classical function that was called.
+        function: String,
+        /// Destination of the request.
+        address: SocketAddr,
+        /// Configured time budget for receiving an answer.
+        timeout: std::time::Duration,
+    },
     /// A decoder has no answer ready for the current request.
+    #[doc = include_str!("python_links/Error/ClassicalNotReady.md")]
     ClassicalNotReady,
     /// A simulation option is inconsistent with the scheduled program.
     InvalidSimulationInput(String),
+    /// A gate analysis requires a single, known output tone for every drive line.
+    UnsupportedGateMetrics(String),
+    /// Postselection rejected all branches with positive probability.
+    EmptyPostselection(usize),
     /// A simulated crosstalk source has no usable dispersive resonator.
     UnsupportedReadoutCrosstalk {
+        /// Index of the crosstalk entry in the model.
         entry: usize,
+        /// Physical ID of the qudit whose resonator is the crosstalk source.
         resonator_of: i64,
+        /// Physical ID of the qudit affected by the shift.
         qudit: i64,
+        /// Reason the source resonator cannot be simulated.
         reason: &'static str,
     },
     /// The target model requires CPU simulation.
@@ -341,17 +560,49 @@ pub enum Error {
     InvalidExport(&'static str),
     /// The linked library and the checked-in bindings disagree on the ABI version.
     AbiMismatch {
+        /// Version required by this crate's bindings.
         expected: AbiVersion,
+        /// Version reported by the linked library.
         found: AbiVersion,
     },
     /// The library returned a missing or invalid build stamp.
     InvalidBuildStamp,
 }
 
+/// One declared duration that the program cannot satisfy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct TimingProblem<'a> {
+    /// The timing limit and the reason the schedule exceeds it.
+    pub message: &'a str,
+    /// A suggested change that can let the schedule fit.
+    pub fix: &'a str,
+}
+
+impl fmt::Display for TimingProblem<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; {}", self.message, self.fix)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Compilation {
+                error,
+                code: ErrorCode::Timing,
+            } => {
+                if let Some((kernel, problem)) = error.declared_duration_diagnostic() {
+                    write!(
+                        f,
+                        "kernel '{kernel}' cannot meet a timing it declares:\n  {problem}"
+                    )
+                } else {
+                    error.fmt(f)
+                }
+            }
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
+            Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
             Self::ControllerLimit { violations } => f.write_str(&violations.join("\n")),
             Self::SummarizedControllerLimit {
                 violations,
@@ -366,6 +617,9 @@ impl fmt::Display for Error {
                     minimum_pulses.violation_count
                 )
             }
+            Self::InvalidBackendInstructionCounts(reason)
+            | Self::InvalidBackendResultTiming(reason) => f.write_str(reason),
+            Self::BackendResultTiming { message, .. } => f.write_str(message),
             Self::InvalidShotTiming(reason) => write!(f, "shot timing: {reason}"),
             Self::UnsupportedControllerReport(reason) => f.write_str(reason),
             Self::InteriorNul { argument, position } => {
@@ -374,9 +628,36 @@ impl fmt::Display for Error {
             Self::InvalidNativeOutput { operation, reason } => write!(f, "{operation}: {reason}"),
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
+            Self::InvalidRebindInput(reason) | Self::InvalidRebindType(reason) => {
+                write!(f, "rebind: {reason}")
+            }
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
+            Self::MissingReturnMeasurement(number) => write!(
+                f,
+                "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
+            ),
+            Self::MissingReturnExpectation(number) => write!(
+                f,
+                "result.returned reads expectation {number} of the kernel, which this simulation's window ends before; lengthen window_ns or omit it to simulate to the end of the program"
+            ),
+            Self::ClassicalCallTimeout {
+                function,
+                address,
+                timeout,
+            } => write!(
+                f,
+                "classical function {} got no answer from {address} within {} s; check that \
+                 serve_udp is running there, or raise UdpChannel(timeout_s=...)",
+                formatting::PythonString(function),
+                formatting::PythonFloat(timeout.as_secs_f64())
+            ),
             Self::ClassicalNotReady => f.write_str("classical decoder has no answer ready"),
             Self::InvalidSimulationInput(reason) => write!(f, "simulation: {reason}"),
+            Self::UnsupportedGateMetrics(reason) => f.write_str(reason),
+            Self::EmptyPostselection(branches) => write!(
+                f,
+                "the test keeps none of the {branches} branches, or only branches of probability 0; nothing is left to post-select"
+            ),
             Self::UnsupportedReadoutCrosstalk {
                 entry,
                 resonator_of,
@@ -388,7 +669,9 @@ impl fmt::Display for Error {
                  {resonator_of}'s resonator, which simulating needs as a DispersiveReadout with its \
                  dispersive_shift_hz and linewidth_hz; qudit {resonator_of} {reason}"
             ),
-            Self::CpuOnlySimulationModel(model) => write!(f, "{model} simulates on the CPU only"),
+            Self::CpuOnlySimulationModel(model) => {
+                write!(f, "{model} simulates on the CPU only; pass backend='cpu'")
+            }
             Self::InvalidExport(reason) => write!(f, "controller format /2: {reason}"),
             Self::AbiMismatch { expected, found } => {
                 write!(f, "CUDA-Q Pulse requires C ABI {expected}, found {found}")
@@ -408,23 +691,54 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// Structured problems for declared kernel duration failures.
+    #[doc = include_str!("python_links/Error/timing_problems.md")]
+    pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
+        match self {
+            Self::Compilation {
+                error,
+                code: ErrorCode::Timing,
+            } => error
+                .declared_duration_diagnostic()
+                .map(|(_, problem)| problem),
+            _ => None,
+        }
+        .into_iter()
+    }
+
     /// Return the frontend diagnostic category.
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Native(error) => error.kind(),
-            Self::Compilation { .. } => ErrorKind::Compilation,
+            Self::NotFound(_) => ErrorKind::NotFound,
+            Self::InvalidRebindType(_) => ErrorKind::InvalidType,
+            Self::IndexOutOfRange(_) => ErrorKind::IndexOutOfRange,
+            Self::Compilation {
+                code: ErrorCode::Timing,
+                ..
+            } => ErrorKind::Timing,
+            Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 ErrorKind::ControllerLimit
             }
-            Self::ClassicalExecution(_) | Self::ClassicalNotReady => ErrorKind::Execution,
+            Self::ClassicalExecution(_)
+            | Self::MissingReturnMeasurement(_)
+            | Self::MissingReturnExpectation(_)
+            | Self::ClassicalCallTimeout { .. }
+            | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,
             Self::CpuOnlySimulationModel(_)
+            | Self::UnsupportedGateMetrics(_)
             | Self::UnsupportedReadoutCrosstalk { .. }
             | Self::UnsupportedControllerReport(_) => ErrorKind::Unsupported,
             Self::InteriorNul { .. }
+            | Self::InvalidBackendInstructionCounts(_)
+            | Self::InvalidBackendResultTiming(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
+            | Self::InvalidRebindInput(_)
             | Self::InvalidSimulationInput(_)
+            | Self::EmptyPostselection(_)
             | Self::InvalidExport(_) => ErrorKind::InvalidValue,
             Self::InvalidNativeOutput { .. } | Self::InvalidBuildStamp => ErrorKind::Internal,
             Self::AbiMismatch { .. } => ErrorKind::AbiMismatch,
@@ -432,12 +746,13 @@ impl Error {
     }
 
     /// Return a stable diagnostic code when the frontend or library assigns one.
+    #[doc = include_str!("python_links/Error/error_code.md")]
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Native(error) => error.error_code(),
-            Self::Compilation { code, .. } => Some(*code),
+            Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
-                Some(ErrorCode::LimitExceeded)
+                Some(ErrorCode::ControllerLimit)
             }
             _ => None,
         }

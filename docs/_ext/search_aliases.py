@@ -76,8 +76,11 @@ def _rust_aliases(app: Sphinx, doctree: nodes.document) -> tuple[list[str], list
             row = symbols.get(name, {})
             rust = row.get("rust")
             if row.get("status") == "done" and isinstance(rust, str):
-                aliases.add(rust)
-                leaf = rust.rsplit("::", 1)[-1]
+                if row.get("rust_kind") == "operation":
+                    leaf = row["rust_operation"]
+                else:
+                    aliases.add(rust)
+                    leaf = rust.rsplit("::", 1)[-1]
                 if leaf.casefold() not in python_names:
                     aliases.add(leaf)
     main, fallback = [], []

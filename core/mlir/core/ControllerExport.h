@@ -13,9 +13,8 @@ class Operation;
 
 namespace cudaq_pulse::controller_export {
 
-/// Build /2 from a concrete scheduled module using the rolled controller walk.
-Value fromModule(mlir::ModuleOp module, bool runtime, Value metadata,
-                 std::optional<SampleRatio> rate, uint8_t refusedTones);
+/// The value roles reached by each floating-point argument of the module.
+std::vector<std::vector<std::string>> parameterRoles(mlir::ModuleOp module);
 
 struct RoleSymbol {
   enum class Kind { Slot, Float, Vector };
@@ -34,9 +33,23 @@ struct FlatRole {
   std::span<const double> driveFrequencies, readoutFrequencies;
 };
 
+/// Build /2 from a concrete scheduled module using the rolled controller walk.
+/// With a role, resolve bound values and rolled dependencies of its source.
+Value fromModule(mlir::ModuleOp module, bool runtime, Value metadata,
+                 std::optional<SampleRatio> rate, uint8_t refusedTones,
+                 const FlatRole *role = nullptr);
+
 /// Build the /1 event stream of a concrete scheduled module, expanding loops.
 Value flatFromModule(mlir::ModuleOp module, bool runtime, Value metadata,
                      const FlatRole *role, bool emulator = false);
+
+/// Project a typed detail walk onto one controller, including probe windows.
+Value detailPartFromModule(mlir::ModuleOp module, bool runtime,
+                           int64_t selector);
+
+/// Filter and convert the typed detail projection without changing global IDs.
+void selectControllerDetailPart(mlir::ModuleOp module, Value &program,
+                                int64_t selector);
 
 /// Project the selected event occurrences into an emulator artifact.
 Value emulatorArtifact(Value program);

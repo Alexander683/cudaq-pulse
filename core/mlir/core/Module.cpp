@@ -51,6 +51,12 @@ namespace cudaq_pulse {
 std::string printModule(mlir::ModuleOp module, PrintVerification verification) {
   std::string result;
   llvm::raw_string_ostream output(result);
+  printModule(module, output, verification);
+  return result;
+}
+
+void printModule(mlir::ModuleOp module, llvm::raw_ostream &output,
+                 PrintVerification verification) {
   mlir::OpPrintingFlags flags;
   // The printer verifies a module first, to print an invalid one in generic
   // form. A module verified since its last change can use the custom form.
@@ -62,7 +68,6 @@ std::string printModule(mlir::ModuleOp module, PrintVerification verification) {
     flags.assumeVerified();
   }
   module.print(output, flags);
-  return result;
 }
 
 void addLowerSelectsPass(mlir::PassManager &pm,
@@ -289,6 +294,10 @@ void checkControllerRestrictions(mlir::ModuleOp module) {
 } // namespace
 
 void checkProgramLimits(mlir::ModuleOp module, int64_t readoutLatency) {
+  if (!module->hasAttr("pulse.program_limits") &&
+      !module->hasAttr(kUnclockedAlignmentAttr) &&
+      !module->hasAttr(kOutcomeForwardingRefusalsAttr))
+    return;
   DiagnosticCollector diagnostics(module.getContext());
   if (mlir::succeeded(pulse::checkScheduledLimits(module, readoutLatency))) {
     checkControllerRestrictions(module);

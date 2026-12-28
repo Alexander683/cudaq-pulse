@@ -6,6 +6,29 @@ use std::{path::Path, process::Command};
 use serde_json::Value;
 
 #[test]
+fn doctor_editor_mode_prints_the_rust_setup() {
+    let doctor = env!("CARGO_BIN_EXE_cudaq-pulse-doctor");
+    let editor = Command::new(doctor).arg("--setup-editor").output().unwrap();
+    assert!(editor.status.success());
+    let output = String::from_utf8(editor.stdout).unwrap();
+    for instruction in ["rust-analyzer", "cudaq_pulse::prelude::*", "cargo clippy"] {
+        assert!(output.contains(instruction), "{output}");
+    }
+
+    let rejected = Command::new(doctor)
+        .args(["--setup-editor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(
+        String::from_utf8(rejected.stderr)
+            .unwrap()
+            .contains("--json does not apply to --setup-editor")
+    );
+}
+
+#[test]
 fn doctor_checks_compilation_cpu_and_the_process_system() {
     let output = Command::new(env!("CARGO_BIN_EXE_cudaq-pulse-doctor"))
         .args(["--allow-no-gpu", "--json"])
@@ -26,6 +49,40 @@ fn doctor_checks_compilation_cpu_and_the_process_system() {
     assert_eq!(
         report["process_quantum_system"]["layout"],
         serde_json::json!([0, 1, 2, 3])
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compiler_only_doctor_reports_unconfigured_gpu_and_process_system() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cudaq-pulse-doctor"))
+        .arg("--json")
+        .env_remove("CUDM_RUNTIME_LIB")
+        .env_remove("CUDAQ_PULSE_CUDA")
+        .env_remove("CUDAQ_PULSE_QUANTUM_SYSTEM")
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["compiler"]["ok"], true);
+    assert_eq!(report["cpu_simulation"]["ok"], true);
+
+    let gpu = &report["gpu_simulation"];
+    assert_eq!(gpu["checked"], true);
+    assert_eq!(gpu["ok"], true);
+    assert_eq!(gpu["available"], false);
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        gpu["message"],
+        oracle["gpu_support_not_built"]["exact_message"]
+    );
+    assert_eq!(
+        report["process_quantum_system"],
+        serde_json::json!({ "ok": true, "name": null })
     );
 }
 

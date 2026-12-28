@@ -7,7 +7,7 @@ use cudaq_pulse_sys as sys;
 use serde::Deserialize;
 
 use super::{Module, check_status};
-use crate::{Error, Target};
+use crate::{Error, LineRole, Target};
 
 type LineAttributes = (bool, i64, i64, i64, f64);
 type ControllerAttributes = (
@@ -32,6 +32,23 @@ pub(crate) struct ControlAttributes {
 }
 
 impl ControlAttributes {
+    pub(crate) fn same_line_delays(&self, other: &Self) -> bool {
+        let delayed = |&&(_, _, _, cycles, fine): &&LineAttributes| cycles != 0 || fine != 0.0;
+        self.lines
+            .iter()
+            .filter(delayed)
+            .eq(other.lines.iter().filter(delayed))
+    }
+
+    pub(crate) fn line_delay_cycles(&self, readout: bool, qudit: i64) -> i64 {
+        self.lines
+            .iter()
+            .find_map(|&(is_readout, carrier, _, cycles, _)| {
+                (is_readout == readout && carrier == qudit).then_some(cycles)
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn readout_fine_delay_ns(&self, qudit: i64) -> f64 {
         self.lines
             .iter()
@@ -41,10 +58,22 @@ impl ControlAttributes {
             .unwrap_or_default()
     }
 
-    pub(crate) fn has_line_delays(&self) -> bool {
+    pub(crate) fn line_fine_delays(&self) -> impl Iterator<Item = ((LineRole, i64), f64)> + '_ {
         self.lines
             .iter()
-            .any(|&(_, _, _, cycles, fine)| cycles != 0 || fine != 0.0)
+            .filter(|&&(_, _, _, cycles, fine)| cycles != 0 || fine != 0.0)
+            .map(|&(readout, carrier, _, _, fine)| {
+                let role = if readout {
+                    LineRole::Readout
+                } else {
+                    LineRole::Drive
+                };
+                ((role, carrier), fine)
+            })
+    }
+
+    pub(crate) fn has_line_delays(&self) -> bool {
+        self.line_fine_delays().next().is_some()
     }
 }
 

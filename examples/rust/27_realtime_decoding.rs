@@ -5,12 +5,15 @@
 
 use std::{env, fmt, str::Lines, time::Duration};
 
+// [docs:qec_udp_client]
+use cudaq_pulse::classical::emulation::UdpChannel;
+// [/docs:qec_udp_client]
+
 use cudaq_pulse::{
     CompileOptions, Error, Kernel, Scheduled,
     classical::{
         emulation::{
-            Channel, EmulationOptions, EmulationRandom, InProcess, ServiceTime, UdpChannel,
-            emulate_with,
+            Channel, EmulationOptions, EmulationRandom, InProcess, ServiceTime, emulate_with,
         },
         qec::DecoderEndpoint,
     },
@@ -29,6 +32,26 @@ use cudaq_pulse_examples::{
 
 const ERRORS: [Option<usize>; 4] = [None, Some(0), Some(1), Some(2)];
 const SYNDROMES: [[u8; 2]; 4] = [[0, 0], [1, 0], [1, 1], [0, 1]];
+
+// [docs:qec_decoder_config]
+const DECODER_CONFIG: &str = r#"
+decoders:
+  - id: 0
+    type: nv-qldpc-decoder
+    block_size: 3
+    syndrome_size: 2
+    H_sparse: [0, 1, -1, 1, 2, -1]
+    O_sparse: [0, -1, 1, -1, 2, -1]
+    D_sparse: [0, -1, 1, -1]
+    decoder_custom_args:
+      error_rate_vec: [0.1, 0.1, 0.1]
+      use_sparsity: true
+      max_iterations: 50
+      use_osd: true
+      osd_method: 3
+      osd_order: 7
+"#;
+// [/docs:qec_decoder_config]
 
 fn report(expected: &mut Lines<'_>, message: impl fmt::Display) {
     let message = message.to_string();
@@ -121,6 +144,11 @@ fn in_process_queries(program: &Scheduled, expected: &mut Lines<'_>) -> ExampleR
 }
 
 fn main() -> ExampleResult {
+    let arguments = env::args().skip(1).collect::<Vec<_>>();
+    if arguments.as_slice() == ["--decoder-config"] {
+        print!("{DECODER_CONFIG}");
+        return Ok(());
+    }
     let (_, output) = include_str!("../../tests/parity/realtime_decoding_example.txt")
         .split_once("\n\n")
         .ok_or("missing Python oracle header")?;
@@ -169,7 +197,6 @@ fn main() -> ExampleResult {
 
     report(&mut expected, "3. Decoder corrections, asked from the host");
     let probe = lower(&server_round(&target, endpoint)?)?;
-    let arguments = env::args().skip(1).collect::<Vec<_>>();
     match &arguments[..] {
         [] => in_process_queries(&probe, &mut expected)?,
         [flag, address] if flag == "--decoder" => {
@@ -177,7 +204,7 @@ fn main() -> ExampleResult {
                 UdpChannel::connect(address.parse()?, 65_536, Duration::from_secs(2))?;
             host_query(&probe, &mut channel, &mut expected)?;
         }
-        _ => return Err("expected --decoder IP:PORT for a configured CUDA-Q QEC server".into()),
+        _ => return Err("expected --decoder-config or --decoder IP:PORT".into()),
     }
 
     report(&mut expected, "4. Simulation, 1 us deadline");

@@ -4,9 +4,10 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use cudaq_pulse::{
-    CompileOptions, Kernel, Target, compile,
+    BuildResult, CompileOptions, Gate, GateCalibration, Target, compile,
     export::ExportOptions,
-    system::{ProblemKind, QuantumSystem},
+    kernel,
+    system::{MeasurementCalibration, ProblemKind, QuantumSystem, Readout},
 };
 use serde_json::{Value, json};
 
@@ -87,6 +88,63 @@ fn inline_systems_match_python() {
         compare_system_fields(&system.as_dict(), &read_json(normalized), name);
     }
     assert!(count > 0, "no inline system fixtures found");
+}
+
+#[test]
+fn system_constructor_options_match_python() -> Result<(), Box<dyn std::error::Error>> {
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/system_constructor_options.json"
+    ))?;
+    let custom = &reference["custom"];
+    let system = QuantumSystem::from_dict(&custom["source"])?;
+    compare_system_fields(&system.as_dict(), &custom["system"], "custom constructor");
+
+    let coupling = system.coupling(0, 2).unwrap();
+    assert_eq!(json!(coupling.qudits), custom["coupling"]);
+    assert_eq!(system.coupling(2, 0), Some(coupling));
+    let cz = coupling.get_calibration(Gate::Cz, [1, 2]).unwrap();
+    assert_eq!(
+        json!({
+            "duration_ns": cz.duration_ns,
+            "buffer_ns": cz.buffer_ns,
+            "interaction_frequency_hz": cz.interaction_frequency_hz,
+        }),
+        custom["cz"]
+    );
+    assert!(coupling.get_calibration(Gate::Cz, [0, 1]).is_none());
+
+    let target = system.target()?;
+    let Some(GateCalibration::Drag(drive)) = target.gate_calibration(0, Gate::X90, [1, 2]) else {
+        panic!("expected an X90 pulse from the published X calibration")
+    };
+    assert_eq!(
+        json!({
+            "duration_ns": drive.duration_ns,
+            "sigma_ns": drive.sigma_ns,
+            "amplitude": drive.amplitude,
+            "beta_ns": drive.beta_ns,
+            "phase_rad": drive.phase_rad,
+        }),
+        custom["drive"]
+    );
+
+    let registered = &reference["registered"];
+    let system = QuantumSystem::from_dict(&registered["source"])?;
+    compare_system_fields(
+        &system.as_dict(),
+        &registered["system"],
+        "registered constructor",
+    );
+    let calibration = system.measurement_calibration().unwrap();
+    assert_eq!(
+        calibration.name(),
+        registered["source"]["calibration"].as_str().unwrap()
+    );
+    assert_eq!(
+        calibration.measurement_run(),
+        registered["source"]["measurement_run"].as_str().unwrap()
+    );
+    Ok(())
 }
 
 #[test]
@@ -237,6 +295,124 @@ fn retuned_measurement_exchange_matches_python() {
 }
 
 #[test]
+fn measurement_configuration_matches_python() {
+    let path = Path::new(SYSTEMS);
+    let reference = read_json(&path.join("../targets/measurement_circuit.json"));
+    let expected = &reference["configuration"];
+    let calibration = MeasurementCalibration::load(None, None).unwrap();
+    assert_eq!(json!(calibration.name()), expected["name"]);
+    assert_eq!(
+        json!(calibration.measurement_run()),
+        expected["measurement_run"]
+    );
+    assert_eq!(
+        json!(calibration.quantum_system()),
+        expected["quantum_system"]
+    );
+    assert_eq!(
+        json!(calibration.flux_qudits().collect::<Vec<_>>()),
+        expected["flux_qudits"]
+    );
+    assert_eq!(
+        json!(calibration.pairs().collect::<Vec<_>>()),
+        expected["pairs"]
+    );
+
+    let circuit = calibration.circuit("D4").unwrap();
+    assert_eq!(
+        json!([
+            circuit.label(),
+            circuit.ec_hz(),
+            circuit.ej_max_hz(),
+            circuit.asymmetry()
+        ]),
+        expected["circuit"],
+    );
+    let pair = calibration.pair("X2-D4", Some(4)).unwrap();
+    assert_eq!(
+        json!([
+            pair.a().label(),
+            pair.b().label(),
+            pair.g_c_hz(),
+            pair.level_count()
+        ]),
+        expected["pair"],
+    );
+    assert_eq!(
+        calibration.charge_coupling_hz("X2-D4").unwrap(),
+        pair.g_c_hz()
+    );
+    assert_eq!(
+        json!([
+            calibration.idle_flux("D4").unwrap(),
+            calibration.idle_flux("X2").unwrap(),
+        ]),
+        expected["idle_flux"],
+    );
+    assert_eq!(
+        json!(calibration.pair("X2-D4", None).unwrap().level_count()),
+        expected["default_pair_level_count"],
+    );
+    assert!(calibration.circuit("missing").is_err());
+    assert!(calibration.charge_coupling_hz("D4-X2").is_err());
+    assert!(calibration.pair("X2-D4", Some(0)).is_err());
+
+    let shipped_file = path.join(
+        "../../../core/frontend/cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json",
+    );
+    let loaded =
+        MeasurementCalibration::load(Some(&shipped_file), Some(calibration.measurement_run()))
+            .unwrap();
+    assert_eq!(loaded.name(), calibration.name());
+    assert_eq!(loaded.measurement_run(), calibration.measurement_run());
+    assert_eq!(loaded.circuit("D4").unwrap(), circuit);
+
+    let mut document = read_json(&path.join("measurement-data.json"))["calibration"].clone();
+    let inline = MeasurementCalibration::from_dict(&document, "inline", Some("run-b")).unwrap();
+    document["measurement_runs"]["run-b"] = Value::Null;
+    assert_eq!(inline.name(), "inline");
+    assert_eq!(inline.measurement_run(), "run-b");
+    assert!(!inline.measurement_runs()["run-b"].is_null());
+    assert!(MeasurementCalibration::from_dict(&document, "inline", Some("unknown")).is_err());
+    assert!(MeasurementCalibration::load(None, Some("unknown")).is_err());
+}
+
+#[test]
+fn physical_drive_and_readout_responses_match_python() {
+    let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
+    for (name, case) in reference["physical_responses"].as_object().unwrap() {
+        let system = QuantumSystem::from_dict(&case["system"]).unwrap();
+        let qudit = system.qudit(0).unwrap();
+        let drive = qudit.drive.as_ref().unwrap();
+        let compare = |actual: f64, expected: &Value| {
+            let expected = expected.as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() <= expected.abs().max(1.0) * 1e-12,
+                "{name}: {actual} vs {expected}"
+            );
+        };
+        compare(
+            drive.rabi_rate_rad_per_ns(0.2, qudit, None).unwrap(),
+            &case["default"],
+        );
+        for (index, transition) in [[0, 1], [1, 2], [0, 2]].into_iter().enumerate() {
+            compare(
+                drive
+                    .rabi_rate_rad_per_ns(-0.2, qudit, Some(transition))
+                    .unwrap(),
+                &case["rates"][index],
+            );
+        }
+        compare(qudit.depletion_ns(), &case["depletion_ns"]);
+        assert!(
+            drive
+                .rabi_rate_rad_per_ns(0.2, qudit, Some([2, 1]))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn measurement_idle_observables_match_python() {
     let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
     let system = QuantumSystem::from_dict(&json!({
@@ -339,9 +515,29 @@ fn system_file_backend_binding_matches_python() {
     );
 
     let system = QuantumSystem::load_with_backends(&file, &[&wrong, &good]).unwrap();
+    let control = system.control_configuration().unwrap();
+    let configured_backend = control.controller(0).unwrap().backend().unwrap();
+    let expected_backend = &reference["system"]["control_system"]["controllers"][0]["backend"];
+    assert_eq!(
+        Some(configured_backend.name),
+        expected_backend["name"].as_str()
+    );
+    assert_eq!(configured_backend.id, expected_backend["id"].as_str());
     let chosen = system.controller_backend(0, &[&wrong, &good]).unwrap();
     assert!(std::ptr::eq(chosen, &good));
     assert!(system.controller_backend(0, &[&wrong]).is_none());
+
+    let mut named_source = source;
+    named_source["control_system"]["controllers"][0]["backend"] = json!("fixture");
+    let named = QuantumSystem::from_dict(&named_source).unwrap();
+    let named_control = named.control_configuration().unwrap();
+    let named_backend = named_control.controller(0).unwrap().backend().unwrap();
+    assert_eq!(named_backend.name, "fixture");
+    assert_eq!(named_backend.id, None);
+    assert!(std::ptr::eq(
+        named.controller_backend(0, &[&good]).unwrap(),
+        &good
+    ));
     assert_eq!(
         system.mlir_definitions().keys().collect::<Vec<_>>(),
         ["gate"]
@@ -378,12 +574,13 @@ fn controller_resources_match_python() {
     let target = system.target().unwrap();
     let mut update = cudaq_pulse::ClassicalFunction::new("update", 10.0);
     update.results = vec![cudaq_pulse::ClassicalType::I64];
-    let kernel = Kernel::new("fixed_route", &target, |builder| {
-        let mut call = builder.submit_classical(&update, &[])?;
-        builder.wait_classical(&mut call, None)?;
+    #[kernel]
+    fn fixed_route(update: &cudaq_pulse::ClassicalFunction) -> BuildResult<()> {
+        let mut call = submit_classical(update, &[])?;
+        wait_classical(&mut call, None)?;
         Ok(())
-    })
-    .unwrap();
+    }
+    let kernel = fixed_route(&target, &update).unwrap();
     let scheduled = compile(&kernel, &CompileOptions::default())
         .unwrap()
         .lower(&[])
@@ -608,24 +805,36 @@ fn neutral_atom_model_and_imaging_match_python() {
     let atom = system.qudit(0).unwrap();
     let imaging = atom.fluorescence_readout.unwrap();
     assert_eq!((imaging.error_1to0, imaging.error_0to1), (0.02, 0.01));
+    let component = atom.readout().unwrap();
+    assert_eq!(
+        component,
+        Readout::Fluorescence(atom.fluorescence_readout.as_ref().unwrap())
+    );
+    assert_eq!(component.frequency(), None);
+    assert_eq!(component.to_string(), imaging.to_string());
 
     source["qudits"][0]["readout"] = serde_json::json!({"kind": "fluorescence"});
     let defaulted = QuantumSystem::from_dict(&source).unwrap();
     let imaging = defaulted.qudit(0).unwrap().fluorescence_readout.unwrap();
     assert_eq!((imaging.error_1to0, imaging.error_0to1), (0.0, 0.0));
+
+    source["qudits"][0]["readout"] = Value::Null;
+    let without_readout = QuantumSystem::from_dict(&source).unwrap();
+    assert!(without_readout.qudit(0).unwrap().readout().is_none());
 }
 
 #[test]
 fn inline_geometry_matches_python_target_bytes_and_preserves_controller_output() {
     let fixtures = Path::new(SYSTEMS);
     let export = |target: &Target, carrier| {
-        let kernel = Kernel::new("hold", target, |builder| {
-            let qudit = builder.qudit(carrier)?;
-            let mut line = builder.drive_line(&qudit)?;
-            let waveform = builder.square(40, 0.1)?;
-            builder.drive(&mut line, waveform)
-        })
-        .unwrap();
+        #[kernel]
+        fn hold(carrier: i64) -> BuildResult<()> {
+            let qudit = qudit(carrier)?;
+            let mut line = drive_line(&qudit)?;
+            let waveform = square(40, 0.1)?;
+            drive(&mut line, waveform)
+        }
+        let kernel = hold(target, carrier).unwrap();
         compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[])

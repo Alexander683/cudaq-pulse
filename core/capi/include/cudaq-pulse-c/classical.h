@@ -13,6 +13,7 @@ extern "C" {
 #define CQP_CLASSICAL_MAX_ARGS 8
 #define CQP_CLASSICAL_MAX_RESULTS 4
 #define CQP_CLASSICAL_SCHEMA_VERSION 1U
+#define CQP_CLASSICAL_OP_COUNT 12
 
 #define CQP_WIRE_UINT8 0x10
 #define CQP_WIRE_INT32 0x11
@@ -67,6 +68,39 @@ typedef struct {
   const void *payload;
   size_t payload_size;
 } cqp_wire_packet;
+
+/* Counts and costs are ordered add, mul, div, compare, branch, load, convert,
+ * popcount, sqrt, exp, log, trig. Cycle costs include a final loop cost.
+ * Counts include one add and branch per iteration. Payload bytes exclude
+ * wire headers. has_loops and supports_loops must be 0 or 1. */
+typedef struct {
+  size_t size;
+  uint64_t counts[CQP_CLASSICAL_OP_COUNT];
+  uint64_t cycles[CQP_CLASSICAL_OP_COUNT + 1];
+  uint64_t iterations;
+  uint64_t stored_ops;
+  uint64_t unrolled_ops;
+  uint64_t locals;
+  uint64_t argument_bytes;
+  uint64_t result_bytes;
+  uint8_t has_loops;
+  uint8_t supports_loops;
+} cqp_classical_cost_input;
+
+typedef struct {
+  size_t size;
+  uint64_t operations;
+  uint64_t state_bytes_low;
+  uint64_t state_bytes_high;
+  uint64_t cycles_low;
+  uint64_t cycles_high;
+  uint8_t unrolled;
+} cqp_classical_cost_metrics;
+
+/* Set input->size and out->size. Malformed counts return an invalid-value
+ * status. Cycle totals above 128 bits return an unsupported status. */
+CQP_API cqp_status cqp_evaluate_classical_cost(
+    const cqp_classical_cost_input *input, cqp_classical_cost_metrics *out);
 
 /* The dispatch key of a compiled name given as UTF-8 bytes. */
 CQP_API cqp_status cqp_dispatch_key(const char *name, size_t name_size,

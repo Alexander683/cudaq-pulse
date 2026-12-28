@@ -11,7 +11,9 @@ use super::{Duration, Expr, KernelBuilder, ShapeTime};
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/UnitWarning.md")]
 pub struct UnitWarning {
+    /// Explanation of the value that may use unintended units.
     pub message: String,
+    /// Recorded source location of the kernel operation that uses the value.
     pub location: &'static Location<'static>,
 }
 
@@ -81,28 +83,33 @@ impl fmt::Display for Number {
 impl KernelBuilder<'_> {
     /// Capture unit warnings for subsequent operations recorded by this builder.
     pub fn enable_unit_warnings(&mut self) {
-        if self.unit_diagnostics.is_none() {
-            let carrier_hz = self.target.map_or(self.clock_ghz * 1e9, |target| {
-                target.unit_warning_carrier_hz()
-            });
-            self.unit_diagnostics = Some(Box::new(UnitDiagnostics {
-                carrier_hz,
+        self.diagnostics
+            .get_or_insert_with(Default::default)
+            .unit
+            .get_or_insert_with(|| UnitDiagnostics {
+                carrier_hz: self.target.map_or(self.clock_ghz * 1e9, |target| {
+                    target.unit_warning_carrier_hz()
+                }),
                 rounded: Mutex::default(),
                 warnings: Vec::new(),
-            }));
-        }
+            });
     }
 
     /// Read the warnings captured so far in recording order.
     pub fn unit_warnings(&self) -> &[UnitWarning] {
-        self.unit_diagnostics
+        self.diagnostics
             .as_ref()
+            .and_then(|state| state.unit.as_ref())
             .map_or(&[], |checks| checks.warnings.as_slice())
     }
 
     #[track_caller]
     pub(super) fn warn_duration(&mut self, op: &str, name: &str, duration: &Duration) {
-        let Some(checks) = &mut self.unit_diagnostics else {
+        let Some(checks) = self
+            .diagnostics
+            .as_mut()
+            .and_then(|state| state.unit.as_mut())
+        else {
             return;
         };
         let number = match duration {
@@ -115,14 +122,36 @@ impl KernelBuilder<'_> {
 
     #[track_caller]
     pub(super) fn warn_shape(&mut self, op: &str, name: &str, time: &ShapeTime) {
-        if let (Some(checks), ShapeTime::Cycles(expr)) = (&mut self.unit_diagnostics, time) {
-            checks.warn_time(op, name, Number::from_expr(expr), self.clock_ghz);
+        if let ShapeTime::Cycles(expr) = time {
+            self.warn_shape_value(op, name, || Number::from_expr(expr));
+        }
+    }
+
+    #[track_caller]
+    pub(super) fn warn_literal_shape(&mut self, op: &str, name: &str, cycles: f64) {
+        self.warn_shape_value(op, name, || {
+            cycles.is_finite().then_some(Number::Float(cycles))
+        });
+    }
+
+    #[track_caller]
+    fn warn_shape_value(&mut self, op: &str, name: &str, number: impl FnOnce() -> Option<Number>) {
+        if let Some(checks) = self
+            .diagnostics
+            .as_mut()
+            .and_then(|state| state.unit.as_mut())
+        {
+            checks.warn_time(op, name, number(), self.clock_ghz);
         }
     }
 
     #[track_caller]
     pub(super) fn warn_frequency(&mut self, op: &str, value: &Expr, fractional_cutoff: f64) {
-        let Some(checks) = &mut self.unit_diagnostics else {
+        let Some(checks) = self
+            .diagnostics
+            .as_mut()
+            .and_then(|state| state.unit.as_mut())
+        else {
             return;
         };
         let Some(number) = Number::from_expr(value) else {

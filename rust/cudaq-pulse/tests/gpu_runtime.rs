@@ -8,7 +8,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cudaq_pulse::gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions};
+use cudaq_pulse::{
+    Error, NativeError,
+    gpu::{GpuRuntime, GpuRuntimeError, GpuRuntimeOptions},
+};
 
 struct FixtureDirectory(PathBuf);
 
@@ -59,6 +62,32 @@ impl Drop for FixtureDirectory {
 }
 
 #[test]
+fn missing_gpu_support_displays_like_python() {
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let native = Error::Native(NativeError {
+        status: cudaq_pulse_sys::CQP_ERR_UNSUPPORTED,
+        code: 0,
+        packed_word: None,
+        message: Some("this build has no GPU runtime".into()),
+    });
+    let native_message = native.to_string();
+    let error = GpuRuntimeError::SupportNotBuilt(native);
+    assert_eq!(
+        error.to_string(),
+        oracle["gpu_support_not_built"]["exact_message"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        native_message
+    );
+}
+
+#[test]
 fn missing_explicit_gpu_runtime_is_a_load_error() {
     let path = Path::new("/cudaq-pulse/missing/test/runtime.so");
     let error = GpuRuntime::load_with(&GpuRuntimeOptions {
@@ -70,25 +99,27 @@ fn missing_explicit_gpu_runtime_is_a_load_error() {
 }
 
 #[test]
-fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
+fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     use cudaq_pulse::{
-        Argument, CompileOptions, Error, ErrorKind, Kernel, Param, Target, compile,
-        simulation::CpuProgramOptions,
+        Argument, BuildResult, CompileOptions, Error, ErrorKind, Param, SimOptions, Target,
+        compile, kernel, simulate,
+        simulation::{CpuProgramOptions, SimulationBackend},
     };
 
     let mut document: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/parity/targets/atom_array.json"
     ))
     .unwrap();
+    #[kernel]
+    fn target_model() -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut line = drive_line(&atom)?;
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        let pulse = square(2, &amplitude)?;
+        drive(&mut line, pulse)
+    }
     let schedule = |target: &Target| {
-        let kernel = Kernel::new("target_model", target, |builder| {
-            let atom = builder.qudit(0)?;
-            let mut line = builder.drive_line(&atom)?;
-            let amplitude = Param::<f64>::new(0, "amplitude");
-            let pulse = builder.square(2, &amplitude)?;
-            builder.drive(&mut line, pulse)
-        })
-        .unwrap();
+        let kernel = target_model(target).unwrap();
         compile(&kernel, &CompileOptions::default())
             .unwrap()
             .lower(&[Argument::Float(0.0)])
@@ -99,14 +130,40 @@ fn neutral_atom_model_refuses_gpu_without_opening_a_runtime() {
     let error = program.check_gpu_support().unwrap_err();
     assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
     assert_eq!(error.kind(), ErrorKind::Unsupported);
-    let cpu = program
-        .propagate_cpu(&CpuProgramOptions {
+    let options = SimOptions {
+        program: CpuProgramOptions {
             modes: &[0],
             level_counts: &[2],
             ..CpuProgramOptions::default()
-        })
-        .unwrap();
-    assert_eq!(cpu.probability(0), Some(1.0));
+        },
+        backend: SimulationBackend::Cpu,
+        ..SimOptions::default()
+    };
+    let cpu = simulate(&program, &options).unwrap();
+    assert_eq!(cpu.density.probability(0), Some(1.0));
+    let runtime_directory = FixtureDirectory::new();
+    let library = runtime_directory.build_runtime(1);
+    let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
+        library: Some(&library),
+        ..GpuRuntimeOptions::default()
+    })
+    .unwrap();
+    let error = simulate(
+        &program,
+        &SimOptions {
+            backend: SimulationBackend::Gpu(&runtime),
+            ..options
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, Error::CpuOnlySimulationModel("NeutralAtomModel"));
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let diagnostic = &oracle["simulate_cpu_only_model"];
+    assert_eq!(error.to_string(), diagnostic["message"].as_str().unwrap());
+    assert_eq!(error.error_code(), None);
 
     document.as_object_mut().unwrap().remove("simulation_model");
     let generic = Target::from_json(document.to_string()).unwrap();
@@ -159,7 +216,9 @@ fn runtime_abi_and_device_checks_do_not_require_cuda() {
 #[test]
 #[ignore = "requires a working NVIDIA GPU and cuDensityMat runtime"]
 fn native_gpu_agrees_with_cpu_on_a_scheduled_program() {
-    use cudaq_pulse::{CompileOptions, Kernel, NS, Target, compile, simulation::CpuProgramOptions};
+    use cudaq_pulse::{
+        BuildResult, CompileOptions, NS, Target, compile, kernel, simulation::CpuProgramOptions,
+    };
 
     let gpu = GpuRuntime::load().unwrap();
     assert!(gpu.device_count() > 0 && gpu.cudensitymat_version() > 0);
@@ -167,15 +226,15 @@ fn native_gpu_agrees_with_cpu_on_a_scheduled_program() {
         "../../../tests/parity/targets/transmon_surface17.json"
     ))
     .unwrap();
-    let pi_over_two = std::f64::consts::FRAC_PI_2;
-    let kernel = Kernel::new("gpu_rabi", &target, |builder| {
-        let q = builder.qudit(0)?;
-        let mut line = builder.drive_line(&q)?;
-        let wave = builder.square(NS.checked_scale(20.0)?, pi_over_two / 20.0)?;
-        builder.drive(&mut line, wave)?;
-        builder.wait(&mut line, NS.checked_scale(5.0)?)
-    })
-    .unwrap();
+    #[kernel]
+    fn gpu_rabi() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let mut line = drive_line(&q)?;
+        let wave = square(NS.checked_scale(20.0)?, std::f64::consts::FRAC_PI_2 / 20.0)?;
+        drive(&mut line, wave)?;
+        wait(&mut line, NS.checked_scale(5.0)?)
+    }
+    let kernel = gpu_rabi(&target).unwrap();
     let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
     let scheduled = compiled.lower(&[]).unwrap();
     let options = CpuProgramOptions {

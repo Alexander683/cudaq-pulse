@@ -327,14 +327,19 @@ lines, sampled, and the program without them, which exports as any other:
          rest = backends._without_coupling_lines(program).export_to_controller(version=2)
          print([(event["kind"], event["start_cycles"]) for event in rest["events"]])
 
-      .. rust-code:: waived
-         :reason: The plan keeps controller backends in Python.
+      .. rust-code:: tutorials/coupling_lines.rs
+         :region: transmon_backend
 
       .. code-block:: text
          :class: output
 
          [(0, 80, 160)]
          [('play', 0), ('play', 240)]
+
+      .. rust-output::
+
+         [(0, 80, 160)]
+         [(Drive, 0), (Drive, 240)]
 
    .. tab-item:: Cat Qubits
       :sync: cat-qubits
@@ -356,8 +361,8 @@ lines, sampled, and the program without them, which exports as any other:
          rest = backends._without_coupling_lines(program).export_to_controller(version=2)
          print([(event["kind"], event["start_cycles"]) for event in rest["events"]])
 
-      .. rust-code:: waived
-         :reason: The plan keeps controller backends in Python.
+      .. rust-code:: tutorials/coupling_lines.rs
+         :region: cat_backend
 
       .. code-block:: text
          :class: output
@@ -366,6 +371,13 @@ lines, sampled, and the program without them, which exports as any other:
          complex128 (0.05+0j) (1000000000.0, 0.0, [])
          [('play', 0)]
 
+      .. rust-output::
+
+         [(0, 0, 200)]
+         I/Q at cycle 100: (0.05, 0)
+         tone: 1000000000.0 Hz, 0.0 rad
+         [(Drive, 0)]
+
 On the transmon chip the flux pulse starts at cycle 80, after the first
 quarter turn, and holds 160 samples, one per program cycle; the export of
 the rest holds the two drive pulses around it. On the cat chain the pump
@@ -373,6 +385,11 @@ is at the line's tone: its samples are its complex envelope, and its last
 field, ``tone``, gives the tone's frequency and phase at its start (and how
 each round of a loop around it changes them; it is in no loop here). The
 export of the rest holds the buffer's drive alone.
+
+.. lang-only:: rust
+
+   The Rust cat example reads the pump envelope and its starting frequency
+   and phase from ``Scheduled::detail()``. The pump occurs outside any loop.
 
 What is not done yet
 --------------------

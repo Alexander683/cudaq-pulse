@@ -10,6 +10,8 @@ import math
 import re
 import struct
 import time
+from contextlib import closing
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
@@ -508,6 +510,66 @@ def test_serve_udp_answers_a_request_it_cannot_serve_and_keeps_serving(capsys):
     # The handler's failure, then a request at no served key, then an answer.
     assert answers == [(3, 0, None), (2, 1, None), (0, 2, 400.0)]
     assert "one bad request" in capsys.readouterr().err
+
+
+def test_serve_udp_matches_the_shared_loopback_packets_and_stops():
+    import socket
+
+    reference = Path(__file__).parents[1] / "parity" / "emulation_udp.json"
+    fixture = json.loads(reference.read_bytes())
+    one = next_wait.specialize(bits=1)
+    wide = next_wait.specialize(bits=9)
+    keys = {function["name"]: function["dispatch_key"] for function in fixture["functions"]}
+
+    def exact(bits):
+        if not bits[0]:
+            raise RuntimeError("handler failed")
+        return 400.0
+
+    def by_base(bits):
+        if not any(bits):
+            raise classical._NotReadyError()
+        return float(sum(bits))
+
+    handlers = {one.name: exact, next_wait.name: by_base}
+    exchange = next(case for case in fixture["exchanges"] if case["case"] == "compiled_name")
+    request = bytes.fromhex(exchange["request"])
+    answer = bytes.fromhex(exchange["response"])
+    assert keys[one.name] != classical.dispatch_key(one.name)
+    in_process = emulation.InProcess([one, wide], handlers, dispatch_keys=keys)
+    reply, service_ns = in_process.call(function=one, request=request)
+    assert reply == answer
+    assert service_ns >= 0.0
+
+    thread, address, stop = emulation.serve_udp(
+        [one, wide], handlers, slot_bytes=128, dispatch_keys=keys
+    )
+    try:
+        with closing(emulation.UdpChannel(address, slot_bytes=128)) as channel:
+            reply, service_ns = channel.call(function=one, request=request)
+            assert reply == answer
+            assert service_ns >= 0.0
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(2.0)
+            for case in fixture["exchanges"]:
+                client.sendto(bytes.fromhex(case["request"]), address)
+                if case["response"] is None:
+                    continue
+                received, peer = client.recvfrom(128)
+                assert peer == address
+                expected = bytes.fromhex(case["response"])
+                assert received[: len(expected)] == expected, case["case"]
+                footer = received[len(expected) :]
+                if case["timed"]:
+                    assert len(footer) == 12
+                    assert struct.unpack("<IQ", footer)[0] == 0x43555154
+                else:
+                    assert not footer
+    finally:
+        stop()
+    assert not thread.is_alive()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as released:
+        released.bind(address)
 
 
 def _slot_server(function, handler, slot_bytes=256, service_ns=None):

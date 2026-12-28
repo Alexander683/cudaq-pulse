@@ -6,9 +6,105 @@ use std::collections::BTreeMap;
 use cudaq_pulse::{
     ClassicalType,
     classical::calibration_loop::{Estimate, EstimateLog, LoopError, ParameterStore, Update},
-    system::{Problem, ProblemKind},
+    system::{Problem, ProblemKind, QuantumSystem},
     wire::Value,
 };
+use serde::Deserialize;
+use serde_json::{Value as JsonValue, json};
+
+#[derive(Deserialize)]
+struct LoopFixture {
+    log: LogFixture,
+    store: StoreFixture,
+    reader: ReaderFixture,
+}
+
+#[derive(Deserialize)]
+struct ReaderFixture {
+    name: String,
+    link: u32,
+    named_link: String,
+    max_latency_ns: f64,
+    answers: [f64; 3],
+}
+
+#[derive(Deserialize)]
+struct LogFixture {
+    recorded: Vec<Estimate>,
+    extended: Vec<Estimate>,
+    entries: Vec<Estimate>,
+    series: BTreeMap<String, Vec<Estimate>>,
+    tracking_error: f64,
+    tracking_errors: BTreeMap<String, String>,
+    json: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct StoreFixture {
+    history: Vec<Update>,
+    snapshot: BTreeMap<String, f64>,
+    version: usize,
+    failed_update: String,
+}
+
+fn loop_fixture() -> LoopFixture {
+    serde_json::from_str(include_str!(
+        "../../../tests/parity/calibration_loop_behavior.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn parameter_store_updates_match_python() -> Result<(), LoopError> {
+    let fixture = loop_fixture().store;
+    let mut store = ParameterStore::new([("phase", 0.25), ("wait", 20.0)])?;
+    store.set("gain", 3.0, Some(1))?;
+    store.update([("phase", 0.75), ("wait", 64.0)], Some(2))?;
+    let failed = store.update(
+        [("phase", 1.25), ("wait", f64::NAN), ("gain", 9.0)],
+        Some(3),
+    );
+    let error = failed.unwrap_err();
+    assert!(matches!(error, LoopError::NonFiniteParameter { .. }));
+    assert_eq!(error.to_string(), fixture.failed_update);
+    assert_eq!(store.history(), fixture.history);
+    assert_eq!(store.snapshot(), fixture.snapshot);
+    assert_eq!(store.version(), fixture.version);
+    Ok(())
+}
+
+#[test]
+fn estimate_log_methods_match_python() -> Result<(), LoopError> {
+    let fixture = loop_fixture().log;
+    let mut log = EstimateLog::new();
+    for entry in fixture.recorded {
+        log.record(entry);
+    }
+    log.extend(fixture.extended);
+    assert_eq!(log.entries(), fixture.entries);
+    for (name, series) in fixture.series {
+        assert_eq!(
+            log.series(&name).collect::<Vec<_>>(),
+            series.iter().collect::<Vec<_>>()
+        );
+    }
+    assert!((log.tracking_error("phase Ω")? - fixture.tracking_error).abs() <= 1e-15);
+    for (name, message) in fixture.tracking_errors {
+        let error = log.tracking_error(&name).unwrap_err();
+        assert!(matches!(error, LoopError::MissingTruth(_)));
+        assert_eq!(error.to_string(), message);
+    }
+    assert_eq!(log.to_string(), fixture.text);
+    assert_eq!(EstimateLog::from_json(&fixture.json)?, log);
+    let written = log.to_json()?;
+    assert_eq!(
+        serde_json::from_str::<JsonValue>(&written).unwrap(),
+        serde_json::from_str::<JsonValue>(&fixture.json).unwrap()
+    );
+    assert_eq!(EstimateLog::from_json(&written)?, log);
+    Ok(())
+}
 
 #[test]
 fn parameter_updates_preserve_order_and_advance_each_version() -> Result<(), LoopError> {
@@ -32,17 +128,36 @@ fn parameter_updates_preserve_order_and_advance_each_version() -> Result<(), Loo
 }
 
 #[test]
-fn parameter_reader_answers_with_the_current_value_within_bounds() -> Result<(), LoopError> {
+fn parameter_reader_answers_with_the_current_value_within_bounds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = loop_fixture().reader;
+    let system = QuantumSystem::from_dict(&json!({
+        "name": "parameter_reader",
+        "qudits": [{"index": 0, "frequency_hz": 5e9, "t1_us": 0, "t2_star_us": 0}],
+        "control_system": {
+            "controllers": [{}],
+            "links": {"first": {}, "feedback": {}}
+        }
+    }))?;
+    let controls = system.control_configuration().unwrap();
+    let named_link = controls.link_index(&fixture.named_link).unwrap();
+    assert!(controls.link_index("missing").is_none());
     let mut store = ParameterStore::new([("wait_ns", 20.0)])?;
-    let reader = store.reader("wait_ns", 1, 40.0, Some([10.0, 50.0]))?;
+    let reader = store.reader("wait_ns", fixture.link, 40.0, Some([10.0, 50.0]))?;
+    let named_reader = store.reader("wait_ns", named_link, 40.0, Some([10.0, 50.0]))?;
     let function = reader.function();
-    assert_eq!(function.name, "read_wait_ns");
-    assert_eq!(function.link, 1);
-    assert_eq!(function.maximum_ns, 40.0);
+    assert_eq!(function.name, fixture.name);
+    assert_eq!(function.link, fixture.link);
+    assert_eq!(named_reader.function(), function);
+    assert_eq!(function.maximum_ns, fixture.max_latency_ns);
     assert_eq!(function.results, [ClassicalType::F64]);
-    assert_eq!(reader.answer(&store)?, Value::F64(vec![20.0]));
+    assert_eq!(reader.answer(&store)?, Value::F64(vec![fixture.answers[0]]));
     store.set("wait_ns", 90.0, None)?;
-    assert_eq!(reader.answer(&store)?, Value::F64(vec![50.0]));
+    assert_eq!(reader.answer(&store)?, Value::F64(vec![fixture.answers[1]]));
+    assert_eq!(
+        named_reader.answer(&store)?,
+        Value::F64(vec![fixture.answers[2]])
+    );
     assert!(matches!(
         store.reader("wait_ns", 0, 0.0, Some([50.0, 10.0])),
         Err(LoopError::InvalidBounds)

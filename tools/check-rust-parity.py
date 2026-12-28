@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 import tomllib
 from collections import Counter
 from collections.abc import Iterator, Set
+from functools import cache
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
@@ -22,11 +24,14 @@ PARITY = Path("rust/PARITY.toml")
 SYSTEMS = Path("rust/systems_subset.toml")
 WAIVERS = Path("rust/WAIVERS_APPROVED.toml")
 RUST_SYMBOLS = Path("rust/cudaq-pulse/tests/parity_symbols.rs")
+ERROR_CLASSES = Path("tests/parity/fixtures/frontend_error_classes.json")
 PACKED_SCHEMA = Path("core/schema/packed.toml")
 RUST_DOCS = Path("rust/cudaq-pulse/src")
 PYTHON_LINKS = RUST_DOCS / "python_links"
 PYTHON_LINK_INDEX = RUST_DOCS / "python_links.rs"
 PYTHON_DOCS_URL = "https://nvidia.github.io/cudaq-pulse/"
+KERNEL_MACRO = "cudaq_pulse::kernel"
+KERNEL_MACRO_DOC = PYTHON_LINKS / "kernel_macro.md"
 
 _CORE_CLASSES = {
     "_device.py": ("QuantumSystem",),
@@ -40,10 +45,13 @@ _AUTODOC = re.compile(
     re.MULTILINE,
 )
 _RUST_PATH = re.compile(r"(?:[a-zA-Z_]\w*::)+[a-zA-Z_]\w*")
+_RUST_OPERATION = re.compile(r"[a-z][a-z0-9_]*")
 _RUST_TYPE_PATH = r"(?:[a-zA-Z_]\w*::)*[a-zA-Z_]\w*"
+_RUST_TYPE_TUPLE = rf"\({_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})+\)"
+_RUST_GENERIC_ARG = rf"(?:{_RUST_TYPE_PATH}|{_RUST_TYPE_TUPLE})"
 _RUST_ARG_TYPE = re.compile(
-    rf"(?:{_RUST_TYPE_PATH}(?:<'static>)?"
-    rf"|fn\((?:{_RUST_TYPE_PATH}(?:, {_RUST_TYPE_PATH})*)?\) -> {_RUST_TYPE_PATH})"
+    rf"(?:{_RUST_TYPE_PATH}(?:<(?:'static|{_RUST_GENERIC_ARG}(?:, {_RUST_GENERIC_ARG})*)>)?"
+    rf"|fn\((?:&?{_RUST_TYPE_PATH}(?:, &?{_RUST_TYPE_PATH})*)?\) -> {_RUST_TYPE_PATH})"
 )
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -293,6 +301,12 @@ def dataclass_keyword_options(members: dict[str, ast.stmt]) -> set[str]:
 
 def strict_inventory(root: Path, public: set[str]) -> dict[str, set[str]]:
     definitions, aliases = source_index(root)
+    return inventory_from_index(definitions, aliases, public)
+
+
+def inventory_from_index(
+    definitions: dict[str, ast.stmt], aliases: dict[str, str], public: set[str]
+) -> dict[str, set[str]]:
     inventory = {key: set() for key in ("members", "options", "errors", "repr")}
     inventory["errors"].update(
         name
@@ -338,6 +352,32 @@ def strict_inventory(root: Path, public: set[str]) -> dict[str, set[str]]:
     return inventory
 
 
+def error_class_table(
+    names: set[str],
+    definitions: dict[str, ast.stmt],
+    aliases: dict[str, str],
+    symbols: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Group aliases by their defining diagnostic class and preserve coverage gaps."""
+    categories: dict[str, list[dict[str, Any]]] = {name: [] for name in sorted(names)}
+    for alias, entry in symbols.items():
+        name = canonical_name(alias, definitions, aliases)
+        if name in categories:
+            categories[name].append(entry)
+    table = {}
+    for name, entries in categories.items():
+        mapped = sorted({(row["rust"], row["test"]) for row in entries if row["status"] == "done"})
+        if mapped:
+            table[name] = {
+                "status": "done",
+                "rust": [{"path": path, "test": test} for path, test in mapped],
+            }
+        else:
+            status = "waived" if any(row["status"] == "waived" for row in entries) else "pending"
+            table[name] = {"status": status}
+    return table
+
+
 def check_strict_inventory(
     inventory: dict[str, set[str]], symbols: dict[str, Any], approvals: dict[str, Any]
 ) -> list[str]:
@@ -380,6 +420,21 @@ def check_language_waiver(name: str, entry: dict[str, Any], approvals: dict[str,
     if not isinstance(entry.get("test"), str) or not entry["test"].strip():
         errors.append(f"{PARITY}: {name} needs a parity test for its alternative")
     return errors
+
+
+def check_pending_entries(symbols: dict[str, Any]) -> list[str]:
+    pending_symbols = sum(row["status"] == "pending" for row in symbols.values())
+    pending_options = sum(
+        option["status"] == "pending"
+        for row in symbols.values()
+        for option in row.get("options", {}).values()
+    )
+    if not (pending_symbols or pending_options):
+        return []
+    return [
+        f"{PARITY}: {pending_symbols} pending API entries and "
+        f"{pending_options} pending keyword options"
+    ]
 
 
 def assignment(tree: ast.Module, name: str) -> ast.expr:
@@ -541,8 +596,20 @@ def check_symbols(
                 errors.append(f"{PARITY}: {name} needs a qualified rust path")
             elif rust_kind == "field" and rust_path.count("::") < 2:
                 errors.append(f"{PARITY}: {name} needs a Rust type path followed by a field")
-            if rust_kind not in ("item", "value", "field"):
-                errors.append(f'{PARITY}: {name} rust_kind must be "item", "value", or "field"')
+            if rust_kind == "operation":
+                operation = entry.get("rust_operation")
+                if rust_path != KERNEL_MACRO or (
+                    not isinstance(operation, str) or _RUST_OPERATION.fullmatch(operation) is None
+                ):
+                    errors.append(f"{PARITY}: {name} needs a bare operation of {KERNEL_MACRO}")
+                if not isinstance(entry.get("rust_operation_args"), str):
+                    errors.append(f"{PARITY}: {name} needs Rust operation arguments for its proof")
+                if not isinstance(entry.get("rust_operation_setup", ""), str):
+                    errors.append(f"{PARITY}: {name} Rust operation setup must be a string")
+            if rust_kind not in ("item", "value", "field", "operation"):
+                errors.append(
+                    f'{PARITY}: {name} rust_kind must be "item", "value", "field", or "operation"'
+                )
             if not isinstance(entry.get("test"), str) or not entry["test"].strip():
                 errors.append(f"{PARITY}: {name} needs a parity test")
     return errors
@@ -559,6 +626,7 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
     imports = set()
     values = set()
     fields = set()
+    operations = set()
     for entry in data.values():
         for row in [entry, *entry.get("options", {}).values()]:
             if row.get("status") == "waived" and row.get("category") == "language":
@@ -576,6 +644,14 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
                 values.add((path, tuple(entry.get("rust_arg_types", ()))))
             elif kind == "field":
                 fields.add(path)
+            elif kind == "operation":
+                operations.add(
+                    (
+                        entry["rust_operation"],
+                        entry["rust_operation_args"],
+                        entry.get("rust_operation_setup", ""),
+                    )
+                )
             else:
                 imports.add(path)
     if imports:
@@ -606,6 +682,19 @@ def render_rust_symbols(data: dict[str, Any]) -> str:
                     "    };",
                 ]
             )
+        lines.append("}")
+    for index, (operation, arguments, setup) in enumerate(sorted(operations)):
+        lines.extend(
+            [
+                "",
+                '#[cfg(feature = "macros")]',
+                f"#[{KERNEL_MACRO}]",
+                "#[allow(dead_code)]",
+                f"fn parity_operation_{index}() {{",
+            ]
+        )
+        body = f"{setup}\n{operation}({arguments})?;"
+        lines.extend(f"    {line}" if line else "" for line in body.strip().splitlines())
         lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -649,20 +738,36 @@ def render_rustdoc_links(root: Path, symbols: dict[str, Any]) -> dict[Path, str]
         "-->\n"
     )
     targets: dict[str, list[str]] = {}
+    operations: dict[str, list[str]] = {}
     for python, row in sorted(symbols.items()):
         if row["status"] == "done":
-            targets.setdefault(row["rust"], []).append(python)
-    pages = _api_pages(root) if targets else {}
+            if row.get("rust_kind") == "operation":
+                operations.setdefault(row["rust_operation"], []).append(python)
+            else:
+                targets.setdefault(row["rust"], []).append(python)
+    pages = _api_pages(root) if targets or operations else {}
     files = {}
     index = [preamble]
-    if targets:
+    if targets or operations:
         index += ["", "## Python API counterparts", ""]
     for rust, names in sorted(targets.items()):
         links = [f"[{name}]({_python_doc_url(name, pages)})" for name in names]
         index.append(f"- `{rust}`: " + ", ".join(links))
         segments = rust.split("::")[1:]
         fragment = PYTHON_LINKS.joinpath(*segments).with_suffix(".md")
+        if rust == KERNEL_MACRO:
+            fragment = KERNEL_MACRO_DOC
         files[fragment] = preamble + "\nPython: " + ", ".join(links) + "\n"
+    if operations:
+        fragment = KERNEL_MACRO_DOC
+        operation_docs = ["", "## Bare operations with Python counterparts", ""]
+        for operation, names in sorted(operations.items()):
+            links = [f"[{name}]({_python_doc_url(name, pages)})" for name in names]
+            index.append(f"- `{operation}` in `{KERNEL_MACRO}`: " + ", ".join(links))
+            operation_docs.append(
+                f'- <a id="operation-{operation}"></a>`{operation}`: ' + ", ".join(links)
+            )
+        files[fragment] = files.get(fragment, preamble + "\n") + "\n".join(operation_docs) + "\n"
     files[PYTHON_LINK_INDEX] = "\n".join(index).rstrip() + "\n"
     return files
 
@@ -707,6 +812,92 @@ def check_rustdoc_links(root: Path, symbols: dict[str, Any], *, write: bool = Fa
     return failures
 
 
+def check_rustdoc_pages(directory: Path, symbols: dict[str, Any]) -> list[str]:
+    """Resolve completed Rust ledger entries in the HTML published by Rustdoc."""
+    item_kinds = (
+        "struct",
+        "enum",
+        "trait",
+        "type",
+        "fn",
+        "constant",
+        "macro",
+        "union",
+        "static",
+        "attr",
+        "derive",
+    )
+    anchor_kinds = (
+        "structfield",
+        "method",
+        "tymethod",
+        "variant",
+        "associatedconstant",
+        "associatedtype",
+    )
+
+    @cache
+    def html(path: Path) -> str:
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    @cache
+    def entries(path: Path) -> set[str]:
+        return {entry.name for entry in path.iterdir()} if path.is_dir() else set()
+
+    def item_page(module: Path, name: str, visited: frozenset[Path]) -> Path | None:
+        if module in visited:
+            return None
+        # Rust paths are case-sensitive even when the build host's filesystem is not.
+        names = entries(module)
+        for kind in item_kinds:
+            direct = f"{kind}.{name}.html"
+            if direct in names:
+                return module / direct
+        direct = module / name / "index.html"
+        if name in names and direct.is_file():
+            return direct
+
+        index = html(module / "index.html")
+        exported = re.search(rf'<dt id="reexport\.{re.escape(name)}">(.*?)</dt>', index)
+        if exported:
+            target = re.search(r'href="([^"#]+)"', exported[1])
+            if target and (module / target[1]).is_file():
+                return module / target[1]
+        # Rustdoc uses a single row for glob exports and links it to the source module.
+        for target in re.findall(
+            r'<dt><code>pub use <a[^>]+href="([^"#]+)"[^>]*>[^<]+</a>::\*;', index
+        ):
+            source_module = (module / target).parent.resolve()
+            if page := item_page(source_module, name, visited | {module}):
+                return page
+        return None
+
+    unresolved = []
+    for name, row in symbols.items():
+        if row["status"] != "done":
+            continue
+        parts = row["rust"].split("::")
+        module = directory.joinpath(*parts[:-1]).resolve()
+        page = item_page(module, parts[-1], frozenset())
+        if row.get("rust_kind") == "operation":
+            operation = row["rust_operation"]
+            if not page or f'id="operation-{operation}"' not in html(page):
+                unresolved.append(
+                    f"{name}: {KERNEL_MACRO} does not document the bare `{operation}` operation."
+                )
+            continue
+        if page:
+            continue
+        if len(parts) > 2:
+            owner = item_page(directory.joinpath(*parts[:-2]).resolve(), parts[-2], frozenset())
+            if owner:
+                page = html(owner)
+                if any(f'id="{kind}.{parts[-1]}"' in page for kind in anchor_kinds):
+                    continue
+        unresolved.append(f"{name}: {row['rust']} does not resolve in the Rust API documentation.")
+    return unresolved
+
+
 def print_summary(symbols: dict[str, Any], pending_opcodes: list[str]) -> None:
     totals: dict[str, Counter[str]] = {}
     for entry in symbols.values():
@@ -717,6 +908,14 @@ def print_summary(symbols: dict[str, Any], pending_opcodes: list[str]) -> None:
     print("| --- | ---: | ---: | ---: |")
     for name, counts in sorted(totals.items()):
         print(f"| {name} | {counts['done']} | {counts['pending']} | {counts['waived']} |")
+    done_options = [
+        option
+        for entry in symbols.values()
+        for option in entry.get("options", {}).values()
+        if option["status"] == "done"
+    ]
+    direct_tests = sum(bool(option.get("test")) for option in done_options)
+    print(f"\n- {direct_tests}/{len(done_options)} done options cite a test directly.")
     if pending_opcodes:
         print(f"\n### Packed opcodes awaiting Rust writers ({len(pending_opcodes)})\n")
         print(", ".join(f"`{opcode}`" for opcode in pending_opcodes))
@@ -730,10 +929,18 @@ def read_toml(path: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--write-symbols", action="store_true", help="regenerate the Rust check")
+    parser.add_argument("--write-symbols", action="store_true", help="regenerate parity tables")
     parser.add_argument("--summary", action="store_true", help="print a Markdown status table")
     parser.add_argument(
+        "--rustdoc-dir", type=Path, help="check completed ledger items in the built Rustdoc HTML"
+    )
+    parser.add_argument(
         "--strict", action="store_true", help="include methods, options and waivers"
+    )
+    parser.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="check the strict inventory and require every API and keyword entry to be resolved",
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -743,25 +950,37 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(symbols, dict):
             raise ValueError(f"{PARITY}: missing [symbols] table")
         public = public_names(root)
-        inventory = strict_inventory(root, public)
+        definitions, aliases = source_index(root)
+        inventory = inventory_from_index(definitions, aliases, public)
         errors = check_symbols(
             public, symbols, additional_names=inventory["members"] | inventory["errors"]
         )
         errors.extend(check_systems(root, read_toml(root / SYSTEMS)))
-        if args.strict:
+        if args.strict or args.require_complete:
             approvals = read_toml(root / WAIVERS).get("approved", {})
             if not isinstance(approvals, dict):
                 raise ValueError(f"{WAIVERS}: [approved] must be a table")
             errors.extend(check_strict_inventory(inventory, symbols, approvals))
+        if args.require_complete and not errors:
+            errors.extend(check_pending_entries(symbols))
         if not errors:
-            destination = root / RUST_SYMBOLS
-            expected = render_rust_symbols(symbols)
-            if args.write_symbols:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(expected, encoding="utf-8")
-            elif not destination.is_file() or destination.read_text(encoding="utf-8") != expected:
-                errors.append(f"{RUST_SYMBOLS} is out of date. Run this tool with --write-symbols.")
+            error_classes = error_class_table(inventory["errors"], definitions, aliases, symbols)
+            generated = {
+                RUST_SYMBOLS: render_rust_symbols(symbols),
+                ERROR_CLASSES: json.dumps(error_classes, indent=2) + "\n",
+            }
+            for path, expected in generated.items():
+                destination = root / path
+                if args.write_symbols:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(expected, encoding="utf-8")
+                elif (
+                    not destination.is_file() or destination.read_text(encoding="utf-8") != expected
+                ):
+                    errors.append(f"{path} is out of date. Run this tool with --write-symbols.")
             errors.extend(check_rustdoc_links(root, symbols, write=args.write_symbols))
+            if args.rustdoc_dir:
+                errors.extend(check_rustdoc_pages(args.rustdoc_dir, symbols))
         if args.summary and (root / PACKED_SCHEMA).is_file():
             pending_opcodes = read_toml(root / PACKED_SCHEMA)["rust_pending"]
     except (OSError, SyntaxError, ValueError) as error:
@@ -769,7 +988,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.summary:
         print_summary(symbols, pending_opcodes)
-        if args.strict:
+        if args.strict or args.require_complete:
             print("\n### Strict API inventory\n")
             print(f"- Public names: {len(public)}")
             for kind, names in inventory.items():

@@ -10,9 +10,12 @@ use std::{
 use super::{BuildError, BuildResult, Condition, KernelBuilder, Value, bits, float_bits, word};
 use crate::packed_schema as packed;
 
+/// Scalar types supported by recorded numeric expressions.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NumericType {
+    /// Signed 64-bit integer.
     I64,
+    /// 64-bit floating-point number.
     F64,
 }
 
@@ -24,6 +27,7 @@ impl NumericType {
         }
     }
 
+    /// Return the Rust type spelling used in diagnostics.
     pub fn name(self) -> &'static str {
         match self {
             Self::I64 => "i64",
@@ -42,6 +46,7 @@ pub struct Param<T> {
 }
 
 impl<T> Param<T> {
+    /// Make a recorded expression that reads this parameter.
     pub fn expr(&self) -> Expr {
         Expr(Arc::new(Node::Parameter {
             index: self.index,
@@ -52,6 +57,7 @@ impl<T> Param<T> {
 }
 
 impl Param<f64> {
+    /// Describe a floating-point argument by its position and name.
     pub fn new(index: usize, name: impl Into<Arc<str>>) -> Self {
         Self {
             index,
@@ -63,6 +69,7 @@ impl Param<f64> {
 }
 
 impl Param<i64> {
+    /// Describe a signed integer argument by its position and name.
     pub fn new(index: usize, name: impl Into<Arc<str>>) -> Self {
         Self {
             index,
@@ -79,6 +86,7 @@ impl<T> From<&Param<T>> for Expr {
     }
 }
 
+/// Recorded numeric expression over constants, parameters, and runtime values.
 #[derive(Clone, Debug)]
 pub struct Expr(Arc<Node>);
 
@@ -161,22 +169,45 @@ impl Expr {
         false
     }
 
+    pub(super) fn uses_float_parameter(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(expression) = pending.pop() {
+            match expression.0.as_ref() {
+                Node::Parameter {
+                    dtype: NumericType::F64,
+                    ..
+                } => return true,
+                Node::Binary(_, lhs, rhs) | Node::Max(lhs, rhs) | Node::Select(_, lhs, rhs) => {
+                    pending.extend([lhs, rhs]);
+                }
+                Node::Cast(value, _) | Node::Neg(value) | Node::Ceil(value) => pending.push(value),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Explicitly convert this expression to the requested numeric type.
     pub fn cast(self, dtype: NumericType) -> Self {
         Self(Arc::new(Node::Cast(self, dtype)))
     }
 
+    /// Record integer division with the quotient rounded down.
     pub fn floor_div(self, other: impl Into<Self>) -> Self {
         self.binary(Operator::FloorDiv, other)
     }
 
+    /// Record a signed integer remainder with the dividend's sign.
     pub fn modulo(self, other: impl Into<Self>) -> Self {
         self.binary(Operator::Mod, other)
     }
 
+    /// Record the smallest integral floating-point value at or above the operand.
     pub fn ceil(self) -> Self {
         Self(Arc::new(Node::Ceil(self)))
     }
 
+    /// Record the larger of two operands after floating-point conversion.
     pub fn max(self, other: impl Into<Self>) -> Self {
         Self(Arc::new(Node::Max(self, other.into())))
     }
@@ -265,16 +296,21 @@ impl Neg for Expr {
     }
 }
 
+/// Position, name, and type of a recorded numeric parameter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParameterInfo {
+    /// Argument position assigned when recording the kernel.
     pub index: usize,
+    /// Parameter name used in diagnostics and metadata.
     pub name: Arc<str>,
+    /// Numeric type required by the parameter.
     pub dtype: NumericType,
 }
 
 pub(super) type NumericKey = (usize, NumericType);
 
 impl KernelBuilder<'_> {
+    /// Iterate over the numeric parameters recorded so far.
     pub fn parameters(&self) -> impl Iterator<Item = &ParameterInfo> {
         self.parameters.values().map(|(info, _)| info)
     }

@@ -7,7 +7,9 @@
 
 #include "CalibrationDefinitionsCore.h"
 #include "ContextDialects.h"
+#include "Contexts.h"
 #include "Loader.h"
+#include "Module.h"
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/AsmParser/AsmParserState.h"
@@ -34,6 +36,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -363,51 +366,45 @@ void timeLengths(mlir::func::FuncOp definition, mlir::func::FuncOp timed,
                               definition.getResultTypes()));
 }
 
-/// The definition `name` that the module a kernel compiles to, `text` (its
-/// runtime qudits and float values the function's arguments), makes: its one
-/// function, named `name`, returning the measurements of the readouts
-/// numbered `returned`, in that order, as the kernel returns them; of the
-/// module's attributes only its program clock, the names of its values and
-/// whether it gets coupling lines kept, and none on the arguments. With
-/// `timed`, the kernel's module compiled with its lengths as numbers, the
-/// arguments numbered `lengths` are lengths (timeLengths), and `defaults`,
-/// the length each is written at by name, is kept as pulse.length_defaults.
-std::string definitionOfKernel(const std::string &text, const std::string &name,
-                               const std::vector<int64_t> &returned,
-                               const std::string &timed,
-                               const std::vector<int64_t> &lengths,
-                               const std::map<std::string, int64_t> &defaults) {
-  Scratch scratch;
-  mlir::ParserConfig config(&scratch.context);
-  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
-  if (!module && scratch.takes(text)) [[unlikely]] {
-    // A kernel that probes, say: read again with those ops registered.
-    scratch.taken();
-    module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
-  }
-  if (!module)
-    throw std::invalid_argument("the kernel's module does not parse:" +
-                                scratch.taken());
-  pulse::eraseOneLineSyncs(module.get(), text);
+mlir::func::FuncOp kernelFunction(mlir::ModuleOp module) {
   std::string why;
-  mlir::func::FuncOp definition = definitionOf(*module, why);
+  mlir::func::FuncOp definition = definitionOf(module, why);
   if (!definition)
     throw std::invalid_argument("the kernel's module " + why);
   if (definition.isExternal())
     throw std::invalid_argument("the kernel's function has no body");
-  if (!timed.empty()) {
-    auto at = mlir::parseSourceString<mlir::ModuleOp>(timed, config, name);
-    if (!at)
-      throw std::invalid_argument("the kernel's module at its lengths does "
-                                  "not parse:" +
-                                  scratch.taken());
-    pulse::eraseOneLineSyncs(at.get(), timed);
-    mlir::func::FuncOp written = definitionOf(*at, why);
-    if (!written || written.isExternal())
-      throw std::invalid_argument("the kernel's module at its lengths " + why);
-    timeLengths(definition, written, lengths);
-  }
+  return definition;
+}
 
+void timeKernelLengths(mlir::func::FuncOp definition, mlir::ModuleOp timed,
+                       const std::vector<int64_t> &lengths) {
+  std::string why;
+  mlir::func::FuncOp written = definitionOf(timed, why);
+  if (!written || written.isExternal())
+    throw std::invalid_argument("the kernel's module at its lengths " + why);
+  timeLengths(definition, written, lengths);
+}
+
+// The text reader erases one-line syncs at import. A native kernel has no
+// source text to scan, so apply that same normalization to the verified IR.
+void normalizeKernelSyncs(mlir::ModuleOp module) {
+  module.walk([](pulse::SyncOp sync) {
+    if (sync->getNumOperands() == 1 && sync->getNumResults() == 1) {
+      sync->getResult(0).replaceAllUsesWith(sync->getOperand(0));
+      sync.erase();
+    }
+  });
+}
+
+/// Keep the kernel's function as a definition named `name` returning its
+/// readouts in `returned` order. Of the module's attributes, keep only its
+/// program clock, the names of its values and whether it gets coupling lines,
+/// and record the default length of each argument named in `defaults`.
+void makeKernelDefinition(mlir::ModuleOp module, mlir::func::FuncOp definition,
+                          const std::string &name,
+                          const std::vector<int64_t> &returned,
+                          const std::map<std::string, int64_t> &defaults) {
+  mlir::MLIRContext *context = module.getContext();
   // A definition holds a few readouts and acquisitions: each found by a
   // scan of them.
   llvm::SmallVector<std::pair<int64_t, mlir::Value>> measured;
@@ -435,33 +432,63 @@ std::string definitionOfKernel(const std::string &text, const std::string &name,
   mlir::Operation *end = definition.getBody().back().getTerminator();
   end->setOperands(results);
   definition.setFunctionType(
-      mlir::FunctionType::get(&scratch.context, definition.getArgumentTypes(),
+      mlir::FunctionType::get(context, definition.getArgumentTypes(),
                               mlir::ValueRange(results).getTypes()));
   definition.removeArgAttrsAttr();
   definition.removeResAttrsAttr();
   definition.setSymName(name);
 
   mlir::NamedAttrList kept;
-  if (auto system = pulse::controlSystemOf(*module)) {
-    auto clock = pulse::controlSystemAt(&scratch.context, system.clockGHz());
+  if (auto system = pulse::controlSystemOf(module)) {
+    auto clock = pulse::controlSystemAt(context, system.clockGHz());
     kept.set(pulse::kControlSystemAttr, clock ? clock : system);
   }
-  if (mlir::Attribute names = (*module)->getAttr("pulse.param_names"))
+  if (mlir::Attribute names = module->getAttr("pulse.param_names"))
     kept.set("pulse.param_names", names);
-  if (mlir::Attribute coupled = (*module)->getAttr("pulse.coupling_lines"))
+  if (mlir::Attribute coupled = module->getAttr("pulse.coupling_lines"))
     kept.set("pulse.coupling_lines", coupled);
   if (!defaults.empty()) {
     // The length each int length is written at, which a call that leaves
     // it out gives.
-    mlir::Builder build(&scratch.context);
+    mlir::Builder build(context);
     llvm::SmallVector<mlir::NamedAttribute> written;
     for (const auto &[length, cycles] : defaults)
       written.push_back(
           build.getNamedAttr(length, build.getI64IntegerAttr(cycles)));
     kept.set("pulse.length_defaults", build.getDictionaryAttr(written));
   }
-  module->setSymNameAttr({});
-  (*module)->setDiscardableAttrs(kept.getDictionary(&scratch.context));
+  module.setSymNameAttr({});
+  module->setDiscardableAttrs(kept.getDictionary(context));
+}
+
+std::string definitionOfKernel(const std::string &text, const std::string &name,
+                               const std::vector<int64_t> &returned,
+                               const std::string &timed,
+                               const std::vector<int64_t> &lengths,
+                               const std::map<std::string, int64_t> &defaults) {
+  Scratch scratch;
+  mlir::ParserConfig config(&scratch.context);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  if (!module && scratch.takes(text)) [[unlikely]] {
+    // A kernel that probes, say: read again with those ops registered.
+    scratch.taken();
+    module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  }
+  if (!module)
+    throw std::invalid_argument("the kernel's module does not parse:" +
+                                scratch.taken());
+  pulse::eraseOneLineSyncs(module.get(), text);
+  mlir::func::FuncOp definition = kernelFunction(*module);
+  if (!timed.empty()) {
+    auto at = mlir::parseSourceString<mlir::ModuleOp>(timed, config, name);
+    if (!at)
+      throw std::invalid_argument("the kernel's module at its lengths does "
+                                  "not parse:" +
+                                  scratch.taken());
+    pulse::eraseOneLineSyncs(at.get(), timed);
+    timeKernelLengths(definition, *at, lengths);
+  }
+  makeKernelDefinition(*module, definition, name, returned, defaults);
   if (mlir::failed(mlir::verify(*module)))
     throw std::invalid_argument("the kernel's definition does not verify:" +
                                 scratch.taken());
@@ -806,6 +833,14 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
       listed(wrong->passed) + " of " + caller);
 }
 
+struct DefinitionSource {
+  mlir::OwningOpRef<mlir::ModuleOp> owned;
+  ContextStore::ParsedDefinition cached;
+
+  mlir::ModuleOp get() const { return cached ? cached->get() : owned.get(); }
+};
+using ParsedDefinitions = std::map<std::string, DefinitionSource>;
+
 /// `text`, a module whose pulse.call ops may name definitions of `given`
 /// that it does not hold, with the callee of each such definition in it and
 /// those calls running it; "" for a module that has no such call. `lines`
@@ -817,9 +852,8 @@ template <typename Errors>
 bool resolveIn(mlir::ModuleOp module, const Definitions &given,
                const std::string &entry,
                const std::vector<std::pair<bool, bool>> &lines, Errors &scratch,
-               bool verifyAll = true,
-               std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>>
-                   *parsed = nullptr) {
+               bool verifyAll = true, ParsedDefinitions *parsed = nullptr,
+               bool keepParsed = false) {
   mlir::MLIRContext *context = module.getContext();
   // One table for the module: each lookup, and each callee added, takes the
   // time of its own name.
@@ -839,7 +873,7 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   };
   // Each definition read once, and each callee made once for the lines of
   // its qudits.
-  std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
+  ParsedDefinitions read;
   // The definitions read that get coupling lines, by name.
   std::set<std::string> coupledDefinitions;
   if (parsed)
@@ -861,7 +895,8 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
           "the quantum system (its definitions: " +
           names + ")");
     }
-    auto &source = read[name];
+    auto &definitionSource = read[name];
+    mlir::ModuleOp source = definitionSource.get();
     if (!source) {
       // A definition that gets coupling lines is called with them: a module
       // read into a context without their ops holds none to hand it.
@@ -874,18 +909,27 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
             ", whose definition gets coupling lines, and holds none to hand "
             "it; fetch the coupling lines of its qudits "
             "(pulse.get_coupling_line) and pass them to the call");
-      mlir::ParserConfig definitionConfig(context);
-      source = mlir::parseSourceString<mlir::ModuleOp>(
-          found->second, definitionConfig, sourceOf(name));
-      // A definition that names a probe, say, in a context that does not
-      // register it: the module is read again in one that does.
-      if (!source) [[unlikely]]
-        requireRegisteredApart(found->second, context);
-      pulse::eraseOneLineSyncs(source.get(), found->second);
+      auto parse = [&] {
+        mlir::ParserConfig definitionConfig(context);
+        auto parsedDefinition = mlir::parseSourceString<mlir::ModuleOp>(
+            found->second, definitionConfig, sourceOf(name));
+        // A definition that names a probe in a context that does not
+        // register it is read again in one that does.
+        if (!parsedDefinition) [[unlikely]]
+          requireRegisteredApart(found->second, context);
+        pulse::eraseOneLineSyncs(parsedDefinition.get(), found->second);
+        return parsedDefinition;
+      };
+      if (keepParsed)
+        definitionSource.cached =
+            ContextStore::parsedDefinition(context, name, found->second, parse);
+      else
+        definitionSource.owned = parse();
+      source = definitionSource.get();
     }
     std::string why;
     mlir::func::FuncOp definition =
-        source ? definitionOf(*source, why) : mlir::func::FuncOp();
+        source ? definitionOf(source, why) : mlir::func::FuncOp();
     llvm::SmallVector<pulse::QuditLines> has;
     std::string key;
     if (definition) {
@@ -932,8 +976,20 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
     }
     if (!callee) {
       mlir::FailureOr<mlir::func::FuncOp> fresh = mlir::failure();
-      if (definition)
+      if (definitionSource.cached) {
+        auto saved = definitionSource.cached->cloneCallee(key);
+        // Use the regular resolver for collisions, which checks that a
+        // function already in this module has the same body or diagnoses it.
+        if (saved && !symbols.lookup(saved->getSymName())) {
+          fresh = saved.release();
+          symbols.insert(*fresh);
+        }
+      }
+      if (definition && mlir::failed(fresh)) {
         fresh = pulse::makeCallee(definition, name, has, symbols);
+        if (mlir::succeeded(fresh) && definitionSource.cached)
+          definitionSource.cached->keepCallee(key, *fresh);
+      }
       if (mlir::failed(fresh))
         throw std::invalid_argument("load: the definition " + name + " " +
                                     (why.empty() ? "is not one:" : why) +
@@ -1081,6 +1137,12 @@ definitionSignature(const std::string &name, const std::string &text,
         "the definition " + name +
         " does not run on these qudits:" + scratch.taken());
   LoadedDefinitionSignature signature;
+  if (auto defaults =
+          module->getAttrOfType<mlir::DictionaryAttr>("pulse.length_defaults"))
+    for (mlir::NamedAttribute entry : defaults)
+      if (auto value = mlir::dyn_cast<mlir::IntegerAttr>(entry.getValue());
+          value && value.getType().isInteger(64))
+        signature.lengthDefaults.emplace(entry.getName().str(), value.getInt());
   unsigned valueIndex = 0, quditIndex = 0;
   for (mlir::BlockArgument argument : definition.getArguments()) {
     mlir::Type type = argument.getType();
@@ -1168,10 +1230,10 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
   ThreadErrors errors(context);
   // Each new definition read as the system file's are checked
   // (checkDefinitions), in the module's context, and read once.
-  std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> parsed;
+  ParsedDefinitions parsed;
   for (const auto &[name, text] : changed) {
     mlir::ParserConfig config(context);
-    auto &source = parsed[name];
+    auto &source = parsed[name].owned;
     source =
         mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
     pulse::eraseOneLineSyncs(source.get(), text);
@@ -1239,27 +1301,29 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
 
 bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
                           const std::string &entry,
-                          const std::vector<std::pair<bool, bool>> &lines) {
+                          const std::vector<std::pair<bool, bool>> &lines,
+                          bool keepParsed) {
   ThreadErrors errors(module.getContext());
-  return resolveIn(module, given, entry, lines, errors);
+  return resolveIn(module, given, entry, lines, errors, /*verifyAll=*/true,
+                   /*parsed=*/nullptr, keepParsed);
 }
 
-/// What of `function` the schedule passes read to place a call of it:
-/// its type and recorded length, and each operation that takes or gives a
-/// value of the Pulse dialect other than a waveform (a line, a tone, a
-/// measurement), with its start and length and which of those values it
-/// takes and gives. What a drive plays, a tone's phase or frequency and
-/// the other values the operations read are left out.
-static std::string timingOf(mlir::func::FuncOp function) {
+struct OperationTiming {
+  mlir::OperationName name;
+  std::array<mlir::Attribute, 3> times;
+  llvm::SmallVector<int64_t, 4> operands;
+
+  bool operator==(const OperationTiming &) const = default;
+};
+
+/// Record starts, durations and the order of the timed values each operation
+/// reads. SSA IDs come from the same traversal in both versions of a callee.
+static llvm::SmallVector<OperationTiming, 8>
+timedOperations(mlir::func::FuncOp function) {
   constexpr llvm::StringLiteral start = "start_cycles";
   constexpr llvm::StringLiteral attributes[] = {start, "duration_cycles",
                                                 "pulse.min_cycles"};
-  std::string text;
-  llvm::raw_string_ostream os(text);
-  os << function.getFunctionType();
-  if (auto length =
-          function->getAttr(llvm::StringLiteral("pulse.length_cycles")))
-    os << ' ' << length;
+  llvm::SmallVector<OperationTiming, 8> operations;
   llvm::DenseMap<mlir::Value, int64_t> ids;
   auto timed = [](mlir::Type type) {
     return &type.getDialect() ==
@@ -1274,17 +1338,27 @@ static std::string timingOf(mlir::func::FuncOp function) {
                 llvm::any_of(op->getResultTypes(), timed);
     if (!held)
       return;
-    os << '\n' << op->getName();
-    for (llvm::StringRef attribute : attributes)
-      if (auto value = op->getAttr(attribute))
-        os << ' ' << attribute << '=' << value;
+    OperationTiming &timing =
+        operations.emplace_back(OperationTiming{op->getName(), {}, {}});
+    for (auto [index, attribute] : llvm::enumerate(attributes))
+      timing.times[index] = op->getAttr(attribute);
     for (mlir::Value operand : op->getOperands())
       if (timed(operand.getType()))
-        os << llvm::StringLiteral(" %") << ids.lookup_or(operand, -1);
+        timing.operands.push_back(ids.lookup_or(operand, -1));
     for (mlir::Value result : op->getResults())
       ids[result] = static_cast<int64_t>(ids.size());
   });
-  return text;
+  return operations;
+}
+
+/// The callees share a context, so their types and timing attributes are
+/// uniqued. A different duration or signature rules out reusing placement
+/// before walking either body.
+static bool sameTiming(mlir::func::FuncOp before, mlir::func::FuncOp after) {
+  constexpr llvm::StringLiteral length = "pulse.length_cycles";
+  return before.getFunctionType() == after.getFunctionType() &&
+         before->getAttr(length) == after->getAttr(length) &&
+         timedOperations(before) == timedOperations(after);
 }
 
 mlir::OwningOpRef<mlir::ModuleOp>
@@ -1327,7 +1401,7 @@ swapPlacedCallCallees(mlir::ModuleOp placed, mlir::ModuleOp replacement,
   for (const std::string &name : names) {
     mlir::func::FuncOp was = calleeIn(placed, name, true);
     mlir::func::FuncOp now = calleeIn(replacement, name, false);
-    if (!was || !now || timingOf(was) != timingOf(now))
+    if (!was || !now || !sameTiming(was, now))
       return {};
     if (was.getSymName() != now.getSymName())
       swaps.push_back({was.getSymName().str(), now});
@@ -1366,6 +1440,28 @@ std::string ofKernel(const std::string &text, const std::string &name,
                      const std::vector<int64_t> &lengths,
                      const std::map<std::string, int64_t> &defaults) {
   return definitionOfKernel(text, name, returned, timed, lengths, defaults);
+}
+
+std::string ofKernel(mlir::ModuleOp module, mlir::ModuleOp timed,
+                     const std::string &name,
+                     const std::vector<int64_t> &returned,
+                     const std::vector<int64_t> &lengths,
+                     const std::map<std::string, int64_t> &defaults) {
+  ThreadErrors errors(module.getContext());
+  if (timed && mlir::failed(mlir::verify(module)))
+    throw std::invalid_argument("the kernel's module does not verify:" +
+                                errors.taken());
+  normalizeKernelSyncs(module);
+  mlir::func::FuncOp definition = kernelFunction(module);
+  if (timed) {
+    normalizeKernelSyncs(timed);
+    timeKernelLengths(definition, timed, lengths);
+  }
+  makeKernelDefinition(module, definition, name, returned, defaults);
+  if (mlir::failed(mlir::verify(module)))
+    throw std::invalid_argument("the kernel's definition does not verify:" +
+                                errors.taken());
+  return printModule(module, PrintVerification::Verified);
 }
 
 LoadedDefinitionSignature

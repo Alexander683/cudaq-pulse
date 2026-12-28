@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Run scheduled pulse programs against classical services in virtual time.
+//! Supply [`NumpyEmulationRandom`] to reproduce a Python seed, or implement
+//! [`EmulationRandom`] to supply recorded measurements and jitter.
 
 use std::{
     collections::BTreeMap,
+    fmt,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -13,29 +16,49 @@ use serde::Deserialize;
 use crate::{
     ClassicalIqCall, Error, Module, Scheduled,
     export::{CallManifest, ControllerCall, ExportOptions, ManifestFunction},
+    formatting::{PythonFloat, PythonGeneral},
     simulation::{ClassicalHandler, ClassicalStop, Measurement, Sampler},
     wire::{Part, Request, Response, Schema, Value},
 };
 
+mod numpy;
 mod udp;
 
-pub use udp::UdpChannel;
+pub use numpy::NumpyEmulationRandom;
+pub use udp::{UdpChannel, UdpHandler, UdpServer, serve_udp};
 
 const NOT_READY: i32 = 4;
 
 /// The delay for one direction of a classical link.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[doc = include_str!("../python_links/classical/emulation/Transport.md")]
 pub struct Transport {
     /// Fixed overhead in nanoseconds.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/fixed_ns.md")]
     pub fixed_ns: f64,
     /// Throughput in bytes per nanosecond, or zero for unlimited throughput.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/bytes_per_ns.md")]
     pub bytes_per_ns: f64,
     /// Mean exponential jitter in nanoseconds, or zero for no jitter.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/jitter_ns.md")]
     pub jitter_ns: f64,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Transport(fixed_ns={}, bytes_per_ns={}, jitter_ns={})",
+            PythonFloat(self.fixed_ns),
+            PythonFloat(self.bytes_per_ns),
+            PythonFloat(self.jitter_ns)
+        )
+    }
 }
 
 impl Transport {
     /// Draw the time to transfer one request or answer.
+    #[doc = include_str!("../python_links/classical/emulation/Transport/delay_ns.md")]
     pub fn delay_ns(
         self,
         byte_count: usize,
@@ -78,25 +101,36 @@ impl Transport {
 /// Select the link whose transport should override the run's default.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LinkSelector<'a> {
+    /// Match the numeric link ID in the schedule.
     Id(i64),
+    /// Match the configured link name.
     Name(&'a str),
 }
 
 /// Include or disregard service execution time in the virtual clock.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ServiceTime {
+    /// Add the time reported by the service to each call's virtual round-trip latency.
     #[default]
     Measured,
+    /// Model link transport as the entire round-trip latency.
     None,
 }
 
-/// The sources of measurement levels and transport jitter for a run.
+/// The sources of measurement levels, transport jitter, and controller randomness.
 pub trait EmulationRandom {
     /// Supply the level reported by a measurement on the current shot.
     fn outcome(&mut self, measurement: &Measurement) -> Result<i64, Error>;
 
     /// Draw an exponential delay with the given positive mean in nanoseconds.
     fn exponential(&mut self, mean_ns: f64) -> Result<f64, Error>;
+
+    /// Draw a value in `0..count` for a controller random source.
+    fn random_index(&mut self, _count: i64) -> Result<i64, Error> {
+        Err(invalid(
+            "this emulation source does not supply controller random indices",
+        ))
+    }
 }
 
 impl EmulationRandom for Sampler {
@@ -107,18 +141,36 @@ impl EmulationRandom for Sampler {
     fn exponential(&mut self, mean_ns: f64) -> Result<f64, Error> {
         Ok(-mean_ns * (-self.unit()).ln_1p())
     }
+
+    fn random_index(&mut self, count: i64) -> Result<i64, Error> {
+        Ok(self.index(count))
+    }
 }
 
 /// One classical call on an emulated shot.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/classical/emulation/CallTrace.md")]
 pub struct CallTrace {
+    /// Name of the invoked classical function in the compiled program.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/function.md")]
     pub function: String,
+    /// Virtual submission time since the start of the shot, in nanoseconds.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/submit_ns.md")]
     pub submit_ns: f64,
+    /// Virtual round-trip latency in nanoseconds, including service time when configured.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/latency_ns.md")]
     pub latency_ns: f64,
+    /// Nanoseconds budgeted for the transport and service, excluding feedback delay.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/budget_ns.md")]
     pub budget_ns: f64,
+    /// Whether the service supplied a ready answer within the call's budget.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/in_time.md")]
     pub in_time: bool,
+    /// Decoded classical arguments in the function's declaration order.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/inputs.md")]
     pub inputs: Vec<Value>,
     /// The answer from the service, including an answer that came late.
+    #[doc = include_str!("../python_links/classical/emulation/CallTrace/answer.md")]
     pub answer: Vec<Value>,
     /// Whether the program waits for this call.
     pub waited: bool,
@@ -126,15 +178,45 @@ pub struct CallTrace {
 
 /// Per-shot outcomes, classical calls and final times from an emulation.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[doc = include_str!("../python_links/classical/emulation/EmulationResult.md")]
 pub struct EmulationResult {
+    /// Measurement levels reported for each shot, in execution order.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/outcomes.md")]
     pub outcomes: Vec<Vec<i64>>,
+    /// Classical calls made on each shot, in submission order.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/calls.md")]
     pub calls: Vec<Vec<CallTrace>>,
+    /// Virtual duration of each completed shot, in nanoseconds.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/ends_ns.md")]
     pub ends_ns: Vec<f64>,
+    /// Measured wall-clock time of the run, in seconds.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/wall_s.md")]
     pub wall_s: f64,
+}
+
+impl fmt::Display for EmulationResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shots = self.calls.len();
+        let calls: usize = self.calls.iter().map(Vec::len).sum();
+        let late = self
+            .calls
+            .iter()
+            .flatten()
+            .filter(|call| call.waited && !call.in_time)
+            .count();
+        let shot_label = if shots == 1 { "shot" } else { "shots" };
+        let call_label = if calls == 1 { "call" } else { "calls" };
+        write!(
+            f,
+            "<EmulationResult {shots} {shot_label}, {calls} {call_label}, {late} late, {} s wall>",
+            PythonGeneral(self.wall_s),
+        )
+    }
 }
 
 impl EmulationResult {
     /// Fraction of calls waited on by the program whose answers missed their budget.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/late_fraction.md")]
     pub fn late_fraction(&self) -> f64 {
         let mut wait_count = 0;
         let mut late_count = 0;
@@ -150,6 +232,7 @@ impl EmulationResult {
     }
 
     /// Calls made by all shots per second of wall-clock time.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/calls_per_second.md")]
     pub fn calls_per_second(&self) -> f64 {
         if self.wall_s > 0.0 {
             self.calls.iter().map(Vec::len).sum::<usize>() as f64 / self.wall_s
@@ -162,12 +245,18 @@ impl EmulationResult {
 /// A channel's wire answer and the service time it reports.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChannelReply {
+    /// Encoded wire response, including its header and payload.
     pub bytes: Vec<u8>,
+    /// Nonnegative time spent in the service, in nanoseconds.
     pub service_ns: f64,
 }
 
 /// Exchange wire requests and answers with a classical service.
+#[doc = include_str!("../python_links/classical/emulation/Channel.md")]
 pub trait Channel {
+    /// Send the encoded request described by `function` and `schema` and return its response.
+    ///
+    /// `history` contains calls already completed on the current shot.
     fn call(
         &mut self,
         function: &ManifestFunction,
@@ -178,11 +267,27 @@ pub trait Channel {
 }
 
 /// A channel that runs named Rust callbacks in this process.
+#[doc = include_str!("../python_links/classical/emulation/InProcess.md")]
 pub struct InProcess<'a> {
     handlers: BTreeMap<&'a str, &'a crate::simulation::CallHandler<'a>>,
 }
 
+impl fmt::Display for InProcess<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.handlers.is_empty() {
+            return f.write_str("<InProcess serving nothing>");
+        }
+        let names = self.handlers.keys().copied().collect::<Vec<_>>().join(", ");
+        write!(f, "<InProcess serving {names}>")
+    }
+}
+
 impl<'a> InProcess<'a> {
+    /// Bind named callback handlers to an in-process channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a handler name is empty or appears more than once.
     pub fn new(handlers: &[ClassicalHandler<'a>]) -> Result<Self, Error> {
         let mut by_name = BTreeMap::new();
         for handler in handlers {
@@ -213,7 +318,14 @@ impl Channel for InProcess<'_> {
         let answer = handler(&inputs);
         let service_ns = start.elapsed().as_secs_f64() * 1e9;
         let (status, payload) = match answer {
-            Ok(answer) => (0, pack(schema, Part::Results, &answer)?),
+            Ok(answer) => {
+                let payload = pack(schema, Part::Results, &answer).map_err(|error| {
+                    schema
+                        .answer_length_mismatch(&function.name, &answer)
+                        .map_or(error, invalid)
+                })?;
+                (0, payload)
+            }
             Err(Error::ClassicalNotReady) => (NOT_READY, Vec::new()),
             Err(error) => return Err(error),
         };
@@ -230,14 +342,17 @@ impl Channel for InProcess<'_> {
 
 /// Configuration for virtual-time classical emulation.
 pub struct EmulationOptions<'a> {
+    /// Number of shots to emulate.
     pub shots_count: usize,
+    /// Handlers for classical calls when using the in-process channel.
     pub handlers: &'a [ClassicalHandler<'a>],
     /// The transport used by links with no override.
     pub transport: Transport,
     /// Link IDs take precedence over their names.
     pub link_transports: &'a [(LinkSelector<'a>, Transport)],
+    /// Whether to include measured service time in the virtual schedule.
     pub service_time: ServiceTime,
-    /// Seed of the Rust measurement and jitter sampler.
+    /// Seed of the Rust measurement, jitter, and controller randomness sampler.
     pub seed: Option<u64>,
 }
 
@@ -255,11 +370,11 @@ impl Default for EmulationOptions<'_> {
 }
 
 #[derive(Deserialize)]
-struct EmulationMetadata {
+pub(crate) struct EmulationMetadata {
     clock_ghz: f64,
-    calls: Vec<ControllerCall>,
+    pub(crate) calls: Vec<ControllerCall>,
     links: BTreeMap<i64, EmulationLink>,
-    manifest: CallManifest,
+    pub(crate) manifest: CallManifest,
 }
 
 #[derive(Deserialize)]
@@ -295,6 +410,7 @@ fn seed(options: &EmulationOptions<'_>) -> u64 {
 }
 
 /// Emulate concrete classical calls using the supplied Rust handlers.
+#[doc = include_str!("../python_links/classical/emulation/emulate.md")]
 pub fn emulate(
     program: &Scheduled,
     options: &EmulationOptions<'_>,
@@ -314,30 +430,13 @@ pub fn emulate_with(
         return Err(invalid("shots_count must be positive"));
     }
     options.transport.validate()?;
-    let mut metadata: EmulationMetadata = serde_json::from_slice(&program.export_emulator(
-        &ExportOptions {
-            quantum_system: "",
-            drive_frequencies_hz: &[],
-            readout_frequencies_hz: &[],
-            readout_depletion_ns: &[],
-            target: None,
-            qudits: &[],
-            sample_rate_ghz: None,
-            schedule: crate::Schedule::default(),
-        },
-        None,
-    )?)
-    .map_err(|_| native("invalid native emulator metadata"))?;
-    for function in &mut metadata.manifest.functions {
-        if let Some(name) = program.link_names().get(&function.link) {
-            function.link_name = Some(name.clone());
-        }
-    }
-    for (id, link) in &mut metadata.links {
-        if let Some(name) = program.link_names().get(id) {
-            link.name = Some(name.clone());
-        }
-    }
+    let prepared = if program.random_indices().is_empty() {
+        None
+    } else {
+        program.prepare_classical_loops()?
+    };
+    let program = prepared.as_ref().unwrap_or(program);
+    let metadata = read_metadata(program)?;
     let mut transports = BTreeMap::new();
     for &(selector, transport) in options.link_transports {
         transport.validate()?;
@@ -375,6 +474,34 @@ pub fn emulate_with(
     }
     result.wall_s = start.elapsed().as_secs_f64();
     Ok(result)
+}
+
+pub(crate) fn read_metadata(program: &Scheduled) -> Result<EmulationMetadata, Error> {
+    let mut metadata: EmulationMetadata = serde_json::from_slice(&program.export_emulator(
+        &ExportOptions {
+            quantum_system: "",
+            drive_frequencies_hz: &[],
+            readout_frequencies_hz: &[],
+            readout_depletion_ns: &[],
+            target: None,
+            qudits: &[],
+            sample_rate_ghz: None,
+            schedule: crate::Schedule::default(),
+        },
+        None,
+    )?)
+    .map_err(|_| native("invalid native emulator metadata"))?;
+    for function in &mut metadata.manifest.functions {
+        if let Some(name) = program.link_names().get(&function.link) {
+            function.link_name = Some(name.clone());
+        }
+    }
+    for (id, link) in &mut metadata.links {
+        if let Some(name) = program.link_names().get(id) {
+            link.name = Some(name.clone());
+        }
+    }
+    Ok(metadata)
 }
 
 struct Run<'a, 'b> {
@@ -451,16 +578,6 @@ impl Run<'_, '_> {
             .links
             .get(&function.link)
             .ok_or_else(|| native("call link is absent from the manifest"))?;
-        let transport = self
-            .transports
-            .get(&LinkSelector::Id(function.link))
-            .or_else(|| {
-                link.name
-                    .as_deref()
-                    .and_then(|name| self.transports.get(&LinkSelector::Name(name)))
-            })
-            .copied()
-            .unwrap_or(self.options.transport);
         let baseline = usize::try_from(call.index)
             .ok()
             .and_then(|i| self.metadata.calls.get(i))
@@ -472,6 +589,45 @@ impl Run<'_, '_> {
             .map(|(due, start)| (due - start) as f64 / self.metadata.clock_ghz)
             .ok_or_else(|| native("call site has no original timing"))?;
         let budget_ns = relative_due - link.feedback_ns;
+        if let Some(count) = function.random {
+            let value = self.random.random_index(count)?;
+            if !(0..count).contains(&value) {
+                return Err(invalid(
+                    "controller random index is outside its declared range",
+                ));
+            }
+            let waited = call.timing.taken_ns.is_some();
+            let values = match (waited, call.timing.timeout_ns) {
+                (false, _) => Vec::new(),
+                (true, Some(_)) => vec![1.0, value as f64],
+                (true, None) => vec![value as f64],
+            };
+            let bound = module.bind_emulation_call(call.index, &values, 0.0)?;
+            if waited {
+                bound.schedule(self.program.simulation_schedule())?;
+            }
+            traces.push(CallTrace {
+                function: call.function,
+                submit_ns: call.start_ns,
+                latency_ns: call.timing.nominal_ns,
+                budget_ns,
+                in_time: true,
+                inputs: Vec::new(),
+                answer: vec![Value::I64(vec![value])],
+                waited,
+            });
+            return Ok(bound);
+        }
+        let transport = self
+            .transports
+            .get(&LinkSelector::Id(function.link))
+            .or_else(|| {
+                link.name
+                    .as_deref()
+                    .and_then(|name| self.transports.get(&LinkSelector::Name(name)))
+            })
+            .copied()
+            .unwrap_or(self.options.transport);
         let schema = ClassicalStop::schema(&call)?;
         let stop = ClassicalStop::decode(&schema, &call.input_values)?;
         let input_bytes = pack(&schema, Part::Arguments, &stop.arguments)?;
@@ -544,7 +700,7 @@ impl Run<'_, '_> {
                     .sum::<usize>();
                 values.resize(1 + answer_count, 0.0);
             } else {
-                values.extend(stop.answer(&answer)?);
+                values.extend(stop.answer(&call.function, &answer)?);
             }
         }
         let bound =

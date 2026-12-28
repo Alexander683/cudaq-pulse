@@ -11,6 +11,13 @@ use std::{
 
 use crate::formatting::PythonFloat;
 
+#[path = "dressing_layout.rs"]
+mod layout;
+
+pub(crate) use layout::{
+    dressed_second_level, project_layout_anharmonicities, project_layout_frequencies,
+};
+
 const PLAIN_JACOBI_LIMIT: usize = 32;
 const HOPS: usize = 3;
 
@@ -49,10 +56,15 @@ impl fmt::Display for Frequency {
 /// The model assigned to a Rust quantum system.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelKind {
+    /// A cat-state storage oscillator with a lossy buffer.
     Cat,
+    /// A generic system with no model-specific coupling operator.
     Generic,
+    /// Neutral atoms with configurable internal levels.
     NeutralAtom,
+    /// Oscillators with a harmonic or anharmonic ladder and exchange coupling.
     Oscillator,
+    /// Transmons with an anharmonic ladder and exchange coupling.
     Transmon,
 }
 
@@ -86,7 +98,11 @@ impl BareQudit {
             && self.anharmonicity_hz.is_none()
     }
 
-    fn energies(self, model: ModelKind, levels: usize) -> Result<Vec<f64>, SpectrumError> {
+    pub(super) fn energies(
+        self,
+        model: ModelKind,
+        levels: usize,
+    ) -> Result<Vec<f64>, SpectrumError> {
         let frequency = self.frequency.compiler_hz();
         if !model.uses_exchange() {
             return collect_energies(levels, |level| level as f64 * frequency);
@@ -238,6 +254,47 @@ impl Eigensystem {
     }
 }
 
+/// Coordinates for the squared Euclidean distances between levels in one
+/// correlated noise block. Each vector is one noise direction by level.
+/// The first level is the origin.
+pub(crate) fn noise_coordinates(
+    squared_distance: &[Vec<f64>],
+) -> Result<Option<Vec<Vec<f64>>>, SpectrumError> {
+    let n = squared_distance.len();
+    let means: Vec<_> = squared_distance
+        .iter()
+        .map(|row| float_sum(row.iter().copied()) / n as f64)
+        .collect();
+    let mean = float_sum(means.iter().copied()) / n as f64;
+    let scale = squared_distance
+        .iter()
+        .flatten()
+        .copied()
+        .fold(1e-300, f64::max);
+    let mut gram = Matrix::zeros(n)?;
+    for (i, row) in squared_distance.iter().enumerate() {
+        for (j, &distance) in row.iter().enumerate() {
+            gram[(i, j)] = (means[i] + means[j] - mean - distance) * 0.5;
+        }
+    }
+    let eigen = jacobi(gram)?;
+    if eigen.values.iter().any(|&value| value < -1e-9 * scale) {
+        return Ok(None);
+    }
+    let mut coordinates = Vec::new();
+    for (column, &value) in eigen.values.iter().enumerate() {
+        if value > 1e-12 * scale {
+            let length = value.sqrt();
+            coordinates.push(
+                (0..n)
+                    .map(|row| (eigen.vectors[(row, column)] - eigen.vectors[(0, column)]) * length)
+                    .collect(),
+            );
+        }
+    }
+    Ok(Some(coordinates))
+}
+
 /// Cyclic Jacobi rotations in the same order as the Python system solver.
 /// Separate operations retain their separate roundings.
 fn jacobi(mut matrix: Matrix) -> Result<Eigensystem, SpectrumError> {
@@ -290,13 +347,14 @@ fn jacobi(mut matrix: Matrix) -> Result<Eigensystem, SpectrumError> {
 }
 
 const CHARGE_CUTOFF: usize = 25;
+pub(super) const TRANSMON_CHARGE_STATES: usize = 2 * CHARGE_CUTOFF + 1;
 
 fn charge(index: usize) -> f64 {
     index as f64 - CHARGE_CUTOFF as f64
 }
 
 fn transmon_eigensystem(ec_hz: f64, ej_hz: f64) -> Result<Eigensystem, SpectrumError> {
-    let dimension = 2 * CHARGE_CUTOFF + 1;
+    let dimension = TRANSMON_CHARGE_STATES;
     let mut matrix = Matrix::zeros(dimension)?;
     let link = -0.5 * ej_hz;
     for index in 0..dimension {
@@ -331,6 +389,28 @@ pub(super) fn transmon_transition(ec_hz: f64, ej_hz: f64) -> Result<(f64, f64), 
     Ok((frequency, dipole))
 }
 
+/// The first transition and the anharmonicity in hertz.
+pub(super) fn transmon_tuning(ec_hz: f64, ej_hz: f64) -> Result<(f64, f64), SpectrumError> {
+    let [first, second] = transmon_energies(ec_hz, ej_hz)?;
+    let anharmonicity = second - 2.0 * first;
+    if !anharmonicity.is_finite() {
+        return Err(SpectrumError::NonFinite);
+    }
+    Ok((first, anharmonicity))
+}
+
+pub(super) fn transmon_energies(ec_hz: f64, ej_hz: f64) -> Result<[f64; 2], SpectrumError> {
+    let spectrum = transmon_eigensystem(ec_hz, ej_hz)?;
+    let order = spectrum.sorted_columns();
+    let ground = spectrum.values[order[0]];
+    let first = spectrum.values[order[1]] - ground;
+    let second = spectrum.values[order[2]] - ground;
+    if first.is_finite() && second.is_finite() {
+        return Ok([first, second]);
+    }
+    Err(SpectrumError::NonFinite)
+}
+
 fn transmon_charge_basis(
     ec_hz: f64,
     ej_hz: f64,
@@ -361,13 +441,26 @@ fn transmon_charge_basis(
     Ok((energies, elements))
 }
 
-/// The idle ZZ of a pair with five levels per transmon and charge coupling.
-pub(super) fn transmon_idle_zz(
+pub(super) fn transmon_charge_data(
+    ec_hz: f64,
+    ej_hz: f64,
+    level_count: usize,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), SpectrumError> {
+    let (energies, matrix) = transmon_charge_basis(ec_hz, ej_hz, level_count)?;
+    let rows = matrix
+        .data
+        .chunks_exact(level_count)
+        .map(<[f64]>::to_vec)
+        .collect();
+    Ok((energies, rows))
+}
+
+fn transmon_pair_matrix(
     data: (f64, f64),
     auxiliary: (f64, f64),
     coupling_hz: f64,
-) -> Result<f64, SpectrumError> {
-    let n = 5;
+    n: usize,
+) -> Result<Matrix, SpectrumError> {
     let (data_energies, data_charge) = transmon_charge_basis(data.0, data.1, n)?;
     let (auxiliary_energies, auxiliary_charge) =
         transmon_charge_basis(auxiliary.0, auxiliary.1, n)?;
@@ -383,16 +476,85 @@ pub(super) fn transmon_idle_zz(
     if matrix.data.iter().any(|value| !value.is_finite()) {
         return Err(SpectrumError::NonFinite);
     }
-    let spectrum = jacobi(matrix)?;
-    let energy = |state| {
-        let mut owner = 0;
-        for candidate in 1..(n * n) {
-            if spectrum.vectors[(state, candidate)].abs() > spectrum.vectors[(state, owner)].abs() {
-                owner = candidate;
-            }
+    Ok(matrix)
+}
+
+fn product_energy(spectrum: &Eigensystem, state: usize) -> f64 {
+    let mut owner = 0;
+    for candidate in 1..spectrum.values.len() {
+        if spectrum.vectors[(state, candidate)].abs() > spectrum.vectors[(state, owner)].abs() {
+            owner = candidate;
         }
-        spectrum.values[owner]
-    };
+    }
+    spectrum.values[owner]
+}
+
+pub(super) fn transmon_pair_hamiltonian(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+    level_count: usize,
+) -> Result<Vec<Vec<f64>>, SpectrumError> {
+    let matrix = transmon_pair_matrix(data, auxiliary, coupling_hz, level_count)?;
+    Ok(matrix
+        .data
+        .chunks_exact(matrix.n)
+        .map(<[f64]>::to_vec)
+        .collect())
+}
+
+pub(super) fn transmon_pair_spectrum(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+    level_count: usize,
+) -> Result<Vec<f64>, SpectrumError> {
+    let spectrum = jacobi(transmon_pair_matrix(
+        data,
+        auxiliary,
+        coupling_hz,
+        level_count,
+    )?)?;
+    Ok((0..spectrum.values.len())
+        .map(|state| product_energy(&spectrum, state))
+        .collect())
+}
+
+pub(super) fn transmon_pair_splitting(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+    level_count: usize,
+) -> Result<f64, SpectrumError> {
+    let spectrum = jacobi(transmon_pair_matrix(
+        data,
+        auxiliary,
+        coupling_hz,
+        level_count,
+    )?)?;
+    let mut weights: Vec<_> = spectrum
+        .sorted_columns()
+        .into_iter()
+        .map(|column| {
+            let weight = spectrum.vectors[(level_count + 1, column)].powi(2)
+                + spectrum.vectors[(2, column)].powi(2);
+            (weight, spectrum.values[column])
+        })
+        .collect();
+    weights.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let size = weights.len();
+    Ok((weights[size - 1].1 - weights[size - 2].1).abs())
+}
+
+/// The idle ZZ of a pair with five levels per transmon and charge coupling.
+pub(super) fn transmon_idle_zz(
+    data: (f64, f64),
+    auxiliary: (f64, f64),
+    coupling_hz: f64,
+) -> Result<f64, SpectrumError> {
+    let n = 5;
+    let spectrum = jacobi(transmon_pair_matrix(data, auxiliary, coupling_hz, n)?)?;
+    let energy = |state| product_energy(&spectrum, state);
     Ok(energy(n + 1) - energy(n) - energy(1) + energy(0))
 }
 

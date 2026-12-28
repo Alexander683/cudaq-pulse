@@ -126,6 +126,31 @@ fn paths(path: &[&[i64]]) -> Vec<sys::cqp_span_i64> {
 }
 
 impl Module {
+    pub(crate) fn final_drive_tones(
+        &self,
+        path: &[&[i64]],
+    ) -> Result<(bool, Vec<sys::cqp_final_drive_tone>), Error> {
+        const OPERATION: &str = "read final drive tones";
+        let path = paths(path);
+        // SAFETY: The table consists of plain fields and is initialized before the call.
+        let mut raw: sys::cqp_final_drive_tone_table = unsafe { mem::zeroed() };
+        raw.size = mem::size_of::<sys::cqp_final_drive_tone_table>();
+        // SAFETY: The module, path and output storage remain live until the call returns.
+        let status = unsafe {
+            sys::cqp_module_final_drive_tones(
+                self.raw.as_ptr(),
+                path.as_ptr(),
+                path.len(),
+                &mut raw,
+            )
+        };
+        let storage = Buffer(raw.storage);
+        check_status(status)?;
+        // SAFETY: The C API returns all immutable tone rows inside the owned buffer.
+        let tones = unsafe { storage.column(raw.tones, raw.count, OPERATION)? };
+        Ok((raw.tones_on_branches != 0, tones.to_vec()))
+    }
+
     /// Read the signals played on a path of `[readout, iteration…, outcome]` entries.
     pub fn readout_signals(&self, path: &[&[i64]]) -> Result<Vec<ReadoutSignal>, Error> {
         let path = paths(path);

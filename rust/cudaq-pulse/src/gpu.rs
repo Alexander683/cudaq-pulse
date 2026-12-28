@@ -32,16 +32,24 @@ pub enum GpuRuntimeError {
     /// The runtime reported no usable NVIDIA device.
     #[doc = include_str!("python_links/gpu/GpuRuntimeError/DeviceUnavailable.md")]
     DeviceUnavailable(Error),
+    /// Another error returned by the native GPU runtime interface.
     Native(Error),
 }
 
 impl fmt::Display for GpuRuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SupportNotBuilt(error)
-            | Self::Load(error)
-            | Self::DeviceUnavailable(error)
-            | Self::Native(error) => error.fmt(f),
+            Self::SupportNotBuilt(_) => f.write_str(concat!(
+                "This cudaq-pulse build does not include GPU support, so it cannot ",
+                "run GPU simulations; CPU simulation (backend=\"cpu\") works without ",
+                "it. For GPU simulation, install a Linux wheel ",
+                "with GPU support via `pip install \"cudaq-pulse[cu12]\"` or ",
+                "`pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with ",
+                "-DCUDAQ_PULSE_ENABLE_GPU=ON.",
+            )),
+            Self::Load(error) | Self::DeviceUnavailable(error) | Self::Native(error) => {
+                error.fmt(f)
+            }
         }
     }
 }
@@ -152,10 +160,13 @@ impl GpuRuntime {
         Ok(runtime)
     }
 
+    /// Number of NVIDIA devices detected when the runtime was loaded.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/device_count.md")]
     pub fn device_count(&self) -> i32 {
         self.device_count
     }
 
+    /// Encoded version of the loaded cuDensityMat library.
     pub fn cudensitymat_version(&self) -> i64 {
         self.cudensitymat_version
     }

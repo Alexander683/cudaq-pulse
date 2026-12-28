@@ -6,22 +6,29 @@ use std::mem;
 use cudaq_pulse_sys as sys;
 
 use super::{Buffer, Module, check_status};
-use crate::Error;
+use crate::{Error, Scheduled};
 
 mod display;
 
 /// An owned timing snapshot of a scheduled program.
+///
+/// Display reports whether the timing is exact and how many breaks it has.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Timing.md")]
 pub struct Timing {
+    /// Control lines in native event-table order.
     pub lines: Vec<TimingLine>,
+    /// Points where a runtime wait can change the schedule, in program order.
     pub breaks: Vec<TimingBreak>,
+    /// Timing for each counted loop retained in the module.
     pub loops: Vec<LoopTiming>,
+    /// Answer reservations grouped by classical function, in first-call order.
     pub reserved: Vec<ReservedAnswer>,
 }
 
 impl Timing {
     /// Whether timing stays fixed while the program runs.
+    #[doc = include_str!("../python_links/Timing/exact.md")]
     pub fn exact(&self) -> bool {
         self.breaks.is_empty()
     }
@@ -67,8 +74,11 @@ impl Timing {
 /// One control line in the native event-table order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TimingLine {
+    /// Role of the line, such as `"drive"` or `"readout"`.
     pub role: String,
+    /// Qudit bound to the line, when available.
     pub qudit: Option<i64>,
+    /// Last scheduled end cycle of a timed operation on the line, when present.
     pub end_cycles: Option<i64>,
 }
 
@@ -76,36 +86,108 @@ pub struct TimingLine {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/TimingBreak.md")]
 pub struct TimingBreak {
+    /// Break kind. A variable wait uses `"wait"` and a blocking answer uses `"answer"`.
+    #[doc = include_str!("../python_links/TimingBreak/cause.md")]
     pub cause: String,
     /// Source site recorded by the kernel, when supplied.
     pub site: Option<i64>,
     /// A control line for a wait or a controller link for an answer.
     pub line_or_link: Option<i64>,
+    /// Symbol of the classical function that supplies the answer. Serialized modules
+    /// can retain a specialized callable name.
+    #[doc = include_str!("../python_links/TimingBreak/function.md")]
     pub function: String,
+    /// Minimum duration of the wait in cycles.
     pub min_duration_cycles: i64,
+    /// Maximum duration of the wait in cycles, or `None` when unbounded.
     pub max_duration_cycles: Option<i64>,
+    /// Number of executions of this point, including repetitions in surrounding loops.
+    #[doc = include_str!("../python_links/TimingBreak/trips.md")]
     pub trips: i64,
+    /// First scheduled start of the point in cycles, when available.
+    #[doc = include_str!("../python_links/TimingBreak/first_start_cycles.md")]
     pub first_start_cycles: Option<i64>,
+    /// Control-line indices on the timeline that waits at this point.
+    #[doc = include_str!("../python_links/TimingBreak/held_lines.md")]
     pub held_lines: Vec<i64>,
+    /// Control-line indices whose subsequent timed operations retain their placement.
+    #[doc = include_str!("../python_links/TimingBreak/free_lines.md")]
     pub free_lines: Vec<i64>,
+    /// Held line indices whose scheduled ends move if the wait takes longer.
     pub moved_lines: Vec<i64>,
+}
+
+impl TimingBreak {
+    /// The Rust file containing the wait in the program that produced this break.
+    ///
+    /// Blocking answers and programs loaded from MLIR have no recorded Rust file.
+    #[doc = include_str!("../python_links/TimingBreak/source_file.md")]
+    pub fn source_file(&self, program: &Scheduled) -> Option<&'static str> {
+        program
+            .timing_break_source(self.site?)
+            .map(|(file, _)| file)
+    }
+
+    /// The one-based Rust line of the wait in the program that produced this break.
+    ///
+    /// Blocking answers and programs loaded from MLIR have no recorded Rust line.
+    #[doc = include_str!("../python_links/TimingBreak/source_line.md")]
+    pub fn source_line(&self, program: &Scheduled) -> Option<u32> {
+        program
+            .timing_break_source(self.site?)
+            .map(|(_, line)| line)
+    }
+
+    /// The control line of a variable wait.
+    #[doc = include_str!("../python_links/TimingBreak/wait_line.md")]
+    pub fn wait_line(&self) -> Option<i64> {
+        if self.cause == "wait" {
+            self.line_or_link
+        } else {
+            None
+        }
+    }
+
+    /// The shortest and longest durations of a variable wait, in program cycles.
+    #[doc = include_str!("../python_links/TimingBreak/bounds_cycles.md")]
+    pub fn bounds_cycles(&self) -> Option<(i64, Option<i64>)> {
+        (self.cause == "wait").then_some((self.min_duration_cycles, self.max_duration_cycles))
+    }
+
+    /// The minimum and maximum shift introduced by one execution of the break.
+    #[doc = include_str!("../python_links/TimingBreak/shift_cycles.md")]
+    pub fn shift_cycles(&self) -> (i64, Option<i64>) {
+        let maximum = self
+            .bounds_cycles()
+            .and_then(|(lowest, highest)| highest.and_then(|highest| highest.checked_sub(lowest)));
+        (0, maximum)
+    }
 }
 
 /// The timing of a counted loop retained in the module.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/LoopTiming.md")]
 pub struct LoopTiming {
+    /// Number of rounds, when known.
+    #[doc = include_str!("../python_links/LoopTiming/trips.md")]
     pub trips: Option<i64>,
     /// Period stated by the kernel.
+    #[doc = include_str!("../python_links/LoopTiming/period_cycles.md")]
     pub period_cycles: Option<i64>,
+    /// Scheduled start of the first round in cycles, when available.
     pub first_start_cycles: Option<i64>,
     /// Period between successive rounds in the scheduled program.
     pub repeated_period_cycles: Option<i64>,
     /// The longest one round holds a line.
+    #[doc = include_str!("../python_links/LoopTiming/held_cycles.md")]
     pub held_cycles: i64,
     /// Index of the enclosing loop in `Timing::loops`.
     pub parent: Option<usize>,
+    /// Source file recorded for the loop, when available.
+    #[doc = include_str!("../python_links/LoopTiming/source_file.md")]
     pub source_file: Option<String>,
+    /// One-based source line recorded for the loop, when available.
+    #[doc = include_str!("../python_links/LoopTiming/source_line.md")]
     pub source_line: Option<u32>,
 }
 
@@ -113,8 +195,14 @@ pub struct LoopTiming {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/ReservedAnswer.md")]
 pub struct ReservedAnswer {
+    /// Name of the classical function.
+    #[doc = include_str!("../python_links/ReservedAnswer/function.md")]
     pub function: String,
+    /// Number of scheduled calls to the function, including loop repetitions.
+    #[doc = include_str!("../python_links/ReservedAnswer/calls.md")]
     pub calls: i64,
+    /// Longest reservation from the submission start to the answer due cycle.
+    #[doc = include_str!("../python_links/ReservedAnswer/cycles.md")]
     pub cycles: i64,
 }
 
@@ -122,12 +210,25 @@ pub struct ReservedAnswer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[doc = include_str!("../python_links/Segment.md")]
 pub struct Segment {
+    /// Index in the schedule's segment table, starting with the initial segment.
+    #[doc = include_str!("../python_links/Segment/index.md")]
     pub index: usize,
+    /// Boundary kind, one of `"start"`, `"wait"`, or `"answer"`.
+    #[doc = include_str!("../python_links/Segment/opened_by.md")]
     pub opened_by: String,
+    /// Control-line or link index associated with the segment boundary.
+    #[doc = include_str!("../python_links/Segment/line_or_link.md")]
     pub line_or_link: Option<i64>,
+    /// Start cycle with all preceding waits at their shortest durations.
+    #[doc = include_str!("../python_links/Segment/start_cycles.md")]
     pub start_cycles: i64,
+    /// Minimum shift from the scheduled start in cycles.
+    #[doc = include_str!("../python_links/Segment/min_shift_cycles.md")]
     pub min_shift_cycles: i64,
+    /// Maximum cumulative shift from the scheduled start in cycles, when bounded.
+    #[doc = include_str!("../python_links/Segment/max_shift_cycles.md")]
     pub max_shift_cycles: Option<i64>,
+    /// Index of the preceding segment on this timeline, when present.
     pub previous: Option<usize>,
 }
 

@@ -8,11 +8,27 @@ use std::{ffi::c_void, mem, ptr};
 use cudaq_pulse_sys as sys;
 
 use crate::{
-    Error, check_abi,
+    ClassicalFunction, ClassicalType, Error, check_abi,
     module::{Buffer, check_status},
 };
 
-pub(crate) const HEADER_BYTES: usize = 24;
+/// Size of either wire packet header, in bytes.
+#[doc = include_str!("python_links/wire/HEADER_BYTES.md")]
+pub const HEADER_BYTES: usize = 24;
+/// First word in a little-endian request packet.
+#[doc = include_str!("python_links/wire/REQUEST_MAGIC.md")]
+pub const REQUEST_MAGIC: u32 = 0x43555152;
+/// First word in a little-endian response packet.
+#[doc = include_str!("python_links/wire/RESPONSE_MAGIC.md")]
+pub const RESPONSE_MAGIC: u32 = 0x43555153;
+
+/// Read the correlation fields needed to answer a malformed request.
+pub(crate) fn request_correlation(slot: &[u8]) -> Option<(u32, u64)> {
+    let header = slot.get(..HEADER_BYTES)?;
+    let id = u32::from_le_bytes(header[12..16].try_into().ok()?);
+    let timestamp = u64::from_le_bytes(header[16..24].try_into().ok()?);
+    Some((id, timestamp))
+}
 
 /// Compute the dispatch key of a compiled classical function name.
 #[doc = include_str!("python_links/wire/dispatch_key.md")]
@@ -28,7 +44,9 @@ pub fn dispatch_key(name: &str) -> Result<u32, Error> {
 /// Which fields of the function signature a payload carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Part {
+    /// Fields in a request's argument payload.
     Arguments,
+    /// Fields in a response's result payload.
     Results,
 }
 
@@ -41,43 +59,80 @@ impl Part {
     }
 }
 
-/// Scalar storage of one wire field, also used for arrays and bit strings.
+/// Type of the host-side elements used to pack or unpack a wire field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scalar {
+    /// Unsigned 8-bit elements, also used as one byte per bit for packed fields.
     U8,
+    /// Signed 32-bit integer elements.
     I32,
+    /// Signed 64-bit integer elements.
     I64,
+    /// 32-bit floating-point elements.
     F32,
+    /// 64-bit floating-point elements.
     F64,
 }
 
 /// Borrowed values for encoding. Bit fields use one byte per bit.
 #[derive(Clone, Copy, Debug)]
 pub enum Field<'a> {
+    /// Bytes, or one byte per bit for a bit-packed field.
     U8(&'a [u8]),
+    /// Signed 32-bit integer elements.
     I32(&'a [i32]),
+    /// Signed 64-bit integer elements.
     I64(&'a [i64]),
+    /// 32-bit floating-point elements.
     F32(&'a [f32]),
+    /// 64-bit floating-point elements.
     F64(&'a [f64]),
 }
 
 /// Owned values read from an encoded payload.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// Bytes, with bit-packed values expanded to one byte per bit.
     U8(Vec<u8>),
+    /// Signed 32-bit integer elements.
     I32(Vec<i32>),
+    /// Signed 64-bit integer elements.
     I64(Vec<i64>),
+    /// 32-bit floating-point elements.
     F32(Vec<f32>),
+    /// 64-bit floating-point elements.
     F64(Vec<f64>),
 }
 
 /// The native type and bounds of one field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldType {
+    /// Native wire type ID, which distinguishes scalar, array, and packed types.
     pub type_id: u8,
+    /// Type of the host-side elements accepted or returned by this schema.
     pub scalar: Scalar,
+    /// Encoded payload bytes occupied by this field, after bit packing.
     pub size_bytes: u32,
+    /// Element count passed to pack or unpack, counting each bit individually.
     pub num_elements: u32,
+}
+
+pub(crate) fn answer_length_message(
+    function: &str,
+    result: usize,
+    field: FieldType,
+    actual: usize,
+) -> String {
+    let unit = match (u32::from(field.type_id) == sys::CQP_WIRE_BIT_PACKED, actual) {
+        (true, 1) => "bit",
+        (true, _) => "bits",
+        (false, 1) => "element",
+        (false, _) => "elements",
+    };
+    format!(
+        "{function} returned {actual} {unit} for result {result}. Its declared length is {}",
+        field.num_elements
+    )
 }
 
 impl Field<'_> {
@@ -220,11 +275,48 @@ impl Schema {
         })
     }
 
+    /// Build the wire schema directly from a resolved classical declaration.
+    pub fn for_function(function: &ClassicalFunction) -> Result<Self, Error> {
+        fn descriptors(fields: &[ClassicalType]) -> Vec<String> {
+            fields
+                .iter()
+                .copied()
+                .map(ClassicalType::descriptor)
+                .collect()
+        }
+        let arguments = descriptors(&function.args);
+        let results = descriptors(&function.results);
+        Self::new(
+            &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
+            &results.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+
+    /// Return the selected argument or result field types in signature order.
     pub fn fields(&self, part: Part) -> &[FieldType] {
         match part {
             Part::Arguments => &self.arguments,
             Part::Results => &self.results,
         }
+    }
+
+    pub(crate) fn answer_length_mismatch(
+        &self,
+        function: &str,
+        values: &[Value],
+    ) -> Option<String> {
+        if values.len() != self.results.len() {
+            return None;
+        }
+        values
+            .iter()
+            .zip(&self.results)
+            .enumerate()
+            .find_map(|(index, (value, field))| {
+                let (scalar, raw) = value.as_field().raw();
+                (scalar == field.scalar && raw.count != field.num_elements as usize)
+                    .then(|| answer_length_message(function, index + 1, *field, raw.count))
+            })
     }
 
     /// Encode fields using the native wire layout and bit packing.
@@ -298,21 +390,107 @@ impl Schema {
     }
 }
 
+/// Reusable packet encoder and decoder for a declared classical function.
+#[derive(Clone, Debug)]
+pub struct FunctionCodec {
+    schema: Schema,
+    dispatch_key: u32,
+}
+
+impl FunctionCodec {
+    /// Snapshot the function's resolved wire signature and dispatch key.
+    pub fn new(function: &ClassicalFunction) -> Result<Self, Error> {
+        Ok(Self {
+            schema: Schema::for_function(function)?,
+            dispatch_key: function.dispatch_key()?,
+        })
+    }
+
+    /// Encode typed arguments. An omitted key uses the function's declared key.
+    pub fn encode_request(
+        &self,
+        args: &[Field<'_>],
+        request_id: u32,
+        timestamp: u64,
+        dispatch_key: Option<u32>,
+    ) -> Result<Vec<u8>, Error> {
+        let payload = self.schema.pack(Part::Arguments, args)?;
+        Request {
+            dispatch_key: dispatch_key.unwrap_or(self.dispatch_key),
+            request_id,
+            timestamp,
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// Validate the key and decode the request header and its typed arguments.
+    pub fn decode_request<'slot>(
+        &self,
+        slot: &'slot [u8],
+        dispatch_key: Option<u32>,
+    ) -> Result<(Request<'slot>, Vec<Value>), Error> {
+        let request = Request::decode(slot, Some(dispatch_key.unwrap_or(self.dispatch_key)))?;
+        let args = self.schema.unpack(Part::Arguments, request.payload)?;
+        Ok((request, args))
+    }
+
+    /// Encode the function's typed results with the given response status.
+    pub fn encode_answer(
+        &self,
+        answer: &[Field<'_>],
+        request_id: u32,
+        timestamp: u64,
+        status: i32,
+    ) -> Result<Vec<u8>, Error> {
+        let payload = self.schema.pack(Part::Results, answer)?;
+        Response {
+            status,
+            request_id,
+            timestamp,
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// Decode a response header, returning typed results for a successful answer.
+    pub fn decode_answer<'slot>(
+        &self,
+        slot: &'slot [u8],
+    ) -> Result<(Response<'slot>, Option<Vec<Value>>), Error> {
+        let response = Response::decode(slot)?;
+        let values = if response.status == 0 && !self.schema.fields(Part::Results).is_empty() {
+            Some(self.schema.unpack(Part::Results, response.payload)?)
+        } else {
+            None
+        };
+        Ok((response, values))
+    }
+}
+
 /// A request header and its already packed payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request<'a> {
+    /// Dispatch key identifying the classical function.
     pub dispatch_key: u32,
+    /// Request identifier used to correlate the response.
     pub request_id: u32,
+    /// Timestamp carried in the request header.
     pub timestamp: u64,
+    /// Encoded argument payload following the header.
     pub payload: &'a [u8],
 }
 
 /// A response header and its already packed payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Response<'a> {
+    /// Handler status code, with zero indicating success.
     pub status: i32,
+    /// Identifier of the request this response answers.
     pub request_id: u32,
+    /// Timestamp carried in the response header.
     pub timestamp: u64,
+    /// Encoded result payload following the header, when present.
     pub payload: &'a [u8],
 }
 

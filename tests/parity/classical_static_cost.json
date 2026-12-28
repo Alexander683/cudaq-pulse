@@ -1,0 +1,107 @@
+{
+  "bounded_branch": {
+    "iteration_count": 3,
+    "local_count": 2,
+    "loop_count": 1,
+    "ops": {
+      "add": 6,
+      "branch": 6,
+      "compare": 3,
+      "convert": 0,
+      "div": 0,
+      "exp": 0,
+      "load": 0,
+      "log": 0,
+      "mul": 3,
+      "popcount": 0,
+      "sqrt": 0,
+      "trig": 0
+    },
+    "size": 7,
+    "unrolled_size": 15,
+    "uses": [
+      "add",
+      "branch",
+      "compare",
+      "loop",
+      "mul"
+    ]
+  },
+  "equal_branches": {
+    "iteration_count": 0,
+    "local_count": 0,
+    "loop_count": 0,
+    "ops": {
+      "add": 1,
+      "branch": 1,
+      "compare": 1,
+      "convert": 0,
+      "div": 0,
+      "exp": 0,
+      "load": 0,
+      "log": 0,
+      "mul": 0,
+      "popcount": 0,
+      "sqrt": 0,
+      "trig": 0
+    },
+    "size": 4,
+    "unrolled_size": 4,
+    "uses": [
+      "add",
+      "branch",
+      "compare",
+      "mul"
+    ]
+  },
+  "nested_ranges": {
+    "iteration_count": 8,
+    "local_count": 3,
+    "loop_count": 2,
+    "ops": {
+      "add": 20,
+      "branch": 8,
+      "compare": 0,
+      "convert": 0,
+      "div": 0,
+      "exp": 0,
+      "load": 0,
+      "log": 0,
+      "mul": 0,
+      "popcount": 0,
+      "sqrt": 0,
+      "trig": 0
+    },
+    "size": 6,
+    "unrolled_size": 12,
+    "uses": [
+      "add",
+      "loop"
+    ]
+  },
+  "straight": {
+    "iteration_count": 0,
+    "local_count": 1,
+    "loop_count": 0,
+    "ops": {
+      "add": 1,
+      "branch": 0,
+      "compare": 0,
+      "convert": 0,
+      "div": 0,
+      "exp": 0,
+      "load": 0,
+      "log": 0,
+      "mul": 1,
+      "popcount": 0,
+      "sqrt": 0,
+      "trig": 0
+    },
+    "size": 2,
+    "unrolled_size": 2,
+    "uses": [
+      "add",
+      "mul"
+    ]
+  }
+}

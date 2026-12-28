@@ -63,6 +63,12 @@
     1.1918077262106672,
     0.001438997472430856
   ],
+  "postselection": {
+    "acceptance": 0.50225,
+    "iq_retained": false,
+    "records_retained": false,
+    "true_records_retained": false
+  },
   "shots": 4000,
   "variance": [
     0.5062055976260967,
