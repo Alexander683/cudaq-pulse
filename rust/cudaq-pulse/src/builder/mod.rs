@@ -1260,9 +1260,10 @@ impl<'a> KernelBuilder<'a> {
     fn reserve(&mut self, count: usize) -> BuildResult<i64> {
         self.ready()?;
         let first = self.next_id;
-        self.next_id = first
-            .checked_add(word(count)?)
-            .ok_or(BuildError::ValueOverflow)?;
+        let Some(next_id) = first.checked_add(word(count)?) else {
+            return Err(BuildError::ValueOverflow);
+        };
+        self.next_id = next_id;
         Ok(first)
     }
 
