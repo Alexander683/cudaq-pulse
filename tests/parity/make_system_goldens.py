@@ -83,9 +83,21 @@ def bound_backend_system_data():
 
 def measurement_circuit_data():
     calibration = Calibration.load("transmon_surface17")
+    pair = calibration.pair("X2-D4", level_count=4)
     auxiliary_hz = calibration.circuit("X2").f01_hz(0.1)
     data_hz = calibration.circuit("D4").f01_hz(0.15)
     return {
+        "configuration": {
+            "name": calibration.name,
+            "measurement_run": calibration.measurement_run,
+            "quantum_system": calibration.quantum_system,
+            "flux_qudits": calibration.flux_qudits,
+            "pairs": calibration.pairs,
+            "circuit": [pair.a.label, pair.a.ec_hz, pair.a.ej_max_hz, pair.a.asymmetry],
+            "pair": [pair.a.label, pair.b.label, pair.g_c_hz, pair.level_count],
+            "idle_flux": [calibration.idle_flux(name) for name in ("D4", "X2")],
+            "default_pair_level_count": calibration.pair("X2-D4").level_count,
+        },
         "auxiliary_hz": auxiliary_hz,
         "data_hz": data_hz,
         "exchange_hz": calibration.exchange_hz("X2-D4", auxiliary_hz, data_hz),
