@@ -1233,8 +1233,7 @@ pub fn compile(
         kernel.max_duration_cycles,
         &kernel.used_links,
     )?;
-    let ffi = ffi_started.elapsed();
-    let passes_started = Instant::now();
+    let ffi_finished = Instant::now();
     if !kernel.broadcast_drive_lines.is_empty() {
         let lines: Vec<_> = kernel
             .broadcast_drive_lines
@@ -1311,18 +1310,17 @@ pub fn compile(
         };
         prepare_for_schedule(&module, passes, kernel.has_rolled_classical_calls)?
     };
-    let passes_duration = passes_started.elapsed();
+    let passes_finished = Instant::now();
     let scheduling = if specialize {
         Duration::ZERO
     } else {
-        let started = Instant::now();
         place_and_check(
             &module,
             &schedule,
             options.check_program_limits,
             controller_limits.as_ref(),
         )?;
-        started.elapsed()
+        passes_finished.elapsed()
     };
     let metrics = CompileMetrics {
         op_count: kernel.op_count,
@@ -1344,8 +1342,8 @@ pub fn compile(
             ScheduleProperties {
                 timings: CompileTimings {
                     trace: kernel.trace_duration,
-                    ffi,
-                    passes: passes_duration,
+                    ffi: ffi_finished.duration_since(ffi_started),
+                    passes: passes_finished.duration_since(ffi_finished),
                     schedule: scheduling,
                 },
                 uses_float_duration: kernel.uses_float_duration,
