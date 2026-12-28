@@ -231,13 +231,14 @@ impl Scheduled {
         let attempt = find_programs(&self, program, limit.least, check);
         match attempt {
             Ok((starts, pieces, gap)) => Ok(self.with_program_split(starts, pieces, gap)),
-            Err(error) => {
+            Err(Error::InvalidShotTiming(reason)) => {
                 let mut violations = limit.violations;
                 violations.push(format!(
-                    "the program is not split into programs that fit: {error}"
+                    "the program is not split into programs that fit: {reason}"
                 ));
                 Err(Error::ControllerLimit { violations })
             }
+            Err(error) => Err(error),
         }
     }
 }
