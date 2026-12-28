@@ -34,6 +34,82 @@ static void *read_modules(void *data) {
   return NULL;
 }
 
+struct compile_gate {
+  pthread_mutex_t mutex;
+  pthread_cond_t condition;
+  unsigned ready;
+};
+
+struct compile_worker {
+  struct compile_gate *gate;
+  int64_t cycles;
+};
+
+static void *build_and_schedule(void *data) {
+  const struct compile_worker *worker = data;
+  cqp_context context = NULL;
+  assert(cqp_context_acquire(&context) == CQP_OK);
+
+  // Both leases exist before either worker can enter the compiler.
+  struct compile_gate *gate = worker->gate;
+  assert(pthread_mutex_lock(&gate->mutex) == 0);
+  ++gate->ready;
+  assert(pthread_cond_broadcast(&gate->condition) == 0);
+  while (gate->ready < 2)
+    assert(pthread_cond_wait(&gate->condition, &gate->mutex) == 0);
+  assert(pthread_mutex_unlock(&gate->mutex) == 0);
+
+  const double frequency = 5.0e9;
+  const cqp_build_inputs inputs = {.size = sizeof(inputs),
+                                   .schema_major = CQP_PACKED_SCHEMA_MAJOR,
+                                   .schema_minor = CQP_PACKED_SCHEMA_MINOR,
+                                   .clock_ghz = 2.0,
+                                   .qudit_count = 1,
+                                   .qubit_freqs = &frequency,
+                                   .qubit_freq_count = 1};
+  const cqp_schedule_options schedule = {.size = sizeof(schedule),
+                                         .policy = "asap",
+                                         .max_drives = 4,
+                                         .max_readouts = 2};
+  const int64_t words[] = {
+      // Allocate qudit 0's drive line and tone.
+      (3 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_ALLOC_DRIVE,
+      0, 1, 2,
+      // Record a square with the worker's duration and amplitude 0.5.
+      (4 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_WF_SQUARE,
+      3, worker->cycles, INT64_C(0x3fe0000000000000), 0,
+      // Drive the square on the allocated line and tone.
+      (7 << CQP_PACKED_PAYLOAD_LEN_SHIFT) | CQP_OP_DRIVE,
+      1, 3, 2, 4, 5, CQP_PACKED_UNSCHEDULED, CQP_PACKED_UNSCHEDULED};
+  for (int i = 0; i < 8; ++i) {
+    cqp_module module = NULL;
+    assert(cqp_module_build_packed(context, words,
+                                   sizeof(words) / sizeof(*words), &inputs,
+                                   &module) == CQP_OK);
+    assert(cqp_module_schedule(module, &schedule) == CQP_OK);
+    int64_t duration = -1;
+    assert(cqp_module_duration_cycles(module, &duration) == CQP_OK);
+    assert(duration == worker->cycles);
+    cqp_module_free(module);
+  }
+  cqp_context_release(context);
+  return NULL;
+}
+
+static void check_concurrent_builds(void) {
+  struct compile_gate gate = {PTHREAD_MUTEX_INITIALIZER,
+                              PTHREAD_COND_INITIALIZER, 0};
+  struct compile_worker left = {&gate, 32};
+  struct compile_worker right = {&gate, 64};
+  pthread_t threads[2];
+  assert(pthread_create(&threads[0], NULL, build_and_schedule, &left) == 0);
+  assert(pthread_create(&threads[1], NULL, build_and_schedule, &right) == 0);
+  assert(pthread_join(threads[0], NULL) == 0);
+  assert(pthread_join(threads[1], NULL) == 0);
+  assert(pthread_cond_destroy(&gate.condition) == 0);
+  assert(pthread_mutex_destroy(&gate.mutex) == 0);
+}
+
 static void check_modules(void) {
   cqp_context context = NULL;
   cqp_module first = NULL, second = NULL, loaded = NULL;
@@ -682,6 +758,7 @@ static void check_wire(void) {
 
 int main(void) {
   check_modules();
+  check_concurrent_builds();
   check_simulation_stops();
   check_unclocked_alignment();
   check_outcome_forwarding();
