@@ -314,6 +314,15 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     assert_eq!(compiled.metrics().parameter_count, 1);
     assert_eq!(compiled.parameters()[0].name.as_ref(), "amplitude");
     assert!(!compiled.mlir().unwrap().is_empty());
+    assert_eq!(
+        compiled.mlir_at(IrLevel::Pulse).unwrap(),
+        compiled.mlir().unwrap()
+    );
+    for level in [IrLevel::Qop, IrLevel::Cudm, IrLevel::Llvm] {
+        let error = compiled.mlir_at(level).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert!(error.to_string().contains("float parameters"), "{error}");
+    }
     assert!(matches!(
         compiled.lower(&[]),
         Err(CompileError::ArgumentCount { .. })
@@ -343,6 +352,45 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
     assert!(matches!(&events.root_events()[0].kind, EventKind::Timed {
         kind, qudit: Some(0), duration_cycles: Some(80), ..
     } if kind == "drive"));
+}
+
+#[test]
+fn default_passes_and_compiled_ir_levels_match_the_lowered_program() {
+    use cudaq_pulse::DEFAULT_PASSES;
+
+    #[kernel]
+    fn one_drive() {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, square(32, 0.15)?)?;
+    }
+
+    let pass_names = DEFAULT_PASSES
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pass_names,
+        [
+            "verify",
+            "fold_constants",
+            "remove_unused",
+            "fold_phases",
+            "fuse_pulses"
+        ]
+    );
+    assert_eq!(CompileOptions::default().passes, DEFAULT_PASSES);
+
+    let target = Target::from_json(TARGET).unwrap();
+    let compiled = compile(&one_drive(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let call = compiled.lower(&[]).unwrap();
+    for level in [IrLevel::Pulse, IrLevel::Qop, IrLevel::Cudm, IrLevel::Llvm] {
+        assert_eq!(
+            compiled.mlir_at(level).unwrap(),
+            call.mlir(level).unwrap(),
+            "{level}"
+        );
+    }
 }
 
 #[test]
