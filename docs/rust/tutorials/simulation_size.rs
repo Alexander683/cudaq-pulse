@@ -737,8 +737,8 @@ fn atoms(reference: &Atoms) -> Result {
 
     // [docs:atom_gpu_refusal]
     docs_snippets::region("atom_gpu_refusal"); // docs:hide
-    let error = check.check_gpu_support().unwrap_err();
-    println!("{error}");
+    let error = check.check_gpu_support().unwrap_err().to_string();
+    println!("{}", error.split(';').next().unwrap_or(&error));
     // [/docs:atom_gpu_refusal]
 
     // [docs:atom_vector]
