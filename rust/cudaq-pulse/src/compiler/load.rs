@@ -143,7 +143,7 @@ fn load_program(
         ));
     }
     if carriers.iter().collect::<BTreeSet<_>>().len() != carriers.len() {
-        return Err(Error::InvalidLoadInput("each carrier must be distinct"));
+        return Err(Error::DuplicateLoadCarrier);
     }
     if carriers
         .iter()
@@ -177,8 +177,8 @@ fn load_program(
         random_indices,
         Vec::new(),
         ProgramQudits::Allocated(Arc::from(carriers)),
-        false,
-        false,
+        super::ScheduleProperties::default(),
+        None,
         None,
     );
     let controller_limits = TargetControllerLimits::for_target(target).map(Box::new);
@@ -291,7 +291,7 @@ fn load_entry(
         )
     } else {
         let concrete = if arguments.is_empty() {
-            loaded.place_qudits(carriers, drive, readout)?
+            loaded.place_qudits_owned(carriers, drive, readout)?
         } else {
             loaded.specialize_placed(&floats, &[], carriers, drive, readout)?
         };
@@ -306,11 +306,12 @@ fn load_entry(
         controller_limits,
     )?;
     let metrics = CompileMetrics {
-        op_count: module.events(-1)?.root_operation_count(),
+        op_count: module.root_operation_count()?,
         parameter_count: floats.len(),
     };
     Ok((
         Scheduled {
+            pair_controls: None,
             module: Arc::new(module),
             callback_source: None,
             carriers: None,
@@ -530,6 +531,12 @@ impl LoadedRequest {
 #[derive(Clone, Copy, Debug)]
 pub struct GenericSchedule<'a> {
     program: &'a Scheduled,
+}
+
+impl std::fmt::Display for GenericSchedule<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.program.write_display(f, &self.parameters())
+    }
 }
 
 impl GenericSchedule<'_> {
@@ -874,7 +881,7 @@ impl Scheduled {
                     source.controller_limits.as_deref(),
                 )?;
                 let mut rebound = self.clone();
-                rebound.metrics.op_count = concrete.events(-1)?.root_operation_count();
+                rebound.metrics.op_count = concrete.root_operation_count()?;
                 rebound.module = Arc::new(concrete);
                 rebound.loaded = Some(Arc::new(updated));
                 return rebound.apply_instruction_limits();

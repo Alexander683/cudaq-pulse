@@ -32,6 +32,9 @@ fn assert_diagnostic(case: &str, kind: ErrorKind, code: Option<ErrorCode>, messa
     if let Some(expected) = expected["message"].as_str() {
         assert!(message.contains(expected), "{case}: {message:?}");
     }
+    if let Some(expected) = expected["exact_message"].as_str() {
+        assert_eq!(message, expected, "{case}");
+    }
 }
 
 #[test]
@@ -61,6 +64,14 @@ fn load_diagnostic_kinds_and_codes_match_python() {
     let target = Target::from_json(TARGET).unwrap();
     let options = LoadOptions::new("round", target.clock_ghz(), 2);
     let duplicate = load(TIMED.as_bytes(), &target, &[0, 0], &options).unwrap_err();
+    let oracle: Value = serde_json::from_str(ORACLE).unwrap();
+    assert_eq!(
+        duplicate.problems().count(),
+        oracle["load_duplicate_carrier"]["problems"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
     assert_diagnostic(
         "load_duplicate_carrier",
         duplicate.kind(),
@@ -86,7 +97,10 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         .unwrap();
     assert_eq!(raw.kind(), ErrorKind::InvalidValue);
     assert_eq!(raw.error_code(), Some(ErrorCode::WrongArgument));
-    assert_eq!(missing.to_string(), raw.to_string());
+    assert_eq!(
+        raw.message.as_deref(),
+        oracle["load_missing_entry"]["exact_message"].as_str()
+    );
 
     let overlapping = TIMED
         .replace("start_cycles = 16 : i64", "start_cycles = 0 : i64")

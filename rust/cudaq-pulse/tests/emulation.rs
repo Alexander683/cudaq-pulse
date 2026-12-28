@@ -13,8 +13,8 @@ use cudaq_pulse::{
     CompileOptions, Error, ErrorKind, IrLevel, LatencyMode, NS, Scheduled, Target,
     classical::emulation::{
         CallTrace, Channel, ChannelReply, EmulationOptions, EmulationRandom, EmulationResult,
-        InProcess, LinkSelector, NumpyEmulationRandom, ServiceTime, Transport, emulate,
-        emulate_with,
+        InProcess, LinkSelector, NumpyEmulationRandom, RealtimeChannel, ServiceTime, Transport,
+        device_call_text, emulate, emulate_with,
     },
     classical::qec::DecoderEndpoint,
     compile,
@@ -197,6 +197,31 @@ fn bounded_wait(reference: &Oracle) -> Scheduled {
         .unwrap()
         .lower(&[])
         .unwrap()
+}
+
+#[test]
+fn unsupported_realtime_and_device_call_interoperation_matches_python() {
+    let scheduled = decoded_feed_forward(&oracle().decoder);
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    let expected = &expected["emulation_interoperation"];
+    for (name, error) in [
+        (
+            "realtime_channel",
+            RealtimeChannel::new("libcudaq-realtime.so").unwrap_err(),
+        ),
+        (
+            "device_call_text",
+            device_call_text(&scheduled).unwrap_err(),
+        ),
+    ] {
+        assert_eq!(expected[name]["kind"], "UnsupportedError");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.error_code(), None);
+        assert_eq!(error.to_string(), expected[name]["exact_message"]);
+    }
 }
 
 fn check(
@@ -575,6 +600,110 @@ fn blocking_replies_and_discarded_answers_match_python() {
     }
 }
 
+struct StubReply {
+    status: i32,
+    response_id: Option<u32>,
+}
+
+impl Channel for StubReply {
+    fn call(
+        &mut self,
+        function: &ManifestFunction,
+        schema: &Schema,
+        request: &[u8],
+        _history: &[CallTrace],
+    ) -> Result<ChannelReply, Error> {
+        let packet = Request::decode(request, Some(function.dispatch_key))?;
+        let payload = if self.status == 0 {
+            schema.pack(Part::Results, &[Field::U8(&[1])])?
+        } else {
+            Vec::new()
+        };
+        Ok(ChannelReply {
+            bytes: Response {
+                status: self.status,
+                request_id: self.response_id.unwrap_or(packet.request_id),
+                timestamp: packet.timestamp,
+                payload: &payload,
+            }
+            .encode()?,
+            service_ns: 0.0,
+        })
+    }
+}
+
+fn diagnostic_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap()
+}
+
+fn assert_execution_metadata(error: &Error, expected: &serde_json::Value) {
+    assert_eq!(error.kind(), ErrorKind::Execution);
+    assert!(error.error_code().is_none() && expected["code"].is_null());
+    assert!(error.location().is_none() && expected["location"].is_null());
+    let problems: Vec<_> = error
+        .problems()
+        .map(|problem| serde_json::json!({"message": problem.message, "fix": problem.fix}))
+        .collect();
+    assert_eq!(serde_json::json!(problems), expected["problems"]);
+}
+
+#[test]
+fn failed_host_response_diagnostic_matches_python() {
+    let fixture = diagnostic_fixture();
+    let program = decoded_feed_forward(&oracle().decoder);
+    for case in fixture["emulation_host_failures"].as_array().unwrap() {
+        assert_eq!(case["kind"], "ExecutionError");
+        let status = i32::try_from(case["status"].as_i64().unwrap()).unwrap();
+        let error = emulate_with(
+            &program,
+            &EmulationOptions::default(),
+            &mut StubReply {
+                status,
+                response_id: None,
+            },
+            &mut NumpyEmulationRandom::from_seed(1),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::ClassicalHostFailure { .. }));
+        assert_execution_metadata(&error, case);
+        assert_eq!(error.to_string(), case["exact_message"]);
+    }
+}
+
+#[test]
+fn repeated_host_response_diagnostic_matches_python() {
+    let fixture = diagnostic_fixture();
+    let case = &fixture["emulation_response_mismatch"];
+    assert_eq!(case["kind"], "ExecutionError");
+    let program = decoded_feed_forward(&oracle().decoder);
+    let error = emulate_with(
+        &program,
+        &EmulationOptions {
+            shots_count: 2,
+            ..EmulationOptions::default()
+        },
+        &mut StubReply {
+            status: 0,
+            response_id: Some(0),
+        },
+        &mut NumpyEmulationRandom::from_seed(1),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::ClassicalResponseMismatch {
+            request_id: 1,
+            response_id: 0,
+            ..
+        }
+    ));
+    assert_execution_metadata(&error, case);
+    assert_eq!(error.to_string(), case["exact_message"]);
+}
+
 #[test]
 fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
     let target = Target::from_json(oracle().wait.target.to_string()).unwrap();
@@ -620,8 +749,21 @@ fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
             assert!(!call.in_time);
         } else {
             let error = result.unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Execution);
-            assert!(error.to_string().contains("NOT_READY and has no timeout"));
+            assert!(matches!(
+                error,
+                Error::DecoderNotReadyWithoutTimeout { request_id: 0, .. }
+            ));
+            let fixture = diagnostic_fixture();
+            let case = &fixture["emulation_decoder_without_timeout"];
+            assert_eq!(case["kind"], "ExecutionError");
+            assert_execution_metadata(&error, case);
+            assert_eq!(
+                error.to_string(),
+                case["message_template"]
+                    .as_str()
+                    .unwrap()
+                    .replace("{request_id}", "0"),
+            );
         }
     }
 }

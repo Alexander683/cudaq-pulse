@@ -7,7 +7,9 @@
 
 use std::{
     collections::BTreeMap,
+    convert::Infallible,
     fmt,
+    path::Path,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,13 +23,40 @@ use crate::{
     wire::{Part, Request, Response, Schema, Value},
 };
 
+mod display;
 mod numpy;
 mod udp;
 
 pub use numpy::NumpyEmulationRandom;
 pub use udp::{UdpChannel, UdpHandler, UdpServer, serve_udp};
 
-const NOT_READY: i32 = 4;
+pub(crate) const NOT_READY: i32 = 4;
+
+/// Channel for the CUDA-Q Realtime host-library interoperation entry point.
+#[derive(Debug)]
+#[doc = include_str!("../python_links/classical/emulation/RealtimeChannel.md")]
+pub struct RealtimeChannel {
+    _unavailable: Infallible,
+}
+
+impl RealtimeChannel {
+    /// Report that this interoperation is unavailable. Use [`InProcess`] or [`UdpChannel`].
+    pub fn new(_library: impl AsRef<Path>) -> Result<Self, Error> {
+        Err(Error::UnsupportedFeature(concat!(
+            "a channel through the CUDA-Q Realtime host library is not available yet; ",
+            "emulate with InProcess (wire.native handlers run compiled code) or UdpChannel"
+        )))
+    }
+}
+
+/// Report that exporting CUDA-Q device calls is unavailable. Use the emulator export instead.
+#[doc = include_str!("../python_links/classical/emulation/device_call_text.md")]
+pub fn device_call_text(_program: &Scheduled) -> Result<String, Error> {
+    Err(Error::UnsupportedFeature(concat!(
+        "exporting calls as CUDA-Q cc.device_call operations is not available yet; ",
+        "use ScheduledKernel.export_to_emulator(), whose manifest lists every call"
+    )))
+}
 
 /// The delay for one direction of a classical link.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -232,6 +261,7 @@ impl EmulationResult {
     }
 
     /// Calls made by all shots per second of wall-clock time.
+    #[doc = include_str!("../python_links/classical/emulation/EmulationResult/calls_per_second.md")]
     pub fn calls_per_second(&self) -> f64 {
         if self.wall_s > 0.0 {
             self.calls.iter().map(Vec::len).sum::<usize>() as f64 / self.wall_s
@@ -251,6 +281,7 @@ pub struct ChannelReply {
 }
 
 /// Exchange wire requests and answers with a classical service.
+#[doc = include_str!("../python_links/classical/emulation/Channel.md")]
 pub trait Channel {
     /// Send the encoded request described by `function` and `schema` and return its response.
     ///
@@ -297,6 +328,10 @@ impl<'a> InProcess<'a> {
         }
         Ok(Self { handlers: by_name })
     }
+
+    /// Close the channel. Local handlers remain callable because they run in this process.
+    #[doc = include_str!("../python_links/classical/emulation/InProcess/close.md")]
+    pub fn close(&mut self) {}
 }
 
 impl Channel for InProcess<'_> {
@@ -639,20 +674,22 @@ impl Run<'_, '_> {
         let reply = self.channel.call(function, &schema, &request, traces)?;
         let response = Response::decode(&reply.bytes)?;
         if response.request_id != self.request_id {
-            return Err(Error::ClassicalExecution(format!(
-                "{:?} sent request {} and got the answer to request {}",
-                call.function, self.request_id, response.request_id
-            )));
+            return Err(Error::ClassicalResponseMismatch {
+                function: call.function,
+                request_id: self.request_id,
+                response_id: response.request_id,
+            });
         }
         let ready = response.status == 0;
         if !ready
             && (response.status != NOT_READY
                 || !super::qec::is_decoder_dispatch_key(function.dispatch_key))
         {
-            return Err(Error::ClassicalExecution(format!(
-                "{:?} answered request {} with status {}",
-                call.function, response.request_id, response.status
-            )));
+            return Err(Error::ClassicalHostFailure {
+                function: call.function,
+                request_id: response.request_id,
+                status: response.status,
+            });
         }
         self.request_id = self
             .request_id
@@ -675,10 +712,10 @@ impl Run<'_, '_> {
         let waited = call.timing.taken_ns.is_some();
         let timeout = call.timing.timeout_ns.is_some();
         if waited && !ready && !timeout {
-            return Err(Error::ClassicalExecution(format!(
-                "decoder call {:?} answered request {} with NOT_READY and has no timeout",
-                call.function, response.request_id
-            )));
+            return Err(Error::DecoderNotReadyWithoutTimeout {
+                function: call.function,
+                request_id: response.request_id,
+            });
         }
         let answer = if ready {
             schema.unpack(Part::Results, response.payload)?
