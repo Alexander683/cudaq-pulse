@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use super::{
     BuildError, BuildResult, Duration, KernelBuilder, Line, LineKey, LineKind, LineState,
@@ -364,8 +367,9 @@ impl KernelBuilder<'_> {
     /// Carry each qudit to the site in the same position of `destinations`.
     ///
     /// An omitted duration uses the shortest move allowed by the target's rule.
-    /// Site assignments for automatic duration are tracked through straight-line
-    /// recording. Use explicit site moves in recorded branches and loops.
+    /// Site assignments are tracked through straight-line recording and counted
+    /// rounds that restore their starting sites. Use explicit site moves in
+    /// branches and counted loops with a runtime exit.
     #[track_caller]
     pub fn move_to(
         &mut self,
@@ -377,8 +381,7 @@ impl KernelBuilder<'_> {
         let LineKind::Move(index) = self.line_state(line.0)?.kind else {
             unreachable!("a move line has a move channel");
         };
-        if self.motion_depends_on_path || !self.branch_entries.is_empty() || !self.loops.is_empty()
-        {
+        if self.motion_depends_on_path || !self.branch_entries.is_empty() {
             return Err(BuildError::InvalidInput(
                 "automatic moves require sites known on one recorded path",
             ));
@@ -394,7 +397,10 @@ impl KernelBuilder<'_> {
             .ok_or(BuildError::InvalidInput(
                 "a move needs starting sites and a target motion rule",
             ))?;
-        let sites = self.motion_sites.as_ref().unwrap_or(&motion.initial_sites);
+        let sites = self
+            .motion_sites
+            .as_deref()
+            .unwrap_or(&motion.initial_sites);
         let mut moving = BTreeMap::new();
         let mut occupied = BTreeSet::new();
         let mut moves = Vec::with_capacity(qudits.len());
@@ -469,18 +475,23 @@ impl KernelBuilder<'_> {
             }
             .into());
         }
-        if let Some((_, Some(cycles))) = requested {
-            return self.move_qudits(line, &moves, cycles);
-        }
-        let cycles = (requested.map_or(required, |(ns, _)| ns) * self.clock_ghz - 1e-9)
-            .ceil()
-            .max(1.0);
-        if !cycles.is_finite() || cycles > MAX_CYCLES as f64 {
-            return Err(BuildError::InvalidInput(
-                "the move duration exceeds the cycle range",
-            ));
-        }
-        self.move_qudits(line, &moves, cycles as i64)
+        let cycles = match requested {
+            Some((_, Some(cycles))) => cycles,
+            _ => {
+                let cycles = (requested.map_or(required, |(ns, _)| ns) * self.clock_ghz - 1e-9)
+                    .ceil()
+                    .max(1.0);
+                if !cycles.is_finite() || cycles > MAX_CYCLES as f64 {
+                    return Err(BuildError::InvalidInput(
+                        "the move duration exceeds the cycle range",
+                    ));
+                }
+                cycles as i64
+            }
+        };
+        self.move_qudits(line, &moves, cycles)?;
+        self.checked_moves += 1;
+        Ok(())
     }
 
     /// Record a move with its source sites and duration already resolved.
@@ -523,11 +534,12 @@ impl KernelBuilder<'_> {
         self.op(packed::write_move, &payload, 0)?;
         self.set_line_id(line.0.index, result);
         if let Some(motion) = self.target.and_then(|target| target.motion.as_deref()) {
-            if self.branch_entries.is_empty() && self.loops.is_empty() {
+            self.recorded_moves += 1;
+            if self.branch_entries.is_empty() {
                 let sites = self
                     .motion_sites
-                    .get_or_insert_with(|| motion.initial_sites.clone());
-                sites.extend(
+                    .get_or_insert_with(|| Arc::new(motion.initial_sites.clone()));
+                Arc::make_mut(sites).extend(
                     moves
                         .iter()
                         .map(|movement| (movement.qudit.index, movement.destination)),

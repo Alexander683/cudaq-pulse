@@ -122,7 +122,8 @@ impl Target {
     fn motion_settings(&mut self) -> Result<&mut MotionSettings, TargetError> {
         if self.motion.is_none() {
             let positions: Vec<Vec<f64>> =
-                serde_json::from_value(self.data.document["sites"].clone())?;
+                serde_json::from_value(self.data.document["sites"].clone())
+                    .map_err(TargetError::Json)?;
             let dimensions = positions.first().map_or(0, Vec::len);
             if !matches!(dimensions, 2 | 3)
                 || positions

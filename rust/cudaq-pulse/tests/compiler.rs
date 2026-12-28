@@ -78,6 +78,31 @@ fn named_moves_resolve_sites_and_check_duration_rules() {
         moves,
         [(Some(0), Some(4), Some(14)), (Some(4), Some(0), Some(2))]
     );
+
+    #[kernel]
+    fn repeated_moves(returns_to_start: bool) -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut movers = get_move_line(Some("tweezers"))?;
+        repeat(0..1000, LoopMode::Recorded, {
+            move_to(&mut movers, &[atom], &[4], None)?;
+            if returns_to_start {
+                move_to(&mut movers, &[atom], &[0], None)?;
+            }
+        })?;
+        Ok(())
+    }
+    let repeated = repeated_moves(&target, true).unwrap();
+    let program = compile(&repeated, &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    assert_eq!(program.duration_cycles().unwrap(), 16_000);
+    assert!(matches!(
+        repeated_moves(&target, false),
+        Err(cudaq_pulse::BuildError::InvalidInput(
+            "a counted loop with checked moves must restore its starting sites and have no runtime exit"
+        ))
+    ));
 }
 
 #[test]
