@@ -5,6 +5,7 @@
 
 pub(crate) mod acquisition;
 mod coupling;
+mod description;
 pub(crate) mod file;
 mod function_cost;
 mod line_display;
@@ -24,6 +25,10 @@ use serde_json::Value;
 use crate::{ControllerLimits, Error, Scheduled, compiler::ConfiguredControllerLimitReport};
 
 pub use coupling::{CouplingLine, CouplingLineOptions};
+pub use description::{
+    ControllerDescription, ControllerDescriptionError, ControllerDescriptionProblem,
+    ControllerWiring, installed_descriptions, load_controller,
+};
 pub use function_cost::FunctionCost;
 pub(crate) use lines::readout_drive_field_default;
 pub use lines::{

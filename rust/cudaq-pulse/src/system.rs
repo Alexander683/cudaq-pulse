@@ -33,6 +33,7 @@ pub(crate) use dressing::{
     project_layout_frequencies,
 };
 pub(crate) use reader::pair_text;
+pub(crate) use reader::{CONTROLLER_FIELDS, normalize_controller_record};
 pub(crate) use target::controller_ratio;
 
 pub(crate) use cat::CatSimulation;
