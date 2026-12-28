@@ -1404,7 +1404,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.runtime.simulate.SimulationResult.returned" = { status = "done", rust = "cudaq_pulse::ReturnedSimulation::returned", rust_kind = "field", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::typed_returned_expectations_match_python" }
 "cudaq_pulse.runtime.simulate.SimulationResult.times_ns" = { status = "done", rust = "cudaq_pulse::SimulationResult::times_ns", test = "rust/cudaq-pulse/src/simulation/ensemble/display.rs::simulation_display_matches_python", rust_kind = "field", milestone = "M6" }
 "cudaq_pulse.runtime.simulate.SimulationResult.true_records" = { status = "done", rust = "cudaq_pulse::SimulationResult::true_records", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::active_reset_follows_either_readout_path; rust/cudaq-pulse/tests/simulation_ensemble.rs::postselection_matches_python_conditional_states_and_acceptance", rust_kind = "value", milestone = "M6" }
-"cudaq_pulse.runtime.simulate._DivergedError" = { status = "pending" }
+"cudaq_pulse.runtime.simulate._DivergedError" = { status = "done", rust = "cudaq_pulse::ErrorKind::Execution", rust_kind = "value", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::dense_cpu_divergence_matches_python" }
 "cudaq_pulse.runtime.simulate._ExpectationsHeldError" = { status = "pending" }
 "cudaq_pulse.runtime.simulate._UnbatchedError" = { status = "pending" }
 "cudaq_pulse.systems.UnknownQuantumSystemError.location" = { status = "done", rust = "cudaq_pulse::system::SystemError::location", test = "rust/cudaq-pulse/tests/system_data_diagnostics.rs::unknown_system_name_matches_python", rust_kind = "value" }

@@ -388,7 +388,13 @@
     ]
   },
   "cudaq_pulse.runtime.simulate._DivergedError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Execution",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::dense_cpu_divergence_matches_python"
+      }
+    ]
   },
   "cudaq_pulse.runtime.simulate._ExpectationsHeldError": {
     "status": "pending"
