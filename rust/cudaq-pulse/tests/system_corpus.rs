@@ -7,7 +7,7 @@ use cudaq_pulse::{
     BuildResult, CompileOptions, Target, compile,
     export::ExportOptions,
     kernel,
-    system::{MeasurementCalibration, ProblemKind, QuantumSystem},
+    system::{MeasurementCalibration, ProblemKind, QuantumSystem, Readout},
 };
 use serde_json::{Value, json};
 
@@ -748,11 +748,22 @@ fn neutral_atom_model_and_imaging_match_python() {
     let atom = system.qudit(0).unwrap();
     let imaging = atom.fluorescence_readout.unwrap();
     assert_eq!((imaging.error_1to0, imaging.error_0to1), (0.02, 0.01));
+    let component = atom.readout().unwrap();
+    assert_eq!(
+        component,
+        Readout::Fluorescence(atom.fluorescence_readout.as_ref().unwrap())
+    );
+    assert_eq!(component.frequency(), None);
+    assert_eq!(component.to_string(), imaging.to_string());
 
     source["qudits"][0]["readout"] = serde_json::json!({"kind": "fluorescence"});
     let defaulted = QuantumSystem::from_dict(&source).unwrap();
     let imaging = defaulted.qudit(0).unwrap().fluorescence_readout.unwrap();
     assert_eq!((imaging.error_1to0, imaging.error_0to1), (0.0, 0.0));
+
+    source["qudits"][0]["readout"] = Value::Null;
+    let without_readout = QuantumSystem::from_dict(&source).unwrap();
+    assert!(without_readout.qudit(0).unwrap().readout().is_none());
 }
 
 #[test]
