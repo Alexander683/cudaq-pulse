@@ -781,10 +781,10 @@ impl Scheduled {
 
     fn detail_with_line_metadata(&self) -> Result<crate::Detail, Error> {
         let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
-        Ok(self
-            .module
+        self.module
             .detail()?
-            .with_line_metadata(&options, self.fine_delays()))
+            .with_line_metadata(&options, self.fine_delays())
+            .with_broadcast_lines(self.module.allocated_lines()?)
     }
 
     fn detail_with_acquisition_timing(

@@ -50,6 +50,15 @@ def symbolic_snapshot(qudit):
     drive(line, gaussian(40, offset * 0.125, 8.0) + square(40, 0.05))
 
 
+@pulse.kernel
+def broadcast_snapshot(qudit):
+    spot = get_drive_line(qudit, line="spot")
+    beam = get_drive_line(line="beam")
+    drive(spot, square(12, 0.1))
+    sync(spot, beam)
+    drive(beam, square(20, 0.05))
+
+
 def display_cases(detail):
     return {
         "detail": repr(detail),
@@ -95,11 +104,38 @@ def fixture():
     )
     delayed_detail = repr(delayed.detail())
     assert repr(delayed.detail(controller=0)) == delayed_detail
+    broadcast_source = {
+        **source,
+        "qudits": [source["qudits"][0], {**source["qudits"][0], "index": 1}],
+        "control_system": {
+            "controllers": [
+                {
+                    "clock_ghz": 2.0,
+                    "drive_lines": [
+                        {"qudits": [0], "name": "spot"},
+                        {"qudits": [0, 1], "name": "beam", "broadcast": True},
+                    ],
+                    "readout_lines": [0, 1],
+                }
+            ]
+        },
+    }
+    broadcast_system = pulse.QuantumSystem.from_dict(broadcast_source)
+    broadcast = pulse.compile(
+        broadcast_snapshot, quantum_system=broadcast_system, schedule="asap"
+    ).lower(broadcast_system.qudits[0])
+    broadcast_detail = broadcast.detail()
+    assert repr(broadcast.detail(controller=0)) == repr(broadcast_detail)
     return {
         "system": source,
         **display_cases(concrete.detail()),
         "symbolic": display_cases(symbolic.detail()),
         "fine_delay": {"control_system": control, "detail": delayed_detail},
+        "broadcast": {
+            "system": broadcast_source,
+            "schedule_lines": [repr(line) for line in broadcast.lines],
+            **display_cases(broadcast_detail),
+        },
     }
 
 

@@ -456,7 +456,7 @@ CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
 CQP_API cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                                      cqp_event_table *out);
 /* Read allocation-order drive, readout, and coupling lines, including unused
- * lines. */
+ * lines and every carrier of a broadcast drive. */
 CQP_API cqp_status cqp_module_lines(cqp_module module,
                                     cqp_program_line_table *out);
 /* Count root event rows without allocating a table. Each timed row in a

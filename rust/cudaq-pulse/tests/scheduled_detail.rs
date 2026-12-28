@@ -115,6 +115,51 @@ fn check_display(detail: &Detail, expected: &Value) {
 }
 
 #[test]
+fn broadcast_schedule_lines_and_detail_display_match_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    #[kernel]
+    fn broadcast_snapshot() -> BuildResult<()> {
+        let mut spot = drive_line_named(&qudit(0)?, "spot")?;
+        let mut beam = broadcast_drive_line_named("beam")?;
+        drive(&mut spot, square(12, 0.1)?)?;
+        sync(&mut spot, &mut beam)?;
+        drive(&mut beam, square(20, 0.05)?)
+    }
+
+    let golden: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/detail_display.json")).unwrap();
+    let expected = &golden["broadcast"];
+    let target = QuantumSystem::from_dict(&expected["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+    let program = compile(&broadcast_snapshot(&target).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let schedule_lines = program
+        .lines()
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(json!(schedule_lines), expected["schedule_lines"]);
+    for detail in [
+        program.detail().unwrap(),
+        program.detail_for_controller(0).unwrap(),
+    ] {
+        assert_eq!(detail.broadcast_members(0), None);
+        assert_eq!(detail.broadcast_members(1), Some([0, 1].as_slice()));
+        check_display(&detail, expected);
+    }
+}
+
+#[test]
 fn a_quadrillion_rolled_waits_are_indexed_without_expansion() {
     #[kernel]
     fn waits() {

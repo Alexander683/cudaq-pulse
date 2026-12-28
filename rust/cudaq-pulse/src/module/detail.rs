@@ -6,10 +6,10 @@ use std::{collections::BTreeMap, mem, sync::Arc};
 use cudaq_pulse_sys as sys;
 use serde::Deserialize;
 
-use super::{Buffer, Module, TableStrings, check_status, controller_selector};
+use super::{AllocatedLine, Buffer, Module, TableStrings, check_status, controller_selector};
 use crate::{
     Error, LineRole,
-    export::{ExportOptions, Expression, Scalar, Waveform},
+    export::{ExportOptions, Expression, LineRole as ExportLineRole, Scalar, Waveform},
 };
 
 mod display;
@@ -35,6 +35,7 @@ pub struct Detail {
     selected_lines: Option<Arc<BTreeMap<usize, Option<f64>>>>,
     fine_delays: Option<BTreeMap<(LineRole, i64), f64>>,
     event_segments: Vec<i64>,
+    broadcast_lines: BTreeMap<usize, Vec<i64>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +58,12 @@ impl Detail {
             };
             Some((index, line, frequency))
         })
+    }
+
+    /// Physical carriers reached by a broadcast drive, in their native order.
+    /// The line argument is its index in the whole program.
+    pub fn broadcast_members(&self, line: usize) -> Option<&[i64]> {
+        self.broadcast_lines.get(&line).map(Vec::as_slice)
     }
 
     /// Look up a pulse envelope or a set of acquisition weights by index.
@@ -110,6 +117,41 @@ impl Detail {
                 .collect(),
         ));
         self
+    }
+
+    pub(crate) fn with_broadcast_lines(
+        mut self,
+        allocated: Vec<AllocatedLine>,
+    ) -> Result<Self, Error> {
+        if !allocated
+            .iter()
+            .any(|line| line.role == ExportLineRole::Drive && line.qudits.len() > 1)
+        {
+            return Ok(self);
+        }
+        let mut allocated = allocated
+            .into_iter()
+            .filter(|line| line.role != ExportLineRole::Coupling);
+        for (index, line) in self.lines.iter().enumerate() {
+            let role = match line.target_role() {
+                Some(LineRole::Drive) => ExportLineRole::Drive,
+                Some(LineRole::Readout) => ExportLineRole::Readout,
+                None => continue,
+            };
+            let row = allocated
+                .next()
+                .ok_or_else(|| invalid("missing allocated detail line"))?;
+            if row.role != role || optional_index(row.qudits[0]) != line.qudit {
+                return Err(invalid("allocated line does not match the detail line"));
+            }
+            if role == ExportLineRole::Drive && row.qudits.len() > 1 {
+                self.broadcast_lines.insert(index, row.qudits);
+            }
+        }
+        if allocated.next().is_some() {
+            return Err(invalid("extra allocated detail line"));
+        }
+        Ok(self)
     }
 
     pub(crate) fn select_controller(mut self, bytes: &[u8]) -> Result<Self, Error> {
@@ -991,5 +1033,6 @@ fn copy_detail(
         expressions,
         waveform_operands,
         event_segments,
+        broadcast_lines: BTreeMap::new(),
     })
 }

@@ -121,7 +121,7 @@ impl Scheduled {
             .module
             .allocated_lines()?
             .into_iter()
-            .map(|line| {
+            .map(|mut line| {
                 let role = role_name(line.role);
                 if line.role != LineRole::Coupling
                     && let Some((_, Some(output))) =
@@ -130,6 +130,9 @@ impl Scheduled {
                 {
                     return format!("{role} {name}");
                 }
+                if line.role == LineRole::Drive {
+                    line.qudits.truncate(1);
+                }
                 let carriers = line.qudits.iter().map(i64::to_string).collect::<Vec<_>>();
                 format!("{role} q{}", carriers.join("-q"))
             })
@@ -137,7 +140,12 @@ impl Scheduled {
     }
 }
 
-fn describe_line(target: &Target, index: usize, line: AllocatedLine) -> ScheduledLine {
+fn describe_line(target: &Target, index: usize, mut line: AllocatedLine) -> ScheduledLine {
+    // The scheduled line identifies a broadcast by its anchor. The output
+    // metadata names all of the controller's carriers on that output.
+    if line.role == LineRole::Drive {
+        line.qudits.truncate(1);
+    }
     let mut row = ScheduledLine {
         index,
         role: line.role,

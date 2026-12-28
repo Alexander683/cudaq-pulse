@@ -56,6 +56,7 @@ impl Display for Detail {
             .map(|(index, line, frequency)| LineDisplay {
                 index,
                 line,
+                broadcast: self.broadcast_members(index),
                 fine_delay: self.line_fine_delay(line),
                 frequency,
             })
@@ -81,6 +82,7 @@ impl Display for Detail {
 struct LineDisplay<'a> {
     index: usize,
     line: &'a DetailLine,
+    broadcast: Option<&'a [i64]>,
     fine_delay: Option<f64>,
     frequency: Option<f64>,
 }
@@ -96,6 +98,9 @@ impl Display for LineDisplay<'_> {
         )?;
         if let Some(slot) = self.line.slot {
             write!(f, ", 'slot': {slot}")?;
+        }
+        if let Some(members) = self.broadcast {
+            write!(f, ", 'qudits': {members:?}, 'broadcast': True")?;
         }
         if let Some(delay) = self.fine_delay {
             write!(f, ", 'fine_delay_ns': {}", PythonFloat(delay))?;
