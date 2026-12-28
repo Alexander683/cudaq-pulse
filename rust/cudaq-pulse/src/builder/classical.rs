@@ -14,6 +14,7 @@ use crate::packed_schema as packed;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClassicalType {
     /// Fixed number of bits, packed on the wire.
+    #[doc = include_str!("../python_links/ClassicalType/Bits.md")]
     Bits(usize),
     /// Fixed number of measured levels, with one unsigned byte per level.
     Levels(usize),
@@ -169,6 +170,7 @@ impl fmt::Display for ClassicalFunction {
 impl ClassicalFunction {
     /// Create a bounded declaration on link zero with an empty wire signature.
     /// The nominal latency equals the given maximum and the minimum is zero.
+    #[doc = include_str!("../python_links/ClassicalFunction/new.md")]
     pub fn new(name: impl Into<String>, maximum_ns: f64) -> Self {
         Self {
             name: name.into(),
@@ -696,10 +698,10 @@ impl KernelBuilder<'_> {
     ) -> BuildResult<(usize, Option<Vec<i64>>)> {
         self.ready()?;
         for (index, other) in self.classical_functions.iter().enumerate() {
-            if function == other {
-                return Ok((index, None));
-            }
             if function.name == other.name {
+                if function == other {
+                    return Ok((index, None));
+                }
                 return Err(BuildError::InvalidInput(
                     "two classical functions have the same name",
                 ));
