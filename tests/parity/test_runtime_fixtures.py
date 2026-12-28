@@ -88,7 +88,7 @@ def test_runtime_fixture_matches_python(name):
             )
     if name == "system_crosstalk":
         for case, reference in zip(actual["cases"], expected["cases"], strict=True):
-            compare_calculated_values(case, reference, "crossed")
+            compare_calculated_values(case, reference, "crossed", "plain")
     if name == "waveform_envelopes":
         for samples, reference in zip(actual, expected, strict=True):
             generated = samples.pop("samples")
