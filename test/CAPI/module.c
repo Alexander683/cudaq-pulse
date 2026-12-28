@@ -175,6 +175,19 @@ static void check_modules(void) {
   assert(duration == 0);
   cqp_module_free(window);
 
+  // Validate every row's layout before reading its placement or bytecode.
+  // The later-starting fill has an invalid payload and would be placed first.
+  cqp_idle_fill fills[] = {
+      {.size = sizeof(cqp_idle_fill), .start_cycles = 2},
+      {.size = sizeof(cqp_idle_fill) - 1, .start_cycles = 1},
+  };
+  cqp_module filled = first;
+  assert(cqp_module_insert_idle_fills(first, fills, 2, &filled) == CQP_ERR_ABI);
+  assert(filled == NULL);
+  fills[1].size = sizeof(cqp_idle_fill) + 1;
+  assert(cqp_module_insert_idle_fills(first, fills, 2, &filled) == CQP_ERR_ABI);
+  assert(filled == NULL);
+
   cqp_export_options export = {0};
   export.size = sizeof(export);
   export.quantum_system = "empty";

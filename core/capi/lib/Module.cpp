@@ -982,8 +982,6 @@ void placeIdleReset(mlir::func::FuncOp main, mlir::func::FuncOp donor,
 bool placeIdleFill(mlir::ModuleOp base, mlir::func::FuncOp main,
                    const cqp_idle_fill &fill, bool authoredBranches,
                    bool &sends) {
-  if (fill.size != sizeof(fill))
-    throw capi::AbiError("unsupported idle fill input layout");
   if (!fill.bytecode || !fill.bytecode_size || fill.start_cycles < 0 ||
       fill.end_cycles <= fill.start_cycles)
     throw InvalidValue(
@@ -2100,7 +2098,12 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
     auto &result = require(out, "out");
     result = nullptr;
     auto &handle = require(module, "module");
-    auto inputs = inputSpan(fills, fill_count, "idle fills");
+    llvm::SmallVector<const cqp_idle_fill *> ordered;
+    for (const auto &fill : inputSpan(fills, fill_count, "idle fills")) {
+      if (fill.size != sizeof(fill))
+        throw capi::AbiError("unsupported idle fill input layout");
+      ordered.push_back(&fill);
+    }
     std::lock_guard guard(handle.mutex);
     auto candidate =
         mlir::OwningOpRef<mlir::ModuleOp>(handle.decoded.module->clone());
@@ -2116,9 +2119,6 @@ cqp_status cqp_module_insert_idle_fills(cqp_module module,
     });
     // Place from the end first so a reset never has to trace linear values
     // across a conditional introduced by an earlier fill.
-    llvm::SmallVector<const cqp_idle_fill *> ordered;
-    for (const auto &fill : inputs)
-      ordered.push_back(&fill);
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](const auto *a, const auto *b) {
                        return a->start_cycles > b->start_cycles;
