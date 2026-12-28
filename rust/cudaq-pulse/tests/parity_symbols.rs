@@ -304,6 +304,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::compiler::Scheduled::mlir;
     let _ = cudaq_pulse::compiler::Scheduled::replace_idle_rules;
     let _ = cudaq_pulse::compiler::Scheduled::rescheduled;
+    let _ = cudaq_pulse::compiler::Scheduled::rescheduled_for_line_delays;
     let _ = cudaq_pulse::compiler::Scheduled::schedule;
     let _ = cudaq_pulse::compiler::Scheduled::segments;
     let _ = cudaq_pulse::compiler::Scheduled::timing;

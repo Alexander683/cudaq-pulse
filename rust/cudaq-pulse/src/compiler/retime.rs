@@ -30,6 +30,7 @@ impl<'a> Kernel<'a> {
 impl Scheduled {
     /// Whether this call came from a recorded kernel compiled again for new
     /// line delays. Values supplied at lowering may independently move timings.
+    #[doc = include_str!("../python_links/compiler/Scheduled/rescheduled_for_line_delays.md")]
     pub fn rescheduled_for_line_delays(&self) -> bool {
         self.target.reused_trace_for_line_delays
     }
