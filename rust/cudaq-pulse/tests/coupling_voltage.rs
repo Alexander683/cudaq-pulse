@@ -68,7 +68,7 @@ fn coupling_voltage_walk_reports_each_overlapping_arm_execution() {
         let outcome = readout(&mut readout_line, square(32, 0.05)?)?;
         if outcome {
             repeat(0..100, LoopMode::Recorded, {
-                drive_coupling(&mut coupling, square(16, 0.1)?)
+                drive_coupling(&mut coupling, square(16, 0.1)?)?;
             })?;
         } else {
             drive_coupling(&mut coupling, square(32, 0.1)?)?;
