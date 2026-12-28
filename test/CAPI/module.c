@@ -795,9 +795,10 @@ static void check_loaded_arguments(void) {
       .values = values,
       .value_count = 3,
   };
-  cqp_module source = NULL, loaded = NULL;
+  cqp_module source = NULL, loaded = NULL, rejected = NULL;
   assert(cqp_module_read(input, sizeof(input) - 1, NULL, &source) == CQP_OK);
   assert(cqp_module_load_function(source, &options, &loaded, NULL) == CQP_OK);
+  assert(cqp_module_load_function(source, &options, &rejected, NULL) == CQP_OK);
   cqp_module_free(source);
 
   cqp_loaded_argument_table arguments = {0};
@@ -813,8 +814,18 @@ static void check_loaded_arguments(void) {
   cqp_module placed = NULL;
   assert(cqp_module_place_qudits(loaded, &placement, &placed) == CQP_ERR_ABI);
   assert(placed == NULL);
+  assert(cqp_module_place_qudits_owned(&rejected, &placement) == CQP_ERR_ABI);
+  assert(rejected == NULL);
   placement.size = sizeof(placement);
   assert(cqp_module_place_qudits(loaded, &placement, &placed) == CQP_OK);
+  assert(cqp_module_place_qudits_owned(&loaded, &placement) == CQP_OK);
+  cqp_buffer borrowed_ir = {0}, owned_ir = {0};
+  assert(cqp_module_print(placed, CQP_IR_PULSE, &borrowed_ir) == CQP_OK);
+  assert(cqp_module_print(loaded, CQP_IR_PULSE, &owned_ir) == CQP_OK);
+  assert(borrowed_ir.size == owned_ir.size);
+  assert(memcmp(borrowed_ir.data, owned_ir.data, owned_ir.size) == 0);
+  cqp_buffer_free(borrowed_ir);
+  cqp_buffer_free(owned_ir);
   cqp_module_free(loaded);
   assert(arguments.count == 2);
   assert(arguments.names[0].kind == CQP_LOAD_FLOAT);
