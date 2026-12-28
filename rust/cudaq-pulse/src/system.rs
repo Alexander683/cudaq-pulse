@@ -1410,6 +1410,7 @@ impl QuantumSystem {
 
     /// Read the measured charge coupling in hertz for two coupled physical carriers.
     /// Carrier order is independent of the auxiliary-first labels in the calibration.
+    #[doc = include_str!("python_links/system/QuantumSystem/measured_charge_coupling_hz.md")]
     pub fn measured_charge_coupling_hz(&self, a: i64, b: i64) -> Option<f64> {
         self.coupling(a, b)?;
         let calibration = self.measurement_calibration()?;
