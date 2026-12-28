@@ -234,8 +234,10 @@ pub struct ExpectationStatistics {
     /// Probability-weighted expectation among branches that reached it.
     pub value: Complex64,
     /// Statistical error, zero for the density-matrix solver.
+    #[doc = include_str!("../python_links/simulation/ExpectationStatistics/error.md")]
     pub error: f64,
     /// Reaching weight in this result, including any postselection.
+    #[doc = include_str!("../python_links/simulation/ExpectationStatistics/weight.md")]
     pub weight: ExpectationWeight,
 }
 

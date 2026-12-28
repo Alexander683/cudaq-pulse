@@ -656,6 +656,9 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::ReservedAnswer| {
         let _ = &record.function;
     };
+    let _ = |record: &cudaq_pulse::ReturnedSimulation| {
+        let _ = &record.returned;
+    };
     let _ = |record: &cudaq_pulse::Segment| {
         let _ = &record.index;
     };
@@ -1219,6 +1222,12 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::simulation::CallRecord| {
         let _ = &record.start_ns;
+    };
+    let _ = |record: &cudaq_pulse::simulation::ExpectationStatistics| {
+        let _ = &record.error;
+    };
+    let _ = |record: &cudaq_pulse::simulation::ExpectationStatistics| {
+        let _ = &record.weight;
     };
     let _ = |record: &cudaq_pulse::simulation::Measurement| {
         let _ = &record.end_ns;

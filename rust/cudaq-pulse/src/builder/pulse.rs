@@ -4,9 +4,9 @@
 use num_traits::ToPrimitive;
 
 use super::{
-    BuildError, BuildResult, Condition, DriveLine, Duration, Expr, KernelBuilder, Line, LineKey,
-    LineKind, Measurement, NumericType, Probe, Qudit, ReadoutLine, ShapeTime, Tone, ToneOrigin,
-    Waveform, Writer, bits, float_bits, regions::text_words, word,
+    BuildError, BuildResult, Condition, DriveLine, Duration, Expectation, Expr, KernelBuilder,
+    Line, LineKey, LineKind, Measurement, NumericType, Probe, Qudit, ReadoutLine, ShapeTime, Tone,
+    ToneOrigin, Waveform, Writer, bits, float_bits, regions::text_words, word,
 };
 use crate::{
     LineRole, packed_schema as packed,
@@ -1884,6 +1884,17 @@ impl KernelBuilder<'_> {
         }
         self.expectation_count += 1;
         Ok(number)
+    }
+
+    /// Record an expectation as a typed kernel return.
+    #[track_caller]
+    pub fn expectation_value(
+        &mut self,
+        qudits: &[Qudit],
+        operator: &str,
+    ) -> BuildResult<Expectation> {
+        let number = self.expectation(qudits, operator)?;
+        Ok(Expectation::new(self.owner, word(number)?))
     }
 
     /// Add a phase offset in radians to the tone.

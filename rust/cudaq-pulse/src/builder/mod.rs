@@ -74,7 +74,8 @@ pub use pulse::{AreaEnvelope, AreaLength, AreaSelection, AreaShape};
 pub use regions::{BlockPolicy, ExitWhen, LoopExit, StandInCondition};
 use regions::{BranchEntry, Location, LoopState};
 pub use returns::{
-    KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation, ReturningKernel, ShotRecord,
+    EnsembleReturn, Expectation, KernelReturn, KernelRunError, ReturnSources, ReturnedSimulation,
+    ReturningKernel, ShotRecord,
 };
 pub use specialization_warnings::SpecializationWarning;
 use specialization_warnings::StaticParameterUse;

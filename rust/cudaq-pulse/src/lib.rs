@@ -332,11 +332,11 @@ pub use builder::{
     AreaEnvelope, AreaLength, AreaSelection, AreaShape, BlockPolicy, BuildError, BuildResult,
     Chosen, ClassicalAnswer, ClassicalArgument, ClassicalBit, ClassicalCall, ClassicalFunction,
     ClassicalReply, ClassicalType, Comparison, Cond, Condition, CouplingLine, CouplingPlacement,
-    CouplingPump, Definition, DefinitionLines, DriveLine, Duration, ExitWhen, Expr, Kernel,
-    KernelReturn, KernelRunError, LatencyMode, Line, LoopExit, Measurement, MoveLine, NumericType,
-    Param, ParameterInfo, Probe, Qudit, ReadoutLine, ReturnSources, ReturnedSimulation,
-    ReturningKernel, ShapeTime, ShotRecord, SiteMove, SpecializationWarning, StandInCondition,
-    Tone, UnitWarning, Waveform,
+    CouplingPump, Definition, DefinitionLines, DriveLine, Duration, EnsembleReturn, ExitWhen,
+    Expectation, Expr, Kernel, KernelReturn, KernelRunError, LatencyMode, Line, LoopExit,
+    Measurement, MoveLine, NumericType, Param, ParameterInfo, Probe, Qudit, ReadoutLine,
+    ReturnSources, ReturnedSimulation, ReturningKernel, ShapeTime, ShotRecord, SiteMove,
+    SpecializationWarning, StandInCondition, Tone, UnitWarning, Waveform,
 };
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
@@ -517,6 +517,8 @@ pub enum Error {
     ClassicalExecution(String),
     /// The simulation window ended before a measurement the kernel returns.
     MissingReturnMeasurement(i64),
+    /// The simulation window ended before an expectation the kernel returns.
+    MissingReturnExpectation(i64),
     /// A classical UDP service did not answer before the channel timed out.
     #[doc = include_str!("python_links/Error/ClassicalCallTimeout.md")]
     ClassicalCallTimeout {
@@ -629,6 +631,10 @@ impl fmt::Display for Error {
                 f,
                 "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
             ),
+            Self::MissingReturnExpectation(number) => write!(
+                f,
+                "result.returned reads expectation {number} of the kernel, which this simulation's window ends before; lengthen window_ns or omit it to simulate to the end of the program"
+            ),
             Self::ClassicalCallTimeout {
                 function,
                 address,
@@ -710,6 +716,7 @@ impl Error {
             }
             Self::ClassicalExecution(_)
             | Self::MissingReturnMeasurement(_)
+            | Self::MissingReturnExpectation(_)
             | Self::ClassicalCallTimeout { .. }
             | Self::ClassicalNotReady => ErrorKind::Execution,
             Self::InvalidShotTiming(_) => ErrorKind::Timing,

@@ -368,6 +368,7 @@ impl VisitMut for Operations<'_> {
             | "drive_with_tone"
             | "enable_unit_warnings"
             | "expectation"
+            | "expectation_value"
             | "gaussian"
             | "gaussian_area_auto"
             | "gaussian_area_with_sigma"
