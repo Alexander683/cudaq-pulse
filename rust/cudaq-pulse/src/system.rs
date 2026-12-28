@@ -231,6 +231,34 @@ pub struct Drive {
     pub amplitude_scale_rad_per_ns: Option<f64>,
 }
 
+impl Drive {
+    /// Rabi response in radians per nanosecond for an amplitude and transition.
+    /// An omitted transition uses levels zero and one. When this drive has no
+    /// explicit scale, the qudit's published X calibration supplies it.
+    #[doc = include_str!("python_links/system/Drive/rabi_rate_rad_per_ns.md")]
+    pub fn rabi_rate_rad_per_ns(
+        &self,
+        amplitude: f64,
+        qudit: &PhysicalQudit,
+        transition: Option<[usize; 2]>,
+    ) -> Result<f64, SystemError> {
+        let transition = transition.unwrap_or([0, 1]);
+        let [lower, upper] = transition;
+        if lower >= upper {
+            return Err(SystemError::Definition(vec![Problem {
+                path: "transition".into(),
+                kind: ProblemKind::Invalid,
+                message: format!(
+                    "a transition is (lower, upper) levels, 0 <= lower < upper, as (1, 2); got ({lower}, {upper})"
+                ),
+                fix: None,
+            }]));
+        }
+        let scale = target::scale_for_drive(qudit, self)?;
+        Ok(amplitude * target::scale_for_transition(qudit, transition, scale))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RabiResponse {
     callback: Arc<dyn Fn(f64, [i64; 2]) -> f64 + Send + Sync>,
@@ -483,6 +511,24 @@ pub struct PhysicalQudit {
 }
 
 impl PhysicalQudit {
+    /// Time to wait between readouts, in nanoseconds.
+    /// When no delay is supplied, a resonator's linewidth determines the time
+    /// for its photon population to fall to one percent.
+    #[doc = include_str!("python_links/system/PhysicalQudit/depletion_ns.md")]
+    pub fn depletion_ns(&self) -> f64 {
+        let Some(readout) = &self.readout else {
+            return 0.0;
+        };
+        readout.depletion_ns().unwrap_or_else(|| {
+            readout
+                .linewidth_hz()
+                .filter(|width| *width > 0.0)
+                .map_or(0.0, |width| {
+                    100.0_f64.ln() / (2.0 * std::f64::consts::PI * width * 1e-9)
+                })
+        })
+    }
+
     /// Find the last calibration for the gate and transition. An omitted
     /// transition in a calibration applies to levels zero and one.
     pub fn gate(&self, gate: &str, transition: [usize; 2]) -> Option<&Calibration> {

@@ -321,6 +321,41 @@ fn measurement_configuration_matches_python() {
 }
 
 #[test]
+fn physical_drive_and_readout_responses_match_python() {
+    let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
+    for (name, case) in reference["physical_responses"].as_object().unwrap() {
+        let system = QuantumSystem::from_dict(&case["system"]).unwrap();
+        let qudit = system.qudit(0).unwrap();
+        let drive = qudit.drive.as_ref().unwrap();
+        let compare = |actual: f64, expected: &Value| {
+            let expected = expected.as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() <= expected.abs().max(1.0) * 1e-12,
+                "{name}: {actual} vs {expected}"
+            );
+        };
+        compare(
+            drive.rabi_rate_rad_per_ns(0.2, qudit, None).unwrap(),
+            &case["default"],
+        );
+        for (index, transition) in [[0, 1], [1, 2], [0, 2]].into_iter().enumerate() {
+            compare(
+                drive
+                    .rabi_rate_rad_per_ns(-0.2, qudit, Some(transition))
+                    .unwrap(),
+                &case["rates"][index],
+            );
+        }
+        compare(qudit.depletion_ns(), &case["depletion_ns"]);
+        assert!(
+            drive
+                .rabi_rate_rad_per_ns(0.2, qudit, Some([2, 1]))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn measurement_idle_observables_match_python() {
     let reference = read_json(&Path::new(SYSTEMS).join("../targets/measurement_circuit.json"));
     let system = QuantumSystem::from_dict(&json!({

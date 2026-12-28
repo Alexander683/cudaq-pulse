@@ -1581,13 +1581,22 @@ impl Reader {
                             qudits,
                             field == "readout_lines",
                         );
-                        for carrier in lines.iter().flat_map(crate::target::line_carriers) {
-                            let owner = owners.entry((field, carrier)).or_insert(index);
-                            if *owner != index {
-                                self.invalid(
-                                    &format!("{base}.{field}"),
-                                    "the output's qudit is already assigned to another controller",
-                                );
+                        for (position, line) in lines.iter().enumerate() {
+                            for carrier in crate::target::line_carriers(line) {
+                                let owner = *owners.entry((field, carrier)).or_insert(index);
+                                if owner != index {
+                                    let kind = if field == "readout_lines" {
+                                        "readout"
+                                    } else {
+                                        "drive"
+                                    };
+                                    self.record(
+                                        &format!("{base}.{field}[{position}]"),
+                                        ProblemKind::Invalid,
+                                        &format!("qudit {carrier}'s {kind} line is also on controllers[{owner}]"),
+                                        Some("a line is on one controller"),
+                                    );
+                                }
                             }
                         }
                         output[field] = Value::Array(lines);

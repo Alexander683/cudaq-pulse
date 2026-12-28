@@ -9,7 +9,10 @@ from pathlib import Path
 from cudaq_pulse import QuantumSystem, QuantumSystemDefinitionError, quantum_system
 from cudaq_pulse._system import _quantum_data
 from cudaq_pulse._target import canonical_bytes, export
+from cudaq_pulse.gates import X
+from cudaq_pulse.quantum_systems import DispersiveReadout, Drive, MicrowaveDrive, PhysicalQudit
 from cudaq_pulse.quantum_systems._shipped_calibrations import SHIPPED as SHIPPED_CALIBRATIONS
+from cudaq_pulse.quantum_systems.base import DragPulse
 from cudaq_pulse.quantum_systems.calibration import Calibration
 
 SYSTEMS = Path(__file__).with_name("systems")
@@ -111,6 +114,44 @@ def measurement_circuit_data():
         "x2_d4_exchange_at_4_4_ghz_hz": calibration.exchange_hz("X2-D4", data_hz=4.4e9),
         "x2_d4_idle_zz_hz": calibration.idle_zz_hz("X2-D4"),
         "x2_detuning_at_quarter_flux_hz": calibration.detuning_for_flux("X2", 0.25),
+        "physical_responses": physical_response_data(),
+    }
+
+
+def physical_response_data():
+    cases = {
+        "scaled": PhysicalQudit(
+            0,
+            5e9,
+            0.0,
+            0.0,
+            anharmonicity_hz=-2e8,
+            drive=Drive(amplitude_scale_rad_per_ns=0.7),
+            readout=DispersiveReadout(frequency_hz=7e9, depletion_ns=37.0),
+        ),
+        "inferred": PhysicalQudit(
+            0,
+            5e9,
+            0.0,
+            0.0,
+            anharmonicity_hz=-2e8,
+            drive=MicrowaveDrive(),
+            readout=DispersiveReadout(frequency_hz=7e9, linewidth_hz=2e6),
+            calibrations={X: DragPulse(duration_ns=40.0, sigma_ns=10.0, amplitude=0.25)},
+        ),
+        "individual_carriers": PhysicalQudit(0, None, 0.0, 0.0, drive=Drive()),
+    }
+    return {
+        name: {
+            "system": system_data(quantum_system(name, qudits={0: qudit}), {}),
+            "default": qudit.drive.rabi_rate_rad_per_ns(0.2, qudit),
+            "rates": [
+                qudit.drive.rabi_rate_rad_per_ns(-0.2, qudit, transition)
+                for transition in ((0, 1), (1, 2), (0, 2))
+            ],
+            "depletion_ns": qudit.depletion_ns,
+        }
+        for name, qudit in cases.items()
     }
 
 

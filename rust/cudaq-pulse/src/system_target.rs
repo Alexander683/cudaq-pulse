@@ -776,11 +776,19 @@ fn longest_readout_latency(controllers: &[Value], native: &[Value]) -> Result<u6
 }
 
 pub(super) fn linear_drive_scale(qudit: &PhysicalQudit) -> Result<Option<f64>, SystemError> {
-    let Some(drive) = &qudit.drive else {
-        return Ok(None);
-    };
+    qudit
+        .drive
+        .as_ref()
+        .map(|drive| scale_for_drive(qudit, drive))
+        .transpose()
+}
+
+pub(super) fn scale_for_drive(
+    qudit: &PhysicalQudit,
+    drive: &super::Drive,
+) -> Result<f64, SystemError> {
     if let Some(rate) = drive.amplitude_scale_rad_per_ns {
-        return Ok(Some(rate));
+        return Ok(rate);
     }
     if let Some(x) = qudit.gate("x", [0, 1]) {
         let amplitude = x
@@ -800,10 +808,24 @@ pub(super) fn linear_drive_scale(qudit: &PhysicalQudit) -> Result<Option<f64>, S
                 .get("sigma_ns")
                 .and_then(Value::as_f64)
                 .ok_or_else(|| fail(&path, PULSE_SHAPE_FIX))?;
-            return Ok(Some(PI / (amplitude * gaussian_area_ns(duration, sigma))));
+            return Ok(PI / (amplitude * gaussian_area_ns(duration, sigma)));
         }
     }
-    Ok(Some(1.0))
+    Ok(1.0)
+}
+
+pub(super) fn scale_for_transition(
+    qudit: &PhysicalQudit,
+    [lower, upper]: [usize; 2],
+    scale: f64,
+) -> f64 {
+    if lower.checked_add(1) == Some(upper)
+        && (qudit.frequency != Frequency::OwnCarrier || qudit.anharmonicity_hz.is_some())
+    {
+        scale * (upper as f64).sqrt()
+    } else {
+        scale
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -838,12 +860,7 @@ fn drag(q: &PhysicalQudit, name: &str, at: [usize; 2]) -> Result<Option<Drag>, S
         let amplitude = if let Some(amplitude) = fields.get("amplitude").and_then(Value::as_f64) {
             amplitude
         } else {
-            let mut scale = linear_drive_scale(q)?.unwrap_or(1.0);
-            if at[1] == at[0] + 1
-                && (q.frequency != Frequency::OwnCarrier || q.anharmonicity_hz.is_some())
-            {
-                scale *= (at[1] as f64).sqrt();
-            }
+            let scale = scale_for_transition(q, at, linear_drive_scale(q)?.unwrap_or(1.0));
             let divisor = if matches!(name, "x90" | "y90") {
                 2.0
             } else {
@@ -1165,22 +1182,10 @@ pub(super) fn document(system: &QuantumSystem, spectrum: &Spectrum) -> Result<Va
     for &id in &ids {
         let index = usize::try_from(id).expect("validated carrier index");
         let qudit = &system.qudits[&id];
-        if let Some(readout) = &qudit.readout {
-            let fields = readout.fields();
-            let delay = fields
-                .get("depletion_ns")
-                .and_then(Value::as_f64)
-                .unwrap_or_else(|| {
-                    fields
-                        .get("linewidth_hz")
-                        .and_then(Value::as_f64)
-                        .filter(|width| *width > 0.0)
-                        .map_or(0.0, |width| 100.0_f64.ln() / (2.0 * PI * width * 1e-9))
-                });
-            if delay > 0.0 {
-                depletion.resize(size, 0.0);
-                depletion[index] = delay;
-            }
+        let delay = qudit.depletion_ns();
+        if delay > 0.0 {
+            depletion.resize(size, 0.0);
+            depletion[index] = delay;
         }
         let frequency = spectrum.frequency(id).expect("validated spectrum");
         let readout = qudit.readout.as_ref().and_then(|r| r.frequency);

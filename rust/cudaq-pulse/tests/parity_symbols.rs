@@ -428,6 +428,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::DispersiveReadout::phase_rad;
     let _ = cudaq_pulse::system::DispersiveReadout::photons_at_unit_amplitude;
     let _ = cudaq_pulse::system::DispersiveReadout::replace;
+    let _ = cudaq_pulse::system::Drive::rabi_rate_rad_per_ns;
     let _ = cudaq_pulse::system::Frequency::Offset;
     let _ = cudaq_pulse::system::MeasurementCalibration::charge_coupling_hz;
     let _ = cudaq_pulse::system::MeasurementCalibration::circuit;
@@ -447,6 +448,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::NeutralAtomModel::blockade_radius_um;
     let _ = cudaq_pulse::system::NeutralAtomModel::c6_hz_um6;
     let _ = cudaq_pulse::system::NeutralAtomModel::interaction_hz;
+    let _ = cudaq_pulse::system::PhysicalQudit::depletion_ns;
     let _ = cudaq_pulse::system::QuantumSystem::anharmonicities;
     let _ = cudaq_pulse::system::QuantumSystem::as_dict;
     let _ = cudaq_pulse::system::QuantumSystem::attribution;

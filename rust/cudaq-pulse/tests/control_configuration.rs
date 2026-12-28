@@ -311,6 +311,16 @@ fn multi_controller_clock_placement_and_feedback_match_python() {
     let mut system = reference["shared_clock"]["system"].clone();
     system["control_system"]["controllers"][1]["drive_lines"] = json!([0]);
     assert!(QuantumSystem::from_dict(&system).is_err());
+    system["control_system"] = json!({"controllers": [{}, {}]});
+    let unwired = QuantumSystem::from_dict(&system).unwrap();
+    assert_eq!(
+        unwired
+            .control_configuration()
+            .unwrap()
+            .controllers()
+            .count(),
+        2
+    );
     let mut system = reference["independent_clocks"]["system"].clone();
     system["control_system"]["controllers"][1]["clock_ghz"] = json!(1.3);
     assert!(QuantumSystem::from_dict(&system).is_err());
