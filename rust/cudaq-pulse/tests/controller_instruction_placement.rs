@@ -3,8 +3,8 @@
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileError, CompileOptions, ControllerLimits, Error, ErrorCode, ErrorKind, LoopMode, Schedule,
-    compile, controller::check, kernel, system::QuantumSystem,
+    CompileError, CompileOptions, ControllerLimits, Error, ErrorCode, ErrorKind, LoopMode,
+    Schedule, compile, controller::check, kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
