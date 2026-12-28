@@ -623,6 +623,21 @@ fn simulation_options_match_python() {
     let invalid = [
         (
             SimOptions {
+                accuracy: Some(0.0),
+                dt_ns: None,
+                ..common
+            },
+            "accuracy must be a positive finite number",
+        ),
+        (
+            SimOptions {
+                accuracy: Some(1e-10),
+                ..common
+            },
+            "got both dt_ns and accuracy",
+        ),
+        (
+            SimOptions {
                 dt_ns: Some(0.0),
                 ..common
             },
@@ -1139,6 +1154,61 @@ fn alternate_system_interactions_match_python() {
         let expected = &fixture.cases[case];
         assert_eq!(result.qudits, expected.qudits, "{case}");
         check_simulation_options(&result, &expected.options);
+    }
+}
+
+#[test]
+fn shaped_pulse_accuracy_matches_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&fixture.systems["accuracy"])
+        .unwrap()
+        .target()
+        .unwrap();
+    #[kernel]
+    fn weak_shaped_drive() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        drive(&mut line, gaussian(800, 0.001, 120)?)
+    }
+    let program = compile(
+        &weak_shaped_drive(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            level_counts: &[2],
+            ..CpuProgramOptions::default()
+        },
+        ..SimOptions::default()
+    };
+    let default = simulate(&program, &options).unwrap();
+    let adaptive = simulate(
+        &program,
+        &SimOptions {
+            accuracy: Some(1e-10),
+            ..options
+        },
+    )
+    .unwrap();
+    let case = &fixture.cases["accuracy_shaped_drive"];
+    assert_eq!(adaptive.qudits, case.qudits);
+    check_simulation_options(&adaptive, &case.options);
+    assert_ne!(adaptive.density, default.density);
+    for (left, right) in adaptive
+        .density
+        .density()
+        .iter()
+        .zip(default.density.density())
+    {
+        assert!((left.real - right.real).hypot(left.imaginary - right.imaginary) < 1e-10);
     }
 }
 

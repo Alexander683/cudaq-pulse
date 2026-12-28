@@ -183,13 +183,18 @@ pub fn simulate_sweep_for_gate_metrics<'a, A: AsRef<[Argument]>>(
     arguments: impl IntoIterator<Item = A>,
     options: &SimOptions<'a>,
 ) -> Result<GateMetricsSweep<'a>, CompileError> {
+    super::ensemble::validate_accuracy(options)?;
+    let options = SimOptions {
+        accuracy: None,
+        ..*options
+    };
     let members = sweep_rows(shape, arguments)?
         .into_iter()
         .map(|args| {
             let schedule = program.lower(args.as_ref())?;
             Ok(GateMetricsResult::simulate(
                 GateProgram::Owned(Box::new(schedule)),
-                options,
+                &options,
             )?)
         })
         .collect::<Result<_, CompileError>>()?;

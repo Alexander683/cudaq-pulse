@@ -175,6 +175,11 @@ def drive_coupled_pair(high, low):
 
 
 @pulse.kernel
+def weak_shaped_drive(q):
+    drive(get_drive_line(q), gaussian(800, 0.001, 120))
+
+
+@pulse.kernel
 def wait_on_three_carriers(high, middle, low):
     wait(get_drive_line(high), 32)
     wait(get_drive_line(middle), 32)
@@ -392,6 +397,9 @@ def target_dynamics_oracle():
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
     echo_drift = Drift({0: {"t2_echo_us": ConstantRate(0.015, pulse.s)}}, seed=5)
     results = {
+        "accuracy_shaped_drive": pulse.simulate(
+            weak_shaped_drive.lower(SYSTEM.qudits[0]), levels=2, accuracy=1e-10
+        ),
         "decay": pulse.simulate(single, initial_state=qubit_state, dt_ns=0.02),
         "echo_scalar": pulse.simulate(
             single, initial_state=qubit_state, dt_ns=0.02, dephasing="t2_echo"
@@ -471,6 +479,7 @@ def target_dynamics_oracle():
         raise AssertionError("alternate system without a scheduled carrier unexpectedly simulated")
     return {
         "systems": {
+            "accuracy": SYSTEM.as_dict(),
             "bare": bare.as_dict(),
             "separated": separated.as_dict(),
             "dressed": dressed.as_dict(),

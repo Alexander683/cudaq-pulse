@@ -442,6 +442,12 @@ with ``dt_ns``. The members of a sweep, the process readers
 keep the default step, and so does a ``simulate`` a classical handler calls
 unless it is given an ``accuracy`` itself.
 
+.. lang-only:: rust
+
+   Set ``SimOptions::accuracy`` to ``Some(1e-8)`` to let the dense CPU
+   propagator choose longer clock-aligned steps for shaped stretches within
+   that error budget. Set either ``accuracy`` or ``dt_ns`` for a simulation.
+
 Expectation values
 ~~~~~~~~~~~~~~~~~~
 

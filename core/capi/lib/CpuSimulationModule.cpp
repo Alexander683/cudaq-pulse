@@ -529,7 +529,18 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
     const size_t n = simulation::cpuDimension(program);
     if (result_count < n * n)
       throw InvalidValue("CPU simulation result span is too small");
-    const auto state = simulation::evolveCpu(program, initial);
+    simulation::CpuAccuracy accuracy;
+    if (const auto tolerance = prepared->attributes.getAs<mlir::FloatAttr>(
+            "qop.cpu_tolerance_per_ns")) {
+      const auto maximum = prepared->attributes.getAs<mlir::FloatAttr>(
+          "qop.cpu_maximum_step_ns");
+      const auto cycle =
+          prepared->attributes.getAs<mlir::FloatAttr>("qop.cpu_cycle_ns");
+      if (maximum && cycle)
+        accuracy = {tolerance.getValueAsDouble(), maximum.getValueAsDouble(),
+                    cycle.getValueAsDouble()};
+    }
+    const auto state = simulation::evolveCpu(program, initial, accuracy);
     for (size_t i = 0; i < state.size(); ++i)
       result[i] = {state[i].real(), state[i].imag()};
     *dimension = n;

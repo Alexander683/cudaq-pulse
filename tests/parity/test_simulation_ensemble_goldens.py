@@ -88,7 +88,7 @@ def test_bare_simulation_target_dynamics_matches_python():
     expected = fixture["cases"]
     actual = observed["cases"]
     assert actual.keys() == expected.keys()
-    assert len(actual) == 25
+    assert len(actual) == 26
     for name, case in expected.items():
         assert actual[name]["qudits"] == case["qudits"]
         actual_options = actual[name]["options"]
@@ -108,6 +108,8 @@ def test_bare_simulation_target_dynamics_matches_python():
         ({"dt_ns": 0.0}, "dt_ns must be positive"),
         ({"dt_ns": float("nan")}, "dt_ns must be positive"),
         ({"dt_ns": float("inf")}, "dt_ns must be finite"),
+        ({"accuracy": 0.0}, "accuracy must be a positive finite number"),
+        ({"accuracy": 1e-10, "dt_ns": 0.05}, "got both dt_ns and accuracy"),
         ({"levels": 1}, "at least two"),
         ({"initial_state": [1, 0, 0]}, "must have shape"),
         ({"initial_state": [[1.002, 0], [0, -0.002]]}, "none below -0.001"),

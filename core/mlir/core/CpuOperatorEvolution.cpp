@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -164,6 +165,107 @@ Samples sampleStep(std::span<const DriveCallback> callbacks, Size drives,
 
 bool constant(const Samples &samples) {
   return samples[0] == samples[1] && samples[1] == samples[2];
+}
+
+DenseMatrix advanceStretch(const CpuPropagator &propagator,
+                           std::span<const Samples> samples, double step,
+                           Size multiple, const DenseMatrix &state) {
+  std::vector<double> coefficients;
+  coefficients.reserve(propagator.driveCount() * (samples.size() / multiple) *
+                       3);
+  for (Size drive = 0; drive < propagator.driveCount(); ++drive) {
+    for (Size first = 0; first < samples.size(); first += multiple) {
+      coefficients.push_back(samples[first][0][drive]);
+      coefficients.push_back(
+          samples[first + multiple / 2][multiple % 2][drive]);
+      coefficients.push_back(samples[first + multiple - 1][2][drive]);
+    }
+  }
+  return propagator.apply(propagator.rk4Map(step * multiple,
+                                            samples.size() / multiple,
+                                            coefficients),
+                          state);
+}
+
+Size cycleSteps(double cycleNs, double step) {
+  const auto ratio = cycleNs / step;
+  const auto rounded = std::round(ratio);
+  if (!(rounded >= 1 && rounded <= stepsPerChunk) ||
+      std::abs(ratio - rounded) > 1e-6 * rounded)
+    return 0;
+  return static_cast<Size>(rounded);
+}
+
+double envelopeBound(std::span<const Samples> samples, Size drives, double step,
+                     double maximumStep) {
+  double rate = 0.0;
+  for (Size drive = 0; drive < drives; ++drive) {
+    double peak = 0.0, change = 0.0;
+    for (const auto &value : samples) {
+      peak = std::max(peak, std::abs(value[1][drive]));
+      change = std::max(change,
+                        std::min(std::abs(value[1][drive] - value[0][drive]),
+                                 std::abs(value[2][drive] - value[1][drive])));
+    }
+    if (peak > 0.0)
+      rate = std::max(rate, change / (peak * step * 0.5));
+  }
+  return std::min(maximumStep, 2.0 * std::numbers::pi / (20.0 * rate));
+}
+
+bool adaptStretch(const CpuPropagator &propagator,
+                  std::span<const Samples> samples, double step,
+                  CpuAccuracy accuracy, DenseMatrix &state) {
+  const Size count = samples.size();
+  if (!(accuracy.tolerancePerNs > 0.0) || count < 64)
+    return false;
+  const Size perCycle = cycleSteps(accuracy.cycleNs, step);
+  if (perCycle < 4)
+    return false;
+  const double maximumStep = envelopeBound(samples, propagator.driveCount(),
+                                           step, accuracy.maximumStepNs);
+  std::vector<Size> allowed;
+  for (Size multiple = perCycle; multiple > 1; --multiple) {
+    if (perCycle % multiple == 0 && count % multiple == 0 &&
+        step * multiple <= maximumStep * (1.0 + 1e-9))
+      allowed.push_back(multiple);
+  }
+  if (allowed.empty() || allowed.front() < 4)
+    return false;
+  const Size candidate = allowed.front();
+  const Size coarse = count % (2 * candidate) == 0 ? 2 * candidate : candidate;
+  if (coarse % 2)
+    return false;
+  const Size fine = coarse / 2;
+  try {
+    auto roughState = advanceStretch(propagator, samples, step, coarse, state);
+    auto fineState = advanceStretch(propagator, samples, step, fine, state);
+    double difference = 0.0;
+    for (Size i = 0; i < state.size(); ++i)
+      difference = std::max(difference, std::abs(roughState[i] - fineState[i]));
+    const double tolerance = accuracy.tolerancePerNs * step * count;
+    const double coarseError = difference * 16.0 / 15.0;
+    for (const Size multiple : allowed) {
+      if (multiple == coarse && coarseError <= tolerance) {
+        state = std::move(roughState);
+        return true;
+      }
+      if (multiple == fine && difference / 15.0 <= tolerance) {
+        state = std::move(fineState);
+        return true;
+      }
+      if (multiple != coarse && multiple != fine &&
+          count / coarse + count / fine + count / multiple < count &&
+          coarseError * std::pow(static_cast<double>(multiple) / coarse, 4) <=
+              0.5 * tolerance) {
+        state = advanceStretch(propagator, samples, step, multiple, state);
+        return true;
+      }
+    }
+  } catch (const std::invalid_argument &) {
+    // A non-finite trial falls back to the schedule step.
+  }
+  return false;
 }
 
 // A detuned exchange between two qubits is static in a common rotating frame.
@@ -420,12 +522,22 @@ void evolveDensity(Size n, const DenseMatrix &hamiltonian,
 
 void evolveDriven(const CpuPropagator &propagator,
                   std::span<const DriveCallback> callbacks, double start,
-                  double step, Range range, DenseMatrix &state) {
+                  double step, Range range, DenseMatrix &state,
+                  CpuAccuracy accuracy) {
   std::vector<Samples> varying;
   varying.reserve(stepsPerChunk);
+  const Size perCycle =
+      accuracy.tolerancePerNs > 0.0 ? cycleSteps(accuracy.cycleNs, step) : 0;
+  const Size chunk =
+      perCycle ? stepsPerChunk - stepsPerChunk % perCycle : stepsPerChunk;
   auto applyVarying = [&] {
     if (varying.empty())
       return;
+    if (accuracy.tolerancePerNs > 0.0 &&
+        adaptStretch(propagator, varying, step, accuracy, state)) {
+      varying.clear();
+      return;
+    }
     std::vector<double> values;
     for (Size drive = 0; drive < propagator.driveCount(); ++drive)
       for (const auto &samples : varying)
@@ -437,7 +549,7 @@ void evolveDriven(const CpuPropagator &propagator,
   };
   auto appendVarying = [&](Samples samples) {
     varying.push_back(std::move(samples));
-    if (varying.size() == stepsPerChunk)
+    if (varying.size() == chunk)
       applyVarying();
   };
   std::vector<double> held;
@@ -477,9 +589,9 @@ cudaq_pulse::simulation::cpuDimension(const OperatorProgram &program) {
   return registerDimension(std::get<0>(program));
 }
 
-DenseMatrix
-cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,
-                                   std::span<const Complex> initial) {
+DenseMatrix cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,
+                                               std::span<const Complex> initial,
+                                               CpuAccuracy accuracy) {
   const auto &[extents, hamiltonian, collapse, start, end, stepCount,
                integrator] = program;
   const Size dim = registerDimension(extents);
@@ -564,7 +676,7 @@ cudaq_pulse::simulation::evolveCpu(const OperatorProgram &program,
     if (done < range.first)
       state = propagator.apply(
           propagator.constantMap((range.first - done) * step), state);
-    evolveDriven(propagator, callbacks, start, step, range, state);
+    evolveDriven(propagator, callbacks, start, step, range, state, accuracy);
     done = range.second;
   }
   if (done < steps)

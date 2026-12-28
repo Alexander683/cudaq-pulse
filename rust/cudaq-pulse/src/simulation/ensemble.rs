@@ -13,7 +13,7 @@ use super::{
     CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
     MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
-    coarse_step::default_timestep,
+    coarse_step::{coarsest_timestep, default_timestep},
     defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
@@ -119,6 +119,8 @@ pub struct SimOptions<'a> {
     pub shots_count: Option<usize>,
     /// Optional maximum integration step in nanoseconds.
     pub dt_ns: Option<f64>,
+    /// Optional error budget for adaptive fixed-grid steps on small CPU registers.
+    pub accuracy: Option<f64>,
     /// Select the target's Ramsey or Hahn-echo coherence calibration.
     /// Explicit transverse coherence times take precedence.
     pub dephasing: Dephasing,
@@ -721,12 +723,17 @@ pub fn simulate_sweep<A: AsRef<[Argument]>>(
     arguments: impl IntoIterator<Item = A>,
     options: &SimOptions<'_>,
 ) -> Result<SweepResult, CompileError> {
+    validate_accuracy(options)?;
+    let options = SimOptions {
+        accuracy: None,
+        ..*options
+    };
     let rows = sweep_rows(shape, arguments)?;
     let members = rows
         .into_iter()
         .map(|args| {
             let scheduled = program.lower(args.as_ref())?;
-            Ok(simulate(&scheduled, options)?)
+            Ok(simulate(&scheduled, &options)?)
         })
         .collect::<Result<_, CompileError>>()?;
     Ok(SweepResult {
@@ -1515,6 +1522,7 @@ impl Sampler {
 /// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
 pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<SimulationResult, Error> {
+    validate_accuracy(options)?;
     if matches!(options.backend, SimulationBackend::Cpu)
         && let Some(integrator) = options.integrator
         && integrator != SimulationIntegrator::Rk4
@@ -1532,6 +1540,24 @@ pub fn simulate(program: &Scheduled, options: &SimOptions<'_>) -> Result<Simulat
     with_simulation_options(program, options, |program, options| {
         simulate_resolved(program, options, infer_timestep)
     })
+}
+
+pub(super) fn validate_accuracy(options: &SimOptions<'_>) -> Result<(), Error> {
+    if let Some(accuracy) = options.accuracy {
+        if !accuracy.is_finite() || accuracy <= 0.0 {
+            return Err(invalid("accuracy must be a positive finite number"));
+        }
+        if options.dt_ns.is_some() {
+            return Err(invalid(
+                "simulate() got both dt_ns and accuracy: a step passed as dt_ns is the step; \
+                 pass one of them",
+            ));
+        }
+        if options.program.steps != 0 {
+            return Err(invalid("choose accuracy or a fixed step count"));
+        }
+    }
+    Ok(())
 }
 
 fn simulate_resolved(
@@ -1727,6 +1753,26 @@ fn simulate_resolved(
     if times.iter().any(|time| !time.is_finite()) || times[1] < times[0] {
         return Err(invalid("the simulation window must be finite and ordered"));
     }
+    let proportional_accuracy = options
+        .accuracy
+        .filter(|_| times[1] > times[0])
+        .map(|accuracy| accuracy / (times[1] - times[0]))
+        .filter(|accuracy| *accuracy > 0.0 && accuracy.is_finite());
+    let adapted = if automatic_timestep.is_some()
+        && matches!(options.backend, SimulationBackend::Cpu)
+        && let Some(tolerance_per_ns) = proportional_accuracy
+    {
+        let maximum_step = coarsest_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            program.is_neutral_atom_model(),
+        );
+        Some(program.with_cpu_accuracy(tolerance_per_ns, maximum_step, clock.recip())?)
+    } else {
+        None
+    };
+    let program = adapted.as_ref().unwrap_or(program);
     let mut operators = stops
         .into_iter()
         .map(|stop| operator(stop, clock, &dims, options))

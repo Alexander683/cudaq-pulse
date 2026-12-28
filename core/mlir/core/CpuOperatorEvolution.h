@@ -13,11 +13,19 @@ inline constexpr std::size_t maxScheduledCpuDimension = 81;
 
 std::size_t cpuDimension(const OperatorProgram &program);
 
+/// Optional error budget for adaptive fixed-grid propagation of a shaped drive.
+struct CpuAccuracy {
+  double tolerancePerNs = 0.0;
+  double maximumStepNs = 0.0;
+  double cycleNs = 0.0;
+};
+
 /// Evolve the density over one lowered Pulse interval. The QOp lowering
 /// chooses its measurement path before this call. Empty input starts in the
 /// register's ground state.
 DenseMatrix evolveCpu(const OperatorProgram &program,
-                      std::span<const Complex> initial);
+                      std::span<const Complex> initial,
+                      CpuAccuracy accuracy = {});
 
 } // namespace cudaq_pulse::simulation
 

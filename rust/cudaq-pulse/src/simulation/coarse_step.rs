@@ -116,6 +116,28 @@ pub(super) fn default_timestep(
     neutral_atom: bool,
 ) -> f64 {
     let cycle_ns = clock_ghz.recip();
+    let fastest = frequency_bound(options, compiled_frequencies, neutral_atom);
+    let timestep = 0.05_f64.min(1e9 / STEPS_PER_PERIOD as f64 / fastest);
+    cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0)
+}
+
+pub(super) fn coarsest_timestep(
+    clock_ghz: f64,
+    options: &CpuProgramOptions<'_>,
+    compiled_frequencies: &[f64],
+    neutral_atom: bool,
+) -> f64 {
+    let cycle_ns = clock_ghz.recip();
+    let fastest = frequency_bound(options, compiled_frequencies, neutral_atom);
+    let timestep = cycle_ns.min(1e9 / STEPS_PER_PERIOD as f64 / fastest);
+    cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0)
+}
+
+fn frequency_bound(
+    options: &CpuProgramOptions<'_>,
+    compiled_frequencies: &[f64],
+    neutral_atom: bool,
+) -> f64 {
     let mut fastest = oscillator_frequency(options, compiled_frequencies).map_or(0.0, |(hz, _)| hz);
     if neutral_atom {
         let sum = neutral_pairs(options.modes, options.residual_zz)
@@ -123,8 +145,7 @@ pub(super) fn default_timestep(
             .sum::<f64>();
         fastest = fastest.max(sum);
     }
-    let timestep = 0.05_f64.min(1e9 / STEPS_PER_PERIOD as f64 / fastest);
-    cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0)
+    fastest
 }
 
 fn neutral_pairs<'a>(

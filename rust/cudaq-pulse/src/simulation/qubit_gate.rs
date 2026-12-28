@@ -46,6 +46,7 @@ pub(super) fn simulate_gate_state(
             initial_state_vector: Some(initial),
             branches: BranchCoverage::All,
             shots_count: None,
+            accuracy: None,
             ..*options
         },
     )?
