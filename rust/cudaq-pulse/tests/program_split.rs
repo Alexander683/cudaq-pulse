@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    Argument, BuildResult, CompileOptions, ControllerLimits, ErrorKind, LoadOptions, LoopMode,
-    Param, Target,
+    Argument, BuildResult, CompileError, CompileOptions, ControllerLimits, Error, ErrorKind,
+    LoadOptions, LoopMode, Param, Target,
     backends::{Backend, BackendError, FlatProgram},
     compile,
     compiler::ShotTimingOptions,
@@ -298,7 +298,14 @@ fn controller_wide_instruction_limits_match_python() {
         assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{case}: {error}");
         let violations: Vec<String> =
             serde_json::from_value(expected[case]["violations"].clone()).unwrap();
-        assert_eq!(error.to_string(), violations.join("\n"), "{case}");
+        let CompileError::Native {
+            error: Error::ControllerLimit { violations: actual },
+            ..
+        } = error
+        else {
+            panic!("{case}: expected controller limit diagnostics, got {error}");
+        };
+        assert_eq!(actual, violations, "{case}");
         let summary = compiled.summary(&[]).unwrap();
         assert_eq!(
             json!(summary.exceeded),

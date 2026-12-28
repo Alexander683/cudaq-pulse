@@ -3,8 +3,8 @@
 
 use cudaq_pulse::{
     BuildError, BuildResult, ClassicalAnswer, ClassicalArgument, ClassicalFunction, ClassicalType,
-    CompileOptions, ControllerLimits, ErrorKind, LoopMode, Schedule, compile, controller::check,
-    kernel, system::QuantumSystem,
+    CompileError, CompileOptions, ControllerLimits, Error, ErrorKind, LoopMode, Schedule, compile,
+    controller::check, kernel, system::QuantumSystem,
 };
 use serde_json::{Value, json};
 
@@ -97,7 +97,14 @@ fn configured_instruction_limits_match_python_beyond_controller_exports() {
         let error = lower(1, true).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ControllerLimit, "{name}: {error}");
         let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
-        assert_eq!(error.to_string(), expected.join("\n"), "{name}");
+        let CompileError::Native {
+            error: Error::ControllerLimit { violations },
+            ..
+        } = error
+        else {
+            panic!("{name}: expected controller limit diagnostics, got {error}");
+        };
+        assert_eq!(violations, expected, "{name}");
 
         let placed = lower(1, false).unwrap();
         let report = check(&placed, None).unwrap();
