@@ -92,6 +92,13 @@ CQP_API cqp_status cqp_module_schedule(cqp_module module,
  * for same-timing definition swaps. The caller owns a non-NULL snapshot. */
 CQP_API cqp_status cqp_module_schedule_with_placed(
     cqp_module module, const cqp_schedule_options *options, cqp_module *placed);
+/* Consume an exclusively owned handle in *module and schedule it. On success,
+ * ownership returns through *module. On failure, *module is NULL and the old
+ * handle is freed. A separate placed output can retain a loaded call snapshot.
+ */
+CQP_API cqp_status cqp_module_schedule_owned(
+    cqp_module *module, const cqp_schedule_options *options,
+    cqp_module *placed);
 
 typedef enum {
   CQP_RESULT_WAIT_DRIVE = 0,
@@ -127,7 +134,7 @@ CQP_API cqp_status cqp_module_swap_placed(cqp_module placed,
 
 CQP_API cqp_status cqp_module_check_program_limits(cqp_module module,
                                                    int64_t readout_latency);
-/* Apply attached line delays to a timed loaded entry and place its frame
+/* Apply attached line delays to a timed loaded entry and place its tone-state
  * changes again. An entry already placed is left as is. On failure the
  * module is unchanged. Readout latency is in program cycles. */
 CQP_API cqp_status cqp_module_apply_loaded_line_delays(cqp_module module,
@@ -143,6 +150,12 @@ CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,
 CQP_API cqp_status cqp_module_serialize(cqp_module module, cqp_buffer *out);
 CQP_API cqp_status cqp_module_bind(cqp_module module, const double *values,
                                    size_t count, cqp_module *out);
+/* Bind, fold and schedule a copy of a packed kernel entry whose qudits are
+ * already placed. Values and options are borrowed. Release *out with
+ * cqp_module_free on success. */
+CQP_API cqp_status cqp_module_bind_and_schedule(
+    cqp_module module, cqp_span_f64 values, const cqp_schedule_options *options,
+    cqp_module *out);
 /* Bind and fold a copy before scheduling its now-concrete durations. */
 CQP_API cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
                                          cqp_span_i64 integers,
@@ -161,6 +174,12 @@ typedef struct {
 CQP_API cqp_status cqp_module_place_qudits(cqp_module module,
                                            const cqp_qudit_placement *placement,
                                            cqp_module *out);
+
+/* Place runtime qudits on an exclusively owned module. On success, *module
+ * retains ownership. On failure the module is freed and *module is NULL.
+ * Placement spans are borrowed for the duration of the call. */
+CQP_API cqp_status cqp_module_place_qudits_owned(
+    cqp_module *module, const cqp_qudit_placement *placement);
 
 /* Bind runtime qudits and numeric arguments on a copy before scheduling.
  * The input module and all spans are borrowed for the call. */
