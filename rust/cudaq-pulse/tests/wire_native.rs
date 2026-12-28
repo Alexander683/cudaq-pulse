@@ -17,6 +17,9 @@ use cudaq_pulse::{
     wire::{Field, FunctionCodec, Schema, Value, native},
 };
 
+#[path = "../../../examples/rust/src/native_wire_handler.rs"]
+mod native_wire_handler;
+
 struct FixtureDirectory(PathBuf);
 
 impl FixtureDirectory {
@@ -68,6 +71,10 @@ impl Drop for FixtureDirectory {
 fn native_wire_handlers_match_python() -> Result<(), Box<dyn std::error::Error>> {
     let directory = FixtureDirectory::new();
     let library = directory.build();
+    // SAFETY: This test compiled the bounded C fixture used in the guide.
+    let documented_answer = unsafe { native_wire_handler::native_parity(&library, [1, 1, 0, 1])? };
+    assert_eq!(documented_answer, [Value::U8(vec![1])]);
+
     let mut function = ClassicalFunction::new("parity", 0.0);
     function.args = vec![ClassicalType::Bits(4)];
     function.results = vec![ClassicalType::Bits(1)];
