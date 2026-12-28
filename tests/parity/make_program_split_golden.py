@@ -51,6 +51,10 @@ def fixture():
         drives(program) for program in split.programs
     ]
     return {
+        "checks": {
+            "split": list(pulse.controller.check(split)),
+            "whole": list(pulse.controller.check(whole, limits=control)),
+        },
         "starts": split.program_starts,
         "whole": drives(whole),
         "pieces": [drives(program) for program in split.programs],

@@ -97,6 +97,25 @@ fn waveform_memory_scope_and_bounds_match_python() {
         let result =
             compile(&kernel, &CompileOptions::default()).and_then(|compiled| compiled.lower(&[]));
         assert_resource_diagnostics(result, &case["violations"], name);
+
+        let placed = compile(
+            &kernel,
+            &CompileOptions {
+                check_program_limits: false,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let check = placed.check_configured_limits().unwrap();
+        let messages: Vec<_> = check
+            .violations
+            .iter()
+            .map(|message| message.strip_prefix("controllers[0]: ").unwrap_or(message))
+            .collect();
+        assert_eq!(json!(messages), case["violations"], "{name}");
+        assert_eq!(check.violation_count, messages.len() as u64, "{name}");
     }
 
     for (field, values) in fixture["rejected"].as_object().unwrap() {

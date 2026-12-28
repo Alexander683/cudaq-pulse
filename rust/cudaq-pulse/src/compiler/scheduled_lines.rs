@@ -115,6 +115,26 @@ impl Scheduled {
             .map(|(index, line)| describe_line(self.target(), index, line))
             .collect())
     }
+
+    pub(crate) fn timeline_line_labels(&self) -> Result<Vec<String>, Error> {
+        Ok(self
+            .module
+            .allocated_lines()?
+            .into_iter()
+            .map(|line| {
+                let role = role_name(line.role);
+                if line.role != LineRole::Coupling
+                    && let Some((_, Some(output))) =
+                        controller_output(self.target(), line.role, line.qudits[0], line.place)
+                    && let Some(name) = output["name"].as_str()
+                {
+                    return format!("{role} {name}");
+                }
+                let carriers = line.qudits.iter().map(i64::to_string).collect::<Vec<_>>();
+                format!("{role} q{}", carriers.join("-q"))
+            })
+            .collect())
+    }
 }
 
 fn describe_line(target: &Target, index: usize, line: AllocatedLine) -> ScheduledLine {

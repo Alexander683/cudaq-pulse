@@ -4,6 +4,7 @@
 """Capture Python idle replacement schedules and tutorial crosstalk."""
 
 import argparse
+import difflib
 import json
 import math
 from dataclasses import replace
@@ -262,13 +263,42 @@ def fixture():
     }
 
 
+def check_reference(actual, expected):
+    """Check exact authored data and schedules, allowing computed roundoff."""
+    for observed, recorded in zip(actual["frequency_hz"], expected["frequency_hz"], strict=True):
+        if not math.isclose(observed, recorded, rel_tol=1e-12, abs_tol=1e-12):
+            raise ValueError(f"carrier frequency {observed} differs from {recorded}")
+    del actual["frequency_hz"], expected["frequency_hz"]
+    observed = actual["resonator"].pop()
+    recorded = expected["resonator"].pop()
+    if not math.isclose(observed, recorded, rel_tol=1e-12, abs_tol=1e-12):
+        raise ValueError(f"readout photon number {observed} differs from {recorded}")
+    for got, want in zip(actual["counts"], expected["counts"], strict=True):
+        phase, reference = got.pop("phase_degrees"), want.pop("phase_degrees")
+        if not math.isclose(phase, reference, rel_tol=0.0, abs_tol=1e-8):
+            raise ValueError(f"idle replacement phase {phase} differs from {reference}")
+        for case, saved in zip(got["cases"], want["cases"], strict=True):
+            population, reference = case.pop("excited"), saved.pop("excited")
+            if not math.isclose(population, reference, rel_tol=0.0, abs_tol=1e-10):
+                raise ValueError(f"excited population {population} differs from {reference}")
+    observed = json.dumps(actual, sort_keys=True, indent=2)
+    recorded = json.dumps(expected, sort_keys=True, indent=2)
+    if observed != recorded:
+        diff = difflib.unified_diff(
+            recorded.splitlines(), observed.splitlines(), fromfile=GOLDEN.name, tofile="Python"
+        )
+        raise ValueError("\n".join(diff))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     output = json.dumps(fixture(), sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
     if args.check:
-        if GOLDEN.read_text() != output:
-            raise SystemExit(f"{GOLDEN.name} differs from the Python idle replacement tutorial")
+        try:
+            check_reference(json.loads(output), json.loads(GOLDEN.read_bytes()))
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     else:
         GOLDEN.write_text(output)

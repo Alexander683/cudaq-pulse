@@ -164,8 +164,9 @@ pub use cudaq_pulse::units::RoundDirection as Symbol157;
 pub use cudaq_pulse::units::S as Symbol158;
 pub use cudaq_pulse::units::Time as Symbol159;
 pub use cudaq_pulse::units::US as Symbol160;
-pub use cudaq_pulse::wire as Symbol161;
-pub use cudaq_pulse::wire::dispatch_key as Symbol162;
+pub use cudaq_pulse::viz as Symbol161;
+pub use cudaq_pulse::wire as Symbol162;
+pub use cudaq_pulse::wire::dispatch_key as Symbol163;
 
 #[test]
 fn parity_value_symbols() {
@@ -480,6 +481,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::ControllerConfiguration::supports_capability;
     let _ = cudaq_pulse::system::ControllerConfiguration::update_buses;
     let _ = cudaq_pulse::system::Coupling::get_calibration;
+    let _ = cudaq_pulse::system::Coupling::replace;
     let _ = cudaq_pulse::system::DispersiveReadout::amplifiers;
     let _ = cudaq_pulse::system::DispersiveReadout::confusion;
     let _ = cudaq_pulse::system::DispersiveReadout::delay_ns;
@@ -499,6 +501,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::MeasurementCalibration::detuning_for_flux;
     let _ = cudaq_pulse::system::MeasurementCalibration::entry;
     let _: fn(_, _, f64, f64) -> _ = cudaq_pulse::system::MeasurementCalibration::exchange_hz;
+    let _ = cudaq_pulse::system::MeasurementCalibration::fingerprint;
     let _ = cudaq_pulse::system::MeasurementCalibration::flux_for_detuning;
     let _ = cudaq_pulse::system::MeasurementCalibration::flux_qudits;
     let _ = cudaq_pulse::system::MeasurementCalibration::idle_flux;
@@ -514,6 +517,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::NeutralAtomModel::interaction_hz;
     let _ = cudaq_pulse::system::PhysicalQudit::depletion_ns;
     let _ = cudaq_pulse::system::PhysicalQudit::readout;
+    let _ = cudaq_pulse::system::PhysicalQudit::replace;
     let _ = cudaq_pulse::system::QuantumSystem::anharmonicities;
     let _ = cudaq_pulse::system::QuantumSystem::as_dict;
     let _ = cudaq_pulse::system::QuantumSystem::attribution;

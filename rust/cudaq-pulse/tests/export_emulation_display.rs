@@ -25,6 +25,70 @@ fn golden() -> Value {
 }
 
 #[test]
+fn shaped_call_traces_display_like_python() {
+    use cudaq_pulse::wire::Value as WireValue;
+
+    let mut decode = ClassicalFunction::new("decode", 3.0);
+    decode.results = vec![ClassicalType::I64];
+    let late = CallTrace {
+        function: "decode".into(),
+        submit_ns: -0.0,
+        latency_ns: 4.0,
+        budget_ns: 3.0,
+        in_time: false,
+        inputs: Vec::new(),
+        answer: Vec::new(),
+        waited: true,
+    };
+    let late_answer = CallTrace {
+        answer: vec![WireValue::I64(vec![7])],
+        ..late.clone()
+    };
+    let mut compound = ClassicalFunction::new("decode__7", 3.0);
+    compound.args = vec![
+        ClassicalType::I64,
+        ClassicalType::I32Array(1),
+        ClassicalType::Bits(2),
+        ClassicalType::Iq(2),
+        ClassicalType::F32,
+    ];
+    compound.results = vec![ClassicalType::F64Array(1), ClassicalType::F64];
+    let ready = CallTrace {
+        function: compound.name.clone(),
+        submit_ns: 6.0,
+        latency_ns: 1.0,
+        in_time: true,
+        inputs: vec![
+            WireValue::I64(vec![3]),
+            WireValue::I32(vec![-7]),
+            WireValue::U8(vec![1, 0]),
+            WireValue::F32(vec![-0.0, -2.0, 0.0, 3.5]),
+            WireValue::F32(vec![0.125]),
+        ],
+        answer: vec![WireValue::F64(vec![1e-5]), WireValue::F64(vec![-0.0])],
+        ..late.clone()
+    };
+    let expected = golden();
+    for (case, trace, signature) in [
+        ("no answer", &late, &decode),
+        ("late scalar answer", &late_answer, &decode),
+        ("compound answer", &ready, &compound),
+    ] {
+        assert_eq!(
+            trace.display_with_signature(signature).unwrap().to_string(),
+            expected["call traces"][case],
+            "{case}",
+        );
+    }
+
+    compound.args[1] = ClassicalType::I32Array(2);
+    assert!(matches!(
+        ready.display_with_signature(&compound),
+        Err(cudaq_pulse::Error::InvalidWireInput(_))
+    ));
+}
+
+#[test]
 fn exported_classical_call_timing_matches_python() {
     let expected = golden();
     for (name, row) in expected["classical call timing"].as_object().unwrap() {

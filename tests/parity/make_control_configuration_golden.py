@@ -125,9 +125,7 @@ def display_cases(configured):
             **setup,
             "control": repr(loaded),
             "controllers": [repr(controller) for controller in loaded.controllers],
-            "unscoped_links": {
-                key: repr(link) for key, link in loaded.links.items() if link.controllers is None
-            },
+            "links": {key: repr(link) for key, link in loaded.links.items()},
         }
         if name != "configured":
             cases[name]["record"] = record

@@ -1,4 +1,10 @@
 {
+  "checks": {
+    "split": [],
+    "whole": [
+      "drive line of qudit 0: 12 instructions; the line holds at most 4. It does not support 'loop', so the loop of 6 rounds is unrolled for it: 2 per round on this line; at most 2 rounds fit"
+    ]
+  },
   "starts": [
     0,
     32,

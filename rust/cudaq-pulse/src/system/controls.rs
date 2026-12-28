@@ -88,7 +88,7 @@ impl<'a> ControlSystem<'a> {
     pub fn links(&self) -> impl Iterator<Item = Result<(&'a str, Link), LinkError>> {
         self.link_order.iter().filter_map(move |name| {
             let record = self.record["links"].get(name)?;
-            Some(Link::from_dict(record).map(|link| (name.as_str(), link)))
+            Some(self.decode_link(record).map(|link| (name.as_str(), link)))
         })
     }
 
@@ -96,8 +96,24 @@ impl<'a> ControlSystem<'a> {
     pub fn link(&self, name: &str) -> Result<Option<Link>, LinkError> {
         self.record["links"]
             .get(name)
-            .map(Link::from_dict)
+            .map(|record| self.decode_link(record))
             .transpose()
+    }
+
+    fn decode_link(&self, record: &Value) -> Result<Link, LinkError> {
+        let mut link = Link::from_dict(record)?;
+        if let Some(records) = link.controllers().and_then(|indices| {
+            indices
+                .iter()
+                .map(|&index| {
+                    self.controller(index)
+                        .map(|controller| controller.record.clone())
+                })
+                .collect()
+        }) {
+            link.set_display_controllers(records);
+        }
+        Ok(link)
     }
 
     /// Resolve a configured link name to its program link index.
@@ -134,6 +150,10 @@ impl<'a> ControlSystem<'a> {
 }
 
 impl<'a> ControllerConfiguration<'a> {
+    pub(crate) fn from_record(record: &'a Value) -> Self {
+        Self { record }
+    }
+
     /// Serialize this controller's wiring, limits, and settings.
     #[doc = include_str!("../python_links/system/ControllerConfiguration/as_dict.md")]
     pub fn as_dict(&self) -> Value {

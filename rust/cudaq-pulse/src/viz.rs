@@ -5,8 +5,8 @@
 //!
 //! `Timeline::from_schedule` reads a concrete program in clock cycles.
 //! `Timeline::from_events` can also lay out an already expanded event table.
-//! Physical line roles and carriers come from schedule detail. Supply custom
-//! labels when a controller's names or multi-carrier line labels are needed.
+//! Scheduled programs supply physical line roles, carriers, and controller
+//! names. Use custom labels to override the displayed names.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-use crate::{DetailLine, Error, Event, EventKind, Scheduled};
+use crate::{Error, Event, EventKind, Scheduled};
 
 const TIME_LABEL: &str = "Time (clock cycles)";
 
@@ -173,9 +173,24 @@ impl Timeline {
             Self::from_events(root)?
         };
         if !timeline.rows.is_empty() {
-            let detail = schedule.detail().map_err(TimelineError::Schedule)?;
+            let lines = schedule
+                .timeline_line_labels()
+                .map_err(TimelineError::Schedule)?;
             for row in &mut timeline.rows {
-                row.label = row_label(row.lane, &detail.lines);
+                match row.lane {
+                    TimelineLane::Line(index) => {
+                        if let Ok(index) = usize::try_from(index)
+                            && let Some(label) = lines.get(index)
+                        {
+                            row.label.clone_from(label);
+                        }
+                    }
+                    TimelineLane::Link(index) => {
+                        if let Some(name) = schedule.link_names().get(&index) {
+                            row.label = format!("link {name}");
+                        }
+                    }
+                }
             }
         }
         Ok(timeline)
@@ -183,8 +198,8 @@ impl Timeline {
 
     /// Use the labels supplied by the caller for known line or link IDs.
     ///
-    /// This can add names or multiple carrier IDs where the event table
-    /// supplies only a numeric identifier.
+    /// This can name rows in a standalone event table or override the labels
+    /// taken from a compiled schedule.
     pub fn with_labels(mut self, labels: &BTreeMap<TimelineLane, String>) -> Self {
         for row in &mut self.rows {
             if let Some(label) = labels.get(&row.lane) {
@@ -253,7 +268,10 @@ impl Timeline {
             .into_iter()
             .map(|lane| TimelineRow {
                 lane,
-                label: row_label(lane, &[]),
+                label: match lane {
+                    TimelineLane::Line(index) => format!("line {index}"),
+                    TimelineLane::Link(index) => format!("link {index}"),
+                },
             })
             .collect();
         let marks = marks
@@ -347,17 +365,6 @@ impl Timeline {
         size: [f64; 2],
     ) -> Result<(), TimelineError> {
         fs::write(path, self.to_svg_with_size(title, size)?).map_err(TimelineError::Io)
-    }
-}
-
-fn row_label(lane: TimelineLane, lines: &[DetailLine]) -> String {
-    match lane {
-        TimelineLane::Line(line) => usize::try_from(line)
-            .ok()
-            .and_then(|index| lines.get(index))
-            .and_then(|line| line.qudit.map(|qudit| format!("{} q{qudit}", line.role)))
-            .unwrap_or_else(|| format!("line {line}")),
-        TimelineLane::Link(link) => format!("link {link}"),
     }
 }
 

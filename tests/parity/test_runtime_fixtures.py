@@ -13,6 +13,7 @@ from tests._sources import whole_tree
 
 FIXTURES = (
     "adaptive_example",
+    "backend_examples",
     "calibration_search",
     "capture_guards",
     "classical_declaration_options",
@@ -23,11 +24,14 @@ FIXTURES = (
     "drift_following",
     "emulation",
     "emulator_artifacts",
+    "idle_replacement",
     "isa_limits",
+    "neutral_atom_guides",
     "operation_cost",
     "readout_paths",
     "system_crosstalk",
     "timeline",
+    "unit_warning",
     "waveform_envelopes",
 )
 
@@ -53,6 +57,15 @@ def test_drift_display_fixture_matches_python():
 
 @pytest.mark.level0
 @pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
+def test_call_trace_display_fixture_matches_python():
+    from tests.parity.make_export_emulation_display_golden import call_trace_display
+
+    golden = Path(__file__).with_name("export_emulation_display.json")
+    assert call_trace_display() == json.loads(golden.read_bytes())["call traces"]
+
+
+@pytest.mark.level0
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
 @pytest.mark.parametrize("name", FIXTURES)
 def test_runtime_fixture_matches_python(name):
     if name == "timeline":
@@ -61,6 +74,9 @@ def test_runtime_fixture_matches_python(name):
     fixture = getattr(generator, "GOLDEN", Path(__file__).with_name(f"{name}.json"))
     expected = json.loads(fixture.read_text(encoding="utf-8"))
     actual = json.loads(json.dumps(generator.fixture(), allow_nan=False))
+    if name == "idle_replacement":
+        generator.check_reference(actual, expected)
+        return
     if name == "adaptive_example":
         compare_calculated_values(actual, expected, "tracking_error_hz", "check_population")
         for branch, reference in zip(actual["branches"], expected["branches"], strict=True):

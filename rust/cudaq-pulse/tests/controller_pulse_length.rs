@@ -190,10 +190,13 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
         check_program_limits: false,
         ..CompileOptions::default()
     };
-    compile(&kernel, &unchecked)
+    let placed = compile(&kernel, &unchecked)
         .unwrap()
         .lower_placed(&[], &[0])
         .unwrap();
+    let report = placed.check_configured_limits().unwrap();
+    assert_eq!(report.violation_count, minimum_pulses.violation_count);
+    assert_eq!(report.violations, minimum_pulses.diagnostics);
 }
 
 #[test]

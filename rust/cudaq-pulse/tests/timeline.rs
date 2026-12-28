@@ -19,6 +19,8 @@ struct Fixture {
     links: Oracle,
     linked: Oracle,
     linked_control: serde_json::Value,
+    named: Oracle,
+    named_control: serde_json::Value,
     link_events: Vec<(String, i64, i64, i64)>,
     empty: Oracle,
 }
@@ -307,7 +309,6 @@ fn a_native_classical_call_matches_python_with_the_exported_link_name() {
         panic!("expected one link");
     };
     let link_id = link["id"].as_i64().unwrap();
-    let label = format!("link {}", link["name"].as_str().unwrap());
     document["control_system"] = oracle.linked_control;
 
     let target = Target::from_json(document.to_string()).unwrap();
@@ -345,10 +346,34 @@ fn a_native_classical_call_matches_python_with_the_exported_link_name() {
     )
     .unwrap();
     let scheduled = compiled.lower(&[]).unwrap();
-    let timeline = Timeline::from_schedule(&scheduled, 20)
-        .unwrap()
-        .with_labels(&BTreeMap::from([(TimelineLane::Link(link_id), label)]));
+    let timeline = Timeline::from_schedule(&scheduled, 20).unwrap();
     assert_plot(&timeline, &oracle.linked);
+}
+
+#[test]
+fn named_controller_output_matches_its_python_timeline_label() {
+    #[kernel]
+    fn named_line() -> BuildResult<()> {
+        let qudit = qudit(3)?;
+        let mut line = drive_line_named(&qudit, "auxiliary")?;
+        let pulse = square(40, 0.1)?;
+        drive(&mut line, pulse)
+    }
+
+    let oracle = fixture();
+    let mut settings: serde_json::Value = serde_json::from_str(&target().canonical_json()).unwrap();
+    settings["control_system"] = oracle.named_control;
+    let target = Target::from_json(settings.to_string()).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let scheduled = compile(&named_line(&target).unwrap(), &options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let timeline = Timeline::from_schedule(&scheduled, 8).unwrap();
+    assert_plot(&timeline, &oracle.named);
 }
 
 fn repeated(trips: i64) -> Scheduled {

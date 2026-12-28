@@ -56,6 +56,7 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: |
+          set -o pipefail
           uv run --no-sync python -m pytest -q \
             tests/parity/test_frontend_diagnostics.py \
             tests/parity/test_control_display_goldens.py \
@@ -70,8 +71,8 @@ jobs:
             tests/parity/test_controller_v1_goldens.py \
             tests/runtime/test_gpu_guard.py \
             tests/classical/test_bringup_patterns.py::test_random_index_options_match_the_shared_manifest \
-            tests/classical/test_emulation.py::test_serve_udp_matches_the_shared_loopback_packets_and_stops
-          uv run --no-sync python -m tests.parity.make_idle_replacement_golden --check
+            tests/classical/test_emulation.py::test_serve_udp_matches_the_shared_loopback_packets_and_stops \
+            2>&1 | tee "$RUNNER_TEMP/rust-parity-python.log"
       - name: Check Rust formatting
         if: ${{ !cancelled() }}
         working-directory: rust
@@ -80,6 +81,7 @@ jobs:
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         working-directory: rust
         run: |
+          set -o pipefail
           cargo test --locked --no-fail-fast -p cudaq-pulse --features linked-backends --lib \
             --test module --test exposure --test gpu_runtime --test calibration_loop \
             --test emulation --test parity_symbols --test compiler --test loader \
@@ -91,7 +93,17 @@ jobs:
             --test controller_pulse_length --test controller_function_cost \
             --test classical_callbacks --test doctor --test drift --test error_kinds \
             --test register_target_inference --test controller_memory --test controller_unroll \
-            --test export --test simulation_iq
+            --test export --test simulation_iq --test export_emulation_display \
+            --test program_split --test system_component_replacements \
+            2>&1 | tee "$RUNNER_TEMP/rust-parity-linked.log"
+      - name: Preserve Python and linked Rust test results
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-parity-linked-results
+          path: |
+            ${{ runner.temp }}/rust-parity-python.log
+            ${{ runner.temp }}/rust-parity-linked.log
       - name: Verify native layouts and checked-in ABI bindings
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: |
