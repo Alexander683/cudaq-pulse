@@ -10,6 +10,15 @@ from cudaq_pulse import electronics as e
 
 
 def display_fixture():
+    class AwgCore(e.Component):
+        tones = e.Tones(4)
+
+    class RackComponent(e.Component):
+        core = AwgCore()
+
+    class ManualComponent(e.Component):
+        pass
+
     reference = e.Reference(0.125)
     sequencer = e.Sequencer(1, reference, issue_cycles=4)
     freestanding = e.Sequencer(1e16)
@@ -63,6 +72,9 @@ def display_fixture():
         "Drive line": e.Line(output, cable, attenuator, element.drive),
         "Probe line": e.Line(output, element.readout),
         "Return line": e.Line(element.readout, amplifier, read),
+        "Component": AwgCore(),
+        "Generic component": RackComponent(),
+        "Manual component": ManualComponent(),
     }
     lines = {name: str(value) for name, value in cases.items()}
     return lines
