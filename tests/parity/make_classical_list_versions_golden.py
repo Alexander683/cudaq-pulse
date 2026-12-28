@@ -70,7 +70,7 @@ def fixture():
     ]
     handlers = {
         "decode_slice__2": lambda _: (0.25, [1]),
-        "decode_slice__3": lambda _: (0.5, [0, 1]),
+        "decode_slice": lambda _: (0.5, [0, 1]),
         "fixed_pair": lambda *_: [1, 0],
     }
     result = pulse.simulate(program, levels=2, handlers=handlers)

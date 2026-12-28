@@ -185,7 +185,7 @@ fn external_list_versions_and_length_diagnostics_match_python()
             handle: &answer_two,
         },
         ClassicalHandler {
-            function: &three.name,
+            function: &decode_slice.name,
             handle: &answer_three,
         },
         ClassicalHandler {
