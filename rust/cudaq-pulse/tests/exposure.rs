@@ -67,24 +67,25 @@ fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
         serde_json::from_str(include_str!("../../../tests/parity/cat_pump_idle.json")).unwrap();
     let system = cat_chain(2).unwrap();
     let target = system.target().unwrap();
-    let fill = pump_fill(&system, 1.0).unwrap();
-    let rule = IdleReplacement {
-        threshold_cycles: 16,
-        qudits: Some(&[0]),
-        leading: true,
-        trailing: true,
-        fill: Some(fill.as_ref()),
-        ..IdleReplacement::default()
-    };
     let options = CompileOptions {
         schedule: Schedule::Asap,
         ..CompileOptions::default()
     };
-    for (name, busy, continuing) in [
-        ("new_resources", false, false),
-        ("busy_buffer", true, false),
-        ("continued_tone", false, true),
+    for (name, busy, continuing, pump) in [
+        ("new_resources", false, false, 1.0),
+        ("busy_buffer", true, false, 1.0),
+        ("continued_tone", false, true, 1.0),
+        ("half_pump", false, false, 0.5),
     ] {
+        let fill = pump_fill(&system, pump).unwrap();
+        let rule = IdleReplacement {
+            threshold_cycles: 16,
+            qudits: Some(&[0]),
+            leading: true,
+            trailing: true,
+            fill: Some(fill.as_ref()),
+            ..IdleReplacement::default()
+        };
         let kernel = host(&target, busy, continuing).unwrap();
         let ordinary = compile(&kernel, &options).unwrap().lower(&[]).unwrap();
         let scheduled = if continuing {
@@ -181,6 +182,22 @@ fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn cat_pump_fill_rejects_a_non_cat_system_and_ineffective_pumps() {
+    use cudaq_pulse::system::{LatticeTopology, cat_chain, pump_fill, transmon_lattice};
+
+    let cat = cat_chain(2).unwrap();
+    let transmon = transmon_lattice(2, LatticeTopology::Linear).unwrap();
+    for (system, pump, expected) in [
+        (&transmon, 1.0, "whose model is a CatModel"),
+        (&cat, f64::NAN, "pump must be a finite number"),
+        (&cat, 0.0, "g2 = 0 at pump 0"),
+    ] {
+        let error = pump_fill(system, pump).err().expect("an invalid Cat pump");
+        assert!(error.to_string().contains(expected), "{error}");
     }
 }
 

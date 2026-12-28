@@ -48,17 +48,22 @@ def host(storage, buffer, other, busy: bool, continuing: bool):
 def fixture():
     system = pulse.systems.cat_chain(2)
     storage, buffer, other = [system.qudits[index] for index in (0, 1, 2)]
-    rule = pulse.IdleReplacement(
-        pump_fill(system), threshold=16, qudits=[storage], leading=True, trailing=True
-    )
-    compiled = pulse.compile(host, quantum_system=system, schedule="asap").replace_idle(rule)
+    compiled = pulse.compile(host, quantum_system=system, schedule="asap")
     references = {}
-    for name, busy, continuing in (
-        ("new_resources", False, False),
-        ("busy_buffer", True, False),
-        ("continued_tone", False, True),
+    for name, busy, continuing, pump in (
+        ("new_resources", False, False, 1.0),
+        ("busy_buffer", True, False, 1.0),
+        ("continued_tone", False, True, 1.0),
+        ("half_pump", False, False, 0.5),
     ):
-        scheduled = compiled.lower(storage, buffer, other, busy, continuing)
+        rule = pulse.IdleReplacement(
+            pump_fill(system, pump=pump),
+            threshold=16,
+            qudits=[storage],
+            leading=True,
+            trailing=True,
+        )
+        scheduled = compiled.replace_idle(rule).lower(storage, buffer, other, busy, continuing)
         module = scheduled._module
         walk = (
             module.controller_program if name == "busy_buffer" else module.coupled_controller_program
