@@ -427,6 +427,7 @@ pub const EXPECTED_ABI: AbiVersion = AbiVersion {
 /// Borrow different warning types as `&dyn PulseWarning` to format them
 /// through a common interface. The operation that produced a warning also
 /// exposes its concrete type and any associated fields.
+#[doc = include_str!("python_links/PulseWarning.md")]
 pub trait PulseWarning: fmt::Display + fmt::Debug {}
 
 impl PulseWarning for UnitWarning {}
@@ -833,6 +834,7 @@ impl Error {
     ///
     /// Authored kernel locations from recording and compilation are exposed
     /// through [BuildError::location] and [CompileError::location].
+    #[doc = include_str!("python_links/Error/location.md")]
     pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
         None
     }

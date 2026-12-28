@@ -81,6 +81,7 @@ impl GpuRuntimeError {
     }
 
     /// Source location attached to the underlying GPU diagnostic, when available.
+    #[doc = include_str!("python_links/gpu/GpuRuntimeError/location.md")]
     pub const fn location(&self) -> Option<&'static std::panic::Location<'static>> {
         self.cause().location()
     }
@@ -333,6 +334,7 @@ impl GpuRuntime {
     }
 
     /// Borrow the loaded runtime library for symbol lookup.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/library.md")]
     pub const fn library(&self) -> GpuRuntimeLibrary<'_> {
         GpuRuntimeLibrary { runtime: self }
     }

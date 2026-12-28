@@ -99,7 +99,13 @@
     ]
   },
   "cudaq_pulse._errors.PulseWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::PulseWarning",
+        "test": "rust/cudaq-pulse/tests/unit_warnings.rs::opt_in_diagnostics_survive_compilation_without_changing_the_program; rust/cudaq-pulse/tests/controller_description.rs::system_reads_report_each_installed_controller_version_mismatch_once"
+      }
+    ]
   },
   "cudaq_pulse._errors.QuantumSystemDefinitionError": {
     "status": "done",
