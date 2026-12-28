@@ -799,6 +799,7 @@
       },
       "diagnostic": {
         "code": "controller_limit",
+        "exact_message": "the program does not fit the control system:\n  estimate computes for about 220 ns on processors[0] of controllers[0] (CheckedBoard) (55 cycles on its longest path), beyond its max_latency_ns=100: 120 ns over\n  processors[0] of controllers[0] (CheckedBoard): one shot makes 2 calls to it; it takes 1 (max_calls_per_shot): 1 calls over\n  processors[0] of controllers[0] (CheckedBoard): one shot's requests and answers to it take 128 bytes; it takes 127 (max_bytes_per_shot): 1 bytes over\n  processors[0] of controllers[0] (CheckedBoard): 2 calls compute on it at once; it computes 1 (max_concurrent_calls): 1 calls over\nController usage: over limits\ncontroller 0 (CheckedBoard), processor 0 at 0.25 GHz (links: controller)\n  in all: ops 3, state 24 B, calls per shot 2 / 1, bytes per shot 128 / 127, at once 2 / 1\n  function                           ops       state B     compute / budget calls\n  estimate                             3            24         220 / 100 ns     2\nLinks, per shot\n  link        calls     slots largest B   bytes\n  controller      2    2/64     32/1024     128",
         "exceeded": [
           {
             "bound": 100.0,

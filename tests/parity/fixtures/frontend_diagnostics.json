@@ -87,6 +87,7 @@
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",
+    "exact_message": "the program exceeds the controller's limits:\n  line 0 (drive of qudit 0): the drive at 0 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 12 lasts 8 cycles; the controller plays none shorter than 16 (Controller.min_pulse_cycles)",
     "message": "the drive at 0 lasts 8 cycles; the controller plays none shorter than 16",
     "location": null,
     "problems": [],
@@ -102,6 +103,7 @@
   "lower_minimum_pulse_rolled": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",
+    "exact_message": "the program exceeds the controller's limits:\n  line 0 (drive of qudit 0): the drive at 0 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 16 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 32 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 48 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 64 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 80 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 96 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 112 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 128 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  line 0 (drive of qudit 0): the drive at 144 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)\n  ... and 99990 more",
     "location": null,
     "problems": [],
     "violation_count": 100000,
@@ -169,7 +171,7 @@
   "load_missing_entry": {
     "kind": "CompilationError",
     "code": "wrong_argument",
-    "message": "load: the module has no function named missing"
+    "exact_message": "load: the module has no function named missing"
   },
   "load_overlapping_events": {
     "kind": "CompilationError",
@@ -179,7 +181,7 @@
   "load_unscheduled_entry": {
     "kind": "CompilationError",
     "code": "wrong_argument",
-    "message": "load: shot is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or \"alap_rcp\") to schedule it, or a function whose operations all have their start and duration"
+    "exact_message": "load: shot is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or \"alap_rcp\") to schedule it, or a function whose operations all have their start and duration"
   },
   "lookup_qudit_index": {
     "kind": "IndexOutOfRangeError",

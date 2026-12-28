@@ -174,6 +174,7 @@ fn checked_lowering_reports_classical_costs_in_python_order() {
                 assert_eq!(error.kind(), ErrorKind::ControllerLimit);
                 let expected = &case["diagnostic"];
                 assert_eq!(expected["kind"], "ControllerLimitError");
+                assert_eq!(error.to_string(), expected["exact_message"]);
                 assert_eq!(
                     error.error_code().map(ErrorCode::as_str),
                     expected["code"].as_str()

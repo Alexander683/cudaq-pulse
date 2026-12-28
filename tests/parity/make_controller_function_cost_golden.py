@@ -271,6 +271,7 @@ def checked_lowering(system):
             diagnostic = {
                 "kind": type(error).__name__,
                 "code": error.code,
+                "exact_message": str(error),
                 "location": None if error.location is None else str(error.location),
                 "problems": [str(problem) for problem in error.problems],
                 "exceeded": list(error.exceeded),
@@ -365,7 +366,9 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify the fixture without writing it")
+    parser.add_argument(
+        "--check", action="store_true", help="verify the fixture without writing it"
+    )
     args = parser.parse_args()
     path = Path(__file__).with_name("controller_function_cost.json")
     contents = json.dumps(fixture(), indent=2, sort_keys=True, allow_nan=False) + "\n"

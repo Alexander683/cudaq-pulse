@@ -644,6 +644,13 @@ impl fmt::Display for Error {
                     error.fmt(f)
                 }
             }
+            Self::Compilation {
+                error,
+                code: ErrorCode::WrongArgument,
+            } => match error.message.as_deref() {
+                Some(message) if message.starts_with("load: ") => f.write_str(message),
+                _ => error.fmt(f),
+            },
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
             Self::GpuRuntimeOverrideNotFile { path, .. } => write!(
                 f,
@@ -651,20 +658,21 @@ impl fmt::Display for Error {
                 formatting::PythonString(path)
             ),
             Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
-            Self::ControllerLimit { violations } => f.write_str(&violations.join("\n")),
+            Self::ControllerLimit { violations } => {
+                controller::write_limit_error(f, false, violations, violations.len() as u64)
+            }
             Self::SummarizedControllerLimit {
                 violations,
                 minimum_pulses,
-            } => {
-                for message in violations.iter().chain(&minimum_pulses.diagnostics) {
-                    writeln!(f, "{message}")?;
-                }
-                write!(
-                    f,
-                    "{} minimum-pulse violations",
-                    minimum_pulses.violation_count
-                )
-            }
+            } => controller::write_limit_error(
+                f,
+                minimum_pulses
+                    .exceeded
+                    .iter()
+                    .any(|violation| violation.controller.is_some()),
+                violations.iter().chain(&minimum_pulses.diagnostics),
+                (violations.len() as u64).saturating_add(minimum_pulses.violation_count),
+            ),
             Self::InvalidBackendInstructionCounts(reason)
             | Self::InvalidBackendResultTiming(reason) => f.write_str(reason),
             Self::BackendResultTiming { message, .. } => f.write_str(message),

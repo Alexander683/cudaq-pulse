@@ -111,6 +111,7 @@ fn small_compilation_failures_keep_each_diagnostic_in_controller_cycles() {
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle["compile_minimum_pulse"];
+    assert_eq!(error.to_string(), expected["exact_message"]);
     assert_eq!(
         error.error_code().map(ErrorCode::as_str),
         expected["code"].as_str()
@@ -146,6 +147,7 @@ fn lowering_large_placed_loops_returns_the_bounded_summary() {
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
     let expected = &oracle["lower_minimum_pulse_rolled"];
+    assert_eq!(error.to_string(), expected["exact_message"]);
     assert_eq!(
         error.error_code().map(ErrorCode::as_str),
         expected["code"].as_str()

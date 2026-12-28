@@ -48,6 +48,16 @@ impl fmt::Display for ProcessorUsage {
 
 impl fmt::Display for ControllerUsage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_usage(f, true)
+    }
+}
+
+impl ControllerUsage {
+    pub(crate) fn write_usage(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        show_violations: bool,
+    ) -> fmt::Result {
         let violations = match self.violations() {
             Ok(violations) => violations,
             Err(error) => return write!(f, "Controller usage: {error}"),
@@ -91,7 +101,7 @@ impl fmt::Display for ControllerUsage {
                 link.bytes_per_shot,
             )?;
         }
-        if !violations.is_empty() {
+        if show_violations && !violations.is_empty() {
             f.write_str("\nExceeds:")?;
             for violation in violations {
                 write!(f, "\n  {violation}")?;

@@ -97,7 +97,10 @@ fn load_diagnostic_kinds_and_codes_match_python() {
         .unwrap();
     assert_eq!(raw.kind(), ErrorKind::InvalidValue);
     assert_eq!(raw.error_code(), Some(ErrorCode::WrongArgument));
-    assert_eq!(missing.to_string(), raw.to_string());
+    assert_eq!(
+        raw.message.as_deref(),
+        oracle["load_missing_entry"]["exact_message"].as_str()
+    );
 
     let overlapping = TIMED
         .replace("start_cycles = 16 : i64", "start_cycles = 0 : i64")

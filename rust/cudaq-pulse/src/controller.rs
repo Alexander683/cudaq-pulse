@@ -51,6 +51,30 @@ mod shot_display;
 pub(crate) use pulse_length::{MinimumPulseLimit, check_pulse_lengths, minimum_pulse_events};
 pub use pulse_length::{MinimumPulseReport, MinimumPulseViolation, minimum_pulse_report};
 
+pub(crate) fn write_limit_error<'a>(
+    f: &mut fmt::Formatter<'_>,
+    system: bool,
+    violations: impl IntoIterator<Item = &'a String>,
+    count: u64,
+) -> fmt::Result {
+    const SHOWN: u64 = 10;
+    f.write_str(if system {
+        "the program does not fit the control system:\n  "
+    } else {
+        "the program exceeds the controller's limits:\n  "
+    })?;
+    for (index, message) in violations.into_iter().take(SHOWN as usize).enumerate() {
+        if index != 0 {
+            f.write_str("\n  ")?;
+        }
+        f.write_str(message)?;
+    }
+    if count > SHOWN {
+        write!(f, "\n  ... and {} more", count - SHOWN)?;
+    }
+    Ok(())
+}
+
 /// Check an already placed schedule against the target or explicit controller limits.
 ///
 /// `None` uses the schedule's target configuration. Passing [`ControllerLimits`]

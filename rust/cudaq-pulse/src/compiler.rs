@@ -373,7 +373,11 @@ impl fmt::Display for CompileError {
                 "flatten_schedules=True schedules {callee}() with its caller, so its \
                  max_duration_cycles cannot hold; compile without flatten_schedules"
             ),
-            Self::ControllerUsageLimit { violations, .. } => f.write_str(&violations.join("\n")),
+            Self::ControllerUsageLimit { usage, violations } => {
+                crate::controller::write_limit_error(f, true, violations, violations.len() as u64)?;
+                f.write_str("\n")?;
+                usage.write_usage(f, false)
+            }
             Self::MissingClassicalCosts { functions } => write!(
                 f,
                 "missing static classical costs for processor functions: {}",
